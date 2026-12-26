@@ -521,7 +521,11 @@ fn timeouts_and_wall_clock_kill_active_rows() {
     let wall = add(&b, "work", json!({"timeout_ms": 10_000}));
     let plain = add(&b, "work", json!({}));
     let parent = add(&b, "parent", json!({}));
-    let kid = add(&b, "work", json!({"parent_job_id": parent}));
+    let kid = add(
+        &b,
+        "work",
+        json!({"parent_job_id": parent, "on_child_fail": "continue"}),
+    );
     for i in 0..4 {
         claim(&b, &format!("w:{i}")).unwrap();
     }
@@ -548,9 +552,49 @@ fn timeouts_and_wall_clock_kill_active_rows() {
     b.clock.advance(300 * SEC);
     let killed = b.kill_wall_clock_jobs(30_000.0).unwrap();
     assert_eq!(ids(&killed), vec![plain, kid]);
-    // the killed child posted child_done and woke the parent
+    // the killed `continue` child posted child_done and woke the parent
     assert_eq!(job(&b, parent)["status"], "waiting");
     assert!(b.kill_wall_clock_jobs(30_000.0).unwrap().is_empty());
+}
+
+#[test]
+fn a_killed_child_applies_its_on_child_fail_policy_like_fail_job() {
+    let b = brain("s2-kill-policy");
+    // fail_parent (the default): the timeout kill fails the waiting-children parent
+    let p1 = add(&b, "parent", json!({}));
+    let k1 = add(&b, "work", json!({"parent_job_id": p1, "timeout_ms": 1000}));
+    // remove_dep: the kill detaches the child and the parent wakes
+    let p2 = add(&b, "parent", json!({}));
+    let k2 = add(
+        &b,
+        "work",
+        json!({"parent_job_id": p2, "timeout_ms": 1000, "on_child_fail": "remove_dep"}),
+    );
+    claim(&b, "w:1").unwrap();
+    claim(&b, "w:2").unwrap();
+    b.clock.advance(2 * SEC);
+    let killed = b.kill_timed_out_jobs().unwrap();
+    assert_eq!(ids(&killed), vec![k1, k2]);
+    assert_eq!(job(&b, p1)["status"], "failed");
+    assert_eq!(
+        job(&b, p1)["error_text"],
+        format!("child job {k1} failed: timeout exceeded")
+    );
+    assert_eq!(job(&b, k2)["parent_job_id"], Value::Null);
+    assert_eq!(job(&b, p2)["status"], "waiting");
+
+    // the stall sweep's dead-letter follows the same policy
+    let p3 = add(&b, "parent", json!({}));
+    let k3 = add(&b, "work", json!({"parent_job_id": p3, "max_stalled": 1}));
+    claim(&b, "w:3").unwrap();
+    b.clock.advance(60 * SEC);
+    let swept = b.reclaim_stalled_jobs(0.0, MARK).unwrap();
+    assert_eq!(swept["dead"].as_array().unwrap().len(), 1);
+    assert_eq!(job(&b, p3)["status"], "failed");
+    assert_eq!(
+        job(&b, p3)["error_text"],
+        format!("child job {k3} failed: max stalled count exceeded")
+    );
 }
 
 #[test]
@@ -560,7 +604,7 @@ fn a_killed_child_posts_child_done_with_outcome_timeout() {
     let kid = add(
         &b,
         "kid",
-        json!({"parent_job_id": parent, "timeout_ms": 1000}),
+        json!({"parent_job_id": parent, "timeout_ms": 1000, "on_child_fail": "continue"}),
     );
     // claim the kid (the parent is waiting-children)
     b.claim_next_job(&claim_spec("k:1", "default", &["kid"], json!({})))
