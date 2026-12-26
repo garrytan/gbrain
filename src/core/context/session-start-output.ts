@@ -435,8 +435,8 @@ function renderDigestSections(
 /**
  * Format allowlisted `MEMORY.md` sections under `maxBytes` UTF-8 bytes by
  * fitting whole atomic units (never cutting mid-sentence or emitting bare
- * headings). Returns `null` if no allowlisted section has body units or even
- * the first atomic unit exceeds `maxBytes`.
+ * headings). An oversized first rule is omitted (notice only) rather than cut
+ * before its condition. Returns `null` for empty input or if the notice cannot fit.
  */
 export function formatMemoryDigest(
   raw: string,
@@ -512,11 +512,9 @@ function fitOversizedFirstDigestUnit(prefix: string, sec: DigestSection, maxByte
   const notice = `\n${MEMORY_DIGEST_TRUNCATED_NOTICE}`;
   const lines = firstUnit.split(/\r?\n/);
   const hasStructuredDelimiter = lines.some((l) => FENCE_OPEN_BT_RE.test(l) || FENCE_OPEN_TL_RE.test(l)) || /<external-data\b/.test(firstUnit);
-  if (hasStructuredDelimiter) {
-    const noticeOnly = `${head}${MEMORY_DIGEST_TRUNCATED_NOTICE}`;
-    return Buffer.byteLength(noticeOnly, 'utf8') <= maxBytes ? noticeOnly : null;
-  }
-  if (lines.length > 1) {
+  // A wrapped instruction can carry its condition on a later line, so only
+  // split a checklist whose every line is a top-level item (nested items qualify their parent).
+  if (!hasStructuredDelimiter && lines.length > 1 && lines.every((l) => MD_LIST_ITEM_RE.test(l))) {
     let lo = 0;
     let hi = lines.length - 1;
     while (lo < hi) {
@@ -527,21 +525,8 @@ function fitOversizedFirstDigestUnit(prefix: string, sec: DigestSection, maxByte
     }
     if (lo > 0) return `${head}${lines.slice(0, lo).join('\n')}`.trimEnd() + notice;
   }
-  const budget = maxBytes - Buffer.byteLength(head + '…' + notice, 'utf8');
-  if (budget <= 0) return null;
-  const cps = Array.from(firstUnit.toWellFormed());
-  let lo = 0;
-  let hi = cps.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (Buffer.byteLength(cps.slice(0, mid).join(''), 'utf8') <= budget) lo = mid;
-    else hi = mid - 1;
-  }
-  if (lo === 0) return null;
-  let slice = cps.slice(0, lo).join('').trimEnd();
-  const lastSpace = slice.lastIndexOf(' ');
-  if (lastSpace > Math.floor(slice.length * 0.5)) slice = slice.slice(0, lastSpace).trimEnd();
-  return slice ? `${head}${slice}…${notice}` : null;
+  const noticeOnly = `${head}${MEMORY_DIGEST_TRUNCATED_NOTICE}`;
+  return Buffer.byteLength(noticeOnly, 'utf8') <= maxBytes ? noticeOnly : null;
 }
 
 function decomposeDigestText(digestText: string): DecomposedDigest {
