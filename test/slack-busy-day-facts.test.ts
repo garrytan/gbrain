@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { proposeRevision } from '../src/core/access/policy.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import { MAX_TURN_TEXT_CHARS } from '../src/core/facts/extract.ts';
@@ -370,20 +371,32 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     expect(await active()).toEqual([change === 'is edited' ? CORRECTED : EARLY, LATE, HIRED].sort());
   });
 
-  scenario('managed: a day that becomes private keeps its facts when they are read again before the public ones have ended', async () => {
-    const { channel, sync, active, runJobs, prompts } = await slackBrain(true, { entityPage: true });
+  for (const closing of ['becomes private', 'got a private mark', 'got a folder rule']) scenario(`managed: a day that ${closing} keeps its facts when they are read again before the public ones have ended`, async () => {
+    const { id, channel, sync, active, runJobs, prompts, daySlug } = await slackBrain(true, { entityPage: true });
+    const open = () => engine.executeRaw(`SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND visibility='world'`, [id]);
+    await engine.setConfig('facts.default_visibility', 'world');
+    restore.push(() => engine.setConfig('facts.default_visibility', 'private'));
     channel.messages.push(say(0, EARLY), ...talk(1, 4));
     await sync();
+    expect(await open()).toHaveLength(1);
     channel.messages.push(...talk(4, 5));
     await sync({ noExtract: true });
+    if (closing === 'becomes private') channel.isPrivate = true;
+    else if (closing === 'got a folder rule') await proposeRevision(engine, id, [{ id: 'days', prefix: await daySlug(), readable_by: ['member:alice-example'] }], { origin: 'cli', store: 'database' });
+    else {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND slug=$2`, [id, await daySlug()]);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    }
     const { importMarkdown } = ManagedConnectorSync.prototype;
     restore.push(async () => { ManagedConnectorSync.prototype.importMarkdown = importMarkdown; });
     ManagedConnectorSync.prototype.importMarkdown = async function (...args) { const done = await importMarkdown.apply(this, args); await runJobs(); return done; };
-    channel.isPrivate = true;
+    channel.messages.push(...talk(5, 6));
     const sent = prompts.length;
     await sync();
     expect(prompts[sent]).toContain(EARLY);
     expect(await active()).toEqual([EARLY]);
+    expect(await open()).toHaveLength(0);
   });
 
   scenario('unmanaged: a day that grows past 1 MiB keeps its facts', async () => {

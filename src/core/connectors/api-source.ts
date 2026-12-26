@@ -356,8 +356,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     let next: ReturnType<typeof parseMarkdown> | undefined;
     const result = await managed.importMarkdown(relPath, markdown, async labelled => {
       next = parseMarkdown(labelled, relPath);
-      // The extraction of a page that closes can start before settleUpdatedFacts has ended its public facts.
-      if (before && isDerivationPrivate(next) && !isDerivationPrivate(before)) await readFactsAgain(ctx, slug);
+      // The extraction of a closed page can start before settleUpdatedFacts has ended its public facts.
+      if (before && (await factsToEnd(engine, { sourceId, slug, closing: isDerivationPrivate(next) })).closed) await readFactsAgain(ctx, slug);
     });
     status = result.status; created = result.created;
     if (result.pending) accepted = next;

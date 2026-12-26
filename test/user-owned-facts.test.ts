@@ -362,7 +362,7 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
       channel.messages.push(say(0, EARLY), ...talk(1, 5));
       await sync();
       channel.messages[0] = edited(0, 'Never mind.');
-      intercept(sql => sql.startsWith('SELECT id,row_num,source_markdown_slug') && sql.includes('context LIKE'), () => confirm(EARLY), 1, 'after');
+      intercept(sql => sql.startsWith('SELECT id,row_num,source_markdown_slug') && sql.includes(managed ? 'context LIKE' : 'id=ANY($1::bigint[]) AND source_id=$2'), () => confirm(EARLY), 1, 'after');
       await sync().catch(() => {});
       await sync().catch(() => {});
       expect(await copies(EARLY)).toEqual([expect.objectContaining({ trust_tier: 'user_confirmed' })]);
