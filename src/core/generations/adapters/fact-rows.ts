@@ -172,6 +172,7 @@ export const consolidationAdapter: GenerationAdapter<undefined> = {
   retiredBy: 'generation-restore',
   modelProduced: false,
   strictOrder: true,
+  replacesOnly: true,
   lockKeys: () => [],
   async readInput(engine, key) {
     const ids = clusterIds(key.ownerKey);

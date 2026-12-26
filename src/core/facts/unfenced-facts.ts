@@ -440,7 +440,7 @@ export async function heldFenceFactRows(engine: BrainEngine, sourceId: string, s
 }
 
 /** GST-2492: on a holding page a row whose entity has no page names it in the `entity` cell; every other page renders no such cell. */
-function heldEntityCell(slug: string, entity: string | null, row: ParsedFact): ParsedFact {
+export function heldEntityCell(slug: string, entity: string | null, row: ParsedFact): ParsedFact {
   return isHoldingSlug(slug) && entity && entity !== slug ? { ...row, entity } : row;
 }
 

@@ -24,6 +24,8 @@ const REVIEWED: Record<string, string> = {
   'src/core/fence-repair/import-step.ts': 'hidden rows feed allocation, which nextFreeRowNum already bases on every raw fence row',
   'src/core/fence-repair/page-checks.ts': 'a reserved number used twice in one fence is a parser collision warning',
   'src/core/fence-repair/refusal.ts': 'same warning and collision checks as page-checks',
+  'src/core/generations/fence-lost.ts': 'reads the reserved numbers of the recorded fence and of the page, so a removed take is never listed as lost; it renders nothing',
+  'src/core/generations/fence-restore.ts': 'names the active claims a restore brings back or ends; a reservation carries no claim, and recorded fences are copied verbatim, reservations included',
   'src/core/page-body/segment-takes.ts': 'parses a segmented body\'s fence for extract-takes and the canonical projection, which project takes only; it never re-renders, so a reservation stays a reservation',
   'src/core/persistence/canonical-projections.ts': 'projects takes only, so a reservation projects no row and its old row is deleted',
   'src/core/persistence/kept-import-file.ts': 'compares a fence with its own renderTakesFence output, reservations passed, to decide whether a file may be updated; what it writes is the imported page\'s text, never this rendering',

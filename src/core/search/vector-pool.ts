@@ -69,6 +69,8 @@ export interface VectorPoolAttempt {
   exact: boolean;
   /** Run the statement's `indexWalkSql` with INDEX_WALK_SETTINGS instead of `sql`. */
   indexWalk?: boolean;
+  /** Run the statement's `filteredWalkSql` with INDEX_WALK_SETTINGS instead of `sql`. */
+  filteredWalk?: boolean;
   /** Run the statement's `scopeScanSql` instead of `sql`. */
   scopeScan?: boolean;
 }
@@ -95,7 +97,7 @@ export function indexWalkMaxScanTuples(innerLimit: number, overfetch: number): n
   return Math.min(POOL_MAX_SCAN_TUPLES, Math.max(2_000, innerLimit * overfetch));
 }
 
-function recordPartialWalkRows(
+export function recordPartialWalkRows(
   cascade: VectorCascadeState | undefined,
   batch: VectorPoolBatch,
   innerLimit: number,

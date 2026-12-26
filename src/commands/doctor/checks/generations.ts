@@ -3,7 +3,8 @@
  * and read-only.
  *
  * - `generation_retirements`: items live generations retired inside the restore window (`generations.restore_days`),
- *   which `gbrain repair generations --mode restore` can bring back. Retiring what a complete successor no longer has is
+ *   which `gbrain repair generations --mode restore` can bring back. For facts and takes tables: the rows that are lost, exactly
+ *   what the printed command restores (generations/fence-lost.ts); rows reworded in place are counted apart. Retiring what a complete successor no longer has is
  *   the normal path, so this is `ok` with the counts and the read-only preview; it never warns by itself.
  * - `generation_held`: results the primitive held instead of publishing (shrunk, oversize, valve, no_proof, ...). The
  *   previous generation stays live and nothing was retired; `warn` names each reason and the preview that lists them.
@@ -21,9 +22,10 @@ import { agentFix } from '../check-fix.ts';
 import { readGenerationsConfig } from '../../../core/generations/config.ts';
 import type { HeldReason } from '../../../core/generations/contract.ts';
 import { listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORIGIN_KINDS } from '../../../core/engine-sql/generation-holds.ts';
+import { FENCE_GENERATION_KINDS, fenceHoldEntries, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
+import { scanLostFenceGenerations } from '../../../core/generations/fence-lost.ts';
 import { evaluateHeldRefusals, generationsPreviewArgv } from '../../../core/generations/repair.ts';
 import { listOrphanCandidates, listPendingMembers } from '../../../core/generations/managed.ts';
-import { fenceHoldEntries, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
 import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
 
 const DOCS = 'docs/guides/repair.md#generations';
@@ -39,18 +41,31 @@ export async function generationRetirementsCheck(engine: BrainEngine, sourceIds?
     const rows = await engine.executeRaw<{ source_id: string; kind: string; keys: number; items: number; oldest: string | null }>(`
       SELECT g.source_id, g.kind, count(DISTINCT g.id)::int AS keys, count(*)::int AS items, min(g.created_at)::text AS oldest
         FROM derived_generations g JOIN derived_generation_items i ON i.generation_id=g.id AND i.action='retired'
-       WHERE g.source_id=ANY($1::text[]) AND g.state='live' AND g.created_at >= now() - interval '1 day' * $2
-       GROUP BY g.source_id, g.kind ORDER BY g.source_id, g.kind`, [sources, restoreDays]);
-    const bySource = rows.map(row => ({ ...row, keys: Number(row.keys), items: Number(row.items) }));
+       WHERE g.source_id=ANY($1::text[]) AND g.state='live' AND g.created_at >= now() - interval '1 day' * $2 AND g.kind <> ALL($3::text[]) AND g.restore_of IS NULL
+         AND EXISTS (SELECT 1 FROM derived_generations p WHERE p.superseded_by=g.id AND p.state='superseded')
+       GROUP BY g.source_id, g.kind ORDER BY g.source_id, g.kind`, [sources, restoreDays, [...FENCE_GENERATION_KINDS]]);
+    const bySource: Array<(typeof rows)[number] & { reworded?: number }> = rows.map(row => ({ ...row, keys: Number(row.keys), items: Number(row.items) }));
+    for (const kind of FENCE_GENERATION_KINDS) {
+      const lost = await scanLostFenceGenerations(engine, kind, sources, ` AND g.created_at >= now() - interval '1 day' * $3`, [restoreDays]);
+      for (const [source_id, pages] of Map.groupBy(lost, page => page.source_id)) {
+        const withRows = pages.filter(page => page.rows.length);
+        const reworded = pages.reduce((sum, page) => sum + page.reworded, 0);
+        bySource.push({ source_id, kind, keys: withRows.length, items: withRows.reduce((sum, page) => sum + page.rows.length, 0),
+          oldest: withRows.map(page => page.created_at).sort()[0] ?? null, ...(reworded ? { reworded } : {}) });
+      }
+    }
+    bySource.sort((a, b) => a.source_id.localeCompare(b.source_id) || a.kind.localeCompare(b.kind));
+    const rewordedRows = bySource.reduce((sum, row) => sum + (row.reworded ?? 0), 0);
+    const rewordedNote = rewordedRows ? ` ${rewordedRows} fact or take row(s) were reworded in place and are not counted as lost.` : '';
     const items = bySource.reduce((sum, row) => sum + row.items, 0);
     const details = { items, keys: bySource.reduce((sum, row) => sum + row.keys, 0), restore_days: restoreDays, by_source: bySource, repair: 'generations', docs: DOCS };
-    if (!items) return { name: 'generation_retirements', status: 'ok', details, message: `No live generation retired items in the last ${restoreDays} day(s).` };
-    const first = bySource[0]!;
-    const preview = generationsPreviewArgv({ kind: first.kind, sourceId: first.source_id });
+    if (!items) return { name: 'generation_retirements', status: 'ok', details, message: `No live generation retired items in the last ${restoreDays} day(s).${rewordedNote}` };
+    const groups = bySource.filter(row => row.items);
+    const previews = groups.map(row => generationsPreviewArgv({ kind: row.kind, sourceId: row.source_id }).join(' '));
     return { name: 'generation_retirements', status: 'ok', details,
       message: `${items} derived item(s) were retired by ${details.keys} live generation(s) in the last ${restoreDays} day(s) `
-        + `(${bySource.map(row => `${row.source_id}/${row.kind}: ${row.items}`).join('; ')}); each is restorable until the purge hold ends. `
-        + `Preview a restore with ${preview.join(' ')} (read-only).` };
+        + `(${groups.map(row => `${row.source_id}/${row.kind}: ${row.items}`).join('; ')}); each is restorable until the purge hold ends. `
+        + `Preview a restore with ${previews.join(' ; ')} (read-only); each preview names what comes back and what would end.${rewordedNote}` };
   } catch (error) {
     return { name: 'generation_retirements', status: 'warn', details: { items: 'unknown' },
       message: `Generation retirements could not be inspected: ${error instanceof Error ? error.message : String(error)}. Health is unknown.` };
