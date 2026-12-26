@@ -798,6 +798,41 @@ export const BUILTIN_PATTERNS: readonly PatternEntry[] = [
     source_doc: 'signal-cli (AsamK/signal-cli) JSON-to-text render shape',
   },
 
+  {
+    id: 'bracket-iso-datetime',
+    origin: 'builtin',
+    // Discussion line in an email or chat digest, often a Markdown list item:
+    // `- [2026-05-15 10:30] Alice: hello` (#14432). The list marker is optional.
+    regex:
+      /^(?:[-*+]\s+)?\[(\d{4}-\d{2}-\d{2})[ T]([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\]\s+([^\s:][^:]{0,79}):\s+(.*)$/,
+    captures: {
+      date_group: 1,
+      hour_group: 2,
+      minute_group: 3,
+      speaker_group: 4,
+      text_group: 5,
+    },
+    date_source: 'inline',
+    time_format: '24h',
+    timezone_policy: 'inline_utc',
+    multi_line: true,
+    quick_reject: /^(?:[-*+]\s+)?\[\d{4}-/,
+    test_positive: [
+      '- [2026-05-15 10:30] Alice Example: hello',
+      '* [2026-05-15 11:05:09] Bob Example: with seconds',
+      '[2026-05-15 9:05] Alice Example: no list marker',
+    ],
+    test_negative: [
+      '[15/03/24, 18:37:00] Alice Example: WhatsApp shape',
+      '- [18:37] Alice Example: no date',
+      '- [2026-05-15] Alice Example: no time',
+      '- [2026-05-15 25:30] Alice Example: not a clock time',
+      '- [2026-05-15 10:30] deployed the new build',
+      '- [ ] 2026-05-15 10:30 Alice Example: task item',
+    ],
+    source_doc: 'https://github.com/garrytan/gbrain/issues/14432',
+  },
+
   // -------------------------------------------------------------------
   // TIME-ONLY patterns (date comes from frontmatter).
   // -------------------------------------------------------------------
