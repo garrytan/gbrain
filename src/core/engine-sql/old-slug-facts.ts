@@ -88,7 +88,7 @@ export async function readOldSlugs(raw: Raw, sourceId: string, slug: string, exc
 /**
  * Which of `ids` may be about another page than `target`, so none of them is ever filed on it: saved before `target`
  * took a slug another page had, or keyed by a slug (or the bare name of one) that a rename record or a page purge says
- * another page had too.
+ * another page had too. A name also answers to a page by its title or alias, so a purge of the page's own slug counts for it.
  */
 export async function readReusedSlugFacts(raw: Raw, sourceId: string, target: string, ids: ReadonlyArray<number | string>): Promise<Set<number>> {
   if (!ids.length) return new Set();
@@ -96,7 +96,7 @@ export async function readReusedSlugFacts(raw: Raw, sourceId: string, target: st
       CROSS JOIN LATERAL (SELECT ${trustedSql(nameKeyPagesSql('f.entity_slug'))} || f.entity_slug AS slugs) named
       WHERE f.source_id = ${sourceId} AND f.id = ANY(${ids.map(Number)}::bigint[]) AND (${SAVED_BEFORE_PAGE_TOOK_SLUG}
         OR f.entity_slug <> p.slug AND (EXISTS (SELECT 1 FROM ${RENAME_RECORDS} r WHERE r.source_id = f.source_id AND r.new_slug <> p.slug AND r.old_slug = ANY(named.slugs))
-          OR EXISTS (SELECT 1 FROM page_purges g WHERE g.source_id = f.source_id AND g.slug = ANY(named.slugs))))`);
+          OR EXISTS (SELECT 1 FROM page_purges g WHERE g.source_id = f.source_id AND (g.slug = ANY(named.slugs) OR strpos(f.entity_slug, '/') = 0 AND g.slug = p.slug))))`);
   const rows = await withRenameTables(() => raw.executeRaw<{ id: number | string }>(read.text, read.params));
   return new Set(rows.map(r => Number(r.id)));
 }
