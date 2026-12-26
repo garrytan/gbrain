@@ -24,7 +24,7 @@ import { forwardWholeOperation } from '../rust-engine/owner-ipc/whole-op.ts';
 import { snapshotStore, type SnapshotStatus } from '../rust-engine/store-snapshot.ts';
 import { openRustStore, verifyStoreDir, type StoreSnapshotManifest, type StoreVerifyReport } from '../rust-engine/store.ts';
 import type { RestoreCensus } from '../rust-engine/restore-types.ts';
-import { PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeRecord, replayState, lacksOnlyMarker, startPurgeRecord, type PurgeMirrorIntent, type PurgeMirrorLine, type PurgeReplayResult, type ReplayRecord } from '../belief/purge-mirror.ts';
+import { namesPurge, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeRecord, replayState, lacksOnlyMarker, startPurgeRecord, type PurgeMirrorIntent, type PurgeMirrorLine, type PurgeReplayResult, type ReplayRecord } from '../belief/purge-mirror.ts';
 import { validateSharedSkillRestoreMode, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { hashFile, readBackupArchive, readBackupManifest, writeBackupArchive, type ArchiveManifest } from './archive.ts';
 import { protectNewBackupPath } from './private-path.ts';
@@ -271,7 +271,8 @@ export function readMirrorForRestore(path: string): MirrorRead {
     const named = (v: unknown): boolean => typeof v === 'string' && v.length > 0;
     const whole = lines.every(l => l && typeof l === 'object' && named(l.request)
       && ((l.kind === 'committed' && intents.has(l.request)) || (l.kind === 'intent' && named((l as PurgeMirrorIntent).source_id) && named((l as PurgeMirrorIntent).source_incarnation))));
-    return whole ? { state: 'ok', lines } : { state: 'corrupt' };
+    const back = readPurgeRecord(path).taken_back;
+    return whole ? { state: 'ok', lines: back ? lines.filter(l => !back.includes(l.request)) : lines } : { state: 'corrupt' };
   } catch { return { state: 'corrupt' }; }
 }
 
@@ -363,7 +364,7 @@ export async function restoreRustBackup(options: { archive: string; into: string
     // Purges, by request id: a committed purge the snapshot lacks would come back (F2).
     const mirrorPath = options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE);
     const mirror = readMirrorForRestore(mirrorPath), kept = readPurgeRecord(mirrorPath), { lost, state: mirrorState } = kept;
-    const unmarked = kept.last === undefined && kept.lines.some(l => l.kind === 'intent'), confirmed = unmarked && options.recordConfirmed === true && lacksOnlyMarker(kept), gap = kept.gap === true;
+    const unmarked = kept.last === undefined && namesPurge(kept), confirmed = unmarked && options.recordConfirmed === true && lacksOnlyMarker(kept), gap = kept.gap === true;
     // Phase 2: one writable open for the census and the quarantine. The quarantine moves the generation once; a kept source setting or a removed acting one moves it again.
     const store = await openRustStore(addon, dbPath);
     const settingNotices: string[] = [];

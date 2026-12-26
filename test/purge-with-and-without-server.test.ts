@@ -141,7 +141,26 @@ describe.each(testBackends())('purges with and without a server (%s)', kind => {
     const same = (all: string[], worker: boolean) => all.map(s => JSON.parse(waits(worker).reduce((t, w, i) => t.replaceAll(w, i ? '"worker":null' : '<who does the queued work>'), s)) as unknown);
     // Only the process that ran a page purge still has its claims, so only that one's full store list searched other pages for them.
     const replayed = (steps: unknown[]) => (steps as Array<{ step: string; stdout: Outcome }>).map(s => s.step === 'the same page purge again' ? { ...s, stdout: { ...s.stdout, receipt: null, purge: null } } : s);
-    expect(replayed(same(servedText, true))).toEqual(replayed(same(aloneText, false)));
+    // With a server running, either the command or the server may do the queued page purge. A receipt the server built
+    // has no claims, so its store list names the tables in inventory order, leaves out the probes the claims feed, and
+    // says `source_prose` was not probed. That list is the one field allowed to differ; the stores named may differ by
+    // that entry alone, and everything else in every answer (exit code, what is left, wording) still matches.
+    type PurgeStores = Array<{ store: string; status: string; reason?: string }>;
+    const unprobed = { store: 'source_prose', status: 'unverified', reason: 'prose_probe_unavailable', detail: "The receipt was built by another process than the purge, so other pages were not searched for the purged page's claims." };
+    const withoutStores = (steps: unknown[]) => (steps as Array<{ step: string; stdout: Outcome }>).map(s => ['page purge', 'page purge after a plain delete'].includes(s.step)
+      ? { ...s, stdout: { ...s.stdout, receipt: { ...(s.stdout.receipt as Outcome), stores: null } } } : s);
+    expect(replayed(withoutStores(same(servedText, true)))).toEqual(replayed(withoutStores(same(aloneText, false))));
+    const storesOf = (steps: unknown[], step: string) => ((steps as Array<{ step: string; stdout: Outcome }>).find(s => s.step === step)!.stdout.receipt as { stores: PurgeStores }).stores;
+    for (const step of ['page purge', 'page purge after a plain delete']) {
+      const [mine, theirs] = [storesOf(same(aloneText, false), step), storesOf(same(servedText, true), step)];
+      const unprobedOf = (stores: PurgeStores) => stores.filter(e => e.store === 'source_prose' && e.reason === 'prose_probe_unavailable');
+      // A receipt the command built has its claims: both lists are compared in full.
+      if (!unprobedOf(theirs).length) { expect(theirs).toEqual(mine); continue; }
+      expect(unprobedOf(theirs)).toEqual([unprobed]);
+      const names = (stores: PurgeStores) => [...new Set(stores.filter(e => e.store !== 'source_prose').map(e => e.store))].sort();
+      expect(names(theirs)).toEqual(names(mine));
+      expect(theirs.filter(e => e.status === 'incomplete')).toEqual([]);
+    }
   }, 600_000);
 
   test.each([['without', false], ['with', true]] as const)('where Git durability is on, a page purge %s a server leaves the last commit clean, and otherwise the command it prints finishes it', async (_name, server) => {

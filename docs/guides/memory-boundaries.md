@@ -787,7 +787,8 @@ retention purges and restore-time page-purge replays scrub derived facts the
 same way. It records the page's content hash and the hash of every saved
 version, so the same content or an older version of it is refused under any slug
 until `gbrain pages unpurge <slug>` (which also clears the purge request's
-`needs_rederive` marks on facts); `gbrain pages purges list` shows the
+`needs_rederive` marks on facts, and takes the purge back in the purge record,
+so a restore from an older backup no longer deletes the page); `gbrain pages purges list` shows the
 tombstones, and `gbrain forget --purge --status --request-id <id>` also accepts
 a page-purge request id. An edited file imports normally. Its response carries
 the same store-by-store `receipt` as a fact purge, naming other pages whose

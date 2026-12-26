@@ -1135,6 +1135,7 @@ test/purge-fact-unseen-and-restored.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts
 test/purge-keeps-own-lines-13031.test.ts
+test/purge-keeps-restored-file.test.ts
 test/purge-mirror-fact-replay-12501.test.ts
 test/purge-missing-cache-6911.test.ts
 test/purge-name-stores-9068.test.ts
@@ -1152,6 +1153,7 @@ test/purge-root-metafile-7613.test.ts
 test/purge-scrub-followups-9068.test.ts
 test/purge-slug-stores-9146.test.ts
 test/purge-sync-tombstone-hold-7130.test.ts
+test/purge-taken-back.test.ts
 test/purge-unmanaged-redacts-managed-journal.test.ts
 test/purge-unproven-automation.test.ts
 test/purge-with-and-without-server.test.ts
