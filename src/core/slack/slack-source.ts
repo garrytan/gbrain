@@ -243,7 +243,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
    */
   const makeChannelPrivate = async (channelId: string) => {
     // A day hidden because Slack no longer has it can still be read and restored for 72 hours, so it takes the mark too.
-    await maintenanceTransaction(engine, tx => tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private"}'::jsonb
+    if (!managed) await maintenanceTransaction(engine, tx => tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private"}'::jsonb
       WHERE source_id=$1 AND deleted_at IS NOT NULL AND frontmatter->>'slack_channel_id'=$2 AND COALESCE(frontmatter->>'visibility','') <> 'private'`, [sourceId, channelId]));
     const rows = await engine.executeRaw<{ day: string }>(
       `SELECT DISTINCT frontmatter->>'date' AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'slack_channel_id'=$2
