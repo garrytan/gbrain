@@ -29,9 +29,17 @@ pub fn revision(file: &str) -> String {
         .collect()
 }
 
+/// Some editors begin a file with it. It belongs to no line.
+pub(crate) const BOM: char = '\u{feff}';
+
 /// Where the text below the page's fields begins.
 pub(crate) fn body(file: &str) -> usize {
-    gbrain_pages::fields(file).map_or(0, |f| f.body)
+    let mark = if file.starts_with(BOM) {
+        BOM.len_utf8()
+    } else {
+        0
+    };
+    gbrain_pages::fields(file).map_or(mark, |f| f.body)
 }
 
 /// What a file says about who may read it.
@@ -94,7 +102,8 @@ pub fn with_mark(is_private: bool, new: &str) -> Result<String> {
 fn with_field(file: &str, name: &str, value: &str) -> String {
     let nl = if file.contains("\r\n") { "\r\n" } else { "\n" };
     let Some(gbrain_pages::Fields { json, at, .. }) = gbrain_pages::fields(file) else {
-        return format!("---{nl}{name}: {value}{nl}---{nl}{nl}{file}");
+        let (mark, text) = file.split_at(body(file));
+        return format!("{mark}---{nl}{name}: {value}{nl}---{nl}{nl}{text}");
     };
     if json {
         return file.into();

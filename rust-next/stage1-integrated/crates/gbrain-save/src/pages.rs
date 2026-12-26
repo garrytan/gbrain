@@ -385,10 +385,14 @@ impl Ask<'_> {
 
     pub fn restore_page(&self) -> Result<Value> {
         let slug = self.slug()?;
-        self.save(|| {
+        let make = || {
             let source = self.target()?;
             if self.page_called(&source, &slug)?.is_some() {
-                return refuse("invalid_params", format!("{slug} isn't deleted. Nothing was changed."), "Read it with get_page.");
+                return refuse(
+                    "invalid_params",
+                    format!("{slug} isn't deleted. Nothing was changed."),
+                    "Read it with get_page.",
+                );
             }
             let Some((path, text, was_private)) = self.deleted(&slug, &source)? else {
                 return not_there(&slug);
@@ -396,7 +400,20 @@ impl Ask<'_> {
             let text = with_mark(was_private, &text)?;
             let is_private = !is_open(&text);
             let answer = json!({ "slug": slug, "status": "restored", "revision": revision(&self.seen(&source, &text)), "noop": false, "visibility": self.visibility(&source, is_private) });
-            Ok(Plan { source, files: vec![File { path, bytes: Some(Bytes(text.into_bytes())), base: Base::Nothing, from: None }], is_private, answer })
+            Ok(Plan {
+                source,
+                files: vec![File {
+                    path,
+                    bytes: Some(Bytes(text.into_bytes())),
+                    base: Base::Nothing,
+                    from: None,
+                }],
+                is_private,
+                answer,
+            })
+        };
+        self.save_with(make, |source, save, answer, check| {
+            self.host.restore(source, save, answer, check)
         })
     }
 

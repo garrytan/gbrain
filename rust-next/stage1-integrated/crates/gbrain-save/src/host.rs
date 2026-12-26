@@ -97,6 +97,15 @@ impl Host<'_> {
     ) -> Result<Known> {
         checked(check, |ask| self.brain.save(source, save, answer, ask))
     }
+    pub(crate) fn restore(
+        &self,
+        source: &str,
+        save: Save,
+        answer: Value,
+        check: &Check,
+    ) -> Result<Known> {
+        checked(check, |ask| self.brain.restore(source, save, answer, ask))
+    }
     pub(crate) fn purge(
         &self,
         source: &str,
