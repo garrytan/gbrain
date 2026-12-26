@@ -12852,6 +12852,9 @@ var init_content_sanity = __esm(() => {
 // src/core/skillpack/harvest-lint.ts
 import { existsSync as existsSync9, readFileSync as readFileSync8 } from "fs";
 function loadPatterns(patternsPath) {
+  return compilePatterns2(patternsPath, DEFAULT_PRIVATE_PATTERNS);
+}
+function compilePatterns2(patternsPath, defaults) {
   const lines = [];
   if (patternsPath && existsSync9(patternsPath)) {
     const raw = readFileSync8(patternsPath, "utf-8");
@@ -12865,7 +12868,7 @@ function loadPatterns(patternsPath) {
       lines.push(trimmed);
     }
   }
-  lines.push(...DEFAULT_PRIVATE_PATTERNS);
+  lines.push(...defaults);
   return lines.map((line) => {
     try {
       return { regex: new RegExp(line, "g"), source: line };
@@ -14124,9 +14127,6 @@ var init_types3 = __esm(() => {
 // src/core/transcripts/render.ts
 function defaultUserPatternsPath() {
   return gbrainPath("harvest-private-patterns.txt");
-}
-function loadImportRedactionPatterns(userPatternsPath) {
-  return loadPatterns(userPatternsPath ?? defaultUserPatternsPath()).filter((p) => !p.source.includes("(?:^|\\s)#"));
 }
 var PART_TARGET_BYTES, IMPERATIVE_RES;
 var init_render = __esm(() => {
@@ -23992,7 +23992,7 @@ function loadSensitivityConfig(opts = {}) {
   const blocklistRe = compileBlocklist(opts.blocklist ?? process.env.AGENT_VOICE_PII_BLOCKLIST);
   let patterns;
   try {
-    patterns = loadImportRedactionPatterns(opts.userPatternsPath);
+    patterns = loadPatterns(opts.userPatternsPath ?? defaultUserPatternsPath()).filter((p) => !p.source.includes("(?:^|\\s)#"));
   } catch (err) {
     throw new SensitivityScanConfigError(`Operator pattern file failed to load: ${err.message}`, { cause: err });
   }
@@ -24050,6 +24050,7 @@ var SensitivityScanConfigError, PATH_SHAPE_RES;
 var init_sensitivity_scan = __esm(() => {
   init_eval_capture_scrub();
   init_secret_scan();
+  init_harvest_lint();
   init_render();
   SensitivityScanConfigError = class SensitivityScanConfigError extends Error {
     constructor(message, options) {
