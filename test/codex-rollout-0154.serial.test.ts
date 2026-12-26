@@ -135,6 +135,15 @@ describe('#5163 hook lane: the SessionEnd parser keeps the typed turn', () => {
     expect(parseCodexHookTranscript(both).turns.map((t) => t.text)).toEqual(['one', 'two']);
   });
 
+  test('the same words typed again after an interrupted turn stay, whichever shape records them', async () => {
+    const aborted = JSON.stringify({ type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted' } });
+    for (const [name, first, second] of [['old-new', legacyUser, userMessageItem], ['new-old', userMessageItem, legacyUser], ['old-old', legacyUser, legacyUser], ['new-new', userMessageItem, userMessageItem]] as const) {
+      const p = writeRollout(`again-${name}.jsonl`, [meta, first('retry'), aborted, second('retry'), assistant('done')]);
+      expect(parseCodexHookTranscript(p).turns.map((t) => t.text)).toEqual(['retry', 'retry', 'done']);
+      expect((await drain(codexAdapter.parse(p))).sessions[0]!.messages.map((m) => m.text)).toEqual(['retry', 'retry', 'done']);
+    }
+  });
+
   test('session-end banks a corpus file with the user turn', async () => {
     const codexHome = join(tmp, 'codex');
     process.env.CODEX_HOME = codexHome;

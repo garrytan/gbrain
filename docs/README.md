@@ -24,15 +24,15 @@ Use this map to find the right doc in one jump. Start with the track that matche
 ## 3. Operators
 
 1. [Live sync](guides/live-sync.md) and [shared-checkout Git rules](guides/shared-checkout-git.md) — safe multi-agent commits, [git-canonical sources](guides/git-canonical.md), and [sync unblock runbook](guides/sync-unblock-runbook.md).
-2. [Health checks](GBRAIN_VERIFY.md), [troubleshooting](guides/troubleshooting.md), [repair guide](guides/repair.md), [credential vault](guides/credential-vault.md), and [error codes](guides/error-codes.md).
-3. [Search modes](guides/search-modes.md), [evidence delivery](evidence-delivery.md), [conversation archive](guides/conversation-archive.md), [chat connectors](guides/chat-connectors.md), and [published works catalog](guides/published-works.md).
+2. [Health checks](GBRAIN_VERIFY.md), [troubleshooting](guides/troubleshooting.md), [repair guide](guides/repair.md), [credential vault](guides/credential-vault.md), [encrypted credentials](guides/credential-custody.md), and [error codes](guides/error-codes.md).
+3. [Search modes](guides/search-modes.md), [who knows about a topic](guides/whoknows.md), [evidence delivery](evidence-delivery.md), [conversation archive](guides/conversation-archive.md), [chat connectors](guides/chat-connectors.md), and [published works catalog](guides/published-works.md).
 4. [Schemas and page anatomy](guides/page-anatomy.md) — [recommended schema](GBRAIN_RECOMMENDED_SCHEMA.md), [schema authoring tutorial](schema-author-tutorial.md), and [access designations](guides/access-designations.md).
 5. [Operations runbooks](operations/spend-controls.md) — [pooled Postgres operations](guides/pooled-postgres-operations.md), [spend controls](operations/spend-controls.md), [local usage ledger](guides/usage-ledger.md), [backups](operations/backup-check.md), [cron scheduling](guides/cron-schedule.md), [stability policy](STABILITY.md), and [upgrades](UPGRADING_DOWNSTREAM_AGENTS.md).
 6. [AI providers](ai-providers/google.md) — [Google](ai-providers/google.md), [Claude CLI](ai-providers/claude-cli.md), [local reranker](ai-providers/llama-server-reranker.md), and [TypeSafe / System One](ai-providers/typesafe.md).
 
 ## 4. Contributors
 
-1. [Contributing guide](../CONTRIBUTING.md) and [repository orientation](../CLAUDE.md) — where changes go, invariants, and ship rules.
+1. [Contributing guide](../CONTRIBUTING.md) and [agent rules](../AGENTS.md) — build, test, land, and the data-protection invariants.
 2. [Key files index](architecture/KEY_FILES.md) — subsystem-by-subsystem map of `src/`, plus [retrieval](architecture/RETRIEVAL.md), [system of record](architecture/system-of-record.md), [thin client](architecture/thin-client.md), and the [Rust engine roadmap](architecture/rust-roadmap.md).
 3. [Testing guide](TESTING.md) — unit, serial, slow, and E2E tiers, [CI guards](ci-guards.md), [CI event parity](ci-event-parity.md), and [CI red runbook](ci-red-runbook.md).
 4. [Releasing guide](RELEASING.md) — changelog fragments, direct landing, and the stable channel.

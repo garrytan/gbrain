@@ -101,6 +101,29 @@ export async function sealWithId(engine: BrainEngine, input: { id: string; sourc
   return winner && winner.id !== input.id ? { kind: 'duplicate', existing: winner.id } : { kind: 'exists' };
 }
 
+/** Can this host read every original the page refers to? */
+export async function pageOriginalsReadable(engine: BrainEngine, pageId: number): Promise<boolean> {
+  const rows = await engine.executeRaw<{ key_id: string }>('SELECT DISTINCT s.key_id FROM secret_store s JOIN secret_store_occurrence o ON o.entry_id=s.id WHERE o.page_id=$1', [pageId]);
+  return rows.every(row => keyById(row.key_id) !== null);
+}
+
+/**
+ * Takes the originals a page refers to into another source, under the same ids. The source is part of what a ciphertext
+ * authenticates, so each one is opened and sealed again with the key it has; changing the column alone would lose it.
+ */
+export async function resealPageOriginals(tx: BrainEngine, pageId: number, to: string): Promise<void> {
+  const rows = await tx.executeRaw<EntryRow>(`SELECT id,source_id,rule,ciphertext,nonce,tag,key_id,key_host,value_mac,status,created_at::text AS created_at FROM secret_store s
+    WHERE s.source_id<>$2 AND EXISTS (SELECT 1 FROM secret_store_occurrence o WHERE o.entry_id=s.id AND o.page_id=$1) ORDER BY s.id FOR UPDATE`, [pageId, to]);
+  for (const row of rows) {
+    const value = openEntry(row), nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', keyById(row.key_id)!, nonce, { authTagLength: 16 });
+    cipher.setAAD(aad(row.id, to, row.rule));
+    const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+    await tx.executeRaw('UPDATE secret_store SET source_id=$2, ciphertext=$3, nonce=$4, tag=$5, updated_at=now() WHERE id=$1',
+      [row.id, to, ciphertext.toString('base64'), nonce.toString('base64'), cipher.getAuthTag().toString('base64')]);
+  }
+}
+
 export interface OccurrenceInput {
   entryId: string; sourceId: string; pageId?: number | null; slug?: string | null; field: string; origin: OccurrenceOrigin;
   commit?: string | null; path?: string | null; line?: number | null; preFieldSha256?: string | null; createdBy?: string;

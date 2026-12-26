@@ -220,7 +220,8 @@ export interface PageOutline {
   next_from_index?: number;
 }
 
-export const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/;
+/** ATX heading: level, text. Closing hashes count only after a space or tab, so `## C#` is "C#" and `## C ##` is "C" (#13234). */
+export const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]*(?<=[ \t])#+)?[ \t]*$/;
 export const FENCE = /^ {0,3}(```|~~~)/;
 const DATE = /\b((?:19|20)\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g;
 

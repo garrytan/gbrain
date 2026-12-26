@@ -23,6 +23,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { connectorSourceKey } from './config-keys.ts';
+import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { HOLD_BACKOFF_MS, HOLD_DAILY_MS } from './item-holds.ts';
 import type { ConnectorProviderName, ConversationStub } from './types.ts';
 
@@ -43,7 +44,7 @@ export interface FailedEntry {
 }
 
 /** The conversation came without what its tools returned, so it can't be checked for text from a reference library. */
-export const TOOL_RESULTS_MISSING = 'tool_results_missing';
+export { TOOL_RESULTS_MISSING };
 
 export type FailedLedger = Record<string, FailedEntry>;
 

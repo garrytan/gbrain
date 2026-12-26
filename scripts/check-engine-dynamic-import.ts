@@ -2,6 +2,7 @@
 
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
+import { shownLine } from './lib/check-shown.ts';
 
 /** `ts.getTokenAtPosition` is exported at runtime but absent from typescript's public declarations. */
 const tsInternal = ts as typeof ts & { getTokenAtPosition(sourceFile: ts.SourceFile, position: number): ts.Node };
@@ -85,6 +86,7 @@ if (violations.length > 0) {
   console.error('Prefer a static top-level import. If lazy loading is load-bearing,');
   console.error("append 'engine-dynamic-import-ok' to that exact line and document");
   console.error('the startup or soft-failure boundary that requires it.');
+  if (readErrors.length === 0) console.error(shownLine('use a static import or add the engine-dynamic-import-ok marker with its reason, then bun run check:engine-dynamic-import'));
   process.exit(1);
 }
 

@@ -3,7 +3,7 @@ import type { GBrainConfig } from '../config.ts';
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { RegistryCode } from '../error-registry.ts';
-import { isValidHolder, parseTakesFence, upsertTakeRow, supersedeRow, type ParsedTake, type TakeQuality } from '../takes-fence.ts';
+import { isValidHolder, normalizeWeightForStorage, parseTakesFence, upsertTakeRow, supersedeRow, type ParsedTake, type TakeQuality } from '../takes-fence.ts';
 import { takesPreparation as edit, TakesWriteError } from '../takes-write.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { preparePageMutation } from './page-prepare.ts';
@@ -68,6 +68,58 @@ function validHolder(raw: string, row: WriteRequest): string {
   if (isValidHolder(holder)) return holder;
   throw takesRefusal('invalid_params', 'holder must be world | brain | people/<slug> | companies/<slug> (a legacy bare slug is accepted).', row,
     `Its holder is not a value the takes fence can carry; pass holder as world, brain, people/<slug> or companies/<slug>.`);
+}
+
+/**
+ * #12355: a grade can be stored only in the database (unmanaged grade_takes writes it that way), so the page's takes
+ * section says nothing about it. The stored row decides whether a take can still change; `lock` holds it until the write commits.
+ * A remote caller hears only that the take can't be changed: whether it may read the stored take, or its grade, isn't known here.
+ */
+async function refuseStoredGrade(db: BrainEngine, row: WriteRequest, pageId: number, target: ParsedTake, lock = false): Promise<void> {
+  const [stored] = await db.executeRaw<{ claim: string; graded: boolean }>(`SELECT claim, (resolved_at IS NOT NULL OR resolved_quality IS NOT NULL) AS graded
+    FROM takes WHERE page_id=$1 AND row_num=$2${lock ? ' FOR UPDATE' : ''}`, [pageId, target.rowNum]);
+  if (!stored?.graded) return;
+  if (row.authority.remote) throw takesRefusal('invalid_params', `Take #${target.rowNum} on ${row.slug} can't be changed or removed from here. Nothing was written.`, row,
+    'To record a new view, add it as its own take with takes_add. For anything else, ask the owner to check the takes on this page on the brain host.');
+  const change = stored.claim === target.claim ? 'Add a new view as its own take with takes_add.'
+    : `The page's row #${target.rowNum} no longer says what was graded: add the new claim as its own take with takes_add, and put the graded text back in that row.`;
+  throw takesRefusal('invalid_params', `Resolved takes are immutable. Take #${target.rowNum} on ${row.slug} has a grade stored in the database that the page does not show. ${change}`, row, change);
+}
+
+/**
+ * Of the other rows on a page whose takes section this write tidies, those with a stored grade, locked until it commits:
+ * they keep what is stored. One that states another claim or probability stops the write, also when the tidying didn't
+ * touch it: a section no parser accepts can't be edited, and once it is tidy the next edit of the page drops the grade.
+ * A remote caller hears nothing about the take, which it may not be allowed to read.
+ */
+async function keepGradedRows(tx: BrainEngine, row: WriteRequest, pageId: number, others: readonly ParsedTake[]): Promise<Set<number>> {
+  if (!others.length) return new Set();
+  const stored = (await tx.executeRaw<{ row_num: number; claim: string; weight: number; graded: boolean }>(`SELECT row_num, claim, weight,
+    (resolved_at IS NOT NULL OR resolved_quality IS NOT NULL) AS graded FROM takes WHERE page_id=$1 AND row_num=ANY($2::int[]) ORDER BY id FOR UPDATE`, [pageId, others.map(t => t.rowNum)])).filter(t => t.graded);
+  for (const graded of stored) {
+    const shown = others.find(t => t.rowNum === Number(graded.row_num))!;
+    if (shown.claim === graded.claim && Math.abs(normalizeWeightForStorage(shown.weight).weight - Number(graded.weight)) < 1e-4) continue;
+    if (row.authority.remote) throw takesRefusal('invalid_params', `The takes section of ${row.slug} needs a repair on the brain host before this change. Nothing was written.`, row,
+      'Do not retry. Ask the owner to check the takes on this page.');
+    throw takesRefusal('invalid_params', `Take #${shown.rowNum} on ${row.slug} has a grade stored in the database, and its row on the page no longer says what was graded. Nothing was written. `
+      + `Put the graded text and weight back in that row (gbrain takes ${row.slug} lists them) and add the new claim as its own take, then try again.`, row, 'This write also tidies the takes section, and the next edit of the page would then drop that grade.');
+  }
+  return new Set(stored.map(t => Number(t.row_num)));
+}
+
+/** `calibration --undo-wave` on the brain host sends takes_resolve with the wave to clear: the grade it wrote goes, the take stays. */
+function undoneWave(row: WriteRequest): string | undefined {
+  const wave = row.intent?.undo_wave;
+  return row.operation === 'takes_resolve' && row.authority.remote === false && typeof wave === 'string' ? wave : undefined;
+}
+
+/** Clears a grade `by` stored for this take, and marks its verdicts from `wave` as not applied, in the transaction that takes the grade off the page. */
+async function clearWaveGrade(tx: BrainEngine, row: WriteRequest, pageId: number, rowNum: number, wave: string): Promise<void> {
+  const cleared = await tx.executeRaw(`WITH cleared AS (UPDATE takes SET resolved_at=NULL,resolved_quality=NULL,resolved_outcome=NULL,resolved_source=NULL,
+      resolved_value=NULL,resolved_unit=NULL,resolved_by=NULL WHERE page_id=$1 AND row_num=$2 AND resolved_by=$3 RETURNING id),
+    unapplied AS (UPDATE take_grade_cache SET applied=false WHERE wave_version=$4 AND applied AND take_id IN (SELECT id FROM cleared))
+    SELECT id FROM cleared`, [pageId, rowNum, row.intent?.resolved_by, wave]);
+  if (!cleared.length) throw takesRefusal('revision_conflict', `Take row #${rowNum} on ${row.slug} no longer has the grade to undo.`, row, 'Its grade was changed or removed after this request read it.');
 }
 
 function fail(error: unknown): never {
@@ -155,6 +207,7 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
   let result: Record<string, unknown>;
   let oldRow: number | undefined;
   let removedRow: number | undefined;
+  let removedTake: { id: number; claim: string } | undefined;
   // #5575: the takes write's declared tier (ENG-18) for the guarded supersession and the write gate.
   const trust = declared ?? requestChannelTrust(row) ?? { tier: 'unknown' as const, origin: null };
   let contestedOld: { id: number; tier: string } | undefined;
@@ -162,6 +215,8 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
   let acceptedRemoval: number | null = null;
   // W9F item 4: a new row number never seen on this page, fence rows (reservations included) and stored rows alike.
   let allocated: number | undefined;
+  let changedTake: ParsedTake | undefined;
+  const undoWave = undoneWave(row);
   const nextRow = async () => nextFreeRowNum({ compiled_truth: body, timeline: '' },
     await storedFenceRows(engine, row.source_id, row.slug, snapshot.page.id));
   if (row.operation === 'takes_add') {
@@ -179,21 +234,30 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
     const number=Number(p.row_num);
     const target=edit.findFenceRow(parsed.takes,number,holders,row.slug);
     requiredHolders.add(target.holder);
-    if (target.resolvedAt) throw new TakesWriteError('already_resolved','Resolved takes are immutable.');
+    if ((target.resolvedAt || target.resolvedQuality) && !(undoWave && target.resolvedBy===p.resolved_by)) throw new TakesWriteError('already_resolved','Resolved takes are immutable.');
+    if (!undoWave) changedTake=target;
+    if (row.operation!=='takes_remove' && !undoWave) await refuseStoredGrade(engine,row,snapshot.page.id,target);
     if (row.operation==='takes_remove') {
+      const [stored]=await engine.executeRaw<{id:number;claim:string;trust_tier:string}>('SELECT id,claim,trust_tier FROM takes WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,number]);
+      // The owner who confirmed this take's `forget` proposal decided to remove this exact take, graded or not.
+      acceptedRemoval=stored ? await ownerAcceptedRemoval(engine,row,Number(stored.id)) : null;
+      if (acceptedRemoval===null) await refuseStoredGrade(engine,row,snapshot.page.id,target);
       const citing=parsed.takes.find(t=>t.rowNum!==number && Number(t.source?.match(/superseded by #(\d+)/)?.[1])===number);
       if (citing) throw takesRefusal('invalid_params',`Row #${number} replaces row #${citing.rowNum}.`,row,
         `Row #${citing.rowNum} on ${row.slug} cites row #${number} as "superseded by #${number}"; remove row #${citing.rowNum} first, or keep both.`);
-      const [stored]=await engine.executeRaw<{id:number;claim:string;trust_tier:string}>('SELECT id,claim,trust_tier FROM takes WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,number]);
       if (stored && stored.claim!==target.claim) throw takesRefusal('invalid_params',`Row #${number}'s database copy disagrees with the page's takes fence; run gbrain takes rebuild ${row.slug} --source-id ${row.source_id} first.`,row,
         `Rebuild the page's takes index from its fence first with gbrain takes rebuild ${row.slug} --source-id ${row.source_id}, check the row, then remove it again.`);
       // W1 #6783 §12 (a): a lower-tier writer never removes a more trusted take; a `forget` proposal asks the owner.
-      acceptedRemoval=stored ? await ownerAcceptedRemoval(engine,row,Number(stored.id)) : null;
       if (stored && acceptedRemoval===null && supersessionGuarded(trust.tier,stored.trust_tier)) throw await takeRemovalRequiresOwner(engine,row,
         {id:Number(stored.id),tier:storedTrustTier(stored.trust_tier),rowNum:number},trust.tier);
       removedRow=number;
+      removedTake=stored;
       next=edit.replaceFence(body,parsed.takes.filter(t=>t.rowNum!==number),[number]);
       result={slug:row.slug,row_num:number,removed:true};
+    } else if (undoWave) {
+      const { resolvedAt, resolvedQuality, resolvedOutcome, resolvedEvidence, resolvedValue, resolvedUnit, resolvedBy, ...ungraded }=target;
+      if (resolvedAt || resolvedQuality) next=edit.replaceFence(body,parsed.takes.map(t=>t.rowNum===number?ungraded:t));
+      result={slug:row.slug,row_num:number,undone:true};
     } else if (!target.active) throw new TakesWriteError('row_inactive','The take was superseded.');
     else if (row.operation==='takes_supersede') {
       if (typeof p.claim!=='string' || !p.claim.trim()) throw takesRefusal('invalid_params','claim is required.',row,
@@ -254,13 +318,23 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
     input: gateInput(trust, row.id), cfg: await loadWriteGateConfig(engine) }) : null;
   if (gate?.action === 'reject') throw writeGateRejectedError(gate.assessment);
   if (gate?.action === 'hold') return { observedRevision: snapshot.revision, noop: true, apply: async tx => heldOutcome(gate.assessment, (await recordWriteGateHold(tx, gate.hold!)).holdId) };
-  // Rows Tier 1 rewrote are re-indexed with the row this write changes.
-  const normalizedRows=new Set((target?.fixes ?? []).filter(f=>f.fence==='takes' && f.row!==null).map(f=>f.row!));
-  if (normalizedRows.size) changed=[...changed,...parseTakesFence(next).takes.filter(t=>normalizedRows.has(t.rowNum) && !changed.some(c=>c.rowNum===t.rowNum))];
+  // Rows Tier 1 rewrote are re-indexed with the row this write changes, except one with a stored grade: it keeps what was graded.
+  const takesFixes=(target?.fixes ?? []).filter(f=>f.fence==='takes');
+  const normalizedRows=new Set(takesFixes.map(f=>f.row));
+  const others=takesFixes.length?republished.takes.filter(t=>!changed.some(c=>c.rowNum===t.rowNum)):[];
+  const reindexed=others.filter(t=>normalizedRows.has(t.rowNum));
+  let graded=new Set<number>();
   for (const holder of requiredHolders) await authorizeTakeHolder(engine,row.authority,holder);
   const prepared=await preparePageMutation(engine,row,config,{content:next,expectedRevision:snapshot.revision});
   return {...prepared,validate:async tx=>{
     await prepared.validate?.(tx);
+    if (changedTake && acceptedRemoval===null) await refuseStoredGrade(tx,row,snapshot.page.id,changedTake,true);
+    graded=await keepGradedRows(tx,row,snapshot.page.id,others);
+    if (removedTake) {
+      const [now]=await tx.executeRaw<{id:number;claim:string}>('SELECT id,claim FROM takes WHERE page_id=$1 AND row_num=$2 FOR UPDATE',[snapshot.page.id,removedRow]);
+      if (now && (Number(now.id)!==Number(removedTake.id) || now.claim!==removedTake.claim)) throw takesRefusal('revision_conflict',`Take row #${removedRow} on ${row.slug} was replaced while this removal was prepared.`,row,
+        `Row #${removedRow} on ${row.slug} is no longer the take this request read; check it before removing it.`);
+    }
     if (allocated!==undefined && (await tx.executeRaw('SELECT 1 FROM takes WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,allocated])).length) {
       throw takesRefusal('revision_conflict',`Take row #${allocated} was recorded on ${row.slug} while this write was prepared.`,row,
         `Another writer recorded take row #${allocated} on ${row.slug} after this request read the page.`);
@@ -271,13 +345,14 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
       WHERE id=$1::uuid`, [row.id, JSON.stringify([...requiredHolders].sort())]);
   },apply:async tx=>{
     const outcome=await prepared.apply(tx);
+    if (undoWave) await clearWaveGrade(tx,row,snapshot.page.id,Number(p.row_num),undoWave);
     if (!prepared.noop) {
-      const batch:TakeBatchInput[]=changed.map(t=>edit.toBatchInput(snapshot.page.id,t,
+      const batch:TakeBatchInput[]=[...changed,...reindexed.filter(t=>!graded.has(t.rowNum))].map(t=>edit.toBatchInput(snapshot.page.id,t,
         t.rowNum===oldRow?Number(result.new_row):null));
       if (batch.length) await tx.addTakesBatch(batch);
       if (removedRow!==undefined) await tx.executeRaw('DELETE FROM takes WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,removedRow]);
       if (acceptedRemoval!==null && !await transitionTrustProposal(tx,acceptedRemoval,'pending','accepted')) throw new Error(`trust proposal tp${acceptedRemoval} is no longer pending`);
-      if (row.operation==='takes_resolve') {
+      if (row.operation==='takes_resolve' && !undoWave) {
         const t=changed[0];
         await tx.resolveTake(snapshot.page.id,t.rowNum,{quality:t.resolvedQuality!,outcome:t.resolvedOutcome,
           value:t.resolvedValue,unit:t.resolvedUnit,source:t.resolvedEvidence,resolvedBy:t.resolvedBy!});

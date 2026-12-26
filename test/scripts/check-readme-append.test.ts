@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, utimesSync, wri
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lineCount, main, README_EDIT_MARKER } from '../../scripts/check-readme-append.ts';
-import { withShallowFetchLock } from '../../scripts/lib/git-merge-base.ts';
+import { resolveMergeBase, withShallowFetchLock } from '../../scripts/lib/git-merge-base.ts';
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -325,6 +325,63 @@ describe('check:readme-append', () => {
     const fail = runGuard(shallow, { CI: 'true', GBRAIN_README_FETCH_TIMEOUT_S: '5' });
     expect(fail.code).toBe(1);
     expect(fail.out).toContain('FAIL: README.md grew by +1 line(s)');
+  });
+
+  test('shallow clone: a merge commit that origin has replaced since resolves through its parents', () => {
+    const origin = initRepo();
+    git(origin, 'config', 'uploadpack.allowReachableSHA1InWant', 'true');
+    const commitOn = (branch: string, file: string, text: string) => {
+      git(origin, 'checkout', '-q', branch);
+      writeFileSync(join(origin, file), text);
+      git(origin, 'add', '-A');
+      git(origin, 'commit', '-q', '-m', `${branch} ${file}`);
+    };
+    commitOn('feature-branch', 'src/f1.ts', 'export const f = 1;\n');
+    commitOn('feature-branch', 'README.md', BASE_README + 'Appended on a branch.\n');
+    commitOn('master', 'src/m1.ts', 'export const m = 1;\n');
+    const testedMaster = git(origin, 'rev-parse', 'master').trim();
+    git(origin, 'checkout', '-q', '--detach', 'master');
+    git(origin, 'merge', '-q', '--no-ff', '-m', 'pull request merge', 'feature-branch');
+    const merge = git(origin, 'rev-parse', 'HEAD').trim();
+    git(origin, 'update-ref', 'refs/pull/1/merge', merge);
+    commitOn('master', 'README.md', BASE_README + 'M1\nM2\nM3\n');
+
+    const shallow = mkdtempSync(join(tmpdir(), 'gbrain-readme-shallow-replaced-'));
+    dirs.push(shallow);
+    git(shallow, 'init', '-q');
+    // Protocol 2 serves any commit from a local origin; 0 refuses one that no ref leads to.
+    git(shallow, 'config', 'protocol.version', '0');
+    git(shallow, 'remote', 'add', 'origin', `file://${origin}`);
+    git(shallow, 'fetch', '-q', '--no-tags', '--depth=1', 'origin', merge);
+    git(shallow, 'checkout', '-q', '--detach', merge);
+    git(origin, 'update-ref', '-d', 'refs/pull/1/merge');
+    git(shallow, 'fetch', '-q', '--no-tags', '--depth=1', 'origin', '+refs/heads/master:refs/remotes/origin/master');
+
+    expect(resolveMergeBase({ root: shallow, ref: 'origin/master', timeoutSeconds: 10 })).toEqual({ ok: true, base: testedMaster });
+    // A second guard on the same clone resolves without fetching again.
+    git(shallow, 'remote', 'set-url', 'origin', 'file:///nonexistent-remote-path');
+    const fail = runGuard(shallow, { CI: 'true', GBRAIN_README_FETCH_TIMEOUT_S: '5' });
+    expect(fail.code).toBe(1);
+    expect(fail.out).toContain('FAIL: README.md grew by +1 line(s)');
+  });
+
+  test('shallow clone: a merge commit that master already contains is its own merge base', () => {
+    const origin = initRepo();
+    git(origin, 'commit', '-q', '--allow-empty', '-m', 'on the branch');
+    git(origin, 'checkout', '-q', 'master');
+    git(origin, 'commit', '-q', '--allow-empty', '-m', 'on master');
+    git(origin, 'merge', '-q', '--no-ff', '-m', 'merge kept on master', 'feature-branch');
+    const merge = git(origin, 'rev-parse', 'HEAD').trim();
+    git(origin, 'branch', 'tested', merge);
+    git(origin, 'commit', '-q', '--allow-empty', '-m', 'later 1');
+    git(origin, 'commit', '-q', '--allow-empty', '-m', 'later 2');
+
+    const shallow = mkdtempSync(join(tmpdir(), 'gbrain-readme-shallow-contained-'));
+    dirs.push(shallow);
+    git(shallow, 'clone', '-q', '--depth=1', '--branch', 'tested', `file://${origin}`, '.');
+    git(shallow, 'fetch', '-q', '--no-tags', '--depth=1', 'origin', '+refs/heads/master:refs/remotes/origin/master');
+
+    expect(resolveMergeBase({ root: shallow, ref: 'origin/master', timeoutSeconds: 10 })).toEqual({ ok: true, base: merge });
   });
 
   test('withShallowFetchLock protects a live owner regardless of mtime and reclaims a dead owner safely', () => {

@@ -182,6 +182,8 @@ test('a deadline-partial frontmatter scan reports pending, never clean or explic
   const now: WaveFinding = { spec, check, state: 'finding' };
   expect(classifyWaveFindings([now], [now], { repairs: [], repairs_skipped: [] })).toEqual([expect.objectContaining({
     check_id: 'frontmatter_repairable', class: 'pending', repair_kind: 'frontmatter', instruction: expect.stringContaining('GBRAIN_DOCTOR_FM_TIMEOUT_MS') })]);
+  // #13732: without the override doctor's own deadline can stop the rerun first.
+  expect(classifyWaveFindings([now], [now], { repairs: [], repairs_skipped: [] })[0]!.instruction).toContain('gbrain doctor --only frontmatter_repairable --budget-ms 0');
 
   const clean = frontmatterRepairableFromReport({ ...report, per_source: [{ ...report.per_source[0]!, repairable: { files: 0, by_code: {}, sample: [] } }] }, 1000);
   expect(clean.status).toBe('warn');

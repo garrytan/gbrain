@@ -239,4 +239,78 @@ describe('ItemHoldsRun counting', () => {
     expect(state.items['gmail:t2']).toMatchObject({ state: 'failing', attempts: 1, legacy: true });
     expect(state.items['gmail:t3']).toMatchObject({ state: 'held', attempts: 3 });
   });
+
+  test('pre-submission file_database_drift refusals do not trip the outage breaker while mixed outages and post-submission drift still do', () => {
+    const t0 = Date.parse('2026-09-01T00:00:00Z');
+    const preSubDrift = () =>
+      new OperationError('file_database_drift', 'The checkout file has an edit not retained in the database.');
+
+    let state = emptyItemHolds();
+    let held: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = new ItemHoldsRun(state, { now: () => t0 + i * HOUR });
+      for (let n = 1; n <= 5; n++) r.fail(`item-${n}`, preSubDrift());
+      const done = r.finish();
+      expect(done.outage).toBe(false);
+      state = done.state;
+      held = done.newlyHeld;
+    }
+    expect(held).toHaveLength(5);
+
+    // Control: 5 file_database_drift never mask 5 real HTTP 502 failures
+    const mixed = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
+    for (let n = 1; n <= 5; n++) mixed.fail(`drift-${n}`, preSubDrift());
+    for (let n = 1; n <= 5; n++) mixed.fail(`err-${n}`, transientError());
+    expect(mixed.finish().outage).toBe(true);
+
+    // Control: post-submission file_database_drift (with writeRequest) stays non-exempt
+    const postSub = Object.assign(new OperationError('file_database_drift', 'post-submission storage drift'), {
+      writeRequest: { request_id: 'req-1', state: 'conflict' } as never,
+    });
+    const postRun = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
+    for (let n = 1; n <= 5; n++) postRun.fail(`post-${n}`, postSub);
+    expect(postRun.finish().outage).toBe(true);
+  });
+
+  test('pre-submission revision_conflict refusals do not trip the outage breaker while mixed outages and post-submission conflicts still do', () => {
+    const t0 = Date.parse('2026-09-01T00:00:00Z');
+    const localEdit = () =>
+      new OperationError('revision_conflict', 'Working-tree file has unindexed local edits.', 'Import or discard local edits.');
+
+    let state = emptyItemHolds();
+    let held: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = new ItemHoldsRun(state, { now: () => t0 + i * HOUR });
+      for (let n = 1; n <= 5; n++) r.fail(`noted-${n}`, localEdit());
+      const done = r.finish();
+      expect(done.outage).toBe(false);
+      state = done.state;
+      held = done.newlyHeld;
+    }
+    expect(held).toHaveLength(5);
+    expect(state.items['noted-1']?.class).toBe('transient');
+    expect(state.items['noted-1']?.next_attempt_at).toBe(new Date(t0 + 3 * HOUR).toISOString());
+
+    // Once the user resolves local edits, the next due scheduled run clears the transient holds automatically.
+    const recover = new ItemHoldsRun(state, { now: () => t0 + 3 * HOUR });
+    for (let n = 1; n <= 5; n++) {
+      expect(recover.shouldAttempt(`noted-${n}`)).toBe(true);
+      recover.succeed(`noted-${n}`);
+    }
+    expect(Object.keys(recover.finish().state.items)).toHaveLength(0);
+
+    // Control: 5 pre-submission revision_conflict refusals never mask 5 real provider 503s
+    const mixed = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
+    for (let n = 1; n <= 5; n++) mixed.fail(`noted-${n}`, localEdit());
+    for (let n = 1; n <= 5; n++) mixed.fail(`mtg-${n}`, new Error('API HTTP 503'));
+    expect(mixed.finish().outage).toBe(true);
+
+    // Control: post-submission revision_conflict (with writeRequest) stays non-exempt
+    const postSub = Object.assign(new OperationError('revision_conflict', 'coordinator revision conflict'), {
+      writeRequest: { request_id: 'req-2', state: 'conflict' } as never,
+    });
+    const postRun = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
+    for (let n = 1; n <= 5; n++) postRun.fail(`post-${n}`, postSub);
+    expect(postRun.finish().outage).toBe(true);
+  });
 });

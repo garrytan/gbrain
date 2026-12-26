@@ -43,6 +43,7 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
       limit: typeof job.data.limit === 'number' ? job.data.limit : undefined,
       sinceIso: typeof job.data.sinceIso === 'string' ? job.data.sinceIso : undefined,
       force: !!job.data.force,
+      retryPaused: !!job.data.retryPaused,
       sleepMs: typeof job.data.sleepMs === 'number' ? job.data.sleepMs : undefined,
       segmentLimit: typeof job.data.segmentLimit === 'number' ? job.data.segmentLimit : undefined,
       maxCostUsd: typeof job.data.maxCostUsd === 'number' ? job.data.maxCostUsd : undefined,

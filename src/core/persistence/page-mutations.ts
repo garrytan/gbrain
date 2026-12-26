@@ -42,6 +42,7 @@ import { assertPurgeParams } from './purge-params.ts';
 import type { Principal, WriteRequest } from './model.ts';
 import { normalizeSubagentPageInput, stripPageTextNul, undeclaredPageTypeWarning, type PageTypeWarning } from './page-input.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
+import { dropDocumentImportClaim } from './content-author-schema.ts';
 import { decideUnboundWrite, isUnboundSourcePage } from './unbound-source.ts';
 import { assertRestoreOrigin } from './detached-pages.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
@@ -53,7 +54,7 @@ import { copyWriteAdvisoryMarkers, withLiveDanglingLinks } from './page-advisori
 import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { EXISTING_PAGE_OPERATIONS, refuseLegacySpelling, storedWriteSlug } from './legacy-slug-put.ts';
-import { holdsSummarizedToolCalls, isQuotedPageType, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
+import { holdsQuoteHeader, holdsReadQuote, holdsSummarizedToolCalls, isQuotedPageType, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 import { readStoredBody } from '../facts/file-body-guard.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -274,6 +275,8 @@ export type PageMutationInput = {
   stagedBody?: true;
   unsourcedForkGuard?: true;
   serverComposed?: true;
+  /** #13341: set by document import only; any other write that names the importer as its author loses that name. */
+  documentImport?: true;
   includeDanglingLinks?: true;
 };
 
@@ -418,8 +421,13 @@ function unquotedStrings(value: unknown, slug: string): unknown {
  */
 function unquotedFrontmatter(sent: string, content: string, slug: string): string {
   const offset = frontmatterBodyOffset(content);
-  if (!offset || !frontmatterBodyOffset(sent) || !content.slice(0, offset).includes('```text')) return content;
-  const { frontmatter } = parseMarkdownHead(content);
+  if (!offset || !frontmatterBodyOffset(sent) || !/```text|\\[xuU]/.test(content.slice(0, offset))) return content;
+  let frontmatter: Record<string, unknown>;
+  try {
+    ({ frontmatter } = parseMarkdownHead(content));
+  } catch {
+    return content; // silent-read-ok: the write's own parse refuses frontmatter it cannot read
+  }
   const data = unquotedStrings(frontmatter, slug) as Record<string, unknown>;
   const fenced = new Set(Object.keys(data).filter(k => JSON.stringify(data[k]) !== JSON.stringify(frontmatter[k])));
   if (!fenced.size) return content;
@@ -448,10 +456,17 @@ function unquotedFrontmatter(sent: string, content: string, slug: string): strin
   }
 }
 
-async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: string, content: string, operation = 'put_page'): Promise<string> {
-  const bodyUnquoted = unquoteTranscriptText(content, slug, true);
-  const unquoted = unquotedFrontmatter(content, bodyUnquoted, slug);
-  const summarized = /, arguments omitted\]/.test(unquoted);
+/** `content` without any quote fence naming `slug`; a `fragment` (edit_page and append_page text) has no frontmatter of its own. */
+export function withoutReadQuotes(slug: string, content: string, fragment = false): string {
+  const lead = fragment ? content.length - content.trimStart().length : 0;
+  const body = content.slice(0, lead) + unquoteTranscriptText(content.slice(lead), slug, true);
+  return fragment ? body : unquotedFrontmatter(content, body, slug);
+}
+
+export async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: string, content: string, operation = 'put_page', fragment = false): Promise<string> {
+  const unquoted = withoutReadQuotes(slug, content, fragment);
+  // commit_page_upload and edit_page compare calls at preparation (read-quote-guard.ts); append_page replaces none.
+  const summarized = (operation === 'put_page' || operation === 'capture') && /, arguments omitted\]/.test(unquoted);
   if (!summarized && unquoted === content) return unquoted;
   const stored = await engine.readStoredPageHead(sourceId, slug);
   let cachedBody: Awaited<ReturnType<typeof readStoredBody>> | undefined;
@@ -467,6 +482,7 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   }
   if (unquoted === content) return unquoted;
   if (!stored) {
+    if (fragment) return content;
     const incomingType = String(parseMarkdownHead(unquoted).frontmatter.type ?? '');
     return isQuotedPageType(incomingType) ? unquoted : content;
   }
@@ -478,10 +494,59 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   // An owner-tier page (or verified operator-authored meeting note) keeps a fence naming it only when its stored body already holds one:
   // a fence read while the page sat below the owner's tier (or from a pre-upgrade quoted read) is a read's, not the page's.
   // Its title and frontmatter are judged the same way, by the stored title and frontmatter.
+  // A segmented body reads NULL inline columns, so its segments are read for one.
   const storedText = `${body?.compiled_truth ?? ''}\n${body?.timeline ?? ''}`;
-  const kept = body?.compiled_truth != null && unquoteTranscriptText(storedText, slug) === storedText ? bodyUnquoted : content;
+  const quotesItself = body?.compiled_truth != null ? unquoteTranscriptText(storedText, slug) !== storedText
+    : stored.body_storage !== 'segmented' || await pageQuotesItself(engine, sourceId, slug);
+  const kept = quotesItself ? content : fragment ? unquoted : unquoteTranscriptText(content, slug, true);
+  if (fragment) return kept;
   const storedMeta = [stored.title, typeof stored.frontmatter === 'string' ? JSON.parse(stored.frontmatter) : stored.frontmatter];
   return JSON.stringify(unquotedStrings(storedMeta, slug)) === JSON.stringify(storedMeta) ? unquotedFrontmatter(content, kept, slug) : kept;
+}
+
+/** Whether the stored page's body, of any size, holds a quote of the page itself (true too when there is no page to read). */
+async function pageQuotesItself(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  const { storedBodyChunks } = await import('./read-quote-guard.ts');
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId });
+  return !snapshot || holdsReadQuote(slug, storedBodyChunks(engine, snapshot.page));
+}
+
+/**
+ * #13054: the page text of a remote write without the fences a read added, screened for secrets again as it will be
+ * stored. Returns only the parameters that hold page text; edit_page and append_page text is checked by its own
+ * validators after this, so nothing a fence hid reaches a page unchecked.
+ */
+async function unquotedPageText(ctx: OperationContext, operation: string, sourceId: string, slug: string, p: Record<string, unknown>, serverComposed?: true):
+  Promise<{ params: Record<string, unknown>; redacted: SecretsRedacted | null }> {
+  const fragment = operation === 'edit_page' || operation === 'append_page';
+  let changed = false;
+  // On a page that quotes itself an edit's own quote can name either copy of the text, so such an edit is refused, never guessed. One read answers for every field.
+  let ownQuote: Promise<boolean> | undefined;
+  const pageHoldsQuote = async () => {
+    const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId });
+    return !!snapshot && holdsQuoteHeader(slug, (await import('./read-quote-guard.ts')).storedBodyChunks(ctx.engine, snapshot.page));
+  };
+  const editText = async (value: string) => {
+    const text = withoutReadQuotes(slug, value, true);
+    if (text !== value && await (ownQuote ??= pageHoldsQuote())) {
+      throw (await import('./page-edit.ts')).editError('edit_invalid', `edit_page: this edit has a quote of ${slug}, and the page already holds a quote of itself, so the edit could change the wrong copy. Nothing was written.`,
+        'Save the whole page instead: read it with get_page include_content: true, change the text, and write it back with put_page or an upload.');
+    }
+    return text;
+  };
+  const unquote = async (value: unknown) => {
+    if (typeof value !== 'string') return value;
+    const text = operation === 'edit_page' ? await editText(value) : await unquotedPutContent(ctx.engine, sourceId, slug, value, operation, fragment);
+    changed ||= text !== value;
+    return text;
+  };
+  const each = async (value: unknown, keys: readonly string[]) => !value || typeof value !== 'object' || Array.isArray(value) ? value
+    : { ...value, ...Object.fromEntries(await Promise.all(keys.filter(key => Object.hasOwn(value, key)).map(async key => [key, await unquote((value as Record<string, unknown>)[key])] as const))) };
+  const params = operation === 'edit_page'
+    ? { ...(p.section !== undefined ? { section: await each(p.section, ['content']) } : {}),
+      ...(p.edits !== undefined ? { edits: Array.isArray(p.edits) ? await Promise.all(p.edits.map(edit => each(edit, ['old_text', 'new_text']))) : p.edits } : {}) }
+    : operation === 'append_page' ? { ...(p.text !== undefined ? { text: await unquote(p.text) } : {}) } : { content: await unquote(p.content) };
+  return changed && !serverComposed ? screenWriteSecrets(ctx, operation, params) : { params, redacted: null };
 }
 
 /** Validate capture body text (nonempty, no binary NUL, declared schema-pack type) and return its effective type. */
@@ -499,6 +564,15 @@ async function validateCaptureContent(ctx: OperationContext, content: unknown, e
   return explicitType ?? 'note';
 }
 
+/** The digest a repeated request_id must have. delete_page leaves `force` out of a purge; an earlier version's request has it. */
+function repeatedDigest(prior: WriteRequest, sourceId: string, operation: string, callerIntent: Record<string, unknown>, purging: boolean): string {
+  const digest = (intent: Record<string, unknown>) => intentDigest({ operation, sourceId, slug: prior.slug, callerIntent: intent });
+  return purging && prior.digest === digest({ ...callerIntent, force: true }) ? prior.digest : digest(callerIntent);
+}
+/** A local job that resends exactly its own write gets the receipt although the page is private by now (a dream child saves such pages itself): it holds only what the job sent. */
+const resendsOwnWrite = (ctx: OperationContext, prior: WriteRequest, digest: string): boolean =>
+  ctx.viaSubagent === true && !ctx.auth && prior.authority.restrictedNamespace === true && !prior.authority.delegated && prior.digest === digest;
+
 /**
  * Every check a page mutation passes before it is journaled, without admitting
  * it: either the authorized prior request with this request_id (a replay), or
@@ -511,11 +585,10 @@ export async function preparePageAdmission(ctx: OperationContext,
     /** pages-02: put_page's handler (and put_pages, and commit_page_upload for a new page, when the caller named no source) asks for the unsourced-put fork refusal, applied to a fresh request after the write authority. */
     unsourcedForkGuard?: true;
     /** GST-4024: the page text is rebuilt by the server from the stored page; the operation screened the caller's own text (secrets.on_write). */
-    serverComposed?: true }
+    serverComposed?: true; documentImport?: true }
 ): Promise<{ prior: WriteRequest; admission?: undefined; typeWarning?: undefined; slugAdvisory?: undefined; secretsRedacted?: undefined; precheck?: undefined }
   | { prior?: undefined; admission: WriteAdmission; typeWarning: PageTypeWarning | null; slugAdvisory: string | null; secretsRedacted: SecretsRedacted | null; precheck?: { snapshot: PageSnapshot | null; binding: WorktreeBinding | null } }> {
-  // A body over the page ceiling can never be admitted: refuse it as a caller error before the journal
-  // reserves intent bytes, so an oversized write never reads as retryable queue_capacity.
+  // Refuse bodies over the page ceiling before the journal reserves intent bytes so they never read as retryable queue_capacity.
   const body = input.params.content;
   const bodyBytes = (input.operation === 'put_page' || input.operation === 'capture') && typeof body === 'string' && body.length > PAGE_MAX_BYTES / 3
     ? Buffer.byteLength(body, 'utf-8') : 0;
@@ -528,6 +601,12 @@ export async function preparePageAdmission(ctx: OperationContext,
   // caller never sent, so only what its operation screened is screened.
   const screened = input.serverComposed ? { params: input.params, redacted: null } : screenWriteSecrets(ctx, input.operation, input.params);
   input = { ...input, params: screened.params };
+  let secretsRedacted = screened.redacted;
+  const unquotePageText = async (slug: string) => {
+    const { params, redacted } = await unquotedPageText(ctx, input.operation, sourceId, slug, p, input.serverComposed);
+    if (redacted) secretsRedacted = { count: (secretsRedacted?.count ?? 0) + redacted.count, patterns: [...new Set([...secretsRedacted?.patterns ?? [], ...redacted.patterns])].sort() };
+    return params;
+  };
   if (input.operation === 'fast_import_head') {
     throw new OperationError('invalid_params', 'fast_import_head is reserved for the trusted canonical owner.',
       'Submit a normal page write; inline fast-import is admitted internally by the canonical owner.');
@@ -601,17 +680,19 @@ export async function preparePageAdmission(ctx: OperationContext,
     const reason = admitChangeReason(p.reason);
     if (reason === null) delete p.reason; else p.reason = reason;
   } else delete p.reason;
-  const callerIntent = { ...p };
-  delete callerIntent.request_id;
+  const { request_id: _request, ...callerIntent } = p;
+  const purging = input.operation === 'delete_page' && p.purge === true && p.retention === undefined;
   if (prior) {
-    await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug);
-    await authorizeStoredRequest(ctx.engine, prior);
-    assertReplayIntent(prior, intentDigest({ operation: input.operation, sourceId, slug: prior.slug, callerIntent }));
+    const digest = repeatedDigest(prior, sourceId, input.operation, callerIntent, purging), check = { pageVisibility: !resendsOwnWrite(ctx, prior, digest) };
+    await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug, check);
+    await authorizeStoredRequest(ctx.engine, prior, false, check);
+    assertReplayIntent(prior, digest);
     return { prior };
   }
   // E: a write on an existing page addresses the exact stored row (legacy-slug-put.ts storedWriteSlug), so a page stored under another spelling changes in place, never a composed twin.
   const storedKey = EXISTING_PAGE_OPERATIONS.includes(input.operation) && typeof p.slug === 'string' ? await storedWriteSlug(ctx.engine, sourceId, p.slug, normalizeSlug(p.slug)) : null;
   if (input.operation === 'delete_page') assertPurgeParams(p, ctx.remote);
+  if (purging) await (await import('../belief/purge-gate.ts')).assertPagePurgeStarts(ctx.engine, sourceId, requestId, p);
   if (guest && input.operation === 'delete_page' && ctx.remote !== false && typeof p.slug === 'string') await refuseRemoteGuestDelete(ctx.engine, sourceId, storedKey ?? normalizeSlug(p.slug), principal);
   if (!source || source.archived) {
     throw new OperationError('source_changed', 'The write source is not active.',
@@ -623,24 +704,12 @@ export async function preparePageAdmission(ctx: OperationContext,
   // A managed file import keeps the file canonical: its content is re-read and compared at preparation.
   const nulRemoved = input.managedFileImport ? 0 : stripPageTextNul(input.operation, p);
   if (nulRemoved) ctx.logger?.warn(`[nul_removed] ${input.operation} ${JSON.stringify(String(p.slug))}: removed ${nulRemoved} U+0000 character(s) from the page text; the page is stored without them.`);
-  // After the replay check: the request digest covers what the caller sent, so a retry matches whatever the page's type is by then.
-  if (input.operation === 'put_page' && ctx.remote !== false && typeof p.content === 'string' && typeof p.slug === 'string') {
-    p.content = await unquotedPutContent(ctx.engine, sourceId, normalizeSlug(p.slug), p.content);
-  }
   let slug = storedKey ?? (typeof p.slug === 'string' ? normalizeSlug(p.slug) : '');
   const intent = ['takes_add','takes_update','takes_supersede','takes_resolve','takes_remove'].includes(input.operation)
     ? await (await import('./takes-prepare.ts')).normalizeTakesIntent(ctx,p) : { ...p };
-  delete intent.request_id;
-  // #5969 (D3): read before normalization; a replay carries the section its first admission read.
-  if (input.operation === 'put_page' && input.managedFileImport !== true && p.kind === undefined && typeof p.content === 'string') {
-    intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug);
-  }
-  if (input.operation === 'put_page') await normalizeSubagentPageInput(ctx, intent);
-  const typeWarning = input.operation === 'put_page' && input.managedFileImport !== true
-    ? await undeclaredPageTypeWarning(ctx, { ...intent, slug }, sourceId) : null;
+  delete intent.request_id; if (!input.documentImport) dropDocumentImportClaim(intent);
   if (input.operation === 'capture') {
-    const type = await validateCaptureContent(ctx, p.content, p.type);
-    const rawCaptureContent = p.content as string;
+    const type = await validateCaptureContent(ctx, p.content, p.type), rawCaptureContent = p.content as string;
     if (!slug) {
       slug = defaultSlug(normalizeForHash(rawCaptureContent), new Date(), type);
       if (ctx.auth?.boundSlugPrefixes?.length) slug = `${normalizeSlugPrefix(ctx.auth.boundSlugPrefixes[0]).replace(/\/$/, '')}/${slug}`;
@@ -678,9 +747,21 @@ export async function preparePageAdmission(ctx: OperationContext,
     () => ctx.engine.getConfig('sync.write_through'),
     async () => !source.local_path && sourceId === 'default' ? ctx.engine.getConfig('sync.repo_path') : null,
   ]) as [Awaited<ReturnType<typeof submissionAuthority>>, unknown, Awaited<ReturnType<BrainEngine['readPageSnapshot']>>, Awaited<ReturnType<typeof getWorktreeBinding>>, string | null, string | null];
-  // Authorize slug fence + page visibility first so unquotedPutContent never reveals hidden-page state to an unauthorized capture caller.
+  // Every route unquotes after its write checks, and after the replay check: the request digest covers what the caller sent, so a retry matches whatever the page's type is by then.
+  if (input.operation === 'put_page' && ctx.remote !== false && typeof p.content === 'string') {
+    const unquoted = await unquotePageText(slug);
+    Object.assign(p, unquoted);
+    Object.assign(intent, unquoted);
+  }
+  // #5969 (D3): read before normalization; a replay carries the section its first admission read.
+  if (input.operation === 'put_page' && input.managedFileImport !== true && p.kind === undefined && typeof p.content === 'string') {
+    intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug);
+  }
+  if (input.operation === 'put_page') await normalizeSubagentPageInput(ctx, intent);
+  const typeWarning = input.operation === 'put_page' && input.managedFileImport !== true
+    ? await undeclaredPageTypeWarning(ctx, { ...intent, slug }, sourceId) : null;
   if (input.operation === 'capture' && ctx.remote !== false && typeof p.content === 'string') {
-    const unquoted = await unquotedPutContent(ctx.engine, sourceId, slug, p.content, 'capture');
+    const unquoted = String((await unquotePageText(slug)).content);
     if (unquoted !== p.content) {
       const unquotedType = await validateCaptureContent(ctx, unquoted, p.type);
       (await import('./page-visibility.ts')).assertSubmittedReaders(ctx.remote, slug, unquoted);
@@ -691,13 +772,20 @@ export async function preparePageAdmission(ctx: OperationContext,
       intent.capture_hash = computeContentHash(normalizeForHash(unquoted));
     }
   }
+  if (ctx.remote !== false && snapshot && !snapshot.page.deleted_at && (input.operation === 'edit_page' || input.operation === 'append_page')) {
+    const unquoted = await unquotePageText(slug);
+    if (typeof unquoted.text === 'string') (await import('./page-append.ts')).assertAppendText(unquoted.text);
+    Object.assign(p, unquoted);
+    Object.assign(intent, unquoted);
+  }
   // A put/capture by a page's exact decomposed spelling is refused, never written to a composed twin (legacy-slug-put.ts).
   if ((input.operation === 'put_page' || input.operation === 'capture') && input.managedFileImport !== true) await refuseLegacySpelling(ctx, sourceId, p.slug, slug, authority);
   // A batch child or an upload commit carries a source_id whether or not the caller named one (put_page's own source_id is the caller's); a batch asks for the guard only when its caller named none.
   if (input.unsourcedForkGuard === true) {
     const guardOp = input.operation === 'edit_page' || input.operation === 'append_page' || input.operation === 'capture' ? input.operation : 'put_page';
-    await (await import('./unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, input.batch || input.stagedBody ? { ...p, source_id: undefined } : p,
-      { targetHasRow: guardOp === 'put_page' || guardOp === 'capture' ? !!snapshot : Boolean(snapshot && !snapshot.page.deleted_at), ...(input.stagedBody ? { uploadCommit: true as const } : {}), operation: guardOp });
+    const named = ctx.remote !== false ? { ...p, slug } : p; // a remote capture without a slug is checked by the slug derived for it
+    await (await import('./unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, input.batch || input.stagedBody ? { ...named, source_id: undefined } : named,
+      { targetHasRow: ctx.remote === false && (guardOp === 'put_page' || guardOp === 'capture') ? !!snapshot : Boolean(snapshot && !snapshot.page.deleted_at), ...(input.stagedBody ? { uploadCommit: true as const } : {}), operation: guardOp });
   }
   if (ctx.remote !== false && !input.managedFileImport && !input.serverComposed && (input.operation === 'capture' || (input.operation === 'put_page' && p.kind === undefined))) {
     await assertLargePageSnapshotAdmission(ctx, slug, sourceId, input.operation === 'capture' ? { ...intent, content: p.content } : intent, snapshot, input.operation === 'capture' ? 'capture' : 'put_page', authority);
@@ -768,9 +856,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   // #6609 (D5): a restore that writes no file refuses a page whose recorded file is gone, unless detach.
   if (input.operation === 'restore_page') await assertRestoreOrigin(ctx.engine, { sourceId, slug, snapshot,
     publishesFile: writeThrough && binding !== null, detach: p.detach === true, remote: ctx.remote !== false });
-  // #5032: this host publishes the canonical file, and on Windows a ':' in its
-  // name cannot be stored; refuse before admission. Database-only writes pass,
-  // including read-only mirror sources and pages created while one (#5409).
+  // #5032: canonical file hosts refuse Windows ':' paths before admission; database-only writes (incl. read-only mirrors, #5409) pass.
   if (writeThrough && binding?.owner_host_id === hostIdFor(ctx.engine) && binding.local_path && isWindowsColonTarget(snapshot?.page.source_path ?? `${slug}.md`)
     && !(snapshot && !snapshot.page.source_path && await isUnboundSourcePage(ctx.engine, sourceId, slug))
     && !await sourceMirrorReadOnly(ctx.engine, sourceId)
@@ -778,7 +864,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     && !publishesDatabaseOnly(join(binding.local_path, binding.relative_path), slug, snapshot)) {
     throw colonSlugWindowsRefusal(slug, sourceId);
   }
-  return { typeWarning, slugAdvisory, secretsRedacted: screened.redacted,
+  return { typeWarning, slugAdvisory, secretsRedacted,
     precheck: writeThrough ? { snapshot, binding: binding ?? null } : undefined,
     admission: { origin: ctx.admissionOrigin, principal, operation: input.operation, sourceId, sourceIncarnation: source.incarnation,
     slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId: input.batch ? undefined : clientRequestIdOf(params.request_id), callerIntent, intent, authority,
@@ -787,5 +873,5 @@ export async function preparePageAdmission(ctx: OperationContext,
       : input.operation === 'delete_page' && intent.purge === true
         ? { terminalReservation: receiptReservation({ intent, authority }, (await import('./page-purge.ts')).DELETE_PAGE_PURGE_RECEIPT_RESERVE) }
         : {}),
-    worktreeId: writeThrough ? binding?.worktree_id : null, topologyGeneration: writeThrough ? binding?.topology_generation : null, deferrable: true } };
+    worktreeId: writeThrough ? binding?.worktree_id : null, topologyGeneration: writeThrough ? binding?.topology_generation : null, deferrable: ctx.refuseDuringRefresh !== true } };
 }

@@ -1,12 +1,20 @@
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import express from 'express';
+import { buildServeHttpApp } from '../../src/commands/serve-http.ts';
 import { createSharedSkillsAdapter, type SharedSkillsToolCaller } from '../../src/core/shared-skills/adapter.ts';
 import type { SharedSkillDetail, SharedSkillList } from '../../src/core/shared-skills/model.ts';
 import type { MembershipSnapshot } from '../../src/core/shared-skills/membership-types.ts';
 import { sharedSkillKey } from '../../src/core/shared-skills/membership-types.ts';
 import { setSharedSkillPolicy } from '../../src/core/shared-skills/policy.ts';
+import { ON_BEHALF_OF_HEADER } from '../../src/core/access/audience.ts';
+import { bindMemberSource } from '../../src/core/access/member-sources.ts';
+import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { parseRescopeTokenArgs, rescopeLegacyToken } from '../../src/core/grants/legacy-token.ts';
 import { sharedSkillResourceUri } from '../../src/mcp/skill-resources.ts';
@@ -185,6 +193,35 @@ export function sharedSkillsTransportCases(databaseUrl?: string) {
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'resources/read', params: { uri: 'gbrain://skills' } }) });
       expect(unauthenticated.status).toBe(401);
       expect((await call<SharedSkillDetail>(f.peers.parent.client, 'get_skill', { schema_version: 2, name: 'alpha' })).revision).toBe(visible.revision);
+    }, databaseUrl), 120_000);
+
+    test('skill resources and skill tools over both HTTP servers', () => withTransportFixture(async f => {
+      await f.seed();
+      for (const id of ['pat-example', 'quin-example']) await addMember(f.engine, id);
+      await bindMemberSource(f.engine, 'pat-example', 'default');
+      const minted = await mintLegacyToken(f.engine, { name: 'fixture-audience', scopes: ['read'], takesHolders: ['world'] });
+      await bindCredential(f.engine, { kind: 'token', id: minted.id }, { member: 'pat-example', mayActFor: ['member:pat-example', 'member:quin-example'] });
+      const client = await f.connect(minted.token);
+      const skill = await call<SharedSkillDetail>(client, 'get_skill', { schema_version: 2, name: 'alpha' });
+      const uri = sharedSkillResourceUri(skill.qualified_id, skill.revision);
+      const app = express();
+      const http = await new Promise<Server>(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
+      const served = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+      await buildServeHttpApp(app, f.engine, { port: (http.address() as AddressInfo).port, tokenTtl: 3600, enableDcr: false, publicUrl: served });
+      const rpc = async (url: string, method: string, params: Record<string, unknown>, channel: { header?: string; meta?: string[] }) => (await fetch(url, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${minted.token}`, ...(channel.header ? { [ON_BEHALF_OF_HEADER]: channel.header } : {}) },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, ...(channel.meta ? { _meta: { on_behalf_of: channel.meta } } : {}) } }) })).text();
+      const reads = async (url: string, channel: { header?: string; meta?: string[] }) => [
+        (await rpc(url, 'tools/call', { name: 'get_skill', arguments: { schema_version: 2, qualified_id: skill.qualified_id, revision: skill.revision } }, channel)).includes('Original shared instructions'),
+        (await rpc(url, 'resources/read', { uri }, channel)).includes('Original shared instructions'),
+        (await rpc(url, 'resources/read', { uri: 'gbrain://skills' }, channel)).includes(skill.revision),
+      ];
+      try {
+        for (const [server, url] of [['startHttpTransport', f.url], ['serve --http', `${served}/mcp`]] as const) {
+          expect({ server, nobody: await reads(url, {}), pat: await reads(url, { header: 'pat-example' }), header: await reads(url, { header: 'quin-example' }), meta: await reads(url, { meta: ['quin-example'] }) })
+            .toEqual({ server, nobody: [true, true, true], pat: [true, true, true], header: [false, false, false], meta: [false, false, false] });
+        }
+      } finally { await new Promise<void>(resolve => { http.closeAllConnections?.(); http.close(() => resolve()); }); }
     }, databaseUrl), 120_000);
 
     test('false consent hides discovery and guessed resources while legacy prose consent never authorizes asset delivery or following', () => withTransportFixture(async f => {

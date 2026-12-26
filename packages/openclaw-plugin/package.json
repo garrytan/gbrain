@@ -1,0 +1,17 @@
+{
+  "name": "@gbrain/gbrain",
+  "description": "GBrain memory for OpenClaw: your notes, people, companies and decisions, kept on your computer.",
+  "type": "module",
+  "main": "./index.js",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/garrytan/gbrain.git", "directory": "packages/openclaw-plugin" },
+  "homepage": "https://github.com/garrytan/gbrain/blob/master/docs/mcp/OPENCLAW.md",
+  "keywords": ["openclaw", "gbrain", "memory", "knowledge"],
+  "engines": { "node": ">=22" },
+  "openclaw": {
+    "extensions": ["./index.js"],
+    "install": { "clawhubSpec": "clawhub:@gbrain/gbrain", "defaultChoice": "clawhub", "minHostVersion": ">=2026.12.18" },
+    "compat": { "pluginApi": ">=2026.12.18", "minGatewayVersion": "2026.12.18" },
+    "build": { "openclawVersion": "2026.12.18" }
+  }
+}

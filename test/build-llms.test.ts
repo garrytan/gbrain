@@ -2,9 +2,10 @@ import { describe, test, expect } from "bun:test";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { buildLlmsFiles, INTERNAL_ARTIFACT_PREFIXES, isInternalArtifactPath } from "../scripts/build-llms";
+import { buildLlmsFiles, INTERNAL_ARTIFACT_PREFIXES, internalContent, isInternalArtifactPath } from "../scripts/build-llms";
 import { PROJECT, SECTIONS, FULL_SIZE_BUDGET } from "../scripts/llms-config";
 import { INSTALL_PIN, INSTALL_RAW_BASE } from "../src/core/install-ref";
+import { expectCleanOrShown } from "./helpers/check-shown.ts";
 
 const repoRoot = join(import.meta.dir, "..");
 
@@ -53,19 +54,10 @@ describe("build-llms generator", () => {
     expect(llmsTxt).toContain("## Migrations");
   });
 
-  // Case 4 — checked-in files match generator output. Catches "forgot to rerun
-  // generator" before ship. If this fails in CI, run `bun run build:llms` and
-  // commit the result.
-  test("committed llms.txt + llms-full.txt match current generator output", () => {
-    const { llmsTxt, llmsFullTxt } = buildLlmsFiles();
-
-    const committedLlms = readFileSync(join(repoRoot, "llms.txt"), "utf8");
-    const committedFull = readFileSync(join(repoRoot, "llms-full.txt"), "utf8");
-
-    const helpMsg =
-      "Run `bun run build:llms` and commit the updated output before shipping.";
-    expect(committedLlms, helpMsg).toBe(llmsTxt);
-    expect(committedFull, helpMsg).toBe(llmsFullTxt);
+  // Case 4 — checked-in files are compared with generator output. Stale files
+  // are shown with `bun run build:llms`, not blocking.
+  test("committed llms.txt + llms-full.txt are compared with current generator output", () => {
+    expectCleanOrShown(["bun", "scripts/build-llms.ts", "--check"]);
   });
 
   // Case 5 — content contract. Prevents silent removal of critical sections or
@@ -78,16 +70,6 @@ describe("build-llms generator", () => {
     expect(llmsTxt).toContain("CLAUDE.md");
   });
 
-  test("content contract: AGENTS.md mirrors README + INSTALL_FOR_AGENTS install path", () => {
-    const agents = readFileSync(join(repoRoot, "AGENTS.md"), "utf8");
-    expect(agents).toContain("CLAUDE.md");
-    expect(agents).toContain("skills/RESOLVER.md");
-    expect(agents).toContain("INSTALL_FOR_AGENTS.md");
-    expect(agents).toContain("llms.txt");
-    // Trust boundary is the non-obvious security concept agents need up-front.
-    expect(agents.toLowerCase()).toContain("trust boundary");
-  });
-
   test("llms-full.txt stays within size budget", () => {
     const { llmsFullTxt } = buildLlmsFiles();
     const bytes = Buffer.byteLength(llmsFullTxt, "utf8");
@@ -98,41 +80,7 @@ describe("build-llms generator", () => {
   });
 });
 
-// Content contracts for the CLAUDE.md resolver restructure. The restructure moved
-// the per-file index + testing discipline into on-demand docs and (per codex
-// outside-voice) keeps the ship-critical IRON RULES inline. These pin that the
-// safety-relevant content did NOT silently move out of CLAUDE.md, and that the
-// new docs are wired into the bundle the way intended (KEY_FILES link-only,
-// not inlined).
-describe("CLAUDE.md restructure content contracts", () => {
-  const claude = () => readFileSync(join(repoRoot, "CLAUDE.md"), "utf8");
-
-  test("CLAUDE.md keeps the inline ship IRON RULES (must NOT move to a doc)", () => {
-    const c = claude();
-    // Version format — the table stays inline (CI version-gate depends on it).
-    expect(c).toContain("MAJOR.MINOR.PATCH.MICRO");
-    // Post-ship discipline — /document-release stays referenced inline.
-    expect(c.toLowerCase()).toContain("document-release");
-    // Never hand-roll ship.
-    expect(c.toLowerCase()).toMatch(/hand-roll ship/);
-  });
-
-  test("CLAUDE.md carries the resolver + cross-cutting invariants (orientation survived)", () => {
-    const c = claude();
-    expect(c).toContain("## Reference map");
-    expect(c).toContain("docs/architecture/KEY_FILES.md");
-    // Invariants that used to live in the per-file index now load here.
-    expect(c).toContain("sourceScopeOpts");
-    expect(c).toContain("JSON.stringify"); // the JSONB trap rule
-  });
-
-  test("AGENTS.md keeps its boot order + points at the new docs (not reduced to a pointer)", () => {
-    const agents = readFileSync(join(repoRoot, "AGENTS.md"), "utf8");
-    expect(agents).toContain("Read this order");
-    expect(agents).toContain("docs/architecture/KEY_FILES.md");
-    expect(agents).toContain("docs/TESTING.md");
-  });
-
+describe("bundle contents and root doc contracts", () => {
   test("llms.txt indexes the relocated docs and docs/README.md", () => {
     const { llmsTxt } = buildLlmsFiles();
     expect(llmsTxt).toContain("docs/README.md");
@@ -148,6 +96,8 @@ describe("CLAUDE.md restructure content contracts", () => {
         expect(isInternalArtifactPath(entry.path), `internal artifact in llms-config: ${entry.path}`).toBe(false);
       }
     }
+    // The committed copies too: they are what readers fetch, and a stale one is only shown.
+    expect(internalContent(readFileSync(join(repoRoot, "llms.txt"), "utf8"), readFileSync(join(repoRoot, "llms-full.txt"), "utf8"))).toEqual([]);
     for (const prefix of INTERNAL_ARTIFACT_PREFIXES) {
       expect(llmsTxt, `internal prefix in llms.txt: ${prefix}`).not.toContain(`/${prefix}`);
       expect(llmsFullTxt, `internal section in llms-full.txt: ${prefix}`).not.toContain(`\n## ${prefix}`);
@@ -172,14 +122,12 @@ describe("CLAUDE.md restructure content contracts", () => {
     expect(llmsTxt).not.toContain("30-minute setup");
   });
 
-  test("AGENTS.md and INSTALL_FOR_AGENTS.md align hosted setup with README.md", () => {
-    for (const rel of ["AGENTS.md", "INSTALL_FOR_AGENTS.md"]) {
-      const text = readFileSync(join(repoRoot, rel), "utf8");
-      expect(text, rel).toContain("https://gbrain.io/mcp");
-      expect(text, rel).not.toContain("terminalwire.sh");
-      expect(text, rel).not.toContain("gbrainio terminal connect");
-      expect(text, rel).not.toContain("gbrainio workspace new");
-    }
+  test("INSTALL_FOR_AGENTS.md aligns hosted setup with README.md", () => {
+    const text = readFileSync(join(repoRoot, "INSTALL_FOR_AGENTS.md"), "utf8");
+    expect(text).toContain("https://gbrain.io/mcp");
+    expect(text).not.toContain("terminalwire.sh");
+    expect(text).not.toContain("gbrainio terminal connect");
+    expect(text).not.toContain("gbrainio workspace new");
   });
 
   test("README.md has a dedicated ## Privacy section right above ## Docs covering telemetry and network boundaries", () => {

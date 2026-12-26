@@ -38,6 +38,13 @@ export function makeLoopsExtractHandler(engine: BrainEngine): MinionHandler {
     } catch (e) {
       console.warn(`[loops_extract] could not record the outcome for ${slug}: ${e instanceof Error ? e.message : String(e)}`);
     }
-    return result;
+    if (!result.facts_not_saved) return result;
+    // #13337: the loops are saved, so the job ends here instead of paying to read the mail again, but it doesn't report success.
+    const refused = result.facts_not_saved.filter(fact => !fact.request_id).map(({ page, why }) => page ? `${page} (${why})` : why);
+    const pending = result.facts_not_saved.filter(fact => fact.request_id).map(fact => `gbrain write-request ${fact.request_id}`);
+    return { ...result, status: 'facts_not_saved' as const,
+      message: `The commitments in ${slug} are open loops now.`
+        + (refused.length ? ` ${refused.length} of their facts could not be saved: ${refused.join('; ')}. Repair what is named there, then save the fact with gbrain remember.` : '')
+        + (pending.length ? ` Still being saved: ${pending.length} of their facts. Check before you save one again: ${pending.join('; ')}.` : '') };
   };
 }

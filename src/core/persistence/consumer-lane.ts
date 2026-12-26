@@ -63,7 +63,7 @@ export function consumerConnectionRoute(engine: BrainEngine): ConsumerConnection
 export function consumerStatementEngine(engine: BrainEngine): BrainEngine {
   if (engine.kind !== 'postgres' || typeof engine.executeRawDirect !== 'function') return engine;
   return registerEngineView(new Proxy(engine, { get(target, key) {
-    if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number }) =>
+    if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number; jitOff?: boolean }) =>
       consumerConnectionRoute(target).lane === 'direct' && opts?.timeoutMs === undefined ? target.executeRawDirect(sql, params, opts) : target.executeRaw(sql, params, opts);
     const member = Reflect.get(target, key, target);
     return typeof member === 'function' ? member.bind(target) : member;

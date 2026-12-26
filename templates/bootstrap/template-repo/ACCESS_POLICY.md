@@ -58,6 +58,7 @@ from both scope files; deleting the `mcp.gbrain` key by hand also works.
 
 ## The transcript corpus
 
-Session transcripts are retained locally (outside this repo, mode 0700, pruned
-after 30 days) so the brain can learn from them. They are
+Session transcripts are retained locally (outside this repo, mode 0700) so the
+brain can learn from them. One gbrain has read is pruned after
+30 days; one it hasn't read stays until you delete it. They are
 secret-scanned at write time. They never enter this repository.

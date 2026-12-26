@@ -75,12 +75,16 @@ export interface RemediationOpts {
    * does, instead of waiting out the step timeout. Set by the CLI entry point.
    */
   inlineJobs?: boolean;
+  /** Print what the run has cost so far. Set by the CLI entry points. */
+  showSpend?: boolean;
   /** Cap inner loop iterations (default: Infinity). */
   maxJobs?: number;
   /** USD cap for total plan cost. Pre-flight refuse + mid-run BudgetExhausted gate. */
   maxUsd?: number;
   /** A4: where `maxUsd` came from (default `user`); a `derived` cap warns-and-runs an unpriced model and logs its exhaustion. */
   capSource?: CapSource;
+  /** The remote client that asked for this run (paid-calls-off.ts): its queued steps don't start once the owner turned that client's paid calls off. */
+  paidCallsClient?: string;
   /** Read-only dry-run; submits no jobs; returns plan in result. */
   dryRun?: boolean;
   /** Resume from checkpoint matching this plan_hash, OR newest if undefined+resume=true. */

@@ -24,7 +24,7 @@ function spawnDetachedPushBody(): string {
 describe('spawnDetachedPush env handoff', () => {
   test('the detached push child is spawned with the (quarantined) process.env, explicitly', () => {
     const body = spawnDetachedPushBody();
-    expect(body).toMatch(/spawn\([^)]*\{[^}]*detached:\s*true[^}]*env:\s*process\.env[^}]*\}/s);
+    expect(body).toMatch(/spawn\([^)]*\{[^}]*detached:\s*true[^}]*env:\s*(?:process\.env|\{\s*\.\.\.process\.env)[^}]*\}/s);
   });
 
   test('every detached spawn in hook.ts carries an explicit env option', () => {

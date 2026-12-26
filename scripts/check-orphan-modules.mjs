@@ -86,6 +86,9 @@ const PERMITTED_TEST_ONLY = [
   { path: 'src/core/ingestion/sources/gstack-learnings.ts', reason: 'held: ingestion cluster awaits a wire-up vs delete product decision' },
   { path: 'src/core/ingestion/sources/inbox-folder.ts', reason: 'held: ingestion cluster awaits a wire-up vs delete product decision (docs/guides/data-ingestion.md promises the inbox folder)' },
   { path: 'src/core/ingestion/sources/markdown-greenfield.ts', reason: 'held: ingestion cluster awaits a wire-up vs delete product decision (docs/migrations/v0.41.2-markdown-greenfield.md)' },
+  { path: 'src/service-connect/grants.ts', reason: 'held: GBrain Connect PR 1 lands the read-only runtime ahead of its command; the PR that adds the command removes these entries' },
+  { path: 'src/service-connect/main.ts', reason: 'held: GBrain Connect PR 1 lands the read-only runtime ahead of its command; the PR that adds the command removes these entries' },
+  { path: 'src/service-connect/runtime.ts', reason: 'held: GBrain Connect PR 1 lands the read-only runtime ahead of its command; the PR that adds the command removes these entries' },
 ];
 
 const RULES = {

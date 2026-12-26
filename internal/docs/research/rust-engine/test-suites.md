@@ -267,7 +267,7 @@ Triggers are abbreviated. Runner labels are Ubicloud unless noted. Timeouts are 
 | `upgrade-matrix.yml` | cron `41 6 * * *`, PR, dispatch | Upgrade matrix cells (N-1, N-10, N-50, 30-day) | `pgvector` pg16 for postgres cells | none | ubicloud 2, 4 | cell 40 min |
 | `tla-spec.yml` | PR (spec paths), push, cron `40 9 * * *` | TLA+ specs | `pgvector` pg16 | `TRUNK_API_TOKEN` | ubicloud 4 | 60 min |
 | `production-soak.yml` | cron `17 6 * * 1`, dispatch | 2-hour soak per cell | none | none | ubicloud 16 | 600 min for the soak cell |
-| `sync-freshness-gate.yml` | cron `29 9 * * *`, dispatch | Sync freshness gate | none | none | ubicloud 4 | 60 min (240 when `runs` is set) |
+| `sync-freshness-gate.yml` | cron `29 9 * * *`, dispatch | Sync freshness gate | none | none | ubicloud 4 | 120 min (240 when `runs` is set) |
 | `stable-daily.yml` | cron `17 5 * * *` and `17 13 * * *`, dispatch dry_run | Stable daily check | none | none | ubuntu-latest | 20 min |
 | `promote-stable.yml` | dispatch | Promote version to stable | none | none | ubuntu-latest | 10 min |
 | `release.yml` | push master (VERSION path), dispatch (`addon_dry_run`) | `version`, `ci-gate`, `build`, `rust-addon`, `rust-addon-package`, `rust-addon-dry-run-check`, `skill-resolver-bundle`, `release`, `rust-addon-smoke`, `soak`, `publish-template`, `publish-codex-plugin`. See Part D | none in build | `TEMPLATE_REPO_PAT` | ubuntu-latest, macos-26 | ci-gate 120, build 30, rust-addon 45 |

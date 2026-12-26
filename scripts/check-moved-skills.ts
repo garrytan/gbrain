@@ -12,13 +12,14 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseMovedRegistry, unlistedSkillFolders } from '../src/core/skillpack/moved.ts';
+import { shownLine } from './lib/check-shown.ts';
 
 export function main(root: string = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..'), log: (line: string) => void = console.log): number {
   let registry;
   try {
     registry = parseMovedRegistry(JSON.parse(readFileSync(join(root, 'skills', 'moved-skills.json'), 'utf8')));
   } catch (e) {
-    log(`FAIL: skills/moved-skills.json: ${(e as Error).message}`);
+    log(`FAIL: skills/moved-skills.json: ${(e as Error).message.replace(/\s*[\r\n]+\s*/g, ' ')}`);
     return 1;
   }
   if (!registry.destination) {
@@ -33,6 +34,7 @@ export function main(root: string = process.env.GBRAIN_GUARD_ROOT ?? join(import
   }
   for (const f of unlisted) log(`FAIL: skills/${f}/ is a new skill folder; skills/moved-skills.json neither keeps nor moves it`);
   log(`Fix:  add a new content skill to ${registry.destination.name} (${registry.destination.url}) instead; a skill gbrain itself needs goes on the kept list in skills/moved-skills.json`);
+  log(shownLine('move the folder to the destination or add it to the kept list in skills/moved-skills.json, then bun run check:moved-skills'));
   return 1;
 }
 

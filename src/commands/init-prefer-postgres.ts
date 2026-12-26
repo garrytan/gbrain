@@ -43,6 +43,7 @@ import {
 } from '../core/docker-postgres.ts';
 import { redactPgUrl, redactUrlsInText } from '../core/url-redact.ts';
 import { classifyPgAccessError } from '../core/pg-access-classify.ts';
+import { OperationError } from '../core/ops/contract.ts';
 
 export interface PreferPostgresOpts {
   jsonOutput: boolean;
@@ -146,8 +147,10 @@ async function initPostgresRung(
     return rung;
   } catch (e) {
     const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
-    if (e instanceof InitPostgresFailure || isForeignDatabaseError(e)) {
-      note(`${rung}: init failed (${e instanceof InitPostgresFailure ? e.reason : 'foreign_database'}) — falling through`);
+    const taken = e instanceof OperationError && e.code === 'foreign_table';
+    if (taken) note(`${rung}: ${e.message}`);
+    if (e instanceof InitPostgresFailure || taken || isForeignDatabaseError(e)) {
+      note(`${rung}: init failed (${e instanceof InitPostgresFailure ? e.reason : taken ? 'foreign_table' : 'foreign_database'}) — falling through`);
       return null;
     }
     const d = classifyPgAccessError(e, { url: databaseUrl });

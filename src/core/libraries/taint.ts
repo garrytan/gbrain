@@ -14,6 +14,7 @@ import {
   extractLibraryFenceSlugs,
   hasLibraryQuoteFence,
 } from './envelope-markers.ts';
+export { withoutQuoteMarker } from './envelope-markers.ts';
 
 const CITATION_ID_GLOBAL_RE = /\bcit:v1:([a-z0-9][a-z0-9_-]{0,63}):[0-9a-f]{16}:[a-z0-9][a-z0-9._-]{0,63}:[^\s#]+#(?:raw_bytes=\d+-\d+|frame_bytes=\d+-\d+;inner=\d+-\d+|stream_prefix=\d+;inner=\d+-\d+);slice=[0-9a-f]{16}(?:;[a-z]+=[A-Za-z0-9._:/%+-]+)*/g;
 const LIBRARY_EVIDENCE_KEY_RE = /\\?"library_evidence\\?"\s*:\s*\{/;

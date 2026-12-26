@@ -28,6 +28,8 @@
  *   collaborator, or a `--responders` login; bots other than those never
  *   count) or the first linked repair PR from any author. The 1-hour target
  *   is measured, not enforced;
+ * - the checks that fail on the newest master run without blocking it (the
+ *   verify job's warning), each with its fix and since when;
  * - the nightly-watch residual (watched-workflow runs on master that still
  *   create a skipped watch run), the test files with the most failure
  *   annotations (failed runs sampled), shard spread with the weights miner
@@ -46,7 +48,7 @@ const ROOT = resolve(import.meta.dir, '..');
 export const LABEL = 'ci-health';
 export const DOCS = 'docs/ci-red-runbook.md#ci-health-report';
 export const SPREAD_LIMIT = 1.25;
-export const CAPS = { failedRunsSampled: 15, spreadRunsSampled: 10, searchResults: 1000, minSplitMs: 3_600_000 };
+export const CAPS = { failedRunsSampled: 15, spreadRunsSampled: 10, searchResults: 1000, minSplitMs: 3_600_000, shownRunsRead: 100 };
 export const TARGETS = { master: 0.95, pr: 0.9 };
 export const STRESS_JOB = 'stress-changed-tests';
 const AGGREGATORS = new Set(['test-status', 'e2e-status']);
@@ -93,12 +95,14 @@ export interface WorkflowHealth extends Series {
 }
 export interface Criterion { name: string; target: number; rate: number | null; runs: number; verdict: 'met' | 'missed' | 'indeterminate'; why?: string }
 export interface Response { issue: number; title: string; opened: string; first_response: string | null; via: 'comment' | 'pull_request' | null; hours: number | null }
+export interface ShownChecks { run: number; at: string; checks: Array<{ check: string; fix: string; since: string; or_earlier: boolean }> }
 export interface HealthData {
   since: string;
   until: string;
   workflows: WorkflowHealth[];
   master: Series[];
   criteria: Criterion[];
+  shown_checks: ShownChecks | null;
   master_red: { issues: Response[]; median_hours: number | null; within_hour: number; complete: boolean };
   watch_residual: { skipped_watch_runs: number | null; master_runs_outside_allowlist: number | null };
   failing_files: Array<{ file: string; count: number; sample: string }>;
@@ -242,6 +246,36 @@ export async function responseTimes(client: GitHubClient, window: Window, respon
   return { issues: out, median_hours: median(hours), within_hour: hours.filter(h => h <= 1).length, complete };
 }
 
+/** The checks `bun run verify` showed without blocking in one run, from its single warning (scripts/run-verify-parallel.sh); null when that step did not finish, for example after a failed setup. */
+async function shownIn(client: GitHubClient, run: Run): Promise<Map<string, string> | null> {
+  const verify = (await jobsOf(client, run, run.run_attempt)).find(j => j.name === 'verify' && (j.steps ?? []).some(s => s.name === 'Run bun run verify' && (s.conclusion === 'success' || s.conclusion === 'failure')));
+  if (!verify) return null;
+  const annotations = await client.request<Annotation[]>('GET', `repos/{repo}/check-runs/${verify.id}/annotations?per_page=100`);
+  const lines = annotations.filter(a => /^verify: \d+ check\(s\) shown/.test(a.title ?? '')).flatMap(a => a.message.split('\n'));
+  return new Map(lines.flatMap(l => { const m = /^(\S+): (.+)$/.exec(l); return m ? [[m[1]!, m[2]!] as const] : []; }));
+}
+
+/** Shown checks in the newest master run that finished verify, each with the start of its unbroken streak. */
+export async function shownChecks(client: GitHubClient, runs: Run[]): Promise<ShownChecks | null> {
+  const newest = runs.filter(r => r.status === 'completed').sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id).slice(0, CAPS.shownRunsRead);
+  let latest: ShownChecks | null = null;
+  try {
+    for (const run of newest) {
+      const shown = await shownIn(client, run);
+      if (!shown) continue;
+      latest ??= { run: run.id, at: run.created_at, checks: [...shown].map(([check, fix]) => ({ check: inert(check, 80), fix: inert(fix, 200), since: run.created_at, or_earlier: true })) };
+      for (const c of latest.checks.filter(x => x.or_earlier)) {
+        if ([...shown.keys()].some(name => inert(name, 80) === c.check)) c.since = run.created_at;
+        else c.or_earlier = false;
+      }
+      if (latest.checks.every(c => !c.or_earlier)) break;
+    }
+  } catch {
+    return latest;
+  }
+  return latest;
+}
+
 const pct = (n: number | null) => (n === null ? 'n/a' : `${Math.round(n * 100)}%`);
 const ratio = (n: number | null) => (n === null ? 'n/a' : n.toFixed(2));
 const hrs = (n: number | null) => (n === null ? 'n/a' : `${n.toFixed(1)} h`);
@@ -256,6 +290,7 @@ export function renderHealth(data: HealthData): string {
   for (const c of data.criteria.filter(x => x.verdict === 'indeterminate')) steps.push(`Exit criterion indeterminate: ${c.name} (${c.why}). It is not satisfied; re-run the report (\`gh workflow run ci-health.yml -f since=${data.since} -f until=${data.until} -f dry_run=false\`) once the API reads in full.`);
   const slow = data.master_red.issues.filter(r => r.hours === null || r.hours > 1);
   if (slow.length) steps.push(`${slow.length} master-red issue(s) got no first response within 1 hour (${slow.map(r => `#${r.issue}`).join(', ')}): the agent on release duty answers with a comment or a linked repair PR. Docs: docs/RELEASING.md#master-red-issues`);
+  if (data.shown_checks?.checks.length) steps.push(`${data.shown_checks.checks.length} check(s) fail on master without blocking: run the fix next to each one below, in one pull request. Docs: docs/ci-guards.md#shown-checks`);
   if (data.serial_added?.length) steps.push(`Review the ${data.serial_added.length} new serial file(s) below: each needs a reason it cannot run in parallel (\`bash scripts/check-test-isolation.sh <file>\`).`);
   if (data.nightly_watch !== 'success') steps.push(`nightly-watch's latest run is \`${inert(data.nightly_watch, 40)}\`: read it with \`gh run list --workflow nightly-watch.yml --limit 3\` before trusting nightly issues.`);
   const seriesRow = (s: Series) => `| ${s.workflow} | ${s.event === 'push' ? 'push to master' : 'pull request'} | ${s.runs} | ${s.first_attempt_pass} (${pct(s.first_attempt_rate)})${s.complete ? '' : ' (incomplete)'} | ${s.stress_gate_failures} | ${s.classification.stress_gate} / ${s.classification.test} / ${s.classification.infrastructure}${s.classification.unread ? ` (+${s.classification.unread} unread)` : ''} | ${s.coverage.cancelled} of ${s.coverage.total} cancelled; ${s.coverage.completed} of ${s.coverage.total} completed |`;
@@ -272,6 +307,10 @@ export function renderHealth(data: HealthData): string {
     '',
     `**Master-red first response** (target 1 hour, measured not enforced): ${data.master_red.issues.length} issue(s); median ${hrs(data.master_red.median_hours)}; ${data.master_red.within_hour} within 1 hour${data.master_red.complete ? '' : '; some issues could not be read (incomplete)'}.`,
     ...data.master_red.issues.map(r => `- #${r.issue} opened ${r.opened}: ${r.first_response ? `${r.via === 'pull_request' ? 'linked PR' : 'comment'} after ${hrs(r.hours)}` : 'no response yet'}`),
+    '',
+    `**Checks that fail on master without blocking**${data.shown_checks ? ` (run ${data.shown_checks.run}, ${data.shown_checks.at})` : ''}:`,
+    ...(!data.shown_checks ? ['- unknown (no master run in the window with a readable verify job)']
+      : data.shown_checks.checks.length ? data.shown_checks.checks.map(c => `- \`${c.check}\` for ${((Date.parse(data.until) - Date.parse(c.since)) / 86_400_000).toFixed(1)} days${c.or_earlier ? ' or longer' : ''} (since ${c.since}): \`${c.fix}\``) : ['- none']),
     '',
     `**Shard spread:** ${data.workflows.map(w => `${w.workflow} ${ratio(w.spread.mean_ratio)} / ${ratio(w.spread.worst_ratio)} (mean / worst slowest-to-mean over ${w.spread.runs} runs); fork runs not read: ${w.fork_runs_excluded}`).join('; ')}.`,
     `**Nightly-watch residual:** ${data.watch_residual.skipped_watch_runs ?? 'n/a'} skipped watch runs; ${data.watch_residual.master_runs_outside_allowlist ?? 'n/a'} watched-workflow runs on master outside the schedule and push allowlist (each creates a skipped watch run; no trigger-level event filter exists).`,
@@ -350,10 +389,12 @@ export async function collectHealth(client: GitHubClient, window: Window, opts: 
   const workflows: WorkflowHealth[] = [];
   const master: Series[] = [];
   const annotations: Annotation[] = [];
+  let shown: ShownChecks | null = null;
   for (const wf of WORKFLOWS) {
     const pr = await series(client, wf, 'pull_request', window, truncated);
     const push = await series(client, wf, 'push', window, truncated);
     master.push(push.s);
+    if (wf.file === 'test.yml') shown = await shownChecks(client, push.mine);
     const failed = [...pr.failed, ...push.failed];
     if (failed.length > CAPS.failedRunsSampled) truncated.push(`${wf.file}: annotations from ${CAPS.failedRunsSampled} of ${failed.length} failed runs`);
     for (const run of failed.slice(0, CAPS.failedRunsSampled)) {
@@ -390,6 +431,7 @@ export async function collectHealth(client: GitHubClient, window: Window, opts: 
     workflows,
     master,
     criteria,
+    shown_checks: shown,
     master_red: await responseTimes(client, window, opts.responders ?? []),
     watch_residual: await watchResidual(client, window),
     failing_files: topFailingFiles(annotations),

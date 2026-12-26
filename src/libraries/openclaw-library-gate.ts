@@ -5,12 +5,13 @@
  * never blocked. Node-loadable (no bun:* imports): it ships in the OpenClaw plugin.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
 import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestContextPack } from '../core/context/resolve-ipc.ts';
 import { readLibraryAccessDigests } from '../core/engine-sql/libraries.ts';
+import { accessDigestsFor, accessStampHolds, isAccessStamp } from '../core/libraries/access-stamp.ts';
 import { readHostLibrarySlugsWithoutServe } from '../core/libraries/host-access.ts';
 import { isSummaryRole, libraryUseInMessages, removeRevokedLibraryText, type ScrubMessage, withoutNamedArguments, writtenAt } from '../core/libraries/prompt-scrub.ts';
 
@@ -37,6 +38,8 @@ export type ReadLibrarySlugs = (opts: { access: boolean }) => Promise<ReadableLi
 
 /** A result read over a connection is checked for the first time before the next model call, so an older one missed its first check. */
 const FIRST_CHECK_MS = 5 * 60 * 1000;
+/** Stands for a stamp that didn't arrive whole. It never holds. */
+const DAMAGED_STAMP = 'damaged';
 
 export async function readLibrarySlugsForHost({ access }: { access: boolean } = { access: false }): Promise<ReadableLibraries | null> {
   const lookup = async (): Promise<ReadableLibraries | null> => {
@@ -95,23 +98,53 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
     }
   };
   /**
-   * Whether everything that let someone read this library when the session first read it over a connection is still
-   * there. Which token or person that was isn't known, so any loss counts. Only the first call that sees the text records
-   * what it finds; without that record the answer is no, because what was allowed then can't be told.
+   * `<slug>.reads` has the stamp of every read over a connection this session was seen to make, and `<slug>.access` the
+   * stamps that passed a check with digests of who could read the library then. Both outlive the excerpt, which compaction
+   * can drop while keeping what it said, and are only appended to. Null when there is no such file.
    */
-  const accessKept = (sessionId: string | null, slug: string, access: Readonly<Record<string, readonly string[]>>, justRead: boolean): boolean => {
-    if (sessionId === null) return justRead;
-    const live = new Set([...access[''] ?? [], ...access[slug] ?? []]);
+  const entriesOf = (sessionId: string, slug: string, kind: 'reads' | 'access') => {
+    const file = join(sessionDir(sessionId), `${slug}.${kind}`);
+    return { file, saved: statSync(file, { throwIfNoEntry: false }) ? readFileSync(file, 'utf8').split(' ') : null };
+  };
+  const readAccess = <T>(work: () => T, unknown: T): T => {
     try {
-      const file = join(sessionDir(sessionId), `${slug}.access`);
-      if (statSync(file, { throwIfNoEntry: false })) return readFileSync(file, 'utf8').split(' ').every((digest) => live.has(digest));
-      if (!justRead) return false;
-      writeFileSync(file, [...live].join(' '), { mode: 0o600, flag: 'wx' });
-      return true;
+      return work();
     } catch (err) {
       console.warn(`[gbrain-context] could not tell who may still read a reference library this session used: ${(err as Error).message}`);
-      return false;
+      return unknown;
     }
+  };
+  /** Notes new reads before anything is known about them, so one that fails or misses its check now is checked again later. */
+  const noteReads = (sessionId: string, slug: string, stamps: readonly string[]): boolean => readAccess(() => {
+    const { file, saved } = entriesOf(sessionId, slug, 'reads');
+    const fresh = stamps.filter((stamp) => !saved?.includes(stamp));
+    if (fresh.length > 0) appendFileSync(file, `${fresh.join(' ')} `, { mode: 0o600 });
+    return true;
+  }, false);
+  /**
+   * Whether everything that let someone read this library at each of the session's reads over a connection is still
+   * there. Which token or person that was isn't known, so any loss counts. The first call that can check a read records
+   * what it finds, and only if access is still what it was at that read (its stamp). Without a record of the library's
+   * first read the answer is no, because what was allowed then can't be told.
+   */
+  const accessKept = (sessionId: string | null, slug: string, access: Readonly<Record<string, readonly string[]>>, stamps: readonly string[], firstSeen: () => boolean): boolean => {
+    const holds = (stamp: string) => accessStampHolds(stamp, access, slug);
+    if (sessionId === null) return firstSeen() && stamps.every(holds);
+    const live = accessDigestsFor(access, slug);
+    return readAccess(() => {
+      const { file, saved } = entriesOf(sessionId, slug, 'access');
+      const seen = [...entriesOf(sessionId, slug, 'reads').saved ?? [], ...stamps].filter((stamp) => stamp !== '');
+      const unchecked = [...new Set(seen)].filter((stamp) => !saved?.includes(stamp));
+      if (!unchecked.every(holds)) return false;
+      if (!saved) {
+        if (!firstSeen()) return false;
+        writeFileSync(file, [...live, ...unchecked].join(' '), { mode: 0o600, flag: 'wx' });
+        return true;
+      }
+      if (!saved.every((entry) => isAccessStamp(entry) || live.includes(entry))) return false;
+      if (unchecked.length > 0) appendFileSync(file, ['', ...live.filter((digest) => !saved.includes(digest)), ...unchecked].join(' '));
+      return true;
+    }, false);
   };
   /** Access came back. Racing with a new loss only makes the next call record that loss later, which removes more. */
   const clearLoss = (sessionId: string, slug: string): void => {
@@ -146,7 +179,7 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
   /** A session without an id keeps no record: its visible excerpts are still checked on every call. */
   return async function removeLostLibraryText<T extends ScrubMessage>(sessionId: string | null, lists: T[][]): Promise<T[][]> {
     const messages = lists[0] ?? [];
-    const { excerpts, reported, named, connected } = libraryUseInMessages(messages);
+    const { excerpts, reported, named, connected, accessStamps } = libraryUseInMessages(messages);
     // A library list or a coverage notice counts like an excerpt: a later reply can repeat its title and dates.
     const seen = new Map(reported);
     for (const [slug, i] of excerpts) seen.set(slug, Math.min(i, reported.get(slug) ?? i));
@@ -176,9 +209,11 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
     if (unreadable) cuts.push({ slug: '', from: 0, lostAt: now() });
     for (const [slug, { firstAt, lostAt, connectedAt }] of used) {
       const overConnection = connectedAt !== undefined;
+      const stamps = [...accessStamps?.get(slug) ?? []].map((stamp) => (isAccessStamp(stamp) ? stamp : DAMAGED_STAMP));
+      const noted = !sessionId || !overConnection || noteReads(sessionId, slug, stamps);
       // A serve that doesn't answer who may read over a connection leaves that unknown.
       const known = readable !== null && (!overConnection || !readable.has(slug) || readable.access !== undefined);
-      if (known && readable.has(slug) && (!overConnection || accessKept(sessionId, slug, readable.access!, recorded.get(slug)?.connectedAt === undefined && justRead(messages, connected.get(slug), now())))) {
+      if (known && readable.has(slug) && (!overConnection || noted && accessKept(sessionId, slug, readable.access!, stamps, () => recorded.get(slug)?.connectedAt === undefined && justRead(messages, connected.get(slug), now())))) {
         if (sessionId && lostAt !== undefined) clearLoss(sessionId, slug);
         continue;
       }

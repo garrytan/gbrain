@@ -1203,7 +1203,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   }));
   opts?.explainTarget?.observe('reranked', rerankPinned);
   const { returnPool, adaptiveDecision, autocutDecision, relationalSlotDecision } = await timer.stage('post_fusion', () => sizeReturnPool(req, {
-    rerankPinned, deduped, relationalList, effectiveModality, identityLookups,
+    rerankPinned, deduped, relationalList, effectiveModality, imageArm: vectorArms.find(arm => arm.role === 'image')?.list, identityLookups,
   }));
   opts?.explainTarget?.observe('return_pool', returnPool);
   return timer.stage('post_fusion', () => finalizeHybridResults(req, returnPool, {

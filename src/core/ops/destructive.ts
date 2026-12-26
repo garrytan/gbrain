@@ -112,6 +112,7 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   commit_page_upload: false,
   restore_page: false,
   correct: false,
+  save_scoped_correction: false,
   request_tools: false,
   add_tag: false,
   add_link: false,

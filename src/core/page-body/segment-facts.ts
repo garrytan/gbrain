@@ -37,6 +37,7 @@ import { countOutsideCode, indexOfOutsideCode, scanMarkdownCode } from '../fence
 import {
   FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, timelineHasGenuineFactsFenceMarker, type FactsFenceParseResult, type FactsFenceView,
 } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { commitRuns, derivationScope, keyDigest, planRuns, readRuns, SegmentDerivationRaced, segmentDeriveWork, type DerivationScope, type DeriveRun } from './segment-derive.ts';
 import { TakesFenceScan, type TakesRunSummary } from './segment-takes.ts';
@@ -153,7 +154,9 @@ export async function segmentedFactsFence(engine: BrainEngine, page: { id?: numb
 
 function fenceViewAndBlocks(truth: RegionFence, timeline: RegionFence) {
   return { view: { body: truth.parsed, timeline: timeline.parsed, sections: { body: truth.holds, timeline: timeline.holds },
-    repeated: { body: truth.repeated, timeline: timeline.repeated }, timelineMarker: timeline.marker },
+    repeated: { body: truth.repeated, timeline: timeline.repeated },
+    unreadable: { body: fenceRewriteWarnings(truth.parsed).length > 0, timeline: fenceRewriteWarnings(timeline.parsed).length > 0 },
+    timelineMarker: timeline.marker },
     blocks: { body: truth.text, timeline: timeline.text } };
 }
 

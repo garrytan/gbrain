@@ -38,6 +38,8 @@ export interface TrustFields {
   guest?: GuestStamp;
   /** C3: the class of source the row came from (eligibility/precedence.ts); a label, never a trust raise. */
   precedence?: Precedence;
+  /** On a page read of outside text: that it isn't the user's own notes, and what to do where it disagrees (saved-claims.ts). */
+  from_outside?: string;
 }
 
 /** fact_id: the other fact of a decide proposal (dp<id>, facts/contested-claims.ts). */
@@ -102,7 +104,7 @@ export interface LabelOpts {
 
 /**
  * The compact per-item text label, e.g. `[written by an agent · mcp:remember]`, or for the user's own
- * words relayed by their agent `[you told your agent this (not yet confirmed) · mcp:remember:user_said]`.
+ * words relayed by their agent `[you told your agent this · mcp:remember:user_said]`.
  * An unconfirmed flagged row says so (`[unconfirmed, agent-written · …]`, or
  * `[unconfirmed, external, untrusted · …]` below agent_written); a contested
  * row names its pending proposal (`· contested tp7`).

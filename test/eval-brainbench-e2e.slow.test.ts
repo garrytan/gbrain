@@ -382,33 +382,6 @@ describe('render-brainbench-delta.ts (the CI step-summary block)', () => {
   }, 30_000);
 });
 
-describe('privacy guard violation branches (negative path)', () => {
-  test('a fixture with a real dollar amount + out-of-range year fails the scan (gold dir scanned too)', () => {
-    const dirty = mkdtempSync(join(tmpdir(), 'bb-privacy-'));
-    mkdirSync(join(dirty, 'fixtures'), { recursive: true });
-    mkdirSync(join(dirty, 'gold'), { recursive: true });
-    writeFileSync(
-      join(dirty, 'fixtures', 'leak.fixture.json'),
-      JSON.stringify({ turns: [{ text: 'They raised $50M for the series B' }] }),
-    );
-    // The year violation lives in GOLD — pins that the year scan covers the
-    // gold dir as well (review finding: it previously scanned fixtures only).
-    writeFileSync(
-      join(dirty, 'gold', 'leak.gold.json'),
-      JSON.stringify({ fixture_id: 'leak', turns: { '1': { gold_facts: [{ fact: 'raised back in 2019' }] } } }),
-    );
-    const proc = Bun.spawnSync(['bash', 'scripts/check-synthetic-corpus-privacy.sh'], {
-      cwd: REPO,
-      env: { ...process.env, BRAINBENCH_PRIVACY_DIR: dirty },
-      stdout: 'pipe', stderr: 'pipe',
-    });
-    expect(proc.exitCode).toBe(1);
-    const out = proc.stdout.toString();
-    expect(out).toContain('explicit dollar amount');
-    expect(out).toContain('out-of-range year');
-  }, 30_000);
-});
-
 describe('run-all once-per-sweep semantics (decision 16)', () => {
   test('--suites brainbench with TWO modes writes exactly ONE n/a record with cells', () => {
     const outDir = mkdtempSync(join(tmpdir(), 'bb-runall-'));

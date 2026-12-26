@@ -35,6 +35,8 @@ brain_first: exempt
 when_to_use: "Use when the user asks: \"compress agents.md\", \"compress my resolver\", \"resolver too big\", \"resolver.md too big\", \"agents.md too large\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Functional-Area Resolver — Pattern for Compressing Routing Tables
 
 ## Problem
