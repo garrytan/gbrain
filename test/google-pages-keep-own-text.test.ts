@@ -11,6 +11,8 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { materializeSegmentedBody } from '../src/core/page-body/ingest.ts';
+import { bodyUnread } from '../src/core/page-body/page-shape.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -126,22 +128,38 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       const oauth = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
       return oauth.verifyAccessToken(minted.token);
     };
-    /** A page write as an agent sends it over a connection, or as the command line does. */
-    const write = (remote: boolean, change: (content: string) => string) => quietly(async () => {
+    const caller = async (remote: boolean) => {
       const auth = remote ? await agent() : undefined;
-      const call = async (name: string, params: Record<string, unknown>) => {
+      return async (name: string, params: Record<string, unknown>) => {
         const result = await dispatchToolCall(engine, name, params, { remote, sourceId: id, config: { engine: engine.kind } as never,
           logger: { info() {}, warn() {}, error() {} }, ...(remote ? { transport: 'http', auth } : {}) } as never);
         const text = result.content.map(c => (c as { text?: string }).text ?? '').join('\n');
         expect(result.isError ? text : '').toBe('');
         return JSON.parse(text) as { revision: string; content: string };
       };
+    };
+    /** A page write as an agent sends it over a connection, or as the command line does. */
+    const write = (remote: boolean, change: (content: string) => string) => quietly(async () => {
+      const call = await caller(remote);
       const { slug } = await page();
       const read = await call('get_page', { slug, include_content: true });
       await call('put_page', { slug, expected_revision: read.revision, content: change(read.content) });
       if (managed) await settleConnectorWrites(engine, id);
     });
-    return { id, dir, page, sync, remove, write, file: async () => { const path = join(dir, `${(await page()).slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; } };
+    const slugOf = async () => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]))[0]!.slug;
+    /** Text added at the end of the page, also of one stored in several rows. */
+    const append = (remote: boolean, text: string) => quietly(async () => {
+      const call = await caller(remote);
+      await call('append_page', { slug: await slugOf(), text, request_id: crypto.randomUUID() });
+      await settleConnectorWrites(engine, id);
+    });
+    /** The whole text after a sync, also of a page stored in several rows. */
+    const whole = async (change: () => void) => {
+      await run(change);
+      const stored = (await engine.getPage(await slugOf(), { sourceId: id }))!;
+      return bodyUnread(stored) ? (await materializeSegmentedBody(engine, stored.id, id)).compiled_truth : stored.compiled_truth;
+    };
+    return { id, dir, page, sync, remove, write, append, whole, file: async () => { const path = join(dir, `${(await page()).slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; } };
   }
   const append = (text: string) => (content: string) => `${content.trimEnd()}\n\n${text}\n`;
 
@@ -245,6 +263,21 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       expect(page.notes).toContain(NOTE);
     }, 60_000);
   }
+
+  for (const remote of [true, false]) test(`notes added one after another ${remote ? 'over a connection' : 'on this machine'} to a page too long for one row stay`, async () => {
+    const item = items.gmail!();
+    const s = await start(item, true);
+    await s.sync(() => item.say('zebracorn one'));
+    await s.append(false, `Long note\n${'We walked along the harbor and talked about the trip.\n'.repeat(21_000)}`);
+    await s.whole(() => item.say('zebracorn two'));
+    const stored = await engine.executeRaw<{ body_storage: string }>('SELECT body_storage FROM pages WHERE source_id=$1', [s.id]);
+    expect(stored.map(row => row.body_storage)).toEqual(['segmented']);
+    for (const text of ['Door code 4512', 'She prefers mornings.']) await s.append(remote, text);
+    const text = await s.whole(() => item.say('zebracorn three'));
+    for (const kept of ['Long note', 'Door code 4512', 'She prefers mornings.', 'zebracorn three']) expect(text.split(kept)).toHaveLength(2);
+    expect(text.split(HEADING)).toHaveLength(2);
+    expect(text.slice(text.indexOf(HEADING))).not.toContain('zebracorn');
+  }, 120_000);
 
   test('without any version to compare with, a note stays and a removed message does not', async () => {
     const forget = (id: string) => maintenanceTransaction(engine, async tx => {

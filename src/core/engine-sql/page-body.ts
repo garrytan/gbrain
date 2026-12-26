@@ -390,7 +390,12 @@ export async function flipBodyGeneration(exec: SqlExecutor, input: BodyFlipInput
             AND (type, title, ${trustedSql(textFrontmatterSql('frontmatter'))}) IS NOT DISTINCT FROM (${input.meta.type}::text, ${m.title}::text,
               CASE WHEN jsonb_typeof(${m.frontmatter}::jsonb) = 'object' THEN ${m.frontmatter}::jsonb - ${trustedSql(NON_TEXT_FRONTMATTER_KEYS_SQL)} ELSE ${m.frontmatter}::jsonb END)
           THEN CASE WHEN content_author_hash = content_hash THEN content_author END ELSE ${m.contentAuthor}::text END,
-        content_author_hash = NULL
+        content_author_hash = NULL,
+        -- The tier trigger sees no change in a segmented body (its columns stay NULL), so a new text names its writer here.
+        write_origin = CASE WHEN ${input.textUnchanged === true}::boolean
+            OR 'pages' = ANY(string_to_array(COALESCE(current_setting('gbrain.write_trust_keep', true), ''), ','))
+            OR COALESCE(current_setting('gbrain.write_trust_backfill', true), '') = 'on'
+          THEN write_origin ELSE NULLIF(current_setting('gbrain.write_origin', true), '')::jsonb END
       WHERE id = ${input.pageId}`);
     // GST-1209: the generation this flip made live must tile the body it recorded, as every reader checks it; rows the
     // write staged that went missing would otherwise commit a body nothing can read.
