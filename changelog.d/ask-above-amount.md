@@ -1,7 +1,7 @@
 **GBrain asks before it embeds only when it costs more than an amount you choose, $0.50 by default.**
 
 ### Changed
-- **`gbrain embed --stale` and `features --auto-fix` start without a question** when the estimate is at or below `sync.cost_gate_min_usd`, the setting `gbrain sync` already used. So a scheduled `gbrain embed --stale` now runs without `--yes` when little is waiting. Above the amount, or without a known price, they ask as before. If the run finds more text than it first counted, it asks before it sends anything. `embed --all`, `embed --held` and queued embedding jobs always ask.
+- **`gbrain embed --stale` and `features --auto-fix` start without a question** when the estimate is at or below `sync.cost_gate_min_usd`, the setting `gbrain sync` already used. So a scheduled `gbrain embed --stale` now runs without `--yes` when little is waiting. Above the amount, or without a known price, they ask as before. If the run finds more text than it first counted, it asks before it sends anything. `embed --all`, `embed --held` and queued embedding jobs always ask. A run that starts without a question has no limit either, unless you set one with `--max-usd <usd>`.
 - **The question offers "yes, and don't ask again".** That saves `sync.cost_gate_min_usd off`. `0` asks every time.
 - **With nobody there to answer, the message names the setting.** `gbrain sync` no longer waits forever at an unattended terminal: after five minutes it stops and changes nothing. In CI or under an agent it saves the pages and leaves the embedding for later.
 - `gbrain doctor` no longer warns that a paid run stopped to ask.
