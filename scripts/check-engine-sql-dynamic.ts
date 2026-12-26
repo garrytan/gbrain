@@ -76,6 +76,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   takeEffectiveTimestampSql: 'src/core/search/read-policy-sql.ts: constant calendar-validating CASE expression over a caller take alias; no values',
   buildHardExcludeClause: 'src/core/search/sql-ranking.ts: LIKE-escaped and SQL-escaped slug prefix literals (buildLikePrefixLiteral), the ranked-search hard-exclude clause',
   buildRecencyComponentSql: 'src/core/search/sql-ranking.ts: inlines LIKE literals + numeric coefficients from the decay map, as master (planner behavior)',
+  nameKeyPagesSql: 'src/core/entities/basename-dirs.ts: constant page-slug array over a caller column, built from the code-constant NAME_KEY_PAGE_DIRS; no values',
   privatePagesFilterFragment: 'src/core/search/private-visibility.ts: constant visibility predicate over a caller alias',
   privatePagesFilterForCaller: 'src/core/search/private-visibility.ts: privatePagesFilterFragment ORed with the private-readable source ids, each checked by isValidSourceId (alphabet [a-z0-9-], no quote) before it is quoted in',
   privateLinkOriginFilterForCaller: 'src/core/search/private-visibility.ts: constant link-origin predicate ORed with isValidSourceId-checked private-readable source ids',
