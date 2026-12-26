@@ -183,6 +183,11 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move, 
     expect(await facts(engine, [ruled, free, confirmed])).toEqual([['private', 'private', 'closed/gone'], ['private', 'world', 'open/gone'], ['private', 'world', 'notes/plan']]);
     expect(await engine.executeRaw('SELECT trust_tier FROM facts WHERE id=$1', [confirmed])).toEqual([{ trust_tier: 'user_confirmed' }]);
     expect(await engine.executeRaw("SELECT input_id FROM derivation_inputs WHERE derived_table='facts' AND derived_id=$1", [String(elsewhere)])).toEqual([{ input_id: 'private:notes/plan' }]);
+    // A confirmed fact outlives the page it was read from. Another page of that name doesn't take it for its own and carry it on.
+    const outlived = await readOut(engine, 'notes/plan', 'people/open-example', 'Open Example left.');
+    expect(await unmanagedWhile(engine, true, () => setRowTier(engine, { table: 'facts', id: outlived, sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' }))).toBe(true);
+    const back = await cli(engine, 'notes/plan', '--from', 'private', '--to', 'default');
+    expect(back.doc.blocked.map((entry: { code: string }) => entry.code)).toEqual(['target_leftovers']);
   }), 240_000);
 
   test('a move of what was made from a page, cut off, is finished by the command for that page', () => twoSources(databaseUrl, async ({ engine, put }) => {

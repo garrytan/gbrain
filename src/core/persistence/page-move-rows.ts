@@ -12,7 +12,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
-import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql, extractedFromPageSql, readFromPageAloneSql } from '../facts/gone-page-facts.ts';
+import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql, readFromPageAloneSql } from '../facts/gone-page-facts.ts';
 import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
 import { privacyPartSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { resealPageOriginals } from '../secret-store/store.ts';
@@ -138,7 +138,7 @@ export const movedTables = (): string[] => [...new Set([...moves(false), ...copi
 
 /** Rows left in the target under this page's name (a purged page's, for example) that the move would mix with its own. */
 export async function targetLeftovers(exec: Exec, keys: MoveKeys): Promise<string[]> {
-  const rows = await exec.executeRaw<{ what: string }>(...bind(`SELECT 'facts' AS what WHERE EXISTS (SELECT 1 FROM facts f WHERE f.source_id = :to AND (f.source_markdown_slug = :slug OR ${extractedFromPageSql('f', ':slug')}))
+  const rows = await exec.executeRaw<{ what: string }>(...bind(`SELECT 'facts' AS what WHERE EXISTS (SELECT 1 FROM facts f WHERE f.source_id = :to AND (f.source_markdown_slug = :slug OR ${readFromPageAloneSql('f', ':slug')}))
     UNION ALL SELECT 'generated notes' WHERE EXISTS (SELECT 1 FROM derived_generations g WHERE g.source_id = :to AND g.owner_key = ANY(${GENERATION_KEYS}))
     UNION ALL SELECT 'proposed takes' WHERE EXISTS (SELECT 1 FROM take_proposals p WHERE p.source_id = :to AND p.page_slug = :slug)
     UNION ALL SELECT 'aliases' WHERE EXISTS (SELECT 1 FROM page_aliases a WHERE a.source_id = :to AND a.slug = :slug)`, keys));
