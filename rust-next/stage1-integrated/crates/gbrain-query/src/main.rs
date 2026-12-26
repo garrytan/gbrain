@@ -11,6 +11,8 @@ use gbrain_query::gate;
 use gbrain_records::access::Caller;
 use gbrain_records::rows::Change;
 use gbrain_records::store::{Error, Result};
+use gbrain_save::commands::Key;
+use gbrain_sources::Place;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -22,9 +24,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "gbrain-engine create <dir> --columns <json>       a new brain; {\"name\": dimensions} of its embeddings
+const USAGE: &str = "gbrain-engine create <dir> --columns <json> [--sources <file>]       a new brain; {\"name\": dimensions} of its embeddings.
+       The file lists the repositories its pages are in: [{\"source\": name, \"root\": folder, \"branch\": name, \"push\": \"never\", \"usual\" or {\"to\": remote}}]
 gbrain-engine serve <dir> [--idle-seconds <n>]
 gbrain-engine load <dir> --changes <file> --vectors <file>       also while the brain is served
+gbrain-engine status <dir>       what is indexed, and how each source is doing with Git
 gbrain-engine waiting <dir>       how many pages and vectors are saved, indexed and still waiting
 gbrain-engine finish <dir>       returns once all of them are indexed, and fails with their names if any can't be
 gbrain-engine stop <dir>       returns once it has stopped
@@ -63,6 +67,16 @@ enum Request {
         #[serde(default)]
         caller: Who,
         ask: Box<Ask>,
+    },
+    /// A command with which somebody reads or saves a page or a fact.
+    Do {
+        #[serde(default)]
+        caller: Who,
+        #[serde(default)]
+        key: Key,
+        name: String,
+        #[serde(default)]
+        params: Value,
     },
     Save {
         change: Box<Change>,
@@ -141,7 +155,11 @@ fn run(args: &[String]) -> Result<()> {
     match (args.first().map(String::as_str), args.get(1)) {
         (Some("version"), None) => println!("{}", engine()),
         (Some("create"), Some(dir)) => {
-            Brain::create(Path::new(dir), &serde_json::from_str(need("--columns")?)?)?;
+            let (dir, columns) = (Path::new(dir), serde_json::from_str(need("--columns")?)?);
+            match named("--sources") {
+                None => Brain::create(dir, &columns)?,
+                Some(file) => Brain::following(dir, &columns, &serde_json::from_slice::<Vec<Place>>(&std::fs::read(file)?)?)?,
+            };
             println!("{}", json!({ "created": dir }));
         }
         (Some("serve"), Some(dir)) => {
@@ -178,7 +196,7 @@ fn run(args: &[String]) -> Result<()> {
             })?;
             println!("{done}");
         }
-        (Some(op @ ("waiting" | "finish")), Some(dir)) => {
+        (Some(op @ ("waiting" | "finish" | "status")), Some(dir)) => {
             println!("{}", with(Path::new(dir), |ask| ask(&json!({ "op": op })))?);
         }
         _ => return Err(Error::Refused(format!("usage:\n{USAGE}"))),
@@ -370,6 +388,10 @@ fn serve(dir: &Path, idle: u64) -> Result<()> {
             let mut flushed = Instant::now();
             loop {
                 std::thread::sleep(TICK);
+                // What others have committed.
+                if let Err(e) = brain.index_changed() {
+                    eprintln!("{}", failure(&e));
+                }
                 let waiting = brain.unflushed.load(SeqCst);
                 if waiting >= FLUSH_SAVES || waiting > 0 && flushed.elapsed() >= FLUSH_AFTER {
                     if let Err(e) = brain.flush() {
@@ -460,6 +482,11 @@ fn act(brain: &Brain, request: Request) -> Result<Value> {
             let (caller, answer) = brain.search().query_as(|| caller.caller(brain), &ask)?;
             let known = gate::knows(brain.records.store(), &caller);
             json!({ "engine": engine(), "caller_known": known, "took_us": answer.took, "answer": answer })
+        }
+        Request::Do { caller, key, name, params } => {
+            let mut said = brain.command(caller.caller(brain), key, &name, &params)?;
+            said["engine"] = engine();
+            said
         }
         Request::Knows { caller } => {
             json!({ "caller_known": gate::knows(brain.records.store(), &caller.caller(brain)) })

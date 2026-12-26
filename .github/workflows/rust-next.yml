@@ -14,6 +14,7 @@ on:
       - 'src/cli/rust-next/**'
       - 'src/core/rust-next/**'
       - 'test/rust-next-query*.test.ts'
+      - 'test/rust-next-save*.test.ts'
       - '.github/workflows/rust-next.yml'
   push:
     branches: [master]
@@ -23,6 +24,7 @@ on:
       - 'src/cli/rust-next/**'
       - 'src/core/rust-next/**'
       - 'test/rust-next-query*.test.ts'
+      - 'test/rust-next-save*.test.ts'
       - '.github/workflows/rust-next.yml'
   workflow_dispatch:
 
@@ -115,7 +117,7 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Ask the real engine through gbrain query
+      - name: Ask the real engine, and save, through gbrain
         shell: bash
         run: |
           set -euo pipefail
@@ -125,6 +127,7 @@ jobs:
           $command
           export GBRAIN_TEST_RUST_NEXT_BIN="$GITHUB_WORKSPACE/rust-next/stage1-integrated/target/release/gbrain-engine"
           bash scripts/run-with-receipt.sh rust-next query-engine -- bun test --timeout=600000 test/rust-next-query-engine.test.ts
+          bash scripts/run-with-receipt.sh rust-next save-engine -- bun test --timeout=600000 test/rust-next-save-engine.test.ts
           bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" rust-next
         env:
           GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'

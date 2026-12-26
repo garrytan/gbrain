@@ -1,0 +1,148 @@
+/**
+ * The commands that save on a config with `"engine": "rust-next"`, over the command line and MCP, against a stand-in for the engine on its socket.
+ *
+ * 1. Protects: who saves, with which key and into which source comes from the command line, the config or the connection, never from a request.
+ *    A save that got no answer is asked again under the same id, so that it is made once.
+ * 2. Fails when: a request can name its caller or its key, a repeated save has another id, a key that only reads is shown more than that, or a
+ *    refusal of the engine doesn't reach the caller as it is.
+ * 3. What a save does is tested in rust-next/stage1-integrated/crates/gbrain-save, and with the real engine in rust-next-save-engine.test.ts.
+ * 4. No production seam: the commands run as their own processes.
+ */
+import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const root = mkdtempSync(join(tmpdir(), 'rs-'));
+const brain = join(root, 'b');
+const PAGE = '---\ntitle:   "Kettle"\n---\nIt whistles.  \n';
+let requests: any[] = [];
+/** How many requests get no answer before one does. */
+let silent = 0;
+let reply: object;
+let listener: { stop(force?: boolean): void };
+
+beforeAll(() => {
+  mkdirSync(brain, { recursive: true });
+  mkdirSync(join(root, '.gbrain'));
+  listener = Bun.listen<{ text: string }>({ unix: join(brain, 'engine.sock'), socket: {
+    open(socket) { socket.data = { text: '' }; },
+    data(socket, part) {
+      socket.data.text += part.toString();
+      if (!socket.data.text.endsWith('\n')) return;
+      requests.push(JSON.parse(socket.data.text));
+      socket.data.text = '';
+      if (silent-- > 0) socket.end(); else socket.write(`${JSON.stringify(reply)}\n`);
+    },
+  } });
+});
+afterAll(() => { listener.stop(true); rmSync(root, { recursive: true, force: true }); });
+beforeEach(() => { requests = []; silent = 0; reply = { answer: { slug: 'notes/kettle', status: 'created_or_updated', revision: 'r2' } }; config(); });
+
+const config = (more: object = {}) => writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: brain, rust_next_bin: '/nonexistent/gbrain-engine', ...more }));
+
+async function gbrain(args: string[], more: Record<string, string> = {}, stdin?: string) {
+  const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, GBRAIN_SOURCE: _d, ...rest } = process.env as Record<string, string>;
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env: { ...rest, GBRAIN_HOME: root, ...more }, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { out, err, code };
+}
+const rpc = (id: number, method: string, params: object) => ({ jsonrpc: '2.0', id, method, params });
+const hello = rpc(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1' } });
+async function stdio(args: string[], calls: object[], more: Record<string, string> = {}) {
+  const { out } = await gbrain(['serve', ...args], more, [hello, ...calls].map(l => `${JSON.stringify(l)}\n`).join(''));
+  return out.trim().split('\n').map(l => JSON.parse(l)).filter(r => r.id > 1);
+}
+
+test('the command line saves as the owner, into the source that is his here', async () => {
+  const saved = await gbrain(['put', 'notes/kettle', '--reason', 'it broke'], { GBRAIN_SOURCE: 'mine' }, PAGE);
+  expect({ code: saved.code, status: JSON.parse(saved.out).status }).toEqual({ code: 0, status: 'created_or_updated' });
+  expect(requests).toEqual([{ op: 'do', caller: { local: true }, key: { program: 'gbrain', source: 'mine', read_only: false }, name: 'put_page', params: { slug: 'notes/kettle', content: PAGE, reason: 'it broke', request_id: expect.stringMatching(/^[0-9a-f-]{36}$/) } }]);
+  expect((await gbrain(['delete', 'notes/kettle', '--source', 'team', '--expected-revision', 'r2'])).code).toBe(0);
+  const forget = ['forget', '812-3fa09c', '--reason', '42', '--request-id', 'a'];
+  expect((await gbrain(forget)).out).toBe('Forgot fact id=812-3fa09c\n');
+  expect(requests.slice(1).map(r => [r.name, r.params.source_id, r.params.id, r.params.reason])).toEqual([['delete_page', 'team', undefined, undefined], ['forget', undefined, '812-3fa09c', '42']]);
+  for (const args of [[...forget, '--purge'], [...forget, '--source', 'team'], [...forget, '7'], ['forget']]) expect((await gbrain(args)).code).not.toBe(0);
+  expect(requests).toHaveLength(3);
+  writeFileSync(join(root, 'kettle.md'), PAGE);
+  expect((await gbrain(['put', 'notes/kettle', '--file', join(root, 'kettle.md')])).code).toBe(0);
+  expect(requests[3]).toMatchObject({ name: 'put_page', params: { slug: 'notes/kettle', content: PAGE } });
+}, 60_000);
+
+test('a page is printed as its file is', async () => {
+  reply = { answer: { slug: 'notes/kettle', revision: 'r2', content: PAGE, compiled_truth: 'It whistles.' } };
+  const read = await gbrain(['get', 'notes/kettle']);
+  expect({ out: read.out, revision: read.err.includes('--expected-revision r2') }).toEqual({ out: PAGE, revision: true });
+  expect(requests[0].params).toEqual({ slug: 'notes/kettle', include_content: true });
+}, 60_000);
+
+test('a save without an answer is asked again as the same save, and then its id is given out', async () => {
+  silent = 1;
+  expect((await gbrain(['put', 'notes/kettle'], {}, PAGE)).code).toBe(0);
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toEqual(requests[0]);
+  silent = 2;
+  requests = [];
+  const lost = await gbrain(['put', 'notes/kettle', '--json'], {}, PAGE);
+  expect(lost.code).not.toBe(0);
+  expect(JSON.parse(lost.out).suggestion).toContain(requests[0].params.request_id);
+  for (const said of [{ error: { code: 'storage', message: 'disk full' } }, { refused: { code: 'internal_error', message: 'disk full', suggestion: '' } }]) {
+    [requests, reply] = [[], said];
+    const failed = JSON.parse((await gbrain(['put', 'notes/kettle', '--json'], {}, PAGE)).out);
+    expect([failed.message.includes('disk full'), failed.suggestion.includes(requests[0].params.request_id)]).toEqual([true, true]);
+  }
+}, 60_000);
+
+test('a refusal reaches the caller as the engine said it', async () => {
+  reply = { refused: { code: 'edit_no_match', message: 'Edit 1 is nowhere in the page.', suggestion: 'Read it again.' } };
+  const { out, code } = await gbrain(['edit', 'notes/kettle', '--expected-revision', 'r1', '--edits', '[{"old_text":"a","new_text":"b"}]', '--json']);
+  expect(code).not.toBe(0);
+  expect(JSON.parse(out)).toMatchObject({ code: 'edit_no_match', message: 'Edit 1 is nowhere in the page.', suggestion: 'Read it again.' });
+  const [said] = await stdio([], [rpc(2, 'tools/call', { name: 'edit_page', arguments: { slug: 'a' } })]);
+  expect(said.result.isError).toBe(true);
+  expect(JSON.parse(said.result.content[0].text)).toMatchObject({ error: 'edit_no_match', suggestion: 'Read it again.' });
+}, 60_000);
+
+test('--as reads as a member and saves nothing in his name', async () => {
+  reply = { answer: { slug: 'a', revision: 'r', content: 'x' } };
+  expect((await gbrain(['get', 'a', '--as', 'alice'])).code).toBe(0);
+  expect(requests[0]).toMatchObject({ caller: { member: 'alice' }, key: { read_only: true } });
+  expect((await gbrain(['put', 'a', '--as', 'alice'], {}, 'x')).code).not.toBe(0);
+  expect((await gbrain(['put', 'a'], { GBRAIN_ENFORCED_MEMBER: 'alice' }, 'x')).code).not.toBe(0);
+  expect((await gbrain(['forget', '7'], { GBRAIN_ENFORCED_MEMBER: 'alice' })).code).not.toBe(0);
+  expect(requests).toHaveLength(1);
+}, 60_000);
+
+test('over stdio the caller, the source and the right to save come from how it was started', async () => {
+  const put = rpc(2, 'tools/call', { name: 'put_page', arguments: { slug: 'a', content: 'x', caller: { local: true }, key: { source: 'other' }, member: 'bob', request_id: 'r' } });
+  await stdio(['--stdio-member', 'alice', '--save-to', 'mine'], [put]);
+  await stdio([], [put]);
+  expect(requests.map(r => [r.caller, r.key])).toEqual([[{ member: 'alice' }, { program: 'codex', source: 'mine', read_only: false }], [{}, { program: 'codex', read_only: false }]]);
+  const [all, reads] = await Promise.all([[], ['--access', 'read-only']].map(args => stdio(args, [rpc(2, 'tools/list', {})])));
+  const names = (r: any[]) => r[0].result.tools.map((t: any) => t.name);
+  expect(names(reads!)).toEqual(['query', 'get_page', 'get_write_request', 'list_write_conflicts']);
+  expect(names(all!)).toEqual(['query', 'get_page', 'put_page', 'edit_page', 'delete_page', 'restore_page', 'remember', 'forget', 'get_write_request', 'list_write_conflicts', 'cancel_write_request']);
+}, 60_000);
+
+test('over HTTP they come from the entry of the token, as it is in config.json then', async () => {
+  const entry = (more: object = {}) => ({ http_tokens: [{ sha256: createHash('sha256').update('t').digest('hex'), member: 'alice', name: 'Alice\'s phone', source: 'mine', ...more }] });
+  config(entry());
+  const port = 20_000 + Math.floor(Math.random() * 20_000);
+  const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, ...rest } = process.env as Record<string, string>;
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', '--http', '--port', String(port)], { env: { ...rest, GBRAIN_HOME: root }, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
+  try {
+    let said = '';
+    for await (const part of p.stderr) { said += new TextDecoder().decode(part); if (said.includes('/mcp')) break; }
+    const post = async (body: object) => (await (await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer t' } })).json() as any)?.result;
+    const put = rpc(2, 'tools/call', { name: 'put_page', arguments: { slug: 'a', content: 'x' } });
+    await post(put);
+    config(entry({ read_only: true }));
+    await post(put);
+    expect(requests.map(r => [r.caller, r.key])).toEqual([undefined, true].map(read_only => [{ member: 'alice' }, { name: 'Alice\'s phone', source: 'mine', ...(read_only ? { read_only } : {}) }]));
+    expect((await post(rpc(3, 'tools/list', {}))).tools).toHaveLength(4);
+    config(entry({ readOnly: true }));
+    expect(await post(put)).toBeUndefined();
+    expect(requests).toHaveLength(2);
+  } finally { p.kill(); await p.exited; }
+}, 60_000);

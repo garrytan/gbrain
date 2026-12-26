@@ -16,8 +16,8 @@ const START_MS = 120_000;
 const BRAIN_IN_USE = 75;
 /** An engine that is stopping, or was just started, has this long to let go of the brain or to answer. */
 const IN_USE_MS = 30_000;
-/** An engine started by one command stays this long for the next. */
-const IDLE_SECONDS = 60;
+/** An engine started by one command stays this long for the next, and long enough to push what that one saved: it does so once a minute. */
+const IDLE_SECONDS = 90;
 
 export interface RustNextConfig { dir: string; bin: string }
 
@@ -97,8 +97,8 @@ function exchange(socket: Socket, request: object): Promise<Record<string, unkno
   });
 }
 
-/** One request on a connection of its own. A read is asked again if the engine stopped before it answered. */
-export async function ask(config: RustNextConfig, request: { op: 'query' | 'knows' } & Record<string, unknown>): Promise<Record<string, unknown>> {
+/** One request on a connection of its own, asked again if the engine stopped before it answered. A save has an id, by which the engine knows it. */
+export async function ask(config: RustNextConfig, request: { op: 'query' | 'knows' | 'do' } & Record<string, unknown>): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt++) {
     const socket = await connect(config);
     try {
