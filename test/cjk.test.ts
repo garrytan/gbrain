@@ -218,7 +218,7 @@ test('chineseQuestionWords returns at most six distinct literal words, never sin
 });
 
 test('chineseQuestionWords leaves names, quotes, operators and other scripts alone', () => {
-  for (const literal of ['王小明', '年度预算表', '答えは何ですか？', '회의時間？', '预算 OR 人事？', '“项目复盘？”', '什么？']) {
+  for (const literal of ['王小明', '年度预算表', '答えは何ですか？', '회의時間？', '预算 OR 人事？', '“项目复盘？”', '＂项目复盘？＂', '什么？']) {
     expect(chineseQuestionWords(literal)).toEqual([]);
   }
 });

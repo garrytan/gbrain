@@ -121,7 +121,7 @@ for (const backend of testBackends()) describe(`Chinese questions (${backend})`,
     expect(await engine.countKeywordPages(question)).toBe(2);
     expect((await engine.searchKeywordPages(question, undefined, { limit: 10 })).length).toBe(2);
     expect((await engine.searchKeyword(question)).map(r => r.slug)).toEqual(['faq', 'faq2']);
-    for (const q of ['"雾港为什么改变首发平台？"', '雾港灯塔', '项目复盘手册', '"雾港复盘" OR "展馆位置"']) {
+    for (const q of ['"雾港为什么改变首发平台？"', '＂明年的预算定为多少？＂', '雾港灯塔', '项目复盘手册', '"雾港复盘" OR "展馆位置"']) {
       expect(await engine.searchKeyword(q, { orFallback: true })).toEqual([]);
     }
     expect(await engine.searchKeyword('火星车的故障如何处理？', { orFallback: true })).toEqual([]);
