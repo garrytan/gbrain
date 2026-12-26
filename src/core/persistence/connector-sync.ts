@@ -768,10 +768,11 @@ export class ManagedConnectorSync {
       { source_id: this.sourceId, worktree_id: this.binding.worktree_id, slug }, snapshot, serializePageToMarkdown(snapshot.page, snapshot.tags));
     return snapshot?.page ?? null;
   }
-  /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
-  async importMarkdown(sourcePath: string, content: string): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
+  /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. `labelled` gets the text with its page's labels before it is submitted. */
+  async importMarkdown(sourcePath: string, content: string, labelled?: (content: string) => Promise<void>): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
     const slug = slugifyPath(sourcePath);
     content = await withStoredLabels(this.engine, this.sourceId, content, slug);
+    await labelled?.(content);
     const done = await this.submit('connector_v2_import', slug, sourcePath, { content });
     if (!done.row) return { slug, chunks: 0, status: 'skipped', created: false, ...(done.purged ? { purged: true as const } : {}) };
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };

@@ -25,6 +25,7 @@ import { truncateUtf8 } from './text-safe.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { clearExtractionReceiptLegacySql, commitExtractionWatermarkLegacySql } from './engine-sql/derived-coverage-queries.ts';
 import { commitFencedExtractionWatermarkSql } from './engine-sql/derived-coverage.ts';
+import { sentenceStart } from './facts/filed-facts.ts';
 import { isMissingSchemaObject } from './utils.ts';
 import { openSegmentedBody, readBodyRange } from './page-body/read-range.ts';
 import { readGarbageCollector, segmentedPassWork } from './page-body/segment-blocks.ts';
@@ -73,7 +74,11 @@ export interface InputTruncated {
   version_token?: string;
 }
 
-export interface StoredWatermark { pipelineVersion: number; bytes: number; sha256: string }
+/** `kept`: the page changed since, and the facts of the text before the watermark stayed (readFactsFromChange), so only the text after it is read, also in a body that fits one read. */
+export interface StoredWatermark { pipelineVersion: number; bytes: number; sha256: string; kept?: boolean }
+
+/** `watermark_updated_at` of a kept watermark. Every read stores the time instead, and so does an older gbrain. */
+const KEPT_AT = `'epoch'::timestamptz`;
 
 export interface ExtractionPlan {
   pipeline: ExtractionPipeline;
@@ -109,7 +114,12 @@ export function planExtraction(body: string, stored: StoredWatermark | null,
   const { cap, pipeline, shorten = (text: string) => text } = opts;
   const buf = Buffer.from(body, 'utf8');
   const next = { bytes: buf.length, sha256: sha256(buf) };
-  if (body.length <= cap) return { pipeline, mode: 'full', text: body, truncated: null, next };
+  if (body.length <= cap) {
+    const read = stored?.kept && stored.pipelineVersion === EXTRACTION_PIPELINE_VERSION[pipeline] && stored.bytes <= buf.length && sha256(buf.subarray(0, stored.bytes)) === stored.sha256;
+    if (!read) return { pipeline, mode: 'full', text: body, truncated: null, next };
+    const text = buf.subarray(stored.bytes).toString('utf8');
+    return { pipeline, mode: 'tail', text: text.trim() ? text : '', truncated: null, next };
+  }
   const head = (reason: HeadFallbackReason): ExtractionPlan => {
     const text = truncateUtf8(shorten(body), cap);
     return { pipeline, mode: 'head', text, next, truncated: { kind: 'head', pipeline, processed_chars: Math.min(cap, text.length), total_chars: body.length, reason } };
@@ -191,13 +201,13 @@ function warnStorageOnce(action: string, error: unknown): void {
 export async function readPageWatermark(engine: BrainEngine, sourceId: string, slug: string,
   pipeline: ExtractionPipeline): Promise<{ pageId: number | null; stored: StoredWatermark | null; inputTruncated?: boolean }> {
   try {
-    const [row] = await engine.executeRaw<{ id: number; pipeline_version: number | null; watermark_bytes: string | number | null; watermark_sha256: string | null; input_truncated: unknown }>(
-      `SELECT p.id, s.pipeline_version, s.watermark_bytes, s.watermark_sha256, s.input_truncated
+    const [row] = await engine.executeRaw<{ id: number; pipeline_version: number | null; watermark_bytes: string | number | null; watermark_sha256: string | null; input_truncated: unknown; kept: boolean | null }>(
+      `SELECT p.id, s.pipeline_version, s.watermark_bytes, s.watermark_sha256, s.input_truncated, (to_jsonb(s)->>'watermark_updated_at')::timestamptz = ${KEPT_AT} AS kept
          FROM pages p LEFT JOIN page_extraction_state s ON s.page_id = p.id AND s.pipeline = $3
         WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`, [sourceId, slug, pipeline]);
     if (!row) return { pageId: null, stored: null, inputTruncated: false };
     const stored = row.pipeline_version !== null && row.watermark_bytes !== null && row.watermark_sha256
-      ? { pipelineVersion: Number(row.pipeline_version), bytes: Number(row.watermark_bytes), sha256: row.watermark_sha256 } : null;
+      ? { pipelineVersion: Number(row.pipeline_version), bytes: Number(row.watermark_bytes), sha256: row.watermark_sha256, ...(row.kept ? { kept: true } : {}) } : null;
     return { pageId: Number(row.id), stored, inputTruncated: row.input_truncated != null };
   } catch (error) {
     warnStorageOnce('read the extraction watermark', error);
@@ -259,6 +269,41 @@ export async function commitExtractionPlan(
     warnStorageOnce('store the extraction watermark', error);
     return false;
   }
+}
+
+/**
+ * After an update of a page whose facts stayed: the next fact extraction starts at the sentence with the first change instead of
+ * reading the start again, or earlier when the text before it was not all read yet. When a change near the start leaves
+ * more than `cap` characters to read, the start is what holds the change, so that is read. `whole`: read from the start.
+ */
+export async function readFactsFromChange(engine: BrainEngine, sourceId: string, slug: string, change: { before: string; after: string }, opts: { cap: number; whole: boolean }): Promise<void> {
+  const { before, after } = change;
+  const { pageId, stored } = await readPageWatermark(engine, sourceId, slug, 'facts_backstop');
+  if (pageId === null || !stored) return;
+  let read: string | null = null;
+  if (!opts.whole) {
+    const old = Buffer.from(before, 'utf8');
+    // A read that already ended on the new text left its own mark.
+    if (stored.bytes > old.length || sha256(old.subarray(0, stored.bytes)) !== stored.sha256) return;
+    // Unread text nobody marked as kept: an older gbrain ended the page's facts, and a whole read brings them back.
+    if (stored.bytes < old.length && !stored.kept) return;
+    const seen = old.subarray(0, stored.bytes).toString('utf8');
+    let same = 0;
+    while (same < seen.length && seen[same] === after[same]) same++;
+    const lineEnds = same === after.length || after[same] === '\n' || seen.endsWith('\n');
+    const grown = same === seen.length && lineEnds;
+    // Both texts agree up to here. The sentence is the one either of them has: a fact ended because `before` lost a line of it.
+    const starts = [before, after].map(text => {
+      const line = grown ? same + (text[same] === '\n' ? 1 : 0) : text.lastIndexOf('\n', same - 1) + 1;
+      return grown && /^[ \t]*(?:\n|$)/.test(text.slice(line)) ? line : sentenceStart(text, line, opts.cap / 2);
+    });
+    const start = Math.min(...starts);
+    read = grown && start >= same ? seen : after.slice(0, start);
+    if (read !== seen && read.length < opts.cap && after.length - read.length > opts.cap) read = null;
+  }
+  const next = read === null ? null : Buffer.from(read, 'utf8');
+  await engine.executeRaw(`UPDATE page_extraction_state SET watermark_bytes=$3, watermark_sha256=$4, watermark_updated_at=${KEPT_AT}, updated_at=now()
+    WHERE page_id=$1 AND pipeline='facts_backstop' AND watermark_sha256=$2`, [pageId, stored.sha256, next?.length ?? null, next ? sha256(next) : null]);
 }
 
 /** Record (receipt) or clear (null) the partial-input receipt of a pipeline that keeps no watermark: the conversation-facts size skip. */

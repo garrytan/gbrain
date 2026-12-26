@@ -37,7 +37,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { FACTS_PAGES_PER_RUN, offerTaken, openOwedFacts, settleOwedFacts, type OwedFacts } from '../facts/owed.ts';
 import { newestFactIdSql, type OwedRetirement } from '../engine-sql/facts-owed.ts';
-import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
+import { connectorFactsSession, factsToEnd, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
@@ -348,13 +348,22 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let status: 'imported' | 'skipped';
   let created: boolean;
   let retire: OwedRetirement | undefined;
+  let before: Page | null;
+  let accepted: ReturnType<typeof parseMarkdown> | undefined;
   if (managed) {
+    before = await comparablePage(ctx, slug);
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
-    const result = await managed.importMarkdown(relPath, markdown);
+    let next: ReturnType<typeof parseMarkdown> | undefined;
+    const result = await managed.importMarkdown(relPath, markdown, async labelled => {
+      next = parseMarkdown(labelled, relPath);
+      // The extraction of a closed page can start before settleUpdatedFacts has ended its public facts.
+      if (before && (await factsToEnd(engine, { sourceId, slug, closing: isDerivationPrivate(next) })).closed) await readFactsAgain(ctx, slug);
+    });
     status = result.status; created = result.created;
+    if (result.pending) accepted = next;
     summary.chunksCreated += result.chunks;
   } else if (ctx.stagedGit) {
-    const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} staged connector publish`);
+    const existing = before = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} staged connector publish`);
     const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
     const parsed = parseMarkdown(markdown, relPath);
@@ -440,7 +449,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       await page.onStage?.('imported');
     }
   } else {
-    const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector publish`);
+    const existing = before = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector publish`);
     const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
     const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
@@ -489,8 +498,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
       beforeCommit: async (tx, stored, unchanged) => {
-        if (existing && !unchanged) await tx.transaction(async savepoint => { retire = { reason: page.retireReason, upTo: await newestFactIdSql(savepoint) }; }).catch(rethrowCapabilityRefusal);
-        // An update is not recorded without that limit: a later run would withdraw the facts of the new text as well.
+        if (existing && !unchanged) await tx.transaction(async savepoint => { retire = await chooseUpdatedFacts({ ...ctx, engine: savepoint }, slug, page.retireReason, existing); }).catch(rethrowCapabilityRefusal);
+        // An update is not recorded without that choice: a later run would withdraw the facts of the new text as well.
         if (!existing || retire) await ctx.owed?.record(tx, stored, unchanged, retire);
       },
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
@@ -503,9 +512,56 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   summary.pagesAffected.push(slug);
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
-  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, upTo: retire?.upTo });
-  summary.factsRetired += retired.retired;
+  if (retire) summary.factsRetired += (await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: false, ids: retire.ids })).retired;
+  else await settleUpdatedFacts(ctx, slug, page.retireReason, before, accepted);
   return 'modified';
+}
+
+/** The next extraction reads the page from its start. */
+async function readFactsAgain(ctx: ConnectorPublishCtx, slug: string): Promise<void> {
+  const { readFactsFromChange } = await import('../extraction-watermark.ts');
+  await readFactsFromChange(ctx.engine, ctx.sourceId, slug, { before: '', after: '' }, { cap: 0, whole: true });
+}
+
+/** The stored page read back whole, or null when it is missing or too large to compare. */
+async function comparablePage(ctx: ConnectorPublishCtx, slug: string): Promise<Page | null> {
+  const { segmentedOverCeiling } = await import('../persistence/segmented-apply.ts');
+  const page = await ctx.engine.getPage(slug, { sourceId: ctx.sourceId });
+  return page && !segmentedOverCeiling(page) ? storedConnectorPage(ctx.engine, ctx.sourceId, slug, `${ctx.tag} connector facts`) : null;
+}
+
+/**
+ * After an update: the facts whose text is gone end, the others stay, and the next extraction reads from the first
+ * changed line (#13176, #13133). `accepted`: the new page, when the managed writer has not stored it yet.
+ * Without both texts every fact ends and the page is read from its start.
+ */
+async function settleUpdatedFacts(ctx: ConnectorPublishCtx, slug: string, reason: string, before: Page | null, accepted?: ReturnType<typeof parseMarkdown>): Promise<void> {
+  const change = await changedText(ctx, slug, before, accepted);
+  const retired = await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug, reason, managed: !!ctx.managed, change, closing: !!accepted && isDerivationPrivate(accepted) });
+  ctx.summary.factsRetired += retired.retired;
+  await readOnFrom(ctx, slug, change, retired.closed);
+}
+
+/**
+ * settleUpdatedFacts for the transaction that stores an update: it names the facts to end and moves the reading start, so
+ * whichever run finishes the page ends the same facts, once (#13122). `ctx.engine` is that transaction.
+ */
+async function chooseUpdatedFacts(ctx: ConnectorPublishCtx, slug: string, reason: string, before: Page): Promise<OwedRetirement> {
+  const change = await changedText(ctx, slug, before);
+  const { rows, closed } = await factsToEnd(ctx.engine, { sourceId: ctx.sourceId, slug, change });
+  await readOnFrom(ctx, slug, change, closed);
+  return { reason, upTo: await newestFactIdSql(ctx.engine), ids: rows.map(row => Number(row.id)) };
+}
+
+async function changedText(ctx: ConnectorPublishCtx, slug: string, before: Page | null, accepted?: ReturnType<typeof parseMarkdown>): Promise<{ before: string; after: string } | undefined> {
+  const after = accepted ?? await comparablePage(ctx, slug);
+  const { stripProtectedFencesForLlmExtraction: strip } = await import('../facts/durable-coverage.ts');
+  return before && after ? { before: strip(before.compiled_truth ?? ''), after: strip(after.compiled_truth ?? '') } : undefined;
+}
+
+async function readOnFrom(ctx: ConnectorPublishCtx, slug: string, change: { before: string; after: string } | undefined, closed: boolean): Promise<void> {
+  const [{ readFactsFromChange }, { MAX_TURN_TEXT_CHARS }] = await Promise.all([import('../extraction-watermark.ts'), import('../facts/extract.ts')]);
+  await readFactsFromChange(ctx.engine, ctx.sourceId, slug, change ?? { before: '', after: '' }, { cap: MAX_TURN_TEXT_CHARS, whole: !change || closed });
 }
 
 /**
@@ -594,6 +650,7 @@ export async function flushStagedConnectorGit(
       continue;
     }
     await w.onStage?.('committed');
+    const before = w.created ? null : await storedConnectorPage(ctx.engine, ctx.sourceId, w.slug, `${ctx.tag} staged connector import`);
     const result = await importFromContent(ctx.engine, w.slug, w.markdown, {
       noEmbed: true,
       sourceId: ctx.sourceId,
@@ -610,8 +667,7 @@ export async function flushStagedConnectorGit(
       if (w.created) ctx.summary.added++;
       else {
         ctx.summary.modified++;
-        const retired = await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug: w.slug, reason: w.retireReason, managed: false });
-        ctx.summary.factsRetired += retired.retired;
+        await settleUpdatedFacts(ctx, w.slug, w.retireReason, before);
       }
       imported++;
     }
@@ -631,6 +687,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
   const slug = slugifyPath(relPath);
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
+  await readFactsAgain(ctx, slug);
   if (managed) {
     if (await managed.delete(slug, relPath)) summary.deleted++;
     return;

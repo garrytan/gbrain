@@ -136,6 +136,8 @@ for (const backend of testBackends()) {
     }
 
     describe('connectors', () => {
+      /** The first statement of the step that withdraws a changed day's old facts, after the day is stored. */
+      const WITHDRAWAL = 'id=ANY($1::bigint[]) AND source_id=$2 AND expired_at IS NULL AND NOT';
       const SLACK = { kind: 'slack', s_channels: ['CGENERAL01'], s_record: 'database', s_history_days: 90, federated: false };
       const instant = (daysAgo: number) => NOW - daysAgo * DAY;
       /** One decision a day, each with a reply, so every day costs one `conversations.replies` request when it is written. */
@@ -191,6 +193,19 @@ for (const backend of testBackends()) {
           await work();
           expect(await orders(id)).toEqual([100, 101, 102, 200, 201]);
           expect(calls.length).toBe(5);
+        }, 60_000);
+
+        test(`Slack stopped by ${name} after a day grew: its old facts stay, and only its new message is read`, async () => {
+          const id = await connectorSource(SLACK), fake = workspace(3), messages = fake.channels[0]!.messages;
+          await slackRun(id, fake);
+          await work();
+          const old = await engine.executeRaw('SELECT id FROM facts WHERE source_id = $1 AND expired_at IS NULL ORDER BY id', [id]);
+          messages.push({ ts: slackTs(instant(3), 3), user: 'UALICE0001', text: decision(200) }, { ts: slackTs(instant(2), 3), user: 'UALICE0001', text: decision(201) });
+          await expect(slackRun(id, fake, {}, { days: 1, how })).rejects.toThrow();
+          await slackRun(id, fake);
+          await work();
+          expect(await engine.executeRaw('SELECT id FROM facts WHERE source_id = $1 AND expired_at IS NULL AND id = ANY($2::bigint[]) ORDER BY id', [id, `{${old.map(row => (row as { id: number }).id).join(',')}}`])).toEqual(old);
+          expect(calls.slice(3).map(String).sort()).toEqual(['200', '201']);
         }, 60_000);
       }
 
@@ -298,7 +313,7 @@ for (const backend of testBackends()) {
         await slackRun(id, fake);
         await work();
         fake.channels[0]!.messages[0]!.text = decision(200);
-        await slackRun(id, fake, {}, null, { db: beside('source_session=$2 OR context=$3', 'before', backgroundPass) });
+        await slackRun(id, fake, {}, null, { db: beside(WITHDRAWAL, 'before', backgroundPass) });
         await work();
         await slackRun(id, fake);
         await work();
@@ -311,7 +326,7 @@ for (const backend of testBackends()) {
         await work();
         fake.channels[0]!.messages[0]!.text = decision(200);
         const other = async () => { await slackRun(id, fake); await work(); };
-        await slackRun(id, fake, {}, null, { db: beside('source_session=$2 OR context=$3', 'before', other) });
+        await slackRun(id, fake, {}, null, { db: beside(WITHDRAWAL, 'before', other) });
         await other();
         expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
       }, 60_000);
@@ -322,7 +337,7 @@ for (const backend of testBackends()) {
         await work();
         fake.channels[0]!.messages[0]!.text = `${decision(100)} ${decision(200)}`;
         const other = async () => { await slackRun(id, fake); await work(); };
-        await slackRun(id, fake, {}, null, { db: beside('source_session=$2 OR context=$3', 'before', other) });
+        await slackRun(id, fake, {}, null, { db: beside(WITHDRAWAL, 'before', other) });
         await other();
         expect([await orders(id), calls]).toEqual([[100, 200], [[100], [100, 200]]]);
       }, 60_000);
@@ -333,13 +348,46 @@ for (const backend of testBackends()) {
         await work();
         fake.channels[0]!.messages[0]!.text = decision(200);
         const db = new Proxy(engine, { get: (target, key, receiver) => key !== 'executeRaw' ? Reflect.get(target, key, receiver) : async (text: string, params?: unknown[]) => {
-          if (text.includes('source_session=$2 OR context=$3')) throw new LockStolenError('gbrain-sync');
+          if (text.includes(WITHDRAWAL)) throw new LockStolenError('gbrain-sync');
           return (Reflect.get(target, key, receiver) as BrainEngine['executeRaw']).call(receiver, text, params);
         } }) as BrainEngine;
         await slackRun(id, fake, {}, null, { db }).catch(() => undefined);
         await work();
         for (let run = 0; run < 2; run++) { await slackRun(id, fake); await work(); }
         expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
+      }, 60_000);
+
+      test('a changed day over 8,000 characters that a stopped sync of an older gbrain left is read from its start', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(2), messages = fake.channels[0]!.messages;
+        messages[0]!.text = `${decision(100)}\n${'Nothing else was decided here.\n'.repeat(300)}`;
+        await slackRun(id, fake);
+        await work();
+        messages.push({ ts: slackTs(instant(2), 3), user: 'UALICE0001', text: decision(200) }, { ts: slackTs(instant(1), 3), user: 'UALICE0001', text: decision(201) });
+        await expect(slackRun(id, fake, {}, { days: 1, how: STOPS['the loss of its lock']! })).rejects.toThrow();
+        expect(await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys = completed_keys #- '{0,retire,ids}' WHERE op = 'facts-owed' AND completed_keys->0->'retire' ? 'ids' RETURNING 1`)).toHaveLength(1);
+        for (let run = 0; run < 2; run++) { await slackRun(id, fake); await work(); }
+        expect(await orders(id)).toContain(100);
+      }, 60_000);
+
+      test('a sync that listed a changed day before another one finished it ends none of the facts that stayed', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(1), messages = fake.channels[0]!.messages;
+        messages.push({ ts: slackTs(instant(1), 3), user: 'UALICE0001', text: decision(101) });
+        await slackRun(id, fake);
+        await work();
+        messages[1]!.text = decision(201);
+        messages.push({ ts: slackTs(instant(1), 4), user: 'UALICE0001', text: decision(200) });
+        const listed = Promise.withResolvers<void>(), finished = Promise.withResolvers<void>();
+        let second: Promise<unknown> | undefined;
+        await slackRun(id, fake, {}, null, { db: beside(WITHDRAWAL, 'before', async () => {
+          second = slackRun(id, fake, {}, null, { db: beside('c.fingerprint AS page_id', 'after', async () => { listed.resolve(); await finished.promise; }) });
+          await listed.promise;
+        }) });
+        await work();
+        expect(await orders(id)).toEqual([100, 200, 201]);
+        finished.resolve();
+        await second;
+        await work();
+        expect(await orders(id)).toEqual([100, 200, 201]);
       }, 60_000);
 
       test('a --no-extract sync leaves the facts another sync read from a later text of the day', async () => {
@@ -350,7 +398,7 @@ for (const backend of testBackends()) {
         const later = structuredClone(fake);
         later.channels[0]!.messages[0]!.text = decision(300);
         const other = async () => { await slackRun(id, later); await work(); };
-        await slackRun(id, fake, { noExtract: true }, null, { db: beside('source_session=$2 OR context=$3', 'before', other) });
+        await slackRun(id, fake, { noExtract: true }, null, { db: beside(WITHDRAWAL, 'before', other) });
         await other();
         expect([await orders(id), paid()]).toEqual([[300], [100, 300]]);
       }, 60_000);

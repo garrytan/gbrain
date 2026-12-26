@@ -864,6 +864,7 @@ test/managed-sync-row-parity.test.ts
 test/managed-sync-stale-group-head.test.ts
 test/mcp-sources-not-readable.test.ts
 test/meeting-timeline-entries.test.ts
+test/meeting-update-facts.test.ts
 test/member-forget-refusal-9101.test.ts
 test/member-read-access.test.ts
 test/memory-moment/scoped-corrections-draft-only.test.ts
@@ -1311,6 +1312,7 @@ test/shared-skills-import-closure.test.ts
 test/shared-skills-retention-capacity.test.ts
 test/shared-skills-source-opt-out.test.ts
 test/shared-skills-writer-boundary.test.ts
+test/slack-busy-day-facts.test.ts
 test/slack-large-day.test.ts
 test/slug-move-keeps-trust-9735.test.ts
 test/slug-spelling-index.test.ts

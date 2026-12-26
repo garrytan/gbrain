@@ -12,7 +12,8 @@
  * leading whitespace (the parser trims lines, so an indented anchor-shaped line
  * would otherwise read as a turn), and a continuation line shaped like any builtin chat anchor is escaped too, so
  * pasted lines cannot make another pattern win the parser's scoring. Nothing run-specific is rendered, so an
- * unchanged day renders byte-identical and publishes nothing.
+ * unchanged day renders byte-identical and publishes nothing. The message count is in the frontmatter only, so the body
+ * keeps its beginning as the day grows and fact extraction reads on from where it stopped (extraction-watermark.ts).
  */
 import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
@@ -120,6 +121,8 @@ export interface SlackDayInput {
   users: Readonly<Record<string, SlackUser>>;
   privateOnly: boolean;
   skip: readonly SlackSkippable[];
+  /** Prints the message count in the body, as gbrain did before #13176. */
+  counted?: boolean;
 }
 
 /** Whether a message is left out of the page (T11 skips; Slack's own thread-join noise is never a turn). */
@@ -178,6 +181,15 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
   return [`**${speaker}** (${anchorTime(m.ts)}): ${text}`, ...lines.slice(0, -1), `${lines.at(-1)}${edited}`, ...quoted];
 }
 
+/** The day's page as an update of the `stored` text. A day that still has its old count and gained nothing keeps it, so it isn't an edit. */
+export function renderSlackDayOver(stored: string | null | undefined, input: SlackDayInput): string {
+  const head = (page: string) => /^\*\*Channel:\*\* .*$/m.exec(page)?.[0];
+  const old = stored ? head(stored) : undefined;
+  if (!old?.includes(' · **Messages:** ')) return renderSlackDay(input);
+  const counted = renderSlackDay({ ...input, counted: true });
+  return old === head(counted) ? counted : renderSlackDay(input);
+}
+
 export function renderSlackDay(input: SlackDayInput): string {
   const { channel, day } = input;
   const isPrivate = input.privateOnly || channel.isPrivate;
@@ -208,7 +220,7 @@ export function renderSlackDay(input: SlackDayInput): string {
     ...(isPrivate ? { visibility: 'private' } : {}),
   };
   const lines = [`# #${inline(channel.name)} ${day}`, '',
-    `**Channel:** #${inline(channel.name)} (${channel.id}) · **Day:** ${day} (${input.timezone}) · **Messages:** ${count}`, '', ...body];
+    `**Channel:** #${inline(channel.name)} (${channel.id}) · **Day:** ${day} (${input.timezone})${input.counted ? ` · **Messages:** ${count}` : ''}`, '', ...body];
   const page = `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${lines.join('\n')}\n`;
   const bytes = Buffer.byteLength(page, 'utf8');
   if (bytes > MAX_SLACK_PAGE_BYTES) throw new SlackPageTooLargeError(bytes);

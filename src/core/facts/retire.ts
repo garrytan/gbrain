@@ -20,11 +20,13 @@
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { keptFactSql } from '../trust/tier.ts';
+import { keptFactSql, type KeepFacts } from '../trust/tier.ts';
 import { openToAll } from './owned-facts.ts';
 import { connectorPages } from './connector-pages.ts';
+import { factTextGone } from './filed-facts.ts';
 
-export interface RetireFactsResult { retired: number; pages: string[]; failed: number }
+/** `closed`: public facts ended because not everyone may read the page. */
+export interface RetireFactsResult { retired: number; pages: string[]; failed: number; closed: boolean }
 
 /** The backstop session id a connector page's facts are extracted under. */
 export const connectorFactsSession = (sourceId: string, slug: string) => `connector:${sourceId}:${slug}`;
@@ -32,17 +34,41 @@ export const connectorFactsSession = (sourceId: string, slug: string) => `connec
 /** The facts.source of what a sync extracts from a page. A fact saved with remember carries the person's own, also under the page's session. */
 const CONNECTOR_FACT_SOURCE = 'sync:import';
 
-interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string; source: string | null }
+/** factTextGone for one update. Text that was only added takes nothing away, so then no fact is looked at. */
+function textGone(before: string, after: string): (fact: string) => boolean {
+  const left = new Set(after.split('\n'));
+  return before.split('\n').every(line => left.has(line)) ? () => false : fact => factTextGone(fact, before, after);
+}
 
-/** `upTo`: the newest fact when the new text was stored, so facts another run read from it stay (facts/owed.ts). */
-export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext; upTo?: string }): Promise<RetireFactsResult> {
+interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string; source: string | null; visibility: string }
+
+interface EndingFacts { sourceId: string; slug: string;
+  /** The newest fact when the new text was stored, for a record of an older gbrain (facts/owed.ts). */ upTo?: string;
+  /** What the page's text was and is, for an update: only the facts whose text is gone end (#13133). */ change?: { before: string; after: string };
+  /** The update that is on its way closes the page. */ closing?: boolean }
+
+const keptFor = (open: boolean): KeepFacts => open ? 'confirmed' : 'confirmed_private';
+
+/** The facts that end with the page or with its update. */
+export async function factsToEnd(engine: BrainEngine, input: EndingFacts): Promise<{ rows: FactRow[]; closed: boolean }> {
   const pattern = `${input.slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
   // A public fact ends with a page that not everyone may read, as a new read would store it private (#13276).
-  const keep = await openToAll(engine, input.sourceId, input.slug) ? 'confirmed' : 'confirmed_private';
-  const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug,fact,source FROM facts
-    WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 AND source='${CONNECTOR_FACT_SOURCE}' OR context=$3 OR context LIKE $4) AND NOT ${keptFactSql(keep, 'facts')}
+  const open = !input.closing && await openToAll(engine, input.sourceId, input.slug);
+  const all = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug,fact,source,visibility FROM facts
+    WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 AND source='${CONNECTOR_FACT_SOURCE}' OR context=$3 OR context LIKE $4) AND NOT ${keptFactSql(keptFor(open), 'facts')}
       AND ($5::bigint IS NULL OR id <= $5::bigint) ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern, input.upTo ?? null]);
-  const result: RetireFactsResult = { retired: 0, pages: [], failed: 0 };
+  const { change } = input;
+  const gone = change ? textGone(change.before, change.after) : () => true;
+  const rows = all.filter(row => !open && row.visibility === 'world' || gone(row.fact));
+  return { rows, closed: !open && rows.some(row => row.visibility === 'world') };
+}
+
+/** `ids`: what `factsToEnd` chose when the new text was stored, so facts another run read from it, or kept, stay. */
+export async function retireFactsFromPage(engine: BrainEngine, input: EndingFacts & { reason: string; managed: boolean; ctx?: OperationContext; ids?: readonly number[] }): Promise<RetireFactsResult> {
+  const keep = keptFor(!input.closing && await openToAll(engine, input.sourceId, input.slug));
+  const { rows, closed } = !input.ids ? await factsToEnd(engine, input) : { closed: false, rows: !input.ids.length ? [] : await engine.executeRaw<FactRow>(
+    `SELECT id,row_num,source_markdown_slug,entity_slug,fact,source,visibility FROM facts WHERE id=ANY($1::bigint[]) AND source_id=$2 AND expired_at IS NULL AND NOT ${keptFactSql(keep, 'facts')} ORDER BY id`, [[...input.ids], input.sourceId]) };
+  const result: RetireFactsResult = { retired: 0, pages: [], failed: 0, closed };
   if (!rows.length) return result;
   if (!input.managed) {
     const { forgetFactInFence } = await import('./forget.ts');

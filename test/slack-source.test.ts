@@ -76,8 +76,8 @@ async function slackSource(fake: FakeSlack, extra: Record<string, unknown> = {},
 const pages = (sourceId: string) => engine.executeRaw<{ slug: string; visibility: string | null; title: string; body: string; type: string }>(
   `SELECT slug, frontmatter->>'visibility' AS visibility, title, type, compiled_truth AS body FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug`, [sourceId]);
 const daySlug = (channel: string, daysAgo: number) => slugifyPath(slackPagePath(channel, dayOf(daysAgo)));
-async function addFact(sourceId: string, slug: string, fact: string) {
-  await engine.executeRaw(`INSERT INTO facts (fact, source, source_id, source_session) VALUES ($1, 'sync:import', $2, $3)`, [fact, sourceId, connectorFactsSession(sourceId, slug)]);
+async function addFact(sourceId: string, slug: string, fact: string, visibility = 'private') {
+  await engine.executeRaw(`INSERT INTO facts (fact, source, source_id, source_session, visibility) VALUES ($1, 'sync:import', $2, $3, $4)`, [fact, sourceId, connectorFactsSession(sourceId, slug), visibility]);
 }
 const activeFacts = async (sourceId: string) => (await engine.executeRaw<{ fact: string }>(
   'SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY fact', [sourceId])).map(r => r.fact);
@@ -293,7 +293,7 @@ if (backends.includes('pglite')) describe('Git-recorded brain (record: git, unma
     expect(existsSync(join(dir, slackPagePath('CPRIVATE01', dayOf(1))))).toBe(false);
     expect(git(repo, 'status', '--porcelain').stdout.trim()).toBe('');
 
-    await addFact('slack-git', daySlug('CGENERAL01', 2), 'Launch review at noon');
+    await addFact('slack-git', daySlug('CGENERAL01', 2), 'Launch review at noon', 'world');
     fake.channels[0]!.isPrivate = true;
     const converted = await runSlackSync(engine, 'slack-git', cfg, options, { api: api(fake), now: () => NOW + 60_000 });
     expect(converted.status).not.toBe('partial');

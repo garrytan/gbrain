@@ -103,9 +103,11 @@ or an attendee's) becomes a private page. A meeting the provider is still
 processing (no summary yet) is re-checked on every sync and published once
 its summary arrives, or after 48 hours without one.
 
-When a meeting changes upstream, its page is updated and the facts extracted
-from the old version are retired (struck where they are fenced, and expired
-in the database). When a meeting inside the lookback window is deleted
+When a meeting changes upstream, its page is updated, and the facts whose text
+is no longer on it are retired (struck where they are fenced, and expired
+in the database). The others stay, also when the sync ran without extraction.
+A fact the new text contradicts without removing its old words stays until you
+or your agent end it with `gbrain forget` or `gbrain correct`. When a meeting inside the lookback window is deleted
 upstream, its page is deleted and its facts are retired the same way.
 Notes you added to the page's timeline stay.
 
@@ -216,8 +218,11 @@ summaries, so it cannot plant facts tables, citations, timeline rows or speaker
 lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside
-the lookback) is rebuilt whole, and the facts extracted from the old page are
-retired. A day emptied upstream is deleted and its facts are retired. Renaming
+the lookback) is rebuilt whole, and the facts whose text is no longer on the page
+are retired, as for meetings. The next extraction starts at the first changed sentence,
+so the messages above it aren't sent to the model again. When a day is over 8,000
+characters and something near its start changed, the start is read again. One extraction reads at most 8,000 characters, so a reply far back in
+a very long day can still be missed. A day emptied upstream is deleted and its facts are retired. Renaming
 a channel changes the title of pages rebuilt after the rename, never their
 path.
 Notes you added to a page's timeline stay through a rebuild.
@@ -239,8 +244,8 @@ A private channel's pages are `visibility: private`, and on a Git-recorded
 source they are kept in the database only. When a channel becomes private, or
 the source is switched to `--visibility private`, every page of it is
 re-stamped private from its stored copy (a day Slack no longer returns is kept),
-its files are removed from the checkout with a commit, and the facts extracted
-from it are retired. A file with notes of yours that are neither in the brain
+its files are removed from the checkout with a commit, and the public
+facts extracted from it are retired. A file with notes of yours that are neither in the brain
 nor in Git stays where it is, and the sync names it: move the notes to a page
 of your own, then delete the file and commit the deletion.
 
