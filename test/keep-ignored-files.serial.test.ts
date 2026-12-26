@@ -100,6 +100,18 @@ describe('gbrain git commit-push', () => {
     const edited = cli(c, '--pull', '--json');
     expect({ code: edited.code, files: JSON.parse(edited.out).blocked_files, reason: JSON.parse(edited.out).reason })
       .toEqual({ code: 0, files: { local_only: [], edited: ['state.md'] }, reason: 'local edits in state.md block the fast-forward' });
+    const oldest = new Date(Number(git(c.there, 'log', '-1', '--format=%ct')) * 1000).toISOString();
+    expect(JSON.parse(edited.out).behind).toEqual({ commits: 1, since: oldest });
+    const stays = `This checkout is 1 commit behind (the oldest is from ${oldest}). It stays behind, and later pushes and pulls stop at the same file, until the local edits in state.md are committed or put back.`;
+    expect(cli(c, '--pull').err).toContain(stays);
+    put(c.here, 'mine.md', 'mine\n');
+    const pushed = cli(c, '-m', 'mine', '--', 'mine.md');
+    expect({ code: pushed.code, behind: /This checkout is 2 commits behind \(the oldest is from (\S+)\)/.exec(pushed.err)?.[1], ends: pushed.err.includes('until the local edits in state.md are committed or put back.'), promise: /catches it up/.test(pushed.err) })
+      .toEqual({ code: 0, behind: oldest, ends: true, promise: false });
+    git(c.here, 'checkout', '--', 'state.md');
+    expect(cli(c, '--pull').code).toBe(0);
+    expect(git(c.here, 'rev-list', '--count', 'HEAD..@{upstream}')).toBe('0');
+    put(c.here, 'state.md', 'my edit\n');
     expect({ state: readFileSync(join(c.here, 'state.md'), 'utf8'), staged: git(c.here, 'diff', '--cached', '--name-only') }).toEqual({ state: 'my edit\n', staged: '' });
   }, 120_000);
 

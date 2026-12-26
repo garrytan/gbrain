@@ -20,6 +20,14 @@ export interface BlockedFiles {
   edited: string[];
 }
 
+/** The incoming commits a checkout does not have, and when the oldest of them was committed. */
+export interface Behind { commits: number; since: string | null }
+
+export function behindTarget(root: string, target: string): Behind {
+  const times = git(root, ['log', '--format=%ct', `HEAD..${target}`]).stdout.split('\n').filter(Boolean).map(Number);
+  return { commits: times.length, since: times.length ? new Date(times.reduce((a, b) => Math.min(a, b)) * 1000).toISOString() : null };
+}
+
 const PATHS_PER_CALL = 200;
 const chunks = (paths: string[]) => Array.from({ length: Math.ceil(paths.length / PATHS_PER_CALL) }, (_, i) => paths.slice(i * PATHS_PER_CALL, (i + 1) * PATHS_PER_CALL));
 const topOf = (root: string) => git(root, ['rev-parse', '--show-toplevel']).stdout.replace(/\r?\n$/, '') || root;
@@ -142,6 +150,16 @@ export function blockedReason(b: BlockedFiles): string {
     ...(b.local_only.length ? [`the incoming commits hold ${b.local_only.length === 1 ? 'a file' : 'files'} where this machine has its own, which Git does not track: ${nameFiles(b.local_only)}; nothing was overwritten`] : []),
     ...(b.edited.length ? [`local edits in ${nameFiles(b.edited)} block the fast-forward`] : []),
   ].join('; ');
+}
+
+/** That the checkout stays where it is, how far behind that is, and what ends it. */
+export function staysBehind(b: BlockedFiles, behind: Behind): string {
+  const files = [...b.local_only, ...b.edited];
+  const ends = [
+    ...(b.local_only.length ? [`${nameFiles(b.local_only)} ${b.local_only.length === 1 ? 'is' : 'are'} moved or renamed`] : []),
+    ...(b.edited.length ? [`the local edits in ${nameFiles(b.edited)} are committed or put back`] : []),
+  ].join(' and ');
+  return `This checkout is ${behind.commits} commit${behind.commits === 1 ? '' : 's'} behind${behind.since ? ` (the oldest is from ${behind.since})` : ''}. It stays behind, and later pushes and pulls stop at the same ${files.length === 1 ? 'file' : 'files'}, until ${ends}.`;
 }
 
 /** What the person does about it, as full sentences. */
