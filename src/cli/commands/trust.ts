@@ -121,6 +121,14 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
     return;
   }
   const dryRun = rest.includes('--dry-run');
+  if (sub === 'scan' && dryRun) {
+    await refuse(args, 'Trust scan records receipts and does not support --dry-run.', 'Run gbrain trust scan --help for supported options.');
+    return;
+  }
+  if (rest.includes('--source') && !(sub === 'backfill' && (rest.includes('--label-lowerings') || rest.includes('--repair-unknown-markers')))) {
+    await refuse(args, `Trust ${sub} does not support --source in this mode.`, `Run gbrain trust ${sub} --help for supported options.`);
+    return;
+  }
   const sizeAt = rest.indexOf('--batch-size');
   const batchSize = sizeAt >= 0 ? Number(rest[sizeAt + 1]) : undefined;
   if (batchSize !== undefined && (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 100_000)) {
