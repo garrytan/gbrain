@@ -13,7 +13,8 @@
  * would claim it, whose source passes `guardEffectSource`, whose page is live
  * at the effect's revision with its text projection sealed there, and whose
  * every chunk passes `readEmbeddingEffectProjection`'s completion test for the
- * current signature, write column and model. The row ends exactly as the
+ * current signature, write column and model, and whose page has no fact left
+ * to embed (effect-page-facts.ts). The row ends exactly as the
  * runner's own claim and completion leave it (state, outcome, attempts,
  * cleared claim). Every other effect is left for the runner.
  *
@@ -26,6 +27,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { embeddingWriteTarget } from '../page-state/projections.ts';
 import { guardEffectSource } from './effect-recovery.ts';
+import { effectsWithPageFactWork } from './effect-page-facts.ts';
 import { embeddingCompletionModel } from './effects.ts';
 import type { PersistenceEffect } from './effect-model.ts';
 import { faultPoint } from './fault-points.ts';
@@ -89,9 +91,11 @@ export async function settleNoopEmbeddingEffects(engine: BrainEngine, hostId: st
       }
       if (guarded.get(scope)) ids.push(String(effect.id));
     }
-    if (!ids.length) return { settled: 0, cursor, done };
-    const settled = await tx.settleNoopEmbeddingRows(ids);
-    await faultPoint('effect:embedding:settle', { effectId: ids[0] });
+    const withFacts = await effectsWithPageFactWork(tx, ids, signature);
+    const idle = ids.filter(id => !withFacts.has(id));
+    if (!idle.length) return { settled: 0, cursor, done };
+    const settled = await tx.settleNoopEmbeddingRows(idle);
+    await faultPoint('effect:embedding:settle', { effectId: idle[0] });
     for (const row of settled) requestIds.push(row.request_id);
     return { settled: settled.length, cursor, done };
   });

@@ -61,6 +61,7 @@ import { parseMutationPrecondition } from '../core/persistence/preconditions.ts'
 import { isWriteReceipt, type WriteReceipt } from '../core/persistence/types.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
+import { captureOpNotice, withCommandNotices } from '../cli/op-notices.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
@@ -469,6 +470,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     requestId = precondition.request_id ?? randomUUID();
     const params = captureParams(parsed, rawBody, { ...precondition, request_id: requestId }, isThinClient(cfg));
     let result: Record<string, unknown>;
+    let meta: Record<string, unknown> | undefined;
     // Wave B: a file larger than one request goes through an upload session (src/cli/commands/append.ts).
     const upload = parsed.filePath ? await import('../cli/commands/append.ts') : null;
     if (upload?.captureNeedsUpload(params, isThinClient(cfg))) {
@@ -479,9 +481,9 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     } else {
       const cli = getCliOptions();
       const delegated = await maybeDelegateLocalOperation('capture', params, cfg, {
-        brain: cli.brain, source: parsed.source ?? null, timeoutMs: cli.timeoutMs ?? undefined,
+        brain: cli.brain, source: parsed.source ?? null, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: precondition.request_id === undefined,
       });
-      if (delegated.handled) result = delegated.result as Record<string, unknown>;
+      if (delegated.handled) { result = delegated.result as Record<string, unknown>; meta = delegated.meta; }
       else {
         if (!engine && options.getEngine) engine = await options.getEngine();
         if (!engine) throw opError('owner_unavailable', 'Capture requires a connected engine or a local persistence owner.',
@@ -498,7 +500,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
         const localSourceFromCheckout = resolved.tier === 'local_path';
         const ctx: OperationContext = {
           engine, config: cfg ?? { engine: 'pglite' }, sourceId: resolvedSourceId,
-          remote: false, dryRun: false, writeWaitMs: currentCliWriteWait().waitMs,
+          remote: false, dryRun: false, writeWaitMs: currentCliWriteWait().waitMs, emitNotice: captureOpNotice,
           ...(!enforced && localSourceImplicit ? { localSourceImplicit: true } : {}),
           ...(!enforced && localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
           logger: {
@@ -520,7 +522,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     }
     const persistence = result.persistence as { file_written?: boolean } | undefined;
     const writeThrough = result.write_through as { written?: boolean; path?: string } | undefined;
-    printReceipt({
+    const { result: printed, stderr } = withCommandNotices('capture', {
       slug: result.slug as string,
       status: result.status as string | undefined,
       chunks: result.chunks as number | undefined,
@@ -531,7 +533,9 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
       captured_at: receipt?.created_at ?? capturedAt,
       ...(receipt ? { write_request: receipt } : {}),
       ...(typeof result.revision === 'string' ? { revision: result.revision } : {}),
-    }, parsed.quiet ?? false, parsed.json ?? false);
+    } satisfies CaptureResult, parsed.json ?? false, meta);
+    printReceipt(printed as CaptureResult, parsed.quiet ?? false, parsed.json ?? false);
+    if (stderr) process.stderr.write(stderr);
   } catch (error) {
     if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
     const hint = maybeRewriteSourceFkError(error, parsed.source ?? resolvedSourceId);

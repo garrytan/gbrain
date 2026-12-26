@@ -9,7 +9,7 @@
 //
 // Three modes, plus --propose (src/commands/onboard-propose.ts: bring mail, calendar and agent sessions in, then rank jobs):
 //   --check    (default): print plan, no submission
-//   --auto:               run the plan's job steps (requires --max-usd); a
+//   --auto:               run the plan's job steps (requires --yes or --max-usd); a
 //                         manual-only step (unify-types, takes bootstrap) is
 //                         never submitted and is reported with the user's
 //                         own command instead
@@ -18,10 +18,13 @@
 // `--json` switches to the stable JSON envelope. No CLI mode → human render.
 
 import type { BrainEngine } from '../core/engine.ts';
+import { SPEND_HOOK_ENDED } from '../core/spend-hook/setting.ts';
 import type { CliDispatchContext } from '../cli/command-table.ts';
 import { computeRemediationPlan, runRemediation } from '../core/remediation/index.ts';
 import { runAllOnboardChecks } from '../core/onboard/checks.ts';
 import { buildOnboardReport, renderHuman } from '../core/onboard/render.ts';
+import { parseConsentFlags } from '../core/consent.ts';
+import { unpricedPlan } from '../core/unpriced-work.ts';
 import { CapFlagError, mergeCapFlag, parseCapFlag, type CapFlag } from '../core/budget/cap-flag.ts';
 
 function parseInt10(args: string[], flag: string): number | null {
@@ -63,7 +66,7 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
     process.exit(2);
   }
   const maxUsdOff = cap?.usd === null;
-  const maxUsd = cap?.usd ?? undefined;
+  let maxUsd = cap?.usd ?? undefined;
 
   // --history shows the impact log directly; no plan computation.
   if (history) {
@@ -107,20 +110,24 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
     return;
   }
 
-  // --auto refuses without --max-usd (cron-safety per A12 + A20).
+  // --auto refuses without --yes or --max-usd (cron-safety per A12 + A20).
   // v0.42.42.0 (#2139, D15A): spend.posture=tokenmax lifts the refusal —
   // --auto runs UNCAPPED (maxUsd stays undefined), spend still ledgered by the
   // remediation budget tracker. An explicit --max-usd always wins.
+  let approvedByYes = false;
   if (auto && maxUsd === undefined) {
     const { resolveSpendPosture } = await import('../core/spend-posture.ts');
     const tokenmax = (await resolveSpendPosture(engine)) === 'tokenmax';
     if (maxUsdOff || tokenmax) {
       process.stderr.write(`${maxUsdOff ? '--max-usd off' : 'spend.posture=tokenmax'}: onboard --auto running uncapped, spend ledgered. docs: docs/operations/spend-controls.md\n`);
+    } else if (parseConsentFlags(args).yes) {
+      approvedByYes = true;
     } else {
       process.stderr.write(
-        `gbrain onboard --auto refuses without --max-usd N.\n` +
-        `Set a cap to avoid surprise spend:\n` +
-        `  gbrain onboard --auto --max-usd 5\n` +
+        `gbrain onboard --auto refuses without --yes or --max-usd N, because its steps can spend money.\n` +
+        `See the plan and its estimate first: gbrain onboard --check\n` +
+        `Then run it for that estimate: gbrain onboard --auto --yes\n` +
+        `Or set the amount yourself: gbrain onboard --auto --max-usd 5\n` +
         `Or pass --max-usd off / set spend.posture=tokenmax to run uncapped. docs: docs/operations/spend-controls.md\n`,
       );
       process.exit(2);
@@ -143,6 +150,8 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
       return;
     }
     process.stdout.write(renderHuman(report) + '\n');
+    const unpriced = await unpricedPlan(engine, plan);
+    if (unpriced) process.stdout.write(`${unpriced}\n`);
     if (muted) (await import('../core/interop-notices.ts')).writeCliNotices([muted]);
     // v0.42 (T16): --explain extension. Per-cluster narrative for the
     // pack_upgrade_available recommendation. Runs unify-types in dry-run
@@ -154,6 +163,12 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
     return;
   }
 
+  if (approvedByYes) {
+    const plan = await computeRemediationPlan(engine, { targetScore, extraRemediations });
+    const unpriced = await unpricedPlan(engine, plan);
+    process.stderr.write(`[onboard] --yes: running the plan, ${unpriced ? `whose cost is unknown. ${unpriced}` : `estimated at $${plan.est_total_usd_cost.toFixed(2)}.`} No limit is set. Set one with --max-usd N.\n`);
+  }
+
   // --auto path: runs through the T2 library orchestrator. Hooks emit CLI
   // progress to stderr; the final result lands as JSON on stdout (or human
   // summary). extraRemediations (gathered above from runAllOnboardChecks)
@@ -163,7 +178,7 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
   // a manual-only step; it returns them as `manual_only_skipped`.
   const result = await runRemediation(
     engine,
-    { targetScore, maxUsd, extraRemediations },
+    { targetScore, maxUsd, extraRemediations, showSpend: true },
     {
       onTargetUnreachable: (target, ceiling) => {
         process.stderr.write(
@@ -189,7 +204,8 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
       },
       onBudgetExhausted: (planHash, snapshot) => {
         process.stderr.write(
-          `\n[onboard] BudgetExhausted (${snapshot.reason}): spent $${snapshot.spent.toFixed(4)} > cap $${snapshot.cap.toFixed(2)}.\n` +
+          (snapshot.reason === 'hook' ? `\n[onboard] ${SPEND_HOOK_ENDED}\n`
+            : `\n[onboard] BudgetExhausted (${snapshot.reason}): spent $${snapshot.spent.toFixed(4)} > cap $${snapshot.cap.toFixed(2)}.\n`) +
           `Checkpoint saved. Resume with:\n  gbrain doctor --remediate --resume ${planHash}\n`,
         );
       },

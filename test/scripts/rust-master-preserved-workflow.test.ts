@@ -26,7 +26,8 @@ test('contributor-gate runs master\'s copy of the workflow on every PR, with no 
   expect(gate.on.pull_request_target!.branches).toBeUndefined();
   expect(gate.on.pull_request_target!.paths).toBeUndefined();
   expect(gate.on.pull_request_target!.types).toEqual(expect.arrayContaining(['opened', 'synchronize', 'reopened']));
-  expect(job['runs-on']).toBe('ubuntu-latest');
+  // test/scripts/ci-runner-routing.test.ts runs this expression for our own branches and for forks.
+  expect(job['runs-on']).toEndWith(" || 'ubuntu-latest' }}");
   // Every step has its own limit and they fit in the job's, so a hanging step fails by name instead of cancelling the job.
   const limits = job.steps.slice(0, -1).map(step => step['timeout-minutes'] ?? Infinity);
   expect(limits.reduce((sum, limit) => sum + limit, 0)).toBeLessThan(job['timeout-minutes']);

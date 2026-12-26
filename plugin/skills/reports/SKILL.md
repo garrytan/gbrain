@@ -22,6 +22,8 @@ mutating: true
 when_to_use: "Use when the user asks: \"save report\", \"load latest report\", \"what's the latest briefing\", \"show me the pulse\", \"report quality\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Reports Skill
 
 ## Contract

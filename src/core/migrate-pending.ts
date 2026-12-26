@@ -79,9 +79,10 @@ export async function hasPendingMigrations(engine: BrainEngine): Promise<boolean
  * Read-only schema-version probe for connect paths that skip full startup
  * (`probeOnly` observational connects and mounted/registry engines). Records
  * `config.version` only when a positive integer is readable, leaving
- * uninitialized or unreadable brains undefined so owner-only reads fail closed.
+ * uninitialized or unreadable brains undefined so owner-only reads fail closed;
+ * so does a version below `since`, for a reader that needs that version's functions.
  */
-export async function recordSchemaVersionIfKnown(engine: Pick<BrainEngine, 'getConfig'>): Promise<number | undefined> {
+export async function recordSchemaVersionIfKnown(engine: Pick<BrainEngine, 'getConfig'>, since = 1): Promise<number | undefined> {
   if (typeof engine.getConfig !== 'function') return undefined;
   try {
     const raw = await engine.getConfig('version');
@@ -89,7 +90,7 @@ export async function recordSchemaVersionIfKnown(engine: Pick<BrainEngine, 'getC
     const trimmed = String(raw).trim();
     if (!/^\d+$/.test(trimmed)) return undefined;
     const version = Number.parseInt(trimmed, 10);
-    if (!Number.isInteger(version) || version < 1) return undefined;
+    if (!Number.isInteger(version) || version < since) return undefined;
     noteSchemaVersion(engine, version);
     return version;
   // silent-read-ok: uninitialized or unreadable brain stays undefined so owner-only reads fail closed

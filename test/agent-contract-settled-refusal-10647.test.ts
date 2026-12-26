@@ -60,13 +60,21 @@ describe('agentContractCheck settles destructive refusals (#10647)', () => {
     expect(check.details).toMatchObject({ consent_refused: 1 });
   });
 
-  test('a non-destructive (paid-only) refusal is not settled by a confirmed event', () => {
+  test('a non-destructive refusal is not settled by a confirmed event', () => {
     const check = agentContractCheck([
-      { ts: minsAgo(10), command: 'enrich', transport: 'cli', code: 'confirmation_required', effects: ['paid'], outcome: 'refused' },
-      { ts: minsAgo(5), command: 'enrich', transport: 'cli', code: 'confirmation_required', effects: ['paid'], outcome: 'confirmed' },
+      { ts: minsAgo(10), command: 'autopilot', transport: 'cli', code: 'confirmation_required', effects: ['persistent_install'], outcome: 'refused' },
+      { ts: minsAgo(5), command: 'autopilot', transport: 'cli', code: 'confirmation_required', effects: ['persistent_install'], outcome: 'confirmed' },
     ], now);
     expect(check.status).toBe('warn');
     expect(check.details).toMatchObject({ consent_refused: 1 });
+  });
+
+  test('a paid-only refusal is not a problem: asking before a paid run is the normal outcome', () => {
+    const check = agentContractCheck([
+      { ts: minsAgo(10), command: 'enrich', transport: 'cli', code: 'confirmation_required', effects: ['paid'], outcome: 'refused' },
+    ], now);
+    expect(check.status).toBe('ok');
+    expect(check.details).toMatchObject({ consent_refused: 0 });
   });
 });
 

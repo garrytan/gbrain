@@ -52,7 +52,7 @@ async function gate(event: GateEvent, client: GateClient, mode: 'gate' | 'commen
 }
 
 describe('fix-wave gate decision', () => {
-  test('a fork PR with a GBRA-looking branch name fails with the rewrite-only message', async () => {
+  test('a fork PR with a GBRA-looking branch name fails with the outside-PR handling message', async () => {
     const { client, calls } = fakeClient();
     const r = await gate(load('fork-gbra-branch.opened.json'), client);
     expect(r.code).toBe(1);
@@ -60,14 +60,15 @@ describe('fix-wave gate decision', () => {
     expect(r.out).not.toContain('within 48 hours of the label going on');
     expect(r.out).not.toContain('small-fix');
     expect(r.out).toContain('Responsiveness is open; the code supply chain is closed.');
-    expect(r.out).toContain('Every accepted change is independently implemented and reviewed internally.');
-    expect(r.out).toContain('One consistent rule:');
-    expect(r.out).toContain('including small diffs, green CI, familiar authors, or documentation/typo fixes');
+    expect(r.out).toContain('Small fixes may be used as written after our checks.');
+    expect(r.out).toContain('at most 50 changed lines of ordinary GBrain source, plus the test');
+    expect(r.out).toContain('Larger or sensitive changes are rebuilt by us.');
+    expect(r.out).toContain('We never execute or directly merge outside branches.');
     expect(r.out).toContain('closing this PR cleanly with a link to the verified commit');
     expect(r.out).toContain('what would change our answer');
     expect(r.out).toContain('a failing test');
-    expect(r.out).toContain('3 open pull requests');
-    expect(r.out).toContain('never applies to anyone who has had a contribution accepted in the last 90 days');
+    expect(r.out).toContain('You can have at most 20 pull requests open, drafts included.');
+    expect(r.out).not.toContain('3 open pull requests');
     expect(r.out).toContain('Contributed by @alice-example');
     expect(r.out).toContain('Co-Authored-By:');
     expect(r.out).toContain('CHANGELOG.md');
@@ -161,16 +162,18 @@ describe('fix-wave gate decision', () => {
     }
   });
 
-  test('gateMessage states one rewrite-only rule with contributor credit and no override or internal jargon', () => {
+  test('gateMessage states small-fix reuse and rebuild rules with contributor credit and no override or internal jargon', () => {
     const body = gateMessage('alice-example');
     expect(body.startsWith(COMMENT_MARKER)).toBe(true);
-    expect(body).toContain('Every accepted change is independently implemented and reviewed internally.');
-    expect(body).toContain('Maintainers own reproduction and implementation for accepted code, test, documentation, and typo changes');
-    expect(body).toContain('One consistent rule:');
-    expect(body).toContain('we do not execute, import, copy, cherry-pick, or directly merge outside branches');
+    expect(body).toContain('Small fixes may be used as written after our checks.');
+    expect(body).toContain('at most 50 changed lines of ordinary GBrain source, plus the test');
+    expect(body).toContain('We copy the reviewed lines onto our own branch, name the author, and run our own tests.');
+    expect(body).toContain('Larger or sensitive changes are rebuilt by us.');
+    expect(body).toContain('sign-in and access, release and CI, dependencies, build and package settings, install and update code, scripts, files that instruct agents, generated or binary files');
+    expect(body).toContain('We never execute or directly merge outside branches.');
     expect(body).toContain('crediting you in full (`Contributed by @alice-example`, a `Co-Authored-By:` trailer, and a `CHANGELOG.md` entry)');
     expect(body).toContain('reporting `master` landing separately from prerelease, verified release attestation, and `stable` promotion');
-    expect(body).toContain('accepted changes land via an independent internal implementation on `master` with full credit');
+    expect(body).toContain('accepted changes land on our own verified branch on `master` with full credit');
 
     // Never advertise direct-merge exceptions, unverified signing claims, or internal bookkeeping jargon.
     for (const forbidden of [
@@ -246,7 +249,7 @@ describe('fix-wave gate workflow', () => {
     expect(wf.permissions).toEqual({});
     expect(wf.jobs['contributor-gate'].permissions).toEqual({ contents: 'read', 'pull-requests': 'read' });
     expect(wf.jobs['welcome-comment'].permissions).toEqual({ contents: 'read', 'pull-requests': 'write' });
-    expect(wf.jobs['welcome-comment'].if).toBe("github.event.action == 'opened' && github.event.pull_request.base.ref == 'master'");
+    expect(wf.jobs['welcome-comment'].if).toBe("github.event.action == 'opened' && github.event.pull_request.base.ref == 'master' && github.event.pull_request.head.repo.full_name != 'garrytan/gbrain'");
     for (const job of Object.values(wf.jobs)) for (const s of job.steps) if (s.uses) expect(s.uses).toMatch(/@[0-9a-f]{40}$/);
     const script = readFileSync(join(ROOT, 'scripts', 'fix-wave-gate.ts'), 'utf8');
     const imports = [...script.matchAll(/^import .* from '([^']+)';$/gm)].map(m => m[1]);

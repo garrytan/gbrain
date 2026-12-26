@@ -108,6 +108,8 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('guest_sources', 'security', 'Which sources hold outside-guest notes, their writer list and tier ceiling; dropping it would let any writer add owner-tier pages there.'),
     carry('ingest_applied_captures', 'operational', 'Applied /ingest captures by job idempotency key, so a re-run or a replay of a capture after graduation still writes nothing.'),
     carry('ingest_log', 'operational', 'Ingestion log.'),
+    carry('kept_page_rows', 'user_data', 'The rows of each kept copy, as JSON; for an erased page they exist nowhere else.'),
+    carry('kept_pages', 'user_data', 'Copies of the pages the nightly cleanup erased, with whether anything besides their own labels had closed them.'),
     carry('learning_items', 'user_data', 'The learning ledger: what each night recorded and whether the owner was shown, kept, undid or answered it; that history cannot be rebuilt from the targets.'),
     carry('libraries', 'security', 'Attached read-only reference library registry and cross-process access/disconnect epochs; derived local FTS indexes stay rebuildable per Brain Host.'),
     carry('library_grants', 'security', 'Per-principal read grants and revocation records for reference libraries; dropping them would lose access boundaries.'),

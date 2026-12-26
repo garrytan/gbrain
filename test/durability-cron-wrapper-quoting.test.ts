@@ -44,7 +44,7 @@ describe('durability pull cron line quoting (#12581)', () => {
         mkdirSync(shim);
         writeFileSync(join(shim, 'crontab'), `#!/bin/sh
 case "$1" in
-  -l) [ -f '${table}' ] || exit 1; cat '${table}' ;;
+  -l) [ -f '${table}' ] || { echo 'no crontab for user' >&2; exit 1; }; cat '${table}' ;;
   -) cat > '${table}' ;;
 esac
 `, { mode: 0o755 });

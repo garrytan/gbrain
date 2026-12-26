@@ -34,6 +34,7 @@ import {
 } from '../src/core/ai/gateway.ts';
 import { runEmbedCore } from '../src/commands/embed.ts';
 import { runMigrateEmbeddings } from '../src/commands/migrate-embeddings.ts';
+import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import {
   MIGRATION_STATE_KEY,
   MIGRATION_COMPLETED_KEY,
@@ -47,6 +48,7 @@ const PROBE_TEXT = 'gbrain embedding migration probe';
 let engine: PGLiteEngine;
 let tmpHome: string;
 const savedEnv: Record<string, string | undefined> = {};
+let savedExitCode: typeof process.exitCode;
 
 /** Deterministic fake transport: vector width driven by the test phase. */
 let currentDims = FROM_DIMS;
@@ -97,6 +99,7 @@ async function columnDims(): Promise<number> {
 }
 
 beforeAll(async () => {
+  savedExitCode = process.exitCode;
   // Isolate the file-plane config.
   for (const k of ['GBRAIN_HOME', 'GBRAIN_EMBEDDING_MODEL', 'GBRAIN_EMBEDDING_DIMENSIONS', 'OPENAI_API_KEY', 'VOYAGE_API_KEY', 'DATABASE_URL']) {
     savedEnv[k] = process.env[k];
@@ -131,6 +134,8 @@ afterAll(async () => {
   resetGateway();
   await engine.disconnect();
   rmSync(tmpHome, { recursive: true, force: true });
+  _resetCliExitVerdictForTests();
+  process.exitCode = savedExitCode ?? 0;
   for (const [k, v] of Object.entries(savedEnv)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;

@@ -509,7 +509,10 @@ final class Harness {
         let tampered = Harness()
         tampered.store.failure = .sendKeysTampered
         #expect(tampered.send(tampered.request(tampered.body())).json["code"] as? String == "send_keys_tampered")
-        for h in [off, disabled, tampered] { #expect(h.messages.count == 0) }
+        let unreadable = Harness()
+        unreadable.store.failure = .sendKeysUnreadable
+        #expect(unreadable.send(unreadable.request(unreadable.body())).json["code"] as? String == "send_keys_unreadable")
+        for h in [off, disabled, tampered, unreadable] { #expect(h.messages.count == 0) }
     }
 
     @Test func refusesBeforeSendingWhenTheLogCannotBeWritten() throws {

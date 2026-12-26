@@ -42,6 +42,9 @@ import { findResolverFile, RESOLVER_FILENAMES } from './resolver-filenames.ts';
 import { redactSecretsInText } from './minions/handlers/shell-redact.ts';
 import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
 import { binaryOnPath } from './execution-env.ts';
+import { assertCrontabUnchanged, crontabLines, readUserCrontab } from './user-crontab.ts';
+import { probeBlock, spliceBlock } from './managed-block.ts';
+import { openUserFile } from './user-file.ts';
 import { loadFilingRules, type FilingRulesDoc } from './filing-audit.ts';
 import { classifyGitCheckout } from './git-checkout.ts';
 import { OperationError, opError } from './ops/contract.ts';
@@ -105,6 +108,7 @@ const HOOK_BANNER = '# gbrain brain-durability post-commit hook (v0.42.44+)';
 const HELPER_BANNER = '# gbrain brain-commit-push helper (v0.42.44+)';
 const AGENTS_BEGIN = '<!-- BEGIN gbrain-brain-durability (managed; do not edit between markers) -->';
 const AGENTS_END = '<!-- END gbrain-brain-durability -->';
+const AGENTS_BLOCK = { begin: AGENTS_BEGIN, end: AGENTS_END, label: 'durability', rerun: 'gbrain sources harden' };
 const HELPER_REL = 'scripts/brain-commit-push.sh';
 const CRED_MANAGED_KEY = 'gbrain.durability.managedcredential';
 
@@ -504,29 +508,21 @@ export function patchManagedDurabilityBlock(repoPath: string, sourceId: string, 
 /** Patch the active resolver file with the managed block (idempotent). */
 function patchResolverFile(repoPath: string, dryRun: boolean, managed?: { sourceId: string }): { status: StepStatus; detail: string } {
   const existing = findResolverFile(repoPath);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- repoPath is the operator's own checkout and the name is a literal
   const target = existing ?? join(repoPath, RESOLVER_FILENAMES[1]); // default AGENTS.md
   const block = renderManagedBlock(repoPath, managed);
   const name = relative(repoPath, target) || target;
 
-  let current = '';
-  if (existsSync(target)) current = readFileSync(target, 'utf-8');
-
-  let next: string;
-  const b = current.indexOf(AGENTS_BEGIN);
-  const e = current.indexOf(AGENTS_END);
-  if (b !== -1 && e !== -1 && e > b) {
-    const before = current.slice(0, b);
-    const after = current.slice(e + AGENTS_END.length);
-    next = before + block + after;
+  try {
+    const file = openUserFile(target), current = file.text;
+    let next: string;
+    if (current.trim().length === 0) next = block + '\n';
+    else if (probeBlock(AGENTS_BLOCK, current).state === 'absent') next = current.replace(/\s*$/, '') + '\n\n' + block + '\n';
+    else next = spliceBlock(AGENTS_BLOCK, current, block.slice(AGENTS_BEGIN.length + 1, -AGENTS_END.length - 1));
     if (next === current) return { status: 'ok', detail: `${name}: durability rules already current` };
-  } else if (current.trim().length === 0) {
-    next = block + '\n';
-  } else {
-    next = current.replace(/\s*$/, '') + '\n\n' + block + '\n';
-  }
-
-  if (dryRun) return { status: 'fixed', detail: `${name}: would write durability rules (dry-run)` };
-  writeFileSync(target, next);
+    if (dryRun) return { status: 'fixed', detail: `${name}: would write durability rules (dry-run)` };
+    file.write(next);
+  } catch (e) { return { status: 'needs_attention', detail: `${name} left unchanged: ${(e as Error).message}` }; }
   return { status: 'fixed', detail: `${name}: durability rules written` };
 }
 
@@ -1087,18 +1083,19 @@ export function installDurabilityCron(
   const marker = `# ${cronLabel(sourceId)}`;
   const cronLine = `*/${minutes} * * * * ${shq(wrapper).replace(/%/g, '\\%')} ${marker}`;
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
-  // env: runtimeEnv on both calls — Bun otherwise resolves `crontab` against
+  // env: runtimeEnv on the write (readUserCrontab passes it too) — Bun otherwise resolves `crontab` against
   // the STARTUP env snapshot, making runtime PATH changes (and PATH-shimmed
   // test fakes) invisible (the workspace-push.ts / status.ts precedent).
-  let existingCron = '';
-  try { existingCron = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { /* none */ }
-  const kept = existingCron.split('\n').filter(l => l && !hasCronMarker(l, marker));
+  let existingCron: string;
+  try { existingCron = readUserCrontab(); } catch (e) { return { status: 'needs_attention', detail: `crontab install refused: ${(e as Error).message}` }; }
+  const kept = crontabLines(existingCron).filter(l => !hasCronMarker(l, marker));
   const next = [...kept, cronLine, ''].join('\n');
   try {
+    assertCrontabUnchanged(existingCron);
     execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
     return { status: 'fixed', detail: `crontab every ${minutes}m` };
   } catch (e) {
-    return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 120)}` };
+    return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 160)}` };
   }
 }
 
@@ -1200,15 +1197,16 @@ export function removeDurabilityCron(sourceId: string, dryRun = false, expectedR
   } else {
     const marker = `# ${cronLabel(sourceId)}`;
     let cur = '';
-    try { cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
+    try { cur = readUserCrontab(); } catch (err) {
+      if (existsSync(wrapper)) { if (!dryRun) defangWrapper(); throw err; } // without a wrapper gbrain has no job here
     }
     const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(shq(wrapper).replace(/%/g, '\\%')) || l.includes(wrapper));
-    const lines = cur.split('\n');
-    if (lines.some(l => l && matchesCronLine(l))) {
+    const lines = crontabLines(cur);
+    if (lines.some(matchesCronLine)) {
       if (!dryRun) {
-        const kept = lines.filter(l => l && !matchesCronLine(l));
+        const kept = lines.filter(l => !matchesCronLine(l));
         const next = kept.length > 0 ? kept.join('\n') + '\n' : '';
-        try { execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv }); } catch (err) { defangWrapper(); throw err; }
+        try { assertCrontabUnchanged(cur); execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv }); } catch (err) { defangWrapper(); throw err; }
       }
       removed = true;
     }

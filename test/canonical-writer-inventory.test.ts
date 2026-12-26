@@ -6,7 +6,7 @@ const root = join(import.meta.dir, '..');
 const method = 'putPage|refreshPageBody|deletePage|deletePages|softDeletePage|softDeletePages|restorePage|purgeDeletedPages|addTag|removeTag|addTimelineEntry|addTimelineEntriesBatch|upsertEventProjection|addTakesBatch|updateTake|supersedeTake|resolveTake|insertFact|insertFacts|deleteFactsForPage|expireFact|consolidateFact|migrateFactsToCanonical|revertToVersion|updateSlug|setPageAliases|addLink|removeLink|rewriteLinks';
 const pattern = new RegExp(`\\.(?:${method})\\s*(?:\\?\\.)?\\s*\\(|\\b(?:INSERT\\s+INTO|UPDATE|DELETE\\s+FROM|TRUNCATE)\\s+(?:pages|tags|slug_aliases|page_aliases|facts|takes|timeline_entries|sources)\\b`, 'gi');
 // Direct content imports bypass the coordinator unless they carry `prepare`; count every call site.
-const importPattern = /(?<!function\s+)(?<![.\w])importFromContent\s*\(/g;
+const importPattern = /(?<!function\s+)(?<![.\w])(?:importFromContent|rewriteStoredPage)\s*\(/g;
 function count(body: string): number { return [...body.matchAll(pattern)].length + [...body.matchAll(importPattern)].length; }
 function files(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
@@ -47,10 +47,12 @@ test('a planted bypass in a converted writer or a new file fails the census', ()
     ['src/core/ops/links.ts', `${links}\nawait ctx.engine.addLink(a, b, '', '', 'manual');`],
     ['src/core/cycle/concept-writes.ts', `${concepts}\nawait importFromContent(engine, slug, md, { sourceId });`],
     ['src/core/cycle/new-writer.ts', 'await engine.putPage(slug, page);'],
+    ['src/core/cycle/new-rewriter.ts', 'await rewriteStoredPage(engine, page, md);'],
   ], inventory)).toEqual([
     'src/core/ops/links.ts: 4 write references; reviewed ceiling 3',
     'src/core/cycle/concept-writes.ts: 3 write references; reviewed ceiling 2',
     'src/core/cycle/new-writer.ts: 1 write references; reviewed ceiling 0',
+    'src/core/cycle/new-rewriter.ts: 1 write references; reviewed ceiling 0',
   ]);
 });
 test('every mutating operation and named CLI writer is classified for managed brains', async () => {

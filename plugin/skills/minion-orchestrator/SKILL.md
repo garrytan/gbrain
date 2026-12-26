@@ -52,6 +52,8 @@ mutating: true
 when_to_use: "Use when the user asks: \"gbrain jobs submit\", \"submit a gbrain job\", \"submit a shell job\", \"shell job\", \"run shell command in background\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Minion Orchestrator
 
 ## Contract
@@ -316,9 +318,10 @@ convention the agent follows, not a mechanical guarantee — nothing stops a
 bare background shell except this skill saying don't.
 
 **Paid work gets consent before it is submitted.** A job runs without a
-terminal, so a paid command (`embed --stale`, or anything else that calls a
-model provider) stops with exit 3 and a consent payload unless it already
-carries the user's approval. Get that approval first, in the conversation:
+terminal, so a paid command (anything that calls a model provider) stops with
+exit 3 and a consent payload unless it already carries the user's approval.
+Only embedding (`embed --stale`) at or below `sync.cost_gate_min_usd` starts
+without one. Get that approval first, in the conversation:
 run the command's preview (for example `gbrain embed --stale --dry-run`),
 relay the estimate, and only after the user agrees put the approval in the
 submitted command (`gbrain embed --stale --yes --max-usd <cap>` with the cap

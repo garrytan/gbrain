@@ -7,9 +7,11 @@
  * test/search/saved-facts-probe.test.ts.
  */
 import type { OperationContext } from '../ops/contract.ts';
-import { trustRankSql, type TrustTier } from '../trust/tier.ts';
+import { guessKeepsFact, storedContentOrigin, trustRankSql, type TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
+import { rowToFact, type FactRowSqlShape } from '../engine-sql/facts.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
+import { withNewerValuesFirst } from '../facts/newer-value.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
 import { hasCJK } from '../cjk.ts';
@@ -114,6 +116,9 @@ async function savedFactsSupersedeEnabled(engine: { getConfig(key: string): Prom
  * the five-fact cap leaves out is dropped. `correctedBy` carries the decisions
  * for facts the cap cut too, so a caller merging other reads of the same facts
  * (the entity facts) can drop or label them the same way.
+ * A newer fact about the same thing goes ahead of the older one even when it
+ * shares too few words to match (#13260, facts/newer-value.ts), unless the
+ * query asks about the past.
  */
 export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; beforeDate?: string; beforeDateInclusive?: boolean }, queryText: string, otherNames: string[] = [], operators?: ParsedQueryOperators): Promise<SavedFactMatches> {
   const none: SavedFactMatches = { facts: [], correctedBy: new Map() };
@@ -153,7 +158,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     // The threshold is applied before the cut: a fact matching every word is never crowded
     // out by newer facts that match fewer.
     // Cue rows below the threshold rank in a pool of their own, so full matches never push a correction past the cut.
-    const rows = await ctx.engine.executeRaw<SavedFactMatch & CollapseColumns & { at: unknown; matched: unknown[]; need: unknown; cue: boolean; trust_rank: unknown; pool_rank: unknown; dimension: string | null }>(
+    const rows = await ctx.engine.executeRaw<SavedFactMatch & CollapseColumns & { at: unknown; matched: unknown[]; need: unknown; cue: boolean; trust_rank: unknown; write_origin: unknown; beside: unknown[] | null; trust_tier: string | null; pool_rank: unknown; dimension: string | null }>(
       `WITH w AS (
          SELECT t.i, t.pat, plainto_tsquery('${lang}'::regconfig, t.term) AS tq
          FROM unnest($3::text[], $4::text[]) WITH ORDINALITY AS t(term, pat, i)
@@ -169,7 +174,9 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
            ARRAY(SELECT w.i FROM w, (SELECT ${doc} AS d OFFSET 0) x WHERE CASE WHEN w.pat IS NOT NULL THEN lower(f.fact || ' ' || COALESCE(f.entity_slug, '')) LIKE w.pat
              ELSE x.d @@ w.tq END ORDER BY w.i) AS matched,
            LEAST(4, GREATEST(LEAST(2, k.n), ceil(k.n * 0.75)::int)) AS need,
-           ($6::boolean AND f.fact ~* $5) AS cue, ${trustRankSql('f.trust_tier')} AS trust_rank
+           ($6::boolean AND f.fact ~* $5) AS cue, f.trust_tier, f.write_origin,
+           CASE WHEN $6::boolean AND f.fact ~* $5 THEN ARRAY(SELECT CASE WHEN tp.target_id = f.id THEN tp.related_id ELSE tp.target_id END FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.action = 'supersede_fact'
+             AND tp.target_table = 'facts' AND tp.related_table = 'facts' AND (tp.target_id = f.id OR tp.related_id = f.id)) END AS beside, ${trustRankSql('f.trust_tier')} AS trust_rank
          FROM facts f, k
          WHERE ${active}
            ${eligible}
@@ -184,11 +191,14 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     );
     // GST-3170: a slot value a later one ended at read time is no longer current, like a lapsed valid_until (slot-ends.ts).
     const { applySlotEnds } = await import('./slot-ends.ts');
-    const rawCurrent = await applySlotEnds(ctx.engine, { sourceIds: sources, worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, minTrust: scope.minTrust },
+    const factScope = { sourceIds: sources, worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, minTrust: scope.minTrust };
+    const rawCurrent = await applySlotEnds(ctx.engine, factScope,
       rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true, beforeDate: scope.beforeDate, beforeDateInclusive: scope.beforeDateInclusive });
-    const current = operators?.hasExclusions ? rawCurrent.filter(r => !matchesNegativeFilter(r.fact, operators)) : rawCurrent;
-    const found = current.map(({ at, matched, need, cue, trust_rank, pool_rank: _p, dimension: _d, ...fact }) => ({ fact: fact as SavedFactMatch & CollapseColumns,
-      at: new Date(at as string).getTime(), words: new Set(matched.map(Number)), need: Number(need), cue, trust: Number(trust_rank), figures: figures(fact.fact) }));
+    const excluded = (fact: string) => operators?.hasExclusions === true && matchesNegativeFilter(fact, operators);
+    const current = rawCurrent.filter(r => !excluded(r.fact));
+    const slotOf = new Map(current.map(r => [r.id, { dimension: r.dimension, trust_tier: r.trust_tier }]));
+    const found = current.map(({ at, matched, need, cue, trust_rank, write_origin, beside, trust_tier: _t, pool_rank: _p, dimension: _d, ...fact }) => ({ fact: fact as SavedFactMatch & CollapseColumns,
+      at: new Date(at as string).getTime(), words: new Set(matched.map(Number)), need: Number(need), cue, trust: Number(trust_rank), write_origin, beside: new Set((beside ?? []).map(Number)), figures: figures(fact.fact) }));
     const admitted = found.filter(r => r.words.size >= r.need);
     const correcting = new Set<number>();
     if (supersede) {
@@ -201,10 +211,10 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
         // An acknowledgement is not a correction: a cue fact that adds no figure to the older fact
         // corrects it only when it restates no figure and the older fact is not a correction itself.
         // A cue fact corrects nothing about another entity, nor a fact whose matched names it shares none of, nor one of
-        // higher trust; one stating no figure corrects only by withdrawing ("disregard"), never by a bare "correction".
+        // higher trust, one the user said when it is only a guess, or one its own save was kept beside; one stating no figure corrects only by withdrawing ("disregard"), never by a bare "correction".
         const corrections = cues.filter(n => (n.at > older.at || (n.at === older.at && n.fact.id > older.fact.id))
           && (!n.fact.entity_slug || !older.fact.entity_slug || n.fact.entity_slug === older.fact.entity_slug)
-          && (names.size === 0 || [...names].some(w => n.words.has(w))) && n.trust >= older.trust
+          && (names.size === 0 || [...names].some(w => n.words.has(w))) && n.trust >= older.trust && !guessKeepsFact(storedContentOrigin(n.write_origin), older.write_origin) && !n.beside.has(older.fact.id)
           && [...n.words].filter(w => older.words.has(w)).length >= Math.min(2, n.need)
           && (n.figures.size > 0 || RETRACTION_CUE.test(n.fact.fact))
           && !([...n.figures].every(x => older.figures.has(x)) && (n.figures.size > 0 || older.cue))).sort((a, b) => b.at - a.at || b.fact.id - a.fact.id);
@@ -219,7 +229,19 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     const ordered = supersede ? [...admitted.filter(r => !r.fact.corrected_by),
       ...admitted.filter(r => r.fact.corrected_by && correcting.has(r.fact.id)).sort((a, b) => b.at - a.at || b.fact.id - a.fact.id),
       ...admitted.filter(r => r.fact.corrected_by && !correcting.has(r.fact.id))] : admitted;
-    const kept = (await collapseFactReads(ctx.engine, ordered.map(r => r.fact), { excludePrivate, ...(scope.beforeDate ? { beforeDate: scope.beforeDate, beforeDateInclusive: scope.beforeDateInclusive } : {}) })).slice(0, 5);
+    type Answer = SavedFactMatch & CollapseColumns & { dimension: string | null; trust_tier: string | null };
+    let answers: Answer[] = ordered.map(r => ({ ...r.fact, ...slotOf.get(r.fact.id)! }));
+    if (!scope.beforeDate) {
+      const toAnswer = (row: FactRowSqlShape): Answer => {
+        const r = rowToFact(row);
+        return { id: r.id, fact: r.fact, entity_slug: r.entity_slug, kind: r.kind, valid_from: r.valid_from?.toISOString() ?? null, source: r.source, source_id: r.source_id, visibility: r.visibility,
+          created_at: r.created_at, attributed_to: r.attributed_to ?? null, fact_fingerprint: row.fact_fingerprint ?? '', dimension: row.dimension ?? null, trust_tier: row.trust_tier ?? null };
+      };
+      const matched = new Set(found.map(r => r.fact.id));
+      answers = [...await withNewerValuesFirst(ctx.engine, factScope, undefined, queryText, answers.filter(r => r.corrected_by === undefined), toAnswer, r => !matched.has(r.id) && !excluded(r.fact)),
+        ...answers.filter(r => r.corrected_by !== undefined)];
+    }
+    const kept = (await collapseFactReads(ctx.engine, answers.map(({ dimension: _d, trust_tier: _t, ...r }): SavedFactMatch & CollapseColumns => r), { excludePrivate, ...(scope.beforeDate ? { beforeDate: scope.beforeDate, beforeDateInclusive: scope.beforeDateInclusive } : {}) })).slice(0, 5);
     if (!supersede) return { facts: kept, correctedBy: new Map() };
     // A label names the returned fact that stands for its corrector. A corrected fact whose corrector the cap or
     // the collapse left out is dropped rather than shown as current.

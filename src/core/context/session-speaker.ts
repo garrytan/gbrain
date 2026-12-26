@@ -33,9 +33,10 @@
  * a sidecar would re-attribute the owner's banked turns.
  */
 
-import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { spawnSync } from '../spawn.ts';
 import { basename, dirname, join } from 'node:path';
+import { isOwnMark, replaceFile } from './corpus-marks.ts';
 import { corpusFileSessionId, SPEAKER_SIDECAR_SUFFIX, speakerFileName } from './corpus-segments.ts';
 
 export const SESSION_AGENT_ENV = 'GBRAIN_SESSION_AGENT';
@@ -232,9 +233,8 @@ export function writeSpeakerSidecar(dir: string, sessionId: string, speaker: { p
   if (readSpeakerSidecar(dir, sessionId)) return;
   const record: SpeakerSidecar = { version: 1, principal: speaker.principal, source: speaker.source, harness, first_seen: new Date().toISOString() };
   const file = join(dir, speakerFileName(sessionId));
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(record) + '\n', { mode: 0o600 });
-  renameSync(tmp, file);
+  if (!isOwnMark(file)) throw new Error('the user has a file with this name'); // #13401
+  replaceFile(file, JSON.stringify(record) + '\n');
 }
 
 /** The agent speaker of a corpus file's session (the sidecar beside the file); undefined means the owner. */

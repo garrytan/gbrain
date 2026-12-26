@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { runImessageAttachment } from '../src/commands/imessage-attachment.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
+import { Socks5Stub } from './helpers/apple-contacts-stub.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const TOKEN = ['tok', 'fixture', 'attachment'].join('-');
@@ -65,6 +66,65 @@ test('the command connects straight to the helper', async () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]!.authorization).toBe(`Bearer ${TOKEN}`);
   } finally { other.stop(true); }
+});
+
+describe('from another machine', () => {
+  const at = (...extra: string[]) => ['--helper-host', '127.0.0.1', '--helper-port', String(server.port), ...extra];
+
+  test('--helper-host reads from that address, without the port this brain has set', async () => {
+    answers = [text([page(1, 'GATE 14')], 1)];
+    const { out, exit } = await run(['text', ...IDS, '--json', ...at()], null);
+    expect(exit).toBe(0);
+    expect(JSON.parse(out)).toMatchObject({ status: 'ok', trust: 'external_untrusted' });
+    expect(seen).toEqual([{ path: '/v1/imessage/attachment-text', authorization: `Bearer ${TOKEN}`, query: { thread_id: '+15550100', message_id: 'GUID-1', attachment_id: 'ATT-1', page: '1', max_pages: '5' } }]);
+  });
+
+  test('--proxy lets the proxy find the Mac, for a list and for every page', async () => {
+    const proxy = await new Socks5Stub().start();
+    proxy.names.set('mac-example', '127.0.0.1');
+    const far = ['--helper-host', 'mac-example', '--helper-port', String(server.port), '--proxy', `socks5h://127.0.0.1:${proxy.port}`];
+    try {
+      answers = [{ status: 200, body: { data: [{ id: 'ATT-1', name: 'ticket.png', mime_type: 'image/png', uti: 'public.png', bytes: 10 }], meta: {} } }, text([page(1, 'one')], 2, 2), text([page(2, 'zwölf')], 2)];
+      const list = await run(['list', ...IDS.slice(0, 4), '--json', ...far], null);
+      expect(JSON.parse(list.out).attachments).toHaveLength(1);
+      const { out } = await run(['text', ...IDS, '--json', ...far], null);
+      expect(JSON.parse(out)).toMatchObject({ status: 'ok', page_count: 2 });
+      expect(JSON.parse(out).text).toContain('one\n\nzwölf');
+      expect(proxy.asked).toEqual(Array(3).fill({ host: 'mac-example', port: server.port as number }));
+      expect(seen.map(request => request.authorization)).toEqual(Array(3).fill(`Bearer ${TOKEN}`));
+    } finally { await proxy.stop(); }
+  });
+
+  test('a Mac that does not answer is a refusal that names it, never this Mac', async () => {
+    const free = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('') });
+    const closed = String(free.port);
+    free.stop(true);
+    const proxy = await new Socks5Stub().start();
+    try {
+      for (const extra of [[], ['--proxy', `socks5h://127.0.0.1:${proxy.port}`]]) {
+        const error = await refusal(run(['text', ...IDS, '--helper-host', '127.0.0.1', '--helper-port', closed, ...extra], null));
+        expect(error.code).toBe('apple_helper_not_running');
+        expect(error.message).toContain(`127.0.0.1:${closed}`);
+        expect(error.message).not.toContain('this Mac');
+      }
+    } finally { await proxy.stop(); }
+    expect(seen).toHaveLength(0);
+  });
+
+  test('a machine the owner has not allowed is told what to ask for', async () => {
+    answers = [problem(403, 'attachments_not_allowed')];
+    const error = await refusal(run(['text', ...IDS, ...at()], null));
+    expect(error.code).toBe('apple_attachments_off');
+    expect(error.suggestion).toContain("--from <this machine's Tailscale address>");
+  });
+
+  test('a half or malformed address is refused before any request', async () => {
+    for (const args of [['--helper-port', '8792'], ['--proxy', 'socks5h://127.0.0.1:1055'], ['--helper-host', 'mac-example'], ['--helper-host', 'http://mac-example', '--helper-port', '8792'],
+      ['--helper-host', 'mac-example', '--helper-port', '0'], ['--helper-host', 'mac-example', '--helper-port', '8792', '--proxy', 'http://127.0.0.1:1055'], ['--helper-host', 'mac-example', '--helper-port', '8792', '--proxy', 'socks5h://user:pw@127.0.0.1:1055']]) {
+      expect((await refusal(run(['text', ...IDS, ...args], null))).code).toBe('apple_attachment_bad_request');
+    }
+    expect(seen).toHaveLength(0);
+  });
 });
 
 describe('before the helper is set up', () => {

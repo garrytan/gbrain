@@ -310,6 +310,29 @@ for (const kind of testBackends()) describe(`importing the export (${kind})`, ()
   /** One chat's page, read by a phrase only that chat has. */
   const bodyWith = async (phrase: string) => (await pages()).filter((p) => p.body.includes(phrase));
 
+  test('importing it again replaces a turn an earlier release read otherwise, and keeps one it cannot show now', async () => {
+    const edit = JSON.stringify({ updates: [{ pattern: 'lamps', multiple: false, replacement: 'lanterns' }] });
+    const steps = [typed('user', 'Plan the night market.'), spoken('user', 'Mind the rain.', voice('And the wind.', 'in'), 'And the lamps.'), canvas('old', 'update_textdoc', edit), typed('assistant', 'Tarps and lamps then.')];
+    const earlier: TranscriptAdapter = {
+      ...chatgptExportAdapter,
+      async *parse(path: string): AsyncGenerator<ParsedSession, FileDiagnostics> {
+        const at = (n: number) => new Date((T0 + n * 60) * 1000).toISOString();
+        yield { meta: { harness: 'chatgpt', sessionId: 'market-1', title: 'Night market', startedAt: at(0), raw: { conversation_id: 'market-1', title: 'Night market', source_path: path }, ownerBasis: 'export_user' },
+          messages: [{ role: 'user', timestamp: at(0), text: 'Plan the night market.' }, { role: 'user', timestamp: at(1), text: 'Mind the rain.\nAnd the lamps.' }, { role: 'assistant', timestamp: at(2), text: edit }, { role: 'assistant', timestamp: at(3), text: 'Tarps and lamps then.' }] };
+        return { bytesRead: 1, skippedLines: 0, truncated: false, sessions: 1 };
+      },
+    };
+    const file = exportFile(conversation('market-1', 'Night market', steps));
+    await run(file, [earlier]);
+    for (let again = 0; again < 2; again++) {
+      await run(file);
+      const [page, ...none] = await bodyWith('Plan the night market.');
+      expect(none).toEqual([]);
+      expect(page!.body.split('\n').filter(Boolean).map((line) => line.replace(/^\*\*(\w+)\*\* \(.*?\): /, '$1: '))).toEqual([
+        'User: Plan the night market.', 'User: Mind the rain.', 'User: And the wind.', 'User: And the lamps.', `Assistant: ${edit}`, 'Assistant: Tarps and lamps then.']);
+    }
+  });
+
   test('a chat without an id keeps its page when a voice-only chat before it becomes readable', async () => {
     const bare = (steps: Step[]) => { const { conversation_id: _id, ...c } = conversation('x', 'New chat', steps); return c; };
     const voiceOnly = bare([spoken('user', voice('Book a kiln for Friday.', 'in'))]);

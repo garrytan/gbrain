@@ -2,8 +2,8 @@
  * What gbrain writes with a model, and who can read it.
  *
  * Protects: a saved result is never readable by someone who may not read a row it was made from; results of earlier
- * versions are listed by the repair, hidden by its apply and shown again by the undo; every step that calls a chat
- * model has a rule in CALLERS.
+ * versions are listed by the repair, hidden by its apply and shown again by the undo; a label a page or loop already
+ * has stays when gbrain writes it again; every step that calls a chat model has a rule in CALLERS.
  * Fails when: another reader gets a private fact or someone else's take from a loop, a link, a synthesis, a drift report
  * or an idea page; when a result made from open rows only is hidden; when a new step calls a model without a rule.
  * Seams: injected chat models that repeat what they are given. PGLite in the unit lane; the e2e wrapper reruns the
@@ -22,6 +22,7 @@ import { runPhaseDrift } from '../src/core/cycle/drift.ts';
 import { persistSynthesis, runThink } from '../src/core/think/index.ts';
 import { buildBrainstormFrontmatterObject, runBrainstorm } from '../src/core/brainstorm/orchestrator.ts';
 import { upsertOpenLoop } from '../src/core/loops/loops-store.ts';
+import { persistSavedIdea } from '../src/commands/brainstorm.ts';
 import { runLoops } from '../src/commands/loops.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { atomFenceRowsCheck } from '../src/commands/doctor/checks/atom-fence-rows.ts';
@@ -30,7 +31,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withLocalScope } from '../src/core/engine-scope.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { operationsByName } from '../src/core/operations.ts';
-import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { serializeMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import { quotesHiddenRows, readsHiddenInput } from '../src/core/trust/hidden-inputs.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -340,6 +341,144 @@ for (const kind of testBackends()) {
       expect(buildBrainstormFrontmatterObject({ ...result, reads_hidden: false }).visibility).toBeUndefined();
     });
 
+    /** What a person or the repair sets on a saved page. */
+    const mark = async (on: BrainEngine, slug: string, labels: Record<string, unknown>) => {
+      await on.executeRaw('UPDATE pages SET frontmatter=frontmatter||$1::text::jsonb WHERE slug=$2', [JSON.stringify(labels), slug]);
+    };
+    const labels = async (on: BrainEngine, slug: string) => (await on.executeRaw<{ v: unknown }>("SELECT jsonb_build_object('visibility', frontmatter->'visibility', 'readable_by', frontmatter->'readable_by') AS v FROM pages WHERE slug=$1", [slug]))[0]!.v;
+    const OPEN = { visibility: null, readable_by: null };
+    const PRIVATE = { visibility: 'private', readable_by: null };
+    const FOR_BOB = { visibility: null, readable_by: ['bob-example'] };
+
+    test('a drift report about open rows has no label of its own and keeps the one its page has', async () => {
+      await engine.setConfig('dream.drift.enabled', 'true');
+      await engine.addTimelineEntriesBatch(['a', 'b'].map(summary => ({ slug: OPEN_NOTE, date: DAY, source: 'meeting', summary: `Reviewed ${summary}` })));
+      const report = async (reasoning: string) => {
+        await runPhaseDrift(engine, { dryRun: false, auditPath: join(home, 'audit.jsonl'), judge: async () => ({ drifted: true, confidence: 0.9, reasoning }) });
+        const [row] = await engine.executeRaw<{ slug: string; body: string }>("SELECT slug, compiled_truth AS body FROM pages WHERE slug LIKE 'reports/drift%'");
+        expect(row!.body).toContain(reasoning);
+        return row!.slug;
+      };
+      const slug = await report('It moved once');
+      expect(await labels(engine, slug)).toEqual(OPEN);
+      expect(await read('get_page', { slug })).toContain('It moved once');
+      await mark(engine, slug, { visibility: 'private' });
+      await report('It moved twice');
+      expect(await labels(engine, slug)).toEqual(PRIVATE);
+      expect(await read('get_page', { slug })).not.toContain('It moved');
+      await mark(engine, slug, { visibility: 'world' });
+      await report('It moved again');
+      expect(await read('get_page', { slug })).toContain('It moved again');
+    }, 60_000);
+
+    test('a saved answer from open pages has no label of its own and keeps the one its page has, a deleted page too', async () => {
+      const slug = await think('office move spring');
+      expect(await labels(engine, slug)).toEqual(OPEN);
+      expect(await read('get_page', { slug })).toContain(OPEN_LINE);
+      await mark(engine, slug, { visibility: 'private' });
+      expect(await think('office move spring')).toBe(slug);
+      expect(await labels(engine, slug)).toEqual(PRIVATE);
+      expect(await read('get_page', { slug })).not.toContain(OPEN_LINE);
+      await engine.softDeletePage(slug, { sourceId: 'default' });
+      expect(await think('office move spring')).toBe(slug);
+      expect(await labels(engine, slug)).toEqual(PRIVATE);
+      expect(await read('get_page', { slug })).not.toContain(OPEN_LINE);
+      await engine.executeRaw("UPDATE pages SET frontmatter=frontmatter-'visibility' WHERE slug=$1", [slug]);
+      await mark(engine, slug, { readable_by: ['bob-example'] });
+      await think('office move spring');
+      expect(await labels(engine, slug)).toEqual(FOR_BOB);
+      expect(await read('get_page', { slug })).not.toContain(OPEN_LINE);
+    }, 60_000);
+
+    test('an empty readable_by keeps a page closed when gbrain writes it again', async () => {
+      await engine.setConfig('dream.drift.enabled', 'true');
+      await engine.addTimelineEntriesBatch(['a', 'b'].map(summary => ({ slug: OPEN_NOTE, date: DAY, source: 'meeting', summary: `Reviewed ${summary}` })));
+      const writers: Array<() => Promise<string>> = [() => think('office move spring'),
+        async () => { await runPhaseDrift(engine, { dryRun: false, auditPath: join(home, 'audit.jsonl'), judge: async () => ({ drifted: true, confidence: 0.9, reasoning: OPEN_LINE }) }); return `reports/drift-${DAY}`; },
+        async () => { expect((await persistSavedIdea(engine, { slug: 'wiki/ideas/empty', content: idea(OPEN_LINE), provenanceVia: 'brainstorm' })).dbSaved).toBe(true); return 'wiki/ideas/empty'; }];
+      for (const write of writers) {
+        const slug = await write();
+        expect(await read('get_page', { slug })).toContain(OPEN_LINE);
+        await mark(engine, slug, { readable_by: null });
+        for (const deleted of [false, true]) {
+          if (deleted) await engine.softDeletePage(slug, { sourceId: 'default' });
+          expect(await write()).toBe(slug);
+          expect([slug, await engine.executeRaw("SELECT deleted_at IS NULL AS live, frontmatter ? 'readable_by' AS has FROM pages WHERE slug=$1", [slug])]).toEqual([slug, [{ live: true, has: true }]]);
+          expect([slug, (await read('get_page', { slug })).includes(OPEN_LINE)]).toEqual([slug, false]);
+        }
+      }
+    }, 60_000);
+
+    const idea = (text: string) => serializeMarkdown({ question: 'q', source_kind: 'brainstorm' }, text, '', { type: 'note', title: 'Launch ideas', tags: [] });
+    test('an idea page keeps the label its page has when a run is resumed', async () => {
+      const slug = 'wiki/ideas/launch';
+      const save = (text: string) => persistSavedIdea(engine, { slug, content: idea(text), provenanceVia: 'brainstorm' });
+      expect((await save('Idea one')).dbSaved).toBe(true);
+      expect(await labels(engine, slug)).toEqual(OPEN);
+      await mark(engine, slug, { visibility: 'private' });
+      expect((await save('Idea two')).dbSaved).toBe(true);
+      expect((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth).toContain('Idea two');
+      expect(await labels(engine, slug)).toEqual(PRIVATE);
+      expect(await read('get_page', { slug })).not.toContain('Idea');
+    }, 60_000);
+
+    test('a label set while an idea page is being saved stays, and the save says it did not happen', async () => {
+      const slug = 'wiki/ideas/race';
+      const save = (text: string) => persistSavedIdea(engine, { slug, content: idea(text), provenanceVia: 'brainstorm' });
+      expect((await save('Idea one')).dbSaved).toBe(true);
+      const readSnapshot = engine.readPageSnapshot;
+      engine.readPageSnapshot = async function (this: BrainEngine, ...args: Parameters<BrainEngine['readPageSnapshot']>) {
+        const snapshot = await readSnapshot.apply(this, args);
+        engine.readPageSnapshot = readSnapshot;
+        await mark(engine, slug, { visibility: 'private' });
+        return snapshot;
+      } as typeof engine.readPageSnapshot;
+      try {
+        const saved = await save('Idea two');
+        expect(saved.dbSaved).toBe(false);
+        expect(saved.dbError).toBeTruthy();
+      } finally { engine.readPageSnapshot = readSnapshot; }
+      expect(await labels(engine, slug)).toEqual(PRIVATE);
+      expect((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth).toContain('Idea one');
+      expect((await save('Idea two')).dbSaved).toBe(true);
+      expect(await labels(engine, slug)).toEqual(PRIVATE);
+    }, 60_000);
+
+    test('a managed brain keeps the labels of a saved answer, a drift report and an idea page', async () => {
+      await managedBrain(async ({ engine: managed, ctx }) => {
+        const others = async (slug: string) => JSON.stringify(await dispatchToolCall(managed, 'get_page', { slug }, { remote: true, transport: 'http', sourceId: 'default', takesHoldersAllowList: ['world'] }).catch(error => String(error)));
+        await managed.setConfig('dream.drift.enabled', 'true');
+        const answer = (text: string) => persistSynthesis(managed, { question: 'renewal terms', answer: text, citations: [], gaps: [], pagesGathered: 1, takesGathered: 0, graphHits: 0, modelUsed: 'm', rounds: 1, warnings: [],
+          synthesisOk: true, taint_refs: [{ table: 'pages', sourceId: 'default', slug: NOTE }] } as never, { sourceId: 'default' }).then(saved => saved.slug);
+        const writers: Array<(text: string) => Promise<string>> = [answer,
+          async text => {
+            await runPhaseDrift(managed, { dryRun: false, auditPath: join(home, 'audit.jsonl'), judge: async () => ({ drifted: true, confidence: 0.9, reasoning: text }) });
+            return `reports/drift-${DAY}`;
+          },
+          async text => { expect((await persistSavedIdea(managed, { slug: 'wiki/ideas/managed', content: idea(text), provenanceVia: 'brainstorm' })).dbSaved).toBe(true); return 'wiki/ideas/managed'; }];
+        for (const write of writers) {
+          const slug = await write('The first text');
+          expect(await others(slug)).toContain('The first text');
+          const saved = (await managed.readPageSnapshot(slug, { sourceId: 'default' }))!;
+          await operationsByName.put_page!.handler(ctx, { slug, expected_revision: saved.revision, content: serializePageToMarkdown({ ...saved.page, frontmatter: { ...saved.page.frontmatter, visibility: 'private' } }, saved.tags) });
+          expect(await write('The second text')).toBe(slug);
+          expect((await managed.getPage(slug, { sourceId: 'default' }))!.compiled_truth).toContain('The second text');
+          expect([slug, await labels(managed, slug)]).toEqual([slug, PRIVATE]);
+          expect(await others(slug)).not.toContain('The second text');
+          const closed = (await managed.readPageSnapshot(slug, { sourceId: 'default' }))!;
+          const { visibility: _private, ...rest } = closed.page.frontmatter ?? {};
+          await operationsByName.put_page!.handler(ctx, { slug, expected_revision: closed.revision, content: serializePageToMarkdown({ ...closed.page, frontmatter: { ...rest, readable_by: null } }, closed.tags) });
+          expect(await write('The third text')).toBe(slug);
+          expect((await managed.getPage(slug, { sourceId: 'default' }))!.compiled_truth).toContain('The third text');
+          expect(await others(slug)).not.toContain('The third text');
+        }
+      }, { ...(kind === 'postgres' ? { databaseUrl: requirePostgresTestDatabase() } : {}), setup: async ({ engine: managed }) => {
+        const page = await managed.putPage(NOTE, { type: 'note', title: 'Launch', compiled_truth: WORLD_PAGE_BODY, timeline: '' }, { sourceId: 'default' });
+        await managed.addTakesBatch([{ page_id: page.id, row_num: 1, claim: 'The launch is ready', kind: 'take', holder: 'world', weight: 0.6 }]);
+        await managed.addTimelineEntriesBatch(['a', 'b'].map(summary => ({ slug: NOTE, date: DAY, source: 'meeting', summary: `Reviewed ${summary}` })));
+      } });
+    }, 120_000);
+
     const loop = (summary: string, quote = '', page_slug = MAIL) => upsertOpenLoop(engine, { sourceId: 'default', dedupKey: `${summary}${quote}`, loopType: 'commitment_owed_by_me', counterpartySlug: ALICE, summary, evidence: [{ page_slug, quote }],
       pageSlug: page_slug, detector: 'llm_extract' } as never).then(row => row.id);
 
@@ -442,12 +581,24 @@ for (const kind of testBackends()) {
       expect(await read('open_loops')).toContain('I send the checklist');
     }, 60_000);
 
-    test('a hidden loop comes back when its page is read again', async () => {
-      const id = await loop(`I check: ${PRIVATE_ROW}`);
-      await quiet(() => runLoops(engine, ['hide', String(id), '--json']));
-      await engine.executeRaw('UPDATE open_loops SET dedup_key=$1 WHERE id=$2', ['same', id]);
-      await upsertOpenLoop(engine, { sourceId: 'default', dedupKey: 'same', loopType: 'commitment_owed_by_me', summary: 'I send the checklist', evidence: [{ page_slug: MAIL }], pageSlug: MAIL, detector: 'llm_extract' } as never);
+    test('a hidden loop stays hidden when its thread is read again, until it is shared', async () => {
+      const extract = async (text: string) => {
+        respond = () => JSON.stringify({ commitments: [{ direction: 'owed_by_me', text, quote: 'I will send the checklist on Friday.', counterparty_name: 'Alice Example', counterparty_email: 'alice@example.com', due_iso: null }], decisions_pending: [] });
+        await runLoopsExtract(engine, { sourceId: 'default', slug: MAIL, threadId: 't1' });
+        const rows = await engine.executeRaw<{ id: number; summary: string; evidence: string }>('SELECT id, summary, evidence::text AS evidence FROM open_loops');
+        expect(rows.map(row => row.summary)).toEqual([text]);
+        return { id: String(rows[0]!.id), evidence: JSON.parse(rows[0]!.evidence) as Array<Record<string, unknown>> };
+      };
+      const { id, evidence } = await extract('I send the checklist');
       expect(await read('open_loops')).toContain('I send the checklist');
+      await quiet(() => runLoops(engine, ['hide', id, '--json']));
+      for (const text of ['I send the list', 'I send the whole list']) {
+        expect(await extract(text)).toEqual({ id, evidence: [...evidence, { owner_only: true }] });
+        expect(await read('open_loops')).not.toContain(text);
+      }
+      await quiet(() => runLoops(engine, ['share', id, '--json']));
+      expect((await extract('I send all of it')).evidence).toEqual(evidence);
+      expect(await read('open_loops')).toContain('I send all of it');
     }, 60_000);
 
     test('older syntheses, drift reports and idea pages are listed by what they were made from', async () => {

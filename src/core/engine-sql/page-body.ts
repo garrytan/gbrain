@@ -528,7 +528,12 @@ export async function sweepSegments(exec: SqlExecutor, opts: SegmentSweepOptions
   const { affectedRows: retiredChunksDeleted } = await exec.run(sqlFragment`DELETE FROM content_chunks c USING pages p
     WHERE c.page_id = p.id AND ${pageScope} AND c.body_generation IS NOT NULL AND c.body_generation > p.body_generation
       AND NOT EXISTS (SELECT 1 FROM page_body_manifest m
-            WHERE m.page_id = c.page_id AND m.occurrence_id = c.occurrence_id AND m.staging_id::text IN ${liveStagingIds})`);
+            WHERE m.page_id = c.page_id AND m.occurrence_id = c.occurrence_id AND m.staging_id::text IN ${liveStagingIds})
+      -- Rows staged again for text the page already holds have no staged manifest row: the live staging of their generation keeps them.
+      AND NOT (EXISTS (SELECT 1 FROM page_body_manifest u
+              WHERE u.page_id = c.page_id AND u.occurrence_id = c.occurrence_id AND u.staging_id IS NULL AND u.gen_to IS NULL)
+            AND EXISTS (SELECT 1 FROM page_body_stagings s
+              WHERE s.page_id = c.page_id AND s.base_generation = c.body_generation - 1 AND s.id::text IN ${liveStagingIds}))`);
   // Rows at or below the live generation of an occurrence that only a dead staging owns: a preparation that lost the flip
   // to another write of its generation and staged a late batch before stageSegmentChunks refused one. Found through the
   // dead staging's manifest rows (deleted next), so the sweep's cost is the garbage's, not the page's.

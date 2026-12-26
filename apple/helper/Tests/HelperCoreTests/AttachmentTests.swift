@@ -457,10 +457,113 @@ let group = "chat900001"
             #expect(send(r, request(target, auth: named, method: "POST")).response.status == 405)
             #expect(code(send(attachmentRouter(fixture, enabled: []), request(target, auth: named))) == "source_disabled")
             let remote = attachmentRouter(fixture, listener: .tailnet(allowed: [tailnetPeer]))
-            #expect(code(send(remote, request(target, auth: named), peer: tailnetPeer)) == "not_found")
+            #expect(code(send(remote, request(target, auth: named), peer: tailnetPeer)) == "attachments_not_allowed")
         }
         #expect(ask(r, "/v1/imessage/attachment-text?thread_id=\(friend)&message_id=GUID-1").code == "bad_param")
         #expect(ask(r, "/v1/imessage/attachment-text?thread_id=\(friend)&attachment_id=ATT-1").code == "bad_param")
+    }
+
+    @Test func oneOtherMachineReadsAttachmentsAndNothingElse() {
+        let fixture = Fixture.withAttachments()
+        fixture.attach(1, to: 1, path: fixture.file("image.png", png(["Gate Fourteen"])))
+        let named = "Bearer \(attachmentToken)"
+        let door = attachmentRouter(fixture, listener: .tailnet(allowed: [tailnetPeer, strangerPeer]), onlyFrom: tailnetPeer)
+        let loopback = attachmentRouter(fixture, onlyFrom: tailnetPeer)
+        let list = "/v1/imessage/attachments?thread_id=\(friend)&message_id=GUID-1", text = attachmentTarget(friend, 1, 1)
+        #expect(send(door, request(list, auth: named), peer: tailnetPeer).response.status == 200)
+        let answer = json(send(door, request(text, auth: named), peer: tailnetPeer))
+        #expect(((answer["data"] as? [String: Any])?["pages"] as? [[String: Any]])?.first?["text"] as? String == "Gate Fourteen")
+        for target in [list, text] {
+            #expect(code(send(door, request(target, auth: named), peer: strangerPeer)) == "attachments_not_allowed")
+            #expect(code(send(door, request(target, auth: named), peer: loopbackPeer)) == "forbidden_source")
+            #expect(code(send(door, request(target, auth: named), peer: macTailnet)) == "forbidden_source")
+            #expect(code(send(door, request(target), peer: tailnetPeer)) == "attachments_not_allowed")
+            #expect(code(send(door, request(target, auth: "Bearer wrong"), peer: tailnetPeer)) == "unauthorized")
+            #expect(code(send(door, request(target, auth: nil), peer: tailnetPeer)) == "unauthorized")
+            #expect(code(send(door, request(target, auth: named, origin: "null"), peer: tailnetPeer)) == "forbidden_origin")
+            #expect(send(door, request(target, auth: named, method: "POST"), peer: tailnetPeer).response.status == 405)
+            #expect(code(send(loopback, request(target, auth: named))) == "unauthorized")
+            let off = attachmentRouter(fixture, listener: .tailnet(allowed: [tailnetPeer]), enabled: [], onlyFrom: tailnetPeer)
+            #expect(code(send(off, request(target, auth: named), peer: tailnetPeer)) == "source_disabled")
+        }
+        for target in ["/health", "/v1/sources", "/v1/imessage/threads", "/v1/imessage/thread?thread_id=\(friend)"] {
+            #expect(code(send(door, request(target, auth: named), peer: tailnetPeer)) == "not_found")
+            if target != "/health" { #expect(code(send(loopback, request(target, auth: named))) == "unauthorized") }
+        }
+    }
+
+    @Test func theOtherMachinesTokenReadsAndChangesNoContacts() {
+        let contacts = ContactsHarness(), changes = WriteHarness()
+        contacts.store.records = [person("id-a", "alice")]
+        let grant = TokenGrant(name: "server", verifier: Token.verifier(fromHex: Token.hexDigest(attachmentToken))!, scopes: [AttachmentReader.scope], onlyFrom: tailnetPeer)
+        let settings = RouterSettings(listener: .tailnet(allowed: [tailnetPeer]), liveGrants: { [grant] }, liveEnabled: { ["contacts", "imessage"] },
+                                      sources: [contacts.source], version: "test", writer: changes.writer)
+        let door = Router(settings: settings, localAddresses: { [macTailnet] }), named = "Bearer \(attachmentToken)"
+        #expect(code(send(door, request(ContactsSource.route, auth: named), peer: tailnetPeer)) == "insufficient_scope")
+        let body = changes.body("batch-far-1", by: "enrich", changes: [["key": "key-far-01", "op": "fill", "id": "a", "field": "organization", "value": "x"]])
+        let write = door.handle(HTTPRequest(method: "POST", path: ContactsWriter.route, query: [:], headers: ["authorization": named, "host": tailnetHost], body: body),
+                                peer: tailnetPeer, port: 8792, requestId: "r")
+        #expect(code(write) == "insufficient_scope")
+    }
+
+    @Test func aReadFromAnotherMachineReturnsNothingOnceItIsTurnedOff() {
+        let fixture = Fixture.withAttachments()
+        fixture.attach(1, to: 1, path: fixture.file("image.png", png(["Too Late"])))
+        var asked = 0
+        let door = attachmentRouter(fixture, listener: .tailnet(allowed: [tailnetPeer]), onlyFrom: tailnetPeer) { asked += 1; return asked == 1 }
+        let routed = send(door, request(attachmentTarget(friend, 1, 1), auth: "Bearer \(attachmentToken)"), peer: tailnetPeer)
+        #expect(code(routed) == "attachments_not_allowed")
+        #expect(!String(decoding: routed.response.body, as: UTF8.self).contains("Late"))
+    }
+
+    @Test func anotherMachineNeedsATokenOfItsOwn() throws {
+        let door = ListenSetting(tailnet: TailnetSetting(allowedPeers: ["100.102.0.7", "100.90.0.9"]))
+        var config = Config(port: 8792, tokens: [TokenEntry(name: "sync", verifier: Token.hexDigest(token), scopes: ["read:imessage"]),
+                                                 TokenEntry(name: "server", verifier: Token.hexDigest("far"), scopes: [])],
+                            sources: ["imessage": SourceSetting(enabled: true)], listen: door)
+        for (name, address) in [("missing", "100.102.0.7"), ("sync", "100.102.0.7"), ("server", "192.168.1.5"), ("server", "127.0.0.1"), ("server", "100.64.0.1"), ("server", "mac")] {
+            #expect(throws: ConfigError.self) { _ = try config.allowAttachments(token: name, from: address) }
+        }
+        #expect(config.attachments == nil)
+        try config.allowAttachments(token: "sync")
+        let turnedOn = try config.allowAttachments(token: "server", from: "100.102.0.7")
+        #expect(!turnedOn)
+        #expect(config.attachments == AttachmentsSetting(tokens: ["sync"], remote: RemoteAttachmentsSetting(token: "server", address: "100.102.0.7")))
+        var grants = try config.validated().grants
+        #expect(grants.map(\.onlyFrom) == [nil, tailnetPeer])
+        #expect(grants[1].scopes == [AttachmentReader.scope])
+        #expect(try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(config)) == config)
+
+        config.stopAttachments(token: "sync")
+        #expect(config.attachments?.remote != nil)
+        let lostSame = config.replaceToken(TokenEntry(name: "server", verifier: Token.hexDigest("far"), scopes: []))
+        #expect(!lostSame)
+        var wider = config
+        let lostWider = wider.replaceToken(TokenEntry(name: "server", verifier: Token.hexDigest("far"), scopes: ["read:imessage"]))
+        #expect(lostWider)
+        #expect(wider.attachments == nil)
+        config.tokens[1].scopes = ["read:imessage"]
+        grants = try config.validated().grants
+        #expect(grants[1].onlyFrom == nil && !grants[1].scopes.contains(AttachmentReader.scope))
+        config.tokens[1].scopes = []
+        config.stopAttachments(token: "server")
+        #expect(config.attachments == nil)
+        #expect(try config.validated().grants[1].scopes.isEmpty)
+        config.attachments = AttachmentsSetting(tokens: [], remote: RemoteAttachmentsSetting(token: "server", address: "0.0.0.0"))
+        #expect(throws: ConfigError.self) { try config.validated() }
+    }
+
+    @Test func namingAnotherMachineNeverLetsATokenOnThisMacReadMessages() throws {
+        let door = ListenSetting(tailnet: TailnetSetting(allowedPeers: ["100.102.0.7"]))
+        var config = Config(port: 8792, tokens: [TokenEntry(name: "server", verifier: Token.hexDigest("far"), scopes: [])], listen: door)
+        let turnedOn = try config.allowAttachments(token: "server", from: "100.102.0.7")
+        #expect(turnedOn)
+        #expect(config.sources["imessage"]?.enabled == true)
+        config.sources = [:]
+        config.tokens.append(TokenEntry(name: "sync", verifier: Token.hexDigest(token), scopes: ["read:imessage"]))
+        #expect(throws: ConfigError.self) { _ = try config.allowAttachments(token: "server", from: "100.102.0.7") }
+        config.tokens[1] = TokenEntry(name: "copy", verifier: Token.hexDigest("far").uppercased(), scopes: ["read:contacts"])
+        #expect(throws: ConfigError.self) { _ = try config.allowAttachments(token: "server", from: "100.102.0.7") }
     }
 
     @Test func theAnswerMarksTheTextAsAStrangersAndNamesNoPath() {

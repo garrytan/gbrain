@@ -8,6 +8,8 @@
  *
  * Strictly engine-free; zero imports from src/relay/** or external npm deps.
  */
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import type { RelayV2SanitizeOpts } from '../sanitize.ts';
 import {
   ACP_HARNESS_SPECS,
@@ -37,6 +39,7 @@ import {
   HERMES_GATEWAY_URL_ENV_VAR,
   HermesGatewayDriver,
   probeHermesGatewayDriver,
+  resolveHermesGatewayToken,
   startHermesGatewaySession,
   type HermesGatewayDriverOptions,
 } from './hermes-gateway.ts';
@@ -45,6 +48,7 @@ import {
   OPENCLAW_GATEWAY_URL_ENV_VAR,
   OpenClawGatewayDriver,
   probeOpenClawGatewayDriver,
+  resolveOpenClawToken,
   startOpenClawGatewaySession,
   type OpenClawGatewayDriverOptions,
 } from './openclaw-gateway.ts';
@@ -53,6 +57,7 @@ import {
   OPENCODE_V2_URL_ENV_VAR,
   OpenCodeV2Driver,
   probeOpenCodeV2Driver,
+  resolveOpenCodeAuth,
   startOpenCodeV2Session,
   type OpenCodeV2DriverOptions,
 } from './opencode-v2.ts';
@@ -362,10 +367,43 @@ export class RelayV2DriverRegistry {
     return { ok: false, error_code: 'unsupported_harness' };
   }
 
+  /**
+   * What every session on this worker blocks besides the relay's own rules: the worker's gateway passwords and tokens,
+   * which may come from options or from a file anywhere, its secret environment values, and the logins in GBrain's files under its home.
+   */
+  hostSanitizeOpts(): Pick<RelayV2SanitizeOpts, 'env' | 'gbrainHome' | 'extraNeedles'> {
+    const extraNeedles: string[] = [];
+    const collect = (read: () => readonly (string | null)[]): void => {
+      try {
+        for (const value of read()) if (value) extraNeedles.push(value);
+      } catch { // silent-read-ok: a gateway's own start reports its unreadable secret file
+      }
+    };
+    const openCode = this.getOpenCodeV2Options();
+    const hermes = this.getHermesGatewayOptions();
+    const openClaw = this.getOpenClawGatewayOptions();
+    if (openCode) collect(() => resolveOpenCodeAuth(openCode).secretNeedles);
+    if (hermes) collect(() => [resolveHermesGatewayToken(hermes)]);
+    if (openClaw) collect(() => [resolveOpenClawToken(openClaw)]);
+    const env = this.opts.env ?? process.env;
+    return { env: { ...process.env, ...env }, gbrainHome: env.GBRAIN_HOME || join(env.HOME || homedir(), '.gbrain'), extraNeedles };
+  }
+
   async startManagedSession(
-    req: StartManagedSessionRequest,
+    request: StartManagedSessionRequest,
     probed: readonly RelayV2DriverDescriptor[] = [],
   ): Promise<RelayV2ManagedSession> {
+    const host = this.hostSanitizeOpts();
+    const req: StartManagedSessionRequest = {
+      ...request,
+      sanitizeOpts: {
+        env: host.env,
+        gbrainHome: host.gbrainHome,
+        ...request.sanitizeOpts,
+        allowedWorkspaceRoots: request.sanitizeOpts?.allowedWorkspaceRoots ?? [request.cwd],
+        extraNeedles: [...(request.sanitizeOpts?.extraNeedles ?? []), ...(host.extraNeedles ?? [])],
+      },
+    };
     const resolved = this.resolveDriverId(req.harnessId, req.driverId, probed);
     if (!resolved.ok) {
       throw new Error(resolved.error_code);

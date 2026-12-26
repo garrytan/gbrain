@@ -617,8 +617,9 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
       if (created !== undefined && created !== hash) throw replayConflict(requestId, replay!);
       const answer = await checkPolicy(ctx.engine, { verb: input.verb, amount: input.amount, merchant: input.merchant, to: input.to }, callerScopes(remote),
         { usage: usageLookup(ctx.engine, reader, now, replay!) });
-      const decision = stored.record.approval.by === 'policy' ? 'allow' : 'ask';
-      const original = { ...answer, decision, rule_id: stored.record.approval.rule ?? null, policy_revision: stored.record.approval.policy_revision ?? null,
+      const { by, rule, policy_revision } = stored.record.approval;
+      const decision = by === 'policy' ? 'allow' : !rule && !policy_revision && answer.decision === 'none' ? 'none' : 'ask';
+      const original = { ...answer, decision, rule_id: rule ?? null, policy_revision: policy_revision ?? null,
         requires_approval: answer.requires_approval || decision === 'ask', reason: `the answer this request_id got when it first held the amount (${stored.record.action.at})` } as PolicyCheckAnswer;
       const hold = stored.record.hold;
       return { ...original, reservation: hold ? { action_id: replay!, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } : null, replayed: true };

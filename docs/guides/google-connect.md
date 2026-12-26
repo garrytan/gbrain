@@ -74,6 +74,36 @@ Approve once in the browser (`--paste` works on a headless machine), and
   refuses to read it instead of overwriting the per-account clients; upgrade
   every gbrain that shares this `GBRAIN_HOME`.
 
+### From a web page (admin API)
+
+A page that signs the owner in through `gbrain serve --http` can take the file
+too. It needs a client of type **Web application** that lists the page's
+return address under **Authorized redirect URIs**; the command line needs the
+Desktop type. Check for `features.oauth_client_file` in
+`GET /admin/api/v1/capabilities`, then:
+
+```text
+POST /admin/api/v1/connections/google:you@example.com/client
+{"client_json": { ...the downloaded file... },
+ "redirect_uri": "https://home.example/oauth/connected/google"}
+```
+
+The answer names the `client_id` and never the secret. Then call
+`oauth/start` with the same `redirect_uri` and that `client_id`.
+
+- The file stays in the server's memory for an hour and is saved together with
+  the finished sign-in. A sign-in that fails, or is approved by the wrong
+  account, leaves the account's earlier connection as it was. You can start
+  again without sending the file again.
+- After a server restart, send the file again.
+- The command line can't sign in with a Web application client. For such an
+  account, `gbrain google connect --reauth <email>` says so and shows how to
+  use a Desktop client instead; reconnecting on the page keeps working.
+- Without `redirect_uri`, both calls use the server's own
+  `/oauth/callback/google`.
+- `OAUTH_CLIENT_FILE_INVALID` means the file isn't a Web application client.
+  `OAUTH_REDIRECT_NOT_REGISTERED` means it doesn't list the return address.
+
 ### Move an already-consented grant (`--import`)
 
 To move a grant consented on another machine, pipe one JSON object on stdin:
@@ -487,6 +517,34 @@ deep backfill carries on. A thread that keeps failing is held (see
 source synced after its first sync; a source that has never synced stays idle
 until you run `gbrain sync --source <id>` once.
 
+### What an email page keeps
+
+Each message is stored as its sender's own words. Quoted text of the message
+being answered is left out, and answers written above, below or between the
+quoted lines are kept. When inline attachments split a message into several
+pieces, every piece is kept.
+
+A thread's messages share 500,000 bytes. When they need more, the longest ones
+are cut to one common length of about 8,000 characters or more, so a thread of
+very many long messages can still pass that size. A cut message ends with
+`[truncated]` and its page has `thread_incomplete: true`. The sync log and
+`messages_truncated` in the sync result (also with `--json`) count the messages
+that run cut.
+
+Some text is still left out:
+
+- comments typed inside an Outlook `-----Original Message-----` block
+- anything under a reply header when the mail program did not mark the quoted
+  lines
+- everything from a signature line (`-- `) down, when the reply was written
+  above the quote and the signature is the first thing below it
+
+A page is written when its thread is read, and a thread is read again only
+when it changes. Pages that an earlier version stored with missing text stay
+that way, also after `--full`, until the thread changes in Gmail: a new message,
+or a label such as a star. On a gbrain.io source only a new message counts. That
+sync reads the whole thread again.
+
 ### When an item is deleted in Google
 
 A deleted contact, a cancelled event and, with `--full`, a mail thread that is
@@ -533,7 +591,8 @@ calendar pages."*
   source has no checkout), source-scoped and bounded by the cycle's 3-minute
   stale-drain budget; a large backlog finishes over later cycles. The cycle
   reports `extract: ok` with `database_only: true`. On demand:
-  `gbrain extract --stale`.
+  `gbrain extract --stale`. Notes you add to a page's timeline stay when the
+  connector updates that page.
 - **Open loops.** Every Gmail sweep queues commitment extraction for the
   threads it touched, on managed and unmanaged brains. The sync result carries
   `loops_enqueue` (`enqueued`, `deferred`, `skipped_reason`), and every skip is
@@ -594,7 +653,8 @@ skipped silently:
   check;
 - the sync summary prints the held count and the retry command;
 - for Gmail, `gbrain waiting` returns `completeness: "partial"` and names each
-  held thread from the last 14 days (or with an unknown date).
+  held thread from the last 14 days (or with an unknown date). It is partial
+  too while saved mail was not read for promises (`unread_mail`).
 
 Contacts and Calendar items are held the same way, keyed
 `contact:<resource name>` and `event:<calendar id>:<event id>`. One failing

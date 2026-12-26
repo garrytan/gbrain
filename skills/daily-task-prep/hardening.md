@@ -20,8 +20,8 @@ reconciliation and write-back (`task-hygiene`).
 - **Prerequisites & surface fallback:** requires GBrain >= 0.60.781 (MCP or CLI).
   On starter-surface MCP hosts, `list_pages`, `get_page`, `search`, and
   `query` are starter-callable, whereas `get_timeline`, `open_loops`, and
-  `whois` require widening via `request_tools({ surface: "full" })`. If
-  `request_tools` is refused (`delegated_operation_unsupported` or
+  `whois` require widening via `request_tools({ surface: "full", tools:
+  ["get_timeline", "open_loops", "whois"] })`. If `request_tools` is refused (`delegated_operation_unsupported` or
   `permission_denied`), degrade cleanly using starter `list_pages` / `get_page`
   / `search` / `query` and explicitly disclose that open loops, timeline, or
   `whois` attendee verification were skipped.

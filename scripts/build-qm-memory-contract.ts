@@ -51,10 +51,10 @@ const V2_PARAMS: Record<string, readonly string[]> = { memory_recall: [...V1_PAR
 /** The deferred operations v1 published, frozen: GST-1158 F9 deferred more from v2 on. */
 const V1_DEFERRED_OPS: readonly string[] = ['capture', 'extract_facts', 'list_write_conflicts', 'takes_add', 'takes_resolve', 'takes_supersede', 'takes_update'];
 /**
- * Operations deferred after v5 was published (GBRA-504 promote_guest_note, nightly learning keep and undo, GST-3825 household_add and household_mark, GST-3824 log_action and policy_reserve, GST-3827 correct). A published version never changes, so v1 to
+ * Operations deferred after v5 was published (GBRA-504 promote_guest_note, nightly learning keep and undo, GST-3825 household_add and household_mark, GST-3824 log_action and policy_reserve, GST-3827 correct and save_scoped_correction). A published version never changes, so v1 to
  * v5 leave them out and every later version lists them; an attested call is refused them either way.
  */
-const DEFERRED_AFTER_V5: ReadonlySet<string> = new Set(['promote_guest_note', 'learned_keep', 'learned_undo', 'household_add', 'household_mark', 'log_action', 'policy_reserve', 'correct']);
+const DEFERRED_AFTER_V5: ReadonlySet<string> = new Set(['promote_guest_note', 'learned_keep', 'learned_undo', 'household_add', 'household_mark', 'log_action', 'policy_reserve', 'correct', 'save_scoped_correction']);
 /** Tool text v3 to v5 published before it changed, frozen: GST-3256 added phone numbers to whois; GST-3338 said query's autocut is off by default; GST-3786 said get_page grep's a|b matches either side; GST-4959 tightened tool/param copy for schema budget; GST-4960 trimmed context_pack text and widened entities to array or CSV. */
 const V5_SOURCE_IDS_DESC = 'Narrow to these sources (omit or [] for all you can read).';
 export const V5_TOOL_TEXT: Record<string, { description?: string; params: Record<string, string> }> = {
@@ -66,7 +66,10 @@ export const V5_TOOL_TEXT: Record<string, { description?: string; params: Record
     description: 'Person/company/account card, zero LLM. Previews are not evidence: fetch the page before stating status or dates. Miss: found:false with near matches (create_safety). Facts: recall.',
     params: { names: 'Or up to 50 names/codes at once: compact rows.' },
   },
-  find_experts: { params: { source_ids: V5_SOURCE_IDS_DESC } },
+  find_experts: {
+    description: "Answers 'who in my brain knows about <topic>'. Returns ranked person/company pages by expertise depth (sub-linear match score), relationship recency (exp decay with 6-month half-life), and salience. Use this for questions like 'who should I talk to about X', 'who knows about Y', 'find me someone who's worked on Z', or any expertise-routing intent. Filters at SQL to person + company pages — does NOT return notes or articles. Pair with --explain (CLI) to surface the per-result factor breakdown.",
+    params: { source_ids: V5_SOURCE_IDS_DESC },
+  },
   get_timeline: { params: { source_ids: V5_SOURCE_IDS_DESC } },
   query: {
     params: {

@@ -1376,6 +1376,7 @@ export type CompactFoldDelegateReason =
   | 'no_session_id'
   | 'no_budget'
   | 'custom_instructions'
+  | 'transcript_bytes'
   | 'manual_threshold'
   | 'unfold_unavailable'
   | 'no_observation'
@@ -1390,6 +1391,11 @@ export type CompactFoldDelegateReason =
  * when live `assemble()` observations prove foldable tool outputs exist and can
  * reclaim enough budget; otherwise returns a fallback reason so OpenClaw's
  * runtime compactor runs immediately without wasted retries.
+ *
+ * A fold shortens the assembled prompt and leaves the stored chat at its size.
+ * When the host asks because the stored chat passed its byte limit
+ * (`maxActiveTranscriptBytes`), only a summary helps: after a fold OpenClaw drops
+ * the oldest messages on every turn, so no turn can reuse the prompt cache.
  */
 export function planCompactWithFolding(params: {
   store?: ContextFoldStore | null;
@@ -1401,10 +1407,11 @@ export function planCompactWithFolding(params: {
   customInstructions?: string;
   reason?: string;
   compactionTarget?: string;
+  hostTrigger?: string;
 }):
   | { action: 'fold'; tokensBefore: number; tokenBudget: number }
   | { action: 'delegate'; reason: CompactFoldDelegateReason } {
-  const { store, config, sessionId, sessionKey, currentTokenCount, tokenBudget, customInstructions, reason, compactionTarget } = params;
+  const { store, config, sessionId, sessionKey, currentTokenCount, tokenBudget, customInstructions, reason, compactionTarget, hostTrigger } = params;
   if (!config.enabled || !store) return { action: 'delegate', reason: 'disabled' };
 
   const hasId = (typeof sessionId === 'string' && sessionId.trim().length > 0) || (typeof sessionKey === 'string' && sessionKey.trim().length > 0);
@@ -1414,6 +1421,10 @@ export function planCompactWithFolding(params: {
     if (typeof customInstructions === 'string' && customInstructions.trim().length > 0) {
       store.clearFellShort(sessionId, sessionKey);
       return { action: 'delegate', reason: 'custom_instructions' };
+    }
+    if (hostTrigger === 'transcript_bytes') {
+      store.clearFellShort(sessionId, sessionKey);
+      return { action: 'delegate', reason: 'transcript_bytes' };
     }
     if (reason === 'manual' && compactionTarget === 'threshold') {
       store.clearFellShort(sessionId, sessionKey);

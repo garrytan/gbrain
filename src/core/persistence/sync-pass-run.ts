@@ -14,9 +14,12 @@
  *   converging stop `resumable` (`not_converged`).
  */
 import { randomUUID } from 'node:crypto';
-import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto } from '../sync-rename-identity.ts';
-import { buildDetachedWorkingTreeManifest } from '../sync-delta.ts';
-import type { DowngradedRename, SyncManifest } from '../sync.ts';
+import { explicitIdVeto } from '../sync-rename-identity.ts';
+import type { DowngradedRename } from '../sync.ts';
+import { purgedSlug } from '../page-state/rename-alias.ts';
+import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
+import { hasExactPageAccessRestriction, isMarkdownTombstoneRenamePath } from './sync-rename-tombstone.ts';
+import { undoesRename } from './sync-undone-rename.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -26,7 +29,7 @@ import type { WriteRequest } from './model.ts';
 import { managedSyncWriteDiagnostic } from './sync-write-diagnostic.ts';
 import { abortStop, recordedStop, replaysUnchangedRefusal, resumableRowStop } from './sync-stop-class.ts';
 import { isConfirmedCallerAbort } from './sync-lanes.ts';
-import { adoptLegacyPage, incomingId, partialCloneTreeRefusal, syncExcludePatterns, syncGit, type LegacyIdentity, type ManagedSyncContext, type SyncDiscovery, type SyncEntry, type SyncFileRefusal, type SyncSlugCollision } from './sync-discovery.ts';
+import { adoptLegacyPage, incomingId, partialCloneTreeRefusal, syncExcludePatterns, syncGit, type LegacyIdentity, type ManagedSyncContext, type SyncDiscovery, type SyncEntry, type SyncFileRefusal, type SyncRename, type SyncSlugCollision } from './sync-discovery.ts';
 import { assertSyncDispatchActive, type SyncAuthority, type SyncProcessingOptions } from './sync-authority.ts';
 import { readFenceTrendPrefix, recordPassFenceTrend, type PassStamp, type SyncCursorOptions, type SyncIntent } from './sync-prepare.ts';
 import { OPEN_AT_STAMP_CAP, passFingerprint, readPassRow, SYNC_ORIGIN_DELETED_OP, transientEnding, writePassRow, type ManagedSyncPassValue, type PassEpisode,
@@ -45,7 +48,7 @@ import { PASS_BATCH_KEY_PREFIX, readConvergedWatermark, SyncAdmissionPaused, typ
 import { assertDrainLease, currentDrainLease } from './sync-lease.ts';
 import { idleClear, readIdleFacts } from './sync-idle-skips.ts';
 import { digest } from './digest.ts';
-import { readSyncTail } from './sync-tail-record.ts';
+import { readSyncTail, recordPassTail } from './sync-tail-record.ts';
 import { movedDriftHolds } from './sync-prescreen.ts';
 import { CARRIED_SAMPLE, carriedHolds, clearGitHold, clearGitHoldRetryPaths, holdRescreenDue, readGitHoldRetryPaths, readSyncHoldPolicy, readGitSourceHolds, readSyncImportProvenances, syncImportParserFor } from './sync-holds.ts';
 import { settledDeletionHolds } from './sync-hold-delete.ts';
@@ -65,7 +68,7 @@ import { databaseOnlyPageSql } from './unbound-pages.ts';
 import { originMarkerFingerprint, readDeletesWithheld } from './sync-markers.ts';
 import { SYNC_SLICE_OP } from './sync-slices.ts';
 import { passResumeArgs } from './sync-pass-readers.ts';
-import { applyPassRound, judgeBatchDeletes, sweepLegacy, finishPassApply, holdPassIdentities, newPassApplyState, passApplyCounts, remoteReconcile } from './sync-pass-apply.ts';
+import { applyPassRound, deferInFlightRenameDeletes, judgeBatchDeletes, sweepLegacy, finishPassApply, holdPassIdentities, newPassApplyState, passApplyCounts, readPassGitRenames, remoteReconcile, type PassIdentityHoldItem } from './sync-pass-apply.ts';
 import { passClosureMemo, passCostDecision, type passEpisodeClosure, readReservedUsd, registerPassCost, unregisterPassCost } from './sync-pass-episode.ts';
 import { currentEmbeddingPricePerMTok } from '../embedding.ts';
 import { unbornHead } from '../hardened-git.ts';
@@ -73,6 +76,7 @@ import { SIZE_STATE_SAMPLE, type SyncSizeStates } from '../page-embedding-budget
 import { massReconcileAllowed } from '../sync-reconcile.ts';
 import { keepDbHeadroom } from '../repair/keep-db-policy.ts';
 import { removalPendingChanged } from './sync-removal-pending.ts';
+import { rereadLimits, rereadOnly, rereadOrder } from './sync-pass-reread.ts';
 
 /** Rounds a pass runs before it stops `not_converged` (design §3.1). */
 export const PASS_MAX_ROUNDS = 4;
@@ -196,19 +200,147 @@ async function readDriftHistories(level: ShadowLevel, chunk: PassEntry[], owed: 
  * stays; one new origin whose bytes equal a page leaving at another origin is that page's Git rename (`renameFrom`, the
  * page moves to the new slug). Deletes first, then imports.
  */
-async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: ShadowPath[], imports: ShadowPath[], signal?: AbortSignal, assertActive?: () => void):
-  Promise<{ entries: PassEntry[]; collisions: SyncSlugCollision[]; skipped: ShadowPath[]; downgrades: DowngradedRename[];
-    identity: Array<{ entry: ShadowPath; origin: ShadowPath | null; slug: string; ids: { page: string; file: string } }>; historyOwed: Map<PassEntry, ShadowPath> }> {
+type BatchSlugHolder = { id: number | string; slug: string; source_path: string | null; revision: string; deleted: boolean; sync_deleted: boolean; unbound: boolean; fm_id: string | null };
+
+type DeferredReservedTwin =
+  | { kind: 'fresh'; built: PassEntry; origin: ShadowPath }
+  | { kind: 'direct_tombstone'; entry: ShadowPath; base: Omit<PassEntry, 'slug' | 'pageId' | 'revision'>; sourcePath: string; slug: string; tombstoneId: number; revision: string | null; promoted: boolean; built?: PassEntry; origin: ShadowPath; reserved: string }
+  | { kind: 'claimless_tombstone'; entry: ShadowPath; base: Omit<PassEntry, 'pageId' | 'revision'>; slug: string; holder: BatchSlugHolder; holderPath: string | null; promoted: boolean; origin: ShadowPath };
+
+async function drainReadyDeferredDirect(
+  level: ShadowLevel,
+  deferredReserved: DeferredReservedTwin[],
+  remainingClaims: ReadonlyMap<string, ShadowPath[]>,
+  slugOf: ReadonlyMap<string, string>,
+  directSlugOwner: Map<string, string>,
+  holders: ReadonlyMap<string, BatchSlugHolder>,
+  ctx: {
+    deleteEntries: Map<string, PassEntry>;
+    renamed: Set<string>;
+    entries: PassEntry[];
+    unmatchedPromoted: ShadowPath[];
+    commitTombstoneRename: (entry: ShadowPath, base: Omit<PassEntry, 'slug' | 'pageId' | 'revision'>, slug: string, tombstoneId: number, revision: string | null, gone: ShadowPath) => Promise<void>;
+  },
+): Promise<boolean> {
+  let anyProgressed = false;
+  for (let progressed = true; progressed;) {
+    progressed = false;
+    for (let i = deferredReserved.length - 1; i >= 0; i--) {
+      const item = deferredReserved[i]!;
+      if (item.kind !== 'direct_tombstone') continue;
+      const reservedSlug = slugOf.get(item.reserved);
+      const claimants = reservedSlug ? remainingClaims.get(reservedSlug) : undefined;
+      const holder = reservedSlug ? holders.get(reservedSlug) : undefined;
+      const canonical = claimants
+        ? claimants.find(e => /\.mdx?$/i.test(e.path) && entryPaths(level, e.path).sourcePath.replace(/\.mdx?$/i, '') === reservedSlug) ?? claimants[0]!
+        : undefined;
+      const holderPath = holder?.source_path
+        ? (level.slugMode === 'source-root' && level.scope ? `${level.scope}/${syncOriginPath(holder.source_path)}` : syncOriginPath(holder.source_path))
+        : null;
+      // A reserving claimless destination can claim item.origin only if its slug is still unprocessed, has no direct or other live holder, and it is the canonical winner.
+      const reservedCanClaim = !!reservedSlug && !!claimants && !directSlugOwner.has(reservedSlug)
+        && !(holder && !holder.deleted && holderPath !== item.origin.path) && canonical?.path === item.reserved;
+      if (reservedCanClaim) continue;
+      deferredReserved.splice(i, 1);
+      if (!ctx.deleteEntries.has(item.origin.path) || ctx.renamed.has(item.origin.path)) {
+        if (item.promoted) ctx.unmatchedPromoted.push(item.entry);
+        progressed = true; anyProgressed = true;
+        continue;
+      }
+      if (item.built) { const idx = ctx.entries.indexOf(item.built); if (idx >= 0) ctx.entries.splice(idx, 1); }
+      await ctx.commitTombstoneRename(item.entry, item.base, item.slug, item.tombstoneId, item.revision, item.origin);
+      directSlugOwner.set(item.slug, item.sourcePath);
+      progressed = true; anyProgressed = true;
+    }
+  }
+  return anyProgressed;
+}
+
+async function resolveDeferredReservedTwins(
+  level: ShadowLevel,
+  deferredReserved: DeferredReservedTwin[],
+  ctx: {
+    discovery: SyncDiscovery;
+    named: (entry: ShadowPath) => SyncEntry;
+    deletes: ShadowPath[];
+    deleteEntries: Map<string, PassEntry>;
+    renamed: Set<string>;
+    entries: PassEntry[];
+    unmatchedPromoted: ShadowPath[];
+    identity: Array<PassIdentityHoldItem & { origin: ShadowPath | null }>;
+    commitTombstoneRename: (entry: ShadowPath, base: Omit<PassEntry, 'slug' | 'pageId' | 'revision'>, slug: string, tombstoneId: number, revision: string | null, gone: ShadowPath) => Promise<void>;
+  },
+): Promise<void> {
+  const { discovery, named, deletes, deleteEntries, renamed, entries, unmatchedPromoted, identity, commitTombstoneRename } = ctx;
+  for (const item of deferredReserved) {
+    const available = deleteEntries.has(item.origin.path) && !renamed.has(item.origin.path);
+    if (item.kind === 'fresh') {
+      if (!available) continue;
+      item.built.renameFrom = { sourcePath: entryPaths(level, item.origin.path).sourcePath, slug: item.origin.slug!, pageId: item.origin.pageId!, revision: item.origin.revision! };
+      deleteEntries.delete(item.origin.path); renamed.add(item.origin.path);
+      continue;
+    }
+    if (item.kind === 'direct_tombstone') {
+      if (available && (item.built || !entries.some(e => e.slug === item.slug))) {
+        if (item.built) { const idx = entries.indexOf(item.built); if (idx >= 0) entries.splice(idx, 1); }
+        await commitTombstoneRename(item.entry, item.base, item.slug, item.tombstoneId, item.revision, item.origin);
+      } else if (item.promoted) {
+        unmatchedPromoted.push(item.entry);
+      }
+      continue;
+    }
+    if (available) {
+      await commitTombstoneRename(item.entry, item.base, item.slug, Number(item.holder.id), item.holder.revision, item.origin);
+      continue;
+    }
+    if (item.promoted) {
+      if (!item.holder.sync_deleted) identity.push({ entry: item.entry, origin: null, slug: item.slug, reason: 'tombstone_edited', pageId: Number(item.holder.id), revision: item.holder.revision });
+      else unmatchedPromoted.push(item.entry);
+      continue;
+    }
+    const incoming = item.holder.fm_id ? incomingId(discovery, named(item.entry)) : null;
+    if (explicitIdVeto(incoming, item.holder.fm_id)) {
+      identity.push({ entry: item.entry, origin: deletes.find(e => e.path === item.holderPath) ?? null, slug: item.slug, ids: { page: item.holder.fm_id!, file: incoming! } });
+      if (item.holderPath !== null) deleteEntries.delete(item.holderPath);
+      continue;
+    }
+    entries.push({ ...item.base, pageId: Number(item.holder.id), revision: item.holder.revision,
+      ...(item.holder.source_path !== null ? { renameFrom: { sourcePath: item.holder.source_path, slug: item.slug, pageId: Number(item.holder.id), revision: item.holder.revision } } : {}) });
+  }
+}
+
+async function matchHeldUndoneRename(engine: BrainEngine, level: ShadowLevel, entry: ShadowPath, undoneOrigins: ReadonlyMap<string, SyncRename>): Promise<SyncRename | undefined> {
+  const fromApply = undoneOrigins.get(entry.path);
+  if (fromApply) return fromApply;
+  const held = level.heldUndoneRenames.find(row => row.path === entry.path)?.rename;
+  if (!held) return undefined;
+  const origin = await engine.readPageSnapshot(held.slug, { sourceId: level.sourceId, includeDeleted: true });
+  return origin && origin.page.id === held.pageId && origin.page.deleted_at == null && origin.page.source_path != null
+    && syncOriginPath(origin.page.source_path) === syncOriginPath(held.sourcePath) ? held : undefined;
+}
+
+function readLegacyIdentities(engine: BrainEngine, sourceId: string, slugs: string[], rawOpts?: { signal?: AbortSignal }): Promise<LegacyIdentity[]> {
+  return engine.executeRaw<LegacyIdentity>(
+    "SELECT id, slug, source_path, deleted_at, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND (source_path IS NULL OR slug=ANY($2::text[]))",
+    [sourceId, slugs], rawOpts,
+  );
+}
+
+async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: ShadowPath[], imports: ShadowPath[], signal?: AbortSignal, assertActive?: () => void, promotedTombstones: ReadonlySet<string> = new Set(), undoneOrigins: ReadonlyMap<string, SyncRename> = new Map(), undoneDeleteOrigins: Set<string> = new Set()):
+  Promise<{ entries: PassEntry[]; collisions: SyncSlugCollision[]; skipped: ShadowPath[]; unmatchedPromoted: ShadowPath[]; downgrades: DowngradedRename[];
+    identity: Array<PassIdentityHoldItem & { origin: ShadowPath | null }>; historyOwed: Map<PassEntry, ShadowPath> }> {
   await faultPoint('sync:batch_entries', { sourceId: level.sourceId });
   const working = (entry: ShadowPath) => level.mode === 'working' && entry.state.level !== entry.state.tree;
   const committedOnly = level.strict ? { committedOnly: true as const } : {};
   const deleteEntries = new Map<string, PassEntry>(deletes.map(entry => [entry.path, { ...entryPaths(level, entry.path), ...committedOnly, action: 'delete' as const, working: level.mode === 'working',
-    slug: entry.slug!, pageId: entry.pageId, revision: entry.revision, level: null, ...(entry.result.heldDeletion ? { heldDeletion: entry.result.heldDeletion } : {}) }]));
+    slug: entry.slug!, pageId: entry.pageId, revision: entry.revision, level: null,
+    ...(entry.result.heldDeletion ? { heldDeletion: entry.result.heldDeletion } : {}),
+    ...(undoneDeleteOrigins.has(entry.path) ? { keepWithTwin: true } : {}) }]));
   const leaving = new Map(deletes.map(entry => [entry.path, entry]));
   const fresh = imports.filter(entry => !entry.state.page);
-  // Same-blob twins per level, and the leaving pages per recorded blob, counted once: a scan per winner was quadratic.
+  // Same-blob twins per level (fresh and tombstone imports alike), and the leaving pages per recorded blob, counted once.
   const twinsAt = new Map<string | null | undefined, number>();
-  for (const entry of fresh) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
+  for (const entry of imports) if (!entry.state.page || !entry.state.page.live) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
   const leavingAt = new Map<string, ShadowPath[]>();
   for (const gone of leaving.values()) for (const oid of new Set(gone.state.record?.blobOids ?? [])) { const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]); }
   // A first sync's batch is every new file: each loop below yields between stretches, as a level's own loops do.
@@ -229,8 +361,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     // A batch-wide read runs on this thread under PGLite (at 8k new files, about as long as the loops' budget): it starts a stretch of its own.
     await step.pause();
     assertActive?.();
-    const identities = await engine.executeRaw<LegacyIdentity>("SELECT id, slug, source_path, deleted_at, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND (source_path IS NULL OR slug=ANY($2::text[]))",
-      [level.sourceId, [...new Set(adopting.map(entry => slugOf.get(entry.path)!))]], rawOpts);
+    const identities = await readLegacyIdentities(engine, level.sourceId, [...new Set(adopting.map(entry => slugOf.get(entry.path)!))], rawOpts);
     const bySlug = new Map(identities.map(page => [page.slug, page]));
     for (const entry of adopting) {
       if (step.due()) { await step.pause(); assertActive?.(); }
@@ -241,8 +372,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   }
   const slugs = [...new Set([...slugOf.values()].filter(Boolean))];
   if (slugs.length) { await step.pause(); assertActive?.(); }
-  const holders = new Map((slugs.length ? await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null; revision: string; deleted: boolean; unbound: boolean; fm_id: string | null }>(
-    `SELECT id, slug, source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, ${databaseOnlyPageSql('pages')} AS unbound, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])`, [level.sourceId, slugs], rawOpts) : [])
+  const holders = new Map((slugs.length ? await engine.executeRaw<BatchSlugHolder>(
+    `SELECT id, slug, source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, CASE WHEN deleted_at IS NOT NULL THEN ${syncDeleteOrigin('pages')} ELSE false END AS sync_deleted, ${databaseOnlyPageSql('pages')} AS unbound, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])`, [level.sourceId, slugs], rawOpts) : [])
     .map(page => [page.slug, page]));
   const gitPathOfOrigin = (origin: string) => level.slugMode === 'source-root' && level.scope ? `${level.scope}/${syncOriginPath(origin)}` : syncOriginPath(origin);
   // #6887: a both-moved import imports when the page still holds what its recorded disk blob imports (sync-screen.ts driftBaselineContent).
@@ -259,52 +390,167 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const historyOwed = new Map<PassEntry, ShadowPath>();
   // GST-2843 / GST-2869: why the pass re-checks a held path, stamped on the hold it writes (passBanked reads it).
   const recheckOf = (entry: ShadowPath) => ({ ...(entry.state.hold?.moved ? { basisMoved: true as const } : {}), ...(entry.state.hold?.retryOnly ? { retryOnly: true as const } : {}) });
-  const entries: PassEntry[] = [], collisions: SyncSlugCollision[] = [], skipped: ShadowPath[] = [], identity: Array<{ entry: ShadowPath; origin: ShadowPath | null; slug: string; ids: { page: string; file: string } }> = [];
+  const entries: PassEntry[] = [], collisions: SyncSlugCollision[] = [], skipped: ShadowPath[] = [], identity: Array<PassIdentityHoldItem & { origin: ShadowPath | null }> = [];
+  const renamed = new Set<string>();
+  let renames: Promise<{ map: Map<string, { from: string; identityHead?: string }> | null; reservedDest: Map<string, string> }> | null = null;
+  const downgrades: DowngradedRename[] = [];
+  const importByPath = new Map(imports.map(entry => [entry.path, entry]));
+  const gitRenames = () => renames ??= (async () => {
+    const reservedDest = new Map<string, string>();
+    if (!deleteEntries.size && !level.heldRenames.length) return { map: null, reservedDest };
+    const result = await readPassGitRenames(engine, level);
+    downgrades.push(...result.downgrades);
+    if (result.map) {
+      for (const [destPath, pair] of result.map) {
+        const destEntry = importByPath.get(destPath);
+        if (deleteEntries.has(pair.from) && destEntry && !destEntry.state.page?.live) reservedDest.set(pair.from, destPath);
+      }
+    }
+    return { map: result.map, reservedDest };
+  })();
+  // #5988: a held rename destination still owes its page the move: re-bound while the origin page is unchanged, else held rename_held.
+  const matchHeldRename = async (entry: ShadowPath): Promise<{ renameFrom?: SyncRename; renameHeld?: SyncRename } | null> => {
+    if (!level.heldRenames.length) return null;
+    const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
+    const held = heldAt(entry.path) ?? heldAt((await gitRenames()).map?.get(entry.path)?.from);
+    const origin = held ? (await engine.executeRaw<{ source_path: string | null; revision: string; deleted: boolean; fm_id: string | null }>(
+      "SELECT source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND id=$2", [level.sourceId, held.pageId]))[0] : undefined;
+    if (held && origin && !origin.deleted && origin.source_path !== null && syncOriginPath(origin.source_path) === syncOriginPath(held.sourcePath)
+      && !explicitIdVeto(incomingId(discovery, named(entry)), origin.fm_id)) {
+      return origin.revision === held.revision ? { renameFrom: held } : { renameHeld: held };
+    }
+    return null;
+  };
+  const matchHeldUndone = (entry: ShadowPath) => matchHeldUndoneRename(engine, level, entry, undoneOrigins);
+  const matchLiveRename = async (entry: ShadowPath): Promise<{ gone: ShadowPath; identityHead?: string; deferred?: undefined; reserved?: undefined } | { gone?: undefined; deferred: ShadowPath; reserved: string } | null> => {
+    const moved = (leavingAt.get(entry.state.level ?? '') ?? []).filter(gone => deleteEntries.has(gone.path) && !renamed.has(gone.path));
+    const twins = twinsAt.get(entry.state.level) ?? 0;
+    // #6729 / #13015: prefer confirmed Git renames; defer reserved exact-blob twins until after claims finish.
+    const { map, reservedDest } = await gitRenames();
+    const inexact = map?.get(entry.path);
+    const gitMoved = inexact && deleteEntries.has(inexact.from) && !renamed.has(inexact.from) ? leaving.get(inexact.from) : undefined;
+    if (gitMoved?.pageId != null) return { gone: gitMoved, ...(inexact?.identityHead ? { identityHead: inexact.identityHead } : {}) };
+    if (moved.length === 1 && twins === 1 && moved[0]!.pageId != null) {
+      const reserved = reservedDest.get(moved[0]!.path);
+      if (!reserved || reserved === entry.path) return { gone: moved[0]! };
+      return { deferred: moved[0]!, reserved };
+    }
+    return null;
+  };
+  const commitTombstoneRename = async (
+    entry: ShadowPath,
+    base: Omit<PassEntry, 'slug' | 'pageId' | 'revision'>,
+    slug: string,
+    tombstoneId: number,
+    revision: string | null,
+    gone: ShadowPath,
+    identityHead?: string,
+  ): Promise<void> => {
+    const renameFrom: SyncRename = { sourcePath: entryPaths(level, gone.path).sourcePath, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! };
+    if (await hasExactPageAccessRestriction(engine, level.sourceId, slug, purgedSlug(slug, tombstoneId))) {
+      deleteEntries.delete(gone.path);
+      identity.push({ entry, origin: gone, slug, reason: 'tombstone_access_rule', renameFrom });
+      return;
+    }
+    entries.push({ ...base, slug, pageId: tombstoneId, revision, renameFrom, ...(identityHead && base.working ? { identityHead } : {}) });
+    deleteEntries.delete(gone.path); renamed.add(gone.path);
+  };
+  const matchTombstoneRename = async (
+    entry: ShadowPath,
+    base: Omit<PassEntry, 'slug' | 'pageId' | 'revision'>,
+    slug: string,
+    tombstoneId: number,
+    revision: string | null,
+  ): Promise<{ status: 'matched' } | { status: 'deferred'; origin: ShadowPath; reserved: string } | { status: 'none' }> => {
+    const held = await matchHeldRename(entry);
+    const matched = held ? null : await matchLiveRename(entry);
+    if (!held && !matched) return { status: 'none' };
+    const undoneOriginId = (held?.renameFrom ?? held?.renameHeld ?? matched?.gone ?? matched?.deferred)!.pageId!;
+    if (await undoesRename(engine, level, tombstoneId, undoneOriginId)) {
+      const originDel = deletes.find(d => d.pageId === undoneOriginId);
+      const delEntry = originDel ? deleteEntries.get(originDel.path) : undefined;
+      if (delEntry) delEntry.keepWithTwin = true;
+      return { status: 'none' };
+    }
+    if (matched?.deferred) return { status: 'deferred', origin: matched.deferred, reserved: matched.reserved };
+    if (held) {
+      if (await hasExactPageAccessRestriction(engine, level.sourceId, slug, purgedSlug(slug, tombstoneId))) {
+        const renameFrom = held.renameFrom ?? held.renameHeld!;
+        const origin = deletes.find(d => d.pageId === renameFrom.pageId) ?? null;
+        if (origin) deleteEntries.delete(origin.path);
+        identity.push({ entry, origin, slug, reason: 'tombstone_access_rule', renameFrom });
+        return { status: 'matched' };
+      }
+      entries.push({ ...base, slug, pageId: tombstoneId, revision, ...held });
+      return { status: 'matched' };
+    }
+    await commitTombstoneRename(entry, base, slug, tombstoneId, revision, matched!.gone, matched!.identityHead);
+    return { status: 'matched' };
+  };
+  const deferredReserved: DeferredReservedTwin[] = [];
+  const unmatchedPromoted: ShadowPath[] = [];
+  const directSlugOwner = new Map<string, string>();
   const claims = new Map<string, ShadowPath[]>();
   for (const entry of imports) {
     if (step.due()) await step.pause();
     const paths = entryPaths(level, entry.path);
     const base = { ...paths, ...committedOnly, action: 'import' as const, working: working(entry), level: entry.state.level, ...recheckOf(entry), ...(entry.result.cls === 'drift' && entry.result.side && entry.result.side !== 'deleted' ? { drift: entry.result.side, ...(driftBaseline(entry) ? { driftBaseline: driftBaseline(entry) } : {}) } : {}) };
     if (entry.state.page) {
-      const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision };
+      if (!entry.state.page.live && entry.pageId !== null && isMarkdownTombstoneRenamePath(paths.sourcePath) && entry.slug === resolveSlugForPath(paths.sourcePath)) {
+        const res = await matchTombstoneRename(entry, base, entry.slug!, entry.pageId, entry.revision);
+        if (res.status === 'matched') { if (entry.slug) directSlugOwner.set(entry.slug, paths.sourcePath); continue; }
+        if (res.status === 'deferred') {
+          const promoted = promotedTombstones.has(entry.path) && !entry.state.page.syncDeleted;
+          if (promoted) {
+            deferredReserved.push({ kind: 'direct_tombstone', entry, base, sourcePath: paths.sourcePath, slug: entry.slug!, tombstoneId: entry.pageId, revision: entry.revision, promoted, origin: res.origin, reserved: res.reserved });
+          } else {
+            const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision };
+            if (entry.slug) directSlugOwner.set(entry.slug, paths.sourcePath);
+            entries.push(built);
+            deferredReserved.push({ kind: 'direct_tombstone', entry, base, sourcePath: paths.sourcePath, slug: entry.slug!, tombstoneId: entry.pageId, revision: entry.revision, promoted, built, origin: res.origin, reserved: res.reserved });
+          }
+          continue;
+        }
+      }
+      if (promotedTombstones.has(entry.path)) { unmatchedPromoted.push(entry); continue; }
+      const undoneFrom = !entry.state.page.live ? await matchHeldUndone(entry) : undefined;
+      if (undoneFrom) undoneDeleteOrigins.add(gitPathOfOrigin(undoneFrom.sourcePath));
+      const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision, ...(undoneFrom ? { undoneFrom } : {}) };
       if (entry.result.cls === 'drift' && entry.result.side === 'unknown' && entry.pageId !== null) historyOwed.set(built, entry);
+      if (entry.slug) directSlugOwner.set(entry.slug, paths.sourcePath);
       entries.push(built); continue;
     }
     const slug = slugOf.get(entry.path);
     if (!slug) { skipped.push(entry); continue; }
     claims.set(slug, [...claims.get(slug) ?? [], entry]);
   }
-  const renamed = new Set<string>();
-  let renames: Promise<Map<string, { from: string; identityHead?: string }> | null> | null = null;
-  const downgrades: DowngradedRename[] = [];
-  // #6729, as discovery confirms them: the commit range's renames, then (working mode) the dirty tree's, whose target side
-  // is read from disk and whose kept renames are bound to the bytes the verdict read (identityHead, checked at import).
-  const gitRenames = () => renames ??= (async () => {
-    if (!deleteEntries.size && !level.heldRenames.length) return null;
-    const confirm = { sourceId: level.sourceId, sourcePathOf: (path: string) => entryPaths(level, path).sourcePath };
-    const manifests: SyncManifest[] = [];
-    if (level.baselineCommit && level.baselineCommit !== level.head) {
-      const delta = await confirmedSyncDelta(engine, level.gitRoot, level.baselineCommit, level.head, confirm);
-      if (delta.status === 'ok') manifests.push(delta.manifest);
-      else if (level.mode === 'committed') return null;
-    }
-    if (level.mode === 'working') manifests.push(await confirmRenameIdentities(engine, level.gitRoot, 'HEAD', null, buildDetachedWorkingTreeManifest(level.gitRoot), confirm));
-    if (!manifests.length) return null;
-    // The inexact renames whose identity was not kept are reported (and recorded) as discovery reported them.
-    downgrades.push(...manifests.flatMap(manifest => manifest.downgradedRenames ?? []).map(pair => ({ ...pair, from: entryPaths(level, pair.from).sourcePath, to: entryPaths(level, pair.to).sourcePath })));
-    return new Map(manifests.flatMap(manifest => manifest.renamed.map(pair => [pair.to, { from: pair.from, ...(pair.identityHead ? { identityHead: pair.identityHead } : {}) }] as const)));
-  })();
-  for (const [slug, claimants] of claims) {
+  const processClaimSlug = async (slug: string, claimants: ShadowPath[]) => {
     if (step.due()) await step.pause();
     const holder = holders.get(slug);
     const holderPath = holder?.source_path ? gitPathOfOrigin(holder.source_path) : null;
-    const kept = holder && !holder.deleted && holderPath !== null && !leaving.has(holderPath) ? holderPath : null;
+    const kept = holder && !holder.deleted && holderPath !== null && !leaving.has(holderPath)
+      ? holderPath
+      : (directSlugOwner.get(slug) ?? null);
     const winner = kept === null ? claimants.find(entry => /\.mdx?$/i.test(entry.path) && entryPaths(level, entry.path).sourcePath.replace(/\.mdx?$/i, '') === slug) ?? claimants[0]! : null;
     const losers = claimants.filter(entry => entry !== winner);
+    for (const loser of losers) if (promotedTombstones.has(loser.path)) unmatchedPromoted.push(loser);
     if (losers.length) collisions.push({ slug, kept: kept ?? entryPaths(level, winner!.path).sourcePath, skipped: losers.map(entry => entryPaths(level, entry.path).sourcePath) });
-    if (!winner) continue;
+    if (!winner) return;
     const paths = entryPaths(level, winner.path);
     const base = { ...paths, ...committedOnly, action: 'import' as const, working: working(winner), level: winner.state.level, slug, ...recheckOf(winner), ...legacySlugs.get(winner.path) };
+    if (holder?.deleted && isMarkdownTombstoneRenamePath(paths.sourcePath)) {
+      const res = await matchTombstoneRename(winner, base, slug, Number(holder.id), holder.revision);
+      if (res.status === 'matched') return;
+      if (res.status === 'deferred') {
+        deferredReserved.push({ kind: 'claimless_tombstone', entry: winner, base, slug, holder, holderPath, promoted: promotedTombstones.has(winner.path), origin: res.origin });
+        return;
+      }
+    }
+    if (promotedTombstones.has(winner.path)) {
+      if (holder?.deleted && !holder.sync_deleted) identity.push({ entry: winner, origin: null, slug, reason: 'tombstone_edited', pageId: Number(holder.id), revision: holder.revision });
+      else unmatchedPromoted.push(winner);
+      return;
+    }
     if (holder) {
       // #6729: a file whose frontmatter id differs from the page's is another document; it inherits nothing. GBRA-130 B-4: it is
       // held alone and the page keeps its slug (its origin's deletion waits with it); discovery still refuses the source.
@@ -312,48 +558,65 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       if (explicitIdVeto(incoming, holder.fm_id)) {
         identity.push({ entry: winner, origin: deletes.find(entry => entry.path === holderPath) ?? null, slug, ids: { page: holder.fm_id!, file: incoming! } });
         if (holderPath !== null) deleteEntries.delete(holderPath);
-        continue;
+        return;
       }
       // A live page at the slug with no recorded origin (written straight to the database, or by an older gbrain) attests
       // neither side: the import is guarded as drift of unknown side, so the freeze imports it only as a proven no-op and
       // otherwise holds file_drift (as discovery's tree walk guards it, sync-prescreen.ts). A page written while the source was
       // unbound (#5254) is not guarded: its preparation refuses the file that now occupies its path (source_changed).
+      const undoneFrom = holder.deleted ? await matchHeldUndone(winner) : undefined;
+      if (undoneFrom) undoneDeleteOrigins.add(gitPathOfOrigin(undoneFrom.sourcePath));
       entries.push({ ...base, pageId: Number(holder.id), revision: holder.revision,
         ...(holder.source_path !== null ? { renameFrom: { sourcePath: holder.source_path, slug, pageId: Number(holder.id), revision: holder.revision } } : {}),
+        ...(undoneFrom ? { undoneFrom } : {}),
         ...(holder.source_path === null && !holder.deleted && !holder.unbound && !level.strict ? { drift: 'unknown' as const } : {}) });
       if (holderPath !== null && deleteEntries.delete(holderPath)) renamed.add(holderPath);
-      continue;
+      return;
     }
-    // #5988: a held rename destination still owes its page the move: re-bound while the origin page is unchanged, else held rename_held.
-    // A held destination renamed again (a Git rename of the held path) carries the held identity on.
-    const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
-    const held = heldAt(winner.path) ?? (level.heldRenames.length ? heldAt((await gitRenames())?.get(winner.path)?.from) : undefined);
-    const origin = held ? (await engine.executeRaw<{ source_path: string | null; revision: string; deleted: boolean; fm_id: string | null }>(
-      "SELECT source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND id=$2", [level.sourceId, held.pageId]))[0] : undefined;
-    if (held && origin && !origin.deleted && origin.source_path !== null && syncOriginPath(origin.source_path) === syncOriginPath(held.sourcePath)
-      && !explicitIdVeto(incomingId(discovery, named(winner)), origin.fm_id)) {
-      entries.push({ ...base, pageId: null, revision: null, ...(origin.revision === held.revision ? { renameFrom: held } : { renameHeld: held }) });
-      continue;
-    }
-    const moved = (leavingAt.get(winner.state.level ?? '') ?? []).filter(gone => deleteEntries.has(gone.path) && !renamed.has(gone.path));
-    const twins = twinsAt.get(winner.state.level) ?? 0;
-    // #6729: a Git rename with an edit keeps its page when Git pairs it and the identity is confirmed, as discovery's delta does.
-    const inexact = moved.length === 1 && twins === 1 ? null : (await gitRenames())?.get(winner.path);
-    const gitMoved = inexact && deleteEntries.has(inexact.from) && !renamed.has(inexact.from) ? leaving.get(inexact.from) : undefined;
-    if (gitMoved?.pageId != null || (moved.length === 1 && twins === 1)) {
-      const gone = gitMoved ?? moved[0]!;
-      const origin = entryPaths(level, gone.path).sourcePath;
-      entries.push({ ...base, pageId: null, revision: null, renameFrom: { sourcePath: origin, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! },
-        ...(gitMoved && inexact?.identityHead && base.working ? { identityHead: inexact.identityHead } : {}) });
+    const held = await matchHeldRename(winner);
+    if (held) { entries.push({ ...base, pageId: null, revision: null, ...held }); return; }
+    const matched = await matchLiveRename(winner);
+    if (matched?.gone) {
+      const { gone, identityHead } = matched;
+      entries.push({ ...base, pageId: null, revision: null,
+        renameFrom: { sourcePath: entryPaths(level, gone.path).sourcePath, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! },
+        ...(identityHead && base.working ? { identityHead } : {}) });
       deleteEntries.delete(gone.path); renamed.add(gone.path);
-      continue;
+      return;
     }
-    entries.push({ ...base, pageId: null, revision: null });
+    const built: PassEntry = { ...base, pageId: null, revision: null };
+    entries.push(built);
+    if (matched?.deferred) deferredReserved.push({ kind: 'fresh', built, origin: matched.deferred });
+  };
+  // #13015: process independent claim slugs before slugs contended by a deferred direct tombstone so the direct
+  // tombstone resolves and claims directSlugOwner before competing claimless rivals at its slug run.
+  const remainingClaims = new Map(claims);
+  const directCtx = { deleteEntries, renamed, entries, unmatchedPromoted, commitTombstoneRename };
+  await drainReadyDeferredDirect(level, deferredReserved, remainingClaims, slugOf, directSlugOwner, holders, directCtx);
+  while (remainingClaims.size) {
+    const deferredDirectSlugs = new Set(deferredReserved.filter(item => item.kind === 'direct_tombstone').map(item => item.slug));
+    let processed = 0;
+    for (const [slug, claimants] of [...remainingClaims]) {
+      if (deferredDirectSlugs.has(slug)) continue;
+      remainingClaims.delete(slug);
+      await processClaimSlug(slug, claimants);
+      processed++;
+    }
+    const drained = await drainReadyDeferredDirect(level, deferredReserved, remainingClaims, slugOf, directSlugOwner, holders, directCtx);
+    if (processed === 0 && !drained) {
+      for (const [slug, claimants] of [...remainingClaims]) {
+        remainingClaims.delete(slug);
+        await processClaimSlug(slug, claimants);
+      }
+    }
+  }
+  if (deferredReserved.length) {
+    await resolveDeferredReservedTwins(level, deferredReserved, { discovery, named, deletes, deleteEntries, renamed, entries, unmatchedPromoted, identity, commitTombstoneRename });
   }
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.
   await step.pause();
-  return { entries: batch, collisions, skipped, downgrades, identity, historyOwed };
+  return { entries: batch, collisions, skipped, unmatchedPromoted, downgrades, identity, historyOwed };
 }
 
 /**
@@ -363,9 +626,9 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
 async function awaitInFlight(engine: BrainEngine, level: ShadowLevel, inFlight: ShadowPath[], budgetMs: number, assertActive: () => void,
   /** Earlier passes' open requests (sync-pass-carried.ts): counted here when they commit, even after the open read below. */
   carried: readonly string[] = []): Promise<{ added: number; modified: number; deleted: number; renamed: number; committed: string[] }> {
-  const pageIds = inFlight.flatMap(entry => entry.pageId === null ? [] : [entry.pageId]);
+  const pageIds = [...new Set(inFlight.flatMap(entry => [...(entry.pageId === null ? [] : [entry.pageId]), ...(entry.inFlightPageId == null ? [] : [entry.inFlightPageId])]))];
   const origins = inFlight.map(entry => entryPaths(level, entry.path).sourcePath);
-  const names = `r.page_id=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[]) OR r.intent->>'path'=ANY($3::text[])`;
+  const names = `r.page_id=ANY($2::int[]) OR (r.intent->'renameFrom'->>'pageId')::int=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[]) OR r.intent->>'path'=ANY($3::text[]) OR r.intent->'renameFrom'->>'sourcePath'=ANY($3::text[])`;
   const opened = [...new Set([...(await engine.executeRaw<{ id: string }>(`SELECT r.id FROM persistence_requests r WHERE r.source_id=$1 AND r.state IN ('queued','running','recovering') AND (${names})`,
     [level.sourceId, pageIds, origins])).map(row => String(row.id)), ...carried])];
   const until = Date.now() + budgetMs;
@@ -382,14 +645,15 @@ async function awaitInFlight(engine: BrainEngine, level: ShadowLevel, inFlight: 
   const credited = { added: 0, modified: 0, deleted: 0, renamed: 0, committed: [] as string[] };
   if (!opened.length) return credited;
   const created = new Set(inFlight.filter(entry => entry.pageId === null).map(entry => entryPaths(level, entry.path).sourcePath));
-  const committed = await engine.executeRaw<{ id: string; slug: string; page_id: number | null; kind: string | null; source_path: string | null; renamed: boolean; noop: boolean; revision: string | null }>(`SELECT id::text AS id, slug, page_id, intent->>'kind' AS kind, intent->>'sourcePath' AS source_path,
+  const committed = await engine.executeRaw<{ id: string; slug: string; page_id: number | null; rename_page_id: number | null; kind: string | null; source_path: string | null; renamed: boolean; noop: boolean; revision: string | null }>(`SELECT id::text AS id, slug, page_id, (intent->'renameFrom'->>'pageId')::int AS rename_page_id, intent->>'kind' AS kind, intent->>'sourcePath' AS source_path,
     intent ? 'renameFrom' AS renamed, COALESCE((outcome->>'noop')::boolean, false) AS noop, outcome->>'revision' AS revision FROM persistence_requests WHERE id=ANY($1::uuid[]) AND state='committed'`, [opened]);
   credited.committed = committed.map(row => row.id);
   for (const row of committed) {
     if (row.kind === 'managed_sync_delete') credited.deleted++;
     else if (row.kind !== 'managed_sync_import') continue;
     else {
-      if (!row.noop) recordF6SyncCommitted(row.slug, { pageId: row.page_id ?? null, revision: row.revision ?? null });
+      const f6PageId = row.rename_page_id != null && (!row.source_path || isMarkdownTombstoneRenamePath(row.source_path)) ? row.rename_page_id : row.page_id ?? null;
+      if (!row.noop) recordF6SyncCommitted(row.slug, { pageId: f6PageId, revision: row.revision ?? null });
       if (row.renamed) credited.renamed++;
       else if (row.source_path !== null && created.has(row.source_path)) credited.added++;
       else credited.modified++;
@@ -400,9 +664,11 @@ async function awaitInFlight(engine: BrainEngine, level: ShadowLevel, inFlight: 
 
 /** The oldest open request naming one of the in-flight pages or origins. */
 async function openInFlightRequest(engine: BrainEngine, level: ShadowLevel, inFlight: ShadowPath[]): Promise<WriteRequest | null> {
+  const pageIds = [...new Set(inFlight.flatMap(entry => [...(entry.pageId === null ? [] : [entry.pageId]), ...(entry.inFlightPageId == null ? [] : [entry.inFlightPageId])]))];
+  const origins = inFlight.map(entry => entryPaths(level, entry.path).sourcePath);
   const [row] = await engine.executeRaw<{ id: string }>(`SELECT r.id FROM persistence_requests r WHERE r.source_id=$1 AND r.state IN ('queued','running','recovering')
-    AND (r.page_id=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[])) ORDER BY r.sequence LIMIT 1`,
-  [level.sourceId, inFlight.flatMap(entry => entry.pageId === null ? [] : [entry.pageId]), inFlight.map(entry => entryPaths(level, entry.path).sourcePath)]);
+    AND (r.page_id=ANY($2::int[]) OR (r.intent->'renameFrom'->>'pageId')::int=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[]) OR r.intent->>'path'=ANY($3::text[]) OR r.intent->'renameFrom'->>'sourcePath'=ANY($3::text[])) ORDER BY r.sequence LIMIT 1`,
+  [level.sourceId, pageIds, origins]);
   return row ? getWriteRequestById(engine, row.id) : null;
 }
 
@@ -477,7 +743,7 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   // LC-1: `restored_file_hold` does the same for the classifier that holds a restored file: a stamp from before it carries no
   // `removal_pending`, so its idle check would never see a file restored after its delete settled.
   const selectionFp = digest({ ...selection, ...(metafilePages === 'off' ? {} : { metafile_pages: metafilePages }), ...(heldDeletions ? { apply_held_deletions: true } : {}), ...(strict ? { canonical: 'git' } : {}),
-    sync_deleted_restore: 1, restored_file_hold: 1 }), parserFp = parserFingerprint();
+    ...(admission === 'imports_only' ? { admission } : {}), sync_deleted_restore: 1, restored_file_hold: 1 }), parserFp = parserFingerprint();
   const obligations: ManagedSyncPassValue['obligations'] = prior ? structuredClone(prior.value.obligations)
     : { baseline_commit: context.source.last_commit, mismatch: {}, not_converged_streak: 0, faults: {} };
   obligations.mismatch ??= {}; obligations.faults ??= {}; obligations.not_converged_streak ??= 0;
@@ -533,9 +799,11 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
     telemetry: { pass_id: passId, target: head, started_at: startedAt, ended_at: null, kind, round: 0, outcome: 'open', stop_reason: null, candidates: 0, settled: 0, remaining: 0,
       counts: {}, duration_ms: null, timings_ms: {} } };
   // The incarnation's legacy markers (§2.7 b1) are owed until a local pass wrote them, not only by its first row.
+  // An earlier pass left this run unfinished, so its imports are part of the run's: the tail this pass owes covers them.
+  const resumed = !!prior && !['synced', 'up_to_date'].includes(prior.value.telemetry.outcome);
   const markersOwed = () => remote ? !prior : !value.obligations.legacy_markers_at;
   return { prior, admission, tail, retry, failed, holds, idleFacts, head, mode, selection, configured, selectionFp, parserFp, obligations, passId, optOutEpisode, episode,
-    processingOptions, inherited, pack, converged, cacheKey, kindStarted, working, kind, value, markersOwed, heldDeletions, levelReuse };
+    processingOptions, inherited, pack, converged, cacheKey, kindStarted, working, kind, value, markersOwed, heldDeletions, levelReuse, resumed };
 }
 
 /**
@@ -603,15 +871,20 @@ function passCarriedFields(holds: Parameters<typeof carriedHolds>[0], dangling: 
 
 /**
  * A round's unsettled paths by what the pass does with them: deletes and imports to batch, in-flight writes to wait for,
- * settle mismatches, and owed paths it cannot settle. A path settled earlier in this pass is admitted at most once more.
+ * settle mismatches, owed paths it cannot settle, and with `background` (how many may stay in the round) the
+ * re-reads that wait for the stamp (sync-pass-reread.ts). A path settled earlier in this pass is admitted at most once more.
  */
-async function triageRound(level: ShadowLevel, input: { S: Map<string, string>; legacyWaived: Set<string>; readmitted: Set<string>; admission: string; remote: boolean;
+async function triageRound(engine: BrainEngine, level: ShadowLevel, input: { S: Map<string, string>; legacyWaived: Set<string>; readmitted: Set<string>; admission: string; remote: boolean; background: number | null;
   counts: { pausedDeletes: number }; consumeRetry: (paths: Iterable<string>) => Promise<void> }) {
   const { S, legacyWaived, readmitted, admission, remote, counts } = input;
   const settledPaths: string[] = [];
   const settledKey = (path: string, levelOid: string | null) => `${path}\0${levelOid ?? ''}`;
   const deletes: ShadowPath[] = [], imports: ShadowPath[] = [], inFlight: ShadowPath[] = [], mismatch: ShadowPath[] = [], owed: ShadowPath[] = [];
+  let rereads: ShadowPath[] = [];
   const heldRenameOrigins = new Set(level.heldRenames.map(held => syncOriginPath(held.rename.sourcePath)));
+  const heldUndoneByOrigin = new Map<string, string>();
+  for (const held of level.heldUndoneRenames) heldUndoneByOrigin.set(syncOriginPath(held.rename.sourcePath), held.path);
+  const pathByPath = heldUndoneByOrigin.size ? new Map(level.paths.map(entry => [entry.path, entry])) : null;
   const step = loopYield();
   for (const entry of level.paths) {
     if (step.due()) await step.pause();
@@ -619,24 +892,41 @@ async function triageRound(level: ShadowLevel, input: { S: Map<string, string>; 
     if (r.settled) { settledPaths.push(entryPaths(level, entry.path).path); continue; }
     if (r.inFlight) { inFlight.push(entry); continue; }
     if (S.has(settledKey(entry.path, entry.state.level))) {
-      // A hold this pass wrote or re-screened at L, a slug collision it skipped, or the origin deletion an identity hold keeps
-      // (GBRA-130 B-4) is that path's fate here, even when its code re-screens every pass or the skipped twin still classifies as an import.
-      if (entry.state.hold?.atLevel || ['collision', 'identity_origin'].includes(S.get(settledKey(entry.path, entry.state.level))!)
-        || legacyWaived.has(settledKey(entryPaths(level, entry.path).path, entry.state.level))) continue;
+      const tag = S.get(settledKey(entry.path, entry.state.level))!;
+      // A hold this pass wrote or re-screened at L, a slug collision it skipped, or the origin deletion an identity/rename hold or paused admission keeps
+      // (GBRA-130 B-4, #13015) is that path's fate here, even when its code re-screens every pass or the skipped twin still classifies as an import.
+      if (entry.state.hold?.atLevel || ['collision', 'identity_origin', 'identity_hold', 'rename_held'].includes(tag)
+        || (tag === 'paused_deletes' && admission !== 'normal')
+        || legacyWaived.has(settledKey(entryPaths(level, entry.path).path, entry.state.level))) {
+        if (tag === 'paused_deletes' && admission !== 'normal' && r.action === 'delete') counts.pausedDeletes++;
+        continue;
+      }
       // Design §3.1: admitted at most once more per (path, level) in this pass, then counted as a settle mismatch.
       const again = settledKey(entry.path, entry.state.level);
       if (readmitted.has(again)) { mismatch.push(entry); continue; }
       readmitted.add(again);
     }
+    const originKey = syncOriginPath(entryPaths(level, entry.path).sourcePath);
+    if ((r.action === 'delete' || r.cls === 'delete_drift') && heldRenameOrigins.has(originKey)) {
+      S.set(settledKey(entry.path, entry.state.level), 'rename_held'); continue;
+    }
+    const undoneDestPath = (r.action === 'delete' || r.cls === 'delete_drift') ? heldUndoneByOrigin.get(originKey) : undefined;
+    if (undoneDestPath !== undefined) {
+      const dest = pathByPath!.get(undoneDestPath);
+      const destSettled = !!dest && (dest.result.settled || (S.has(settledKey(dest.path, dest.state.level)) && dest.state.hold?.atLevel === true));
+      if (destSettled) { S.set(settledKey(entry.path, entry.state.level), 'rename_held'); continue; }
+      owed.push(entry); continue;
+    }
     if (r.action === 'delete') {
-      if (heldRenameOrigins.has(syncOriginPath(entryPaths(level, entry.path).sourcePath))) { S.set(settledKey(entry.path, entry.state.level), 'rename_held'); continue; }
       if (admission !== 'normal') { S.set(settledKey(entry.path, entry.state.level), 'paused_deletes'); counts.pausedDeletes++; continue; }
       deletes.push(entry);
-    } else if (r.action === 'import' || r.action === 'reparse' || (!remote && (r.cls === 'drift' || r.cls === 'dirty'))) imports.push(entry);
+    } else if (r.action === 'import' || r.action === 'reparse' || (!remote && (r.cls === 'drift' || r.cls === 'dirty'))) (input.background !== null && rereadOnly(entry) ? rereads : imports).push(entry);
     else owed.push(entry);
   }
+  if (rereads.length <= (input.background ?? 0)) { for (const entry of rereads) imports.push(entry); rereads = []; }
+  const deferred = deletes.length && inFlight.length ? await deferInFlightRenameDeletes(engine, level, deletes, inFlight) : null;
   await input.consumeRetry(settledPaths);
-  return { deletes, imports, inFlight, mismatch, owed };
+  return { deletes: deferred?.size ? deletes.filter(entry => !deferred.has(entry.path)) : deletes, imports, inFlight, mismatch, owed, rereads };
 }
 
 /**
@@ -645,7 +935,7 @@ async function triageRound(level: ShadowLevel, input: { S: Map<string, string>; 
  */
 async function stampUnchangedPass(engine: BrainEngine, input: SyncPassInput, round: { value: ManagedSyncPassValue; level: ShadowLevel; head: string; kind: PassKind;
   converged: ManagedSyncPassValue['obligations']['converged']; parserFp: string; pack: string | null; selectionFp: string; passId: string; startedAt: string; started: number;
-  counts: Record<string, number>; applied: ReturnType<typeof newPassApplyState> }): Promise<void> {
+  counts: Record<string, number>; applied: ReturnType<typeof newPassApplyState>; owesLinks: boolean }): Promise<void> {
   const { context, authority, assertActive } = input;
   const { sourceId, incarnation } = context;
   const { value, level, head, kind, converged, parserFp, pack, selectionFp, passId, startedAt, started, counts, applied } = round;
@@ -665,6 +955,7 @@ async function stampUnchangedPass(engine: BrainEngine, input: SyncPassInput, rou
     value.telemetry = { ...value.telemetry, outcome: 'up_to_date', ended_at: at, remaining: 0, duration_ms: Math.round(performance.now() - started), counts: { ...counts, ...passApplyCounts(applied) },
       classes: applied.classes, ...(applied.summary ? { summary: applied.summary } : {}) };
     await writePassRow(tx, value);
+    if (round.owesLinks) await recordPassTail(tx, sourceId, passId, { changed: 0, extract: true, resumed: true });
   }, principalAttribution(authority.writer.principal)));
 }
 
@@ -698,13 +989,14 @@ function addCounts(counts: Record<string, number>, add: Record<string, number | 
 }
 
 /** A round's candidates its batches will not carry, settled for the pass: identity holds (and the origin each keeps) and skipped slug collisions. */
-function settleUnbatched(level: ShadowLevel, built: Awaited<ReturnType<typeof batchEntries>>, imports: ShadowPath[], S: Map<string, string>, counts: { collisions: number }): string[] {
+function settleUnbatched(level: ShadowLevel, built: Awaited<ReturnType<typeof batchEntries>>, imports: ShadowPath[], S: Map<string, string>, counts: { collisions: number }, unmatchedPromoted: Set<string>): string[] {
   const settledKey = (path: string, levelOid: string | null) => `${path}\0${levelOid ?? ''}`;
   const handled: string[] = [];
   for (const { entry, origin } of built.identity) {
-    S.set(settledKey(entry.path, entry.state.level), 'held'); handled.push(entryPaths(level, entry.path).path);
+    S.set(settledKey(entry.path, entry.state.level), 'identity_hold'); handled.push(entryPaths(level, entry.path).path);
     if (origin) S.set(settledKey(origin.path, origin.state.level), 'identity_origin');
   }
+  for (const entry of built.unmatchedPromoted) if (entry.state.page) unmatchedPromoted.add(settledKey(entry.path, entry.state.level));
   for (const entry of [...built.skipped, ...built.collisions.flatMap(c => c.skipped.map(sourcePath => imports.find(i => entryPaths(level, i.path).sourcePath === sourcePath)!))].filter(Boolean)) {
     S.set(settledKey(entry.path, entry.state.level), 'collision'); handled.push(entryPaths(level, entry.path).path); counts.collisions++;
   }
@@ -754,7 +1046,7 @@ function retryConsumer(engine: BrainEngine, sourceId: string, incarnation: strin
 /** The pass stamp (design v3.2 §3.3): what its converged checkpoint publishes; closing the open episode counts what it released. */
 async function passStampFor(engine: BrainEngine, input: { context: ManagedSyncContext; head: string; slugMode: Cursor['slugMode']; episode: PassEpisode | undefined; selection: SyncSelection;
   configured: boolean; mode: SyncSelection['mode']; leaseToken: string; retry: string[]; level: ShadowLevel; selectionFp: string; parserFp: string; pack: string | null; full: boolean;
-  counts: { added: number; modified: number; deleted: number; renamed: number; episodeReleased: number }; extract: boolean; since: string; rescreen: boolean;
+  counts: { added: number; modified: number; deleted: number; renamed: number; episodeReleased: number }; extract: boolean; since: string; resumed: boolean; rescreen: boolean;
   closures: typeof passEpisodeClosure }): Promise<PassStamp> {
   const { context, episode, configured, counts } = input;
   // Design §6: an open episode closes by inclusion (a) or at the configured selection (b); chunker_version only by (b) over U_config.
@@ -765,7 +1057,7 @@ async function passStampFor(engine: BrainEngine, input: { context: ManagedSyncCo
   if (closure?.released) counts.episodeReleased = closure.released;
   return { leaseToken: input.leaseToken, incarnation: context.incarnation, configured, stampChunker: configured && (context.source.last_commit === null || (closesEpisode && !!episode?.full_id && closure!.stampChunker)),
     closesEpisode, retryTaken: [...input.retry], releasedHolds: input.level.releasableHolds, ...(input.level.deletionCandidates.length ? { deletionCandidates: input.level.deletionCandidates } : {}), ...(input.level.removalPending !== undefined ? { removalPending: input.level.removalPending } : {}), selectionFp: input.selectionFp, parserFp: input.parserFp, pack: input.pack, full: input.full,
-    changed: counts.added + counts.modified + counts.deleted + counts.renamed, extract: input.extract, since: input.since, ...(input.rescreen ? { rescreen: true as const } : {}) };
+    changed: counts.added + counts.modified + counts.deleted + counts.renamed, extract: input.extract, since: input.since, ...(input.resumed ? { resumed: true as const } : {}), ...(input.rescreen ? { rescreen: true as const } : {}) };
 }
 
 /**
@@ -843,17 +1135,18 @@ async function readLevelReporting(engine: BrainEngine, levelInput: Parameters<ty
  * takes it (nothing to import or delete, in flight, owed or mismatched); otherwise null, and the round reads HEAD as before.
  */
 async function confirmBehind(engine: BrainEngine, levelInput: Parameters<typeof readShadowLevel>[1] & { context: ManagedSyncContext }, at: { head: string; mode: ShadowLevel['mode'] },
-  triage: Pick<Parameters<typeof triageRound>[1], 'S' | 'legacyWaived' | 'readmitted' | 'admission' | 'remote'>, round: number): Promise<{ level: ShadowLevel; seen: string } | null> {
+  triage: Pick<Parameters<typeof triageRound>[2], 'S' | 'legacyWaived' | 'readmitted' | 'admission' | 'remote' | 'background'>, round: number): Promise<{ level: ShadowLevel; seen: string; rereads: ShadowPath[] } | null> {
   const { sourceId, context } = levelInput;
   if (at.mode !== 'committed') return null;
   const seen = (await readLevelHead(context.gitRoot, sourceId)).head;
   if (seen === at.head) return null;
   const level = await readShadowLevel(engine, { ...levelInput, pass: { ...levelInput.pass!, at: at.head } });
   const left = level?.mode === 'committed' && level.head === at.head && !level.openWrites
-    ? await triageRound(level, { ...triage, S: new Map(triage.S), readmitted: new Set(triage.readmitted), counts: { pausedDeletes: 0 }, consumeRetry: async () => undefined }) : null;
-  const settled = !!left && Object.values(left).every(paths => !paths.length);
+    ? await triageRound(engine, level, { ...triage, S: new Map(triage.S), readmitted: new Set(triage.readmitted), counts: { pausedDeletes: 0 }, consumeRetry: async () => undefined }) : null;
+  const { rereads = [], ...unsettled } = left ?? {};
+  const settled = !!left && Object.values(unsettled).every(paths => !paths.length);
   await faultPoint('sync:confirm_behind', { sourceId, round, settled, ...(level ? { level: { statements: level.statements, confirm: level.confirm ?? null, shadow: level } } : {}) });
-  return settled ? { level: level!, seen } : null;
+  return settled ? { level: level!, seen, rereads } : null;
 }
 
 export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Promise<SyncResult> {
@@ -867,7 +1160,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
   const pinned = await pinPass(engine, input, lease, startedAtMs);
   if (pinned.ended) return pinned.ended;
   const { prior, admission, tail, retry, failed, holds, mode, selection, configured, selectionFp, parserFp, obligations, passId, optOutEpisode,
-    processingOptions, inherited, pack, converged, cacheKey, working, kind, value, markersOwed, heldDeletions, levelReuse } = pinned;
+    processingOptions, inherited, pack, converged, cacheKey, working, kind, value, markersOwed, heldDeletions, levelReuse, resumed } = pinned;
   let { head, episode } = pinned;
 
   if (kind === 'idle' && working.cache) rememberWorkingStatCache(cacheKey, working.cache);
@@ -908,8 +1201,14 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
   let folded: { head: string; done: string } | null = null, batchFolded = false;
   const doneKey = () => JSON.stringify([counts, passApplyCounts(applied)]);
   const closures = passClosureMemo();
-  const stampFor = (level: ShadowLevel) => passStampFor(engine, { context, head, slugMode: levelSlugMode, episode, selection, configured, mode, leaseToken: lease.token, retry, level, selectionFp, parserFp,
-    pack, full: kind === 'full', counts, extract: !processingOptions.noExtract, since: value.telemetry.started_at, rescreen: legacyWaived.size > 0, closures });
+  // sync-pass-reread.ts: whether re-reads wait for the stamp (all of them once an earlier pass left some, so the last few of a
+  // refused file's backlog never go back in front of new commits), which ones the newest read left, whether the pass stamped before them, and whether it is at them.
+  const rereadsOwed = prior?.value.telemetry.reread?.left ? prior.value.telemetry.reread : undefined;
+  const background = !remote && configured && !episode?.full_id && opts.fullRound !== true && !opts.conversionBinding ? rereadsOwed ? 0 : rereadLimits().inline : null;
+  if (rereadsOwed) value.telemetry.reread = { ...rereadsOwed, done: 0 };
+  let rereadsLeft: ShadowPath[] = [], rereadDone = 0, stampedFirst = false, rereading = false;
+  const stampFor = (level: ShadowLevel) => passStampFor(engine, { context, head, slugMode: levelSlugMode, episode, selection, configured: configured && !(admission === 'imports_only' && (counts.pausedDeletes > 0 || applied.pausedRenames > 0)), mode, leaseToken: lease.token, retry, level, selectionFp, parserFp,
+    pack, full: kind === 'full', counts, extract: !processingOptions.noExtract, since: value.telemetry.started_at, resumed, rescreen: legacyWaived.size > 0 || rereadsLeft.length > 0, closures });
 
   const levelCache = openPassLevelCache(sourceId, incarnation, levelReuse);
   /** GST-3534: the last round's `I⋈P` for this process's next pass, kept at a synced end and at a resumable one alike (the next pass proves it `across`). */
@@ -939,7 +1238,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
     ...(collisions.length ? { slugCollisions: collisions } : {}), ...(fileRefusals.size ? { fileRefusals: [...fileRefusals.values()] } : {}), ...(identityDowngrades.length ? { identityDowngrades } : {}), ...(inherited.length ? { inherited_options: inherited } : {}), ...(reason ? { reason } : {}),
     ...(sizeStates ? { size_states: sizeStates } : {}), ...(keptCount() ? { working_tree_kept: keptCount() } : {}), ...passCarriedFields(holds, applied.dangling.skipped), ...(applied.withheld ? { deletes_withheld: syncDeletesWithheld(applied.withheld, applied.priorWithheld) } : {}),
     pass: { pass_id: passId, kind, round: value.telemetry.round, outcome: value.telemetry.outcome, stop_reason: value.telemetry.stop_reason, candidates: candidatesFirst,
-      settled: S.size + yieldSettled, remaining: value.telemetry.remaining, not_converged_streak: value.obligations.not_converged_streak } });
+      settled: S.size + yieldSettled, remaining: value.telemetry.remaining, not_converged_streak: value.obligations.not_converged_streak, ...(value.telemetry.reread ? { reread: { done: value.telemetry.reread.done, left: value.telemetry.reread.left } } : {}) } });
   // A caller abort records the stop on the pass row (the pin it rolled back is replaced).
   if (await pinPassRow(engine, value, input)) { await save('resumable', abortStop(input.signal), true).catch(() => undefined); return result('partial', 'timeout'); }
   assertActive();
@@ -981,18 +1280,29 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
   /** The pass's stamp at `level`'s commit, drained as an empty batch; GST-3534: `behind`, the HEAD it saw past that commit, rides the stamp. */
   const stampAt = async (level: ShadowLevel, behind?: string): Promise<SyncResult> => {
     const stamp = { ...await stampFor(level), ...(behind ? { behind } : {}) };
+    // The tail a stamp owes covers what the pass imports after it too.
+    if (rereadsLeft.length) stamp.changed += rereadsLeft.length;
     await save('open', null);
     if (behind) await faultPoint('sync:stamp_behind', { sourceId, round: value.telemetry.round });
     const stopped = await drain([], stamp);
     if (stopped) return stop(stopped);
+    if (rereadsLeft.length) {
+      await adoptStampedObligations(engine, value);
+      folded = { head, done: doneKey() };
+      stampedFirst = true;
+      return await reread(level, rereadsLeft) ?? synced(true);
+    }
     value.telemetry = { ...value.telemetry, outcome: 'synced', stop_reason: configured ? null : 'selection_scoped', remaining: 0 };
     return synced(false);
   };
-  const stop = async (drained: SyncResult): Promise<SyncResult> => {
+  const foldStopped = (drained: SyncResult) => {
     addCounts(counts, { added: drained.added, modified: drained.modified, deleted: drained.deleted, renamed: drained.renamed, chunks: drained.chunksCreated, waivedImports: drained.waived?.imports,
       waivedDeletes: drained.waived?.deletes, skippedContextualMode: drained.legacySkips?.contextualMode, skippedCanonicalBytes: drained.legacySkips?.canonicalBytes });
     sliceBase.pages += drained.filesImported ?? 0;
     foldReport(drained.size_states);
+  };
+  const stop = async (drained: SyncResult): Promise<SyncResult> => {
+    foldStopped(drained);
     // A slice that stops mid-batch (a writer yield, a deadline, an abort) settled the entries its cursor passed: they count as
     // settled and leave the round's remaining; a blocked stop reports what its replay reports.
     if (drained.status !== 'blocked_by_failures') {
@@ -1002,10 +1312,46 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
     }
     const outcome: PassOutcome = drained.status === 'blocked_by_failures' ? 'blocked' : 'resumable';
     const blockedOn = drained.managedWrite?.path ? drained.managedWrite.write_request.request_id : null;
-    if (outcome === 'blocked' && blockedOn && obligations.blocked?.request_id !== blockedOn) obligations.blocked = { request_id: blockedOn, pass_id: passId };
+    // A re-read's refusal is not replayed at the next pin: that pass takes the newer commits first and re-admits it after them.
+    if (outcome === 'blocked' && !rereading && blockedOn && obligations.blocked?.request_id !== blockedOn) obligations.blocked = { request_id: blockedOn, pass_id: passId };
     await save(outcome, drained.reason === 'timeout' ? abortStop(input.signal) : drained.reason ?? (outcome === 'blocked' ? 'blocked_by_failures' : null));
     const { runId: _run, managedCursor: _cursor, ...rest } = drained;
     return { ...rest, ...result(drained.status, drained.reason) };
+  };
+
+  /**
+   * Re-reads files an older parser read (sync-pass-reread.ts), a step at a time, until they are done, the time is up, HEAD moved
+   * past `minMs`, or the pass is asked to stop. A refused page is the pass's ending; every other end leaves the rest to the next pass.
+   */
+  const reread = async (level: ShadowLevel, paths: ShadowPath[]): Promise<SyncResult | null> => {
+    const entries = rereadOrder(paths, rereadsOwed?.after);
+    const { step, minMs, maxMs } = rereadLimits(), begun = performance.now();
+    const report = () => {
+      const after = rereadDone ? entries[rereadDone - 1]!.path : rereadsOwed?.after;
+      value.telemetry.reread = { done: rereadDone, left: entries.length - rereadDone, ...(after !== undefined ? { after } : {}) };
+    };
+    report();
+    rereading = true;
+    value.telemetry.remaining = 0;
+    await save('open', null);
+    while (rereadDone < entries.length && !input.signal?.aborted) {
+      const spent = performance.now() - begun;
+      if (rereadDone && (spent >= maxMs || (spent >= minMs && (await readLevelHead(context.gitRoot, sourceId)).head !== level.head))) break;
+      await faultPoint('sync:reread_step', { sourceId, round: rereadDone });
+      assertActive();
+      const chunk = entries.slice(rereadDone, rereadDone + step);
+      const batch = (await batchEntries(engine, level, [], chunk, input.signal, assertActive)).entries;
+      const stopped = await drain(batch);
+      if (stopped?.status === 'blocked_by_failures') { rereadDone += stopped.managedCursor?.index ?? 0; report(); return stop(stopped); }
+      rereadDone += stopped ? stopped.managedCursor?.index ?? 0 : chunk.length;
+      report();
+      if (stopped) { foldStopped(stopped); break; }
+      await consumeRetry(chunk.map(entry => entry.path));
+      if (await envelopeCrossed(engine, value, costScope, processingOptions)) counts.costDeferred = 1;
+      opts.onProgress?.({ phase: 'managed_sync.reread', bankedFiles: sliceBase.pages });
+      await save('open', null);
+    }
+    return null;
   };
 
   try {
@@ -1036,8 +1382,8 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
           slugMode: value.obligations.slug_mode, cache: levelCache, levelReuse, passId, recorded: applied.recorded, onProgress: () => { value.telemetry.step = { name: 'level_read', at: new Date().toISOString() }; beat.report(); }, assertActive, ...(input.signal ? { signal: input.signal } : {}), ...(opts.conversionBinding ? { conversion: opts.conversionBinding } : {}) } };
       // GST-3534: HEAD moved under the pass; its last round stamps the newest drained round's commit when a read of it now settles (never in a conversion, whose binding must classify the HEAD it flips at).
       const confirmed = round === PASS_MAX_ROUNDS && drained && !remote && configured && admission !== 'classify_only' && !opts.conversionBinding
-        ? await confirmBehind(engine, levelInput, drained, { S, legacyWaived, readmitted, admission, remote }, round) : null;
-      if (confirmed) { head = value.telemetry.target = confirmed.level.head; levelSlugMode = confirmed.level.slugMode; lastLevel = confirmed.level; return await stampAt(confirmed.level, confirmed.seen); }
+        ? await confirmBehind(engine, levelInput, drained, { S, legacyWaived, readmitted, admission, remote, background }, round) : null;
+      if (confirmed) { head = value.telemetry.target = confirmed.level.head; levelSlugMode = confirmed.level.slugMode; lastLevel = confirmed.level; rereadsLeft = confirmed.rereads; return await stampAt(confirmed.level, confirmed.seen); }
       if (round === PASS_MAX_ROUNDS) drained = null; // read once: a wait on in-flight work repeats the round, not the confirm
       const level = await readLevelReporting(engine, levelInput, round, opts.onProgress).finally(() => { delete value.telemetry.step; });
       await faultPoint('sync:level_read', { sourceId, round, level: level ? { statements: level.statements, confirm: level.confirm ?? null, reused: level.reused ?? 0, shadow: level, input: levelInput } : undefined });
@@ -1056,11 +1402,13 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
         await writeLegacyMarkers(engine, level);
         value.obligations.legacy_markers_at = new Date().toISOString();
       }
-      const roundInput = { passId, observedAt: startedAt, remote, admission, configured, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions };
+      const roundInput = { passId, observedAt: startedAt, remote, admission, configured, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions, settled: S, readIdentities: (slugs: string[]) => readLegacyIdentities(engine, sourceId, slugs, input.signal ? { signal: input.signal } : undefined) };
       await applyPassRound(engine, level, roundInput, applied);
       assertActive();
       if (!remote && applied.passed !== null) value.obligations.deletes_withheld = applied.withheld?.set_hash ?? null;
-      const { deletes, imports, inFlight, mismatch, owed } = await triageRound(level, { S, legacyWaived, readmitted, admission, remote, counts, consumeRetry });
+      const { deletes, imports, inFlight, mismatch, owed, rereads } = await triageRound(engine, level, { S, legacyWaived, readmitted, admission, remote, background, counts, consumeRetry });
+      rereadsLeft = rereads;
+      if (!rereads.length) delete value.telemetry.reread;
       sliceBase.pages += await creditCarried(engine, value, counts);
       lastMismatch = mismatch;
       const candidates = deletes.length + imports.length;
@@ -1088,31 +1436,31 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
           return { ...result('blocked_by_failures', 'reconcile_host_required'), reconcile };
         }
         if (mismatch.length || owed.length) break;
-        if (round === 1 && configured && context.source.last_commit === head && !episode && !retry.length && !tail && !value.obligations.slug_mode) {
+        if (round === 1 && configured && context.source.last_commit === head && !episode && !retry.length && !tail && !value.obligations.slug_mode && !rereads.length) {
           // v3 §3.3: a pass that finds nothing at last_commit = T admits no checkpoint (`stampUnchangedPass`).
-          await stampUnchangedPass(engine, input, { value, level, head, kind, converged, parserFp, pack, selectionFp, passId, startedAt, started, counts, applied });
+          await stampUnchangedPass(engine, input, { value, level, head, kind, converged, parserFp, pack, selectionFp, passId, startedAt, started, counts, applied, owesLinks: resumed && !processingOptions.noExtract });
           rememberLevel();
           await clearPassFailures(engine, sourceId, incarnation);
           await finishPassApply(engine, sourceId, applied);
           return { ...result('up_to_date'), fromCommit: remote ? null : head };
         }
         // #6926: a round after a folded stamp that confirmed the level and did nothing more ends on that stamp.
-        if (folded?.head === head && level.confirm?.taken && !applied.recorded.size && folded.done === doneKey()) return synced(true);
+        if (folded?.head === head && level.confirm?.taken && !applied.recorded.size && folded.done === doneKey() && !rereads.length) return synced(true);
         return await stampAt(level);
       }
       opts.onProgress?.({ phase: 'managed_sync.round_admit', round: { round, target: head, paths: level.paths.length, imports: imports.length, deletes: deletes.length, in_flight: inFlight.length } });
-      const built = await batchEntries(engine, level, deletes, imports, input.signal, assertActive).then(batch => judgeBatchDeletes(engine, level, roundInput, applied, deletes, batch)).catch(async (error: unknown) => {
+      const built = await batchEntries(engine, level, deletes, imports, input.signal, assertActive, applied.promotedTombstones, applied.undoneOrigins, applied.undoneDeleteOrigins).then(batch => judgeBatchDeletes(engine, level, roundInput, applied, deletes, batch)).catch(async (error: unknown) => {
         if ((error as { code?: string } | null | undefined)?.code === 'page_identity_changed') await save('blocked', 'page_identity_changed');
         throw error;
       });
       collisions.push(...built.collisions);
       if (!remote && built.identity.length) await holdPassIdentities(engine, level, { passId, observedAt: startedAt }, applied, built.identity);
-      await consumeRetry(settleUnbatched(level, built, imports, S, counts));
+      await consumeRetry(settleUnbatched(level, built, imports, S, counts, applied.unmatchedPromoted));
       identityDowngrades.push(...built.downgrades.filter(pair => !identityDowngrades.some(seen => seen.from === pair.from && seen.to === pair.to)));
       if (optOutEpisode && !value.obligations.episode && built.entries.length) value.obligations.episode = episode = optOutEpisode;
       // #6694: the mode this pass publishes pages under is recorded before the first of them, so a pin changed before the stamp refuses there.
       if (level.scope && built.entries.length && !value.obligations.slug_mode) { value.obligations.slug_mode = level.slugMode; await save('open', null); }
-      const fold = passFold(level, levelCache, { imports, entries: built.entries, unsettled: deletes.length + inFlight.length + owed.length + mismatch.length + legacyWaived.size + retry.length,
+      const fold = passFold(level, levelCache, { imports, entries: built.entries, unsettled: deletes.length + inFlight.length + owed.length + mismatch.length + rereads.length + legacyWaived.size + retry.length + counts.pausedDeletes + applied.pausedRenames,
         remote, episodeFullId: episode?.full_id ?? null });
       for (let i = 0; i < built.entries.length; i += PASS_BATCH_MAX) {
         const chunk = built.entries.slice(i, i + PASS_BATCH_MAX), last = !!fold && i + chunk.length >= built.entries.length; opts.onProgress?.({ phase: 'managed_sync.round_batch', round: { round, target: head, paths: level.paths.length, batch: i / PASS_BATCH_MAX + 1, batches: Math.ceil(built.entries.length / PASS_BATCH_MAX), base: i } });
@@ -1127,12 +1475,15 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
       }
       // Every candidate of the round settled: committed, waived, held, deferred to a hold, a collision, or (a rename's
       // deletion) carried by its import.
-      for (const entry of [...deletes, ...imports]) if (!entry.result.withheld && !S.has(settledKey(entry.path, entry.state.level))) S.set(settledKey(entry.path, entry.state.level), 'settled');
+      for (const entry of [...deletes, ...imports]) if (!entry.result.withheld && !S.has(settledKey(entry.path, entry.state.level)) && !applied.unmatchedPromoted.has(settledKey(entry.path, entry.state.level))) S.set(settledKey(entry.path, entry.state.level), 'settled');
       if (!remote) await sweepLegacy(engine, level, roundInput, applied);
       roundSettled = 0;
       lastMismatch = [];
       drained = { head, mode: level.mode };
     }
+    // A pass that stamps nothing still moves its re-reads.
+    const refused = lastLevel && rereadsLeft.length ? await reread(lastLevel, rereadsLeft) : null;
+    if (refused) return refused;
     // Not converged (design §3.1): four rounds, or a settle mismatch or a path this release cannot settle.
     // A path settled in this pass that does not classify settled is a settle mismatch: counted per (path, level) across
     // passes; lane B turns a streak of SETTLE_MISMATCH_STREAK into a settle_mismatch hold.
@@ -1146,7 +1497,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
     if (error instanceof SyncAdmissionPaused) { await save('resumable', 'admission_paused').catch(() => undefined); return result('partial', 'admission_paused'); }
     if (isConfirmedCallerAbort(error, input.signal)) {
       // A folded stamp with nothing since ended the pass: the abort stops nothing it owes.
-      if (folded?.done === doneKey()) return synced(true);
+      if (stampedFirst || folded?.done === doneKey()) return synced(true);
       await save('resumable', abortStop(input.signal!), false, true, true).catch(() => undefined); return result('partial', 'timeout');
     }
     // A Git listing that did not finish cleanly classifies nothing (design v3.2 §9): the pass stops blocked, having written nothing for that round.

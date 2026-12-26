@@ -42,6 +42,7 @@ import { cosineSimilarity } from './classify.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { NAME_BREAK_RE } from '../word-pattern.ts';
+import { ownerHeldSql } from '../trust/tier.ts';
 import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
@@ -285,7 +286,7 @@ export interface CaptureScope {
   sessionId: string | null;
   /** The source turn's own time when the lane knows it, else check time; null drops the time bound (#7043). */
   anchor: Date | null;
-  /** Ignore this page's own conversation-extractor rows: a replacement is about to clear them (#7043). */
+  /** Ignore this page's own conversation-extractor rows: a replacement is about to clear them (#7043), but not those a person confirmed (#13276). */
   replacingPage?: string;
 }
 export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'; }
@@ -299,7 +300,7 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
       FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
         AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())
         AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)
-        AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
+        AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%' OR ${ownerHeldSql('facts')})
         AND NOT ${onOwnedMemoryPageSql('facts')}
     )
     SELECT id,entity_slug,source,source_session,created_at FROM cand facts
@@ -501,7 +502,7 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
   for (const r of active) {
     const key = `${r.source_id}\u0000${r.visibility}`;
     partitions.set(key, [...(partitions.get(key) ?? []), { id: r.id, fact: r.fact, entity_slug: r.entity_slug, attributed_to: r.attributed_to,
-      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint ?? fingerprints.get(r.id) ?? null }]);
+      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint || fingerprints.get(r.id) || null }]);
   }
   const members = new Map<number, number>();
   for (const [key, part] of partitions) await collapseHotFacts(engine, key.slice(0, key.indexOf('\u0000')), part, members, scope);

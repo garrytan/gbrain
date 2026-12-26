@@ -228,6 +228,8 @@ async function refresh(engine: BrainEngine, counts: boolean): Promise<void> {
     const timer = setTimeout(() => controller.abort(), REFRESH_BUDGET_MS);
     timer.unref?.();
     const c = await collectOnboardOpportunities(engine, controller.signal, yieldTurn).finally(() => clearTimeout(timer));
+    // The features scan counts far more and has no limit of its own, so a brain too large for the counts gets neither again before the TTL.
+    const overBudget = controller.signal.aborted;
     await yieldTurn();
     let staleUsd: number | null = null;
     if ((c.staleChunks ?? 0) > 0) {
@@ -236,13 +238,13 @@ async function refresh(engine: BrainEngine, counts: boolean): Promise<void> {
     }
     await yieldTurn();
     let features: CachedFeature[] = [];
-    try {
+    if (!overBudget) try {
       const { pitchableFeatures } = await import('../../commands/features.ts');
       features = await pitchableFeatures(engine);
     } catch { /* features coaching is optional */ }
     const snapshot: OnboardSnapshot = { at: st.now(), counts: c, stale_usd: staleUsd, features };
     st.snapshot = snapshot;
-    if (!c.partial) await persist(snapshot);
+    if (!c.partial || overBudget) await persist(snapshot);
   } catch { /* coaching never breaks serve */ }
 }
 

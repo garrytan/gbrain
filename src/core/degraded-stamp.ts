@@ -25,7 +25,7 @@ export interface DegradedStamp {
 const RESULT_NOTICE_REASONS: ReadonlySet<string> = new Set([
   'held_files', 'references_unavailable', 'mention_index',
   'relational_chain', 'graph_walk_truncated', 'pinned_answer_stale', 'facts_unembedded', 'delta_incomplete',
-  'room_hints_unavailable', 'read_shared_unresolved',
+  'room_hints_unavailable', 'read_shared_unresolved', 'source_closed',
   'library_index_unavailable', 'library_deadline_exceeded', 'library_range_read_failed',
 ]);
 

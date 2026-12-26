@@ -17,10 +17,10 @@ command. It uses the same flags, preview, consent and verification workflow.
 gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --dry-run
 
 # After reviewing the plan, run with interactive confirmation.
-gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --max-cost-usd 1
+gbrain migrate embeddings --to voyage:voyage-4 --dim 1024
 
-# Only after explicit approval: --yes is required non-interactively, else exit 2.
-gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --max-cost-usd 1 --yes
+# Only after explicit approval: --yes is required non-interactively, else exit 3.
+gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --yes
 ```
 
 `--dim <N>` overrides the target width; it defaults to the provider recipe's
@@ -70,13 +70,14 @@ even if a custom base URL still serves its old model.
    (pages whose chunks were embedded without a provenance stamp). Prices the re-embed
    from the pricing table; unknown providers print "estimate unavailable"
    instead of a fabricated number.
-2. **Consent gate.** Prints the plan; requires an interactive `y` or `--yes`,
-   plus a finite `--max-cost-usd` total authorization for a new migration.
-   Non-TTY without `--yes` refuses with exit 2 (mirrors the `reindex-code`
+2. **Consent gate.** Prints the plan; requires an interactive `y` or `--yes`.
+   That yes authorizes the printed worst case as the migration's total, unless
+   you set another finite total with `--max-cost-usd`.
+   Non-TTY without `--yes` refuses with exit 3 (mirrors the `reindex-code`
    gate in [spend-controls](../operations/spend-controls.md)). Unlike the pure
    cost gates there, `spend.posture=tokenmax` does **not** bypass this one:
    this gate guards both destructive work and bounded provider attempts.
-   `--yes` confirms the operation; it does not waive the cap. The plan prints a
+   On a resumed run `--yes` keeps the total authorized before. The plan prints a
    **worst-case authorization** beside the estimate: every planned provider
    request (probes, chunks per page, chunks that projection recovery will
    rebuild, fact batches, smoke-check queries) at its

@@ -65,6 +65,13 @@ interface LivePhase {
 }
 
 const liveReporters = new Set<LivePhase>();
+/** The innermost phase running in this process and how far it is, or null between phases. */
+export function currentProgress(): { phase: string; done: number; total?: number } | null {
+  let last: PhaseState | null = null;
+  for (const live of liveReporters) last = live.reporter;
+  return last && { phase: last.phase, done: last.done, ...(last.total === undefined ? {} : { total: last.total }) };
+}
+
 let signalHandlerInstalled = false;
 let hadSigintHandlersAtInstall = false;
 

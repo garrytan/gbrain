@@ -215,6 +215,7 @@ src/core/search/safe-chunks.ts	kind_compare	1
 src/core/search/vector-pool.ts	kind_compare	2
 src/core/shared-skills/restore.ts	kind_compare	1
 src/core/skillpack/shared-brain-bridge.ts	kind_compare	1
+src/core/spend-hook/move-caps.ts	kind_compare	1	the two facts.drain_* limits exist only for the queue of a PGLite brain (facts/drain.ts); goes with them
 src/core/sql-engine-kind.ts	kind_compare	2	came from #9631 (the Rust engine shell): the one helper that narrows an engine kind to pglite or postgres and refuses rust; joined at the #9641 merge with 56a9547a
 src/core/statement-deadline.ts	kind_compare	1
 src/core/sync-concurrency.ts	kind_compare	2

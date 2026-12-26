@@ -58,8 +58,9 @@ export function gateMessage(handle: string): string {
     `Thanks for this pull request, @${handle}. Here is how we handle outside contributions, so you know what to expect:`,
     '',
     '- **Responsiveness is open; the code supply chain is closed.** We triage outside issues and pull requests quickly, and we treat outside PRs as high-signal bug reports, repros, and reference implementations rather than direct merges.',
-    `- **Every accepted change is independently implemented and reviewed internally.** Maintainers own reproduction and implementation for accepted code, test, documentation, and typo changes—rebuilding from scratch on current \`master\` through our full test, evaluation, and security checks, ${credit}, and closing this PR cleanly with a link to the verified commit (reporting \`master\` landing separately from prerelease, verified release attestation, and \`stable\` promotion).`,
-    '- **One consistent rule:** we do not execute, import, copy, cherry-pick, or directly merge outside branches, including small diffs, green CI, familiar authors, or documentation/typo fixes.',
+    '- **Small fixes may be used as written after our checks.** Small means at most 50 changed lines of ordinary GBrain source, plus the test. We copy the reviewed lines onto our own branch, name the author, and run our own tests.',
+    `- **Larger or sensitive changes are rebuilt by us.** Anything larger—and anything touching sign-in and access, release and CI, dependencies, build and package settings, install and update code, scripts, files that instruct agents, generated or binary files, or anything that starts a program, contacts a network, reads keys, or decodes hidden text—is rebuilt on current \`master\` through our full test, evaluation, and security checks.`,
+    `- **Closed, not merged.** We never execute or directly merge outside branches. Either way, accepted changes land on our own branch on \`master\`, ${credit}, closing this PR cleanly with a link to the verified commit (reporting \`master\` landing separately from prerelease, verified release attestation, and \`stable\` promotion).`,
     '',
     'For outside PRs, "closed, not merged" is the normal happy outcome and does not mean your contribution was turned down. When we do not take a change, we close the PR with a short note saying why and what would change our answer.',
     '',
@@ -69,12 +70,12 @@ export function gateMessage(handle: string): string {
     '- what goes wrong for someone using gbrain without the change;',
     '- the version you saw it on (`gbrain version`).',
     '',
-    'A limit of 3 open pull requests applies only to accounts whose recent pull requests have mostly been closed without being taken. It never applies to anyone who has had a contribution accepted in the last 90 days.',
+    'You can have at most 20 pull requests open, drafts included.',
     '',
     `How we welcome contributions and which areas should start with an issue: ${WELCOME_URL}`,
     `Full details in CONTRIBUTING.md ("How an outside pull request is handled"): ${CONTRIBUTING_URL}`,
     '',
-    'This comment comes from the fix-wave gate check. It is red on every outside pull request by design and is not a negative judgment of your work; accepted changes land via an independent internal implementation on `master` with full credit.',
+    'This comment comes from the fix-wave gate check. It is red on every outside pull request by design and is not a negative judgment of your work; accepted changes land on our own verified branch on `master` with full credit.',
   ].join('\n');
 }
 

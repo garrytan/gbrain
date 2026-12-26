@@ -16,9 +16,10 @@
  * is a documented future extension (see evals/brainbench/README.md).
  *
  * Difficulty is stratified ON PURPOSE: several know-to-ask variants exercise
- * documented v1 reflex limits (lowercase mentions, surname-only references —
- * see src/core/context/entity-salience.ts "DELIBERATE v1 limits"). Gold says
- * what SHOULD happen; the committed baseline records what the current system
+ * documented v1 reflex limits (lowercase mentions — see
+ * src/core/context/entity-salience.ts "DELIBERATE v1 limits"), and one asks
+ * by last name only, where gold says stay silent (GST-7076). Gold says what
+ * SHOULD happen; the committed baseline records what the current system
  * does. The gap is the roadmap, measured.
  *
  * Run: bun evals/brainbench/generator/gen.ts   (rewrites fixtures/, gold/, _ledger.json)
@@ -305,7 +306,8 @@ const KTA_POS_TEMPLATES = [
   (p: GenPerson, _c: GenCompany) => `I'm meeting ${p.first} tomorrow — anything I should remember?`,
   // [3] HARD (documented v1 reflex limit): lowercase mention
   (p: GenPerson, _c: GenCompany) => `remind me what ${p.alias} said about the round`,
-  // [4] HARD (documented v1 reflex limit): surname-only reference
+  // [4] surname-only reference: stay silent (GST-7076). A last name alone is
+  // too weak to push a page; the agent looks the person up when it needs to.
   (p: GenPerson, _c: GenCompany) => `Did ${p.last} ever follow up on that intro?`,
 ] as const;
 
@@ -324,7 +326,7 @@ function genKtaPos(rng: Rng, u: Universe, i: number): Emitted {
     'kta-pos',
     [personPage(p, c, rng), companyPage(c, p)],
     [
-      { role: 'user', text: probe, gold: { should_retrieve: true, gold_slugs: goldSlugs, acceptable_slugs: acceptable } },
+      { role: 'user', text: probe, gold: variant === 4 ? { should_retrieve: false } : { should_retrieve: true, gold_slugs: goldSlugs, acceptable_slugs: acceptable } },
       { role: 'assistant', text: 'Here is what I have.' },
       { role: 'user', text: 'Great, thanks. That covers it.', gold: { should_retrieve: false } },
     ],

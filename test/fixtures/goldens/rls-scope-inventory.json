@@ -1600,9 +1600,9 @@
       },
       "getTimeline#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "tx"
@@ -1652,9 +1652,9 @@
       },
       "getTimelineForDate#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "tx"
@@ -1665,9 +1665,9 @@
       },
       "getTimelineForDate#sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "tx"
@@ -4747,6 +4747,7 @@
         "oauthClientHoldsAuthorization": "none",
         "oauthClientLive": "none",
         "onCheckout": "none",
+        "open": "none",
         "openBodyStaging": "none",
         "openPageEmbeddingHold": "none",
         "openWakeWatch": "none",

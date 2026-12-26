@@ -38,6 +38,7 @@ import {
   removeTypeFromPack,
   resolveActivePackNameOnly,
   resolveLoadedPack,
+  assertPackFits,
   loadPackFromFile,
   parseSchemaPackManifest,
   runStatsCore,
@@ -685,10 +686,11 @@ async function runForkCmd(args: string[]): Promise<void> {
     process.exit(1);
   }
   assertManagedFilesystemWrite(toDir);
-  mkdirSync(toDir, { recursive: true });
   const sourceManifest = loadPackFromFile(fromPath);
-  const forked = { ...sourceManifest, name: to, version: '0.0.1' };
-  writeFileSync(join(toDir, 'pack.json'), JSON.stringify(forked, null, 2));
+  const forked = JSON.stringify({ ...sourceManifest, name: to, version: '0.0.1' }, null, 2);
+  assertPackFits(toDir, forked);
+  mkdirSync(toDir, { recursive: true });
+  writeFileSync(join(toDir, 'pack.json'), forked);
   if (json) {
     console.log(JSON.stringify({ schema_version: 1, from, to, path: toDir, tier: 'experimental' }, null, 2));
     return;
@@ -802,7 +804,12 @@ async function runLintCmd(args: string[]): Promise<void> {
     if (name) {
       const p = packPathByName(name);
       let raw: SchemaPackManifest | null;
-      try { raw = p ? loadPackFromFile(p) : null; } catch { raw = null; }
+      try {
+        raw = p ? loadPackFromFile(p) : null;
+      } catch (e) {
+        console.error(`Cannot read pack \`${name}\` at ${p}: ${(e as Error).message}`);
+        return process.exit(1);
+      }
       if (raw) {
         // #4501: lint the MERGED manifest (extends chain + borrow_from
         // resolved), matching the no-name branch's loadActivePack path —

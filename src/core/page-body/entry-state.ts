@@ -87,11 +87,16 @@ export function timelineEntryState(truthExit: EntryState): EntryState {
   };
 }
 
-/** A stored entry state of this version, or null (the caller resegments the page). */
+/**
+ * A stored entry state of this version, or null (the caller resegments the page). A state stored before `outline.fenceOpener`
+ * existed reads with the default the segmenter resumes it with, so it compares equal to a fresh state for the same text.
+ */
 export function readEntryState(json: unknown): EntryState | null {
   if (!json || typeof json !== 'object') return null;
   const state = json as Partial<EntryState>;
-  return state.v === ENTRY_STATE_VERSION && (state.region === 'truth' || state.region === 'timeline') ? state as EntryState : null;
+  if (state.v !== ENTRY_STATE_VERSION || (state.region !== 'truth' && state.region !== 'timeline')) return null;
+  if (!state.outline || state.outline.fenceOpener !== undefined) return state as EntryState;
+  return { ...state, outline: { ...state.outline, fenceOpener: state.outline.fence ? '```' : null } } as EntryState;
 }
 
 /** Segmentation can resume at a segment with this entry state and reproduce a full run's stored regions too (cuts always match). */
