@@ -11,9 +11,9 @@
  * test/pages-move.test.ts compares the three lists with the tables of the live schema, so a new table has to be placed.
  */
 import type { BrainEngine } from '../engine.ts';
-import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
+import { nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql, readFromPageAloneSql } from '../facts/gone-page-facts.ts';
-import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
+import { factKeyRuledSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
 import { privacyPartSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { resealPageOriginals } from '../secret-store/store.ts';
 import { claimContextFacts, closeDoubtfulFacts } from './context-facts.ts';
@@ -44,7 +44,7 @@ const fromAnotherPageSql = (f: string) => `((${f}.source IN (${PAGE_EXTRACTION_S
  */
 const ownFactSql = (f: string, opens: boolean, source = ':from') => `(${f}.source_id = ${source} AND (${f}.source_markdown_slug = :slug OR ${readFromPageAloneSql(f, ':slug')}${opens ? '' : ` OR (${f}.source_markdown_slug IS NULL AND ${f}.entity_slug = :slug AND NOT COALESCE(${fromAnotherPageSql(f)}, false))`}))`;
 /** A fact that names the page, by its slug or as the bare name `recall` reads as that page. */
-const aboutSql = (f: string) => `${f}.source_id = :from AND (${f}.entity_slug = :slug OR (:slug IN (${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${f}.entity_slug`).join(', ')}) AND strpos(${f}.entity_slug, '/') = 0))`;
+const aboutSql = (f: string) => `${f}.source_id = :from AND (${f}.entity_slug = :slug OR (strpos(${f}.entity_slug, '/') = 0 AND :slug = ANY(${nameKeyPagesSql(`${f}.entity_slug`)})))`;
 /** What another page, or the private source itself, holds about this page: it stays. */
 const foreignFactSql = (f: string, opens: boolean) => `(${aboutSql(f)} AND NOT COALESCE(${ownFactSql(f, opens)}, false))`;
 /** A fact made from the page, under its name or one it had before, wherever it is filed. */
@@ -165,8 +165,8 @@ export async function rehomeRows(tx: BrainEngine, keys: MoveKeys): Promise<{ fac
   // The target has neither the other pages such a fact is about or was made from nor their folder's rules, so if one of them is hidden, or a rule covers one that is gone, the fact needs a mark of its own.
   const open = `EXISTS (SELECT 1 FROM pages p WHERE p.id = pp.id AND ${privatePagesFilterFragment('p')} AND NOT ${LIMITED_SQL})`;
   await run(`UPDATE facts t SET visibility = 'private' WHERE ${ownFactSql('t', keys.opens)} AND t.source_markdown_slug IS NULL AND t.visibility = 'world'
-    AND (NOT ${factProvenancePagesAllowedSql('t', `pp.id = :page_id OR ${open}`)} OR NOT (true ${factProvenanceOriginRuledSql('t', { satisfiedArraySql: 'ARRAY[]::text[]' })}) OR EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = :from AND pp.id <> :page_id AND NOT ${open}
-      AND (pp.slug = t.entity_slug OR (strpos(t.entity_slug, '/') = 0 AND pp.slug IN (${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || t.entity_slug`).join(', ')})))))`);
+    AND (NOT ${factProvenancePagesAllowedSql('t', `pp.id = :page_id OR ${open}`)} OR NOT (true ${factProvenanceOriginRuledSql('t', { satisfiedArraySql: 'ARRAY[]::text[]' })}) OR (t.entity_slug IS NOT NULL AND t.entity_slug <> :slug AND (${factKeyRuledSql('t', 'ARRAY[]::text[]')})) OR EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = :from AND pp.id <> :page_id AND NOT ${open}
+      AND (pp.slug = t.entity_slug OR (strpos(t.entity_slug, '/') = 0 AND pp.slug = ANY(${nameKeyPagesSql('t.entity_slug')})))))`);
   // A fact is hidden while the page it is about is private in the fact's own source. With the page gone, only its own mark hides it; the same goes for one that was made from the page.
   const [page] = await run(`SELECT NOT ${privacyPartSql('p')} AS hidden FROM pages p WHERE p.id = :page_id`);
   if (page!.hidden === true) await run(`UPDATE facts t SET visibility = 'private' WHERE (${foreignFactSql('t', keys.opens)} OR (${madeFromSql('t')} AND NOT COALESCE(${ownFactSql('t', keys.opens)}, false))) AND t.visibility = 'world'`);

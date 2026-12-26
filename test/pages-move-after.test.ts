@@ -141,11 +141,12 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move, 
     await settle(engine);
     const aboutHidden = await readOut(engine, 'notes/plan', 'people/hidden-example', 'Hidden Example is ill.');
     const bareName = await readOut(engine, 'notes/plan', 'hidden-example', 'Hidden Example moved house.');
+    const fileName = await readOut(engine, 'notes/plan', 'hidden-example.md', 'Hidden Example sold the car.');
     const fromDiary = await readOut(engine, 'notes/diary', 'notes/plan', 'The plan is a bluff.');
     const aboutClosed = await readOut(engine, 'notes/diary', 'notes/closed', 'It closed in May.');
     await move(engine, ['notes/plan', 'notes/closed'], 'default', 'private');
-    expect(await facts(engine, [aboutHidden, bareName, fromDiary, aboutClosed])).toEqual([
-      ['private', 'private', 'notes/plan'], ['private', 'private', 'notes/plan'], ['default', 'world', 'notes/diary'], ['default', 'private', 'notes/diary']]);
+    expect(await facts(engine, [aboutHidden, bareName, fileName, fromDiary, aboutClosed])).toEqual([
+      ['private', 'private', 'notes/plan'],      ['private', 'private', 'notes/plan'], ['private', 'private', 'notes/plan'], ['default', 'world', 'notes/diary'], ['default', 'private', 'notes/diary']]);
   }), 240_000);
 
   test('nor does a fact open that was saved another way, or is about a page limited to some readers', () => twoSources(databaseUrl, async ({ engine, put }) => {
@@ -174,13 +175,14 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move, 
     await engine.executeRaw("INSERT INTO access_rules(source_id, rule_id, prefix, readable_by, revision) VALUES ('default', 'closed-folder', 'closed/', ARRAY['member:alice-example'], 1)");
     const saved = { source: 'mcp:extract_facts', source_session: null };
     const ruled = await readOut(engine, 'closed/gone', 'notes/plan', 'The plan is a bluff.', saved);
+    const aboutRuled = await readOut(engine, 'notes/plan', 'closed/person-example', 'Person Example left town.');
     const free = await readOut(engine, 'open/gone', 'notes/plan', 'The plan has two parts.', saved);
     const confirmed = await readOut(engine, 'notes/plan', 'people/open-example', 'Open Example wrote it.');
     expect(await unmanagedWhile(engine, true, () => setRowTier(engine, { table: 'facts', id: confirmed, sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' }))).toBe(true);
     const { id: elsewhere } = await unmanagedWhile(engine, true, () => engine.insertFact({ fact: 'A plan exists.', kind: 'fact', source: 'cli:think', visibility: 'world' } as never, { source_id: 'third' }));
     await engine.executeRaw("INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, 'pages', 'default:notes/plan', 'third')", [String(elsewhere)]);
     await move(engine, ['notes/plan'], 'default', 'private');
-    expect(await facts(engine, [ruled, free, confirmed])).toEqual([['private', 'private', 'closed/gone'], ['private', 'world', 'open/gone'], ['private', 'world', 'notes/plan']]);
+    expect(await facts(engine, [ruled, aboutRuled, free, confirmed])).toEqual([['private', 'private', 'closed/gone'], ['private', 'private', 'notes/plan'], ['private', 'world', 'open/gone'], ['private', 'world', 'notes/plan']]);
     expect(await engine.executeRaw('SELECT trust_tier FROM facts WHERE id=$1', [confirmed])).toEqual([{ trust_tier: 'user_confirmed' }]);
     expect(await engine.executeRaw("SELECT input_id FROM derivation_inputs WHERE derived_table='facts' AND derived_id=$1", [String(elsewhere)])).toEqual([{ input_id: 'private:notes/plan' }]);
     // A confirmed fact outlives the page it was read from. Another page of that name doesn't take it for its own and carry it on.
