@@ -21631,7 +21631,7 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
   FROM ROWS FROM (jsonb_to_recordset(${JSON.stringify(incoming)}::text::jsonb) AS (row_num integer, claim text, visibility text, fp text)) WITH ORDINALITY AS i(row_num, claim, visibility, fp, ord)
   CROSS JOIN v
   ORDER BY i.ord`);
-  const rows = await raw(text, params);
+  const rows = await raw(text, params, { jitOff: true });
   const candIdxs = opts.hideHeld ? rows.flatMap((r, idx) => r.narrower_cand === true ? [idx] : []) : [];
   const narrowerByRow = new Set;
   const narrowerByClaim = new Set;
