@@ -5,8 +5,9 @@
  */
 import { readFileSync, statSync } from 'fs';
 import { join } from 'path';
-import { promptYesNo } from './confirm-prompt.ts';
+import { ASK_ABOVE_KEY, askAboveFor, askAboveUsd, askToSpend, type AskToSpendOpts } from './ask-above.ts';
 import type { BrainEngine } from './engine.ts';
+import { isInteractive } from './interaction.ts';
 import { collectSyncableFiles } from '../commands/import.ts';
 import { DEFAULT_METAFILE_PAGES_MODE, isSyncable, readMetafilePagesMode, type MetafilePagesMode } from './sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from './sync-metafile-pages.ts';
@@ -336,26 +337,6 @@ export function estimateInlineNewTokens(
 }
 
 /**
- * Resolve the inline-path cost-gate floor in USD. Config key
- * `sync.cost_gate_min_usd` (DB plane), default $0.50. Below this estimate
- * the inline gate proceeds without blocking. Fail-open to the default on a
- * missing/invalid value or a config-read error (the gate must never crash
- * the sync). Accepts 0 (an operator can set the floor to $0 to make the
- * gate block on any nonzero inline cost).
- */
-async function resolveCostGateFloorUsd(engine: BrainEngine): Promise<number> {
-  try {
-    const raw = await engine.getConfig('sync.cost_gate_min_usd');
-    // v0.42.42.0 (#2139): `0` keeps meaning "block on any nonzero spend"
-    // (allowZero); `off`/`unlimited`/`none` → Infinity so the gate never
-    // blocks (`costUsd > Infinity` is always false).
-    return parseUsdLimit(raw, 0.5, { allowZero: true });
-  } catch {
-    return 0.5;
-  }
-}
-
-/**
  * Resolve the per-source embed-backfill 24h spend cap (USD) for the deferred
  * notice. Mirrors embed-backfill-submit.ts's own resolution of
  * SPEND_CAP_CONFIG_KEY (default 25). Fail-open to the default.
@@ -418,6 +399,8 @@ interface CostGateContext {
   workerSurface: EmbedBackfillWorkerSurface;
   /** Submission policy; distinct from whether the runtime has a worker. */
   autoSubmitEnabled: boolean;
+  /** Default: the terminal. */
+  readLine?: AskToSpendOpts['readLine'];
 }
 
 /**
@@ -447,7 +430,7 @@ function manualDrainCommands(sources: CostGateSource[]): string[] {
  *   - deferred mode → FYI only, never blocks (backfill cap is the money gate).
  *   - inline + below floor → proceed quietly.
  *   - inline + spend.posture=tokenmax → informational, proceed inline.
- *   - inline + above floor + TTY → [y/N] prompt.
+ *   - inline + above floor + TTY → a question ([y/N], or yes and don't ask again).
  *   - inline + above floor + non-TTY/--json → AUTO-DEFER embeds to capped
  *     backfill jobs, exit 0 (NEVER exit 2 — the wedged-cron fix). Caller sets
  *     effectiveNoEmbed and enqueues the backfill.
@@ -472,13 +455,15 @@ export async function runInlineCostGate(
     // D9: signature is null when the gateway is unconfigured — fall back to
     // NULL-embedding-only staleness rather than filtering on a bogus stamp.
     const staleSig = currentEmbeddingSignature();
-    staleChars = await engine.sumStaleChunkChars(staleSig ? { signature: staleSig } : {});
+    // A sync of one source embeds that source's backlog at most; for several this is the whole brain's, an upper bound.
+    const only = sources.length === 1 ? sources[0]!.sourceId : undefined;
+    staleChars = await engine.sumStaleChunkChars({ ...(staleSig ? { signature: staleSig } : {}), ...(only ? { sourceId: only } : {}) });
   } catch {
     staleChars = 0;
   }
   const staleCostUsd = estimateCostFromChars(staleChars, currentEmbeddingPricePerMTok());
   const embeddingModelName = getEmbeddingModelName();
-  const floorUsd = await resolveCostGateFloorUsd(engine);
+  const floorUsd = await askAboveUsd(engine);
   const posture = await resolveSpendPosture(engine);
 
   if (mode === 'deferred') {
@@ -610,13 +595,14 @@ export async function runInlineCostGate(
   }
 
   if (shouldBlockSync(costUsd, floorUsd, mode, posture)) {
-    const isTTY = Boolean(process.stdout.isTTY) && Boolean(process.stdin.isTTY);
-    if (isTTY && !jsonOut) {
+    if (isInteractive() && !jsonOut) {
       // Interactive TTY: prompt [y/N].
       console.log(previewMsg + searchModeHint);
-      const answer = await promptYesNo('Proceed? [y/N] ');
-      if (!answer) {
-        console.log('Cancelled.');
+      const { stopAsking } = await askAboveFor(engine);
+      const answer = await askToSpend('Proceed?', { stopAsking, readLine: ctx.readLine });
+      if (answer !== 'yes') {
+        console.log(answer === 'no' ? 'Cancelled.'
+          : `Nobody answered, so nothing was synced. Pass --yes, or stop these questions with: gbrain config set ${ASK_ABOVE_KEY} off`);
         return { action: 'stop' };
       }
       return { action: 'proceed', autoDeferEmbeds: false };

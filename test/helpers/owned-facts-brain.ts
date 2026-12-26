@@ -79,7 +79,7 @@ export async function ownedFactsBrain(engine: BrainEngine, ctx: object, managed:
       if (how === 'confirmed') {
         const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND expired_at IS NULL', [MINE]);
         expect(await setRowTier(engine, { table: 'facts', id: Number(row!.id), sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' })).toBe(true);
-      } else await op('remember', { fact: MINE, entity: PERSON, visibility: 'world', provenance: 'the user, by phone', request_id: randomUUID() });
+      } else await op('remember', { fact: MINE, entity: PERSON, visibility: 'world', provenance: 'the user, by phone', request_id: randomUUID(), ...(how.includes('conclusion') ? { content_origin: 'inferred' } : {}) }, how.includes('connected agent'));
       await settle();
     },
     dream: async () => { await runExtractFacts(engine, { sourceId: 'default', deferEmbedding: true } as never); await settle(); },

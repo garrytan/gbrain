@@ -21,6 +21,7 @@
  *    the cycle phase does not retry that pin until the cap is raised.
  */
 import { randomUUID } from 'node:crypto';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { BudgetMeter } from '../cycle/budget-meter.ts';
 import { normalizeModelId } from '../model-id.ts';
@@ -43,6 +44,7 @@ export {
   type ResolveQuestionModelOpts,
 };
 import { canonicalLookup } from '../model-pricing.ts';
+import { STANDING_QUESTIONS_REFRESH_SWITCH, paidStepOff } from '../paid-step-switch.ts';
 import { chat as gatewayChat, probeChatModel } from '../ai/gateway.ts';
 import { classifyLlmCallFailure } from '../think/index.ts';
 import { PINNED_QUESTION_MARKER, normalizeQuestion, sentenceId } from './identity.ts';
@@ -52,10 +54,12 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { FACT_HASH_SQL, OWNER_BODY_HASH_SQL, PAGE_SHELL_HASH_SQL, TAKE_HASH_SQL, TIMELINE_HASH_SQL, evaluateAnswer, paragraphCitation, type EvidenceKind } from './freshness.ts';
 import { ownerClaims, readQuestionPage } from './pages.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
-import { pageParagraphs } from '../paragraphs.ts';
+import { mentionsValue, pageParagraphs } from '../paragraphs.ts';
+import type { ConflictCitation } from './contradictions.ts';
+import { excerptPage } from './excerpt.ts';
 import { acquireLease, getPin, pinId, releaseLease, type AnswerSentence, type PinRow } from './store.ts';
 
-export type BlockedReason = 'no_model_key' | 'budget_exhausted' | 'no_worker' | 'refresh_failed' | 'answer_too_long' | 'awaiting_consent';
+export type BlockedReason = 'refresh_off' | 'no_model_key' | 'budget_exhausted' | 'no_worker' | 'refresh_failed' | 'answer_too_long' | 'awaiting_consent';
 
 export interface QuestionChatRequest { model: string; system: string; user: string; maxTokens: number; signal?: AbortSignal }
 /** `truncated`: the reply stopped at the output cap (`maxTokens`), so its text is cut off. */
@@ -102,6 +106,8 @@ const MAX_TIMELINE = 20;
 const MAX_TAKES = 20;
 const PAGE_EXCERPT_CHARS = 1_500;
 const MAX_SENTENCES = 12;
+/** Marks an item the read-time check found to disagree with the current answer; buildPrompt explains it. */
+const NEWER = ', newer than the last answer and disagrees with it';
 
 export interface EvidenceItem {
   ref: string;
@@ -193,16 +199,26 @@ async function anchoredSlugs(engine: BrainEngine, pin: PinRow): Promise<string[]
   return [];
 }
 
-/** Pages first (scope-anchored newest, then hybrid retrieval with keyword fallback), then facts, timeline and takes anchored to them. */
-export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promise<EvidenceItem[]> {
+/**
+ * Pages first (scope-anchored newest, then hybrid retrieval with keyword fallback), then facts, timeline and takes
+ * anchored to them. `conflicts` is the newer evidence that disagrees with the current answer: its page, passage or fact
+ * is always among the items, marked as newer.
+ */
+export async function retrieveEvidence(engine: BrainEngine, pin: PinRow, conflicts: readonly ConflictCitation[] = []): Promise<EvidenceItem[]> {
   const slugs = new Set<string>(await anchoredSlugs(engine, pin));
+  const hits = new Map<string, string[]>();
   try {
     const { hybridSearch } = await import('../search/hybrid.ts');
     const { withLiteralQueryOperators } = await import('../search/query-operators.ts');
-    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'] }))) slugs.add(r.slug);
+    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'] }))) {
+      slugs.add(r.slug);
+      if (r.chunk_text) hits.set(r.slug, [...(hits.get(r.slug) ?? []), r.chunk_text]);
+    }
   } catch {
     for (const r of await engine.searchKeyword(pin.question, { sourceId: pin.source_id, limit: MAX_PAGES * 2 }).catch(() => [])) slugs.add(r.slug);
   }
+  const conflictSlugs = new Set(conflicts.flatMap(c => (c.kind === 'paragraph' && c.page_slug ? [c.page_slug] : [])));
+  for (const slug of conflictSlugs) slugs.add(slug);
   const candidates = slugs.size === 0 ? [] : await engine.executeRaw<CandidatePage>(
     `SELECT id, slug, source_id, generation, knowledge_revision::text AS revision, type, compiled_truth, updated_at,
        (frontmatter ? '${PINNED_QUESTION_MARKER}') AS marker, ${PAGE_SHELL_HASH_SQL('pages')} AS shell
@@ -217,38 +233,46 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promis
   const pages = candidates
     .filter(p => p.type !== 'question' && p.type !== 'synthesis' && !p.marker)
     .filter(p => !pin.scope_slug_prefix || p.slug.startsWith(pin.scope_slug_prefix) || p.slug === pin.scope_entity)
-    .filter(p => {
+    .flatMap(p => {
       const body = normalizeQuestion(p.compiled_truth ?? '').toLowerCase();
       const changed = new Date(p.updated_at).getTime();
-      return !laundered.some(s => !s.cited.has(p.id) && changed >= s.at && body.includes(s.text));
+      const copied = laundered.filter(s => !s.cited.has(p.id) && changed >= s.at && body.includes(s.text));
+      // A page that repeats a published answer is no evidence, except for what it says against the current one itself.
+      const must = conflicts.flatMap(c => (c.kind === 'paragraph' && c.page_slug === p.slug && c.paragraph_id && !copied.some(s => mentionsValue(s.text, c.value))
+        ? [{ paragraph_id: c.paragraph_id, value: c.value, quote: c.quote }] : []));
+      return copied.length && !must.length ? [] : [{ ...p, must, copied, conflictOnly: copied.length > 0 }];
     })
-    .sort((a, b) => order.indexOf(a.slug) - order.indexOf(b.slug))
-    .slice(0, MAX_PAGES);
+    .sort((a, b) => Number(b.must.length > 0) - Number(a.must.length > 0) || order.indexOf(a.slug) - order.indexOf(b.slug))
+    .map((p, i) => (i < MAX_PAGES ? p : { ...p, conflictOnly: true }))
+    .filter(p => !p.conflictOnly || p.must.length > 0)
+    .sort((a, b) => order.indexOf(a.slug) - order.indexOf(b.slug));
   const items: EvidenceItem[] = [];
   const push = (item: Omit<EvidenceItem, 'ref'>) => items.push({ ...item, ref: `E${items.length + 1}` });
   for (const p of pages) {
-    let budget = PAGE_EXCERPT_CHARS;
-    for (const para of pageParagraphs(p.compiled_truth ?? '')) {
-      if (budget <= 0) break;
+    const excerpts = excerptPage(pageParagraphs(p.compiled_truth ?? ''), { question: pin.question, limit: PAGE_EXCERPT_CHARS, must: p.must, hits: hits.get(p.slug) ?? [],
+      ...(p.copied.length ? { repeats: (text: string) => p.copied.some(s => normalizeQuestion(text).toLowerCase().includes(s.text)) } : {}) });
+    for (const { paragraph: para, text, disagrees } of excerpts) {
+      if (p.conflictOnly && !disagrees) continue;
       push({ kind: 'page', source_id: p.source_id, page_id: p.id, page_slug: p.slug, page_generation: Number(p.generation),
-        page_revision: p.revision, item_id: null, content_hash: paragraphCitation(para.id, p.shell), text: `[page ${p.slug} ${para.id}] ${para.text.slice(0, budget)}` });
-      budget -= para.text.length;
+        page_revision: p.revision, item_id: null, content_hash: paragraphCitation(para.id, p.shell), text: `[page ${p.slug} ${para.id}${disagrees ? NEWER : ''}] ${text}` });
     }
   }
-  const pageIds = pages.map(p => p.id);
-  const entitySlugs = [...new Set([...pages.map(p => p.slug), ...(pin.scope_entity ? [pin.scope_entity] : [])])];
-  if (entitySlugs.length > 0) {
+  const whole = pages.filter(p => !p.conflictOnly);
+  const pageIds = whole.map(p => p.id);
+  const conflictFacts = conflicts.flatMap(c => (c.kind === 'fact' && c.fact_id !== null ? [c.fact_id] : []));
+  const entitySlugs = [...new Set([...whole.map(p => p.slug), ...(pin.scope_entity ? [pin.scope_entity] : [])])];
+  if (entitySlugs.length > 0 || conflictFacts.length > 0) {
     const facts = await engine.executeRaw<{ id: string | number; fact: string; entity_slug: string | null; valid_from: unknown; hash: string }>(
       `SELECT f.id, f.fact, f.entity_slug, f.valid_from, ${FACT_HASH_SQL('f')} AS hash FROM facts f
-       WHERE f.source_id = $1 AND f.entity_slug = ANY($2::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL
+       WHERE f.source_id = $1 AND (f.entity_slug = ANY($2::text[]) OR f.id = ANY($3::bigint[])) AND f.expired_at IS NULL AND f.superseded_by IS NULL
          AND (f.valid_until IS NULL OR f.valid_until > now())
          AND ${projectionEligibleSql('facts', 'f', undefined)}
          AND NOT EXISTS (SELECT 1 FROM pages fp WHERE fp.source_id = f.source_id AND fp.slug = f.source_markdown_slug
            AND (fp.type IN ('question', 'synthesis') OR fp.frontmatter ? '${PINNED_QUESTION_MARKER}'))
-       ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT ${MAX_FACTS}`, [pin.source_id, entitySlugs]);
+       ORDER BY (f.id = ANY($3::bigint[])) DESC, (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT ${MAX_FACTS}`, [pin.source_id, entitySlugs, conflictFacts]);
     for (const f of facts) {
       push({ kind: 'fact', source_id: pin.source_id, page_id: null, page_slug: f.entity_slug, page_generation: null, page_revision: null,
-        item_id: Number(f.id), content_hash: f.hash, text: `[fact about ${f.entity_slug ?? 'unknown'}, from ${f.valid_from == null ? 'an unknown date' : String(f.valid_from).slice(0, 10)}] ${neutralizeForPrompt(f.fact).text}` });
+        item_id: Number(f.id), content_hash: f.hash, text: `[fact about ${f.entity_slug ?? 'unknown'}, from ${f.valid_from == null ? 'an unknown date' : String(f.valid_from).slice(0, 10)}${conflictFacts.includes(Number(f.id)) ? NEWER : ''}] ${neutralizeForPrompt(f.fact).text}` });
     }
   }
   if (pageIds.length > 0) {
@@ -291,6 +315,9 @@ export function buildPrompt(pin: PinRow, items: EvidenceItem[], owner: string[],
   if (previous && previous.length) {
     lines.push('', 'Previous answer (edit it: keep sentences the evidence still supports, revise or drop the rest, add sentences for new evidence):',
       ...previous.map(s => `- ${s.text}`));
+  }
+  if (items.some(i => i.text.slice(0, i.text.indexOf(']')).endsWith(NEWER))) {
+    lines.push('', 'An evidence item marked "newer than the last answer" was written or changed after that answer. Where it corrects an older item, answer from the newer one.');
   }
   lines.push('', 'Evidence:', ...(items.length ? items.map(i => `${i.ref}: ${i.text.replace(/\s+/g, ' ')}`) : ['(none)']));
   return lines.join('\n');
@@ -395,6 +422,9 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
   if (!pin) throw new Error(`pinned question ${sourceId}:${slug} not found`);
   if (pin.state === 'archived') return { status: 'skipped', reason: 'archived' };
   if (pin.state === 'inactive') return { status: 'blocked', blocked_reason: 'awaiting_consent', detail: `pin is inactive (${pin.inactive_reason ?? 'awaiting_consent'})` };
+  if (await paidStepOff(engine, STANDING_QUESTIONS_REFRESH_SWITCH)) {
+    return { status: 'blocked', blocked_reason: 'refresh_off', detail: `${STANDING_QUESTIONS_REFRESH_SWITCH} is off, so no model was called` };
+  }
   const preFull = isFullRefresh(pin, false, opts.full === true)
     || (await evaluateAnswer(engine, pin, { readableSources: null, worldFactsOnly: false })).needsFull;
   const preMode: RefreshMode = preFull ? 'full' : 'incremental';
@@ -425,7 +455,8 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
               (SELECT COALESCE(MAX(id), 0) FROM facts WHERE source_id = $1) AS fact_id`, [pin.source_id]);
     const page = await readQuestionPage(engine, pin);
     const owner = page ? ownerClaims(page.compiled_truth) : [];
-    const items = await retrieveEvidence(engine, leased);
+    const before = await evaluateAnswer(engine, leased, { readableSources: null, worldFactsOnly: false, conflictsForStale: true });
+    const items = await retrieveEvidence(engine, leased, before.sentences.flatMap(s => s.conflicts ?? []));
     await opts.hooks?.afterRetrieve?.();
     const evaluation = await evaluateAnswer(engine, leased, { readableSources: null, worldFactsOnly: false });
     const previous = leased.answer.filter(s => s.origin === 'model');
@@ -520,6 +551,10 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
     if (opts.signal?.aborted) {
       await releaseLease(engine, pin.id, token, { error: leased.last_error, spendUsd: spend });
       return { status: 'timeout', cost_usd: spend };
+    }
+    if (isSpendHookStop(e)) {
+      await releaseLease(engine, pin.id, token, { error: leased.last_error, spendUsd: spend });
+      return { status: 'failed', error: 'spend_hook_stop', cost_usd: spend };
     }
     const message = e instanceof Error ? e.message : String(e);
     const code = e instanceof AnswerTooLong || (stage === 'model' && OUTPUT_CAP_ERROR.test(message)) ? `${ANSWER_TOO_LONG_ERROR}:${maxTokens}`

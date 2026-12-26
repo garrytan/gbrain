@@ -253,11 +253,11 @@ cannot write outside that list. Trust comes from PROTECTED_JOB_NAMES — MCP
 cannot submit subagent jobs at all. Editing the JSON is the only way to add
 a new directory the synthesizer can write to.
 
-**Idempotency + privacy:** transcripts are keyed by `(file_path, content_hash)`,
-so re-running on the same content is a no-op. `dream.synthesize.exclude_patterns`
-(default `["medical", "therapy"]`) filters out transcripts before any LLM call.
-Each entry is auto-wrapped as a word-boundary regex (e.g. `medical` matches
-"medical advice" but NOT "comedical"). Power users may pass full regex.
+**Idempotency + exclusions:** transcripts are keyed by `(file_path, content_hash)`,
+so re-running on the same content is a no-op. Nothing is excluded by default;
+`dream.synthesize.exclude_patterns` (for example `["acme-example"]`) leaves out
+transcripts that match, before any LLM call. Each entry is auto-wrapped as a word-boundary regex (e.g. `acme`
+matches "acme launch" but NOT "acmeville"). Power users may pass full regex.
 
 **Cooldown:** `dream.synthesize.cooldown_hours` (default 12) skips synthesize
 for that long after a fully drained pass. The completion timestamp is stored
@@ -420,15 +420,17 @@ and configuration improvements.
 
 ### Embedding freshness
 Chunks without an embedding yet (`--stale` selects exactly those). Embedding
-calls the configured provider, which bills per token, so this is paid work
-that needs the user's approval first:
-1. Preview with no provider calls: `gbrain embed --stale --dry-run`.
-2. Relay the chunk count and cost estimate to the user and wait for an answer.
-3. Only after they agree, run `gbrain embed --stale --yes --max-usd <cap>`
-   with the cap they approved.
+calls the configured provider, which bills per token. Run `gbrain embed --stale`:
+at or below the user's amount (`sync.cost_gate_min_usd`, $0.50 by default) it
+starts without a question. Above it, it stops with exit 3 and an `[AGENT]` block:
+1. Relay the chunk count and cost estimate to the user and wait for an answer
+   (`gbrain embed --stale --dry-run` shows them again without provider calls).
+2. Only after they agree, run `gbrain embed --stale --yes`, or with
+   `--max-usd <cap>` if they named an amount.
+3. If they don't want to be asked again, run
+   `gbrain config set sync.cost_gate_min_usd off`.
 
-Without approval the command stops with exit 3 and an `[AGENT]` block asking
-you to ask the user; relay it and stop. Never pass `--yes` on your own.
+Never pass `--yes` or change that setting on your own.
 For a long run (>1000 chunks), route the approved command through the
 durable ladder in `skills/minion-orchestrator/SKILL.md` instead of a bare
 background shell, which hides that exit 3 in a log file.
@@ -496,7 +498,7 @@ When the session-start context carries the nightly-learning line, offer the user
 ### Weekly maintenance
 
 Refresh embeddings for chunks that have none yet, with the same consent steps
-as "Embedding freshness" above: `gbrain embed --stale --dry-run`, relay the
+as "Embedding freshness" above: `gbrain embed --stale`, and if it stops, relay the
 estimate, and after the user agrees `gbrain embed --stale --yes --max-usd <cap>`
 (or a standing approval the user set with
 `consent.preapprove.paid.max_usd_per_run`). For large brains (>5000 pages),

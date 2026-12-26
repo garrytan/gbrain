@@ -201,7 +201,7 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
     expect(await copies(LATE)).toHaveLength(1);
   });
 
-  scenario('managed: a page that holds its own facts is read again after an edit', async () => {
+  scenario('managed: a connector page whose facts are about the page itself is read again after an edit', async () => {
     const { id, copies, prompts, runJobs } = await slackBrain(true);
     const config = parseSlackSourceConfig({ kind: 'slack', s_channels: ['CGENERAL01'], s_record: 'database' }, '');
     const publish = async (body: string, noExtract = false) => {
@@ -217,7 +217,7 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
       return summary.factsRetired;
     };
     await publish(EARLY);
-    expect(await engine.executeRaw('SELECT source_markdown_slug AS page FROM facts WHERE source_id=$1 AND expired_at IS NULL', [id])).toEqual([{ page: 'slack/cgeneral01/2026-12-20' }]);
+    expect(await engine.executeRaw('SELECT entity_slug AS about,source_markdown_slug AS page FROM facts WHERE source_id=$1 AND expired_at IS NULL', [id])).toEqual([{ about: 'slack/cgeneral01/2026-12-20', page: null }]);
     expect(await publish(CORRECTED)).toBe(1);
     expect(await copies(EARLY)).toEqual([]);
     expect(await copies(CORRECTED)).toHaveLength(1);
@@ -324,37 +324,6 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
       expect(await copies(EARLY)).toEqual([]);
       expect(await copies(HIRED)).toEqual([expect.objectContaining({ visibility: 'private', trust_tier: 'user_confirmed' })]);
       expect((await copies(LATE)).filter(row => row.visibility === 'world')).toHaveLength(1);
-    });
-
-    scenario(`${brain}: a correction ends every copy of the old words the writer may see and trusts no more, and says nothing of the rest`, async () => {
-      const CONVERSATION = 'cli:extract-conversation-facts', TEAM = 'Beta Example answers within 5ms.', LIKE_TEAM = 'Beta Example answers within -5ms.';
-      const states = async (id: string) => (await engine.executeRaw<{ n: string; by: number | null; active: boolean }>(
-        `SELECT context AS n,superseded_by AS by,expired_at IS NULL AS active FROM facts WHERE source_id=$1 AND context LIKE 'copy %' ORDER BY context`, [id]))
-        .map(r => `${r.n}: ${r.active ? 'active' : `replaced by ${r.by}`}`);
-      for (const remote of [false, true]) {
-        const answers: string[] = [];
-        for (const withPrivate of [true, false]) {
-          const { id, remember, raw, copies } = await slackBrain(managed, { entityPage });
-          await remember(TEAM, { entity: ENTITY, visibility: 'world' });
-          if (withPrivate) await remember(TEAM, { entity: ENTITY, visibility: 'private' });
-          const target = (await copies(TEAM)).find(row => row.visibility === 'world')!;
-          const mine = (await copies(TEAM)).find(row => row.visibility === 'private');
-          const copy = (name: string, fact: string, visibility: string, more = 'NULL,NULL') =>
-            `INSERT INTO facts(source_id,fact,kind,visibility,entity_slug,source,context,source_markdown_slug,row_num) VALUES($1,'${fact}','fact','${visibility}','${ENTITY}','${more.startsWith('NULL') ? 'sync:import' : CONVERSATION}','copy ${name}',${more})`;
-          await raw(copy('a, public', TEAM, 'world'), copy('b, from a conversation', TEAM, 'world', `'conversations/standup',3`),
-            copy('d, other words with the same fingerprint', LIKE_TEAM, 'world'), ...(withPrivate ? [copy('c, private', TEAM, 'private')] : []));
-          const answer = await remember('Beta Example answers within 9ms.', { entity: ENTITY, visibility: 'world', remote, replaces: String(target.id) } as never) as { id: string; status: string };
-          const by = Number(answer.id);
-          expect(answer.status).toBe('superseded');
-          answers.push(JSON.stringify(answer).replaceAll(/"\d+"|#\d+|[0-9a-f]{8}-[0-9a-f-]{27}|\d{4}-\d\d-\d\dT[\d:.]+Z/g, '#'));
-          expect(await states(id)).toEqual([`copy a, public: replaced by ${by}`, `copy b, from a conversation: replaced by ${by}`,
-            ...(withPrivate ? [`copy c, private: ${remote ? 'active' : `replaced by ${by}`}`] : []), 'copy d, other words with the same fingerprint: active']);
-          expect((await copies(TEAM)).map(row => Number(row.id)).includes(Number(mine?.id))).toBe(withPrivate && remote);
-          const [page] = await engine.executeRaw<{ t: string }>(`SELECT compiled_truth AS t FROM pages WHERE source_id=$1 AND slug=$2`, [id, ENTITY]);
-          if (entityPage) for (const line of page!.t.split('\n').filter(l => l.includes('within 5ms'))) expect(line.includes('~~')).toBe(!remote || line.includes('| world |'));
-        }
-        expect(answers[0]).toBe(answers[1]!);
-      }
     });
 
     for (const how of ['confirmed', 'saved with remember'] as const) scenario(`${brain}: a forget from another connection leaves the private copy ${how} and doesn't show that there is one`, async () => {

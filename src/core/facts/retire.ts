@@ -13,13 +13,16 @@
  *    fence-less row in the database;
  *  - managed brains: each affected fenced page is re-published through the
  *    coordinator with its rows struck (one page write per page, revision
- *    checked), so the door commits the strike before the database changes.
+ *    checked), so the door commits the strike before the database changes; a
+ *    fact about a page a connector writes, which has no row, is expired in the
+ *    database through the coordinator.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { keptFactSql } from '../trust/tier.ts';
 import { openToAll } from './owned-facts.ts';
+import { connectorPages } from './connector-pages.ts';
 
 export interface RetireFactsResult { retired: number; pages: string[]; failed: number }
 
@@ -29,15 +32,16 @@ export const connectorFactsSession = (sourceId: string, slug: string) => `connec
 /** The facts.source of what a sync extracts from a page. A fact saved with remember carries the person's own, also under the page's session. */
 const CONNECTOR_FACT_SOURCE = 'sync:import';
 
-interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string; source: string }
+interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string; source: string | null }
 
-export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
+/** `upTo`: the newest fact when the new text was stored, so facts another run read from it stay (facts/owed.ts). */
+export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext; upTo?: string }): Promise<RetireFactsResult> {
   const pattern = `${input.slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
   // A public fact ends with a page that not everyone may read, as a new read would store it private (#13276).
   const keep = await openToAll(engine, input.sourceId, input.slug) ? 'confirmed' : 'confirmed_private';
   const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug,fact,source FROM facts
     WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 AND source='${CONNECTOR_FACT_SOURCE}' OR context=$3 OR context LIKE $4) AND NOT ${keptFactSql(keep, 'facts')}
-    ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern]);
+      AND ($5::bigint IS NULL OR id <= $5::bigint) ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern, input.upTo ?? null]);
   const result: RetireFactsResult = { retired: 0, pages: [], failed: 0 };
   if (!rows.length) return result;
   if (!input.managed) {
@@ -51,21 +55,23 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     return result;
   }
   const [{ retireConnectorFacts }, { endFactRow }] = await Promise.all([import('../persistence/connector-fact-retirement.ts'), import('./fence-in-place.ts')]);
-  const filed = rows.filter(row => row.row_num !== null && row.source_markdown_slug);
-  result.failed += rows.length - filed.length;
-  for (const rowsOfPage of Map.groupBy(filed, row => JSON.stringify([row.source_markdown_slug, row.source])).values()) {
-    const page = rowsOfPage[0]!.source_markdown_slug!;
+  const inDatabase = await connectorPages(engine, input.sourceId, rows.flatMap(row => row.row_num === null && row.entity_slug ? [row.entity_slug] : []));
+  const pageOf = (row: FactRow) => row.row_num !== null ? row.source_markdown_slug : row.entity_slug && inDatabase.has(row.entity_slug) ? row.entity_slug : null;
+  const placed = rows.filter(row => pageOf(row) && row.source !== null);
+  result.failed += rows.length - placed.length;
+  for (const rowsOfPage of Map.groupBy(placed, row => JSON.stringify([pageOf(row), row.source])).values()) {
+    const page = pageOf(rowsOfPage[0]!)!;
     const held = (await engine.readPageSnapshot(page, { sourceId: input.sourceId }))?.page;
     // A row that cannot be ended counts as failed and stays: a retirement that refuses would stop the whole sync.
-    const group = !held || isSegmentedPage(held) ? [] : rowsOfPage.filter(row =>
-      endFactRow(held.compiled_truth ?? '', Number(row.row_num), fact => ({ ...fact, active: false }), { slug: page, fact: row }) !== null);
+    const group = rowsOfPage.filter(row => row.row_num === null || held && !isSegmentedPage(held)
+      && endFactRow(held.compiled_truth ?? '', Number(row.row_num), fact => ({ ...fact, active: false }), { slug: page, fact: row }) !== null);
     result.failed += rowsOfPage.length - group.length;
     if (!group.length) continue;
-    const out = await retireConnectorFacts(engine, input.sourceId, page, { factSource: group[0]!.source, factIds: group.map(row => Number(row.id)), note: `retired: ${input.reason}`, keep });
+    const out = await retireConnectorFacts(engine, input.sourceId, page, { factSource: group[0]!.source!, factIds: group.map(row => Number(row.id)), note: `retired: ${input.reason}`, keep });
     const retired = Number(out.facts_retired ?? 0);
     result.retired += retired;
     result.failed += group.length - retired;
-    if (retired && !result.pages.includes(page)) result.pages.push(page);
+    if (retired && group.some(row => row.row_num !== null) && !result.pages.includes(page)) result.pages.push(page);
   }
   return result;
 }

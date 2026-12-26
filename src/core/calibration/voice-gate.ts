@@ -26,6 +26,7 @@
  */
 
 import { chat as gatewayChat } from '../ai/gateway.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import type { VoiceGateMode } from './templates.ts';
 import { resolveTierDefault } from '../model-config.ts';
 
@@ -216,6 +217,8 @@ export async function gateVoice<S>(opts: VoiceGateOpts<S>): Promise<VoiceGateRes
     } catch (err) {
       // Generator threw — treat as a failed attempt but continue. If both
       // attempts throw we fall through to the template (D11 fallback).
+      // A stop by the spending hook isn't a failed attempt: the text it would replace stays.
+      if (isSpendHookStop(err)) throw err;
       lastReason = err instanceof Error ? err.message : 'generator_threw';
       continue;
     }

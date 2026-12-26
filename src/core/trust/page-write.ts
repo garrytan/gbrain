@@ -51,7 +51,12 @@ import { asciiLower } from '../edge-whitespace.ts';
 const FENCE_EDIT_OPERATIONS = ['remember', 'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve', 'takes_remove',
   'decide_proposal', 'loops_close', 'relink_facts', 'retire_connector_facts', 'add_timeline_entry', 'add_link', 'remove_link', 'trust_release'];
 /** Page writes whose caller supplies the page content: they stamp the marker and can lower the page (CEO-12). */
-const CONTENT_OPERATIONS = ['put_page', 'capture', 'edit_page', 'append_page', 'revert_version', 'restore_page'];
+const CONTENT_OPERATIONS = ['put_page', 'capture', 'edit_page', 'append_page', 'revert_version'];
+
+/** Page writes that leave the page row's own tier as it is: fence edits, and a restore, which adds no text to the page it brings back (#13829). */
+export function keepsPageTier(row: Pick<WriteRequest, 'operation' | 'intent'>): boolean {
+  return row.operation === 'restore_page' || isFenceEditWrite(row);
+}
 
 export function isFenceEditWrite(row: Pick<WriteRequest, 'operation' | 'intent'>): boolean {
   return FENCE_EDIT_OPERATIONS.includes(row.operation)
@@ -80,10 +85,11 @@ export function pageWriteTrust(row: Pick<WriteRequest, 'id' | 'operation' | 'aut
 /**
  * The tier the page write gate assesses (ENG-18: the tier the page row ends
  * with): a writer below operator_curated cannot raise the page, so the gate
- * sees min(writer, stored). Fence edits are gated per row, not here.
+ * sees min(writer, stored), or the stored tier for a restore. Fence edits are gated per row, not here.
  */
 export function pageGateTrust(row: Pick<WriteRequest, 'operation' | 'intent'>, trust: WriteTrust | undefined, stored: TrustTier | null): WriteTrust | undefined {
   if (!trust || isFenceEditWrite(row)) return undefined;
+  if (stored && keepsPageTier(row)) return { ...trust, tier: stored };
   return stored && compareTrust(trust.tier, OWNER_TIER_FLOOR) < 0 ? { ...trust, tier: minTrust(trust.tier, stored) } : trust;
 }
 
@@ -209,6 +215,34 @@ export function newHoldingPageFrontmatter(row: Pick<WriteRequest, 'id' | 'operat
 /** GST-2518: the privacy flag keys (visibility and its aliases) and the readers key a lower-tier write cannot widen alone. */
 const PRIVACY_FLAG_KEYS = ['visibility', ...Object.keys(PRIVACY_ALIASES)];
 const READERS_KEY = 'readable_by';
+
+/** The labels that say who reads the page, for a writer that composes the page's frontmatter anew and has to leave them as they are (an empty `readable_by` closes a page too). */
+export function keptReaderLabels(page: { frontmatter?: Record<string, unknown> | null } | null | undefined): Record<string, unknown> {
+  const stored = page?.frontmatter ?? {};
+  return Object.fromEntries([...PRIVACY_FLAG_KEYS, READERS_KEY].filter(key => Object.hasOwn(stored, key)).map(key => [key, stored[key]]));
+}
+
+/** The label of a page gbrain saves when it was made from something other readers don't get, or when the person or agent that has it saved asks for it. */
+export const PRIVATE_LABEL = { visibility: 'private' } as const;
+
+/** Why the page is private: this save asks for it or read something hidden (`now`), or a setting or the run it resumes asked (`before`). */
+export type PrivateRequest = 'now' | 'before';
+
+/**
+ * The reader labels of a page gbrain writes: the ones it has, and the private one when `asked` says so. An earlier request
+ * leaves a live page alone that somebody has since set to `visibility: world`; a deleted page's label opens nothing.
+ */
+export function savedPageLabels(page: { frontmatter?: Record<string, unknown> | null; deleted_at?: unknown } | null | undefined, asked?: PrivateRequest): Record<string, unknown> {
+  const kept = keptReaderLabels(page);
+  return !asked || (asked === 'before' && kept.visibility === 'world' && !page?.deleted_at) ? kept : { ...kept, ...PRIVATE_LABEL };
+}
+
+/** Whether a save's `--visibility` asks for a private page. Any other value refuses, so a misspelled one never saves an open page. */
+export function privateSaveRequested(value: string | undefined, where: string): boolean {
+  if (value === undefined) return false;
+  if (value === PRIVATE_LABEL.visibility) return true;
+  throw opError('invalid_params', `${where} takes only the value private.`, `Write ${where} private, or leave it out: anyone you added to the brain or source can then read the page.`);
+}
 
 /** GST-2518: the labels a held write asked to change: the stored values the page kept and the requested ones (null: absent). */
 export interface HeldPrivacyLabels { keys: string[]; kept: Record<string, unknown>; requested: Record<string, unknown> }
@@ -377,7 +411,8 @@ export function withLabels(frontmatter: Record<string, unknown>, labels: Record<
 export async function recordAgentPageLowering(tx: BrainEngine, row: Pick<WriteRequest, 'operation' | 'source_id' | 'slug'> & { intent?: WriteRequest['intent'] | null },
   prior: { tier: TrustTier; revision: string | null; pageTier?: TrustTier | null } | null, proposer?: string, labels?: HeldPrivacyLabels | null): Promise<{ proposal_ref: string } | null> {
   const derived = !CONTENT_OPERATIONS.includes(row.operation) && declaresDerivation(row.intent);
-  if (!prior || !(proposer || CONTENT_OPERATIONS.includes(row.operation) || derived)) return null;
+  // A restore lowers nothing; it only carries a pending item to the restored page's revision.
+  if (!prior || !(proposer || row.operation === 'restore_page' || CONTENT_OPERATIONS.includes(row.operation) || derived)) return null;
   const snapshot = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
   const [page] = snapshot ? await tx.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE id = $1', [snapshot.page.id]) : [];
   if (!snapshot || !page) return null;

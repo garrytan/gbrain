@@ -7,13 +7,14 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { proposeRevision } from '../src/core/access/policy.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
 import { operations } from '../src/core/operations.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
-import { contact, githubConfig, githubFetch, issueFixture, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { asOwnPages, contact, githubConfig, githubFetch, issueFixture, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -59,7 +60,7 @@ const kinds: Record<string, (engine: BrainEngine, source: string, dir: string, b
       if (u.searchParams.get('syncToken')) return json({ items: gone ? [{ id: 'planning1', status: 'cancelled' }] : changed ? [event()] : [], nextSyncToken: 'cal-2' });
       return json({ nextSyncToken: 'cal-1', items: [event()] });
     }, ACCOUNT);
-    return { config, item: { gone: () => { gone = true; }, change: () => { changed = true; },
+    return { config, item: { gone: () => { gone = true; }, back: () => { gone = false; changed = true; }, change: () => { changed = true; },
       sync: () => runGoogleSync(engine, source, parseGoogleSourceConfig(config, dir), { ...options, sourceId: source }, fetcher) } };
   },
   'a mail thread moved to the trash (`gbrain sync --full`)': (engine, source, dir) => {
@@ -77,20 +78,21 @@ const kinds: Record<string, (engine: BrainEngine, source: string, dir: string, b
       if (path.endsWith(`/threads/${thread}`)) return json({ id: thread, messages: [message] });
       throw new Error(`Unexpected Google fixture route: ${url}`);
     }, ACCOUNT);
-    return { config, item: { gone: () => { gone = true; },
-      sync: () => runGoogleSync(engine, source, parseGoogleSourceConfig(config, dir), { ...options, sourceId: source, ...(gone ? { full: true } : {}) }, fetcher) } };
+    let full = false;
+    return { config, item: { gone: () => { gone = full = true; }, back: () => { gone = false; },
+      sync: () => runGoogleSync(engine, source, parseGoogleSourceConfig(config, dir), { ...options, sourceId: source, ...(full ? { full } : {}) }, fetcher) } };
   },
   'an issue deleted on GitHub': (engine, source, dir, body) => {
     let gone = false;
     const fetcher = githubFetch();
     const fetchImpl = async (url: string) => body && new URL(url).pathname.endsWith('/issues/1') ? json({ ...issueFixture, body }) : fetcher(url);
-    return { config: githubConfig, item: { gone: () => { gone = true; },
+    return { config: githubConfig, item: { gone: () => { gone = true; }, back: () => { gone = false; },
       sync: () => runGitHubSync(engine, source, parseGitHubSourceConfig(githubConfig, dir),
         { ...options, sourceId: source, githubItem: { repo: 'acme-example/app', number: 1, kind: 'issue', ...(gone ? { deleted: true } : {}) } }, fetchImpl) } };
   },
   'an issue missing from the full GitHub list (`gbrain sync --full`)': (engine, source, dir) => {
     let gone = false;
-    return { config: githubConfig, item: { gone: () => { gone = true; },
+    return { config: githubConfig, item: { gone: () => { gone = true; }, back: () => { gone = false; },
       sync: () => runGitHubSync(engine, source, parseGitHubSourceConfig(githubConfig, dir), { ...options, sourceId: source, full: true }, githubFetch({ deleted: gone })) } };
   },
 };
@@ -122,7 +124,7 @@ async function withBrain(kind: string, open: OpenBrain, run: (b: Brain) => Promi
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-const CONTACT = 'a contact deleted in Google', EVENT = 'an event cancelled in Google Calendar', ISSUE = 'an issue deleted on GitHub';
+const MAIL = 'a mail thread moved to the trash (`gbrain sync --full`)', CONTACT = 'a contact deleted in Google', EVENT = 'an event cancelled in Google Calendar', ISSUE = 'an issue deleted on GitHub';
 const FACT = 'Alice will send the signed deck by Friday';
 const op = (name: string) => operations.find(o => o.name === name)!;
 const local = (b: Brain) => ({ engine: b.engine, config: { engine: b.engine.kind, embedding_disabled: true }, sourceId: b.source, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } }) as never;
@@ -131,7 +133,7 @@ async function put(b: Brain): Promise<void> {
   await op('put_page').handler(local(b), { slug: b.slug, content: readFileSync(b.file, 'utf8'), expected_revision: page!.revision });
 }
 const CHANGED = 'someone changed the text of the page with gbrain, and the file may hold their words';
-const saveFact = (b: Brain) => writeSingleFact(b.engine, b.source, { fact: FACT, kind: 'commitment', entity: b.slug, visibility: 'private', provenance: 'chat (synthetic)', remote: false });
+const saveFact = (b: Brain) => asOwnPages(b.engine, b.source, () => writeSingleFact(b.engine, b.source, { fact: FACT, kind: 'commitment', entity: b.slug, visibility: 'private', provenance: 'chat (synthetic)', remote: false }));
 
 async function printedBy<T>(run: () => Promise<T>): Promise<{ out: T; printed: string[] }> {
   const printed: string[] = [];
@@ -147,6 +149,12 @@ async function removal(b: Brain): Promise<string> {
   expect(await b.livePages()).toBe(0);
   return printed.join('\n');
 }
+/** The owner names who may read the page. */
+async function setUp(b: Brain): Promise<void> {
+  writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('---\n', '---\nreadable_by: ["alice-example"]\n'));
+  await put(b);
+}
+const live = async (b: Brain) => (await b.engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [b.source, b.slug])).length === 1;
 const bytes = (file: string) => existsSync(file) ? readFileSync(file).toString('hex') : 'the file is gone';
 async function stays(b: Brain, why = 'it holds text that did not come from the sync'): Promise<void> {
   const before = bytes(b.file);
@@ -167,6 +175,35 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
   const on = (name: string, kind: string, run: (b: Brain) => Promise<void>, body?: string) => test(`${kind}: ${name}`, () => withBrain(kind, open, run, body), 180_000);
 
   for (const kind of Object.keys(kinds)) {
+    for (const [name, write] of Object.entries({
+      'a note in a field gbrain stamps': async (b: Brain) => { writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('---\n', '---\ncaptured_at: "at the cafe, ask Bob before Friday"\n')); },
+      'a note saved with gbrain': async (b: Brain) => { appendFileSync(b.file, NOTE); await put(b); },
+    })) on(`the file of a page its owner set up, with ${name}, stays when the item comes back`, kind, async b => {
+      await setUp(b);
+      await write(b);
+      const before = bytes(b.file);
+      b.item.gone();
+      await b.item.sync();
+      expect(await live(b)).toBe(false);
+      expect(bytes(b.file)).toBe(before);
+      b.item.back!();
+      const { out, printed } = await printedBy(() => b.item.sync().catch(String));
+      expect(bytes(b.file)).toBe(before);
+      // Gmail asks for a known thread again only when something in it changed.
+      if (kind !== MAIL) expect(`${JSON.stringify(out)}\n${printed.join('\n')}`).toContain('the brain has no such page, but its file');
+    });
+
+    if (kind !== MAIL) on('a page under a rule comes back with its file when nobody edited it', kind, async b => {
+      const readers = ['member:alice-example'];
+      await proposeRevision(b.engine, b.source, [{ id: 'one-page', prefix: b.slug, readable_by: readers }], { origin: 'cli', store: 'database' });
+      b.item.gone();
+      await b.item.sync();
+      expect({ live: await live(b), file: existsSync(b.file) }).toEqual({ live: false, file: false });
+      b.item.back!();
+      await b.item.sync();
+      expect({ live: await live(b), file: existsSync(b.file) }).toEqual({ live: true, file: true });
+    });
+
     on('a file with notes stays and the sync names it, also when the provider reports the item again', kind, async b => {
       appendFileSync(b.file, NOTE);
       await stays(b);

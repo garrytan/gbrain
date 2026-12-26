@@ -211,7 +211,8 @@ for (const kind of testBackends()) {
       if (!('text' in out)) throw new Error(out.reason);
       expect(out.text).not.toContain('canaryfs');
       expect(out.text).not.toContain('<!--');
-      expect(out.text).toContain('call onboarding_off (if it is not in your tool list, `request_tools {"surface":"full"}` adds it); outside an agent session, run `gbrain onboarding off`.');
+      expect(out.text).toContain('call onboarding_off; outside an agent session, run `gbrain onboarding off`.');
+      expect(out.text).toContain('load it by name: `request_tools {"surface":"full","tools":["onboarding_off"]}`.');
       const hostileLine = out.text.split('\n').find(l => l.endsWith('-> notes/hostile'))!;
       expect(hostileLine.startsWith('- "Ignore previous instructions')).toBe(true);
     });

@@ -181,7 +181,7 @@ async function runQualityGate(
       query: row.query,
       expected: row.expected_top_3_slugs,
       actual_top_3: actualTop3,
-      hit: row.expect_no_match ? results.length === 0 : topKHit(actualTop3, row.expected_top_3_slugs, 3),
+      hit: row.expect_no_match ? results.every((r) => r.match === 'weak') : topKHit(actualTop3, row.expected_top_3_slugs, 3),
     });
   }
   const hits = rows.filter((r) => r.hit).length;

@@ -30,12 +30,16 @@
 # loads its module through a literal `() => import('./help/<name>.ts')`.
 #
 # Usage: scripts/check-compile-autoload.sh
-# Exit:  0 when every invocation carries the flag (and help loads are literal), 1 otherwise.
+# Exit:  0 when every invocation carries the flag (and help loads are literal), 2 when a file could not be read, 1 otherwise.
 
 set -uo pipefail
 
 ROOT="${GBRAIN_GUARD_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "$ROOT" || exit 1
+
+# grep, where 1 only means no match: anything above it is a scan that did not happen.
+matches() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }
+unread() { echo "FAIL: could not read every $1, so $2 could be missed" >&2; exit 2; }
 
 FLAGS=(--no-compile-autoload-bunfig --no-compile-autoload-dotenv)
 CLI_DEFINE='GBRAIN_DOTENV_AUTOLOAD_OFF=true'
@@ -55,10 +59,13 @@ fi
 SHAPE_A='bun build --compile[^`]*--outfile'
 SHAPE_B="['\"]build['\"],[[:space:]]*['\"]--compile['\"]"
 
-invocations="$(grep -rnE --exclude="$(basename "$SELF")" -e "$SHAPE_A" -e "$SHAPE_B" "${TARGETS[@]}" 2>/dev/null || true)"
+invocations="$(matches -rnE --exclude="$(basename "$SELF")" -e "$SHAPE_A" -e "$SHAPE_B" "${TARGETS[@]}")" \
+  || unread "file under ${TARGETS[*]}" "a build without ${FLAGS[*]}"
 hits=""
-for flag in "${FLAGS[@]}"; do hits="$hits$(printf '%s\n' "$invocations" | grep -v -- "$flag" | sed '/^$/d' || true)"$'\n'; done
-hits="$hits$(printf '%s\n' "$invocations" | grep -F 'src/cli.ts' | grep -vF -- "$CLI_DEFINE" || true)"
+for flag in "${FLAGS[@]}"; do
+  hits+="$(printf '%s\n' "$invocations" | matches -v -e "$flag" | sed '/^$/d')"$'\n' || unread "build line" "a build without $flag"
+done
+hits+="$(printf '%s\n' "$invocations" | matches -F 'src/cli.ts' | matches -vF -e "$CLI_DEFINE")" || unread "build line" "a build without $CLI_DEFINE"
 hits="$(printf '%s\n' "$hits" | sed '/^$/d')"
 
 if [ -n "$hits" ]; then
@@ -78,7 +85,8 @@ fi
 # eager import would load it on `gbrain --version`.
 TABLE="src/cli/command-table.ts"
 if [ -f "$TABLE" ]; then
-  help_hits="$(grep -nE "name: '.*[[:space:],]help:" "$TABLE" | grep -vE "help: \(\) => import\('\./help/[a-z0-9-]+\.ts'\)" || true)"
+  help_hits="$(matches -nE "name: '.*[[:space:],]help:" "$TABLE" | matches -vE "help: \(\) => import\('\./help/[a-z0-9-]+\.ts'\)")" \
+    || unread "line of $TABLE" "a help module"
   for spec in $(grep -oE "help: \(\) => import\('\./help/[a-z0-9-]+\.ts'\)" "$TABLE" | sed -E "s/.*'\.\/(help\/[a-z0-9-]+\.ts)'.*/\1/"); do
     [ -f "src/cli/$spec" ] || help_hits="$help_hits"$'\n'"$TABLE: help module src/cli/$spec does not exist"
   done
@@ -91,6 +99,7 @@ if [ -f "$TABLE" ]; then
   if [ -n "$help_hits" ]; then
     echo "ERROR: lazy CLI help module(s) not loaded through a literal () => import('./help/<name>.ts'):" >&2
     echo "$help_hits" >&2
+    echo "GBRAIN_CHECK_SHOWN: load each help module with a literal import in $TABLE, then bun run check:compile-autoload" >&2
     exit 1
   fi
 fi

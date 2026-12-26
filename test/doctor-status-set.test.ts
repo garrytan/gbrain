@@ -151,14 +151,14 @@ describe('agent_contract check (E11)', () => {
   test('clean log is ok', () => {
     expect(agentContractCheck([], now)).toMatchObject({ status: 'ok' });
   });
-  test('refused paid runs and derived-cap stops warn with the user-only preapproval command', () => {
+  test('derived-cap stops warn with the user-only preapproval command; a paid run that stopped to ask is no problem', () => {
     const c = agentContractCheck([
       { ts, command: 'dream', transport: 'cli', code: 'confirmation_required', effects: ['paid'], outcome: 'refused' },
       { ts, command: 'embed', transport: 'cli', code: 'derived_cap_exhausted', effects: ['paid'], outcome: 'stopped' },
       { ts, command: 'dream', transport: 'cli', code: 'confirmation_required', effects: ['paid'], outcome: 'preapproved' },
     ], now);
     expect(c.status).toBe('warn');
-    expect(c.details).toMatchObject({ consent_refused: 1, derived_cap_exhausted: 1 });
+    expect(c.details).toMatchObject({ consent_refused: 0, derived_cap_exhausted: 1 });
     expect(c.fix).toMatchObject({ argv: ['gbrain', 'config', 'set', 'consent.preapprove.paid.max_usd_per_run', '<usd>'], actor: 'user', consent: ['paid'] });
   });
   test('internal errors warn without a fabricated fix; old events age out', () => {

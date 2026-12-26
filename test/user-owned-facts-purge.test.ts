@@ -40,7 +40,7 @@ for (const kind of testBackends()) describe(`facts a person owns, when a page go
   }), 180_000);
 
   for (const managed of [true, false]) {
-    for (const personPage of [true, false]) for (const how of ['confirmed', 'saved with remember']) for (const purge of ['72 hours after its deletion', 'at once'] as const) {
+    for (const personPage of [true, false]) for (const how of ['confirmed', 'saved with remember', ...(personPage ? ['saved with remember by a connected agent as its own conclusion'] : [])]) for (const purge of ['72 hours after its deletion', 'at once'] as const) {
       scenario(`a fact ${how}${personPage ? '' : ', about a person with no page,'} outlives the purge of its note ${purge}`, managed, async ({ note, own, recall, remove, expire, dream, op, engine }) => {
         await note();
         expect(await recall()).toEqual([MINE, OTHER]);
@@ -115,14 +115,12 @@ for (const kind of testBackends()) describe(`facts a person owns, when a page go
       const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
       const [page] = await engine.executeRaw<{ content_hash: string }>('SELECT content_hash FROM pages WHERE slug=$1', [NOTE]);
       const facts = await engine.executeRaw<{ fact_hash: string; subject: string }>("SELECT gbrain_fact_fingerprint(fact) AS fact_hash,COALESCE(entity_slug,source_markdown_slug,'*') AS subject FROM facts WHERE fact=ANY($1::text[]) AND expired_at IS NULL", [named ? [MINE, OTHER] : [OTHER]]);
-      const [mine] = await engine.executeRaw<{ filed: boolean }>('SELECT row_num IS NOT NULL AS filed FROM facts WHERE fact=$1 AND expired_at IS NULL', [MINE]);
       const request = randomUUID(), at = new Date().toISOString();
-      expect((await replayPurges(engine, { archivedAt: new Date(0).toISOString(), apply: true, lines: [
+      expect((await replayPurges(engine, { archivedAt: at, apply: true, lines: [
         { kind: 'intent', request, request_id: request, source_id: 'default', source_incarnation: source!.incarnation, scope: 'page', slug: NOTE, content_hashes: [page!.content_hash], recorded_at: at, purge_epoch: 1,
           facts: facts.map(f => ({ fact_hash: f.fact_hash, visibility: 'private', subject: f.subject })), takes: [], lifetimes: [] },
         { kind: 'committed', request, recorded_at: at },
-      // With no fact on a page and none kept, a replay has no text to look for and reports `partial`.
-      ] })).state).toBe(mine!.filed || !named ? 'complete' : 'partial');
+      ] })).state).toBe('complete');
       expect(await engine.getPage(NOTE, { sourceId: 'default' })).toBeNull();
       expect(await engine.executeRaw('SELECT visibility FROM facts WHERE fact=$1 AND expired_at IS NULL', [MINE])).toEqual(named ? [] : [{ visibility: 'private' }]);
       expect(await recall()).toEqual(named ? [] : [MINE]);

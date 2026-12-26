@@ -27,6 +27,7 @@ import type {
   TranscriptAdapter,
   TranscriptMessage,
 } from './types.ts';
+import { setFilteredMessages } from './types.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 import { fencedBlock, loadExportConversations, markdownDocument } from './export-json.ts';
 import { unclearChatgptReads, withheldKey, type UnclearReads } from './export-library-check.ts';
@@ -154,7 +155,7 @@ function toolOutput(content: NonNullable<MappingNode['message']>['content']): un
 }
 
 /** Walk parent pointers from a leaf to the root; missing parents terminate. */
-function walkFrom(mapping: Record<string, MappingNode>, leafId: string, library: LibraryMarkTracker): { messages: TranscriptMessage[]; unclear: UnclearReads | undefined; earlier: TranscriptMessage[] } {
+function walkFrom(mapping: Record<string, MappingNode>, leafId: string, library: LibraryMarkTracker): { messages: TranscriptMessage[]; unclear: UnclearReads | undefined; earlier: TranscriptMessage[]; retold: TranscriptMessage[] } {
   const path: MappingNode[] = [];
   const seen = new Set<string>();
   let cur: string | undefined = leafId;
@@ -167,6 +168,8 @@ function walkFrom(mapping: Record<string, MappingNode>, leafId: string, library:
   }
   const out: TranscriptMessage[] = [];
   const earlierTurns: TranscriptMessage[] = [];
+  /** Earlier readings whose words are all in turns that read otherwise now: a page that has one gets the turns in its place. */
+  const retold: TranscriptMessage[] = [];
   const canvas: CanvasPath = {};
   for (const node of path.reverse()) {
     const { author, content } = node.message ?? {};
@@ -176,10 +179,13 @@ function walkFrom(mapping: Record<string, MappingNode>, leafId: string, library:
       library.observe({ role: 'tool', name: author.name, content: output.length ? output : content, record: node.message });
     }
     const { turns, earlier } = nodeTurns(node, canvas);
-    for (const turn of turns) out.push(library.keep(turn));
-    if (earlier) earlierTurns.push(earlier);
+    const kept = turns.map((turn) => library.keep(turn));
+    out.push(...kept);
+    if (!earlier) continue;
+    earlierTurns.push(earlier);
+    if (turns.length && turns.every((turn, i) => kept[i] === turn && turn.text !== earlier.text)) retold.push(earlier);
   }
-  return { messages: out, earlier: earlierTurns, unclear: unclearChatgptReads(path.flatMap((n) => n.message ?? []), (c) => toolOutput(c as Parameters<typeof toolOutput>[0])) };
+  return { messages: out, earlier: earlierTurns, retold, unclear: unclearChatgptReads(path.flatMap((n) => n.message ?? []), (c) => toolOutput(c as Parameters<typeof toolOutput>[0])) };
 }
 
 /** Fallback when current_node is absent: leaf with the newest create_time. */
@@ -234,7 +240,7 @@ export const chatgptExportAdapter: TranscriptAdapter = {
           : latestLeaf(mapping);
       if (!leaf) continue;
       const library = new LibraryMarkTracker(undefined, { callsMayBeMissing: true });
-      const { messages, unclear, earlier } = walkFrom(mapping, leaf, library);
+      const { messages, unclear, earlier, retold } = walkFrom(mapping, leaf, library);
       const place = earlier.length ? `${earlier[0]!.timestamp}-${known++}` : `${messages[0]?.timestamp ?? ''}-spoken-${sessions}-${withheldKey(null, messages[0]?.text)}`;
       if (!messages.length) continue;
       // Fallback ids are CONTENT-DERIVED, never a bare per-file ordinal: two
@@ -252,7 +258,7 @@ export const chatgptExportAdapter: TranscriptAdapter = {
       const sessionId = idWith(typeof c.title === 'string' && title === null ? hiddenTitle : title ?? '');
       const safeId = idWith(hiddenTitle);
       sessions++;
-      yield scanOnly({
+      const session = scanOnly({
         ...(unclear ? { unchecked: { ...unclear, safeId } } : {}),
         meta: {
           harness: 'chatgpt',
@@ -268,6 +274,8 @@ export const chatgptExportAdapter: TranscriptAdapter = {
         },
         messages,
       }, title === null && typeof c.title === 'string' ? c.title : undefined);
+      setFilteredMessages(session, retold);
+      yield session;
     }
     return {
       bytesRead: size,

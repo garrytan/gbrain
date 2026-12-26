@@ -1,15 +1,19 @@
 import { normalizeChatSdkUsage } from '../budget/chat-pricing.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { readSpendHook } from '../spend-hook/setting.ts';
+import { paidCallsAreOff, paidCallsOffError, paidModelBlocked } from '../paid-calls-off.ts';
 
 export interface AIInvocation {
   operation: string;
   model: string;
-  kind: 'chat' | 'embedding' | 'rerank' | 'multimodal' | 'decide' | 'transcription';
+  kind: 'chat' | 'embedding' | 'rerank' | 'multimodal' | 'decide' | 'transcription' | 'web_search';
   maxInputTokens?: number;
   maxOutputTokens?: number;
   cacheWriteTtl?: '5m' | '1h';
   /** The input tokens the request is estimated at, for meters when the provider reports no usage. */
   estimatedInputTokens?: number;
+  /** What the call costs when its price isn't by tokens (a web search). */
+  estimatedCostUsd?: number;
   /** `batch`: the call is an Anthropic batch, billed at the batch rate (model-pricing.ts pricingForRoute). */
   route?: 'batch';
   /** Called once the guards admit the call, with the ids of the spend-meter holds they took (mcp_spend_reservations). */
@@ -40,7 +44,9 @@ function settleOrDefer(permit: AIInvocationPermit, usage: AIInvocationUsage | nu
   return permit.defer ? permit.defer(usage) : permit.settle(usage);
 }
 export type AIInvocationGuard = (call: AIInvocation) => Promise<AIInvocationPermit>;
-const guards = new AsyncLocalStorage<AIInvocationGuard>();
+/** `preflightOnly`: it checks each call and holds nothing (a `keepRetries` preflight with no guard around it). */
+type InstalledGuard = AIInvocationGuard & { preflightOnly?: boolean };
+const guards = new AsyncLocalStorage<InstalledGuard>();
 const refused = new WeakSet<object>();
 
 /** Preserve admission refusals through provider fallback/error normalization. */
@@ -63,14 +69,35 @@ export function withAIInvocationGuard<T>(guard: AIInvocationGuard, run: () => Pr
       defer: async usage => { await settleOrDefer(outer, usage); await settleOrDefer(inner, usage); } };
   }, run);
 }
-export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>): Promise<T> {
+/** `keepRetries`: with no guard around it the preflight only checks, so `hasAIInvocationGuard` stays false and the SDK keeps its own retries. */
+export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>, opts: { keepRetries?: boolean } = {}): Promise<T> {
   const parent = guards.getStore();
-  return guards.run(async call => {
+  const guard: InstalledGuard = async call => {
     await preflight(call);
     return parent ? parent(call) : { settle: async () => {} };
-  }, run);
+  };
+  guard.preflightOnly = opts.keepRetries === true && !hasAIInvocationGuard();
+  return guards.run(guard, run);
 }
-export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined; }
+/** True where paid calls are off too: every call must then reach `invokeAI`, which refuses it. */
+export function hasAIInvocationGuard(): boolean { return paidCallsAreOff() || (guards.getStore() !== undefined && !hasAIInvocationPreflightOnly()); }
+/** True inside a `keepRetries` preflight with no guard around it: each call must still go through `invokeAI`. */
+export function hasAIInvocationPreflightOnly(): boolean { return guards.getStore()?.preflightOnly === true; }
+/** `model` for one `invokeAI` call: under a `keepRetries` preflight, the SDK's second and later attempts run the preflight again. */
+export function preflightRetries<M>(model: M, call: AIInvocation): M {
+  const guard = guards.getStore();
+  if (!guard?.preflightOnly || typeof model !== 'object' || model === null) return model;
+  let attempts = 0;
+  return new Proxy(model, { get(target, key) {
+    const value = Reflect.get(target, key, target);
+    if (typeof value !== 'function') return value;
+    if (key !== 'doEmbed' && key !== 'doGenerate') return value.bind(target);
+    return async (...args: unknown[]) => {
+      if (attempts++) await admit(guard, call);
+      return value.apply(target, args);
+    };
+  } });
+}
 
 /**
  * Who a model call is for: the write request, effect, job or cycle phase that
@@ -83,6 +110,8 @@ export interface AIAttribution {
   job_id?: number | string;
   job_name?: string;
   phase?: string;
+  /** The source a brain-wide phase is working on. */
+  source_id?: string;
 }
 const attributions = new AsyncLocalStorage<AIAttribution>();
 
@@ -159,16 +188,55 @@ export async function invokeAI<T>(call: AIInvocation, run: () => Promise<T>, usa
   }
 }
 
-async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
-  rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
-  const guard = guards.getStore();
-  if (!guard) return run();
-  let permit: AIInvocationPermit;
-  try { permit = await guard(call); }
+async function admit(guard: AIInvocationGuard, call: AIInvocation): Promise<AIInvocationPermit> {
+  try { return await guard(call); }
   catch (error) {
     if (typeof error === 'object' && error !== null) refused.add(error);
     throw error;
   }
+}
+
+async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
+  rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
+  if (paidModelBlocked(call.model, call.kind === 'web_search' ? 'chat' : call.kind)) {
+    const error = paidCallsOffError('This request');
+    refused.add(error);
+    throw error;
+  }
+  const guard = guards.getStore();
+  return withSpendHook(call, guard ? () => runGuarded(guard, call, run, usage, rejected) : run, usage, rejected);
+}
+
+/**
+ * Asks the user's own program (`spend.hook`, spend-hook/hook.ts) before `run` and tells it the usage after. Its "stop"
+ * throws `SpendHookStop`, a policy refusal like a guard's. It holds nothing and retries nothing, so it isn't a guard.
+ */
+export async function withSpendHook<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
+  rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
+  const setting = readSpendHook();
+  if (!setting) return run();
+  let after: ((outcome: 'ok' | 'error', usage: AIInvocationUsage | null) => Promise<void>) | null;
+  try { after = await (await import('../spend-hook/hook.ts')).askSpendHook(setting, call, currentAIAttribution()); }
+  catch (error) {
+    if (typeof error === 'object' && error !== null) refused.add(error);
+    throw error;
+  }
+  if (!after) return run();
+  let result: T;
+  try { result = await run(); }
+  catch (error) {
+    await after('error', isAIInvocationPolicyError(error) ? { inputTokens: 0, outputTokens: 0 } : rejected?.(error) ?? null);
+    throw error;
+  }
+  let measured: AIInvocationUsage | null = null;
+  if (!call.deferSettle) try { measured = await usage(result); } catch { measured = null; }
+  await after('ok', measured);
+  return result;
+}
+
+async function runGuarded<T>(guard: AIInvocationGuard, call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
+  rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
+  const permit = await admit(guard, call);
   call.onAdmitted?.(permit.reservationIds ?? []);
   let result: T;
   try { result = await run(); }

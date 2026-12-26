@@ -83,7 +83,7 @@ export async function listHeldFenceCells(raw: EngineRawRead, keys: readonly Held
 /** One world fence row of a page body, as the fence overlay asks about it: its row number, claim, visibility and hold fingerprint (null: no hold check). */
 export interface FenceOverlayIncomingRow { row_num: number; claim: string; visibility: string; fp: string | null }
 /**
- * What the fence overlay reads for one incoming row: the live page's tier, the tier of the page's newest fact at the row
+ * What the fence overlay reads for one incoming row: the page's tier (a deleted page's too: a restore cuts its text before it is live again), the tier of the page's newest fact at the row
  * number and whether that fact is activation-suppressed (null when the page or the fact is missing), whether a fact
  * purge, a held write-gate hold or, for a world-only fact reader, a narrower stored fact (`narrower`) hides the row.
  */
@@ -103,7 +103,7 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
   const flagged = trustedSql(activationSuppressedSql('facts', 'f'));
   const { text, params } = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)
   SELECT i.row_num,
-    (SELECT p.trust_tier FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug AND p.deleted_at IS NULL LIMIT 1) AS page_tier,
+    (SELECT p.trust_tier FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug LIMIT 1) AS page_tier,
     (SELECT f.trust_tier FROM facts f WHERE f.source_id = v.source_id AND f.source_markdown_slug = v.slug AND f.row_num = i.row_num
       ORDER BY f.id DESC LIMIT 1) AS row_tier,
     (SELECT ${flagged} FROM facts f WHERE f.source_id = v.source_id AND f.source_markdown_slug = v.slug AND f.row_num = i.row_num
@@ -179,7 +179,7 @@ export async function listExtractionPendingPages(raw: EngineRawRead, opts: { sou
        JOIN sources s ON s.id = p.source_id
        WHERE ${trustedSql(unverifiedExtractionFragment('p'))}
          ${trustedSql(buildVisibilityClause('p', 's'))}${privacy}${sourceScopeFragment('p.source_id', opts)}
-       ORDER BY p.created_at DESC
+       ORDER BY p.created_at DESC, p.id DESC
        LIMIT ${opts.limit} OFFSET ${opts.offset}`);
   return raw<ExtractionPendingRow>(text, params);
 }

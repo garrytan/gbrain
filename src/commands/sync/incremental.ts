@@ -5,10 +5,11 @@
  * partial result when the run aborts, which ends the sync.
  */
 import { cliOptsToProgressOptions, getCliOptions } from '../../core/cli-options.ts';
-import { slog } from '../../core/console-prefix.ts';
+import { serr, slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { recordCompleted } from '../../core/op-checkpoint.ts';
 import { createProgress } from '../../core/progress.ts';
+import { FACTS_PAGES_PER_RUN, openOwedFacts, settleOwedFacts } from '../../core/facts/owed.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { sweepUnsyncableModified, runDeletesPhase } from './deletes.ts';
 import { finishWithoutChanges, finalizeIncrementalSync } from './finalize.ts';
@@ -28,11 +29,24 @@ export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Pro
   return { ...result, ...(holds ? await legacyHoldFields(engine, holds) : {}), ...(upstream ? { upstream } : {}) };
 }
 
+const factsOwingRun = (opts: SyncOpts) => ({ sourceId: opts.sourceId ?? 'default', noExtract: opts.noExtract, remote: opts.remote });
+
+/** #13122: a sync that got to its end, also one that found nothing new, offers the pages an earlier one left owed. */
+async function settleEarlierRuns(engine: BrainEngine, opts: SyncOpts, result: SyncResult): Promise<SyncResult> {
+  if (['synced', 'up_to_date', 'blocked_by_failures'].includes(result.status) && !opts.dryRun && !opts.signal?.aborted) {
+    await settleOwedFacts(engine, { ...factsOwingRun(opts), offered: result.pagesAffected, session: slug => ({ sessionId: `sync:${slug}` }) }).catch((err: unknown) => {
+      serr(`  Pages an earlier, stopped sync saved were not queued for fact extraction: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
+  return result;
+}
+
 async function runSyncPhases(engine: BrainEngine, opts: SyncOpts, holds: LegacyHolds | null): Promise<SyncResult> {
   const pre = await preflightIncrementalSync(engine, opts, holds);
-  if ('done' in pre) return pre.done;
+  // A connector run settles its own.
+  if ('done' in pre) return pre.connector ? pre.done : settleEarlierRuns(engine, opts, pre.done);
   const plan = await withPassReasons(engine, pre.plan);
-  return withReasonNotices(await runPlannedPhases(engine, plan), plan.reasons, plan.opts.sourceId);
+  return withReasonNotices(await settleEarlierRuns(engine, opts, await runPlannedPhases(engine, plan)), plan.reasons, plan.opts.sourceId);
 }
 
 /** GBRA-217: the pass's one reason-trailer scan over `last_commit..pin`, when it imports or renames files. */
@@ -73,6 +87,10 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   if (!pinPersisted) return await abortUnpersistedPin(run, plan);
 
   registerCheckpointCleanup(run);
+
+  // Whether a larger range changed few enough pages to read them for facts is known only at its end, so it records none.
+  const { added, modified, renamed } = plan.filtered;
+  if (added.length + modified.length + renamed.length <= FACTS_PAGES_PER_RUN) run.owed = await openOwedFacts(engine, factsOwingRun(opts));
 
   // Per-file progress on stderr so agents see each step of a big sync.
   // Phases: sync.deletes, sync.renames, sync.imports.

@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use gbrain_search::Pages;
+use gbrain_search::{Of, Origin, Pages};
 use gbrain_search::files::{Step, Watch};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -27,10 +27,24 @@ impl Drop for Temp {
     }
 }
 
+/// A brain whose store was never made again.
+pub fn of(brain: u128) -> Of {
+    Of { brain, made: brain }
+}
+/// The first brain's store, made again.
+pub fn again(made: u128) -> Of {
+    Of { brain: 1, made }
+}
+
 /// Every page that these tests use.
 pub fn every() -> &'static Pages {
     static EVERY: LazyLock<Pages> = LazyLock::new(|| (0..2_000).collect());
     &EVERY
+}
+
+/// Vectors for a test that doesn't care what they were made from.
+pub fn plain<'a>(items: &[(u32, &'a [f32])]) -> Vec<(u32, Origin, &'a [f32])> {
+    items.iter().map(|(n, v)| (*n, Origin([0; 8]), *v)).collect()
 }
 
 pub struct Random(pub u64);
@@ -151,7 +165,15 @@ impl Recorder {
             let some = random.below(changes.len() + 1);
             apply(&mut synced, changes.into_iter().take(some));
         }
+        // A rename that got halfway leaves one file under both names.
+        let mut written = HashMap::<usize, PathBuf>::new();
         for (path, body) in synced {
+            let target = to.join(path.strip_prefix(from).unwrap());
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            if let Some(same) = written.get(&body) {
+                std::fs::hard_link(same, target).unwrap();
+                continue;
+            }
             let Body { synced: mut bytes, loose } = std::mem::take(&mut bodies[body]);
             for (at, data) in &loose {
                 let mut from = *at;
@@ -163,9 +185,8 @@ impl Recorder {
                     from = to;
                 }
             }
-            let target = to.join(path.strip_prefix(from).unwrap());
-            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-            std::fs::write(target, bytes).unwrap();
+            std::fs::write(&target, bytes).unwrap();
+            written.insert(body, target);
         }
     }
 }

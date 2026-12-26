@@ -53,7 +53,7 @@ export type HaltReason = (typeof HALT_REASONS)[number];
 export const UNKNOWN_HALT_REASON = 'unknown';
 
 /** The provider error classes a phase's global LLM halt tracker reports, as halt reasons. */
-export function providerHaltReason(cls: 'auth' | 'billing' | 'rate_limit' | 'model_not_found' | null | undefined): HaltReason | null {
+export function providerHaltReason(cls: 'auth' | 'billing' | 'rate_limit' | 'model_not_found' | 'spend_hook' | null | undefined): HaltReason | null {
   switch (cls) {
     case 'auth': return 'provider_auth';
     case 'billing': return 'provider_billing';
