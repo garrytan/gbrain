@@ -24,8 +24,8 @@ import { awaitingAnswer, inCi, telemetryDir } from './client.ts';
 import { telemetryEndpoint } from './endpoint.ts';
 import { asksLikeEurope, systemTimeZone } from './europe.ts';
 
-/** Off until the owner has seen the notice: a new install is asked as before. */
-export const ON_FOR_NEW_INSTALLS: boolean = false;
+/** False brings back the question for new installs too. */
+export const ON_FOR_NEW_INSTALLS: boolean = true;
 
 /** Tests may switch the default on for their own stand-in: only with the live address blocked in code. */
 const switchedOn = (): boolean => ON_FOR_NEW_INSTALLS

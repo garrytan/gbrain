@@ -6,7 +6,7 @@ GBrain is memory for people and their AI agents: TypeScript on Bun, on PGLite or
 
 - Install from GitHub, **never** npm (that `gbrain` is unrelated): `bun install -g github:garrytan/gbrain#stable`, then follow [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md). Keep the user's agent identity and config.
 - Hosted ([gbrain.io](https://gbrain.io), MCP at `https://gbrain.io/mcp`): keep `mcp get` output off transcripts so tokens never leak.
-- Automatic capture and paid enrichment are opt-in; the [conversation archive](docs/guides/conversation-archive.md) is on by default on a personal brain (`gbrain transcripts archive off`). Telemetry stays off until the person answers; never choose for them ([telemetry](docs/guides/telemetry.md)).
+- Automatic capture and paid enrichment are opt-in; the [conversation archive](docs/guides/conversation-archive.md) is on by default on a personal brain (`gbrain transcripts archive off`). A new install may turn anonymous usage counts on: show the person its notice word for word. Where gbrain asks instead, never choose for them ([telemetry](docs/guides/telemetry.md)).
 - Only when asked for a new personal agent: [BOOTSTRAP_FOR_AGENTS.md](BOOTSTRAP_FOR_AGENTS.md).
 
 ## Build and test

@@ -1,5 +1,5 @@
 /**
- * gbrain's opt-in usage telemetry, client side (docs/guides/telemetry.md).
+ * gbrain's usage telemetry, client side (docs/guides/telemetry.md).
  *
  * Off unless the person answered yes. After an off answer, or with GBRAIN_TELEMETRY=off,
  * nothing here writes a file or opens a connection. Before any answer, setup
