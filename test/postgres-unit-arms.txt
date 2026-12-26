@@ -666,6 +666,7 @@ test/inline-worker-own-job-12400.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
+test/keep-ignored-files.serial.test.ts
 test/kept-long-page-search.test.ts
 test/kept-pages-back-again.test.ts
 test/kept-pages-by-order.test.ts
@@ -1471,6 +1472,7 @@ test/transcripts-chatgpt-voice-canvas-12715.test.ts
 test/transcripts-export-tool-results.test.ts
 test/transcripts-gemini-compression-13408.test.ts
 test/transcripts-gemini-legacy-resume-12640.test.ts
+test/transcripts-keep-emails-and-names.test.ts
 test/transcripts-openclaw-long-messages-13413.test.ts
 test/transcripts-reimport-keeps-additions.test.ts
 test/transcripts-resumed-session-pages-12714.test.ts

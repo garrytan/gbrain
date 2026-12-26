@@ -4030,6 +4030,7 @@
     "upload_protected_content": 1,
     "upload_too_many_parts": 1,
     "upstream": 1,
+    "upstream_blocked_local_files": 1,
     "upstream_diverged": 1,
     "upstream_rewritten": 1,
     "upstream_unknown": 1,
