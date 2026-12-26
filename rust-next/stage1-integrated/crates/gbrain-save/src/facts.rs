@@ -871,7 +871,7 @@ mod tests {
         let head = "| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|--|--|--|--|--|--|--|--|--|--|\n";
         let turned = "| claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | # |\n";
         let whole = format!(
-            "{begin}\n{head}| 1 | open | fact | 1.0 | world | low | | | | superseded by #2 |\n| 2 | secret | fact | 1.0 | private | low | | | | |\n{end}\n"
+            "{begin}\n{head}| 1 | open | fact | 1.0 | world | low | | | | superseded by #2 |\n| 2 | secret | fact | 1.0 | private | low | | | | |\n| 12 | open | fact | 1.0 | world | low | | | a\\|\n{end}\n"
         );
         let other = format!(
             "{begin}\n{turned}| open | fact | 1.0 | world | low | | | ü | superseded by #999 | 7 |\n| secret | fact | 1.0 | private | low | | | | | 8 |\n{end}\n"
