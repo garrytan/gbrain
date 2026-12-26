@@ -283,7 +283,8 @@ export function sendGuardStatus(opts: { statePath: string; home: string; loader:
 /** One human line per agent for gbrain setup openclaw --status. */
 export function describeSendGuardStatus(s: SendGuardStatus): string[] {
   const lines = [`send guard list v${s.send_guard_list.version} (sha256 ${s.send_guard_list.digest.slice(0, 12)}), plugin code ${s.plugin.installed_code_version ?? 'not installed'} installed, ${s.plugin.running_code_version ?? 'no turn logged'} running (enforces from ${s.plugin.send_guard_min_code_version})`];
-  if (!s.agents.length) lines.push('no OpenClaw agent has a send guard recorded; every agent is off');
+  if (!s.agents.length && s.optin === 'unreadable') lines.push('the send guard opt-in record is unreadable and agent IDs are unknown; the fallback is ask for every agent');
+  else if (!s.agents.length) lines.push('no OpenClaw agent has a send guard recorded; every agent is off');
   for (const a of s.agents) {
     const allow = a.send_guard_allow.length ? `; scheduled runs may use ${a.send_guard_allow.join(', ')}` : '';
     const why = a.effective_reason ? ` (${a.effective_reason})` : '';
