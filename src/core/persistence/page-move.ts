@@ -48,7 +48,7 @@ import { liveFileDrift } from './drift-conflicts.ts';
 import { ignoredTarget, privacyClassOf } from './git-declared.ts';
 import { admitWriteInTransaction, getWriteRequest } from './journal.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
-import type { WriteAuthority, WriteRequest } from './model.ts';
+import { TERMINAL_STATES, type WriteAuthority, type WriteRequest } from './model.ts';
 import { bindOrigin } from './origin-guard.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { moveCounts, rehomeRows, sharedSecret, targetLeftovers, type MoveCounts, type MoveKeys } from './page-move-rows.ts';
@@ -94,6 +94,8 @@ export interface MovePlan {
   blocked: MoveBlock[];
   /** Pages of an earlier run that already are in the target. */
   already_moved: string[];
+  /** Moves an earlier run started and didn't finish, killed halfway or still waiting for the writer. The same request is finished, never a second one made. */
+  unfinished: Array<{ slug: string; request_id: string; private: boolean }>;
   /** Files of pages already moved that an earlier run could not remove, unchanged since. */
   old_files: Array<{ slug: string } & OldFile>;
   hash: string;
@@ -182,6 +184,13 @@ function inMoveOrder(pages: readonly MovePlanPage[]): MovePlanPage[] {
   return [...ordered];
 }
 
+/** The moves of these pages between the two sources that were accepted and have no result yet. */
+async function unfinishedMoves(engine: BrainEngine, from: string, to: string, slugs: readonly string[]): Promise<Map<string, WriteRequest>> {
+  const rows = await engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests WHERE state <> ALL($5::text[]) AND source_id=$1 AND slug=ANY($2::text[]) AND intent->>'kind'=$3 AND intent->'from'->>'source_id'=$4 ORDER BY sequence`,
+    [to, [...slugs], PAGE_MOVE_INTENT, from, [...TERMINAL_STATES]]);
+  return new Map(rows.map(row => [row.slug, row]));
+}
+
 async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, slug: string, madeFrom: string | null, open: boolean): Promise<MovePlanPage | MoveBlock | 'already_moved'> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: from.id });
   const there = await engine.readPageSnapshot(slug, { sourceId: to.id, includeDeleted: true });
@@ -238,8 +247,16 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
     'gbrain sources writer activate --dry-run shows what turning them on does. Nothing was moved.');
   assertMovable(from, 'from'); assertMovable(to, 'to');
   for (const source of [from, to]) if (await sourceMirrorReadOnly(engine, source.id)) throw opError('invalid_params', `Source ${source.id} is a read-only copy of another repository.`, 'GBrain writes and removes no files there. Nothing was moved.');
-  const plan: Omit<MovePlan, 'hash'> = { from: from.id, to: to.id, open: input.open === true, pages: [], blocked: [], already_moved: [], old_files: [] };
+  const plan: Omit<MovePlan, 'hash'> = { from: from.id, to: to.id, open: input.open === true, pages: [], blocked: [], already_moved: [], unfinished: [], old_files: [] };
+  const unfinished = await unfinishedMoves(engine, from.id, to.id, slugs);
   const add = async (slug: string, madeFrom: string | null) => {
+    const started = unfinished.get(slug);
+    if (started) {
+      const page = (await engine.readPageSnapshot(slug, { sourceId: from.id }))?.page;
+      const marked = page ? await withoutCallerAccess(() => privacyClassOf(engine, from.id, { id: Number(page.id), slug, type: page.type, frontmatter: page.frontmatter })) !== null : true;
+      plan.unfinished.push({ slug, request_id: started.request_id, private: marked });
+      return false;
+    }
     const entry = await planPage(engine, from, to, slug, madeFrom, plan.open);
     if (entry === 'already_moved') { plan.already_moved.push(slug); plan.old_files.push(...await leftFile(engine, from, to, slug)); }
     else if ('code' in entry) plan.blocked.push(entry);
@@ -248,6 +265,7 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
   };
   for (const slug of slugs) {
     // A run that stopped after the page left what was made from it behind, so those are looked for again.
+    // One whose move is unfinished gets them on the next run: they follow a page that has arrived.
     if (!await add(slug, null) && !plan.already_moved.includes(slug)) continue;
     for (const child of await madeOnlyFrom(engine, from.id, to.id, slug)) if (!slugs.includes(child)) await add(child, slug);
   }
@@ -268,6 +286,22 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan, onPage:
   const outcomes: MoveOutcome[] = [];
   const failed = (page: MovePlanPage, error: unknown, requestId: string | null = null): MoveOutcome => ({ slug: page.slug, status: 'failed', request_id: requestId, new_path: null, git_state: null,
     code: typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'error', why: error instanceof Error ? error.message : String(error) });
+  const started = await unfinishedMoves(engine, plan.from, plan.to, plan.unfinished.map(move => move.slug));
+  for (const { slug, request_id } of plan.unfinished) {
+    const outcome = { slug, status: 'moved' as const, request_id, new_path: null, git_state: null };
+    try {
+      const row = started.get(slug) ?? null, intent = row?.intent as unknown as MoveIntent | undefined;
+      if (!row || !intent || row.request_id !== request_id) throw opError('changed_since_preview', `The unfinished move of ${slug} got its result since the preview.`, 'Look at a new preview.');
+      const target = await maintenancePreflight(engine, plan.to, undefined, { requireOwner: row.worktree_id !== null });
+      const source = await maintenancePreflight(engine, plan.from, undefined, { requireOwner: intent.cleanup !== null });
+      if (!target || !source) throw opError('owner_unavailable', 'One of the two sources has no writer on this host.', `gbrain sources writer status --source ${plan.from} --json`);
+      const receipt = await ifSettled(awaitExistingMaintenanceRequest(engine, target, row));
+      outcomes.push(receipt?.state === 'committed' ? await settleCleanup(engine, source, intent, { ...outcome, new_path: intent.path, git_state: ((receipt.persistence as { git_state?: string } | undefined)?.git_state) ?? null }) : { ...outcome, status: 'pending' });
+    } catch (error) {
+      outcomes.push({ ...outcome, status: 'failed', code: (error as OperationError).code ?? 'error', why: error instanceof Error ? error.message : String(error) });
+    }
+    onPage(slug);
+  }
   for (const file of plan.old_files) {
     const requestId = randomUUID(), done = { slug: file.slug, request_id: requestId, new_path: file.path, git_state: null };
     try {

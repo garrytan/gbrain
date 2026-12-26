@@ -12,8 +12,12 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
+import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql, extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { privacyPartSql } from '../search/private-visibility.ts';
 import { resealPageOriginals } from '../secret-store/store.ts';
+import { claimContextFacts, closeDoubtfulFacts } from './context-facts.ts';
+import { LIMITED_SQL } from './kept-pages.ts';
+import { followRename } from './moved-on.ts';
 
 /** `opens`: the page leaves someone's private source and is opened on purpose. */
 export interface MoveKeys { from: string; to: string; from_incarnation: string; to_incarnation: string; slug: string; page_id: number; opens: boolean }
@@ -29,11 +33,14 @@ function bind(sql: string, keys: MoveKeys): [string, unknown[]] {
   return [text, params];
 }
 
+/** GBrain read the fact out of a page other than this one, and it is filed on none. */
+const fromAnotherPageSql = (f: string) => `(${f}.source IN (${PAGE_EXTRACTION_SOURCE_LIST.map(source => `'${source}'`).join(', ')}) AND COALESCE(${contextHeadSql(f)}, '') NOT IN ('', :slug))`;
 /**
- * A fact that lives on the page: written in its facts table, or saved about it with no page of its own. A page that is
- * opened on purpose takes only the first kind: opening a page says nothing about what the private source remembers besides it.
+ * A fact that lives on the page: written in its facts table, read out of its text, or saved about it with no page of its
+ * own. A page that is opened on purpose doesn't take the last kind: opening a page says nothing about what the private
+ * source remembers besides it.
  */
-const ownFactSql = (f: string, opens: boolean, source = ':from') => `(${f}.source_id = ${source} AND (${f}.source_markdown_slug = :slug${opens ? '' : ` OR (${f}.source_markdown_slug IS NULL AND ${f}.entity_slug = :slug)`}))`;
+const ownFactSql = (f: string, opens: boolean, source = ':from') => `(${f}.source_id = ${source} AND (${f}.source_markdown_slug = :slug OR ${extractedFromPageSql(f, ':slug')}${opens ? '' : ` OR (${f}.source_markdown_slug IS NULL AND ${f}.entity_slug = :slug AND NOT COALESCE(${fromAnotherPageSql(f)}, false))`}))`;
 /** A fact that names the page, by its slug or as the bare name `recall` reads as that page. */
 const aboutSql = (f: string) => `${f}.source_id = :from AND (${f}.entity_slug = :slug OR (:slug IN (${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${f}.entity_slug`).join(', ')}) AND strpos(${f}.entity_slug, '/') = 0))`;
 /** What another page, or the private source itself, holds about this page: it stays. */
@@ -104,6 +111,7 @@ export const STAYS: Readonly<Record<string, string>> = {
   page_write_guards: 'a lock row',
   persistence_requests: 'receipts of the old source',
   persistence_effects: 'receipts of the old source',
+  kept_pages: 'the owner\'s copies of deleted pages; a purge finds them by the page\'s number in any source',
   guest_marks: 'only pages of guest sources, which do not move',
   guest_promotions: 'only pages of guest sources, which do not move',
   ingest_applied_captures: 'which capture was already saved; its receipt',
@@ -124,7 +132,7 @@ export const movedTables = (): string[] => [...new Set([...moves(false), ...copi
 
 /** Rows left in the target under this page's name (a purged page's, for example) that the move would mix with its own. */
 export async function targetLeftovers(exec: Exec, keys: MoveKeys): Promise<string[]> {
-  const rows = await exec.executeRaw<{ what: string }>(...bind(`SELECT 'facts' AS what WHERE EXISTS (SELECT 1 FROM facts f WHERE f.source_id = :to AND f.source_markdown_slug = :slug)
+  const rows = await exec.executeRaw<{ what: string }>(...bind(`SELECT 'facts' AS what WHERE EXISTS (SELECT 1 FROM facts f WHERE f.source_id = :to AND (f.source_markdown_slug = :slug OR ${extractedFromPageSql('f', ':slug')}))
     UNION ALL SELECT 'generated notes' WHERE EXISTS (SELECT 1 FROM derived_generations g WHERE g.source_id = :to AND g.owner_key = ANY(${GENERATION_KEYS}))
     UNION ALL SELECT 'proposed takes' WHERE EXISTS (SELECT 1 FROM take_proposals p WHERE p.source_id = :to AND p.page_slug = :slug)
     UNION ALL SELECT 'aliases' WHERE EXISTS (SELECT 1 FROM page_aliases a WHERE a.source_id = :to AND a.slug = :slug)`, keys));
@@ -145,6 +153,13 @@ export async function moveCounts(exec: Exec, keys: MoveKeys): Promise<MoveCounts
  */
 export async function rehomeRows(tx: BrainEngine, keys: MoveKeys): Promise<{ facts: number[] }> {
   const run = (sql: string) => tx.executeRaw<Record<string, unknown>>(...bind(sql, keys));
+  // Facts read out of the page under a name it had before take the present one and go along; where that can't be told, they stay and close.
+  await claimContextFacts(tx, keys.from, [keys.slug]);
+  await closeDoubtfulFacts(tx, [keys.page_id]);
+  // The target doesn't have the page such a fact is about, so if that one is hidden the fact needs a mark of its own.
+  await run(`UPDATE facts t SET visibility = 'private' WHERE ${ownFactSql('t', keys.opens)} AND t.source_markdown_slug IS NULL AND t.visibility = 'world'
+    AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = :from AND p.id <> :page_id AND (NOT ${privacyPartSql('p')} OR ${LIMITED_SQL})
+      AND (p.slug = t.entity_slug OR (strpos(t.entity_slug, '/') = 0 AND p.slug IN (${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || t.entity_slug`).join(', ')}))))`);
   // A fact is hidden while the page it is about is private in the fact's own source. With the page gone, only its own mark hides it.
   const [page] = await run(`SELECT NOT ${privacyPartSql('p')} AS hidden FROM pages p WHERE p.id = :page_id`);
   if (page!.hidden === true) await run(`UPDATE facts t SET visibility = 'private' WHERE ${foreignFactSql('t', keys.opens)} AND t.visibility = 'world'`);
@@ -163,6 +178,7 @@ export async function rehomeRows(tx: BrainEngine, keys: MoveKeys): Promise<{ fac
     if (table === 'facts') facts = rows.map(row => Number(row.id));
   }
   await run('UPDATE open_loops t SET counterparty_source_id = :to WHERE t.counterparty_source_id = :from AND t.counterparty_slug = :slug');
+  await followRename(tx, keys.page_id);
   // A sealed original goes along when only this page refers to it; the plan refuses a page that shares one (sharedSecret).
   await resealPageOriginals(tx, keys.page_id, keys.to);
   return { facts };

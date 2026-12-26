@@ -62,7 +62,7 @@ import { persistenceConsumerConfig } from '../persistence/service.ts';
 import { CONSUMER_LIVE_MS, RESIDENT_CONSUMER_KINDS } from '../persistence/consumer-heartbeat.ts';
 import { PENDING_WRITE_EXIT_CODE, PURGE_UNPROVEN_EXIT_CODE } from '../exit-codes.ts';
 import { describePlaces, readPurgeCheck, savePurgeCheck, SEARCH_DID_NOT_FINISH, searchPurgePlaces, shownName, unchecked, withKept, type PlaceSearch, type PurgePlace } from './purge-places.ts';
-import { keptOfPagesSql } from '../persistence/moved-on.ts';
+import { keptAnywhereSql } from '../persistence/moved-on.ts';
 
 function isPostgresEngine(engine: BrainEngine): boolean {
   const kind = engine.kind;
@@ -733,7 +733,7 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   await keyed('pages', 'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [src, slug]);
   if (context) for (const table of ['content_chunks', 'page_versions', 'takes', 'timeline_entries']) await keyed(table, `SELECT 1 FROM ${table} WHERE page_id=$1`, [context.pageId]);
   await keyed('facts', 'SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [src, slug]);
-  await keyed('kept_pages', `SELECT 1 FROM kept_pages k WHERE k.source_id=$1 AND ${keptOfPagesSql('k', '$2::text[]', '$3::bigint[]')}`, [src, [slug], context ? [context.pageId] : []]);
+  await keyed('kept_pages', `SELECT 1 FROM kept_pages k WHERE ${keptAnywhereSql('k', '$1', '$2::text[]', '$3::bigint[]')}`, [src, [slug], context ? [context.pageId] : []]);
   await keyed('kept_page_rows', `SELECT 1 ${KEPT_FROM_PAGES_SQL}`, keptFromPagesParams(src, [slug], context ? [context.pageId] : []));
   for (const table of ['take_proposals', 'open_loops']) await keyed(table, `SELECT 1 FROM ${table} WHERE source_id=$1 AND page_slug=$2`, [src, slug]);
   await keyed('core_edit_notices', 'SELECT 1 FROM core_edit_notices WHERE source_id=$1 AND slug=$2', [src, slug]);

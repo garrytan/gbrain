@@ -41,7 +41,7 @@ export function parseMoveArgs(args: readonly string[]): MoveArgs {
 
 const command = (a: MoveArgs) => ['gbrain', 'pages', 'move', ...a.slugs, '--from', a.from, '--to', a.to, ...(a.open ? ['--open'] : [])];
 const historyNote = (from: string) => `The commits of ${from} so far still hold these texts, and so does every copy of that repository.`;
-const movable = (plan: MovePlan): boolean => plan.pages.length + plan.old_files.length > 0;
+const movable = (plan: MovePlan): boolean => plan.pages.length + plan.unfinished.length + plan.old_files.length > 0;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function describePlan(plan: MovePlan, args: MoveArgs): string {
@@ -56,9 +56,10 @@ function describePlan(plan: MovePlan, args: MoveArgs): string {
     if (page.counts.loops_kept) lines.push(`    ${plural(page.counts.loops_kept, 'open loop')} already in ${plan.to} stay as they are`);
   }
   if (plan.blocked.length) lines.push(`Can't move ${plural(plan.blocked.length, 'page')}:`, ...plan.blocked.map(b => `  ${b.slug}: ${b.why} ${b.fix}`));
+  if (plan.unfinished.length) lines.push(`Would finish the move an earlier run started: ${plan.unfinished.map(move => move.slug).join(', ')}. Run this once more afterwards for what was made from ${plan.unfinished.length === 1 ? 'it' : 'them'}.`);
   if (plan.already_moved.length) lines.push(`Already in ${plan.to}: ${plan.already_moved.join(', ')}`);
   if (plan.old_files.length) lines.push(`Would remove from ${plan.from} the old copies of pages already in ${plan.to}: ${plan.old_files.map(file => file.path).join(', ')}`);
-  if (movable(plan)) lines.push(historyNote(plan.from), `To ${plan.pages.length ? 'move them' : 'remove it'}: ${shellQuote([...command(args), '--apply', '--expect', plan.hash])}`);
+  if (movable(plan)) lines.push(historyNote(plan.from), `To ${plan.pages.length ? 'move them' : plan.unfinished.length ? 'finish it' : 'remove it'}: ${shellQuote([...command(args), '--apply', '--expect', plan.hash])}`);
   return lines.join('\n');
 }
 
@@ -82,9 +83,9 @@ export async function runPagesMove(engine: BrainEngine, args: string[]): Promise
     }
     if (parsed.expect !== plan.hash) throw opError('preview_changed', 'The pages changed since that preview.', `Look at a new one: ${shellQuote(command(parsed))}. Nothing was moved.`);
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
-    progress.start('pages.move', plan.pages.length + plan.old_files.length);
+    progress.start('pages.move', plan.pages.length + plan.unfinished.length + plan.old_files.length);
     const outcomes = await applyPageMove(engine, plan, slug => progress.tick(1, slug)).finally(() => progress.finish());
-    const moved = plan.pages.filter(page => outcomes.some(o => o.slug === page.slug && o.status.startsWith('moved')));
+    const moved = [...plan.unfinished, ...plan.pages].filter(page => outcomes.some(o => o.slug === page.slug && o.status.startsWith('moved')));
     // A page that was open goes back open; one that was private carries its own mark by now. A run that only removed old files has nothing to undo.
     const undo = moved.length ? ['gbrain', 'pages', 'move', ...moved.map(page => page.slug), '--from', plan.to, '--to', plan.from, ...(moved.some(page => !page.private) ? ['--open'] : [])] : null;
     if (json) console.log(JSON.stringify({ status: outcomes.every(o => o.status === 'moved') ? 'moved' : 'partial', from: plan.from, to: plan.to, pages: outcomes, blocked: plan.blocked, history_kept: plan.from, undo }));
