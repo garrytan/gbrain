@@ -602,6 +602,7 @@
     "pattern_claims_pending",
     "patterns_min_interval",
     "payload_too_large",
+    "payments_not_ready",
     "peer_refused",
     "pending_import_expired",
     "pending_verify",

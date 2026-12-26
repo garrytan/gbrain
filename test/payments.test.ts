@@ -152,6 +152,12 @@ test('reads amounts as shops write them', () => {
   for (const bad of ['0', '-5', '19.999', '1,000', '$5', '1e3', '']) expect(readTotal(bad, 'USD'), bad).toBeNull();
 });
 
+test('a page full of separators is read in one pass', () => {
+  const started = performance.now();
+  for (const text of ["1'".repeat(200_000), `$1${"'".repeat(200_000)}1`]) expect(amountsIn(text, currencyForm('USD'))).toEqual([]);
+  expect(performance.now() - started).toBeLessThan(2_000);
+});
+
 test('a checkout has to be https unless it is on this computer', () => {
   expect(checkoutUrl('https://shop.example/c')?.href).toBe('https://shop.example/c');
   expect(checkoutUrl('http://127.0.0.1:1/c')).not.toBeNull();
@@ -160,7 +166,7 @@ test('a checkout has to be https unless it is on this computer', () => {
 
 test('what the browser says is only taken in the program’s own words', () => {
   expect(readAnswer([{ type: 'text', text: 'Error: fill("4242424242424242") failed' }])).toEqual({ code: 'browser_failed', picture: null });
-  expect(readAnswer([{ type: 'text', text: 'noise\nGBRAIN_PAY {"code":"paid"}' }]).code).toBe('paid');
+  expect(readAnswer([{ type: 'text', text: 'noise\ngbrain-pay {"code":"paid"}' }]).code).toBe('paid');
 });
 
 test('an agent can only ask, sees only its own purchases, and hears what is missing', async () => {

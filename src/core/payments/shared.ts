@@ -46,11 +46,14 @@ export const isTestCard = (number: string): boolean => TEST_CARDS.includes(numbe
 /** How a currency is written on a page: the signs that mean it and its number of decimals. */
 export interface CurrencyForm { code: string; signs: string[]; decimals: number }
 
-const NUMBER = "\\d[\\d.,'\\u2019\\u00a0\\u202f]*";
+const NUMBER = /\d[\d.,'\u2019\u00a0\u202f]*/g;
+const SEPARATORS = ".,'\u2019\u00a0\u202f";
 
 /** A written number in the currency's smallest unit, or null when it can't be read for certain. */
 function minorUnits(written: string, decimals: number): number | null {
-  const text = written.replace(/[.,'\u2019\u00a0\u202f]+$/, '');
+  let end = written.length;
+  while (SEPARATORS.includes(written[end - 1]!)) end--;
+  const text = written.slice(0, end);
   const last = Math.max(text.lastIndexOf('.'), text.lastIndexOf(','));
   const after = last < 0 ? '' : text.slice(last + 1);
   const hasDecimals = decimals > 0 && after.length === decimals;
@@ -63,10 +66,16 @@ function minorUnits(written: string, decimals: number): number | null {
 
 /** Every amount in this currency that the text shows. A sign with other letters before it, as in CA$, is another currency. */
 export function amountsIn(text: string, form: CurrencyForm): number[] {
-  const escaped = [...form.signs, form.code].sort((a, b) => b.length - a.length).map(sign => sign.replace(/[$.*+?^{}()|[\]\\]/g, '\\$&')).join('|');
+  const signs = [...form.signs, form.code];
+  const signEndsAt = (end: number): boolean => signs.some(sign => text.endsWith(sign, end) && !/[A-Za-z]/.test(text[end - sign.length - 1] ?? ''));
+  const signStartsAt = (start: number): boolean => signs.some(sign => text.startsWith(sign, start) && !/[A-Za-z\d]/.test(text[start + sign.length] ?? ''));
   const found: number[] = [];
-  const add = (written: string): void => { const value = minorUnits(written, form.decimals); if (value !== null) found.push(value); };
-  for (const match of text.matchAll(new RegExp(`(?<![A-Za-z])(?:${escaped})\\s?(${NUMBER})`, 'g'))) add(match[1]!);
-  for (const match of text.matchAll(new RegExp(`(?<![\\d.,])(${NUMBER})\\s?(?:${escaped})(?![A-Za-z\\d])`, 'g'))) add(match[1]!);
+  for (const { 0: written, index } of text.matchAll(NUMBER)) {
+    const end = index + written.length;
+    const before = signEndsAt(index) || (/\s/.test(text[index - 1] ?? '') && signEndsAt(index - 1));
+    const behind = !/[.,]/.test(text[index - 1] ?? '') && (signStartsAt(end) || (/\s/.test(text[end] ?? '') && signStartsAt(end + 1)));
+    const value = before || behind ? minorUnits(written, form.decimals) : null;
+    if (value !== null) found.push(value);
+  }
   return found;
 }
