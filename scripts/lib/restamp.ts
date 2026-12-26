@@ -1,7 +1,7 @@
 /**
  * Pure helpers for `bun run release:restamp` (scripts/release-restamp.ts):
  * version arithmetic, CHANGELOG entry capture and re-insertion, version-stamp
- * rewriters for the CLAUDE.md "Version locations" table, schema-migration
+ * rewriters for the docs/RELEASING.md "Version locations" table, schema-migration
  * renumbering with a payload identity check, the leftover-reference scan, and
  * version-only merge-conflict hunk resolution. No git, no filesystem, no
  * database: the CLI owns every side effect.
@@ -28,7 +28,7 @@ export function nextPatchVersion(masterVersion: string): string {
   if (!m) {
     fail(`master's VERSION "${masterVersion.trim()}" is not MAJOR.MINOR.PATCH.MICRO`,
       'restamp derives the branch version from master\'s VERSION file.',
-      'fix VERSION on master first (CLAUDE.md "Version locations"), then rerun: bun run release:restamp');
+      'fix VERSION on master first (docs/RELEASING.md "Version locations"), then rerun: bun run release:restamp');
   }
   return `${m[1]}.${m[2]}.${Number(m[3]) + 1}.0`;
 }
@@ -137,7 +137,7 @@ function jsonVersionStamp(file: string): Stamp {
 const RUNBOOK_STAMP = /<!-- gbrain-runbook-stamp: ([^ ]+) -->/;
 
 /**
- * Hand-maintained rows of the CLAUDE.md "Version locations" Required table
+ * Hand-maintained rows of the docs/RELEASING.md "Version locations" Required table
  * (CHANGELOG.md, TODOS.md and the generated template repo are handled by the
  * CLI). test/scripts/release-restamp.test.ts fails when the table names a file
  * restamp does not cover.
@@ -162,7 +162,7 @@ export const STAMPS: Stamp[] = [
   },
 ];
 
-/** Files restamp keeps in step beyond STAMPS (named so the coverage test can match the CLAUDE.md table). */
+/** Files restamp keeps in step beyond STAMPS (named so the coverage test can match the docs/RELEASING.md table). */
 export const OTHER_STAMPED_FILES = ['CHANGELOG.md', 'TODOS.md', 'templates/bootstrap/template-repo/'];
 
 /** The BEHAVIOR_CHANGES registry whose since: 'TBD' rows restamp gives the new version. */

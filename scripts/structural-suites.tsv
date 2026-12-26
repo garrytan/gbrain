@@ -62,9 +62,8 @@ test/brain-score-breakdown.test.ts	linkable scope — archive pages do not drag 
 test/brainstorm-timeout.test.ts	orchestrator entry-point wrap (CV11 single-point classification)	2	bun-file
 test/budget/no-pricing-registration.test.ts	explicit cap + unpriced model: refused with lookup-and-register guidance	3	readFileSync
 test/budget/no-pricing-registration.test.ts	trust boundary: a remote caller cannot register a price	3	readFileSync
-test/build-llms.test.ts	CLAUDE.md restructure content contracts	10	readFileSync
 test/build-llms.test.ts	INSTALL_FOR_AGENTS.md install-canary markers	2	readFileSync
-test/build-llms.test.ts	build-llms generator	7	readFileSync
+test/build-llms.test.ts	bundle contents and root doc contracts	7	readFileSync
 test/bun-start-flags.test.ts	a compiled gbrain	1	readFileSync
 test/canonical-writer-inventory.test.ts	(file-level)	4	readFileSync
 test/chat-key-plane.test.ts	#3944 both planner surfaces share the helper (source guard)	2	readFileSync,source-surface-helper
@@ -129,7 +128,6 @@ test/cycle-patterns.test.ts	patterns private-queue keepalive wiring	1	readFileSy
 test/cycle-phase-deadline-drift.test.ts	propose_takes deadline < job timeout (#4168)	4	readFileSync
 test/cycle/nightly-probe-routes.test.ts	resolveNightlyProbeModelRoutes	6	source-surface-helper
 test/cycle/nightly-probe-routes.test.ts	resolveNightlyProbeModelRoutesForDaemon (autopilot step dep)	3	source-surface-helper
-test/deletion-inventory.test.ts	deletion inventory	3	readFileSync
 test/derived-state-maintainers-7637.test.ts	owner behaviour is unchanged	6	readFileSync
 test/destructive-guard.test.ts	FK-RESTRICT lifecycle (clientsReferencingSource + purge skip)	9	readFileSync
 test/destructive-guard.test.ts	assessDestructiveImpact	5	readFileSync

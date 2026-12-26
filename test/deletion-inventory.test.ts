@@ -3,10 +3,8 @@
  * column. A migration that adds a text, JSON, bytes, array, lexeme or vector
  * column to any table fails here until the column is listed (and its table
  * classified as swept, retained_inactive or out_of_scope with a reason).
- * Also pins the docs promise: AGENTS.md still says never promise physical erasure.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { DELETION_INVENTORY, DELETION_INVENTORY_BY_TABLE } from '../src/core/deletion-inventory.ts';
 
@@ -42,9 +40,5 @@ describe('deletion inventory', () => {
     for (const table of ['facts', 'takes', 'pages', 'content_chunks', 'page_versions', 'persistence_requests']) {
       expect(DELETION_INVENTORY_BY_TABLE.get(table)?.class).toBe('swept');
     }
-  });
-
-  test('AGENTS.md still says never promise physical erasure', () => {
-    expect(readFileSync(new URL('../AGENTS.md', import.meta.url), 'utf8')).toMatch(/never promise physical erasure/i);
   });
 });
