@@ -2381,7 +2381,13 @@ once to an instant the preview and apply carry), `--key <owner>`
   added are versioned and retired (`retired_by: generation-restore`). A key with
   an atom edited since, or one whose preimage is missing (segmented, too large,
   or purged), is refused whole and listed `refused`; the apply exits incomplete
-  and nothing of that key changes.
+  and nothing of that key changes. The preview names what comes back and what
+  would end. With `--since` (the command doctor `generation_retirements`
+  prints) it lists only keys that lost something: a key whose last change only
+  added items is left alone, and so is one a restore already answered, so a
+  second run finds nothing. The dream summary, think synthesis, drift report and
+  consolidation kinds never retire an item, so for them `--since` lists what was
+  overwritten.
 - `--mode release-held` publishes a held result once: `shrunk`, `valve` and
   `attempts_exhausted` when a retained proposal and live origin page exist,
   `oversize` after `generations.max_items` was raised. `no_proof`,
@@ -2431,7 +2437,20 @@ before running the apply. Managed brains keep their coordinator path for now.
 
 Facts and takes fences, consolidation chains and extracted facts publish the
 same way (`--kind fact_fence`, `take_fence`, `consolidation`,
-`extracted_facts`; key `page:<slug>` for a fence). A fence restore writes the
+`extracted_facts`; key `page:<slug>` for a fence).
+
+For the facts and takes tables, `--since` brings back only the lost rows. It
+adds them to the table as it is now and never ends a row, so facts saved since,
+also the ones `remember` saved between two edits, stay. Not restored: a row
+whose claim is on the page again, a withdrawn, purged, superseded or removed
+one, and a row reworded in place. Reworded rows are counted (`reworded`). GBrain
+can't tell a row you deleted on purpose from one that got lost, so read the
+names in the preview before you apply; `--since 30d --key page:<slug>` restores
+the lost rows of one page. A restored row gets no more trust than it had; a
+take, whose earlier trust is in no record, comes back at the lowest tier.
+
+`--key`, `--generation` and `--run` without `--since` undo a page's last table
+change whole: rows it added end, named in the preview. That restore writes the
 earlier fence block into the page as it is now, through a guarded page write
 that leaves the rest of the page alone; it works on managed brains too, and a
 fence edited since is refused. A consolidation restore reopens the chain's

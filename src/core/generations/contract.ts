@@ -37,6 +37,8 @@ export interface GenerationAdapter<C = unknown> {
   modelProduced: boolean;
   /** The result is a ranked cut: every item carries a distinct `order`, and a tie (or a missing rank) holds the result (`tie`). */
   strictOrder?: boolean;
+  /** It only ever changes its items in place and never retires one, so what a period can bring back is what it overwrote. */
+  replacesOnly?: boolean;
   /** A canonical fence kind (generations/fence.ts): it publishes through `publishFenceGeneration` and restores by transplanting the fence. */
   fence?: 'facts' | 'takes';
   /**
