@@ -84,7 +84,7 @@ import { isHumanStderr, isInteractive } from '../interaction.ts';
 import { directiveBlock } from '../agent-markers.ts';
 import {
   computeRunId,
-  loadCheckpoint,
+  loadResumeCheckpoint,
   saveCheckpoint,
   isCheckpointFresh,
   clearCheckpoint,
@@ -746,13 +746,15 @@ async function _runBrainstormInner(
     stderr(`[${profile.label}] WARN: question embedding failed (${msg}); distance scores will be neutral.\n`);
   }
 
-  // hybridSearch for close-set. Limit to profile.k_close. Source-scoped.
+  const prevCheckpoint = loadResumeCheckpoint(opts.resumeRunId);
+  const savedSlug = prevCheckpoint?.idea_slug;
   let closeResults = await hybridSearch(engine, opts.question, {
     ...INTERNAL_BREADTH_SEARCH_OPTS,
     ...LITERAL_QUERY_OPERATORS,
     limit: profile.k_close,
     sourceId: opts.sourceId,
     sourceIds: opts.sourceIds,
+    exclude_slugs: savedSlug ? [savedSlug] : undefined,
   });
   // Defensive: dedup by slug.
   const seen = new Set<string>();
@@ -773,6 +775,7 @@ async function _runBrainstormInner(
   }));
 
   // ---- Phase 2: domain-bank fetch ----
+  const corpusSeed = prevCheckpoint?.far_sample?.corpus_seed ?? Math.random();
   const farResult = await fetchFar(engine, {
     m: profile.m_far,
     closeSet,
@@ -780,8 +783,9 @@ async function _runBrainstormInner(
     staleBias: profile.stale_bias,
     sourceId: opts.sourceId,
     sourceIds: opts.sourceIds,
-    // Cap the prefix-stratified far set. Defaults to max(m * 4, 50) inside
-    // fetchFar; we forward the CLI flag when set.
+    prefixListOverride: prevCheckpoint?.far_sample?.prefixes,
+    corpusSeed,
+    excludeSlug: savedSlug,
     maxFarSet: opts.maxFarSet,
   });
   if (farResult.short_of_target) {
@@ -836,19 +840,13 @@ async function _runBrainstormInner(
   }
 
   // ---- TX3/TX4/A5: checkpoint + --resume wiring ----
-  //
-  // run_id is derived from the inputs (question + profile + sorted slug arrays
-  // — A5 amended, no embedding bits). When opts.resumeRunId is set we load
-  // the matching checkpoint and skip already-completed crosses; when it's
-  // unset we still WRITE a checkpoint every N successful crosses so the
-  // user has a recovery path on a future crash.
+  // Verify the pages returned by scoped retrieval before reusing any banked ideas.
   const closeSlugsAll = closesForCross.map((c) => c.slug);
   const farSlugsAll = farResult.pages.map((p) => p.slug);
   const runId = computeRunId(opts.question, profile.label, closeSlugsAll, farSlugsAll);
   const crossKey = (cross: Cross): string => `${cross.close.slug}__${cross.far.slug}`;
   const completedFromDisk = new Map<string, CheckpointCross>(); // crossKey → ideas-from-disk
 
-  let prevCheckpoint: BrainstormCheckpoint | null = null;
   if (opts.resumeRunId) {
     if (opts.resumeRunId !== runId) {
       throw new Error(
@@ -862,7 +860,6 @@ async function _runBrainstormInner(
           `Pass --force-resume to override, or run without --resume to start fresh.`,
       );
     }
-    prevCheckpoint = loadCheckpoint(opts.resumeRunId);
     if (!prevCheckpoint) {
       throw new Error(
         `${profile.label}: --resume ${opts.resumeRunId}: no checkpoint found or schema mismatch. ` +
@@ -882,6 +879,10 @@ async function _runBrainstormInner(
     run_id: runId,
     question: opts.question,
     profile_label: profile.label,
+    far_sample: {
+      prefixes: farResult.pages.flatMap(p => p.source === 'prefix-stratified' && p.prefix ? [p.prefix] : []),
+      corpus_seed: corpusSeed,
+    },
     started_at: prevCheckpoint?.started_at ?? new Date().toISOString(),
     completed_crosses: prevCheckpoint?.completed_crosses.slice() ?? [],
     failed_crosses: prevCheckpoint?.failed_crosses.slice() ?? [],
