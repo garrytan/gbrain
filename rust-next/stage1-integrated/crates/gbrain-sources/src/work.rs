@@ -2,7 +2,7 @@
 
 use crate::{Inner, Push, Source, gone, itself, made_from, names};
 use gbrain_git::{Base, By, Bytes, Changed, File, InGit, Pushed, Remote, Save, hash};
-use gbrain_records::beside::{self, AllWaiting};
+use gbrain_records::beside::{self, AllWaiting, Held};
 use gbrain_records::date_and_time;
 use gbrain_records::files::{Head, OnDisk, Pages, Text, Went};
 use gbrain_records::rows::{Change, Saving};
@@ -431,11 +431,18 @@ impl Inner {
     fn keep(&self, mut it: Saving) -> Result<()> {
         let first = it.save.id.clone();
         for n in 2.. {
-            let Some(there) = self.known(&it.save.id)? else {
-                break;
+            // It answers to what was asked also without the files that a purge or a later save took out of it.
+            let is_it = |w: &beside::Waiting| {
+                let s = &w.saving;
+                w.held == it.undone.then_some(Held::Undone)
+                    && (&s.source, s.undone, &s.purges) == (&it.source, it.undone, &it.purges)
+                    && (&s.save.id, &s.save.files) == (&it.save.id, &it.save.files)
             };
-            if there.save.is_some() && there.asked == Some(it.save.asked()) {
+            if self.engine.look(|all| all.values().any(is_it)) {
                 return Ok(());
+            }
+            if self.known(&it.save.id)?.is_none() {
+                break;
             }
             it.save.id = format!("{first}-{n}");
         }

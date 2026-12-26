@@ -1174,3 +1174,53 @@ fn whoever_puts_a_page_back_twice_to_nearly_the_same_stops_nothing() {
     t.commits();
     assert_eq!(t.held("s").len(), held);
 }
+/// The copy answers to all that was asked for, also once a purge has taken a file out of it.
+#[test]
+fn what_a_purge_took_out_of_a_copy_is_kept_when_it_is_said_and_taken_out_again() {
+    let mut t = start("harms-copy-cut");
+    let head = |t: &Test| git(&t.repo(), &["rev-parse", "main"]).trim().to_string();
+    let before = head(&t);
+    t.put("s1", "a.md", Some("saved a\n"));
+    t.put("s2", "b.md", Some("saved b\n"));
+    t.commits();
+    let after = head(&t);
+    puts_back(&t, &before);
+    t.commits();
+    let p = t.newer("p1", "a.md", None);
+    t.purge("s", p, Value::Null, &|_| Ok(())).unwrap();
+    t.commits();
+    t.put("s3", "a.md", Some("saved a\n"));
+    t.commits();
+    git(&t.repo(), &["reset", "-q", "--hard", &after]);
+    t.commits();
+    puts_back(&t, &before);
+    for _ in 0..2 {
+        t.commits();
+        let held = t.held("s").into_iter();
+        let files: Vec<_> = held.flat_map(|k| k.save.unwrap().files).collect();
+        for text in ["saved a\n", "saved b\n"] {
+            assert!(files.iter().any(|f| f.bytes == Some(Bytes(text.into()))));
+        }
+        t.made_again();
+    }
+}
+/// Whoever may save in the one source can give his save any number, also the one that a purge in the other source gets.
+#[test]
+fn a_save_in_another_source_stops_no_purge() {
+    let (t, before, _) = two_in_one("harms-his-number");
+    puts_back(&t, &before);
+    both(&t);
+    let base = t.file("x", "notes.md").unwrap().base;
+    let p = save("p1", "notes.md", base, None);
+    t.purge("x", p, Value::Null, &|_| Ok(())).unwrap();
+    both(&t);
+    let after = git(&t.repo(), &["rev-parse", "main"]);
+    let whose = gbrain_git::hash(b"x");
+    let id = format!("purge-{}-{}-{}", &before[..16], &after[..16], &whose[..16]);
+    puts_back(&t, &before);
+    let his = save(&id, "notes.md", Base::Commit(before.clone()), None);
+    t.save("y", his, Value::Null, &|_| Ok(())).unwrap();
+    t.round("x").unwrap();
+    t.round("x").unwrap();
+    assert_eq!(t.in_git("x/notes.md"), None);
+}
