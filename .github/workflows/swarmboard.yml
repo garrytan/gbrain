@@ -1,0 +1,57 @@
+name: Swarmboard
+
+# Builds and tests `rust-next/swarmboard/`, a separate program: nothing else in the repository uses it.
+# Path-scoped so unrelated PRs never trigger it.
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'rust-next/swarmboard/**'
+      - '.github/workflows/swarmboard.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'rust-next/swarmboard/**'
+      - '.github/workflows/swarmboard.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swarmboard-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x86_64:
+    name: Swarmboard format, clippy and tests
+    # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust-next/swarmboard/rust-toolchain.toml")"
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          rustup default "$channel"
+      - name: Format
+        working-directory: rust-next/swarmboard
+        run: cargo fmt --check
+      - name: Clippy (-D warnings)
+        working-directory: rust-next/swarmboard
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests, with two agents at once and kill -9
+        working-directory: rust-next/swarmboard
+        run: cargo test --release --locked
