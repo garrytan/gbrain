@@ -1152,6 +1152,7 @@ test/purge-root-metafile-7613.test.ts
 test/purge-scrub-followups-9068.test.ts
 test/purge-slug-stores-9146.test.ts
 test/purge-sync-tombstone-hold-7130.test.ts
+test/purge-taken-back.test.ts
 test/purge-unmanaged-redacts-managed-journal.test.ts
 test/purge-unproven-automation.test.ts
 test/purge-with-and-without-server.test.ts

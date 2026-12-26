@@ -962,8 +962,9 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   const replays: ReplayRecord[] = [];
   const check = input.record && await checkRecord(tx, input.record);
   const named = check && [...check.damaged.map(d => d.request), ...check.lost.map(p => p.request), ...(input.lines ?? []).filter(l => l.kind === 'committed').map(l => l.request)];
-  // An original database that lacks a purge the record names is itself an older copy, and proves nothing about the record.
-  const original = Array.isArray(input.live) ? input.live : undefined, live = original && !named?.some(request => !request || !original.some(l => l.request === request)) ? original : undefined;
+  // An original database that lacks a purge the record names is itself an older copy, and proves nothing about the record. A current one also lacks
+  // a purge that was taken back, so with one in the record nothing tells the two apart.
+  const back = input.record?.taken_back, original = Array.isArray(input.live) ? input.live.filter(l => !back?.includes(l.request)) : undefined, live = original && !back && !named?.some(request => !request || !original.some(l => l.request === request)) ? original : undefined;
   const confirmed = check?.unmarked === true && input.confirmed === true && lacksOnlyMarker(input.record!);
   const short = !!check && !check.whole && !confirmed && !(live && !check.damaged.length);
   const record: PurgeReplayResult['record'] = short ? { state: 'incomplete', ...(check.damaged.length ? { damaged_lines: check.damaged.map(d => d.line), damaged_requests: check.damaged.flatMap(d => d.request_id ?? []) } : {}),
