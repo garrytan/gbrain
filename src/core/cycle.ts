@@ -2481,8 +2481,9 @@ async function runCycleUnscoped(
         phaseResults.push(xaSkip);
       } else {
         progress.start('cycle.extract_atoms');
-        const { runPhaseExtractAtomsStamped: runPhaseExtractAtoms } = await import('./cycle/extract-atoms-stamp.ts');
+        const { runCycleExtractAtoms } = await import('./cycle/extract-atoms-stamp.ts');
         const xaSourceId = cycleSourceId ?? 'default';
+        const needsSourceLock = needsLock && !dryRun && opts.sourceId === undefined;
         // v0.41.2.1 (D9 #5): union sync + synthesize affected slugs so the
         // incremental discovery path doesn't miss pages just-written by the
         // synthesize phase that ran earlier in the same cycle.
@@ -2493,11 +2494,9 @@ async function runCycleUnscoped(
                 ...(synthesizeWrittenSlugs ?? []),
               ]
             : undefined;
-        // #5833: a real signal (cycleSignal can be the raw duck-typed
-        // opts.signal) so a timeout or lock steal stops the phase at its next
-        // item instead of extracting on after the race below has returned.
+        // #5833: normalize duck-typed cycle signals so a timeout or lock steal stops extraction.
         const xaSignal = cycleSignal ? anyAbortSignal([cycleSignal]) : null;
-        const { result, duration_ms } = await racedTimePhase(() => runPhaseExtractAtoms(engine, {
+        const { result, duration_ms } = await racedTimePhase(() => runCycleExtractAtoms(engine, {
           brainDir: brainDir ?? undefined,
           sourceId: xaSourceId,
           dryRun,
@@ -2508,7 +2507,8 @@ async function runCycleUnscoped(
           // owns start/finish; phase only ticks).
           progress,
           signal: xaSignal?.signal,
-        }), 'extract_atoms').finally(() => xaSignal?.dispose());
+        }, needsSourceLock ? { id: cycleLockIdFor(xaSourceId), onLost: error => stolen?.abort(error) } : undefined),
+        'extract_atoms').finally(() => xaSignal?.dispose());
         result.duration_ms = duration_ms;
         phaseResults.push(result);
         progress.finish();

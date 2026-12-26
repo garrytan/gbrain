@@ -500,13 +500,7 @@ export function batchProviderFailureClass(halted: unknown, failures: ReadonlyArr
 // `ExtractAtomsDrainDeps.withLock`.
 
 export interface DrainForSourceOpts {
-  /**
-   * The RESOLVED source id, or `undefined` for the legacy unscoped cycle.
-   * `undefined` → `cycleLockIdFor(undefined)` = the bare `gbrain-cycle` lock the
-   * unscoped routine cycle holds; a real id → `gbrain-cycle:<id>`. Either way the
-   * drain and the routine cycle for THIS source genuinely contend (Codex #9).
-   * The extraction/backlog source is `sourceId ?? 'default'`.
-   */
+  /** The source to drain. Omitting it selects the default source and its cycle lock. */
   sourceId: string | undefined;
   /** Wallclock budget in seconds. */
   windowSeconds: number;
@@ -524,7 +518,7 @@ export interface DrainForSourceOpts {
 
 export async function runExtractAtomsDrainForSource(
   engine: BrainEngine,
-  opts: DrainForSourceOpts,
+  requested: DrainForSourceOpts,
 ): Promise<ExtractAtomsDrainResult> {
   const { withRefreshingLock } = await import('../db-lock.ts');
   const { countExtractAtomsBacklog } = await import('./extract-atoms.ts');
@@ -533,7 +527,7 @@ export async function runExtractAtomsDrainForSource(
 
   const { MaintenanceWriteWait } = await import('../persistence/maintenance-wait.ts');
 
-  const extractionSourceId = opts.sourceId ?? 'default';
+  const opts = { ...requested, sourceId: requested.sourceId ?? 'default' };
   const lockId = cycleLockIdFor(opts.sourceId);
   // #5856/#5854: one call is one attempt; its batches share one BudgetTracker
   // (the per-run cap holds for the whole attempt) and one publish wait.
@@ -544,7 +538,7 @@ export async function runExtractAtomsDrainForSource(
       withLock: (work) => withRefreshingLock(engine, lockId, (signal) => work(signal), { ttlMinutes: 5 }),
       runBatch: async ({ signal, stopSignal }) => {
         const r = await runPhaseExtractAtomsStamped(engine, {
-          sourceId: extractionSourceId,
+          sourceId: opts.sourceId,
           dryRun: false,
           brainDir: opts.brainDir,
           signal,
@@ -597,7 +591,7 @@ export async function runExtractAtomsDrainForSource(
           batchPending: Number(d.model_batch_pending ?? 0),
         };
       },
-      countRemaining: (signal) => countExtractAtomsBacklog(engine, extractionSourceId, { signal }),
+      countRemaining: (signal) => countExtractAtomsBacklog(engine, opts.sourceId, { signal }),
       now: Date.now,
       onBatch: opts.onBatch,
     },
