@@ -11,6 +11,7 @@
  *   15 no edition in force on the as_of date · 16 host upgrade required ·
  *   17 doctor --alert: act · 18 doctor --alert: unknown ·
  *   19 purge done as far as this version can, the rest unproven ·
+ *   27 the checkout stays where it is because of a file only this machine has ·
  *   69 serve exited unhealthy · 75 migration
  *   lock held · 124 timeout · 130 interrupted. `test/exit-codes.test.ts` enumerates every literal
  *   exit 3 in src/ so a new one cannot reuse it.
@@ -123,3 +124,11 @@ export const HOST_UPGRADE_REQUIRED_EXIT_CODE = 16;
  * backup could not be confirmed in it, or the record of purges is incomplete.
  */
 export const PURGE_UNPROVEN_EXIT_CODE = 19;
+
+/**
+ * `gbrain git commit-push` (also `--pull`): the checkout was not advanced, because the incoming commits hold a file where
+ * this machine has its own that Git does not track (`blocked_files.local_only`). gbrain never overwrites it; the user moves
+ * or renames it. A push that was asked for has landed. Not 1 (nothing failed) and not 3 (nothing to approve); 20 to 26 are
+ * the one-line installer's.
+ */
+export const CHECKOUT_BLOCKED_EXIT_CODE = 27;

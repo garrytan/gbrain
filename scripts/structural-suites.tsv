@@ -607,8 +607,6 @@ test/unmanaged-push-every-site-gst2456.serial.test.ts	gbrain git commit-push	8	r
 test/upgrade-clone-packages.test.ts	(file-level)	8	bun-file,readFileSync
 test/upgrade-post-swap-imports.test.ts	#6604 upgrade post-swap tail	3	readFileSync
 test/upgrade-transcript-archive-notice.test.ts	the conversation archive upgrade notice	3	readFileSync
-test/upgrade.serial.test.ts	detectInstallMethod — package-install classification (in-process)	5	readFileSync
-test/upgrade.serial.test.ts	runUpgrade target verification (#4366)	11	readFileSync
 test/user-file-rewrites.serial.test.ts	gbrain compile-context	7	readFileSync
 test/v0_37_fix_wave.serial.test.ts	v0.37 Lane A — defaults sweep	8	source-surface-helper
 test/v0_37_fix_wave.serial.test.ts	v0.37 Lane B — init paths	3	source-surface-helper
