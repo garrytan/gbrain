@@ -17,7 +17,6 @@ use std::time::Duration;
 const SCHEMA_VERSION: i64 = 1;
 const DAY_MS: i64 = 86_400_000;
 const KEEP_MS: i64 = 7 * DAY_MS;
-const REMEMBER_KEYS_MS: i64 = 30 * DAY_MS;
 
 pub const CLAIM_SECONDS: (i64, i64, i64) = (60, 3_600, 86_400);
 pub const PICK_UP_SECONDS: (i64, i64, i64) = (60, 1_800, 604_800);
@@ -97,7 +96,6 @@ CREATE TABLE sent (
   key TEXT NOT NULL,
   request TEXT NOT NULL,
   answer TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
   PRIMARY KEY (login_id, board, verb, key)
 ) STRICT;
 ";
@@ -569,7 +567,11 @@ impl Store {
                 "DELETE FROM threads WHERE expires_at <= ?1 AND id NOT IN (SELECT thread FROM jobs)",
                 [now],
             )?;
-            tx.execute("DELETE FROM sent WHERE created_at <= ?1", [now - REMEMBER_KEYS_MS])?;
+            tx.execute(
+                "DELETE FROM sent WHERE login_id IN (
+                   SELECT id FROM logins WHERE revoked_at IS NOT NULL OR ends_at <= ?1)",
+                [now],
+            )?;
             Ok(deleted)
         })?;
         if deleted > 0 {
@@ -607,7 +609,7 @@ impl Store {
         self.change(|tx, now| {
             enter(tx, caller, &request.board, Need::Post, now)?;
             let fields = json!([request.subject, request.text, request.links, request.job, request.pick_up_seconds]);
-            once(tx, caller, &request.board, "post", &request.key, &fields, now, || {
+            once(tx, caller, &request.board, "post", &request.key, &fields, || {
                 let thread = new_id();
                 tx.execute(
                     "INSERT INTO threads (id, board, started_by, subject, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -635,29 +637,20 @@ impl Store {
         self.change(|tx, now| {
             let board = enter_thread(tx, caller, &request.thread, Need::Answer, now)?;
             let fields = json!([request.thread, request.text, request.links]);
-            once(
-                tx,
-                caller,
-                &board,
-                "reply",
-                &request.key,
-                &fields,
-                now,
-                || {
-                    let n = append(
-                        tx,
-                        caller,
-                        &board,
-                        &request.thread,
-                        "reply",
-                        None,
-                        &request.text,
-                        &request.links,
-                        now,
-                    )?;
-                    Ok(json!({ "thread": request.thread, "n": n }))
-                },
-            )
+            once(tx, caller, &board, "reply", &request.key, &fields, || {
+                let n = append(
+                    tx,
+                    caller,
+                    &board,
+                    &request.thread,
+                    "reply",
+                    None,
+                    &request.text,
+                    &request.links,
+                    now,
+                )?;
+                Ok(json!({ "thread": request.thread, "n": n }))
+            })
         })
     }
 
@@ -667,7 +660,7 @@ impl Store {
         self.change(|tx, now| {
             let board = enter_thread(tx, caller, &request.job, Need::Take, now)?;
             let fields = json!([request.job, request.seconds, request.attempt]);
-            once(tx, caller, &board, "claim", &request.key, &fields, now, || {
+            once(tx, caller, &board, "claim", &request.key, &fields, || {
                 let ends_at = now + length * 1000;
                 let changed = if let Some(attempt) = request.attempt {
                     tx.execute(
@@ -723,7 +716,7 @@ impl Store {
             let need = if request.result == "withdrawn" { Need::Post } else { Need::Take };
             let board = enter_thread(tx, caller, &request.job, need, now)?;
             let fields = json!([request.job, request.result, request.attempt, request.text, request.links]);
-            once(tx, caller, &board, "done", &request.key, &fields, now, || {
+            once(tx, caller, &board, "done", &request.key, &fields, || {
                 let changed = match request.result.as_str() {
                     "finished" => tx.execute(
                         "UPDATE jobs SET result = 'finished', closed_at = ?4
@@ -863,7 +856,6 @@ fn once(
     verb: &str,
     key: &str,
     fields: &Value,
-    now: i64,
     work: impl FnOnce() -> Outcome<Value>,
 ) -> Outcome<Value> {
     if !(8..=128).contains(&key.len()) || key.chars().any(char::is_control) {
@@ -897,9 +889,9 @@ fn once(
     }
     let answer = work()?;
     tx.prepare_cached(
-        "INSERT INTO sent (login_id, board, verb, key, request, answer, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO sent (login_id, board, verb, key, request, answer) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?
-    .execute(params![caller.login, board, verb, key, request, answer.to_string(), now])?;
+    .execute(params![caller.login, board, verb, key, request, answer.to_string()])?;
     Ok(answer)
 }
 

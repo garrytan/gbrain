@@ -826,6 +826,34 @@ fn old_threads_are_deleted_and_the_sender_still_learns_about_an_unfinished_job()
 }
 
 #[test]
+fn a_key_is_remembered_as_long_as_its_login_works() {
+    let board = Board::new();
+    let token = new_token();
+    let grants = [GrantRequest {
+        board: "work".to_owned(),
+        post: true,
+        take: false,
+    }];
+    board
+        .store
+        .create_login("sender", &fingerprint(&token), &grants, 90)
+        .unwrap();
+    let sender = board.sign_in(&token).unwrap();
+    let first = board
+        .store
+        .post(sender, &post("work", "same-key-1", true))
+        .unwrap();
+    board.pass(89 * 86_400);
+    board.store.delete_expired().unwrap();
+    let again = board
+        .store
+        .post(sender, &post("work", "same-key-1", true))
+        .unwrap();
+    assert_eq!(first["job"], again["job"]);
+    assert_eq!(again["repeated"], true);
+}
+
+#[test]
 fn another_file_is_not_taken_over() {
     let folder = Folder::new();
     let file = folder.file();
