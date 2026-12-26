@@ -271,8 +271,10 @@ test('nobody reads the number from the screen, the page or its accessibility tre
   const read = async () => {
     for (const tab of aside.tabs) for (const frame of tab.frames()) {
       const text = await frame.evaluate(() => `${document.documentElement.innerText}|${Array.from(document.querySelectorAll('input')).filter(el => el.value && el.name !== 'address').map(el => el.type).join()}`).catch(() => '');
-      const devtools = await tab.context().newCDPSession(frame).catch(() => null);
-      const tree = devtools ? JSON.stringify(await devtools.send('Accessibility.getFullAXTree').catch(() => '')) : '';
+      // The browser may keep the card frame in the page's process or give it its own; each is asked in its own way.
+      const own = await tab.context().newCDPSession(frame).catch(() => null), devtools = own ?? await tab.context().newCDPSession(tab).catch(() => null);
+      const inside = own ? undefined : (await devtools?.send('Page.getFrameTree').catch(() => null))?.frameTree.childFrames?.find(child => child.frame.url === frame.url())?.frame.id;
+      const tree = devtools && (own || inside) ? JSON.stringify(await devtools.send('Accessibility.getFullAXTree', inside ? { frameId: inside } : {}).catch(() => '')) : '';
       await devtools?.detach().catch(() => undefined);
       seen.push(text, tree);
     }
