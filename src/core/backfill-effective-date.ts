@@ -179,7 +179,7 @@ export async function backfillEffectiveDate(
     let slugFilter = '';
     if (slugPrefix) {
       params.push(slugPrefix + '%');
-      slugFilter += ` AND slug LIKE $${params.length} ESCAPE '\\\\'`;
+      slugFilter += ` AND slug LIKE $${params.length} ESCAPE '\\'`; // one backslash in SQL, as escaped above
     }
     if (opts.sourceId) {
       params.push(opts.sourceId);
