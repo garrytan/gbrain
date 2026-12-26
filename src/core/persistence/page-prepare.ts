@@ -26,11 +26,11 @@ import { readFix } from '../ops/op-fix.ts';
 import { isOpPageSlug } from '../ops/context.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
-import { pageIdentityError } from './page-identity.ts';
+import { checkMutationBase, isTombstoneReplacement, pageFix, sourceFileDeleteIsDatabaseOnly } from './page-write-base.ts';
 import { contentRefusalError, PAGE_OVER_LIMIT_SUGGESTION, TAG_TOO_LONG_SUGGESTION, type ContentRefusal } from '../import-screen.ts';
 import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
-import { assertPageRevision, type PageSnapshot } from '../page-state/types.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint, gitHoldFix, readGitHold } from './sync-holds.ts';
 import { clearDeletedPageHolds } from './sync-hold-delete.ts';
 import { hostOperatorFix, recordRoute } from './held-reads.ts';
@@ -136,8 +136,7 @@ import { clearOwedPurges } from './derived-origin-hold.ts';
 
 const ownerStatusFix = (sourceId: string): Action => readFix(`Shows source ${sourceId}'s canonical owner with its pending, failed and recovering requests, read-only.`,
   { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] });
-export const pageFix = (sourceId: string, slug: string): Action => readFix(`Shows page ${slug} in source ${sourceId} as it is now, with its revision.`,
-  { argv: ['gbrain', 'get', '--source', sourceId, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: sourceId } } });
+export { pageFix };
 
 /**
  * A refused page request. The journal keeps only code and message, so the
@@ -518,7 +517,10 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   // G7a: a strict page that turned private keeps the path of the file its removal took (withheld_source_path) and writes it there again.
   const recordedPath = snapshot?.page.source_path || snapshot?.page.withheld_source_path || null;
   const mode = recordedPath ? await scannerSlugRootMode(engine, row.source_id, root) : undefined;
-  const candidate = resolveSourceLocalFilePath(root, recordedPath, row.slug, mode)
+  const markdownPath = resolveSourceLocalFilePath(root, recordedPath, row.slug, mode);
+  if (snapshot && recordedPath && !markdownPath && await sourceFileDeleteIsDatabaseOnly(engine, row, snapshot, root, recordedPath, mode,
+    { deleting: options.deleting, allowMissing: options.allowMissing, canonicalGit: binding.canonical_git })) return undefined;
+  const candidate = markdownPath
     ?? (capturedPath ? join(root, capturedPath) : snapshot ? slugPathFile(root, row.slug, await scannerSlugRootMode(engine, row.source_id, root)) : join(root, `${row.slug}.md`));
   if (isWindowsColonTarget(relative(root, candidate))) { if (!options.allowMissing && publishesDatabaseOnly(root, row.slug, snapshot)) return undefined; throw colonSlugWindowsRefusal(row.slug, row.source_id); }
   const overlong = { verify: null as (() => Promise<boolean>) | null }; const path = await resolvePreparedFileTarget(binding.local_path, root, candidate, options.deleting === true && content === null && options.allowMissing === true
@@ -1034,15 +1036,11 @@ export async function unreadPageFile(engine: BrainEngine, snapshot: PageSnapshot
 export const segmentedTagWork = { flips: 0, hashStreams: 0 };
 
 /**
- * Wave B (spec 6.4): add_tag / remove_tag on a segmented page, at any size, as a metadata flip that reuses the live
- * manifest: the body generation, segment texts and chunks stay as they are. As the inline tag write does, it versions
- * the page (a segmented version references the live generation, O(1)), changes the tag rows, stores the new
- * content_hash and reseals a sealed page at its new revision; the canonical file is serializePageToMarkdown's bytes
- * with the new tags, streamed from the segments (unreadPageFile). The hash resumes from the last live row's midstate
- * (content-hash-stream.ts); a midstate that does not reproduce the stored hash is replaced by one pass over the segments.
- * Null when the write gate would scan the whole body (an external_untrusted writer): that write takes the put path.
+ * Apply a tag change without replacing chunks. Segmented Markdown versions the live generation and streams its
+ * new canonical file. Code and image pages keep their source hash and have no Markdown file to publish.
+ * Return null when the write gate requires a full content check.
  */
-export async function prepareSegmentedTagMutation(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, tags: string[]): Promise<PreparedMutation | null> {
+export async function prepareSegmentedTagMutation(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, tags: string[], sourceFile = false): Promise<PreparedMutation | null> {
   const tagHold = tagLengthHold(tags);
   if (tagHold) throw contentRefusalError(tagHold, TAG_TOO_LONG_SUGGESTION, { legacy_error: 'invalid_params' });
   const source = { sourceId: row.source_id };
@@ -1054,8 +1052,8 @@ export async function prepareSegmentedTagMutation(engine: BrainEngine, row: Writ
   if (!noop && gateTrust && writeGateApplies(gateTrust.tier, (await loadImportSanityConfig(engine)).writeGate ?? DEFAULT_WRITE_GATE_CONFIG)
     && (gateTrust.tier === 'external_untrusted' || tagsHaveInstructionHit(tags, snapshot.page.frontmatter))) return null;
   const pageId = Number(snapshot.page.id);
-  const hash = noop ? snapshot.page.content_hash : await segmentedContentHash(engine, snapshot, tags);
-  const file = row.worktree_id ? await prepareFileTarget(engine, row, snapshot, await unreadPageFile(engine, { ...snapshot, tags }), undefined,
+  const hash = noop || sourceFile ? snapshot.page.content_hash : await segmentedContentHash(engine, snapshot, tags);
+  const file = row.worktree_id && !sourceFile ? await prepareFileTarget(engine, row, snapshot, await unreadPageFile(engine, { ...snapshot, tags }), undefined,
     { activePack: pack?.manifest, remote: row.authority.remote }) : undefined;
   const sealed = snapshot.page.text_projection_revision === snapshot.revision || rebuildDue(snapshot.page);
   return { observedRevision: snapshot.revision, noop, file, ...await pageDatabaseOnlyPublication(engine, row, file), ...(trust ? { trust } : {}),
@@ -1067,9 +1065,10 @@ export async function prepareSegmentedTagMutation(engine: BrainEngine, row: Writ
       for (const tag of snapshot.tags) if (!tags.includes(tag)) await tx.removeTag(row.slug, tag, source);
       for (const tag of tags) if (!snapshot.tags.includes(tag)) await tx.addTag(row.slug, tag, source);
       await tx.executeRaw('UPDATE pages SET content_hash=$2, updated_at=now() WHERE id=$1', [pageId, hash]);
-      await sealAppliedPage(tx, pageId, { complete: sealed, rebuildOwed });
+      if (isSegmentedPage(snapshot.page)) await sealAppliedPage(tx, pageId, { complete: sealed, rebuildOwed });
+      else if (sealed) await sealPageTextProjection(tx, row.slug, row.source_id);
       if (priorAck) await reapplyPreservedTranscriptAck(tx, { pageId, contentHash: '', detectorVersion: -1, priorAck });
-      segmentedTagWork.flips++;
+      if (isSegmentedPage(snapshot.page)) segmentedTagWork.flips++;
       return { ...remoteLinkHint(row), status: 'created_or_updated', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false,
         searchable: isQuarantined(snapshot.page.frontmatter) ? false : sealed ? true : 'pending', ...await sizeStateField(tx, row.source_id, row.slug, snapshot.page) };
     } };
@@ -1188,11 +1187,10 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const snapshot = await materializedSnapshot(unbounded, stored);
   signal?.throwIfAborted();
   enterClaimStep(clock, 'revision_check');
-  assertPageRevision(snapshot, preparedIntent ? { expectedRevision: preparedIntent.expectedRevision } : engineMutationPrecondition(parseMutationPrecondition(p)));
-  if ((snapshot?.page.id ?? null) !== row.page_id) throw pageIdentityError(snapshot != null || row.page_id === null, 'The accepted page identity changed.');
-  const observedRevision = snapshot?.revision ?? null;
+  const observedRevision = await checkMutationBase(engine, row, snapshot,
+    preparedIntent ? { expectedRevision: preparedIntent.expectedRevision } : engineMutationPrecondition(parseMutationPrecondition(p)));
   const activePack = pack?.manifest;
-  const replacesTombstone = snapshot?.page.deleted_at != null && (row.operation === 'put_page' || row.operation === 'capture');
+  const replacesTombstone = isTombstoneReplacement(row.operation, snapshot);
   if ((row.operation === 'put_page' || row.operation === 'capture') && snapshot && !snapshot.page.deleted_at && typeof p.content === 'string'
     && `${snapshot.page.compiled_truth}\n${snapshot.page.timeline ?? ''}`.trim()) {
     const incoming = parseMarkdown(p.content, row.slug, { activePack });
