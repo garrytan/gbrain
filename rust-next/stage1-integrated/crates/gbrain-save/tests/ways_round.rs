@@ -493,3 +493,32 @@ fn an_example_of_a_table_and_what_is_below_it_stay_beside_a_hidden_one() {
     assert_eq!(read("p"), read("t"));
     assert!(b.text("team", "p").unwrap().contains(HIDDEN));
 }
+
+#[test]
+fn what_is_no_page_is_refused_beside_a_hidden_row_too_and_what_he_was_given_never() {
+    let b = Test::new("given");
+    let bob = member("bob", "team");
+    b.write("team", "p", &format!("{}---\n", table(HIDDEN)));
+    b.write("team", "t", "---\n");
+    let [one, two] = ["p", "t"].map(|slug| {
+        let asked = over(&b, slug, "---\nvisibility: world\n", slug);
+        format!("{:?}", b.ask(&bob, "put_page", asked).unwrap_err())
+    });
+    assert_eq!(one, two);
+    b.write(
+        "team",
+        "q",
+        &format!("\u{feff}{}\"\n## Facts\n", table(HIDDEN)),
+    );
+    let read = b.ok(
+        &bob,
+        "get_page",
+        json!({ "slug": "q", "include_content": true }),
+    );
+    b.ok(
+        &bob,
+        "put_page",
+        over(&b, "q", read["content"].as_str().unwrap(), "same"),
+    );
+    assert!(b.text("team", "q").unwrap().contains(HIDDEN));
+}

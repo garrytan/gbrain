@@ -1,6 +1,6 @@
 //! The facts table of a page, in the form of today's GBrain. A change writes only the lines it is about.
 
-use crate::page::{BOM, body};
+use crate::page::{BOM, body, with_mark};
 use crate::{Result, refuse};
 use gbrain_pages::Files;
 use gbrain_pages::tables::{self, FACTS, Row};
@@ -394,17 +394,11 @@ fn closed(file: &str) -> Option<Range<usize>> {
     {
         return None;
     }
-    let is_empty = |line: &&str| line.trim().is_empty();
     // An example in code is none of it, unless nobody can say what is one.
     let Range { mut start, mut end } = match tables_of(file) {
         Ok(all) => all.first()?.all.start..all.last()?.all.end,
         Err(_) => around(file)?,
     };
-    end += file[end..]
-        .split_inclusive('\n')
-        .take_while(is_empty)
-        .map(str::len)
-        .sum::<usize>();
     let from = body(file);
     let above = file[..start].trim_end();
     let heading = above.rfind('\n').map_or(0, |at| at + 1).max(from);
@@ -415,6 +409,12 @@ fn closed(file: &str) -> Option<Range<usize>> {
         .eq_ignore_ascii_case("## facts")
     {
         start = heading;
+    }
+    // Or the next line would become a part of what is before the table.
+    if start <= from || file[..start].ends_with('\n') {
+        let is_empty = |line: &&str| line.trim().is_empty();
+        let below = file[end..].split_inclusive('\n').take_while(is_empty);
+        end += below.map(str::len).sum::<usize>();
     }
     Some(start..end)
 }
@@ -483,6 +483,8 @@ fn counted(line: &str, row: &Row, n: u64, anew_of: &dyn Fn(u64) -> Option<u64>) 
 /// something is hidden or not: a refusal that only came with a hidden one would say that it's there.
 pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
     let old = &*as_the_store(old);
+    // Hidden rows could make a page of what is none.
+    with_mark(false, new)?;
     let seen = shown_to_others(old);
     let shown = |file: &str| -> Vec<String> {
         shown_to_others(file)
@@ -513,7 +515,8 @@ pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
             ];
             let nl = end_of_line(new);
             let put = |to: usize| {
-                let gap = if to == 0 || new[..to].ends_with('\n') {
+                let above = new[..to].trim_start_matches(BOM);
+                let gap = if above.is_empty() || above.ends_with('\n') {
                     ""
                 } else {
                     nl
@@ -1110,7 +1113,10 @@ mod tests {
                 );
                 let fields = read(&file).unwrap().content.page.frontmatter.to_string();
                 assert!(
-                    !fields.contains("secret") || new.contains("secret") || seen.contains("secret"),
+                    fields == read(&new).unwrap().content.page.frontmatter.to_string()
+                        && !fields.contains("secret")
+                        || new.contains("secret")
+                        || seen.contains("secret"),
                     "{old:?}\n+ {new:?}\n=> {file:?}"
                 );
                 assert_eq!(hidden(&shown_to_others(&file)).unwrap_or(0), 0, "{file:?}");
