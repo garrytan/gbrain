@@ -666,3 +666,45 @@ describe('renderTimelineEntry / spliceTimelineBlock units', () => {
     ]);
   });
 });
+
+describe('a source holding the bullet delimiter is refused, never split into source and summary', () => {
+  test('renderTimelineEntry returns null when " — " or " - " in the source would move text into the summary', () => {
+    expect(renderTimelineEntry({ date: '2026-03-10', summary: 'Closed round', source: 'Email - Bob' }, 'notes/x')).toBeNull();
+    expect(renderTimelineEntry({ date: '2026-03-09', summary: 'Signed term sheet', source: 'Call with Sam — Partner' }, 'notes/x')).toBeNull();
+  });
+
+  test('sources and summaries that read back as sent keep their exact canonical tuple', () => {
+    const cases: Array<[{ source: string; summary: string }, { source: string; summary: string }]> = [
+      [{ source: '[notes/a](notes/a)', summary: 'Mentioned' }, { source: '[notes/a](notes/a)', summary: 'Mentioned' }],
+      [{ source: 'https://example.com/x-y', summary: 'Read it' }, { source: 'https://example.com/x-y', summary: 'Read it' }],
+      [{ source: '', summary: 'No source' }, { source: 'manual', summary: 'No source' }],
+      [{ source: 'meeting', summary: 'Talked about A - B tradeoff' }, { source: 'meeting', summary: 'Talked about A - B tradeoff' }],
+      [{ source: 'meeting', summary: 'Linked [x](notes/x) and **bold**' }, { source: 'meeting', summary: 'Linked [x](notes/x) and **bold**' }],
+      [{ source: 'a|b', summary: 'pipe' }, { source: 'a|b', summary: 'pipe' }],
+    ];
+    for (const [input, expected] of cases) {
+      expect(renderTimelineEntry({ date: '2026-03-10', ...input }, 'notes/x')?.canonical).toEqual({ date: '2026-03-10', ...expected });
+    }
+  });
+
+  test('add_timeline_entry on a managed page refuses the entry and writes nothing to the file or the database', async () => {
+    await engine.setConfig('sync.repo_path', brainDir);
+    const slug = 'notes/dashed-source';
+    const filePath = await seedPage(slug);
+    const before = fs.readFileSync(filePath, 'utf8');
+
+    await expect(addTimelineEntryOp.handler(makeCtx(), {
+      slug, date: '2026-03-10', summary: 'Closed round', source: 'Email - Bob',
+    })).rejects.toThrow('The timeline entry cannot be represented losslessly in Markdown.');
+
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(before);
+    expect(await engine.getTimeline(slug, { sourceId: 'default' })).toEqual([]);
+
+    const ok = await addTimelineEntryOp.handler(makeCtx(), {
+      slug, date: '2026-03-10', summary: 'Closed round', source: 'email',
+    }) as { status: string };
+    expect(ok.status).toBe('ok');
+    const timeline = await engine.getTimeline(slug, { sourceId: 'default' });
+    expect(timeline.map(t => [t.source, t.summary])).toEqual([['email', 'Closed round']]);
+  });
+});
