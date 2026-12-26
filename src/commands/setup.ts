@@ -39,6 +39,7 @@ import { writeCliNotices } from '../core/interop-notices.ts';
 import { BOT_HARNESSES, renderedExposure, sharedTokenNotice, writeExposureNotice, type ExposureServes } from '../core/grants/shared-exposure.ts';
 import { claudeCodeChannelPlugins, exposureServesVia } from './shared-exposure-local.ts';
 import { setupFirstRunNotices } from './init-first-run.ts';
+import { saveUsageCounts, SHOWN_BY_SETUP, showUsageCounts, type UsageCounts } from './usage-counts.ts';
 import { detectHarnessBinary, harnessFinishLines, harnessUnchangedLine, rewriteMissingHarnessNotices, type HarnessBinaryCheck } from './setup-harness-binary.ts';
 import { wakeshiftPublished } from '../core/wakeshift/config.ts';
 import { findOpenclawBin, installWakeshiftOpenclaw, networkHooksQuestion, openclawGatewayBind, wakeshiftOpenclawInstallArgv, WAKESHIFT_OPENCLAW_PACKAGE, WAKESHIFT_OPENCLAW_VERSION, type OpenclawRun } from './setup-openclaw-wakeshift.ts';
@@ -493,7 +494,25 @@ function describeConsent(c: SetupConsent, events: string[], out: Out, harness: S
 /** The value flags setup reads in --flag=value form too (EQUALS_READERS setup); the CLI entry refuses the = form of every other one. */
 const EQUALS_FLAGS = ['--members-file', '--members'] as const;
 
+/** What init's child said about usage counts, shown last; a --json setup that failed before its document shows nothing and turns nothing on. */
+let usageCounts: UsageCounts | null = null;
+async function relayUsageCounts(json: boolean): Promise<void> {
+  const u = usageCounts;
+  usageCounts = null;
+  if (!u || json) return;
+  await showUsageCounts(u);
+  saveUsageCounts(u);
+}
+
 export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string | null; run?: OpenclawRun } } = {}): Promise<number> {
+  try {
+    return await runSetupBranches(argv, deps);
+  } finally {
+    await relayUsageCounts(argv.includes('--json'));
+  }
+}
+
+async function runSetupBranches(argv: string[], deps: { openclaw?: { bin?: string | null; run?: OpenclawRun } }): Promise<number> {
   if (argv[0] === 'verify') return (await import('./setup-verify.ts')).runSetupVerify(argv.slice(1));
   const args = argv.flatMap((a) => { const flag = EQUALS_FLAGS.find((f) => a.startsWith(`${f}=`)); return flag ? [flag, a.slice(flag.length + 1)] : [a]; });
   if (args.includes('--help') || args.includes('-h') || args.length === 0) { console.log(SETUP_HELP); return 0; }
@@ -797,7 +816,7 @@ const teamOnOneServer = (flags: SetupFlags, cfg: GBrainConfig | null): boolean =
 /** Run the `gbrain init --json` child that creates a new keyless brain; returns setup's form of its first-run bundle. */
 function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId, harnessBinary?: HarnessBinaryCheck, skipAudience = false): Notice[] {
   say(out, `Creating the brain: ${initArgv.join(' ')}`);
-  const child = Bun.spawnSync(initArgv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: skipAudience ? { ...process.env, GBRAIN_SETUP_SKIP_AUDIENCE: '1' } : process.env });
+  const child = Bun.spawnSync(initArgv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, [SHOWN_BY_SETUP]: '1', ...(skipAudience ? { GBRAIN_SETUP_SKIP_AUDIENCE: '1' } : {}) } });
   const initOut = child.stdout?.toString() ?? '';
   const initErr = child.stderr?.toString() ?? '';
   if (child.exitCode !== 0) {
@@ -808,7 +827,8 @@ function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId, har
   process.stderr.write(finishFreshSetupMigrations(initArgv[0]!, initErr));
   const hosted = hostedOptionNotice('setup', hostedOptionMuted());
   try {
-    const doc = JSON.parse(initOut) as { path?: string; notices?: unknown[]; first_value?: { memory_check?: MemoryCheck } };
+    const doc = JSON.parse(initOut) as { path?: string; notices?: unknown[]; first_value?: { memory_check?: MemoryCheck }; usage_counts?: UsageCounts };
+    usageCounts = doc.usage_counts ?? null;
     if (doc.path) say(out, `Brain ready at ${doc.path}`);
     if (doc.first_value?.memory_check) say(out, `Memory check: ${memoryLine(doc.first_value.memory_check)}.`);
     return [...setupFirstRunNotices(doc.notices ?? [], HARNESS_LABEL[harness], { reportBack: wakeshiftPublished(), ...(harnessBinary ? { harnessInstalled: harnessBinary.found, harnessBinary: harnessBinary.binary } : {}) }), ...(hosted ? [hosted] : [])];
@@ -1529,8 +1549,10 @@ async function finish(out: Out, doc: {
       ...(doc.history ? { history: { ...doc.history, lines: undefined } } : {}),
       ...(doc.suggestion ? { suggestion: doc.suggestion.marker } : {}),
       capability: capabilityRows(harness)[0], capability_table_version: SETUP_CAPABILITY_TABLE_VERSION,
-      notes: doc.notes, notices: notices.map((n) => renderNotice(n, cliRenderContext())),
+      notes: doc.notes, notices: notices.map((n) => renderNotice(n, cliRenderContext())), ...(usageCounts ? { usage_counts: usageCounts } : {}),
     }, null, 2)}\n`, (t) => process.stdout.write(t));
+    saveUsageCounts(usageCounts);
+    usageCounts = null;
     return code;
   }
   if (doc.serves) for (const line of servesLines(doc.serves, doc.dryRun)) say(out, line);

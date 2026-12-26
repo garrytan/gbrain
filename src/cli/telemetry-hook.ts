@@ -23,6 +23,7 @@ import { renderedCliErrorCodes } from '../core/telemetry/error-tally.ts';
 import {
   awaitingAnswer, countCommand, countCrash, countErrorCode, currentTier, flushCounts, harnessOf, noteRunVersion, recordEvent, shouldSpawnSync, telemetryDir,
 } from '../core/telemetry/client.ts';
+import { rememberInstall } from '../core/telemetry/new-install.ts';
 
 const NO_SEND_COMMANDS = new Set(['custody', 'serve', 'hook', 'mcp', 'telemetry', 'usage', 'check-update', 'self-upgrade', 'upgrade', 'post-upgrade']);
 const UPGRADE_COMMANDS = new Set(['upgrade', 'self-upgrade', 'post-upgrade', 'apply-migrations']);
@@ -113,6 +114,7 @@ export function armCliTelemetryExitHook(): void {
 /** Once per one-shot command, after it finished (crash: the fatal error, when it threw). */
 export function telemetryAfterCli(exitCode: number, crash?: unknown, rawArgv: readonly string[] = process.argv.slice(2)): void {
   try {
+    rememberInstall();
     const argv = parseGlobalFlags([...rawArgv]).rest;
     const waiting = currentTier() === 'off' && awaitingAnswer();
     if (currentTier() === 'off' && !waiting) return;
