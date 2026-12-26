@@ -733,7 +733,7 @@ export function checkResolvable(
         severity: 'warning',
         skill: lint.fixture.expected_skill ?? 'unknown',
         message: `Routing fixture lint (${lint.reason}): "${lint.fixture.intent}"`,
-        action: `Edit skills/<skill>/routing-eval.jsonl to fix: ${lint.detail}`,
+        action: lint.reason === 'unknown_expected_skill' ? lint.detail : `Edit skills/<skill>/routing-eval.jsonl to fix: ${lint.detail}`,
       });
     }
     const routingReport = runRoutingEval(resolverContent, loaded.fixtures);
