@@ -74,7 +74,7 @@ async function orderedCopies(tx: Sql, row: WriteRequest, code: string): Promise<
   if (row.operation !== 'delete_page' || row.page_id === null || intent?.purge !== true || (intent.retention === true && intent.by_order !== true) || row.authority.remote !== false
     || typeof intent.expected_revision !== 'string' || !['page_not_found', 'revision_conflict', 'page_identity_changed'].includes(code)
     || !(await tx.executeRaw<{ there: boolean }>("SELECT to_regclass('kept_pages') IS NOT NULL AS there"))[0]?.there) return [];
-  return tx.executeRaw(`SELECT k.id, k.slug, k.page_id, k.closed OR k.limited AS closed FROM kept_pages k WHERE k.source_id = $1 AND k.slug = $2 AND k.page_id = $4 AND ${GONE}
+  return tx.executeRaw(`SELECT k.id, k.slug, k.page_id, k.closed OR k.limited OR EXISTS (SELECT 1 FROM kept_page_rows r WHERE r.kept_id = k.id AND r.tbl = 'pages' AND (r.data->>'page_readers' IS NOT NULL OR r.data->'frontmatter' ? 'readable_by')) AS closed FROM kept_pages k WHERE k.source_id = $1 AND k.slug = $2 AND k.page_id = $4 AND ${GONE}
     AND EXISTS (SELECT 1 FROM kept_page_rows r WHERE r.kept_id = k.id AND r.tbl = 'pages' AND r.data->>'knowledge_revision' = $3) FOR UPDATE`, [row.source_id, row.slug, intent.expected_revision, row.page_id]);
 }
 

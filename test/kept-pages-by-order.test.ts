@@ -199,12 +199,16 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(await at.copies(PAGE)).toEqual([]);
   });
 
-  if (managed) for (const labels of [[], ['visibility: private']]) it(`an ordered purge of a page a cleanup erased first keeps the confirmed facts read from it${labels.length ? ', of a private page only the private ones' : ''} (#13276)`, async at => {
+  if (managed) for (const labels of [[], ['visibility: private'], ['readable_by: [bob-example]']]) it(`an ordered purge of a page a cleanup erased first keeps the confirmed facts read from it${labels.length ? `, of a page with ${labels[0]} only the private ones` : ''} (#13276)`, async at => {
     const { engine } = at, id = await fill(at, ...labels), facts: Record<string, number> = {};
+    const live = 'notes/made-live', viaLive = 'Alice owns the green mug';
     await at.put(PERSON, '---\ntitle: Alice\ntype: person\n---\n# Alice');
-    for (const [fact, visibility] of [['Alice keeps the blue folder', 'world'], ['Alice kept the red folder', 'private'], ['Alice drinks green tea', 'world']] as const) {
+    await at.put(live, note('Also made from the plan.'));
+    const livePage = await at.id(live);
+    await made(at, { table: 'pages', id: livePage }, { table: 'pages', id });
+    for (const [fact, visibility] of [['Alice keeps the blue folder', 'world'], ['Alice kept the red folder', 'private'], ['Alice drinks green tea', 'world'], [viaLive, 'world']] as const) {
       facts[fact] = Number((await at.raw(() => engine.insertFact({ fact, kind: 'fact', visibility, source: 'mcp:put_page', entity_slug: PERSON } as never, { source_id: 'default' }))).id);
-      await made(at, { table: 'facts', id: facts[fact]! }, { table: 'pages', id });
+      await made(at, { table: 'facts', id: facts[fact]! }, { table: 'pages', id: fact === viaLive ? livePage : id });
       if (fact !== 'Alice drinks green tea') expect(await at.raw(() => setRowTier(engine, { table: 'facts', id: facts[fact]!, sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' }))).toBe(true);
     }
     await at.remove(PAGE);
@@ -212,13 +216,13 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await admitPageMutation(at.ctx, { operation: 'delete_page', waitMs: 1, params: { slug: PAGE, source_id: 'default', purge: true, expected_revision: revision, request_id: request } } as never);
     await at.raw(() => purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true }));
     const active = async () => (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE id = ANY($1::int[]) AND expired_at IS NULL ORDER BY fact', [Object.values(facts)])).map(row => row.fact);
-    const kept = labels.length ? ['Alice kept the red folder'] : ['Alice keeps the blue folder', 'Alice kept the red folder'];
+    const kept = labels.length ? ['Alice kept the red folder', viaLive] : ['Alice keeps the blue folder', 'Alice kept the red folder', viaLive];
     expect(await active()).toEqual(kept);
     await at.put(OTHER, note('Another write takes the queue along.'));
     expect(await engine.executeRaw('SELECT state FROM persistence_requests WHERE request_id = $1', [request])).toEqual([{ state: 'conflict' }]);
-    expect(await active()).toEqual(kept);
+    expect(await active()).toEqual(labels.length ? ['Alice kept the red folder'] : kept);
     const seen = await at.member('recall', { entity: PERSON });
-    expect(['Alice keeps the blue folder', 'Alice kept the red folder', 'Alice drinks green tea'].filter(fact => seen.includes(fact))).toEqual(labels.length ? [] : ['Alice keeps the blue folder']);
+    expect(['Alice keeps the blue folder', 'Alice kept the red folder', 'Alice drinks green tea', viaLive].filter(fact => seen.includes(fact))).toEqual(labels.length ? [] : ['Alice keeps the blue folder']);
   });
 
   if (managed) it('an ordered purge whose page a cleanup erased all the same still hides what was made from it', async at => {

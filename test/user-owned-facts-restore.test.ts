@@ -30,7 +30,7 @@ const CASES: Array<{ name: string; private?: true; before(b: OwnedFactsBrain): P
     await engine.executeRaw("UPDATE facts SET visibility='private' WHERE fact=$1", [MINE]);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [mode!.enabled]);
   }, kept: true, end: 'gone' },
-  { name: 'was private at the backup and open to everyone when it was purged', before: async b => { await b.own('confirmed'); await b.hideNote(); }, after: b => b.put(NOTE, 'Quarterly review', 'meeting', TEXT, { date: '2026-03-02' }), kept: true, end: 'world' },
+  { name: 'was private at the backup and open to everyone when it was purged', before: async b => { await b.own('confirmed'); await b.hideNote(); }, after: b => b.put(NOTE, 'Quarterly review', 'meeting', TEXT, { date: '2026-03-02', visibility: 'world' }), kept: true, end: 'world' },
   { name: 'was open to everyone', before: b => b.own('confirmed'), after: async () => {}, kept: true, end: 'world' },
   { name: 'was open to everyone, with the fact confirmed after the backup', before: async () => {}, after: b => b.own('confirmed'), kept: true, end: 'world' },
 ];
