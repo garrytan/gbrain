@@ -5,6 +5,7 @@
  */
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
 import type { CliDispatchContext } from '../command-table.ts';
+import { intInRange } from '../flag-values.ts';
 
 export async function run(args: string[], ctx: CliDispatchContext): Promise<void> {
   const projections = await import('../../commands/projections.ts');
@@ -33,13 +34,13 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
     return;
   }
   const limit = limitValue === undefined ? undefined : Number(limitValue);
-  if (limitAt !== -1 && (!Number.isSafeInteger(limit) || limit! < 1)) {
+  if (limitAt !== -1 && !intInRange(limitValue ?? '', { min: 1 })) {
     await refuse(new OperationError('invalid_params', `--limit needs a positive whole number of pages, not '${limitValue ?? ''}'.`,
       'Run `gbrain projections drain --limit 1000`, or omit --limit to drain everything queued.', projections.PROJECTION_DRAIN_DOCS));
     return;
   }
   const concurrency = concurrencyValue === undefined ? undefined : Number(concurrencyValue);
-  if (concurrencyAt !== -1 && (!Number.isSafeInteger(concurrency) || concurrency! < 1)) {
+  if (concurrencyAt !== -1 && !intInRange(concurrencyValue ?? '', { min: 1 })) {
     await refuse(new OperationError('invalid_params', `--concurrency needs a positive whole number of pages, not '${concurrencyValue ?? ''}'.`,
       'Run `gbrain projections drain --concurrency 4`, or omit it for the default.', projections.PROJECTION_DRAIN_DOCS));
     return;
