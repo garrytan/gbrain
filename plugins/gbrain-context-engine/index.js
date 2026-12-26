@@ -12855,8 +12855,8 @@ var init_content_sanity = __esm(() => {
 
 // src/core/skillpack/harvest-lint.ts
 import { existsSync as existsSync9, readFileSync as readFileSync8 } from "fs";
-function loadPatterns(patternsPath) {
-  return compilePatterns2(patternsPath, DEFAULT_PRIVATE_PATTERNS);
+function loadUserPatterns(patternsPath) {
+  return compilePatterns2(patternsPath, []);
 }
 function compilePatterns2(patternsPath, defaults) {
   const lines = [];
@@ -23998,7 +23998,7 @@ function loadSensitivityConfig(opts = {}) {
   const blocklistRe = compileBlocklist(opts.blocklist ?? process.env.AGENT_VOICE_PII_BLOCKLIST);
   let patterns;
   try {
-    patterns = loadPatterns(opts.userPatternsPath ?? defaultUserPatternsPath()).filter((p) => !p.source.includes("(?:^|\\s)#"));
+    patterns = loadUserPatterns(opts.userPatternsPath ?? defaultUserPatternsPath());
   } catch (err) {
     throw new SensitivityScanConfigError(`Operator pattern file failed to load: ${err.message}`, { cause: err });
   }
@@ -24035,6 +24035,8 @@ function scanSensitive(text, config) {
     secretFingerprints.add(f.fingerprint);
   }
   for (const f of findPii(text)) {
+    if (f.family === "email")
+      continue;
     const value = text.slice(f.start, f.end);
     const tokenOnly = value.replace(/^[Bb]earer\s+/, "");
     if (secretFingerprints.has(fingerprintValue(value).fingerprint) || secretFingerprints.has(fingerprintValue(tokenOnly).fingerprint))
@@ -24321,7 +24323,12 @@ async function applyCoreSensitivity(pages) {
   const withheld = [];
   for (const page of pages) {
     const findings = scanSensitive(page.rendered, config);
-    const redactable = new Set(findings.filter((f) => REDACT_IN_PLACE.has(f.family)).map((f) => f.fingerprint));
+    const found = new Set(findings.map((f) => f.fingerprint));
+    const fingerprintIn = (text, f) => fingerprintValue(text.slice(f.start, f.end)).fingerprint;
+    const redactable = new Set([
+      ...findings.filter((f) => REDACT_IN_PLACE.has(f.family)).map((f) => f.fingerprint),
+      ...findPii(page.rendered).filter((f) => f.family === "email").map((f) => fingerprintIn(page.rendered, f))
+    ]);
     const blocking = findings.find((f) => !REDACT_IN_PLACE.has(f.family) && !redactable.has(f.fingerprint));
     if (blocking) {
       withheld.push({ source_id: page.source_id, slug: page.slug, family: blocking.family });
@@ -24332,7 +24339,7 @@ async function applyCoreSensitivity(pages) {
       continue;
     }
     let text = page.compiled_truth;
-    for (const f of findPii(text).filter((x) => x.family === "email" || x.family === "phone").sort((a, b) => b.start - a.start)) {
+    for (const f of findPii(text).filter((x) => x.family === "phone" || x.family === "email" && found.has(fingerprintIn(page.compiled_truth, x))).sort((a, b) => b.start - a.start)) {
       text = `${text.slice(0, f.start)}[redacted ${f.family}]${text.slice(f.end)}`;
     }
     for (const re of PATH_SHAPE_RES)
@@ -24396,7 +24403,7 @@ var init_core_memory = __esm(() => {
     maxChars: "memory.core.max_chars",
     remoteEdit: "memory.core.remote_edit"
   };
-  REDACT_IN_PLACE = new Set(["pii:email", "pii:phone", "path"]);
+  REDACT_IN_PLACE = new Set(["pii:phone", "path"]);
 });
 
 // src/core/context/compiled-withdrawal-digest.ts
