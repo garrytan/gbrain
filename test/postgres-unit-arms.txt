@@ -550,6 +550,7 @@ test/fence-fact-append.test.ts
 test/fence-first-generation-8819.test.ts
 test/fence-hold-clears-in-sync-10067.test.ts
 test/fence-lossy-rewrite-refusal.test.ts
+test/fence-overlay-private-rows-14549.test.ts
 test/fence-repair-receipts.test.ts
 test/fenced-embed-reuse-6961.test.ts
 test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
@@ -1459,6 +1460,7 @@ test/takes-graded-in-database-12355.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts
 test/terminal-failures-scale-11104.test.ts
+test/thin-page-filling-removed.test.ts
 test/think-readings-crowded-out-13377.test.ts
 test/think-remote-model.test.ts
 test/think-save-managed.test.ts

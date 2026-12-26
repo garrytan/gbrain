@@ -1,9 +1,8 @@
 /**
- * #13967: `gbrain enrich`, extract_atoms and synthesize_concepts ask whether a checkout refresh holds the source before
+ * #13967: extract_atoms and synthesize_concepts ask whether a checkout refresh holds the source before
  * they pay a model, because the refresh refuses every save.
  *   - a refresh that ends within the wait: the work is paid once and saved
  *   - a refresh that needs a person: nothing is paid, however often the work runs, and it is done after the refresh
- *   - an enrichment caught by a refresh during its call is saved once the refresh ends, unless the refresh took its evidence away
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -12,12 +11,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { runEnrichCore } from '../src/commands/enrich.ts';
 import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { runPhaseSynthesizeConcepts } from '../src/core/cycle/synthesize-concepts.ts';
 import { _setRepairRefreshWaitForTests } from '../src/core/persistence/admission-retry.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
-import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -72,15 +69,6 @@ for (const backend of testBackends()) describe(`#13967 (${backend}): paid work w
 
   /** Each kind of paid work: what it needs, one run of it that calls `pay` for the model, and whether its result is saved. */
   const work: Record<string, { seed(b: Brain): Promise<void>; run(b: Brain, pay: Pay): Promise<unknown>; saved(b: Brain): Promise<boolean> }> = {
-    enrich: {
-      seed: async b => {
-        await b.put('people/alice-example', '---\ntitle: Alice Example\ntype: person\n---\nStub page.');
-        await b.put('meetings/m1', '---\ntitle: M1\ntype: note\n---\nNotes about [[people/alice-example]] and her widget design system work.');
-      },
-      run: (b, pay) => runEnrichCore(engine, { sourceId: b.sourceId, types: ['person'] as never[], order: 'inbound-links', thinThreshold: 400, model: 'test:model', workers: 1, minContextChars: 20,
-        synthesizeFn: async () => { await pay(); return '## Overview\nAlice founded WidgetCo. [Source: meetings/m1]'; } }),
-      saved: async b => (await b.body('people/alice-example'))!.includes('Alice founded WidgetCo.'),
-    },
     'extract_atoms': {
       seed: b => b.put('notes/example', `---\ntitle: Example\ntype: source\n---\n${'A durable project record. '.repeat(40)}`),
       run: async (b, pay) => {
@@ -124,43 +112,4 @@ for (const backend of testBackends()) describe(`#13967 (${backend}): paid work w
       expect({ paid, saved: await saved(b) }).toEqual({ paid: 1, saved: true });
     }), 60_000);
   }
-
-  test('enrich: a page paid for as a refresh begins is saved once the refresh ends', () => brain(async b => {
-    await work.enrich!.seed(b);
-    let paid = 0;
-    await work.enrich!.run(b, async () => {
-      paid++;
-      await refreshStarts(engine, b.sourceId);
-      setTimeout(() => void refreshEnds(engine, b.sourceId), 600);
-    });
-    expect({ paid, saved: await work.enrich!.saved(b) }).toEqual({ paid: 1, saved: true });
-  }), 60_000);
-
-  for (const state of ['syncing', 'recovery_required'] as const) test(`enrich: a page paid for as a refresh outlasts the wait (${state}) is not paid for again`, () => brain(async b => {
-    await work.enrich!.seed(b);
-    _setRepairRefreshWaitForTests(300);
-    let paid = 0;
-    await work.enrich!.run(b, async () => { paid++; await refreshStarts(engine, b.sourceId, state); }).catch(() => {});
-    await refreshEnds(engine, b.sourceId);
-    await work.enrich!.run(b, async () => { paid++; });
-    expect({ paid, saved: await work.enrich!.saved(b) }).toEqual({ paid: 1, saved: false });
-  }), 60_000);
-
-  test('enrich: evidence the refresh took away is not written into the page by the save after it', () => brain(async b => {
-    await work.enrich!.seed(b);
-    let paid = 0;
-    await work.enrich!.run(b, async () => {
-      paid++;
-      await refreshStarts(engine, b.sourceId);
-      setTimeout(() => void (async () => {
-        await engine.transaction(async tx => {
-          await declarePersistenceProtocol(tx);
-          await tx.executeRaw("SELECT set_config('gbrain.write_sources', $1, true)", [JSON.stringify([b.sourceId])]);
-          await tx.executeRaw("UPDATE pages SET deleted_at=now() WHERE source_id=$1 AND slug='meetings/m1'", [b.sourceId]);
-        });
-        await refreshEnds(engine, b.sourceId);
-      })(), 600);
-    });
-    expect({ paid, saved: await work.enrich!.saved(b), evidence: await b.body('meetings/m1') }).toEqual({ paid: 1, saved: false, evidence: undefined });
-  }), 60_000);
 });

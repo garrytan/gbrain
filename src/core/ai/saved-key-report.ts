@@ -50,7 +50,6 @@ export const PAID_JOB_LABELS: Record<'search_index' | 'chat', Record<string, str
     'extract-takes-from-pages': 'Pull opinions out of pages',
     chronicle_extract: 'Pull dated events out of pages',
     loops_extract: 'Find promises and open questions in email',
-    enrich: 'Fill in pages about people and companies',
     synthesize: 'Write summaries of conversations',
     patterns: 'Look for patterns across notes',
     consolidate: 'Merge facts that say the same thing',

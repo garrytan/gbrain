@@ -173,7 +173,6 @@ src/commands/edges-backfill.ts	execute_raw	1
 src/commands/embed.ts	execute_raw	1
 src/commands/engine-shadow-seed.ts	execute_raw	5	the shadow seed's start reads the primary's own catalog before anything is opened: server_version_num, pg_class reltuples (or a capped count(*) under a 30-second statement timeout) for the disk estimate, and the embedding dimensions; only the primary can size the copy and the Rust store has none of these rows yet
 src/commands/engine-status.ts	execute_raw	1
-src/commands/enrich.ts	execute_raw	2	GST-3815: the reader-scope check on backlink and search evidence (pageReadsToReadersOfSql) sits beside the raw facts read it shares a predicate with; no typed engine method exists for either, and both convert together
 src/commands/eval-suspected-contradictions.ts	execute_raw	1
 src/commands/eval-whoknows.ts	execute_raw	1
 src/commands/export.ts	execute_raw	2
@@ -1349,7 +1348,6 @@ src/shadow/writer-hooks.ts	execute_raw	21	the maintainer-approved writer hooks o
 src/shadow/writer-observations.ts	execute_raw	4	swap eligibility's writer observations live in the primary only while a Rust shadow follows it (Rust never holds them): one upsert per writing process after commit under a SET LOCAL lock timeout and statement timeout (two statements), and the eligibility read; the primary's own table by design
 src/core/foreign-database-guard.ts	execute_raw	1	#12629 foreign-database guard queries pg_class/pg_namespace/pg_depend via executeRaw before schema init
 src/mcp/request-log.ts	execute_raw	1	the six mcp_request_log inserts of serve-http-mcp.ts, moved behind one writer (#12456)
-src/core/minions/handlers/enrich.ts	execute_raw	1	GST-7217: reads when a forced job was queued, to tell its own answer from an older one
 src/core/settled-transaction.ts	execute_raw	2	GST-7217: reads the transaction id inside the caller's transaction and its status after a lost connection
 src/libraries/cache.ts	driver_call	3	GBLIB-289767: local disposable bun:sqlite catalog sidecar LRU cache bookkeeping (not brain DB)
 src/libraries/catalog.ts	driver_call	8	GBLIB-289767: local disposable bun:sqlite catalog sidecar for snapshot pointer & pin records (not brain DB)

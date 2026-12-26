@@ -123,7 +123,7 @@ instead of a local DB connection:
 ```
 
 The CLI dispatch guard refuses every DB-bound command (`sync`, `embed`,
-`extract`, `migrate`, `serve --http`, `enrich`, `jobs`, `sources`, `pages`,
+`extract`, `migrate`, `serve --http`, `jobs`, `sources`, `pages`,
 `files`, `eval`, and the rest of the local-only surface — the full hint
 table is `THIN_CLIENT_REFUSE_HINTS` in `src/cli/main.ts`) on a thin-client
 install with a clear error pointing at the remote host. Bare `gbrain serve`

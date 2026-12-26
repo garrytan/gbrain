@@ -272,17 +272,6 @@
       "stdout": []
     },
     {
-      "argv": "enrich",
-      "exitCode": 1,
-      "stderr": [
-        "Error [requires_local_engine]: `gbrain enrich` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
-        "Fix: gbrain enrich",
-        "Why: enrich runs on the host (requires local engine + chat gateway for grounded synthesis). Run on the host machine.",
-        "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
-      ],
-      "stdout": []
-    },
-    {
       "argv": "features",
       "exitCode": 1,
       "stderr": [
