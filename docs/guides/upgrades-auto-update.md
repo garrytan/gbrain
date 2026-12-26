@@ -72,7 +72,7 @@ PATH and the Bun the running process uses:
 
 - **bun-link clone:** `git fetch`, then `package.json` at the fetched upstream
   commit; the swap fast-forwards to exactly that commit
-  (`git merge --no-overwrite-ignore --ff-only <sha>`), so a floor raised
+  (`git merge --ff-only --no-overwrite-ignore <sha>`), so a floor raised
   upstream after the check is not installed unchecked. A file of yours that
   Git does not track and the new version also holds stops the upgrade; it is
   named and kept.

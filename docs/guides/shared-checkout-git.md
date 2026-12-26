@@ -77,7 +77,7 @@ another writer has half-written.
    a push is already running it asks that push to publish its commit too
    (`push_deferred`).
 4. **Advances the shared checkout fast-forward only.**
-   `git merge --no-overwrite-ignore --ff-only` refuses, and changes nothing,
+   `git merge --ff-only --no-overwrite-ignore` refuses, and changes nothing,
    when another writer moved HEAD, has a local edit in a file the merge must
    change, or keeps a file of its own, ignored by `.gitignore` or not, at a
    path the incoming commits also hold. (Git's default overwrites an ignored
@@ -750,7 +750,7 @@ which take it for you. A daemon that runs git itself follows this contract:
   A push waits `GBRAIN_PUBLISH_LOCK_WAIT_SECONDS` (default 300) for another
   push in the same checkout, then fails with `push_unconfirmed`.
 - **Inside the lock:** integrate with `git fetch` plus
-  `git -c merge.autoStash=false merge --no-overwrite-ignore --ff-only`, or call `gbrain git commit-push --pull`;
+  `git -c merge.autoStash=false merge --ff-only --no-overwrite-ignore`, or call `gbrain git commit-push --pull`;
   never rebase, stash or reset the shared tree.
 
 ```bash

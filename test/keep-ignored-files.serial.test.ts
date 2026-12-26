@@ -222,7 +222,7 @@ test('gbrain upgrade on a source clone keeps the file, installs nothing and exit
       let ok: boolean;
       try { ok = upgradeClone({ repoRoot: c.here, to: pinned ? c.tip : '@{upstream}', fromVersion: '0.0.1', env: process.env, byHand: 'by hand', record: () => {} }); } finally { console.error = error; }
       expect({ ok, code: currentExitCode(), installed: existsSync(join(c.here, 'bun.lock')) }).toEqual({ ok: false, code: 1, installed: false });
-      _resetCliExitVerdictForTests();
+      _resetCliExitVerdictForTests(); process.exitCode = 0;
       expect(said.join('\n')).toContain(`Move or rename ${FILE}`);
       kept(c);
     }

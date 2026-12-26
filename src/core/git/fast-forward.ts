@@ -10,7 +10,7 @@ import { git, type GitRun } from './git-run.ts';
 import { withIndexRetry } from './index-restore.ts';
 
 /** Fast-forward to a commit, or refuse. */
-export const FAST_FORWARD = ['merge', '--no-overwrite-ignore', '--ff-only'] as const;
+export const FAST_FORWARD = ['merge', '--ff-only', '--no-overwrite-ignore'] as const;
 
 /** The files that keep a checkout from moving, relative to its top. */
 export interface BlockedFiles {
