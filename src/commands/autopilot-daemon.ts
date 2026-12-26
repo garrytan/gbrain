@@ -6,7 +6,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { ChildWorkerSupervisor } from '../core/minions/child-worker-supervisor.ts';
 import { MIGRATE_PAUSE_MARKER_PREFIX, autopilotLockPath, autopilotPaused, autopilotPausedMarkerPath, markerHolderAlive } from '../core/autopilot-paths.ts';
-import { OwnerProcessingState } from '../core/minions/processing-state.ts';
+import { OwnerProcessingState, notReadyPollMs } from '../core/minions/processing-state.ts';
 import { mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
 import { gbrainPath as gbrainHomePath, loadConfig, loadConfigFileOnly } from '../core/config.ts';
 import { join } from 'path';
@@ -300,7 +300,8 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     beat();
 
     if (processingState && !processingState.snapshot.processing_ready) {
-      await new Promise(r => setTimeout(r, 250));
+      // A configuration block is terminal until restart: wait up to 5s, not 250ms.
+      await new Promise(r => setTimeout(r, notReadyPollMs(processingState.snapshot)));
       continue;
     }
 
