@@ -7,7 +7,8 @@
  * runs again after he removed it, or a failed copy goes unmentioned.
  * Real seams: the program itself run by Bun, `invokeAI`, the settings and guest rows of both engines, config.json.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import * as childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -272,9 +273,14 @@ for (const kind of testBackends()) {
     test('a program named while the example is tried stays, and a config.json nobody can read is not replaced', async () => {
       await engine.setConfig('dream.drift.budget', '1');
       const during = async (change: () => void) => {
-        // The limits are written right before the program is tried, so the change lands while it runs.
-        const waiting = setInterval(() => { if (existsSync(at('spend-limits.json'))) { change(); clearInterval(waiting); } }, 1);
-        try { return await move(); } finally { clearInterval(waiting); }
+        // The example program is tried right before the hook is read again, so make the change as it starts.
+        const real = childProcess.spawn;
+        let pending = change;
+        const trying = spyOn(childProcess, 'spawn').mockImplementation(((file: string, args: string[], ...rest: unknown[]) => {
+          if (pending && args?.[0] === at('spend-limits.mjs')) { const run = pending; pending = () => {}; run(); }
+          return (real as (...a: unknown[]) => unknown)(file, args, ...rest);
+        }) as typeof childProcess.spawn);
+        try { return await move(); } finally { trying.mockRestore(); }
       };
       expect(await during(() => hook.set([hook.script]))).toContain('only your own program');
       expect(await here(readSpendHook)).toEqual({ argv: [hook.script] });
