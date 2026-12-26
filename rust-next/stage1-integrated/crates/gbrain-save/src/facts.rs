@@ -4,7 +4,7 @@ use crate::page::{BOM, body, with_mark};
 use crate::{Result, refuse};
 use gbrain_pages::Files;
 use gbrain_pages::tables::{self, FACTS, Row};
-use gbrain_pages::text::{lines, space, without_code};
+use gbrain_pages::text::{lines, space, trim, without_code};
 use gbrain_records::files::Pages;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -47,10 +47,8 @@ fn broken<T>(why: &str) -> Result<T> {
 
 /// A claim as it's read back from its cell. None if it would be read as one that was struck out.
 pub fn as_read(claim: &str) -> Option<String> {
-    let read = tables::shown(&written(claim))
-        .replace("\\|", "|")
-        .trim()
-        .to_owned();
+    let read = tables::shown(&written(claim)).replace("\\|", "|");
+    let read = trim(&read).to_owned();
     let is_struck = read.len() > 4 && read.starts_with("~~") && read.ends_with("~~");
     (!is_struck).then_some(read)
 }
@@ -230,13 +228,13 @@ fn end_of_line(file: &str) -> &'static str {
 pub(crate) fn timeline(file: &str) -> usize {
     let from = body(file);
     let seen = without_code(&file[from..], true);
-    let all: Vec<(usize, &str)> = lines(&seen).filter(|l| !l.1.trim().is_empty()).collect();
+    let all: Vec<(usize, &str)> = lines(&seen).filter(|l| !trim(l.1).is_empty()).collect();
     let is_timeline = |line: &str| {
         let words: Vec<String> = line.split_whitespace().map(str::to_lowercase).collect();
         words == ["##", "timeline"] || words == ["##", "history"]
     };
     let found = all.iter().enumerate().find(|(n, (_, line))| {
-        let bare = line.trim();
+        let bare = trim(line);
         matches!(bare, "<!-- timeline -->" | "<!--timeline-->")
             || bare
                 .split_whitespace()
@@ -370,6 +368,10 @@ pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<Str
     }
     line.insert_str(end, &tail);
     put(&mut line, there);
+    // With the marker in the same line, a backtick in the reason could make code of it.
+    if !line.ends_with('\n') {
+        line += end_of_line(file);
+    }
     Ok(format!(
         "{}{line}{}",
         &file[..found.line.start],
@@ -400,19 +402,14 @@ fn closed(file: &str) -> Option<Range<usize>> {
         Err(_) => around(file)?,
     };
     let from = body(file);
-    let above = file[..start].trim_end();
+    let above = file[..start].trim_end_matches(space);
     let heading = above.rfind('\n').map_or(0, |at| at + 1).max(from);
-    if above
-        .get(heading..)
-        .unwrap_or_default()
-        .trim()
-        .eq_ignore_ascii_case("## facts")
-    {
+    if trim(above.get(heading..).unwrap_or_default()).eq_ignore_ascii_case("## facts") {
         start = heading;
     }
     // Or the next line would become a part of what is before the table.
     if start <= from || file[..start].ends_with('\n') {
-        let is_empty = |line: &&str| line.trim().is_empty();
+        let is_empty = |line: &&str| trim(line).is_empty();
         let below = file[end..].split_inclusive('\n').take_while(is_empty);
         end += below.map(str::len).sum::<usize>();
     }
@@ -483,17 +480,24 @@ fn counted(line: &str, row: &Row, n: u64, anew_of: &dyn Fn(u64) -> Option<u64>) 
 /// something is hidden or not: a refusal that only came with a hidden one would say that it's there.
 pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
     let old = &*as_the_store(old);
+    if new.contains('\0') {
+        return refuse(
+            "invalid_params",
+            "The text has a NUL in it. Nothing was saved.",
+            "Send it without.",
+        );
+    }
     // Hidden rows could make a page of what is none.
     with_mark(false, new)?;
     let seen = shown_to_others(old);
     let shown = |file: &str| -> Vec<String> {
         shown_to_others(file)
             .lines()
-            .filter(|l| !l.trim().is_empty())
+            .filter(|l| !trim(l).is_empty())
             .map(str::to_owned)
             .collect()
     };
-    let written: Vec<&str> = new.lines().filter(|l| !l.trim().is_empty()).collect();
+    let written: Vec<&str> = new.lines().filter(|l| !trim(l).is_empty()).collect();
     let is_it = |file: &String| shown(file) == written;
     // A marker that he adds could hide his own text. In an example that is there already, it does no harm.
     let has_none =
@@ -538,10 +542,19 @@ pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
         (None, Ok(Some(s)), Ok(Some(n))) if seen[s.all.clone()] == new[n.all.clone()] => {
             table(old)?
                 .map(|had| {
+                    // A hidden row that has the marker in its line would share that line with what he writes after it.
+                    let to = end_of_rows(&had);
+                    let is_hidden = had.rows.last().is_some_and(is_private);
+                    let gap = if is_hidden && !old[..to].ends_with('\n') {
+                        end_of_line(old)
+                    } else {
+                        ""
+                    };
                     format!(
-                        "{}{}{}",
+                        "{}{}{gap}{}{}",
                         &new[..n.all.start],
-                        &old[had.all],
+                        &old[had.all.start..to],
+                        &old[to..had.all.end],
                         &new[n.all.end..]
                     )
                 })
@@ -580,6 +593,7 @@ pub(crate) fn has_all_of(old: &str, new: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::with_trust_of;
 
     const ROUNDS: usize = 5_000;
 
@@ -900,6 +914,9 @@ mod tests {
         );
         let hidden_only =
             format!("{begin}\n{head}| 1 | secret | fact | 1.0 | private | low | | | | |\n{end}\n");
+        let tick = format!(
+            "{begin}\n{head}| 1 | open | fact | 1.0 | world | low | | | | |\n| 2 | secret ` | fact | 1.0 | private | low | | | | |{end}"
+        );
         let example = format!("```\n{begin}\n| example |\n{end}\n```\ntext\n");
         let parts = [
             &other,
@@ -952,6 +969,10 @@ mod tests {
             &hidden_only,
             &hidden_only,
             &example,
+            &tick,
+            &tick,
+            "`note\n",
+            "`note`\n",
         ];
         let words = [
             "added",
@@ -967,6 +988,11 @@ mod tests {
             "<!--- gbrain:facts:begin -->",
             "gbrain:\0facts:end",
             "superseded by #1",
+            "\u{feff}",
+            "~~a~~\u{feff}",
+            "\u{85}a",
+            "a\u{85}",
+            "`",
         ];
         let mut seed = 7_u64;
         let mut any = |below: usize| {
@@ -1042,7 +1068,11 @@ mod tests {
             }
             let one = Fact {
                 source: words[any(words.len())].into(),
-                ..fact(&as_read(words[any(words.len())]).unwrap())
+                ..fact(
+                    &as_read(words[any(words.len())])
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or("added".into()),
+                )
             };
             let added = one.claim.clone();
             let why = format!("x | y{}", words[any(words.len())]);
@@ -1055,7 +1085,7 @@ mod tests {
                 && read(&clean).is_some()
             {
                 let mut now = rows(&clean);
-                now.push((n, added.trim().into(), "world".into(), true));
+                now.push((n, added, "world".into(), true));
                 assert_eq!(rows(&file), now, "{old:?}\n=> {file:?}");
                 for (at, (n, ..)) in now.clone().into_iter().enumerate() {
                     let file = struck(&file, n, "2026-01-01", &why).unwrap();
@@ -1092,7 +1122,7 @@ mod tests {
                 seen.replace("text", "new"),
             ] {
                 let saved = |old: &str| {
-                    let file = with_facts_of(old, &new)?;
+                    let file = with_trust_of(Some(old), &with_facts_of(old, &new)?)?;
                     has_all_of(old, &file).map(|()| file)
                 };
                 if is_twin {
@@ -1111,12 +1141,14 @@ mod tests {
                     Some(there),
                     "{old:?}\n+ {new:?}\n=> {file:?}"
                 );
-                let fields = read(&file).unwrap().content.page.frontmatter.to_string();
-                assert!(
-                    fields == read(&new).unwrap().content.page.frontmatter.to_string()
-                        && !fields.contains("secret")
-                        || new.contains("secret")
-                        || seen.contains("secret"),
+                let fields = |file: &str| {
+                    let mut all = read(file).unwrap().content.page.frontmatter;
+                    all.as_object_mut().unwrap().remove("trust_tier");
+                    all
+                };
+                assert_eq!(
+                    fields(&file),
+                    fields(&new),
                     "{old:?}\n+ {new:?}\n=> {file:?}"
                 );
                 assert_eq!(hidden(&shown_to_others(&file)).unwrap_or(0), 0, "{file:?}");

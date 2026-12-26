@@ -522,3 +522,89 @@ fn what_is_no_page_is_refused_beside_a_hidden_row_too_and_what_he_was_given_neve
     );
     assert!(b.text("team", "q").unwrap().contains(HIDDEN));
 }
+
+#[test]
+fn a_backtick_makes_no_code_of_a_marker_in_the_line_of_a_row() {
+    let b = Test::new("tick");
+    let bob = member("bob", "team");
+    let tea = "| 1 | likes tea | fact | 1.0 | world | medium |  |  | chat |  |\n";
+    let rome = "| 3 | lives in Rome | fact | 1.0 | world | medium |  |  | chat |  |";
+    let ill = "| 4 | uses `emacs | fact | 1.0 | private | medium |  |  | chat |  |";
+    let glued = |rows: &str| table(rows).trim_end().to_owned() + "\n\nend\n";
+    b.write("team", "p", &glued(&format!("{tea}{HIDDEN}{rome}")));
+    b.write("team", "t", &glued(&format!("{tea}{rome}")));
+    b.write("team", "q", &glued(&format!("{tea}{ill}")));
+    b.write("team", "u", &glued(tea));
+    for slug in ["p", "t", "q", "u"] {
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        let new = read["content"]
+            .as_str()
+            .unwrap()
+            .replace("end -->", "end --> `note");
+        b.ok(&bob, "put_page", over(&b, slug, &new, slug));
+    }
+    for slug in ["p", "t"] {
+        let same = json!({ "fact": "lives in Rome", "provenance": "chat", "entity": slug, "source_id": "team", "request_id": format!("{slug} 2") });
+        let id = b.ok(&bob, "remember", same)["id"].clone();
+        b.ok(
+            &bob,
+            "forget",
+            json!({ "fact_id": id, "reason": "`", "request_id": format!("{slug} 3") }),
+        );
+    }
+    for slug in ["p", "t", "q", "u"] {
+        let same = json!({ "fact": "likes tea", "provenance": "chat", "entity": slug, "source_id": "team", "request_id": format!("{slug} 4") });
+        let said = b.ok(&bob, "remember", same);
+        assert!(
+            said["status"] == "duplicate" && said["id"].is_string(),
+            "{slug}: {said}"
+        );
+    }
+    assert!(
+        b.text("team", "p").unwrap().contains(HIDDEN) && b.text("team", "q").unwrap().contains(ill)
+    );
+}
+
+#[test]
+fn a_nul_in_a_text_is_refused_the_same_beside_a_hidden_row() {
+    let b = Test::new("nul-text");
+    b.write("team", "p", &table(HIDDEN));
+    b.write("team", "t", "");
+    let [one, two] = ["p", "t"].map(|slug| {
+        let asked = over(&b, slug, "---\n{title: X}\n---\n\0", slug);
+        format!(
+            "{:?}",
+            b.ask(&member("bob", "team"), "put_page", asked)
+                .unwrap_err()
+        )
+    });
+    assert_eq!(one, two);
+}
+
+/// The store takes a byte order mark for a space, and Rust doesn't.
+#[test]
+fn a_fact_that_the_store_would_read_as_none_or_as_struck_out_is_refused() {
+    let b = Test::new("blank");
+    let bob = member("bob", "team");
+    for (n, fact) in ["\u{feff}", "~~likes tea~~\u{feff}", "<br>"]
+        .into_iter()
+        .enumerate()
+    {
+        let say = json!({ "fact": fact, "provenance": "chat", "source_id": "team", "request_id": format!("r{n}") });
+        assert_eq!(
+            b.ask(&bob, "remember", say).unwrap_err().code,
+            "invalid_params"
+        );
+    }
+    let say = json!({ "fact": "\u{85}likes tea", "provenance": "chat", "source_id": "team", "request_id": "r" });
+    let id = b.ok(&bob, "remember", say)["id"].clone();
+    b.ok(
+        &bob,
+        "forget",
+        json!({ "fact_id": id, "request_id": "gone" }),
+    );
+}
