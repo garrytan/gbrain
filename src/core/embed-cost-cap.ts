@@ -9,7 +9,7 @@
  * the CLI exits BUDGET_STOP_EXIT_CODE with the command that resumes.
  */
 import { formatUsdAmount } from './budget/format-usd.ts';
-import type { CapSource } from './consent.ts';
+import { withoutCaps, type CapSource } from './consent.ts';
 import { BudgetExhausted, BudgetTracker, type PricingOverrides } from './budget/budget-tracker.ts';
 import { getCurrentBudgetTracker, withBudgetTracker } from './ai/gateway.ts';
 import { shellQuote } from './shell-quote.ts';
@@ -82,13 +82,7 @@ export function embedCostCap(capUsd: number | null | undefined, capSource: CapSo
  * and an `--all` run goes on without `--start-over`, which would pay for every page again.
  */
 export function noteEmbedCostStop(result: EmbedCostStopFields, refusal: BudgetExhausted, args: readonly string[]): void {
-  const resume: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--yes' || args[i] === '--json' || args[i] === '--start-over') continue;
-    if (args[i] === '--max-usd' || args[i] === '--max-cost') { i++; continue; }
-    if (/^--max-(?:usd|cost)=/.test(args[i]!)) continue;
-    resume.push(args[i]!);
-  }
+  const resume = withoutCaps(args).filter(a => a !== '--yes' && a !== '--json' && a !== '--start-over');
   result.reason = 'cost_cap';
   result.budget_reason = refusal.reason;
   result.cap_usd = refusal.cap;
