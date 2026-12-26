@@ -149,7 +149,9 @@ describe('nobody from before', () => {
   test('an upgrade without a saved answer, and with a saved off, changes nothing', async () => {
     for (const [name, saved] of [['unanswered', null], ['off', { tier: 'off', answered_at: '2026-10-01T00:00:00.000Z' }]] as const) {
       const home = freshHome(`upgrade-${name}`);
-      expect((await cli(home, INIT, { GBRAIN_TEST_ON_FOR_NEW_INSTALLS: undefined })).exitCode).toBe(0);
+      expect((await cli(home, INIT, { CI: 'true' })).exitCode).toBe(0);
+      rmSync(join(home, '.local'), { recursive: true, force: true });
+      expect(settings(home)).toBeNull();
       if (saved) put(telemetry(home), JSON.stringify(saved));
       const before = posts.length;
       for (const args of [['post-upgrade'], ['stats'], INIT]) {
