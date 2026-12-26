@@ -1389,11 +1389,13 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     ...(p.movedTo ? { additionalPageKeys: [{ sourceId: row.source_id, slug: p.movedTo }] } : {}),
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
-        await tx.createVersion(row.slug, { sourceId: row.source_id });
+        const last = await tx.createVersion(row.slug, { sourceId: row.source_id });
         if (p.movedTo && !await tx.getPage(p.movedTo, { sourceId: row.source_id })) throw connectorPublicationRefusal('revision_conflict', 'The page that replaced this one is gone.', row,
           `Page ${p.movedTo} in ${row.source_id} was deleted before ${row.slug} could hand its records over, so ${row.slug} stays.`);
         if (p.movedTo) await tx.createVersion(p.movedTo, { sourceId: row.source_id });
         const moved = p.movedTo ? await carryPageRecords(tx, row.source_id, row.slug, p.movedTo) : undefined;
+        // The history went along; the text this delete starts from stays with the deleted page.
+        if (moved) await tx.executeRaw("UPDATE page_versions SET page_id = $2 WHERE id = $1 AND body_storage IS DISTINCT FROM 'segmented'", [last.id, moved.from]);
         await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, { sourceId: row.source_id }));
         if (moved) await markMovedOn(tx, moved.from, moved.to);
       }
