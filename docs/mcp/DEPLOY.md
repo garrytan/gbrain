@@ -821,6 +821,12 @@ or `gbrain auth test <url> --token <t>` and only re-authenticate if THAT
 call returns 401. See
 [Dual-mode auth on /mcp](#3-expose-the-server).
 
+**Clients time out connecting to a server that launchd runs (macOS)**
+Look for `<key>ProcessType</key><string>Background</string>` in the plist.
+launchd throttles background jobs, so on a busy Mac the server can miss a
+client's connection timeout. Use `Interactive`, then load the job again. See
+[Several sessions on one machine](CLAUDE_CODE.md#several-sessions-on-one-machine-share-one-server).
+
 **"service_unavailable" error**
 Database connection failed. Check your Supabase dashboard for outages.
 
