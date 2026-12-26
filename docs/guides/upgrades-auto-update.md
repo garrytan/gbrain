@@ -72,8 +72,10 @@ PATH and the Bun the running process uses:
 
 - **bun-link clone:** `git fetch`, then `package.json` at the fetched upstream
   commit; the swap fast-forwards to exactly that commit
-  (`git merge --ff-only <sha>`), so a floor raised upstream after the check is
-  not installed unchecked.
+  (`git merge --ff-only --no-overwrite-ignore <sha>`), so a floor raised
+  upstream after the check is not installed unchecked. A file of yours that
+  Git does not track and the new version also holds stops the upgrade; it is
+  named and kept.
 - **global package (`bun`):** `package.json` at the ref the
   install's `github:` spec names (the default branch when unpinned) on
   raw.githubusercontent.com.

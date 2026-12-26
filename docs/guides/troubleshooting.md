@@ -1126,17 +1126,49 @@ so the cases are told apart:
 - `upstream_diverged`: the checkout has its own commits and the upstream moved
   forward normally. Run `gbrain git commit-push --pull --path <checkout>`, then
   `gbrain sync --source <id>`.
+- `upstream_blocked_local_files`: nothing diverged; a local file stands in the
+  way ([below](#upstream-blocked-local-files)).
 
 Nothing is classified while a rebase, merge, cherry-pick or revert is in
 progress in the checkout. `reset-upstream` takes the checkout's commit lock
 and changes nothing (`reset_upstream_refused`) when HEAD or the upstream moved
 since the command was printed (`expect_mismatch`: sync again for a fresh
-command), when tracked files have uncommitted edits (`dirty_tree`), or when a
+command), when tracked files have uncommitted edits (`dirty_tree`), when the
+upstream holds a file where this machine has its own that Git does not track
+(`local_files`: move or rename the named files first), or when a
 local commit was never on the upstream (`local_commits`: it names them and the
 backup ref a reset would create; push or re-apply them first). Otherwise it
 keeps the old HEAD under `refs/gbrain/backup/<UTC stamp>-<sha>`, runs
-`git reset --keep` to the upstream and verifies HEAD before it reports
-`reset`. To get the old history back: `git log <backup ref>`.
+`git checkout --no-overwrite-ignore -B <branch>` to the upstream and verifies
+HEAD before it reports `reset`. To get the old history back: `git log <backup ref>`.
+
+## Upstream blocked by a local file
+
+<a id="upstream-blocked-local-files"></a>
+
+**Say to your agent:** *"Sync says a file on this machine is in the way. Get the new commits in without losing my file."*
+
+The incoming commits hold a file at a path where this machine has its own file
+that Git does not track, usually one `.gitignore` covers. Git has no copy of
+that file, so gbrain never overwrites it: the pull stops, nothing changes, and
+sync goes on with what the checkout already holds. New commits from the
+upstream don't arrive until the file is out of the way. The sync result
+(`upstream` in `gbrain sync --json`, with `blocked_files`),
+`gbrain sources status <id> --json` and doctor `sync_failures` say so on every
+run, and since when (`first_seen`).
+
+1. Show the user the named files. Each is probably the only copy.
+2. Once they agree, move or rename each one; delete it only if they say so.
+3. Run `gbrain sync --source <id>`. The incoming file takes the path, and the
+   report clears.
+
+A file that already holds exactly the incoming content blocks nothing. An
+edited tracked file in the way is reported the same way, under
+`blocked_files.edited`: commit it or put it back.
+
+Releases before this check let Git overwrite an ignored file here and reported
+success. Git keeps no copy of such a file; look for one in a backup of the
+machine or in your editor's history.
 
 ## Sync freshness: no successful sync recorded
 

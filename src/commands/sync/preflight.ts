@@ -63,6 +63,7 @@ import { applyHoldsToManifest, markUndoneRenames, holdUnreadableRenames, planHol
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
+import { type BlockedFiles } from '../../core/git/fast-forward.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
 import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
@@ -79,7 +80,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
-  const { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit, originRemotePresent } = head;
+  const { detachedHead, lastCommit, pullAttempted, pullFailed, pullBlocked, preFetchUpstream, headCommit, originRemotePresent } = head;
   const bookmarkCommits: string[] = [];
   if (!opts.full) {
     if (!opts.sourceId) {
@@ -116,7 +117,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     }
   }
   await persistDeferredUpstreamPull(engine, {
-    sourceId: opts.sourceId, gitContextRoot, pullAttempted, pullFailed, preFetchUpstream,
+    sourceId: opts.sourceId, gitContextRoot, pullAttempted, pullFailed, pullBlocked, preFetchUpstream,
   });
   // GBRA-218 (A2): the source's folder rules at the synced commit apply before any page of it is imported, including
   // when .gbrain/access.yml is the only changed path (the delta below skips dot paths).
@@ -671,7 +672,7 @@ async function pullAndResolveHead(
   company: ReturnType<typeof currentCompanyBrainSync>,
   repoPath: string,
   gitContextRoot: string,
-): Promise<{ done: SyncResult } | { detachedHead: boolean; lastCommit: string | null; pullAttempted: boolean; pullFailed: boolean; preFetchUpstream: CheckoutUpstream | null; headCommit: string; originRemotePresent: boolean }> {
+): Promise<{ done: SyncResult } | { detachedHead: boolean; lastCommit: string | null; pullAttempted: boolean; pullFailed: boolean; pullBlocked: BlockedFiles | null; preFetchUpstream: CheckoutUpstream | null; headCommit: string; originRemotePresent: boolean }> {
 
   serr(`[gbrain phase] sync.detect_head`);
   // Detect detached HEAD up front so the working-tree fallback fires for both
@@ -729,6 +730,7 @@ async function pullAndResolveHead(
   // fired because last_sync_at kept advancing.
   let pullAttempted = false;
   let pullFailed = false;
+  let pullBlocked: BlockedFiles | null = null;
   let preFetchUpstream: CheckoutUpstream | null = null;
   if (!opts.dryRun && !opts.noPull && !detachedHead && originRemotePresent) {
     pullAttempted = true;
@@ -740,7 +742,7 @@ async function pullAndResolveHead(
     // process cleanup pass (the hard-deadline watchdog's SIGTERM, a service
     // stop). Both stop the pull: a `git pull` still running after this
     // process exits could fast-forward the tree behind a released lock.
-    const { pullRepo, isStoppedGitPull } = await import('../../core/git-remote.ts');
+    const { GitOperationError, pullRepo, isStoppedGitPull } = await import('../../core/git-remote.ts');
     const shutdown = abortOnCleanupPass('sync-git-pull');
     if (opts.sourceId) preFetchUpstream = readCheckoutUpstream(gitContextRoot);
     try {
@@ -767,7 +769,10 @@ async function pullAndResolveHead(
         }) };
       }
       pullFailed = true;
-      if (msg.includes('non-fast-forward') || msg.includes('diverged')) {
+      pullBlocked = e instanceof GitOperationError ? e.blocked ?? null : null;
+      if (pullBlocked) {
+        serr(`Warning: ${msg}`);
+      } else if (msg.includes('non-fast-forward') || msg.includes('diverged')) {
         serr(`Warning: git pull failed (remote diverged). Syncing from local state.`);
       } else {
         serr(`Warning: git pull failed: ${msg.slice(0, 200)}`); // #1315 stderr-first
@@ -829,7 +834,7 @@ async function pullAndResolveHead(
   // covers the CLI path identically either way; the dream cycle not
   // calling it is a separate, pre-existing characteristic of the dream
   // cycle in general, not something this fix introduces or worsens).
-  return { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit, originRemotePresent };
+  return { detachedHead, lastCommit, pullAttempted, pullFailed, pullBlocked, preFetchUpstream, headCommit, originRemotePresent };
 }
 
 async function persistDeferredUpstreamPull(
@@ -839,19 +844,20 @@ async function persistDeferredUpstreamPull(
     gitContextRoot: string;
     pullAttempted: boolean;
     pullFailed: boolean;
+    pullBlocked: BlockedFiles | null;
     preFetchUpstream: CheckoutUpstream | null;
   },
 ): Promise<void> {
-  const { sourceId, gitContextRoot, pullAttempted, pullFailed, preFetchUpstream } = input;
+  const { sourceId, gitContextRoot, pullAttempted, pullFailed, pullBlocked, preFetchUpstream } = input;
   if (!pullAttempted || !sourceId) return;
   if (!pullFailed) {
     await settleUpstreamAfterPull(engine, sourceId, gitContextRoot, true);
     return;
   }
-  const upstream = await settleUpstreamAfterPull(engine, sourceId, gitContextRoot, false, preFetchUpstream);
-  if (upstream) serr(formatUpstreamNotice(upstream));
   // #6946: an owned clone's own checkout blocks it; name the files and the preview-first repair.
   const block = await urlClonePullBlock(engine, sourceId);
+  const upstream = await settleUpstreamAfterPull(engine, sourceId, gitContextRoot, false, preFetchUpstream, block && !pullBlocked?.local_only.length ? null : pullBlocked);
+  if (upstream) serr(formatUpstreamNotice(upstream));
   if (block) serr(formatUrlClonePullBlock(block, { human: (await import('../../core/interaction.ts')).isHumanStderr() }));
 }
 

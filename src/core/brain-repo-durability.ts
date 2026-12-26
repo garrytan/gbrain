@@ -355,7 +355,25 @@ fi
 case "\${1:-}" in
   --pull)
     git fetch --no-tags origin "$_branch"
-    exec git -c core.hooksPath=/dev/null merge --ff-only --no-autostash "origin/$_branch" ;;
+    # In a sparse checkout git overwrites a local file without checking, so look first.
+    if [ "$(git config --type=bool --get core.sparseCheckout 2>/dev/null)" = true ]; then
+      cd "$(git rev-parse --show-toplevel)"
+      _mine="$(git diff --name-only --diff-filter=A -z --no-renames HEAD "origin/$_branch" | while IFS= read -r -d '' _p; do
+        _at="$_p"; _d="$(dirname -- "$_p")"
+        while [ "$_d" != "." ]; do { [ -L "$_d" ] || { [ -e "$_d" ] && [ ! -d "$_d" ]; }; } && _at="$_d"; _d="$(dirname -- "$_d")"; done
+        { [ -e "$_at" ] || [ -L "$_at" ]; } || continue
+        git ls-files --error-unmatch -- ":(literal)$_at" >/dev/null 2>&1 && continue
+        [ -f "$_p" ] && [ ! -L "$_p" ] && [ "$(git hash-object -- "$_p")" = "$(git rev-parse "origin/$_branch:$_p")" ] && continue
+        printf '  %s\\n' "$_at"
+      done)"
+      if [ -n "$_mine" ]; then
+        printf 'NOT UPDATED: the incoming commits hold a file where this machine has its own; nothing was changed. Move or rename it, then run this again:\\n%s\\n' "$_mine" >&2
+        exit 1
+      fi
+    fi
+    git -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore --no-autostash "origin/$_branch" && exit 0
+    echo "NOT UPDATED: git did not move this checkout, and no file here was changed. If git lists a file above, move or rename it (or commit your edit), then run this again." >&2
+    exit 1 ;;
   --push-only) ;;
   *)
     _msg="\${1:?usage: brain-commit-push.sh <message> <path> [paths...]}"; shift
@@ -1309,6 +1327,7 @@ function pullDetail(o: PullOutcome): { status: StepStatus; detail: string } {
     case 'advanced': return { status: 'fixed', detail: `advanced ${o.from.slice(0, 7)}→${o.to.slice(0, 7)}` };
     case 'skipped_dirty': return { status: 'skipped', detail: 'working tree dirty — pull skipped (in-progress edits preserved)' };
     case 'skipped_busy': return { status: 'skipped', detail: 'another writer holds the commit lock — pull skipped; the next run catches up' };
+    case 'blocked':
     case 'conflict_aborted': return { status: 'needs_attention', detail: o.detail };
   }
 }

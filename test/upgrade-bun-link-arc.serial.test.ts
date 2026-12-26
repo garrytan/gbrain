@@ -377,7 +377,7 @@ describe('detectInstallMethod — bun-link marker', () => {
 // ── 2 + 4. the upgrade arc (spawned fixture-entry driver; see header) ────────
 
 describe('runUpgrade — bun-link arc (real git vs local bare origin; bun/gbrain shimmed)', () => {
-  test('full arc: pull --ff-only THEN bun install; state + breadcrumb written; post-upgrade chained', async () => {
+  test('full arc: the fast-forward THEN bun install; state + breadcrumb written; post-upgrade chained', async () => {
     const fx = buildFixture('full');
     // Pre-seed the update-check cache + snooze so the clear-on-upgrade step is observable.
     writeFileSync(join(fx.home, '.gbrain', 'last-update-check'), 'stale\n');

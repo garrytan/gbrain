@@ -1011,6 +1011,7 @@
     "upload_protected_content",
     "upload_too_many_parts",
     "upstream",
+    "upstream_blocked_local_files",
     "upstream_diverged",
     "upstream_rewritten",
     "upstream_unknown",
