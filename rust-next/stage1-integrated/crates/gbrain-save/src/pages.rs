@@ -1,7 +1,7 @@
 //! Reading, writing, deleting and restoring whole pages.
 
 use crate::commands::{Ask, Plan, Shown, expect, name_taken, notice};
-use crate::facts::{as_shown, timeline, with_facts_of};
+use crate::facts::{as_shown, has_all_of, timeline, with_facts_of};
 use crate::page::{
     Mark, body, edited, is_open, mark, revision, with_mark, with_section, with_trust_of,
 };
@@ -176,9 +176,19 @@ impl Ask<'_> {
             .filter(|c| c.1 == Called::Deleted)
             .max()
             .map(|c| c.0);
-        let was_private = page
+        let mut was_private = page
             .map_or(Ok(None), |p| now.unchecked().get::<Page>(p, 0))?
             .is_some_and(|p| p.is_private());
+        // A brain that was made again has no deleted page, and knows it from what it said.
+        if let Some(text) = &last {
+            was_private |= match Files.read(source, &path, text.as_bytes()) {
+                Ok(Some(t)) => {
+                    let (page, body) = (&t.content.page, &t.content.body);
+                    now.unchecked().was_private_text(source, slug, page, body)?
+                }
+                _ => now.unchecked().has_private_texts(source, slug)?,
+            };
+        }
         let may = |text: &String| self.owns(&access, source) || !was_private && is_open(text);
         Ok(last.filter(may).map(|text| (path, text, was_private)))
     }
@@ -252,6 +262,11 @@ impl Ask<'_> {
         } else {
             with_trust_of(was, &kept)?
         };
+        if let Some(was) = was
+            && !self.owns(&self.access(), &source)
+        {
+            has_all_of(was, &file)?;
+        }
         let is_private = mark(&file) == Mark::Private;
         if is_private {
             self.check_private(&self.access(), &source)?;

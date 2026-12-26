@@ -2,8 +2,10 @@
 
 use crate::page::body;
 use crate::{Result, refuse};
+use gbrain_pages::Files;
 use gbrain_pages::tables::{self, FACTS, Row};
 use gbrain_pages::text::{lines, without_code};
+use gbrain_records::files::Pages;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -103,13 +105,19 @@ fn number(row: &Row) -> u64 {
     row.number().unwrap_or(0)
 }
 
-/// The page's table, if every line in it is understood. A change of any other could lose rows.
+/// The page's table, if every line in it is understood. A change of any other could lose rows. Between the --- lines there is none, as for the store.
 fn table(file: &str) -> Result<Option<tables::Table>> {
+    let from = body(file);
+    let text = &file[from..];
     let mut all =
-        tables::read(file, &without_code(file, true), &FACTS).or_else(|why| broken(&why))?;
-    let Some(table) = all.pop() else {
+        tables::read(text, &without_code(text, true), &FACTS).or_else(|why| broken(&why))?;
+    let Some(mut table) = all.pop() else {
         return Ok(None);
     };
+    let places = [&mut table.header, &mut table.all].into_iter();
+    for at in places.chain(table.rows.iter_mut().map(|r| &mut r.line)) {
+        *at = at.start + from..at.end + from;
+    }
     if !all.is_empty() {
         return broken("it is there more than once");
     }
@@ -132,6 +140,11 @@ fn table(file: &str) -> Result<Option<tables::Table>> {
         }
     }
     Ok(Some(table))
+}
+/// Where a table begins and ends that may be broken.
+fn around(file: &str) -> Option<Range<usize>> {
+    let from = body(file);
+    gbrain_pages::around(&file[from..], &FACTS).map(|at| at.start + from..at.end + from)
 }
 /// Where its rows end.
 fn end_of_rows(table: &tables::Table) -> usize {
@@ -249,7 +262,10 @@ pub fn with_fact(file: &str, new: &Fact) -> Result<(String, u64)> {
         );
         return Ok((format!("{before}{gap}{made}{below}{after}"), 1));
     };
-    let number = table.rows.iter().map(number).max().unwrap_or(0) + 1;
+    let last = table.rows.iter().map(number).max().unwrap_or(0);
+    let Some(number) = last.checked_add(1) else {
+        return broken("no number is left for another row");
+    };
     let new = Fact {
         row: number,
         ..new.clone()
@@ -371,15 +387,21 @@ fn closed(file: &str) -> Option<Range<usize>> {
         return None;
     }
     let is_empty = |line: &&str| line.trim().is_empty();
-    let Range { mut start, mut end } = gbrain_pages::around(file, &FACTS)?;
+    let Range { mut start, mut end } = around(file)?;
     end += file[end..]
         .split_inclusive('\n')
         .take_while(is_empty)
         .map(str::len)
         .sum::<usize>();
+    let from = body(file);
     let above = file[..start].trim_end();
-    let heading = above.rfind('\n').map_or(0, |at| at + 1);
-    if above[heading..].trim().eq_ignore_ascii_case("## facts") {
+    let heading = above.rfind('\n').map_or(0, |at| at + 1).max(from);
+    if above
+        .get(heading..)
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("## facts")
+    {
         start = heading;
     }
     Some(start..end)
@@ -390,6 +412,9 @@ pub fn shown_to_others(file: &str) -> String {
 }
 /// `anew: false` leaves the numbers of the rows, and has the same lines.
 pub(crate) fn as_shown(file: &str, anew: bool) -> String {
+    // The store reads a file without it.
+    let whole = file.replace('\0', "");
+    let file = whole.as_str();
     let mut out = file.to_owned();
     if let Some(at) = closed(file) {
         out.replace_range(at, "");
@@ -463,9 +488,8 @@ pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
     let written: Vec<&str> = new.lines().filter(|l| !l.trim().is_empty()).collect();
     let is_it = |file: &String| shown(file) == written;
     // A marker that he adds could hide his own text. In an example that is there already, it does no harm.
-    let has_none = matches!(table(new), Ok(None))
-        && (gbrain_pages::around(new, &FACTS).is_none()
-            || gbrain_pages::around(&seen, &FACTS).is_some());
+    let has_none =
+        matches!(table(new), Ok(None)) && (around(new).is_none() || around(&seen).is_some());
     let found = match (closed(old), table(&seen), table(new)) {
         // It goes back where it was, or before the timeline if nobody could say where that is.
         (Some(at), ..) if has_none => {
@@ -517,10 +541,30 @@ pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
         (None, Ok(None), _) if has_none => Some(new.into()),
         _ => None,
     };
-    found.map_or_else(
-        || refuse("invalid_params", "The new text changes the facts table of this page. Nothing was saved.", "Send the page's facts back as get_page gave them, and use remember and forget to change them."),
-        Ok,
+    found.map_or_else(changes_facts, Ok)
+}
+fn changes_facts<T>() -> Result<T> {
+    refuse(
+        "invalid_params",
+        "The new text changes the facts table of this page. Nothing was saved.",
+        "Send the page's facts back as get_page gave them, and use remember and forget to change them.",
     )
+}
+
+/// Whether the store finds the same rows in the file that will be saved as in the old one. One that got among the fields would be read by everybody.
+pub(crate) fn has_all_of(old: &str, new: &str) -> Result<()> {
+    let rows = |file: &str| {
+        let text = Files.read("", "page.md", file.as_bytes()).ok()??;
+        let facts = text.content.facts.into_iter();
+        let facts: Vec<_> = facts.map(|(f, _)| (f.text, f.visibility)).collect();
+        Some((facts, text.private))
+    };
+    // The old one's fields may be what he mends.
+    let old = rows(&format!("---\n---\n{}", &old[body(old)..]));
+    if new.contains('\0') || old.is_none() || rows(new) != old {
+        return changes_facts();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

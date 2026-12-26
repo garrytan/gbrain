@@ -208,6 +208,16 @@ pub fn run(host: Host, who: &Who, name: &str, params: &Value) -> Result<Value> {
             "Use one of the tools it lists.",
         );
     };
+    // Whom a source belongs to is asked only of the one who saves.
+    if who.caller.acting_for.is_some() {
+        return refuse(
+            "permission_denied",
+            format!(
+                "{name} works for one person, and this connection speaks for others. Nothing was done."
+            ),
+            "Search with query, which answers for all of them.",
+        );
+    }
     let mut given = params.as_object().cloned().unwrap_or_default();
     given.retain(|_, v| !v.is_null());
     if let Some(other) = given.keys().find(|k| !takes.contains(&k.as_str())) {
@@ -749,8 +759,13 @@ impl Ask<'_> {
                 }
                 return self.receipt(&known, request);
             }
+            let before = self.access();
             let plan = make()?;
             let check = |access: &Access| {
+                // What he may do was looked up while the save was made.
+                if *access != *before {
+                    return refuse("changed_meanwhile", "", "");
+                }
                 self.may_write(access, &plan.source)?;
                 if plan.is_private {
                     self.check_private(access, &plan.source)

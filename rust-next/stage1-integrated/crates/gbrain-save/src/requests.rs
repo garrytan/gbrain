@@ -91,20 +91,20 @@ impl Ask<'_> {
             );
         }
         // Its text is nowhere else, unless somebody has merged it.
-        let access = self.access();
-        let is_his = known
-            .save
-            .as_ref()
-            .is_some_and(|s| s.who.name == self.person(&access).name);
-        if !is_his && !self.owns(&access, &known.source) {
-            return refuse(
-                "permission_denied",
-                "Somebody else made this save, and its text would be lost. Nothing was changed.",
-                "Merge it into the page. Then whoever made it, or the source's owner, cancels it.",
-            );
-        }
         let answer = json!({ "status": "cancelled", "cancelled": known.id });
         self.to_cancel(&known.id).save(|| {
+            let access = self.access();
+            let is_his = known
+                .save
+                .as_ref()
+                .is_some_and(|s| s.who.name == self.person(&access).name);
+            if !is_his && !self.owns(&access, &known.source) {
+                return refuse(
+                    "permission_denied",
+                    "Somebody else made this save, and its text would be lost. Nothing was changed.",
+                    "Merge it into the page. Then whoever made it, or the source's owner, cancels it.",
+                );
+            }
             Ok(Plan {
                 source: known.source.clone(),
                 files: Vec::new(),
