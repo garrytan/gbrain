@@ -9,12 +9,22 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
+import { parseFactsFence } from '../facts-fence.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
+import { parseTakesFence } from '../takes-fence.ts';
 import { fenceName, fenceSlugOf, readFenceBlocks, type FenceBlocks, type FenceGenerationKind } from './fence.ts';
 import type { GenerationKey } from './contract.ts';
 
-export interface FenceRestorePlan { revive: string[]; retire: string[]; refused: string[]; content: string | null; revision: string | null }
+/** `back` and `ends`: the claims that become active again and the ones that end, read from the two fence blocks. */
+export interface FenceRestorePlan { revive: string[]; retire: string[]; refused: string[]; content: string | null; revision: string | null; back: string[]; ends: string[] }
+
+/** The active claims of a fence block, in row order. */
+function activeClaims(kind: FenceGenerationKind, blocks: FenceBlocks): string[] {
+  const text = `${blocks.body ?? ''}\n${blocks.timeline ?? ''}`;
+  return fenceName(kind) === 'facts' ? parseFactsFence(text).facts.filter(row => row.active).map(row => row.claim)
+    : parseTakesFence(text).takes.filter(row => row.active).map(row => row.claim);
+}
 
 /** What transplanting generation `prevId`'s fence block over the live generation `liveId`'s would do, read now. */
 export async function planFenceRestore(db: BrainEngine, key: GenerationKey, liveId: number, prevId: number): Promise<FenceRestorePlan> {
@@ -27,8 +37,10 @@ export async function planFenceRestore(db: BrainEngine, key: GenerationKey, live
   const [target, current] = [owned(prevId), owned(liveId)];
   const revive = [...target].filter(itemKey => !current.has(itemKey)).sort();
   const retire = [...current].filter(itemKey => !target.has(itemKey)).sort();
-  const refuse = (reason: string): FenceRestorePlan => ({ revive, retire, refused: [`${key.ownerKey}: ${reason}`], content: null, revision: null });
   const want = blocks.get(prevId); const recorded = blocks.get(liveId);
+  const [then, now] = want && recorded ? [activeClaims(key.kind as FenceGenerationKind, want), activeClaims(key.kind as FenceGenerationKind, recorded)] : [[], []];
+  const names = { back: then.filter(claim => !now.includes(claim)), ends: now.filter(claim => !then.includes(claim)) };
+  const refuse = (reason: string): FenceRestorePlan => ({ revive, retire, refused: [`${key.ownerKey}: ${reason}`], content: null, revision: null, ...names });
   if (!want || !recorded) return refuse('no_preimage');
   const slug = fenceSlugOf(key.ownerKey);
   const snapshot = slug ? await db.readPageSnapshot(slug, { sourceId: key.sourceId }) : null;
@@ -45,7 +57,7 @@ export async function planFenceRestore(db: BrainEngine, key: GenerationKey, live
     if (at === -1 || content.indexOf(now, at + 1) !== -1) return refuse('block_ambiguous');
     content = content.slice(0, at) + (then ?? '') + content.slice(at + now.length);
   }
-  return { revive, retire, refused: [], content, revision: snapshot.revision };
+  return { revive, retire, refused: [], content, revision: snapshot.revision, ...names };
 }
 
 /** Applies an approved fence restore: re-plans under the page's current revision and writes the page with only its fence block changed. */
