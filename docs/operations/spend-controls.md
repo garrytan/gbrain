@@ -44,7 +44,7 @@ to the user, and whose `fix` is the exact command to run once they agree.
 `--json` never implies consent.
 
 What authorizes paid work, and the cap it runs under. GBrain adds no cap of its
-own to a run the user approved:
+own to a run the user started:
 
 | Authorization | Cap | `cap_source` |
 |---|---|---|
@@ -53,6 +53,7 @@ own to a run the user approved:
 | the user's preapproval `consent.preapprove.paid.max_usd_per_run <usd>` (covers runs whose estimate is at or under it; a run with an unknown cost asks) | the preapproved limit | `user` |
 | `--yes` alone, or `y` at the prompt | none; the estimate is printed, or that the cost is unknown | — |
 | `spend.posture=tokenmax` | none | — |
+| an embedding run whose estimate is at or below `sync.cost_gate_min_usd` ([when GBrain asks first](#when-gbrain-asks-first)) | none; the estimate is printed | — |
 
 - **A run without a cap goes to the end.** Stop it with Ctrl-C, or
   `gbrain jobs cancel --group <id>` for queued jobs. An explicit `--max-usd`
@@ -317,11 +318,32 @@ line naming the cap, its source and how to remove it, e.g.
   cap" inside the budget tracker — never a raw `Infinity` (which would serialize to
   `null` in ledger rows).
 
+## When GBrain asks first
+
+`sync.cost_gate_min_usd` is the amount above which GBrain asks before it embeds, $0.50 unless you change it. The question
+shows the estimate.
+
+| Setting | What happens |
+|---|---|
+| a number, such as `2` | Runs estimated at $2 or less start without a question |
+| `0` | Each of these runs that costs something asks |
+| `off` | None of them asks. "Yes, and don't ask again" at the question saves this |
+
+It covers `gbrain sync`, `gbrain embed --stale` and `features --auto-fix`. A run without a price asks unless the setting is
+`off`. After you change the embedding model, the estimate includes everything that has to be embedded again. If a run finds
+more text than it first counted, it checks the amount again before it sends anything.
+
+These always ask: `embed --all`, `embed --held`, embedding that goes to a queue (`jobs submit embed`, `embed --background`),
+`doctor --remediate`, `onboard --auto`, and anything that deletes or rewrites data.
+
+With nobody there to answer, nothing hangs: `embed`, `jobs submit`, `features` and `doctor --remediate` exit 3 and `onboard --auto` exits 2, with a
+message that names the setting. `gbrain sync` saves the pages and leaves the embedding for later.
+
 ## The gates
 
 | Gate | Config key | Default | Blocks? | Off switch | tokenmax |
 |------|-----------|---------|---------|-----------|----------|
-| Sync inline-embed cost gate | `sync.cost_gate_min_usd` | `0.50` | TTY prompt / non-TTY auto-defer | `off` (or `0` = block-on-any) | informational |
+| Sync inline-embed cost gate | `sync.cost_gate_min_usd` | `0.50` | TTY prompt / non-TTY auto-defer | `off` (or `0` = block-on-any); [also used by other embedding runs](#when-gbrain-asks-first) | informational |
 | Backfill 24h per-source spend cap | `embed.backfill_max_usd_per_source_24h` | `25` | refuses submission | `off` (`0` → default) | bypassed (still ledgered) |
 | Backfill per-job budget | `embed.backfill_max_usd` | `10` | caps the job's tracker | `off` (`0`/garbage → default, fail-closed) | uncapped (still ledgered) |
 | Backfill cooldown | `embed.backfill_cooldown_min` | `10` | skips re-submission inside window | — (latency knob, not spend) | **not** bypassed |

@@ -12,6 +12,7 @@ import { getCliOptions, lastBackgroundJob } from '../../core/cli-options.ts';
 import { BUDGET_STOP_EXIT_CODE } from '../../core/exit-codes.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import type { Authorization } from '../../core/consent.ts';
+import { opError } from '../../core/ops/contract.ts';
 import type { CliDispatchContext } from '../command-table.ts';
 
 export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchContext): Promise<void> {
@@ -20,6 +21,10 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
     return;
   }
   const { SELECTED_CONFIG_BY_ENGINE } = ctx;
+  const afterEnd = args.includes('--') ? args.slice(args.indexOf('--') + 1).find(a => a.startsWith('--') && a !== '--start-over') : undefined;
+  if (afterEnd) {
+    throw opError('invalid_params', `gbrain embed takes only a page name after --, not ${afterEnd}. Nothing ran.`, `Put ${afterEnd} before the --.`);
+  }
   // GST-2767: a single-page run's arguments are read before consent, so an unknown flag is refused before any spend prompt.
   const { checkEmbedAllFlags, embedSlugTarget } = await import('../../commands/embed-slug-args.ts');
   checkEmbedAllFlags(args);
@@ -27,7 +32,7 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   // A4: an explicit backfill is paid work; consent first, on the probe-only engine (startup: 'observational').
   // Hydrate read-only DB-plane config (models + multimodal/OCR flags) before quoting on host brains (mounts keep the host gateway untouched).
   await ctx.hydrateDbPlaneConfig?.(engine);
-  const consent = await authorizeEmbed(engine, args);
+  let consent = await authorizeEmbed(engine, args);
   if (!consent) return;
   await ctx.completeStartup?.(engine);
   const { runEmbed } = await import('../../commands/embed.ts');
@@ -35,7 +40,13 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   // result, so a run where every chunk failed to embed still exited 0
   // and cron/CI/health gates read total silence as success. Surface
   // non-zero on failures > 0. (undefined = backgrounded via --background.)
-  const embedResult = await runEmbed(engine, args, SELECTED_CONFIG_BY_ENGINE.get(engine) ?? null, consent);
+  let embedResult = await runEmbed(engine, args, SELECTED_CONFIG_BY_ENGINE.get(engine) ?? null, consent);
+  while (embedResult && 'reason' in embedResult && embedResult.reason === 'ask_first') {
+    process.stderr.write('[embed] More text needs embedding than first counted, so nothing was sent yet.\n');
+    consent = await authorizeEmbed(engine, args);
+    if (!consent) return;
+    embedResult = await runEmbed(engine, args, SELECTED_CONFIG_BY_ENGINE.get(engine) ?? null, consent);
+  }
   // #6803: large pages waiting for embedding approval left the stale queue; say so (informational, never a failure).
   if (embedResult && args.includes('--stale') && !args.some(a => a === '--images' || a === '--facts' || a === '--held')) {
     await (await import('../../core/held-embedding.ts')).noteBudgetLimited(engine, args, embedResult, getCliOptions().quiet);
@@ -63,10 +74,10 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
  * `--dry-run` and `--help` spend nothing.
  * Consent flags (read by requireConsent): --yes, --max-usd, --max-cost.
  */
-async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ authorization: Authorization | null; plan?: EmbedBackfillPlan } | null> {
+async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ authorization: Authorization | null; plan?: EmbedBackfillPlan; startOnlyIf?: () => Promise<boolean> } | null> {
   const end = args.indexOf('--');
   const opts = end >= 0 ? args.slice(0, end) : args;
-  const { requireEmbedBackfillConsent, planEmbedBackfill, previewCap } = await import('../../core/embed-consent.ts');
+  const { requireEmbedBackfillConsent, planEmbedBackfill, previewCap, stillBelowAskAmount } = await import('../../core/embed-consent.ts');
   const { isConsentRefusal, printConsentRefusal } = await import('../../core/consent.ts');
   const sourceAt = opts.indexOf('--source');
   const estimable = opts.includes('--stale') || opts.includes('--all');
@@ -77,7 +88,7 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
       all: opts.includes('--all'), startOver: opts.includes('--start-over'), ...(continueAt >= 0 && { continueRun: opts[continueAt + 1] }),
       sourceId: sourceAt >= 0 ? opts[sourceAt + 1] : undefined,
       unestimated: !estimable || opts.includes('--slugs') || opts.includes('--facts'),
-      images: opts.includes('--images'), noImages: opts.includes('--no-images') || queuedTextOnly,
+      images: opts.includes('--images'), noImages: opts.includes('--no-images') || queuedTextOnly, held: opts.includes('--held'), includeNullSignature: opts.includes('--include-null-signature'),
     };
     const priced = await planEmbedBackfill(engine, scope);
     // An approval for the rest of a run names that run, so the approved command can't start another one (#13396).
@@ -96,10 +107,10 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
       '--dry-run',
     ];
     const authorization = await requireEmbedBackfillConsent(engine, {
-      command: 'embed', argv, args, scope, plan,
+      command: 'embed', argv, args, scope, plan, queued: queuedTextOnly,
       ...(estimable && !opts.includes('--facts') ? { preview_argv: previewArgv } : {}),
     });
-    return { authorization, plan };
+    return { authorization, plan, ...(authorization?.via === 'below_ask_amount' && { startOnlyIf: () => stillBelowAskAmount(engine, scope) }) };
   } catch (e) {
     if (isConsentRefusal(e)) { setCliExitVerdict(printConsentRefusal(e, { json: jsonRequested(args) })); return null; }
     if ((e as { code?: string })?.code === 'cost_cap_exceeded') {
@@ -139,7 +150,8 @@ const EMBED_USAGE = [
   '  saves, so use the printed N (a ceiling, not the estimate). A run stopped early keeps what it embedded; the rest stays held. --held --source <id> --yes',
   '  approves the listed pages for the amount it prints. --slugs <slug> --yes never approves a held page; --max-usd N does, on local providers too.',
   '  --no-images skips the automatic stale image and OCR sweep. --images runs only the image sweep, in the foreground.',
-  '  It calls the configured embedding provider, which bills per token: without a terminal it stops with exit 3 and the consent payload',
+  '  It calls the configured embedding provider, which bills per token. Above sync.cost_gate_min_usd (default $0.50; off = never ask), and',
+  '  always for --all, --held and queued runs, it asks first; without a terminal it then stops with exit 3 and the consent payload',
   '  unless --yes (no limit), --max-usd N, spend.posture=tokenmax or a per-run preapproval covers it. Pass those only after',
   '  the user agrees. --dry-run previews with no provider calls. Local text providers need no approval when no paid image or OCR work is in scope.',
   '  A projected cost over the cap exits 1 without running. A resumable mid-run budget stop exits 11.',

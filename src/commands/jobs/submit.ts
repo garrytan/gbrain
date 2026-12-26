@@ -109,14 +109,14 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
       process.exit(1);
     }
     try {
-      const scope = { all: name === 'embed' && !!data.all, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs), noImages: true };
+      const scope = { all: name === 'embed' && !!data.all, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs) || typeof data.slug === 'string', noImages: true, includeNullSignature: !!data.includeNullSignature };
       const plan = await planEmbedBackfill(engine, scope);
       if (scope.all && plan.asked_at) data.allAskedAt = plan.asked_at;
       // The job and the approved command name the run they continue, so neither can start another one (#13396).
       if (plan.continue_run !== null) { data.continueRun = plan.continue_run; data.all = false; data.stale = false; }
       const approved = plan.continue_run === null ? argv : ['gbrain', 'embed', '--continue-run', plan.continue_run, '--all', '--background', ...(scope.sourceId ? ['--source', scope.sourceId] : [])];
       const auth = await requireEmbedBackfillConsent(engine, {
-        command: 'jobs submit', preview_argv: [...argv, '--dry-run'], args, scope, plan, argv: approved,
+        command: 'jobs submit', preview_argv: [...argv, '--dry-run'], args, queued: true, scope, plan, argv: approved,
       });
       if (auth?.cap_source === 'user' && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv: approved });
     } catch (e) {

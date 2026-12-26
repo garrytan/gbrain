@@ -716,7 +716,7 @@ per-token price), obtain each value as `how` describes and substitute it for
 
 | Effect | Means | What authorizes it |
 |---|---|---|
-| `paid` | spends money with a provider | `--yes` (no cap), `--max-usd`/`--max-cost`, `spend.posture=tokenmax`, or the user's per-run preapproval |
+| `paid` | spends money with a provider | `--yes` (no cap), `--max-usd`/`--max-cost`, `spend.posture=tokenmax`, the user's per-run preapproval, or, for `embed --stale` and `features --auto-fix`, an estimate at or below `sync.cost_gate_min_usd` (default $0.50, `off` = never ask) |
 | `destructive` | deletes or rewrites data | `--yes --expect <plan_hash>` only; never preapprovable |
 | `credentials` | creates, stores or sends a credential | `--yes` (or the command's `--apply`/`--trust`) |
 | `egress` | sends brain content off the machine. A model the user already set up needs no approval for this, only for its cost (`paid`) | `--yes` (or `--apply`/`--trust`) |
@@ -1043,7 +1043,10 @@ model's per-token rates (for example by web search) and register them with
   `gbrain features --auto-fix` (when it would embed) stop with exit 3 and the
   consent payload (`effects: ["paid"]`, an estimate when one is cheap to
   compute, a `--dry-run` preview) unless `--yes`, `--max-usd`,
-  `spend.posture=tokenmax` or a per-run preapproval covers them. Every
+  `spend.posture=tokenmax`, a per-run preapproval or an estimate at or below
+  `sync.cost_gate_min_usd` covers them (`--all`, `--held` and queued runs always ask). The
+  refusal names that setting; set it to `off` only when the user says they
+  don't want to be asked again. Every
   `doctor --remediation-plan` step carries a `fix` whose `consent` names this
   (`paid` when the step has a cost or its job calls a provider; repair steps
   are `destructive`), so `next` reads `ask_user` until the user agrees.

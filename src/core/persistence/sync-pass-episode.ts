@@ -23,7 +23,7 @@ import { estimateCostFromChars } from '../embedding-pricing.ts';
 import { isReservedSkillBundlePath } from '../skill-reserved-paths.ts';
 import { isSyncable, matchesAnyGlob, type MetafilePagesMode } from '../sync.ts';
 import { gitMetafileHeads, metafilePagePredicate } from '../sync-metafile-pages.ts';
-import { parseUsdLimit } from '../spend-posture.ts';
+import { askAboveUsd } from '../ask-above.ts';
 import { digest } from './digest.ts';
 import { faultPointNow } from './fault-points.ts';
 import { walkTreeLevel } from './sync-git-stream.ts';
@@ -175,7 +175,7 @@ export async function readReservedUsd(exec: Exec, sourceId: string, incarnation:
 export async function passCostDecision(engine: BrainEngine, input: { sourceId: string; incarnation: string; scope: string; priorRow: boolean;
   prior: { approved_usd: number | null; reserved_usd: number } | undefined; approved: boolean }): Promise<{ cost: { approved_usd: number | null; reserved_usd: number }; defer: 'cost_unknown' | 'cost_reserved' | null }> {
   const reserved = await readReservedUsd(engine, input.sourceId, input.incarnation, input.scope);
-  const floor = parseUsdLimit(await engine.getConfig('sync.cost_gate_min_usd').catch(() => null), 0.5, { allowZero: true });
+  const floor = await askAboveUsd(engine);
   if (input.approved) return { cost: { approved_usd: Number.isFinite(floor) ? Math.max(floor, reserved.usd + floor) : null, reserved_usd: reserved.usd }, defer: null };
   const lost = !input.priorRow && (await readReservedUsd(engine, input.sourceId, input.incarnation)).rows > 0;
   if (lost || (input.priorRow && input.prior && input.prior.approved_usd === null)) return { cost: { approved_usd: null, reserved_usd: reserved.usd }, defer: 'cost_unknown' };

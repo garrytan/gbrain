@@ -270,6 +270,8 @@ export interface EmbedOpts {
    */
   heldLocks?: DbLockHandle[];
   assertOwned?: (tx?: BrainEngine) => Promise<void>;
+  /** `stale`: asked once all stale text is marked, before any is embedded; false stops with reason `ask_first`. */
+  startOnlyIf?: () => Promise<boolean>;
   /**
    * #5885: a `stale` drain also embeds stale takes (missing, claim-drifted or
    * other-model vectors). Unset follows `takes.auto_embed` / GBRAIN_EMBED_TAKES
@@ -378,7 +380,7 @@ export interface EmbedResult {
    * failures>0 consumers surface it unchanged.
    */
   /** `wrong_width` (#12110): the provider's vectors don't fit the brain's column, so the run stopped at the first one. */
-  reason?: 'stall_timeout' | 'time_budget' | 'cost_cap' | 'wrong_width';
+  reason?: 'stall_timeout' | 'time_budget' | 'cost_cap' | 'wrong_width' | 'ask_first';
   /** With `reason: 'time_budget'` (src/core/embed-budget-stop.ts): stale chunks left and the command that finishes them. */
   remaining_stale?: number;
   resume_command?: string;
@@ -727,10 +729,10 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
           paceMaxConcurrency,
           quiet: opts.quiet,
           includeNullSignature: opts.includeNullSignature,
-          assertOwned: opts.assertOwned,
+          assertOwned: opts.assertOwned, startOnlyIf: opts.startOnlyIf,
           allAsk: opts.allAsk,
         }, drainSignal));
-        if (opts.stale && !isAborted(drainSignal) && result.reason !== 'wrong_width') await embedTakesForStaleDrain(engine, {
+        if (opts.stale && !isAborted(drainSignal) && result.reason !== 'wrong_width' && result.reason !== 'ask_first') await embedTakesForStaleDrain(engine, {
           dryRun: !!opts.dryRun, signal: drainSignal, sourceId: opts.sourceId, assertOwned: opts.assertOwned, quiet: opts.quiet,
           takes: opts.takes, onProgress: (_done, _total, embedded) => { takesEmbedded = embedded; },
         }, result);
@@ -876,7 +878,7 @@ function slugsAfter(args: readonly string[], at: number): string[] {
 
 export async function runEmbed(engine: BrainEngine, args: string[], selectedConfig: GBrainConfig | null = null,
   /** The CLI's consent outcome (src/cli/commands/embed.ts); its cap meters the run (fix wave 13 P1.18). */
-  consent: { authorization: Authorization | null; plan?: EmbedBackfillPlan } | null = null): Promise<EmbedResult | EmbedFactsResult | StaleImageSweepResult | undefined> {
+  consent: { authorization: Authorization | null; plan?: EmbedBackfillPlan; startOnlyIf?: EmbedOpts['startOnlyIf'] } | null = null): Promise<EmbedResult | EmbedFactsResult | StaleImageSweepResult | undefined> {
   if (args.includes('--facts')) {
     const result = await embedStaleFacts(engine, parseFactEmbedArgs(args), selectedConfig);
     if (!jsonRequested(args)) console.log(JSON.stringify(result, null, 2));
@@ -986,7 +988,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
     opts = { slugs: slugsAfter(args, slugsIdx), dryRun, sourceId, batchSize, priority, catchUp, ...(approvedPageCapUsd !== undefined && { approvedPageCapUsd }) };
   } else if (all || stale) {
     // E-2: CLI-only single-flight for stale runs (the minion path locks itself).
-    opts = { all, stale, dryRun, sourceId, batchSize, priority, catchUp, ...(pace && { pace }), ...(stale && { singleFlight: true }), ...(all && { allAsk: { askedAt: consent?.plan?.asked_at, startOver, continueRun, onRun: startedAt => { allRun = startedAt; } } }), ...(includeNullSignature && { includeNullSignature: true }) };
+    opts = { all, stale, dryRun, sourceId, batchSize, priority, catchUp, ...(pace && { pace }), ...(stale && { singleFlight: true }), ...(all && { allAsk: { askedAt: consent?.plan?.asked_at, startOver, continueRun, onRun: startedAt => { allRun = startedAt; } } }), ...(includeNullSignature && { includeNullSignature: true }), startOnlyIf: consent?.startOnlyIf };
   } else {
     const slug = (await import('./embed-slug-args.ts')).embedSlugTarget(args);
     if (!slug) {
@@ -1308,6 +1310,7 @@ async function embedAll(
     /** #3391: lift the NULL-signature grandfather clause (see EmbedOpts). */
     includeNullSignature?: boolean;
     assertOwned?: (tx?: BrainEngine) => Promise<void>;
+    startOnlyIf?: EmbedOpts['startOnlyIf'];
     allAsk?: EmbedAllAsk;
   },
   signal?: AbortSignal,
@@ -1707,6 +1710,7 @@ async function embedAllStale(
     /** #3391: lift the NULL-signature grandfather clause (see EmbedOpts). */
     includeNullSignature?: boolean;
     assertOwned?: (tx?: BrainEngine) => Promise<void>;
+    startOnlyIf?: EmbedOpts['startOnlyIf'];
   },
   signature?: string,
   externalSignal?: AbortSignal,
@@ -1862,10 +1866,8 @@ async function embedAllStale(
 
   // #4246: invalidate chunks whose embedding was computed from a PREVIOUS
   // chunk_text revision (embedded_text_hash <> md5(chunk_text)) so content
-  // edits flow through the NULL cursor. NOT probe-gated: the blast radius is
-  // bounded by real content edits (config-independent, unlike signature
-  // drift) and those vectors point at stale text either way. NULL hash
-  // (pre-v133 rows) is grandfathered.
+  // edits flow through the NULL cursor. Not probe-gated: those vectors point at stale text
+  // either way. NULL hash (pre-v133 rows) is grandfathered.
   // #7117: bounded batches, a saved cursor and a per-run time budget (core/content-drift-sweep.ts);
   // a failed batch is reported, never thrown, so the NULL-only loop still runs.
   if (!dryRun) {
@@ -1874,6 +1876,7 @@ async function embedAllStale(
     const line = contentDriftSweepLine(result.content_drift, !!staleOpts?.quiet);
     if (line) serr(`  [embed] ${line}`);
     if (isAborted(externalSignal)) return;
+    if (staleOpts?.startOnlyIf && !await staleOpts.startOnlyIf()) { result.reason = 'ask_first'; return; }
   }
 
   // Pre-flight: 0 stale chunks → nothing to do, no further DB reads.
@@ -1910,11 +1913,8 @@ async function embedAllStale(
     result.would_embed += staleCount - restamp;
     result.would_restamp = restamp;
     result.total_chunks += staleCount;
-    // No progress event: a dry run reads a count and processes zero pages, so
-    // there is no page total to report. The previous synthetic onProgress(1,1,0)
-    // made `embed.pages` claim total:1 next to a summary naming a much larger
-    // stale count. docs/progress-events.md allows omitting `total` when it is
-    // not known up front; it does not allow asserting a wrong one.
+    // No progress event: a dry run processes zero pages, so it has no page total to
+    // report (docs/progress-events.md allows omitting it, not asserting a wrong one).
     //
     // Log result.would_embed (staleCount + any chunkless-page-healing
     // contribution from above), not the bare staleCount — otherwise this
