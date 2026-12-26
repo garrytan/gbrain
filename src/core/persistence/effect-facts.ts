@@ -58,7 +58,7 @@ const STARTABLE_JOB_STATES: readonly MinionJobStatus[] = ['waiting', 'delayed', 
  * still start. Both carry the page id and revision, so the next revision ends
  * them as `superseded`.
  */
-async function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
+export async function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
   const [row] = await engine.executeRaw<{ pending: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM persistence_effects
                      WHERE kind = 'facts-backstop' AND state IN ('queued', 'running') AND data->>'page_id' = $1)

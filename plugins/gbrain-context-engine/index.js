@@ -8406,7 +8406,7 @@ function trustRankSql(expr) {
 function trustRankArmsSql() {
   return ` ${TRUST_TIERS.map((tier) => `WHEN '${tier}' THEN ${TRUST_TIER_RANK[tier]}`).join(" ")} ELSE 0 END)`;
 }
-var TRUST_TIERS, TRUST_TIER_RANK, TRUST_TIER_LABELS, OWNER_TIER_FLOOR = "operator_curated", USER_SAID_TRUST_LABEL = "you told your agent this", USER_SAID_ORIGIN_MARKER = "user_said";
+var TRUST_TIERS, TRUST_TIER_RANK, TRUST_TIER_LABELS, OWNER_TIER_FLOOR = "operator_curated", ownerHeldSql = (alias) => `COALESCE(${alias}.trust_tier, '') = 'user_confirmed'`, USER_SAID_TRUST_LABEL = "you told your agent this", USER_SAID_ORIGIN_MARKER = "user_said";
 var init_tier = __esm(() => {
   init_contract();
   TRUST_TIERS = [
@@ -9282,11 +9282,11 @@ function quarantinedProjectionHiddenSql(table, alias) {
 }
 function factDeletedArmsSql(alias) {
   const prov = factProvenanceSlugSql(alias);
-  const cond = "elig_dp.deleted_at IS NOT NULL";
+  const cond = "elig_dp.deleted_at IS NOT NULL", unowned = `NOT ${ownerHeldSql(alias)}`;
   return [
-    `SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id AND elig_dp.slug IN (${alias}.source_markdown_slug, ${alias}.entity_slug, ${prov}) AND ${cond}`,
-    `SELECT 1 ${factDerivationInputPageJoinSql(alias, "elig_ddi", "elig_dp")} AND ${factDerivationInputPagesExistSql("elig_ddi_any")} AND ${cond}`,
-    ...factRenamedOriginPageArmsSql(alias, "elig_dp", cond, "elig_drn", undefined, false)
+    `SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id AND elig_dp.slug IN (${alias}.source_markdown_slug, ${alias}.entity_slug, CASE WHEN ${unowned} THEN ${prov} END) AND ${cond}`,
+    `SELECT 1 ${factDerivationInputPageJoinSql(alias, "elig_ddi", "elig_dp")} AND ${unowned} AND ${factDerivationInputPagesExistSql("elig_ddi_any")} AND ${cond}`,
+    ...factRenamedOriginPageArmsSql(alias, "elig_dp", cond, "elig_drn", unowned, false)
   ];
 }
 function factDeletedClauseSql(alias) {

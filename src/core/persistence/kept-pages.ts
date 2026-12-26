@@ -10,7 +10,7 @@
 import { ownerOnlyTakeSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { DerivationRef } from '../facts/derivation-inputs.ts';
-import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
+import { readFromPageAloneSql } from '../facts/gone-page-facts.ts';
 import { rowSecurityTables } from '../repair/slug-spelling-guards.ts';
 import { folderRestrictedSql, originAllowedSql, privacyAliasSql, privacyPartSql } from '../search/private-visibility.ts';
 import { ContentHashStream } from '../page-body/content-hash-stream.ts';
@@ -32,7 +32,7 @@ type Sql = Pick<BrainEngine, 'executeRaw'>;
 /** Copies the owner can still be told about: `restored_at` is set once the page came back from this one. */
 export interface KeptPage { id: number; source_id: string; slug: string; page_id: number; deleted_at: string; kept_at: string; closed: boolean; limited: boolean; restored_at: string | null }
 
-const PAGE_FACTS = `(t.source_markdown_slug = k.slug OR ${extractedFromPageSql('t', 'k.slug')})`;
+const PAGE_FACTS = `(t.source_markdown_slug = k.slug OR ${readFromPageAloneSql('t', 'k.slug')})`;
 
 /** Those pages as source/slug: ids change when the brain moves to another engine. */
 const named = (tbl: string) => `jsonb_build_object('named', jsonb_build_object(${OTHER_PAGES[tbl]!.map(column => `'${column}', (SELECT n.source_id || '/' || n.slug FROM pages n WHERE n.id = t.${column})`).join(', ')}))`;

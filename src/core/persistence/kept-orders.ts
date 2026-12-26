@@ -6,6 +6,7 @@
 import { loadConfig } from '../config.ts';
 import { derivedStreamRows } from '../belief/purge.ts';
 import type { BrainEngine } from '../engine.ts';
+import { keepOwnedFacts } from '../facts/owned-facts.ts';
 import { DERIVATION_EDGE_LIMIT, derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
 import type { WriteRequest } from './model.ts';
 import { redactKeptClaims } from './kept-claims.ts';
@@ -68,12 +69,12 @@ export async function deleteSettledFiles(engine: BrainEngine, blobs: readonly st
 const GONE = 'k.restored_at IS NULL AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = k.page_id)';
 
 /** The copy an ordered purge's request meant when it ends because its page is gone: it named the page and revision that was erased and copied. */
-async function orderedCopies(tx: Sql, row: WriteRequest, code: string): Promise<Array<{ id: number; slug: string; page_id: number }>> {
+async function orderedCopies(tx: Sql, row: WriteRequest, code: string): Promise<Array<{ id: number; slug: string; page_id: number; closed: boolean }>> {
   const intent = row.intent as { purge?: unknown; retention?: unknown; by_order?: unknown; expected_revision?: unknown } | null;
   if (row.operation !== 'delete_page' || row.page_id === null || intent?.purge !== true || (intent.retention === true && intent.by_order !== true) || row.authority.remote !== false
     || typeof intent.expected_revision !== 'string' || !['page_not_found', 'revision_conflict', 'page_identity_changed'].includes(code)
     || !(await tx.executeRaw<{ there: boolean }>("SELECT to_regclass('kept_pages') IS NOT NULL AS there"))[0]?.there) return [];
-  return tx.executeRaw(`SELECT k.id, k.slug, k.page_id FROM kept_pages k WHERE k.source_id = $1 AND k.slug = $2 AND k.page_id = $4 AND ${GONE}
+  return tx.executeRaw(`SELECT k.id, k.slug, k.page_id, k.closed OR k.limited OR EXISTS (SELECT 1 FROM kept_page_rows r WHERE r.kept_id = k.id AND r.tbl = 'pages' AND (r.data->>'page_readers' IS NOT NULL OR r.data->'frontmatter' ? 'readable_by')) AS closed FROM kept_pages k WHERE k.source_id = $1 AND k.slug = $2 AND k.page_id = $4 AND ${GONE}
     AND EXISTS (SELECT 1 FROM kept_page_rows r WHERE r.kept_id = k.id AND r.tbl = 'pages' AND r.data->>'knowledge_revision' = $3) FOR UPDATE`, [row.source_id, row.slug, intent.expected_revision, row.page_id]);
 }
 
@@ -92,7 +93,8 @@ export async function hideDerivedOfErased(engine: BrainEngine, row: WriteRequest
     await declarePersistenceProtocol(tx);
     await withCoordinatedWrite(tx, [row.source_id], () => withTrustKeep(tx, ['pages', 'facts', 'takes'], async () => {
       const refs = notedRefs(await tx.executeRaw(`SELECT data FROM kept_page_rows WHERE kept_id = ANY($1::bigint[]) AND tbl = 'erased_refs'`, [copies.map(copy => Number(copy.id))]));
-      const { rows } = await derivedRowsFrom(tx, refs, { limit: DERIVATION_EDGE_LIMIT });
+      let { rows } = await derivedRowsFrom(tx, refs, { limit: DERIVATION_EDGE_LIMIT });
+      for (const copy of copies) ({ rows } = await keepOwnedFacts(tx, { id: Number(copy.page_id), source_id: row.source_id, slug: copy.slug }, rows, { open: !copy.closed }));
       // Not a fact's entity: it needn't be a page's name.
       await tx.lockPageKeys((await derivedStreamRows(tx, rows.filter(made => made.table !== 'facts'), row.source_id)).map(({ sourceId, slug }) => ({ sourceId, slug })));
       await hideDerivedRows(tx, rows, { sourceId: row.source_id, requestId: row.id, reason: 'explicit page purge' });
