@@ -1,0 +1,843 @@
+//! The facts table of a page, in the form of today's GBrain. A change writes only the lines it is about.
+
+use crate::page::body;
+use crate::{Result, refuse};
+use gbrain_pages::tables::{self, FACTS, Row};
+use gbrain_pages::text::{lines, without_code};
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+/// How many columns a table has that needs no others.
+const USUAL: usize = 10;
+/// Where facts go that belong to no page. A row says in its last column what it is about. Today's GBrain reads that column only here and on the page
+/// of this name in the folder of what the row is about. On any other it takes the whole table for broken.
+pub const HOLDING: &str = "memory/unattributed";
+/// Where private facts go that are about nothing in a folder.
+pub const PRIVATE: &str = "memory/private";
+/// What a row's last cell says if another one took its place, with that one's number.
+pub(crate) const REPLACED: &str = "superseded by #";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fact {
+    pub row: u64,
+    pub claim: String,
+    pub kind: String,
+    pub visibility: String,
+    pub valid_from: String,
+    pub valid_until: String,
+    pub source: String,
+    pub context: String,
+    pub entity: String,
+    /// Not struck out.
+    pub active: bool,
+}
+
+fn broken<T>(why: &str) -> Result<T> {
+    refuse(
+        "invalid_fence",
+        format!(
+            "The page's facts table can't be read: {why}. Nothing was saved, because a change could lose rows."
+        ),
+        "Correct the table in the page's file, then try again.",
+    )
+}
+
+/// A claim as it's read back from its cell. None if it would be read as one that was struck out.
+pub fn as_read(claim: &str) -> Option<String> {
+    let read = tables::shown(&written(claim))
+        .replace("\\|", "|")
+        .replace('\0', "")
+        .trim()
+        .to_owned();
+    let is_struck = read.len() > 4 && read.starts_with("~~") && read.ends_with("~~");
+    (!is_struck).then_some(read)
+}
+/// So that it stays one cell in one line, and no marker.
+fn written(text: &str) -> String {
+    let mut out = text
+        .replace('|', "\\|")
+        .replace("\r\n", "<br>")
+        .replace(['\r', '\n'], "<br>");
+    for kind in ["facts", "takes", "links"] {
+        for edge in ["begin", "end"] {
+            let after = format!("{kind}:{edge}");
+            // One that was written so already gets another `amp;`, and the reader takes one away.
+            let parts: Vec<&str> = out.split(&after).collect();
+            let last = parts.len() - 1;
+            let new: Vec<String> = parts
+                .iter()
+                .enumerate()
+                .map(|(n, p)| {
+                    if n == last {
+                        (*p).to_owned()
+                    } else {
+                        no_marker(p)
+                    }
+                })
+                .collect();
+            out = new.join(&after);
+        }
+    }
+    out
+}
+fn no_marker(before: &str) -> String {
+    if let Some(name) = before.strip_suffix("gbrain:") {
+        return format!("{name}gbrain&#58;");
+    }
+    let bare = before
+        .strip_suffix("#58;")
+        .map(|b| b.trim_end_matches("amp;"));
+    match bare.and_then(|b| b.strip_suffix("gbrain&")) {
+        Some(name) => format!(
+            "{name}gbrain&amp;{}",
+            &before[name.len() + "gbrain&".len()..]
+        ),
+        None => before.into(),
+    }
+}
+
+fn is_private(row: &Row) -> bool {
+    !row.get("visibility").eq_ignore_ascii_case("world")
+}
+fn number(row: &Row) -> u64 {
+    row.number().unwrap_or(0)
+}
+
+/// The page's table, if every line in it is understood. A change of any other could lose rows.
+fn table(file: &str) -> Result<Option<tables::Table>> {
+    let mut all =
+        tables::read(file, &without_code(file, true), &FACTS).or_else(|why| broken(&why))?;
+    let Some(table) = all.pop() else {
+        return Ok(None);
+    };
+    if !all.is_empty() {
+        return broken("it is there more than once");
+    }
+    if let Some((_, why)) = table.skipped.first() {
+        return broken(why);
+    }
+    if table.columns.is_empty() {
+        return broken("it has no header");
+    }
+    let mut numbers = BTreeSet::new();
+    for row in &table.rows {
+        if number(row) == 0 || !numbers.insert(number(row)) {
+            return broken("a row has no number, or the number of another one");
+        }
+        if !["private", "world"]
+            .iter()
+            .any(|v| row.get("visibility").eq_ignore_ascii_case(v))
+        {
+            return broken("a row says neither private nor world");
+        }
+    }
+    Ok(Some(table))
+}
+/// Where its rows end.
+fn end_of_rows(table: &tables::Table) -> usize {
+    table.rows.last().map_or(table.header.end, |r| r.line.end)
+}
+
+pub fn facts(file: &str) -> Result<Vec<Fact>> {
+    let one = |r: &Row| {
+        let (claim, active) = r.claim();
+        let get = |name: &str| r.get(name).to_owned();
+        Fact {
+            row: number(r),
+            claim: claim.into(),
+            kind: get("kind"),
+            visibility: get("visibility").to_lowercase(),
+            valid_from: get("valid_from"),
+            valid_until: get("valid_until"),
+            source: get("source"),
+            context: get("context"),
+            entity: get("entity"),
+            active,
+        }
+    };
+    Ok(table(file)?
+        .map(|t| t.rows.iter().map(one).collect())
+        .unwrap_or_default())
+}
+
+fn row(columns: &[&str], fact: &Fact, end_of_line: &str) -> String {
+    let mut line = String::from("|");
+    for name in columns {
+        let cell = match *name {
+            "#" => fact.row.to_string(),
+            "claim" if fact.active => written(&fact.claim),
+            "claim" => format!("~~{}~~", written(&fact.claim)),
+            "kind" => fact.kind.clone(),
+            "confidence" => "1.0".into(),
+            "visibility" => fact.visibility.clone(),
+            "notability" => "medium".into(),
+            "valid_from" => fact.valid_from.clone(),
+            "valid_until" => fact.valid_until.clone(),
+            "source" => written(&fact.source),
+            "context" => written(&fact.context),
+            "entity" => written(&fact.entity),
+            _ => String::new(),
+        };
+        line.extend([" ", &cell, " |"]);
+    }
+    line + end_of_line
+}
+
+/// The two lines above the rows.
+fn header(columns: &[&str], end_of_line: &str) -> String {
+    let names: String = columns.iter().map(|c| format!(" {c} |")).collect();
+    let rule: String = columns
+        .iter()
+        .map(|c| format!("{}|", "-".repeat(c.len() + 2)))
+        .collect();
+    format!("|{names}{end_of_line}|{rule}{end_of_line}")
+}
+
+fn end_of_line(file: &str) -> &'static str {
+    if file.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+/// Where a page's timeline begins: facts come before it.
+pub(crate) fn timeline(file: &str) -> usize {
+    let from = body(file);
+    let seen = without_code(&file[from..], true);
+    let all: Vec<(usize, &str)> = lines(&seen).filter(|l| !l.1.trim().is_empty()).collect();
+    let is_timeline = |line: &str| {
+        let words: Vec<String> = line.split_whitespace().map(str::to_lowercase).collect();
+        words == ["##", "timeline"] || words == ["##", "history"]
+    };
+    let found = all.iter().enumerate().find(|(n, (_, line))| {
+        let bare = line.trim();
+        matches!(bare, "<!-- timeline -->" | "<!--timeline-->")
+            || bare
+                .split_whitespace()
+                .map(str::to_lowercase)
+                .eq(["---", "timeline", "---"])
+            || bare == "---" && *n > 0 && all.get(n + 1).is_some_and(|next| is_timeline(next.1))
+    });
+    found.map_or(file.len(), |(_, (at, _))| from + at)
+}
+
+/// Adds a row at the table's end, or a table to the page. Gives the row's number.
+pub fn with_fact(file: &str, new: &Fact) -> Result<(String, u64)> {
+    let nl = end_of_line(file);
+    let Some(table) = table(file)? else {
+        let columns = if new.entity.is_empty() {
+            &FACTS.columns[..USUAL]
+        } else {
+            FACTS.columns
+        };
+        let new = Fact {
+            row: 1,
+            ..new.clone()
+        };
+        let (before, after) = file.split_at(timeline(file));
+        let gap = if before.is_empty() || before.ends_with("\n\n") || before.ends_with("\r\n\r\n") {
+            String::new()
+        } else if before.ends_with('\n') {
+            nl.into()
+        } else {
+            nl.repeat(2)
+        };
+        let below = if after.is_empty() { "" } else { nl };
+        let made = format!(
+            "## Facts{nl}{nl}{}{nl}{nl}{}{}{}{nl}",
+            FACTS.begin(),
+            header(columns, nl),
+            row(columns, &new, nl),
+            FACTS.end()
+        );
+        return Ok((format!("{before}{gap}{made}{below}{after}"), 1));
+    };
+    let number = table.rows.iter().map(number).max().unwrap_or(0) + 1;
+    let new = Fact {
+        row: number,
+        ..new.clone()
+    };
+    let at = end_of_rows(&table);
+    if new.entity.is_empty() || table.columns.contains(&"entity") {
+        return Ok((
+            format!(
+                "{}{}{}",
+                &file[..at],
+                row(&table.columns, &new, nl),
+                &file[at..]
+            ),
+            number,
+        ));
+    }
+    // The rows there are may stay shorter than the header.
+    if !FACTS.columns.starts_with(&table.columns) {
+        return broken(
+            "it has no column for what a fact is about, and its columns are in another order",
+        );
+    }
+    let (above, rows) = (&file[..table.header.start], &file[table.header.end..at]);
+    Ok((
+        format!(
+            "{above}{}{rows}{}{}",
+            header(FACTS.columns, nl),
+            row(FACTS.columns, &new, nl),
+            &file[at..]
+        ),
+        number,
+    ))
+}
+
+/// Strikes a row out. It stays as history, with the reason in its last cell and its end if it had none.
+pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<String> {
+    let table = table(file)?;
+    let found = table
+        .as_ref()
+        .and_then(|t| t.rows.iter().find(|r| r.number() == Some(row_number)));
+    let (Some(table), Some(found)) = (&table, found) else {
+        return refuse(
+            "not_found",
+            "The page has no such fact any more. Nothing was changed.",
+            "Recall the entity to find the right fact.",
+        );
+    };
+    let (claim, active) = found.claim();
+    if !active {
+        return Ok(file.into());
+    }
+    let mut line = file[found.line.clone()].to_owned();
+    if !line.trim_end().ends_with('|') {
+        line.insert_str(line.trim_end().len(), " |");
+    }
+    // From the right, so that the places of the cells before stay.
+    let place = |name: &str| place(table, name);
+    let context = match found.get("context") {
+        "" => why.to_owned(),
+        said => format!("{why} | {said}"),
+    };
+    let mut changes = vec![
+        (place("claim"), format!("~~{}~~", written(claim))),
+        (place("context"), written(&context)),
+    ];
+    if found.get("valid_until").is_empty() {
+        changes.push((place("valid_until"), until.to_owned()));
+    }
+    changes.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    for (at, text) in changes {
+        let Some(at) = at else {
+            return broken("it has no column for the reason");
+        };
+        let bars = bars(&line);
+        match (bars.get(at), bars.get(at + 1)) {
+            (Some(from), Some(to)) => line.replace_range(from + 1..*to, &format!(" {text} ")),
+            // An editor may have dropped empty cells at the end.
+            _ => {
+                let end = line.trim_end().len();
+                let missing = (at + 1).saturating_sub(bars.len());
+                line.insert_str(end, &format!("{} {text} |", "  |".repeat(missing)));
+            }
+        }
+    }
+    Ok(format!(
+        "{}{line}{}",
+        &file[..found.line.start],
+        &file[found.line.end..]
+    ))
+}
+
+/// Which cell of a row this column has.
+fn place(table: &tables::Table, name: &str) -> Option<usize> {
+    let at = |all: &[&str]| all.iter().position(|c| *c == name);
+    at(FACTS.columns)
+        .filter(|_| FACTS.columns.starts_with(&table.columns))
+        .or_else(|| at(&table.columns))
+}
+
+/// Where the bars between a row's cells are.
+fn bars(line: &str) -> Vec<usize> {
+    let mut out: Vec<usize> = line
+        .match_indices('|')
+        .map(|m| m.0)
+        .filter(|at| *at == 0 || line.as_bytes()[at - 1] != b'\\')
+        .collect();
+    if !line.trim_end().ends_with('|') {
+        out.push(line.trim_end().len());
+    }
+    out
+}
+
+/// The table with its heading, if whoever doesn't own the page may read none of its rows: all of them are private, there are none, or the table can't be
+/// read. An empty one would say that something is there.
+fn closed(file: &str) -> Option<Range<usize>> {
+    if let Ok(table) = table(file)
+        && table.is_none_or(|t| t.rows.iter().any(|r| !is_private(r)))
+    {
+        return None;
+    }
+    let is_empty = |line: &&str| line.trim().is_empty();
+    let Range { mut start, mut end } = gbrain_pages::around(file, &FACTS)?;
+    end += file[end..]
+        .split_inclusive('\n')
+        .take_while(is_empty)
+        .map(str::len)
+        .sum::<usize>();
+    let above = file[..start].trim_end();
+    let heading = above.rfind('\n').map_or(0, |at| at + 1);
+    if above[heading..].trim().eq_ignore_ascii_case("## facts") {
+        start = heading;
+    }
+    Some(start..end)
+}
+/// The file as everybody may read it, with its rows counted anew: a number that is missing would say that something is there.
+pub fn shown_to_others(file: &str) -> String {
+    as_shown(file, true)
+}
+/// `anew: false` leaves the numbers of the rows, and has the same lines.
+pub(crate) fn as_shown(file: &str, anew: bool) -> String {
+    let mut out = file.to_owned();
+    if let Some(at) = closed(file) {
+        out.replace_range(at, "");
+        return out;
+    }
+    let Ok(Some(table)) = table(file) else {
+        return out;
+    };
+    let open: Vec<u64> = table
+        .rows
+        .iter()
+        .filter(|r| !is_private(r))
+        .map(number)
+        .collect();
+    let anew_of = |n: u64| open.iter().position(|o| *o == n).map(|at| at as u64 + 1);
+    for row in table.rows.iter().rev() {
+        let new = match anew_of(number(row)) {
+            None => String::new(),
+            Some(_) if !anew => continue,
+            Some(n) => counted(&file[row.line.clone()], &table, row, n, &anew_of),
+        };
+        out.replace_range(row.line.clone(), &new);
+    }
+    out
+}
+/// The row's line with this number, and with the new one of the row that took its place.
+fn counted(
+    line: &str,
+    table: &tables::Table,
+    row: &Row,
+    n: u64,
+    anew_of: &dyn Fn(u64) -> Option<u64>,
+) -> String {
+    let mut line = line.to_owned();
+    let bars = bars(&line);
+    let cell =
+        |name: &str| place(table, name).and_then(|at| Some(*bars.get(at)? + 1..*bars.get(at + 1)?));
+    let digits =
+        |text: &str| text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if let Some(at) = cell("context")
+        && let Some(from) = line[at.clone()]
+            .find(REPLACED)
+            .map(|f| at.start + f + REPLACED.len())
+        && let to = from + digits(&line[from..])
+        && let Ok(by) = line[from..to].parse()
+    {
+        match anew_of(by) {
+            Some(by) => line.replace_range(from..to, &by.to_string()),
+            None => line.replace_range(from - REPLACED.len()..to, "superseded"),
+        }
+    }
+    if number(row) != n
+        && let Some(at) = cell("#")
+    {
+        line.replace_range(at, &format!(" {n} "));
+    }
+    line
+}
+
+/// The file with what somebody wrote who doesn't own the page, and with everything in the facts table that he can't see. He changes no row here, whether
+/// something is hidden or not: a refusal that only came with a hidden one would say that it's there.
+pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
+    let seen = shown_to_others(old);
+    let shown = |file: &str| -> Vec<String> {
+        shown_to_others(file)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let written: Vec<&str> = new.lines().filter(|l| !l.trim().is_empty()).collect();
+    let is_it = |file: &String| shown(file) == written;
+    // A marker that he adds could hide his own text. In an example that is there already, it does no harm.
+    let has_none = matches!(table(new), Ok(None))
+        && (gbrain_pages::around(new, &FACTS).is_none()
+            || gbrain_pages::around(&seen, &FACTS).is_some());
+    let found = match (closed(old), table(&seen), table(new)) {
+        // It goes back where it was, or before the timeline if nobody could say where that is.
+        (Some(at), ..) if has_none => {
+            let (above, below) = (&old[..at.start], &old[at.end..]);
+            let after = new
+                .len()
+                .checked_sub(below.len())
+                .filter(|_| !below.is_empty() && new.ends_with(below));
+            let places = [
+                new.starts_with(above).then_some(above.len()),
+                after,
+                Some(timeline(new)),
+                Some(new.len()),
+                Some(body(new)),
+            ];
+            let nl = end_of_line(new);
+            let put = |to: usize| {
+                let gap = if to == 0 || new[..to].ends_with('\n') {
+                    ""
+                } else {
+                    nl
+                };
+                let end = if old[at.clone()].ends_with('\n') || to == new.len() {
+                    ""
+                } else {
+                    nl
+                };
+                format!("{}{gap}{}{end}{}", &new[..to], &old[at.clone()], &new[to..])
+            };
+            places
+                .into_iter()
+                .flatten()
+                .filter(|to| *to >= body(new))
+                .map(put)
+                .find(is_it)
+        }
+        (None, Ok(Some(s)), Ok(Some(n))) if seen[s.all.clone()] == new[n.all.clone()] => {
+            table(old)?
+                .map(|had| {
+                    format!(
+                        "{}{}{}",
+                        &new[..n.all.start],
+                        &old[had.all],
+                        &new[n.all.end..]
+                    )
+                })
+                .filter(is_it)
+        }
+        (None, Ok(None), _) if has_none => Some(new.into()),
+        _ => None,
+    };
+    found.map_or_else(
+        || refuse("invalid_params", "The new text changes the facts table of this page. Nothing was saved.", "Send the page's facts back as get_page gave them, and use remember and forget to change them."),
+        Ok,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What today's GBrain wrote for `remember`, twice, and then for `forget 1`.
+    const TABLE: &str = "## Facts\n\n<!--- gbrain:facts:begin -->\n\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Alice moved to Paris | fact | 1.0 | world | medium |  |  | chat |  |\n<!--- gbrain:facts:end -->\n";
+    const FORGOTTEN: &str = "| 1 | ~~Alice moved to Paris~~ | fact | 1.0 | world | medium |  | 2026-12-23 | chat | forgotten: memory withdrawn |\n";
+
+    fn fact(claim: &str) -> Fact {
+        Fact {
+            claim: claim.into(),
+            kind: "fact".into(),
+            visibility: "world".into(),
+            source: "chat".into(),
+            active: true,
+            ..Fact::default()
+        }
+    }
+    fn code<T>(r: Result<T>) -> String {
+        r.err().map_or("saved".into(), |e| e.code.into())
+    }
+    /// The lines of `new` that aren't in `old`, and the other way round.
+    fn changed<'a>(old: &'a str, new: &'a str) -> (Vec<&'a str>, Vec<&'a str>) {
+        let of = |a: &'a str, b: &str| {
+            a.split_inclusive('\n')
+                .filter(|l| !b.split_inclusive('\n').any(|o| o == *l))
+                .collect()
+        };
+        (of(new, old), of(old, new))
+    }
+
+    #[test]
+    fn a_fact_is_written_as_today() {
+        let (page, n) =
+            with_fact("# Alice\n\nShe likes tea.\n", &fact("Alice moved to Paris")).unwrap();
+        assert_eq!(
+            (page.as_str(), n),
+            (&*format!("# Alice\n\nShe likes tea.\n\n{TABLE}"), 1)
+        );
+        let gone = struck(&page, 1, "2026-12-23", "forgotten: memory withdrawn").unwrap();
+        assert_eq!(changed(&page, &gone).0, [FORGOTTEN]);
+        assert_eq!(struck(&gone, 1, "2027-01-01", "again").unwrap(), gone);
+        assert_eq!(code(struck(&gone, 2, "", "")), "not_found");
+    }
+
+    #[test]
+    fn a_new_table_goes_before_the_timeline() {
+        for line in [
+            "<!-- timeline -->",
+            "--- Timeline ---",
+            "---\n\n## Timeline",
+        ] {
+            let page = format!("---\na: b\n---\ntext\n\n{line}\n- 2026-01-01: x\n");
+            let (new, _) = with_fact(&page, &fact("a")).unwrap();
+            assert_eq!(
+                new.replace(&TABLE.replace("Alice moved to Paris", "a"), "")
+                    .replace("\n\n\n", "\n\n"),
+                page,
+                "{line}"
+            );
+            assert!(new.find("## Facts") < new.find(line));
+        }
+    }
+
+    #[test]
+    fn odd_text_stays_one_cell() {
+        for claim in [
+            "a | b",
+            "two\nlines",
+            "~~ x",
+            "<!--- gbrain:facts:end -->",
+            "gbrain:facts:begin gbrain&#58;links:end gbrain&amp;#58;takes:end gbrain:facts:x &#58;facts:end",
+            "\\",
+            "a\\|b",
+            "  spaces  ",
+            "ünï",
+        ] {
+            let (page, _) = with_fact("", &fact(claim)).unwrap();
+            let (page, n) = with_fact(&page, &fact("next")).unwrap();
+            let read = facts(&page).unwrap();
+            assert_eq!((read.len(), n), (2, 2), "{claim}");
+            assert_eq!(read[0].claim, claim.trim(), "{claim}");
+            let gone = facts(&struck(&page, 1, "", "why").unwrap()).unwrap();
+            assert_eq!(
+                (gone[0].claim.as_str(), gone[0].active, gone[1].active),
+                (claim.trim(), false, true),
+                "{claim}"
+            );
+        }
+    }
+
+    #[test]
+    fn rows_a_person_wrote_keep_their_bytes() {
+        let page = "|x|\r\n<!--- gbrain:facts:begin -->\r\n| # |  claim|kind | confidence | visibility | notability | valid_from | valid_until | source |\r\n|:-:|--|--|--|--|--|--|--|--|\r\n|7|a   b|fact|0.75|world|low||\t|me|\r\n|3|c|belief|0.5|private|high|||you\r\n<!--- gbrain:facts:end -->\r\nlast";
+        let (new, n) = with_fact(page, &fact("d")).unwrap();
+        assert_eq!(n, 8);
+        assert_eq!(
+            changed(page, &new),
+            (
+                vec!["| 8 | d | fact | 1.0 | world | medium |  |  | chat |\r\n"],
+                vec![]
+            )
+        );
+        let gone = struck(page, 3, "2026-01-01", "forgotten: x").unwrap();
+        assert_eq!(
+            changed(page, &gone).1,
+            ["|3|c|belief|0.5|private|high|||you\r\n"]
+        );
+        let read = facts(&gone).unwrap();
+        assert_eq!(
+            (
+                read[1].active,
+                read[1].source.as_str(),
+                read[1].context.as_str(),
+                read[1].valid_until.as_str()
+            ),
+            (false, "you", "forgotten: x", "2026-01-01")
+        );
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_read_is_not_changed() {
+        let two = format!("{TABLE}{TABLE}");
+        for page in [
+            two.as_str(),
+            &TABLE.replace(&FACTS.end(), ""),
+            &TABLE.replace("world", "team"),
+            &TABLE.replace("| 1 |", "| x |"),
+            &TABLE.replace("| 1 |", "a line\n| 1 |"),
+            &TABLE.replace("| source |", "| from |"),
+        ] {
+            assert_eq!(code(with_fact(page, &fact("a"))), "invalid_fence", "{page}");
+            assert!(!shown_to_others(page).contains("| a |"), "{page}");
+        }
+        let quoted = format!("```\n{TABLE}```\n");
+        assert_eq!(facts(&quoted).unwrap(), []);
+    }
+
+    #[test]
+    fn a_fact_without_a_page_names_what_it_is_about() {
+        let (page, _) = with_fact("", &fact("a")).unwrap();
+        let about = Fact {
+            entity: "people/bob".into(),
+            ..fact("b")
+        };
+        let (new, n) = with_fact(&page, &about).unwrap();
+        let read = facts(&new).unwrap();
+        assert_eq!(
+            (n, read[0].entity.as_str(), read[1].entity.as_str()),
+            (2, "", "people/bob")
+        );
+        assert!(new.contains("| 1 | a | fact | 1.0 | world | medium |  |  | chat |  |\n"));
+        let (new, _) = with_fact(&new, &fact("c")).unwrap();
+        assert_eq!(facts(&new).unwrap()[2].claim, "c");
+    }
+
+    #[test]
+    fn private_facts_stay_when_somebody_who_cannot_see_them_writes_the_page() {
+        let private = Fact {
+            visibility: "private".into(),
+            ..fact("secret")
+        };
+        let (page, _) = with_fact("text\n", &fact("a")).unwrap();
+        let (page, _) = with_fact(&page, &private).unwrap();
+        let (page, _) = with_fact(&page, &fact("c")).unwrap();
+        let seen = shown_to_others(&page);
+        assert_eq!(
+            seen,
+            page.replace(
+                "| 2 | secret | fact | 1.0 | private | medium |  |  | chat |  |\n",
+                ""
+            )
+            .replace("| 3 | c |", "| 2 | c |")
+        );
+        assert_eq!(with_facts_of(&page, &seen).unwrap(), page);
+        assert_eq!(
+            with_facts_of(&page, &seen.replace("text\n", "new\n")).unwrap(),
+            page.replace("text\n", "new\n")
+        );
+        // Right or wrong, a guess of it changes nothing, and so does everything else he does to the table. It's the same if nothing is hidden.
+        for old in [&page, &seen] {
+            for new in [
+                "new text\n",
+                &page,
+                &seen.replace("| 2 | c |", "| 2 | secret |"),
+                &seen.replace("| 2 | c |", "| 3 | c |"),
+                &format!("{seen}{seen}"),
+                &format!("```\n{seen}```\n"),
+            ] {
+                assert_eq!(
+                    code(with_facts_of(old, new)),
+                    if new == seen {
+                        "saved"
+                    } else {
+                        "invalid_params"
+                    },
+                    "{new}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_that_took_the_place_of_another_is_named_by_the_number_he_sees() {
+        let rows = |all: &[(&str, &str, &str)]| {
+            let rows: String = all
+                .iter()
+                .map(|(n, v, c)| {
+                    format!("| {n} | x{n} | fact | 1.0 | {v} | medium |  |  | chat | {c} |\n")
+                })
+                .collect();
+            TABLE.replace(
+                "| 1 | Alice moved to Paris | fact | 1.0 | world | medium |  |  | chat |  |\n",
+                &rows,
+            )
+        };
+        let page = rows(&[
+            ("1", "private", ""),
+            ("2", "world", "superseded by #4 \\| origin: agent"),
+            ("3", "world", "superseded by #1"),
+            ("4", "world", "superseded by hand"),
+        ]);
+        let seen = rows(&[
+            ("2", "world", "superseded by #3 \\| origin: agent"),
+            ("3", "world", "superseded"),
+            ("4", "world", "superseded by hand"),
+        ]);
+        assert_eq!(
+            shown_to_others(&page),
+            seen.replace("| 2 | x", "| 1 | x")
+                .replace("| 3 | x", "| 2 | x")
+                .replace("| 4 | x", "| 3 | x")
+        );
+    }
+
+    #[test]
+    fn a_table_without_a_row_he_may_read_is_not_there_for_him() {
+        let all_private = TABLE.replace("world", "private");
+        let broken = TABLE.replace("| 1 |", "| x |");
+        let open_end = TABLE.replace(&FACTS.end(), "");
+        for table in [
+            &all_private,
+            &broken,
+            &open_end,
+            &TABLE.replace(&format!("{}\n", TABLE.lines().nth(6).unwrap()), ""),
+        ] {
+            for (above, below) in [
+                ("", ""),
+                ("intro\n\n", ""),
+                ("intro\n\n", "\n## End\n\nend\n"),
+                (
+                    "---\na: b\n---\nintro\n\n",
+                    "\n<!-- timeline -->\n- 2026-01-01: x\n",
+                ),
+            ] {
+                let page = format!("{above}{table}{below}");
+                let seen = shown_to_others(&page);
+                let below = if *table == open_end {
+                    ""
+                } else {
+                    below.trim_start()
+                };
+                assert_eq!(seen, format!("{above}{below}"));
+                assert_eq!(with_facts_of(&page, &seen).unwrap(), page);
+                for new in [
+                    "",
+                    "other\n",
+                    "no end of line",
+                    &format!("{seen}more\n"),
+                    &format!("top\n{seen}"),
+                    &seen.replace("intro", "new"),
+                    &format!("{seen}```\ncode\n```\n"),
+                    &format!("---\nx: y\n---\n{seen}"),
+                ] {
+                    let kept = with_facts_of(&page, new)
+                        .unwrap_or_else(|e| panic!("{page}\n=> {new}: {e:?}"));
+                    assert!(
+                        kept.contains(table.trim_end()),
+                        "{page}\n=> {new}\n=> {kept}"
+                    );
+                    assert!(
+                        shown_to_others(&kept)
+                            .split_whitespace()
+                            .eq(new.split_whitespace()),
+                        "{kept}"
+                    );
+                    assert_eq!(body(&kept), body(new));
+                }
+                assert_eq!(
+                    code(with_facts_of(&page, &format!("{seen}{TABLE}"))),
+                    "invalid_params"
+                );
+            }
+        }
+        assert_eq!(
+            code(with_facts_of("text\n", &format!("text\n{TABLE}"))),
+            "invalid_params"
+        );
+        assert_eq!(with_facts_of("text\n", "new\n").unwrap(), "new\n");
+    }
+
+    #[test]
+    fn a_claim_is_read_back_as_it_was_saved() {
+        for (given, read) in [
+            ("a\r\nb<br>c", "a\nb\nc"),
+            (" ~~a~~ b ", "~~a~~ b"),
+            ("a | b \\| c", "a | b \\| c"),
+        ] {
+            let claim = as_read(given).unwrap();
+            let (page, _) = with_fact("", &fact(&claim)).unwrap();
+            assert_eq!(
+                (claim.as_str(), facts(&page).unwrap()[0].claim.as_str()),
+                (read, read)
+            );
+        }
+        assert_eq!(as_read("~~a~~"), None);
+    }
+}

@@ -275,6 +275,23 @@ impl<T: Tables> Reader<T> {
         }
         Ok(false)
     }
+    /// Whether a claim about `subject`, or about nobody, would be left out here, because somebody withdrew it.
+    pub fn would_be_withdrawn(
+        &self,
+        source: &str,
+        subject: &str,
+        visibility: &str,
+        claim: &str,
+    ) -> Result<bool> {
+        self.is_withdrawn(&Fact {
+            source: source.into(),
+            subject: subject.into(),
+            about: self.page_about(source, subject)?.map_or(0, |p| p.0),
+            visibility: visibility.into(),
+            text: claim.into(),
+            ..Fact::default()
+        })
+    }
     /// The facts that this takes away.
     pub fn facts_withdrawn_by(&self, w: &Withdrawal) -> Result<Vec<(u64, Fact)>> {
         let subject = self.subject(&w.source, &w.subject)?;

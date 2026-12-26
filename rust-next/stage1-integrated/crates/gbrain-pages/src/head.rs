@@ -5,19 +5,33 @@ use saphyr_parser::{Event, Parser, ScalarStyle, Tag};
 use serde_json::{Map, Number, Value};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// More would be read back from the store by nobody: `serde_json` stops at 128.
 const DEEPEST: usize = 64;
 /// How much longer than its text a head can get by repeating parts of itself.
 const REPEATED_MOST: usize = 65_536;
 
-/// Where the fields are, in which language, and where the text below them begins.
-struct Block<'a> {
-    json: bool,
-    fields: &'a str,
-    body: &'a str,
+/// Where a file's fields are.
+pub struct Fields {
+    pub json: bool,
+    pub at: Range<usize>,
+    /// Where the text below them begins.
+    pub body: usize,
 }
-fn block(text: &str) -> Result<Option<Block<'_>>, String> {
+/// `None` if the file has none, also if it only looks like it.
+pub fn fields(file: &str) -> Option<Fields> {
+    let text = file.strip_prefix('\u{feff}').unwrap_or(file);
+    let b = block(text).ok()??;
+    let mark = file.len() - text.len();
+    let is_text = split(text).is_ok_and(|(_, body)| body.len() == text.len());
+    (!is_text).then(|| Fields {
+        json: b.json,
+        at: b.at.start + mark..b.at.end + mark,
+        body: b.body + mark,
+    })
+}
+fn block(text: &str) -> Result<Option<Fields>, String> {
     let mut all =
         lines(text).skip_while(|(_, l)| l.trim_matches([' ', '\t', '\r', '\n']).is_empty());
     let Some((at, first)) = all.next() else {
@@ -44,10 +58,10 @@ fn block(text: &str) -> Result<Option<Block<'_>>, String> {
             Ok(None)
         };
     };
-    Ok(Some(Block {
+    Ok(Some(Fields {
         json: language == "json",
-        fields: &text[from..end],
-        body: &text[end + last.len()..],
+        at: from..end,
+        body: end + last.len(),
     }))
 }
 pub fn is_mark(line: &str) -> bool {
@@ -62,24 +76,25 @@ pub fn split(text: &str) -> Result<(Map<String, Value>, &str), String> {
     let Some(b) = block(text)? else {
         return Ok((Map::new(), text));
     };
+    let (fields, body) = (&text[b.at], &text[b.body..]);
     let read = if b.json {
-        serde_json::from_str(b.fields).map_err(|e| format!("its fields can't be read: {e}"))
+        serde_json::from_str(fields).map_err(|e| format!("its fields can't be read: {e}"))
     } else {
-        yaml(&quoted(b.fields))
+        yaml(&quoted(fields))
     };
-    let fields = match read {
-        Ok(Value::Object(fields)) => Ok(fields),
+    let all = match read {
+        Ok(Value::Object(all)) => Ok(all),
         Ok(Value::Null) => Ok(Map::new()),
         Ok(_) => Err("its fields aren't fields".into()),
         Err(why) => Err(why),
     };
-    match fields {
-        Ok(fields) if fields.values().any(|v| deeper_than(v, DEEPEST)) => {
+    match all {
+        Ok(all) if all.values().any(|v| deeper_than(v, DEEPEST)) => {
             Err("its fields are nested too deep".into())
         }
-        Ok(fields) => Ok((fields, b.body)),
+        Ok(all) => Ok((all, body)),
         // Two lines across the page with a saying between them are no fields.
-        Err(_) if !b.fields.lines().any(is_field) => Ok((Map::new(), text)),
+        Err(_) if !fields.lines().any(is_field) => Ok((Map::new(), text)),
         Err(why) => Err(why),
     }
 }
@@ -98,10 +113,9 @@ pub fn marked_private(text: &str) -> Result<String, String> {
     };
     let new = match block(text)? {
         Some(b) if body.len() < text.len() => {
-            let from = text.len() - b.body.len();
-            let from = text[..from].rfind(b.fields).unwrap_or(0);
+            let from = b.at.start;
             let mark = format!("{MARK}{end}");
-            let had = lines(b.fields).find(|(_, l)| l.starts_with("visibility:"));
+            let had = lines(&text[b.at]).find(|(_, l)| l.starts_with("visibility:"));
             let (at, long) = had.map_or((from, 0), |(at, l)| (from + at, l.len()));
             [&text[..at], &mark, &text[at + long..]].concat()
         }
@@ -136,7 +150,7 @@ fn deeper_than(v: &Value, most: usize) -> bool {
 }
 /// The `title:` of a second head that a save has put below the first by mistake.
 pub fn title_below(body: &str) -> Option<String> {
-    let fields = block(body).ok()??.fields;
+    let fields = &body[block(body).ok()??.at];
     let value = fields.lines().find_map(|l| {
         l.strip_prefix("title:")
             .filter(|v| v.starts_with([' ', '\t']))

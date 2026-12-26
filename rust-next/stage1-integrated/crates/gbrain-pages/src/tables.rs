@@ -240,7 +240,7 @@ fn cells(line: &str) -> Option<Vec<String>> {
     Some(out.iter().map(|c| shown(trim(c)).into_owned()).collect())
 }
 /// A cell as it was before it was written: `<br>` is a line break, and `gbrain&#58;facts:begin` one of the markers.
-fn shown(cell: &str) -> Cow<'_, str> {
+pub fn shown(cell: &str) -> Cow<'_, str> {
     if !cell.contains(['<', '&']) {
         return cell.into();
     }
