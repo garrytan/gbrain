@@ -65,6 +65,16 @@ describe('#10417 CJK quoted phrases and OR', () => {
     expect(await pages('회귀 원인을')).toEqual(['notes/regression', 'notes/split']);
   });
 
+  test('typographic quotes group a phrase without rewriting the text inside it', async () => {
+    expect(cjkMatchGroups('“東京 OR 京都”')).toEqual([['東京 OR 京都']]);
+    expect(cjkMatchGroups('＂Ａ社：東京 ２０％＂')).toEqual([['Ａ社：東京 ２０％']]);
+    expect(cjkMatchGroups('"他说“开会”"')).toEqual([['他说“开会”']]);
+    expect(cjkMatchGroups('“東京 で会議')).toEqual([['東京 で会議']]);
+    for (const q of ['“회귀 원인을”', '＂회귀 원인을＂']) {
+      expect(await pages(q)).toEqual(['notes/regression']);
+    }
+  });
+
   test('OR binds looser than AND and is case-insensitive, as in websearch_to_tsquery', async () => {
     for (const q of ['서울 OR 부산 제주', '서울 or 부산 제주']) {
       expect(await pages(q)).toEqual(['notes/busan-jeju', 'notes/seoul']);

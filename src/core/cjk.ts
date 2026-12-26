@@ -266,7 +266,12 @@ export function cjkMatchGroups(query: string): string[][] {
  */
 export function cjkMatchAlternatives(query: string): Array<{ terms: string[]; phrases: string[] }> {
   const items: Array<{ term: string; quoted: boolean } | 'OR'> = [];
-  for (const [, quoted, word] of query.matchAll(/"([^"]*)(?:"|$)|([^\s"]+)/g)) {
+  // Without exclusions or paths, parseQueryOperators keeps the raw query.
+  // Recognize smart and fullwidth double quotes at the start of a token here
+  // too. Match each pair separately so "他说“开会”" keeps its inner punctuation.
+  const tokens = /"([^"]*)(?:"|$)|“([^”]*)(?:”|$)|＂([^＂]*)(?:＂|$)|([^\s"]+)/g;
+  for (const [, straight, smart, fullwidth, word] of query.matchAll(tokens)) {
+    const quoted = straight ?? smart ?? fullwidth;
     if (quoted !== undefined) { const phrase = quoted.trim(); if (phrase) items.push({ term: phrase, quoted: true }); }
     else if (word!.toUpperCase() === 'OR') items.push('OR');
     else items.push({ term: stripKoreanParticle(word!), quoted: false });
