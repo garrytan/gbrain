@@ -37,7 +37,7 @@
  * ~/.claude/projects, `.jsonl` extension, lstat-rejected symlinks, byte cap.
  */
 
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isPathContained } from '../path-confine.ts';
 import { detectWslMountRoot, translateWindowsPath } from '../wsl-paths.ts';
@@ -366,7 +366,8 @@ export interface TranscriptWriteMeta {
 }
 
 /**
- * Parse a transcript file. When the file exceeds `maxBytes`, the NEWEST tail
+ * Parse a transcript file, read in pieces (`maxBytes: Infinity` reads one of
+ * any size whole). When the file exceeds `maxBytes`, the NEWEST tail
  * is read (recent turns are the valuable ones for both the per-turn window
  * and the corpus) and the partial first line is dropped as skipped. Throws
  * only on filesystem errors — callers confine + fail-open.
@@ -394,28 +395,10 @@ export function parseTranscript(
   const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_MAX_BYTES_DEFAULT));
   const size = statSync(path).size;
 
-  let raw: string;
-  let bytesRead: number;
-  if (size <= maxBytes) {
-    raw = readFileSync(path, 'utf8');
-    bytesRead = size;
-  } else {
-    // Tail read: the newest turns are the valuable ones. The partial first
-    // line lands in skippedLines below.
-    const fd = openSync(path, 'r');
-    try {
-      const buf = Buffer.alloc(maxBytes);
-      const n = readSync(fd, buf, 0, maxBytes, size - maxBytes);
-      raw = buf.subarray(0, n).toString('utf8');
-      bytesRead = n;
-    } finally {
-      closeSync(fd);
-    }
-  }
+  const bytesRead = Math.min(size, maxBytes);
 
   const library = new LibraryMarkTracker(sessionSideFileReader(path));
   if (opts.checkSkippedForLibraries === true) observeSkippedRange(path, 0, size - bytesRead, library);
-  const lines = raw.split('\n');
   const turns: WindowTurn[] = [];
   const genuineUserTurnIndexes: number[] = [];
   const openingUserTurnIndexes: number[] = [];
@@ -445,8 +428,10 @@ export function parseTranscript(
   const candidateWriteToolUseIds = new Set<string>();
   const writeResultPayloads = new Map<string, { isError: boolean; oversize?: boolean; resultText?: string }>();
 
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const t = lines[lineIdx]!.trim();
+  let lineIdx = -1;
+  for (const line of jsonlLines(path, size - bytesRead)) {
+    lineIdx++;
+    const t = line.trim();
     if (!t) continue;
     let entry: unknown;
     try {

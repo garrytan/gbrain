@@ -642,6 +642,15 @@ export async function countUnconsolidatedFacts(exec: LegacyUnscopedRead, source_
     return Number(rows[0]?.count ?? 0);
   }
 
+/**
+ * #14121: the read policy a duplicate candidate must pass. It probes other tables for every fact it sees (16 s for an entity
+ * with 11,000 facts), so each arm of findCandidateDuplicates orders the entity's facts on their own columns first and
+ * applies this to them in that order until k have passed. It reads all of them only when fewer than k pass. The inner
+ * LIMIT and the CASE keep the planner on that plan (see readableFactsInOrder).
+ */
+const duplicateCandidateAdmitted = (alias: 'facts' | 'f') =>
+  trustedSql(`CASE WHEN ${projectionEligibleSql('facts', alias, undefined)} THEN TRUE ELSE FALSE END`);
+
 export async function findCandidateDuplicates(
   exec: LegacyUnscopedRead,
     source_id: string,
@@ -663,32 +672,35 @@ export async function findCandidateDuplicates(
       const lit = toPgVectorLiteral(opts.embedding);
       const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
         WITH candidates AS MATERIALIZED (
-          SELECT * FROM facts
+          SELECT facts.*, embedding <=> ${trustedSql(vectorLiteralSql(lit, '::vector'))} AS distance FROM facts
           WHERE source_id = ${source_id}
             AND entity_slug = ${entitySlug}
             AND expired_at IS NULL
             AND (valid_until IS NULL OR valid_until > now())
-            AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
             AND embedding IS NOT NULL
             AND embedding_model=${opts.embeddingModel} AND embedded_text_hash=md5(fact)
             AND vector_dims(embedding)=${opts.embedding.length}
             AND source != ALL(${AUDIT_ROW_SOURCES}::text[])
             ${speaker}${members}
         )
-        SELECT * FROM candidates
-        ORDER BY embedding <=> ${trustedSql(vectorLiteralSql(lit, '::vector'))}
+        SELECT * FROM (SELECT * FROM candidates ORDER BY distance, id DESC LIMIT 9223372036854775807) facts
+        WHERE ${duplicateCandidateAdmitted('facts')}
+        ORDER BY distance, id DESC
         LIMIT ${k}
       `)).rows;
       return rows.map(rowToFact);
     }
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT * FROM facts
-      WHERE source_id = ${source_id}
-        AND entity_slug = ${entitySlug}
-        AND expired_at IS NULL
-        AND (valid_until IS NULL OR valid_until > now())
-        AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
-        ${speaker}${members}
+      SELECT * FROM (
+        SELECT * FROM facts
+        WHERE source_id = ${source_id}
+          AND entity_slug = ${entitySlug}
+          AND expired_at IS NULL
+          AND (valid_until IS NULL OR valid_until > now())
+          ${speaker}${members}
+        ORDER BY created_at DESC, id DESC LIMIT 9223372036854775807
+      ) facts
+      WHERE ${duplicateCandidateAdmitted('facts')}
       ORDER BY created_at DESC, id DESC
       LIMIT ${k}
     `)).rows;
@@ -720,17 +732,20 @@ async function findKeywordCandidates(
     : sqlFragment``;
   const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
       WITH q AS (SELECT NULLIF(replace(plainto_tsquery(${lang}::regconfig, ${factText})::text, ' & ', ' | '), '')::tsquery AS q)
-      SELECT f.* FROM facts f, q
-      WHERE f.source_id = ${source_id}
-        AND f.entity_slug = ${entitySlug}
-        AND f.expired_at IS NULL
-        AND (f.valid_until IS NULL OR f.valid_until > now())
-        AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
-        AND f.source != ALL(${AUDIT_ROW_SOURCES}::text[])
-        ${comparable}
-        ${speaker}${opts.onlyPage ? sqlFragment` AND f.source_markdown_slug = ${opts.onlyPage}` : opts.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('f'))}` : sqlFragment``}
-        AND q.q IS NOT NULL AND to_tsvector(${lang}::regconfig, f.fact) @@ q.q
-      ORDER BY ts_rank_cd(to_tsvector(${lang}::regconfig, f.fact), q.q) DESC, f.created_at DESC, f.id DESC
+      SELECT * FROM (
+        SELECT f.*, ts_rank_cd(to_tsvector(${lang}::regconfig, f.fact), q.q) AS rank FROM facts f, q
+        WHERE f.source_id = ${source_id}
+          AND f.entity_slug = ${entitySlug}
+          AND f.expired_at IS NULL
+          AND (f.valid_until IS NULL OR f.valid_until > now())
+          AND f.source != ALL(${AUDIT_ROW_SOURCES}::text[])
+          ${comparable}
+          ${speaker}${opts.onlyPage ? sqlFragment` AND f.source_markdown_slug = ${opts.onlyPage}` : opts.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('f'))}` : sqlFragment``}
+          AND q.q IS NOT NULL AND to_tsvector(${lang}::regconfig, f.fact) @@ q.q
+        ORDER BY rank DESC, f.created_at DESC, f.id DESC LIMIT 9223372036854775807
+      ) f
+      WHERE ${duplicateCandidateAdmitted('f')}
+      ORDER BY rank DESC, created_at DESC, id DESC
       LIMIT ${k}
     `)).rows;
   return rows.map(rowToFact);

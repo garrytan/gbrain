@@ -6,7 +6,9 @@
  * - restore: republishes the item set the selected live generation replaced, as a new generation (`restore_of`): items it
  *   retired come back from their ledger preimages, items it overwrote return to their earlier content, and items it added
  *   are versioned and retired (`retired_by: generation-restore`). A key with an item edited since the generation, or one
- *   with no stored preimage, is refused whole and the apply exits incomplete; nothing of that key changes.
+ *   with no stored preimage, is refused whole and the apply exits incomplete; nothing of that key changes. The preview names
+ *   what comes back and what ends. `--since` (the command doctor prints) lists only keys that lost something, never one a
+ *   restore already answered; for the fence kinds it adds the lost rows to the page as it is and ends none (fence-lost.ts).
  * - release-held: publishes a held result once (shrunk, valve, attempts_exhausted; oversize after the operator raised
  *   `generations.max_items`). no_proof, fence_absent, tie and segmented_unsupported are refused: releasing them would
  *   manufacture the proof they lack.
@@ -31,6 +33,7 @@ import { digest, stableJson } from '../persistence/digest.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
+import { LOST_ROW_TIERS } from '../repair/lost-fence-rows.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from '../repair/core.ts';
 import { generationAdapter, generationKinds } from './adapters/index.ts';
 import { readGenerationsConfig, restoreDaysHint } from './config.ts';
@@ -41,7 +44,8 @@ import { TRANSCRIPT_KEY_PREFIX } from './adapters/atoms.ts';
 import { SYNTHESIS_CLEANUP_RETIRED_BY, SYNTHESIS_KIND } from './adapters/synthesis.ts';
 import { deleteOrphanedFenceHoldRow, listOrphanedFenceHoldRows, lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { deleteOrphanedOriginHoldRow, listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORIGIN_KINDS, readHeldProposalsByIds, type HeldGenerationInspectRow } from '../engine-sql/generation-holds.ts';
-import { fenceSlugOf } from './fence.ts';
+import { fenceSlugOf, type FenceGenerationKind } from './fence.ts';
+import { applyLostRestore, planLostRestore, scanLostFenceGenerations, type LostRowsBinding } from './fence-lost.ts';
 import { applyFenceRestore, planFenceRestore } from './fence-restore.ts';
 import { activateGeneration, assertItemsLive, generationKeyLock, itemSetHash, lockGeneration, publishGeneration, readLiveGeneration, type LedgerItem } from './publish.ts';
 
@@ -96,9 +100,13 @@ export function generationsSelectionRefusal(selection: Partial<GenerationsSelect
 }
 
 interface RestoreEntry {
-  mode: 'restore'; id: number; source_id: string; owner_key: string; generation: number; restore_to: number; restore_to_id: number;
+  mode: 'restore'; id: number; source_id: string; owner_key: string; generation: number; restore_to: number | null; restore_to_id: number | null;
   revive: string[]; retire: string[]; refused: string[];
+  /** A `--since` restore of a fence kind: only these lost rows come back, on the page as the preview read it. */
+  lost?: LostRowsBinding;
 }
+/** What a restore brings back and ends, in the listing's words. Shown, never saved: a purge would not find the claims in an approved set. */
+interface RestoreWords { back: string[]; ends: string[]; reworded?: number }
 interface ReleaseEntry {
   mode: 'release-held'; id: number; source_id: string; owner_key: string; reason: HeldReason; hold_id: string; input_pin: string | null; partial: boolean;
   attempts: number; proposal_bytes: number | null; items: number; refused: string[];
@@ -124,6 +132,10 @@ function selectorSql(selection: GenerationsSelection, params: unknown[], alias: 
 }
 
 const keyOf = (kind: string, sourceId: string, ownerKey: string): GenerationKey => ({ kind, sourceId, ownerKey });
+
+/** An item as a person knows it: the fact or claim it states, or its page's title and address. */
+const itemLabel = (itemKey: string, json: Record<string, unknown> | null | undefined): string =>
+  String(json?.fact ?? json?.claim ?? (json?.title && json.title !== itemKey ? `${json.title} (${itemKey})` : itemKey));
 
 /** What restoring the live generation `liveId` of `key` to its predecessor would do, read now. */
 async function planRestore(db: BrainEngine, adapter: GenerationAdapter<unknown>, key: GenerationKey, liveId: number, prevId: number) {
@@ -155,7 +167,8 @@ async function planRestore(db: BrainEngine, adapter: GenerationAdapter<unknown>,
     if (row.identityHash !== identity) refused.push(`${itemKey}: edited_since`);
     else retire.push(itemKey);
   }
-  return { target, revive: revive.sort(), retire: retire.sort(), refused: refused.sort(), preimages, rows, untouched };
+  const words: RestoreWords = { back: revive.map(itemKey => itemLabel(itemKey, preimages.get(itemKey))), ends: retire.map(itemKey => itemLabel(itemKey, rows.get(itemKey)!.preimage().json)) };
+  return { target, revive: revive.sort(), retire: retire.sort(), refused: refused.sort(), preimages, rows, untouched, words };
 }
 
 /** The earlier outputs live generations of an in-place kind left live unmatched, still live, unedited and still theirs. */
@@ -180,7 +193,12 @@ async function unmatchedPredecessors(db: BrainEngine, adapter: GenerationAdapter
   return out;
 }
 
-async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown>, sources: string[], selection: GenerationsSelection, id?: number): Promise<Entry[]> {
+/** #14574: which generations of a period lost something: ones that retired an item (or, for a kind that only replaces, overwrote one), and are not themselves a restore. */
+function lostSomethingSql(adapter: GenerationAdapter<unknown>, alias: string): string {
+  return ` AND ${alias}.restore_of IS NULL AND EXISTS (SELECT 1 FROM derived_generation_items l WHERE l.generation_id = ${alias}.id AND ${adapter.replacesOnly ? 'l.preimage IS NOT NULL' : "l.action = 'retired'"})`;
+}
+
+async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown>, sources: string[], selection: GenerationsSelection, words = new Map<number, RestoreWords>()): Promise<Entry[]> {
   const params: unknown[] = [sources, adapter.kind];
   if (selection.mode === 'cleanup') {
     if (selection.held && isOrphanedOriginCleanupKind(adapter.kind)) {
@@ -230,16 +248,29 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
     ].map((row, index) => ({ mode: 'cleanup' as const, id: index + 1, ...row, refused: [] }));
   }
   if (selection.mode === 'restore') {
-    const where = id === undefined ? selectorSql(selection, params, 'g') : (params.push(id), ` AND g.id = $${params.length}`);
+    const where = selectorSql(selection, params, 'g');
+    if (adapter.fence && selection.since) {
+      const entries: Entry[] = [];
+      for (const lost of await scanLostFenceGenerations(db, adapter.kind as FenceGenerationKind, sources, where, params.slice(2))) {
+        words.set(lost.id, { back: lost.rows.map(row => row.claim), ends: [], reworded: lost.reworded });
+        if (!lost.rows.length) continue;
+        const plan = await planLostRestore(db, lost);
+        entries.push({ mode: 'restore', id: lost.id, source_id: lost.source_id, owner_key: lost.owner_key, generation: lost.generation, restore_to: lost.prev_generation, restore_to_id: lost.prev_id,
+          revive: lost.rows.map(row => row.key), retire: [], ...(typeof plan === 'string' ? { refused: [`${lost.owner_key}: ${plan}`] } : { refused: [], lost: plan }) });
+      }
+      return entries;
+    }
+    const lostOnly = selection.since ? lostSomethingSql(adapter, 'g') : '';
     const rows = await db.executeRaw<{ id: number; source_id: string; owner_key: string; generation: number; prev_id: number; prev_generation: number }>(
       `SELECT g.id, g.source_id, g.owner_key, g.generation, p.id AS prev_id, p.generation AS prev_generation
          FROM derived_generations g JOIN derived_generations p ON p.superseded_by = g.id AND p.state = 'superseded'
-        WHERE g.source_id = ANY($1::text[]) AND g.kind = $2 AND g.state = 'live'${where} ORDER BY g.id`, params);
+        WHERE g.source_id = ANY($1::text[]) AND g.kind = $2 AND g.state = 'live'${where}${lostOnly} ORDER BY g.id`, params);
     const entries: Entry[] = [];
     for (const row of rows) {
       const key = keyOf(adapter.kind, row.source_id, row.owner_key);
       const plan = adapter.fence ? await planFenceRestore(db, key, Number(row.id), Number(row.prev_id)) : await planRestore(db, adapter, key, Number(row.id), Number(row.prev_id));
       if (!plan.revive.length && !plan.retire.length && !plan.refused.length) continue;
+      words.set(Number(row.id), 'words' in plan ? plan.words : plan);
       entries.push({ mode: 'restore', id: Number(row.id), source_id: row.source_id, owner_key: row.owner_key, generation: Number(row.generation),
         restore_to: Number(row.prev_generation), restore_to_id: Number(row.prev_id), revive: plan.revive, retire: plan.retire, refused: plan.refused });
     }
@@ -247,9 +278,7 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
   }
   const config = await readGenerationsConfig(db);
   const managed = await managedPersistenceEnabled(db);
-  const filter = id === undefined
-    ? { runId: selection.run, since: selection.since, ownerKey: selection.key, id: selection.generation }
-    : { id };
+  const filter = { runId: selection.run, since: selection.since, ownerKey: selection.key, id: selection.generation };
   const rows = await listHeldGenerationsForInspect(db.executeRaw.bind(db), sources, { kind: adapter.kind, filter });
   const refusals = await evaluateHeldRefusals(db, rows, { managed, maxItems: config.maxItems });
   return rows.map(row => {
@@ -271,7 +300,13 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
   });
 }
 
-function describeEntry(entry: Entry): string {
+const LABEL_MAX = 160;
+const quoted = (labels: readonly string[]) => labels.map(label => {
+  const text = label.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+  return `"${text.length > LABEL_MAX ? `${text.slice(0, LABEL_MAX)}...` : text}"`;
+}).join(', ') || 'nothing';
+
+function describeEntry(entry: Entry, words?: RestoreWords): string {
   const refused = entry.refused.length ? `; refused: ${entry.refused.join(', ')}` : '';
   if (entry.mode === 'cleanup' && entry.state === 'orphaned_fence_hold') {
     return `orphaned fence hold for purged page ${entry.slug} (generation ${entry.generation_id}, reason ${entry.reason ?? 'unknown'}, no page row and no active rows remain)`;
@@ -285,7 +320,8 @@ function describeEntry(entry: Entry): string {
   }
   if (entry.mode === 'cleanup') return `${entry.state.replace('_', ' ')} ${entry.slug} (activation ${entry.activation_id})${entry.state === 'orphan_candidate' ? ', never retired automatically' : ', resumed by the next extraction run'}`;
   if (entry.mode === 'release-held') return `held ${entry.reason}, ${entry.items} item(s), ${entry.attempts} attempt(s)${refused}`;
-  return `generation ${entry.generation} back to ${entry.restore_to}: revive ${entry.revive.length}, retire ${entry.retire.length}${refused}`;
+  return `generation ${entry.generation}${entry.restore_to === null ? '' : ` back to ${entry.restore_to}`}: revive ${entry.revive.length}, retire ${entry.retire.length}${refused}`
+    + (words ? `; brings back: ${quoted(words.back)}; ends: ${quoted(words.ends)}` : '');
 }
 
 async function hashParts(engine: BrainEngine, scope: RepairScope, selection: GenerationsSelection, entries: Entry[]) {
@@ -320,13 +356,19 @@ export const generationsRepair: RepairHandler = {
       source_id: entry.source_id, slug: entry.mode === 'cleanup' ? entry.slug : entry.owner_key, chars: 0, action: entry.mode === 'restore' ? 'restore' : entry.mode === 'release-held' ? 'release' : 'list',
       entry, hash, last, selection });
     if (!opts?.apply) {
-      const entries = await selectEntries(engine, adapter, scope.source_ids, selection);
+      const words = new Map<number, RestoreWords>();
+      const entries = await selectEntries(engine, adapter, scope.source_ids, selection, words);
+      const warnings: string[] = [];
+      if (entries.some(entry => entry.mode === 'restore' && entry.lost)) warnings.push(LOST_ROW_TIERS);
+      const reworded = [...words.values()].reduce((sum, entry) => sum + (entry.reworded ?? 0), 0);
+      if (reworded) warnings.push(`${reworded} row(s) were reworded in place, so their earlier text is not brought back. To undo one page's last table change whole, preview it with --key page:<slug> instead of --since.`);
       const hash = previewHash(await hashParts(engine, scope, selection, entries));
       if (entries.length) await saveApprovedSet<Approved>(engine, { command: approvalCommand(selection), hash }, entries.map(entry => ({ ...entry, selection, sources: scope.source_ids })));
       return { items: entries.map((entry, index) => item(entry, hash, index === entries.length - 1)), preview_hash: hash,
-        residuals: { keys: entries.length, refused: entries.filter(entry => entry.refused.length).length },
+        residuals: { keys: entries.length, refused: entries.filter(entry => entry.refused.length).length, ...(reworded ? { reworded } : {}) },
+        ...(warnings.length ? { warnings } : {}),
         listing: entries.map(entry => ({ item: `${entry.source_id}:${entry.mode === 'cleanup' ? entry.slug : entry.owner_key}`,
-          class: entry.mode === 'cleanup' ? entry.state : entry.refused.length ? 'refused' : entry.mode, detail: describeEntry(entry) })) };
+          class: entry.mode === 'cleanup' ? entry.state : entry.refused.length ? 'refused' : entry.mode, detail: describeEntry(entry, entry.mode === 'restore' ? words.get(entry.id) : undefined) })) };
     }
     const originHoldCleanup = selection.held === true && isOrphanedOriginCleanupKind(adapter.kind);
     if (selection.mode === 'cleanup' && !adapter.publishesInPlace && !adapter.fence && !originHoldCleanup) {
@@ -343,13 +385,16 @@ export const generationsRepair: RepairHandler = {
     if (approved.items.some(entry => stableJson(entry.selection) !== stableJson(selection) || stableJson(entry.sources) !== stableJson(scope.source_ids))) {
       throw previewChangedError(opts.expect, command);
     }
+    // An approval saved by a gbrain that undid every page's last fence change in the period: preview again.
+    if (adapter.fence && selection.mode === 'restore' && selection.since && approved.items.some(entry => entry.mode === 'restore' && !entry.lost && !entry.refused.length)) throw previewChangedError(opts.expect, command);
     const items = approved.items.map(({ selection: _s, sources: _src, ...entry }, index) => item(entry, opts.expect!, index === approved.items.length - 1));
     return { items: items.filter(entry => afterCursor(entry.cursor, after)), preview_hash: opts.expect, residuals: {} };
   },
   async apply(ctx, raw): Promise<RepairItemOutcome> {
     const { entry, hash, last, selection } = raw as EntryItem;
     const adapter = generationAdapter(selection.kind)!;
-    const outcome = await applyEntry(ctx, adapter, entry, selection);
+    const outcome = entry.mode === 'restore' && entry.lost ? await applyLostRestore(ctx, adapter.kind as FenceGenerationKind, raw, { ...entry, lost: entry.lost })
+      : await applyEntry(ctx, adapter, entry, selection);
     if (last) await clearApprovedSet(ctx.engine, { command: approvalCommand(selection), hash });
     return outcome;
   },
@@ -423,7 +468,7 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
     return { applied: true, outcome: 'released', detail: { generation: outcome.generation, retired: outcome.retired.length, ...keptEdited(outcome.edited), ...files } };
   }
   if (adapter.fence) {
-    const restored = await applyFenceRestore(ctx, key, approved);
+    const restored = await applyFenceRestore(ctx, key, { ...approved, restore_to_id: approved.restore_to_id! });
     if (restored === 'changed') return changed('the live generation, its fence or the page changed since the preview');
     if (Array.isArray(restored)) return { applied: false, outcome: 'refused', reason: restored.join(', ') };
     return { applied: true, outcome: 'restored', detail: { restore_of: approved.restore_to, revived: approved.revive.length, retired: approved.retire.length } };
@@ -552,10 +597,10 @@ async function restoreInPlaceFiles(engine: BrainEngine, sourceId: string, revive
 /** The approved restore of one key, under its locks in the caller's transaction: 'changed', the refused keys, or the new generation. */
 async function restoreGeneration(tx: BrainEngine, adapter: GenerationAdapter<unknown>, key: GenerationKey, approved: RestoreEntry): Promise<'changed' | string[] | { generation: number }> {
   const live = await readLiveGeneration(tx, key);
-  const plan0 = live?.id === approved.id ? await planRestore(tx, adapter, key, approved.id, approved.restore_to_id) : null;
+  const plan0 = live?.id === approved.id ? await planRestore(tx, adapter, key, approved.id, approved.restore_to_id!) : null;
   await lockGeneration(tx, adapter, key, plan0 ? [...plan0.target.keys(), ...plan0.retire] : []);
   if (!plan0 || (await readLiveGeneration(tx, key))?.id !== approved.id) return 'changed' as const;
-  const plan = await planRestore(tx, adapter, key, approved.id, approved.restore_to_id);
+  const plan = await planRestore(tx, adapter, key, approved.id, approved.restore_to_id!);
   if (stableJson([plan.revive, plan.retire, plan.refused]) !== stableJson([approved.revive, approved.retire, approved.refused])) return 'changed' as const;
   if (plan.refused.length) return plan.refused;
   for (const itemKey of plan.revive) await adapter.restoreItem(tx, key, itemKey, plan.preimages.get(itemKey)!);
@@ -568,7 +613,7 @@ async function restoreGeneration(tx: BrainEngine, adapter: GenerationAdapter<unk
   ];
   const setHash = itemSetHash([...plan.target].map(([itemKey, identityHash]) => ({ key: itemKey, identityHash })));
   const activated = await activateGeneration(tx, key, live, { operationId: `restore:${approved.id}:${approved.restore_to_id}`, input: await adapter.readInput(tx, key, undefined),
-    setHash, completeness: { complete: true, restore: approved.restore_to }, restoreOf: approved.restore_to_id }, items);
+    setHash, completeness: { complete: true, restore: approved.restore_to }, restoreOf: approved.restore_to_id! }, items);
   return { generation: activated.generation };
 }
 

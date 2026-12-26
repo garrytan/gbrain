@@ -28,7 +28,7 @@ import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { carryStoredFences, storedConnectorPage } from './fence-carry.ts';
 import { hasHeaderComment } from './header-comment.ts';
-import { setAsideLabelledPages, withStoredLabels } from './owner-labels.ts';
+import { withStoredLabels } from './owner-labels.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -356,7 +356,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   } else if (ctx.stagedGit) {
     const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} staged connector publish`);
     const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing ?? await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector fence carry`, true), labelled, `${ctx.tag} connector fence carry`);
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
     const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
@@ -442,7 +442,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   } else {
     const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector publish`);
     const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing ?? await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector fence carry`, true), labelled, `${ctx.tag} connector fence carry`);
     const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
@@ -622,11 +622,10 @@ export async function flushStagedConnectorGit(
 }
 
 /**
- * Deletes one page whose item was deleted upstream, after retiring its facts. `soft` (apple-contacts) soft-deletes the
- * database row, so `gbrain restore` brings it back within the purge window; the default removes it, unless its owner
- * set something on it (`setAsideLabelledPages`).
+ * Hides one page whose item was deleted upstream, after retiring its facts, so `gbrain restore` brings it back within
+ * the purge window (hideGonePages).
  */
-export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string, opts: { soft?: boolean } = {}): Promise<void> {
+export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string): Promise<void> {
   const { engine, sourceId, managed, summary } = ctx;
   const slug = slugifyPath(relPath);
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: !!managed });
@@ -650,14 +649,8 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
   }
   const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
   if (rows.length) {
-    const { keepDeletedPages } = await import('../persistence/sync-delete-tombstones.ts');
-    if (!await keepDeletedPages(engine, sourceId, [slug])) {
-      if (opts.soft) {
-        const { maintenanceTransaction } = await import('../persistence/attribution.ts');
-        await maintenanceTransaction(engine, tx => tx.softDeletePages([slug], { sourceId }));
-      }
-      else await engine.deletePages(await setAsideLabelledPages(engine, sourceId, [slug]), { sourceId });
-    }
+    const { hideGonePages } = await import('../persistence/sync-delete-tombstones.ts');
+    await hideGonePages(engine, sourceId, [slug]);
     summary.deleted++;
   }
 }
