@@ -407,6 +407,8 @@ export interface RedactOptions {
   sourceId?: string | null;
   /** The caller (commitAndPush's publish) already holds the publish lock. */
   publishLockHeld?: boolean;
+  /** Collect the restored values accepted by a successful rebuild for the publisher's next range scan. */
+  restoredFingerprints?: Set<string>;
 }
 
 /**
@@ -439,7 +441,9 @@ export function redactUnpushed(root: string, opts: RedactOptions): RedactPreview
             throw opError('preview_changed', `The unpushed commits changed since the preview (hash ${p.hash}, expected ${opts.expect}); nothing was rewritten.`,
               `Preview again: gbrain git redact-unpushed --source ${opts.sourceId ?? '<id>'}, then apply with the hash it prints.`);
           }
-          return rebuild(p, sealer, deadline);
+          const outcome = rebuild(p, sealer, deadline);
+          if (opts.restoredFingerprints) for (const fingerprint of p.allowedFingerprints) opts.restoredFingerprints.add(fingerprint);
+          return outcome;
         } finally { commitLock.release(); }
       } catch (error) {
         if (!(error instanceof Race)) throw error;
