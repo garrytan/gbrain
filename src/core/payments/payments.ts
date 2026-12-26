@@ -166,7 +166,7 @@ export class CardPayments {
   async decline(id: string): Promise<Purchase> {
     const purchase = this.find(id);
     if (!['requested', 'opening', 'ready'].includes(purchase.status) || this.deps.files.claimed(id)) return purchase;
-    void this.letGo(id, true);
+    if (!this.opening.has(id)) void this.letGo(id, true); // otherwise `look` does it, once the tab is there
     return this.deps.files.change(id, { status: 'declined', code: null, snapshot: null });
   }
 }

@@ -80,7 +80,7 @@ function Pay() {
       <p>This browser can’t use passkeys. Open the page in Safari to go on.</p>
       <a className="btn btn-primary pay-wide" href={`x-safari-${window.location.href}`}>Open in Safari</a>
     </>}
-    {ready && <Picture which="before" alt="The checkout as GBrain sees it now" />}
+    {ready && (purchase.pictures.includes('before') ? <Picture which="before" alt="The checkout as GBrain sees it now" /> : <p className="pay-note">GBrain couldn’t take a picture of this checkout.</p>)}
     {ready && canUsePasskeys() && (left > 0 ? <form onSubmit={pay} autoComplete="off">
       <label htmlFor="cvc">3-digit code on the back of the card ending {purchase.card!.last4}</label>
       <input id="cvc" inputMode="numeric" autoComplete="off" maxLength={4} value={cvc} disabled={busy !== ''} onChange={event => setCvc(event.target.value.replace(/\D/g, ''))} />
