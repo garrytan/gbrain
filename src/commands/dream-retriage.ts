@@ -61,6 +61,8 @@ import { printHelpText } from '../cli/help/render.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import { usageError, writeCliRefusal } from '../cli/cli-error.ts';
 import { MinionQueue } from '../core/minions/queue.ts';
+import { loadPricingOverrides } from '../core/budget/budget-tracker.ts';
+import { overrideFor } from '../core/budget/reservation-cost.ts';
 import { canonicalLookup } from '../core/model-pricing.ts';
 import { SPEND_CONFIRM_USD, UNPRICED_CONFIRM_FILES } from './dream-retriage-constants.ts';
 
@@ -245,14 +247,6 @@ interface ReconcileStats {
   by_queue_kind: { dream_inline: number; other: number };
 }
 
-/** Per-file cost estimate in USD for one triage judge call; null when the model is unpriced. */
-function estimatePerFileUsd(model: string, maxChars: number, maxTokens: number): number | null {
-  const pricing = canonicalLookup(model);
-  if (!pricing) return null;
-  const inputTokens = maxChars / CHARS_PER_TOKEN;
-  return (inputTokens / 1_000_000) * pricing.input + (maxTokens / 1_000_000) * pricing.output;
-}
-
 /**
  * System One S7: when the slot acts, decide verdicts (cache identity =
  * provider + model + policy), the slot threshold and Jev window pricing join
@@ -260,13 +254,21 @@ function estimatePerFileUsd(model: string, maxChars: number, maxTokens: number):
  */
 async function retriageS7(engine: BrainEngine, config: Awaited<ReturnType<typeof loadSynthConfig>>, since: Date | undefined) {
   const decide = await resolveTriageDecide(engine);
-  const llmUsd = estimatePerFileUsd(config.triage.model, config.triage.maxChars, config.triage.maxTokens);
+  const overrides = await loadPricingOverrides(engine);
+  const estimatePerFileUsd = (model: string): number | null => {
+    const pricing = overrideFor(model, overrides) ?? canonicalLookup(model);
+    if (!pricing) return null;
+    const inputTokens = config.triage.maxChars / CHARS_PER_TOKEN;
+    return (inputTokens / 1_000_000) * pricing.input + (config.triage.maxTokens / 1_000_000) * pricing.output;
+  };
+  const llmUsd = estimatePerFileUsd(config.triage.model);
   return {
     decide,
     gate: decide?.gate,
     cacheValid: (cached: DreamVerdict): boolean => isTriageCacheValid(cached, config.triage.model, since)
       || (decide?.acting === true && isTriageCacheValid(cached, decide.identity, since)),
     model: decide?.acting ? decide.stats.provider : config.triage.model,
+    auditPerFileUsd: estimatePerFileUsd(config.model),
     perFileUsd: decide?.acting ? estimateTriageDecideUsd(decide.stats.provider, config.triage.maxChars) ?? llmUsd : llmUsd,
   };
 }
@@ -326,7 +328,7 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
   // fan-out applies. An operator sweep must never cancel queued jobs the
   // rescue admitted (reconcile below), nor audit rescued files as "rejects".
   const rescueCfg = rescueConfigOf(config.triage);
-  const { decide, gate: decideGate, cacheValid, model: triageModel, perFileUsd } = await retriageS7(engine, config, parsed.since ?? undefined);
+  const { decide, gate: decideGate, cacheValid, model: triageModel, perFileUsd, auditPerFileUsd } = await retriageS7(engine, config, parsed.since ?? undefined);
 
   // #7307: the same list synthesize triages, the corpus walk plus the source's
   // conversation pages (the maintenance lane's synthesize reads 'default').
@@ -402,9 +404,6 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
     }
     // The frontier audit spends too (security review): fold its worst case
     // into the gated estimate so --audit-rejects can't ride around the gate.
-    const auditPerFileUsd = parsed.auditRejects !== null
-      ? estimatePerFileUsd(config.model, config.triage.maxChars, config.triage.maxTokens)
-      : null;
     // Codex structured review P1: an unpriced SYNTHESIS model would zero out
     // the audit's share of the estimate AND silently disable --max-usd inside
     // the audit loop — refuse the budget flag, and always confirm when the
@@ -739,7 +738,6 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
       process.stderr.write(`[retriage] --audit-rejects: no reachable provider for ${config.model}; skipping audit\n`);
     } else {
       const byFilePath = new Map(transcripts.map(t => [t.filePath, t]));
-      const auditPerFileUsd = estimatePerFileUsd(config.model, config.triage.maxChars, config.triage.maxTokens);
       let disagreements = 0;
       let judged = 0;
       for (const r of sample) {
