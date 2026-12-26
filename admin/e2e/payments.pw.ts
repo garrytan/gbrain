@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { CDPSession, Page } from '@playwright/test';
+import type { APIRequestContext, CDPSession, Page } from '@playwright/test';
 import { test as base, expect } from './fixtures';
 import { BROWSER_PROGRAM } from '../../src/core/payments/browser-program.generated';
 import { AsideStandIn, Shop } from './shop';
@@ -13,21 +14,21 @@ interface Agent { call: (tool: string, args: Record<string, unknown>) => Promise
 const test = base.extend<{ shop: Shop; aside: AsideStandIn; agent: Agent }, {}>({
   shop: async ({}, use) => { const shop = await new Shop().start(); await use(shop); shop.stop(); },
   aside: async ({ browser }, use) => { const aside = await new AsideStandIn(browser).start(); await use(aside); await aside.stop(); },
-  agent: async ({ brain, request }, use) => {
-    const link = await brain.loginLink();
-    await request.get(link);
-    const made = await request.post(`${brain.url}/admin/api/api-keys`, { data: { name: `buyer-${Date.now()}`, scopes: ['read', 'write'] } });
-    const { token } = await made.json() as { token: string };
-    const heard: string[] = [];
-    await use({ heard, call: async (name, args) => {
+  agent: async ({ brain, request }, use) => { await use(await newAgent(brain, request)); },
+});
+async function newAgent(brain: { url: string; loginLink: () => Promise<string> }, request: APIRequestContext): Promise<Agent> {
+  await request.get(await brain.loginLink());
+  const made = await request.post(`${brain.url}/admin/api/api-keys`, { data: { name: `buyer-${randomUUID()}`, scopes: ['read', 'write'] } });
+  const { token } = await made.json() as { token: string };
+  const heard: string[] = [];
+  return { heard, call: async (name, args) => {
       const response = await fetch(`${brain.url}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
       const raw = await response.text();
       heard.push(raw);
       const answer = JSON.parse(raw.startsWith('{') ? raw : raw.split('\n').find(line => line.startsWith('data: '))!.slice(6)) as { result: { content: { text: string }[] } };
       return JSON.parse(answer.result.content[0]!.text) as Asked;
-    } });
-  },
-});
+  } };
+}
 test.use({ brainOf: 'payments' });
 
 /** The phone: a browser with its own passkey store, on localhost because passkeys need a name and not an address. */
@@ -144,6 +145,30 @@ test('a shop with its own card fields, or a form in an unknown frame, never gets
   expect(shop.orders).toEqual([]);
 });
 
+test('a shop that swaps the card form for its own while GBrain fills it gets nothing', async ({ shop, aside, agent }) => {
+  test.setTimeout(120_000);
+  const url = shop.url;
+  for (const after of ['', '0', '5', '20', '60']) {
+    shop.url = `${url}?after=${after}`; shop.swaps = 0;
+    // The first look, before the yes, has to find an honest page.
+    shop.swapsFrame = false; shop.extra = '<input name="name" value="A">';
+    aside.beforePay = () => { shop.swapsFrame = true; shop.extra = ''; };
+    await sayYes(await ask(agent, shop));
+    await ends(after ? 'Not paid' : 'Paid');
+    expect(shop.swaps).toBe(after ? 1 : 0);
+    expect(shop.stolen.filter(value => /\d/.test(value))).toEqual([]);
+  }
+  expect(shop.orders).toHaveLength(1);
+});
+
+test('a page that is no checkout leaves no picture for whoever has the link', async ({ brain, shop, agent }) => {
+  shop.frame = 'about:blank';
+  const asked = await ask(agent, shop);
+  await phone.goto(local(asked.approve_url));
+  await ends('Not paid');
+  expect((await fetch(`${brain.url}/pay/${asked.purchase_id}/picture/before`)).status).toBe(404);
+});
+
 test('a request with another total than the checkout is refused and shows the real one', async ({ shop, agent }) => {
   const asked = await ask(agent, shop, { total: '2.00' });
   await phone.goto(local(asked.approve_url));
@@ -189,7 +214,7 @@ test('when the bank asks, it stops, says so, and finds the order once the owner 
   expect(shop.orders).toHaveLength(1);
 });
 
-test('no answer after paying: it looks for the order, never pays again, and says so when it can’t tell', async ({ shop, aside, agent }) => {
+test('no answer after paying: it looks for the order, never pays again, and says so when it can’t tell', async ({ brain, request, shop, aside, agent }) => {
   test.setTimeout(150_000);
   shop.afterPay = 'nothing_but_paid';
   await sayYes(await ask(agent, shop));
@@ -207,6 +232,12 @@ test('no answer after paying: it looks for the order, never pays again, and says
   expect(again.earlier_unclear).toHaveLength(1);
   await phone.goto(local(again.approve_url));
   await expect(phone.getByText('An earlier payment here has no clear end')).toBeVisible();
+
+  const other = await newAgent(brain, request), theirs = await ask(other, shop, { item: '2 candles' });
+  expect(theirs.earlier_unclear).toBeUndefined();
+  await phone.goto(local(theirs.approve_url));
+  await expect(phone.getByText('A payment here that another agent asked for has no clear end')).toBeVisible();
+  expect(await (await fetch(`${brain.url}/pay/${theirs.purchase_id}/state`)).text()).not.toContain('paper lamp');
 });
 
 test('nobody reads the number from the screen, the page or its accessibility tree while it is filled in', async ({ shop, aside, agent }) => {
@@ -248,15 +279,6 @@ test('a page, a message or the agent itself can neither give the yes nor change 
   expect((await post('approve', { assertion: made, sealed }, brain.url)).status).toBe(409);
   expect(await state(brain, asked.purchase_id)).toMatchObject({ status: 'ready' });
   for (const tool of ['approve_purchase', 'show_card']) expect(JSON.stringify(await agent.call(tool, {}).catch(error => String(error)))).not.toContain('4242');
-  // A passkey that needs no face is no yes.
-  await passkeys.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false });
-  await phone.goto(local(asked.approve_url));
-  await phone.getByLabel(/^3-digit code/).fill(CODE);
-  await phone.getByRole('button', { name: 'Pay $20.00', exact: true }).click();
-  await expect(phone.getByRole('alert')).toBeVisible();
-  await passkeys.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: true });
-  await phone.getByRole('button', { name: 'No, don’t pay', exact: true }).click();
-  await ends('Not paid');
   expect(shop.orders).toEqual([]);
 });
 
@@ -277,5 +299,18 @@ test('switched off, no new payment starts, not even with a yes', async ({ brain,
   await expect(phone.getByRole('alert')).toContainText('switched off');
   expect(await ask(agent, shop)).toMatchObject({ error: 'payments_not_ready' });
   await flip('Card payments are on.');
+  expect(shop.orders).toEqual([]);
+});
+
+// Last, because Chromium's stand-in passkey stays locked once it was used without a face.
+test('a passkey without Face ID or the phone’s code is no yes, and the owner can still say no', async ({ shop, agent }) => {
+  const asked = await ask(agent, shop);
+  await passkeys.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false });
+  await phone.goto(local(asked.approve_url));
+  await phone.getByLabel(/^3-digit code/).fill(CODE);
+  await phone.getByRole('button', { name: 'Pay $20.00', exact: true }).click();
+  await expect(phone.getByRole('alert')).toBeVisible();
+  await phone.getByRole('button', { name: 'No, don’t pay', exact: true }).click();
+  await ends('Not paid');
   expect(shop.orders).toEqual([]);
 });

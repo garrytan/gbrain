@@ -103,7 +103,9 @@ export function mountPayments(app: Express, deps: PaymentsDeps): CardPayments | 
   const idOf = (req: Request): string => String(req.params.id ?? '');
   const view = (purchase: Purchase): Body => {
     const card = files.card(), { snapshot } = purchase, others = files.purchases().filter(entry => entry.id !== purchase.id && (entry.snapshot?.shop ?? new URL(entry.url).origin) === (snapshot?.shop ?? new URL(purchase.url).origin));
-    return { ...receipt(purchase), code: purchase.code, pay_button: purchase.pay_button, first_time: !others.some(entry => entry.status === 'paid'), unclear: others.filter(entry => entry.status === 'unknown' || entry.status === 'bank').slice(0, 3).map(receipt),
+    // Whoever asked holds this link too, so of another agent's purchases it only says that one is unclear.
+    const own = others.filter(entry => entry.requested_by === purchase.requested_by), open = (entry: Purchase): boolean => entry.status === 'unknown' || entry.status === 'bank';
+    return { ...receipt(purchase), code: purchase.code, pay_button: purchase.pay_button, first_time: !own.some(entry => entry.status === 'paid'), unclear: own.filter(open).slice(0, 3).map(receipt), unclear_elsewhere: others.some(entry => open(entry) && !own.includes(entry)),
       ...(purchase.status === 'ready' && snapshot && card ? { snapshot, card: { last4: card.last4, credential_id: card.credential_id, prf_salt: card.prf_salt, iv: card.iv, data: card.data } } : {}) };
   };
   const existing = (req: Request): Purchase => { const purchase = files.purchase(idOf(req)); if (!purchase) throw new PaymentRefused('not_found'); return purchase; };

@@ -28,6 +28,7 @@ const WHY: Record<string, string> = {
   not_a_test_card: 'This version only pays with test cards.',
   too_late: 'The time for this yes was over.',
   already_used: 'This yes was used already. One yes pays once.',
+  stopped_before_paying: 'GBrain was stopped after your yes, before it started to pay.',
   yes_not_valid: 'That was not a valid yes for this purchase.',
 };
 

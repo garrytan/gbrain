@@ -6,7 +6,7 @@ import './index.css';
 import './pay.css';
 
 interface Receipt { id: string; status: string; message: string; shop: string; item: string; total: string; found_total: string | null; card_last4: string | null; requested_at: string; changed_at: string; pictures: ('before' | 'after')[] }
-interface Purchase extends Receipt { code: string | null; first_time: boolean; unclear: Receipt[]; snapshot?: PurchaseSnapshot; card?: StoredCard }
+interface Purchase extends Receipt { code: string | null; first_time: boolean; unclear: Receipt[]; unclear_elsewhere: boolean; snapshot?: PurchaseSnapshot; card?: StoredCard }
 
 const base = window.location.pathname.replace(/\/+$/, '');
 async function ask(path: string, body?: unknown): Promise<Purchase> {
@@ -73,8 +73,9 @@ function Pay() {
       <div><dt>For</dt><dd>{purchase.item}<small>as your agent describes it</small></dd></div>
       {purchase.card_last4 && <div><dt>Card</dt><dd>ending {purchase.card_last4}</dd></div>}
     </dl>
-    {ready && purchase.first_time && <p className="pay-note">You haven’t paid at this shop with GBrain before.</p>}
+    {ready && purchase.first_time && <p className="pay-note">This agent hasn’t paid at this shop before.</p>}
     {!['paid', 'paying'].includes(status) && purchase.unclear.map(entry => <p key={entry.id} className="pay-problem">An earlier payment here has no clear end: {entry.total} for {entry.item}. Check it first, or you may pay twice.</p>)}
+    {!['paid', 'paying'].includes(status) && purchase.unclear_elsewhere && <p className="pay-problem">A payment here that another agent asked for has no clear end. Look at the receipts on the Credentials page first, or you may pay twice.</p>}
     {!canUsePasskeys() && ['requested', 'ready'].includes(status) && <>
       <p>This browser can’t use passkeys. Open the page in Safari to go on.</p>
       <a className="btn btn-primary pay-wide" href={`x-safari-${window.location.href}`}>Open in Safari</a>

@@ -42,7 +42,7 @@ A yes is good for one payment, at that shop, for that total, for ten minutes. It
 | Result | What it means | What to do |
 |---|---|---|
 | **Paid** | The shop shows the order with this total | Nothing. Your bank statement has the last word |
-| **Not paid** | GBrain stopped before pressing the button, and says why | Ask again if you still want it |
+| **Not paid** | GBrain stopped before pressing the button, or was stopped itself, and says why | Ask again if you still want it |
 | **Your bank is asking** | The shop opened another window after the button | Finish it in Aside on the computer, then choose **Look for the order again** |
 | **Not sure** | The button was pressed, but no order page came | Look for an order email or in the bank's app **before** you ask again |
 
@@ -59,7 +59,7 @@ Every attempt leaves a receipt on the Credentials page, also one that failed. To
 
 ## What it can't stop
 
-- **A program that controls your Aside browser** can read the form in the seconds while it is filled in. So can the shop's own page, if the shop is dishonest and has a fake form.
+- **A program that controls your Aside browser** can read the form in the seconds while it is filled in. The shop's own page can't: GBrain types only into a frame that belongs to Stripe or Shopify, and checks that again in the moment it types.
 - **Someone who controls the computer that runs GBrain** can change the page on which you type the card or say yes.
 - **A shop can charge something else** than it shows. GBrain checks what the page says, not what the shop sends to the bank.
 - **The agent describes the item.** Look at the picture of the checkout, not only at the description.
@@ -70,7 +70,7 @@ So the real protection is the card's own limit. Use a card where losing the whol
 
 - `request_purchase` needs the `write` scope and returns `approve_url`. Send that link to the owner as it is. It never takes a card, a code or a yes.
 - The checkout has to open ready to pay at that address, in the same Aside browser.
-- `purchase_status` shows only what your own connection asked for. After `unknown` or `bank`, never ask for the same thing again before the owner has checked.
+- `purchase_status` shows only what your own connection asked for. Whoever has `approve_url` can see that purchase and the picture of its checkout, so send it only to the owner. After `unknown` or `bank`, never ask for the same thing again before the owner has checked.
 - `payments_not_ready` means that something above is missing or switched off. Only the owner can change it.
 
 ## Turn it off or remove it

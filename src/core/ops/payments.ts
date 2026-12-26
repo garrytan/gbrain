@@ -7,6 +7,7 @@ import { opError, type Operation, type OperationContext } from './contract.ts';
 import type { Purchase } from '../payments/store.ts';
 
 const requester = (ctx: OperationContext): string => ctx.remote === false ? 'local' : `client:${ctx.auth?.clientId ?? 'unknown'}`;
+const mine = (ctx: OperationContext, entry: Purchase): boolean => ctx.remote === false || entry.requested_by === requester(ctx);
 
 async function shown(purchase: Purchase) {
   const { moneyText } = await import('../payments/payments.ts'), { tell } = await import('../payments/messages.ts');
@@ -47,7 +48,7 @@ const request_purchase: Operation = {
     const missing = !settings.enabled ? 'payments_off' : !card ? 'no_card' : !settings.browser_url ? 'browser_not_set' : null;
     if (missing) throw opError('payments_not_ready', explain(missing), 'Ask the owner to open the Credentials page of GBrain. Only they can change this.');
     if (ctx.dryRun) return { dry_run: true, action: 'request_purchase', url: url.href, item, currency };
-    const unsure = files.purchases().filter(entry => (entry.status === 'unknown' || entry.status === 'bank') && new URL(entry.url).origin === url.origin && Date.now() - Date.parse(entry.requested_at) < 7 * 86_400_000);
+    const unsure = files.purchases().filter(entry => mine(ctx, entry) && (entry.status === 'unknown' || entry.status === 'bank') && new URL(entry.url).origin === url.origin && Date.now() - Date.parse(entry.requested_at) < 7 * 86_400_000);
     const purchase = files.create({ url: url.href, item, amount_minor, currency, pay_button, requested_by: requester(ctx) });
     return { ...await shown(purchase), approve_url: `${card!.origin}/pay/${purchase.id}`,
       next: 'Send approve_url to the owner. Then read purchase_status with this purchase_id. Never ask them for a card number.',
@@ -67,10 +68,10 @@ const purchase_status: Operation = {
   area: 'payments',
   handler: async (ctx, p) => {
     const { PaymentFiles } = await import('../payments/store.ts');
-    const files = new PaymentFiles(), mine = (entry: Purchase): boolean => ctx.remote === false || entry.requested_by === requester(ctx);
-    if (p.purchase_id === undefined) return { purchases: await Promise.all(files.purchases().filter(mine).slice(0, 20).map(shown)) };
+    const files = new PaymentFiles();
+    if (p.purchase_id === undefined) return { purchases: await Promise.all(files.purchases().filter(entry => mine(ctx, entry)).slice(0, 20).map(shown)) };
     const purchase = files.purchase(String(p.purchase_id));
-    if (!purchase || !mine(purchase)) throw opError('not_found', 'There is no purchase with that id for this connection.', 'Call purchase_status without an id for the ones you asked for.');
+    if (!purchase || !mine(ctx, purchase)) throw opError('not_found', 'There is no purchase with that id for this connection.', 'Call purchase_status without an id for the ones you asked for.');
     return shown(purchase);
   },
   cliHints: { name: 'purchase-status', positional: ['purchase_id'] },

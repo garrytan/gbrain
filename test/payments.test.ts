@@ -122,6 +122,16 @@ describe('when the answer is lost while paying', () => {
   });
 });
 
+test('a GBrain that stopped between the yes and the payment says that nothing was paid', () => {
+  const clock = { now: Date.now() }, files = new PaymentFiles(folder(), () => clock.now), { id } = files.create(request);
+  files.change(id, { status: 'ready' });
+  expect(files.claim(id)).toBe(true);
+  expect(files.purchase(id)).toMatchObject({ status: 'paying' });
+  clock.now += 2 * 60_000;
+  expect(files.purchase(id)).toMatchObject({ status: 'refused', code: 'stopped_before_paying' });
+  expect(tell(files.purchase(id)!)).toContain('Nothing was paid');
+});
+
 test('a request nobody opens runs out after a day, and its files are only for the owner', () => {
   const clock = { now: Date.now() }, files = new PaymentFiles(folder(), () => clock.now), { id } = files.create(request);
   clock.now += 24 * 3_600_000 + 1;
@@ -170,6 +180,8 @@ test('an agent can only ask, sees only its own purchases, and hears what is miss
     expect(await op('purchase_status').handler(as('b'), {})).toEqual({ purchases: [] });
     files.change(asked.purchase_id, { status: 'unknown' });
     expect(await op('request_purchase').handler(as('a'), ask)).toMatchObject({ earlier_unclear: [{ purchase_id: asked.purchase_id }] });
+    expect(await op('request_purchase').handler(as('b'), ask)).not.toHaveProperty('earlier_unclear');
+    expect(await op('request_purchase').handler({ remote: false } as OperationContext, ask)).toHaveProperty('earlier_unclear');
     files.saveSettings({ ...files.settings(), enabled: false });
     await expect(op('request_purchase').handler(as('a'), ask)).rejects.toMatchObject({ code: 'payments_not_ready' });
   });

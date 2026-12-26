@@ -4,7 +4,7 @@
  * at once, so the two can't tell different stories.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { gbrainPath } from '../config.ts';
@@ -74,6 +74,10 @@ export class PaymentFiles {
     if (!PURCHASE_ID.test(id)) return null;
     const saved = this.read<Purchase>(join('purchases', id, 'purchase.json'));
     if (!saved) return null;
+    // GBrain stopped after the yes was used up and before it wrote down that it pays. The card is only sent after that.
+    if (['requested', 'opening', 'ready'].includes(saved.status) && this.claimed(id)) {
+      return this.now() - statSync(join(this.folder(id), 'yes-used')).mtimeMs > 60_000 ? { ...saved, status: 'refused', code: 'stopped_before_paying' } : { ...saved, status: 'paying' };
+    }
     const age = this.now() - Date.parse(saved.changed_at);
     if (saved.status === 'paying' && age > 4 * 60_000) return { ...saved, status: 'unknown', code: 'interrupted' };
     if (saved.status === 'opening' && age > 3 * 60_000) return { ...saved, status: 'requested', code: 'interrupted' };
