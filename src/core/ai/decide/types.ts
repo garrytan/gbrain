@@ -120,7 +120,7 @@ export interface DecideResult {
 export type DecideFailureReason =
   | 'timeout' | 'rate_limited' | 'provider_error' | 'malformed_response' | 'mixed_model'
   | 'budget_exhausted' | 'no_key' | 'no_provider' | 'pinned_model_unavailable' | 'payload_too_large'
-  | 'egress' | 'late' | 'llm_capability' | 'unpriced_model';
+  | 'egress' | 'late' | 'llm_capability' | 'unpriced_model' | 'remote_off';
 
 /**
  * Answers a failed decision's settled batches returned before it failed (#6519).

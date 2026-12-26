@@ -31,6 +31,7 @@ import { heldItems } from '../connectors/item-holds.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
 import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
+import { withStoredLabels } from '../connectors/owner-labels.ts';
 import {
   afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, runScoped,
   type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
@@ -285,10 +286,11 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   }
 
   /** Queues a day page; the run commits every queued file at once, then imports the rows (applyOp). */
-  const publishDay = (thread: IMessageThread, chatKey: string, day: string, messages: IMessageMessage[], fp: string) => {
+  const publishDay = async (thread: IMessageThread, chatKey: string, day: string, messages: IMessageMessage[], fp: string) => {
     const relPath = imessagePagePath(chatKey, day);
     ops.push({ op: 'write', key: `${chatKey}/${day}`, chatKey, day, relPath, fp,
-      markdown: connectorRender(renderIMessageDay({ thread, chatKey, day, timezone: cfg.timezone, messages, ...(ownerStamp ? { owner: ownerStamp } : {}) }), { path: relPath, imessage_chat: chatKey }) });
+      markdown: await withStoredLabels(engine, sourceId, connectorRender(renderIMessageDay({ thread, chatKey, day, timezone: cfg.timezone, messages, ...(ownerStamp ? { owner: ownerStamp } : {}) }),
+        { path: relPath, imessage_chat: chatKey }), slugifyPath(relPath)) });
   };
 
   /** `positive`: the helper reported the day empty inside a window it read (a listed chat), not a guess from an unlisted one. */
@@ -318,7 +320,7 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     const start = slackDayStartMs(day, cfg.timezone);
     const end = slackDayStartMs(nextSlackDay(day), cfg.timezone);
     const messages = (await readMessages(thread, new Date(start).toISOString())).filter(m => Date.parse(m.timestamp) < end && dayOf(m) === day);
-    if (shownMessages(messages).length) publishDay(thread, chatKey, day, messages, imessageDayFingerprint(thread, day, messages));
+    if (shownMessages(messages).length) await publishDay(thread, chatKey, day, messages, imessageDayFingerprint(thread, day, messages));
     else if (state.chats[chatKey]!.days[day]) deleteDay(chatKey, day, true);
   };
 

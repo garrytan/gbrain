@@ -20,6 +20,8 @@ in the store is caught by `guard` in `rust/crates/gbrain-napi/src/error.rs` and 
 keyword index builder in `rust/crates/gbrain-store/src/keyword/index_build.rs`, does not run under `guard`: check
 how a panic there becomes visible.
 
+One exception: the [search features that stay out of the rewrite](../../../../docs/architecture/rust-roadmap.md#search-features-that-stay-out-of-the-rewrite). A difference that comes only from one of them isn't a finding.
+
 ## Traps to check
 
 Each line names a place where Rust and JavaScript (or Postgres) usually disagree. Check every one the diff touches.

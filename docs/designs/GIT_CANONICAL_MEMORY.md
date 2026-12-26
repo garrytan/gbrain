@@ -52,7 +52,7 @@ The database backup covers the declared classes; git covers everything else.
 
 ## What has to gain a file form
 
-Some authored content lives only in database rows today. Each gets a Markdown home before its writer can go through the door: fact withdrawals become fence edits and the withdrawal ledger is derived on import; facts with no fence move into fences; manual links, owner actions and extraction-authored timeline rows get a Markdown form. Forgetting removes a fact from current files and from the index; earlier commits keep it, and gbrain never promises physical erasure.
+Some authored content lives only in database rows today. Each gets a Markdown home before its writer can go through the door: fact withdrawals become fence edits, and each ledger row gets a file under `.gbrain/withdrawals/` that sync reads before it imports pages ([Withdrawals in Git](../architecture/system-of-record.md#withdrawals-in-git)); facts with no fence move into fences; manual links, owner actions and extraction-authored timeline rows get a Markdown form. Forgetting removes a fact from current files and from the index; earlier commits keep it, and gbrain never promises physical erasure.
 
 ## What this retires, for a strict source
 
@@ -109,7 +109,23 @@ G8a ships it as `gbrain sources canonical <source-id> --to git|mixed [--dry-run 
 
 Without an import record (classic sync, or a page imported before records were written) the census cannot tell which side moved, so a page whose file changed in git counts as `database_ahead`; `database_ahead_without_import_record` says how many. The working tree is reported separately by raw bytes against HEAD (`clean`, `modified`, `deleted`, `untracked`, `absent`); a checkout whose attributes convert line endings reads as modified. In strict mode an uncommitted change means nothing. A page withheld from Git by its private transition (`withheld_source_path`) is compared with the file at that withheld path, where a page-prepare write would put it again. The census reads each batch's export views together (`readExportPages`, which looks pages up by primary key). A path whose ignore status Git cannot read (beyond a symlink, outside the checkout, a timed-out check) refuses the census report, so `gbrain sources git-gap` and doctor's `db_ahead_of_git` name the path and the reason and count nothing for that source. The conversion plan classifies it as not ignored and discards it as `ignore_status_unknown`; other paths in the batch are unaffected.
 
-The census also counts rows with no Git home, which G4 and G5 give a file form: active facts with no fence row, fenced facts whose fence page is missing or has no committed file, links whose `link_source` is not one a file derives (`markdown`, `frontmatter`, `mentions`, `wikilink-resolved`; `manual`, custom tags, `concept-provenance`, `atom-provenance` and legacy NULL rows all count), and timeline rows on pages with no committed file. Open sync holds are counted by code and parked effect targets by kind and code; strict mode retires both in G8.
+The census also counts rows with no Git home, which G4 and G5 give a file form: active facts with no fence row, fenced facts whose fence page is missing or has no committed file, links whose `link_source` is not one a file derives (`markdown`, `frontmatter`, `mentions`, `wikilink-resolved`; `manual`, custom tags, `concept-provenance`, `atom-provenance` and legacy NULL rows all count), and timeline rows on pages with no committed file. `withdrawals` counts the forgotten facts with a committed file, those the next sync writes one for, and those that stay in the database, by reason. Open sync holds are counted by code and parked effect targets by kind and code; strict mode retires both in G8.
+
+## In the native engine
+
+The Rust engine under `rust-next/` starts from the same rule, Git wins, with a queue in front of Git instead of a commit in every write. It is opt-in and nothing uses it yet.
+
+1. **A save is confirmed once it is on disk in the store's log.** Everybody reads it from then on, and its state says `waiting` until Git has it. That survives a crash.
+2. **Every few seconds, what waits becomes one commit** with a line for each save: its id, who made it, with which program, and why. If one person made all of it, that is the commit's author. A person's staged and uncommitted changes stay out of it, and a file that somebody is editing waits.
+3. **The store follows Git.** A commit from outside changes the pages of its files in one transaction. If both sides changed the same lines, Git's version is live and the save is held as `conflict` until somebody saves a merged text. If an editor that still had the older text open puts it back, the save is held as `undone`.
+4. **A private page stays out of Git,** unless its source has a repository meant for private pages. Everywhere else its saves stay in the queue as `private`, and are read and searched.
+   Moving a page to another source is one save, and two commits: the new file is in its repository before the old one goes from the other, whose history keeps the text.
+5. **Pushing is off until the user turns it on.** Then it runs about once a minute, and a refusal or a missing remote is in the source's status. Commits that were never pushed are lost with the disk.
+6. **The store can be deleted.** It is made again from the repositories and one small file beside it, `not-in-git`, which holds the waiting saves, the members and sources, and what was purged. A page's file says how far to trust it, and the files under `.gbrain/withdrawals/` what nobody should see again. Embeddings are kept in the search index by a hash of the model and the text, so a new store takes them over instead of paying for them again. Git doesn't have them: whoever loses that folder too pays for them again, so it's worth a backup.
+
+**Hooks:** `pre-push` runs. `pre-commit`, `prepare-commit-msg`, `commit-msg` and `post-commit` don't run for these commits, and the source's status names them if the repository has any.
+
+**Git's index is locked only for the swap.** `git add` and `git commit` fail at once when another process holds that lock. So the new index is made beside the old one, the branch is locked first, and the index only while both are put in place, well under a millisecond. If a person was quicker, the pass starts over with his version.
 
 ## Waves
 

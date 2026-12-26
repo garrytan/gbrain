@@ -37,6 +37,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { computeContentHash } from '../ingestion/types.ts';
 import { parseMarkdown, serializeMarkdown } from '../markdown.ts';
 import { digest } from '../persistence/digest.ts';
+import { paidAnswerStored } from '../ai/paid-call.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { awaitExistingMaintenanceRequest, maintenancePreflight, submitDatabaseMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { preparePageMutation } from '../persistence/page-prepare.ts';
@@ -60,7 +61,7 @@ import { CHRONICLE_EXTRACTOR_VERSION } from './contract.ts';
 import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { clearHeldGenerationRow, heldGenerationStillActive, listLiveRecordedGenerationItems, readLiveDepthPageForChronicleSync, readLivePageContentHashes, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
 import { CHRONICLE_EVENT_KIND, CHRONICLE_RETIRED_BY, chronicleEventAdapter, chronicleEventItem, chronicleOwnerKey, depthInputPin, depthPinBroken,
-  eventHashesAsWritten, orphanedDepthKeys, ownedEventHashes, ownsEventPage, pinDepth, verifiedChronicleRetirement, type ChronicleDepthPin, type ChronicleEventContent, type ChronicleGenerationContext } from '../generations/adapters/chronicle-events.ts';
+  adoptionWrites, eventHashesAsWritten, orphanedDepthKeys, ownedEventHashes, ownsEventPage, pinDepth, verifiedChronicleRetirement, type ChronicleDepthPin, type ChronicleEventContent, type ChronicleGenerationContext } from '../generations/adapters/chronicle-events.ts';
 import type { HeldReason } from '../generations/contract.ts';
 
 export { CHRONICLE_CAPTURED_VIA, CHRONICLE_RETIRED_BY, depthPinBroken, eventHashesAsWritten, ownedEventHashes, pinDepth, type ChronicleDepthPin };
@@ -146,6 +147,8 @@ export interface ChronicleGenerationResult {
 export async function publishChronicleGeneration(engine: BrainEngine, opts: {
   sourceId: string; pin: ChronicleDepthPin | null; depthSlug?: string; events: BuiltChronicleEvent[]; decisionRequestId: string | null;
   replaces: boolean; proof?: EmptySourceProof; maintenance?: MaintenanceAuthority | null; signal?: AbortSignal;
+  /** Write nothing: only give the events already live exactly as proposed their generation. */
+  adopt?: boolean;
 }): Promise<ChronicleGenerationResult> {
   const { sourceId, pin } = opts;
   const depthSlug = pin?.slug ?? opts.depthSlug!;
@@ -153,7 +156,7 @@ export async function publishChronicleGeneration(engine: BrainEngine, opts: {
   const result: ChronicleGenerationResult = { written: [], retired: [], protected: [] };
   if (opts.signal?.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
   const key = { kind: CHRONICLE_EVENT_KIND, sourceId, ownerKey: chronicleOwnerKey(depthSlug) };
-  const context: ChronicleGenerationContext = { decisionRequestId: opts.decisionRequestId };
+  const context: ChronicleGenerationContext = { decisionRequestId: opts.decisionRequestId, ...(pin?.answerId ? { answerId: pin.answerId } : {}) };
   let input: InputState | null = null;
   const items: ProposedItem[] = [];
   const members = new Map<string, { event: BuiltChronicleEvent; verdict: Extract<TargetVerdict, { write: true }>; markdown: string }>();
@@ -172,8 +175,13 @@ export async function publishChronicleGeneration(engine: BrainEngine, opts: {
       members.set(event.slug, { event, verdict, markdown });
     }
   }
-  if (!opts.replaces && !items.length) return result;
   context.planned = Object.fromEntries(items.map(item => [item.key, item.identityHash]));
+  if (opts.adopt) {
+    context.adopt = true;
+    const live = await chronicleEventAdapter.readItems(engine, key, items.map(item => item.key), context);
+    items.splice(0, items.length, ...items.filter(item => live.get(item.key)?.live && live.get(item.key)!.identityHash === item.identityHash));
+  }
+  if (!opts.replaces && !items.length) return result;
   const request = { key, items, input, partial: !opts.replaces, ...(opts.proof ? { proof: opts.proof } : {}), context };
   let outcome: PublishOutcome | null;
   try {
@@ -346,6 +354,7 @@ async function publishManagedChronicle(engine: BrainEngine, maintenance: Mainten
       if (member.action === 'retire' || !pin || !derivation || !gateCfg) continue;
       const { event, verdict, markdown } = members.get(member.slug)!;
       if (member.action === 'overwrite' && member.identity === member.before) continue;
+      if (request.context?.adopt) throw adoptionWrites();
       // #5575 B3: the event's summary lands on the depth page's timeline; a quarantined or rejected one projects nothing.
       const gate = assessTimelineForGate({ summary: event.summary, source: `life-chronicle:event:${event.slug}` }, derivedGateInput(derivation.trust), gateCfg);
       const projection = timelineRowAllowed(gate) ? { depth_slug: pin.slug, date: event.day, summary: event.summary } : undefined;
@@ -365,9 +374,13 @@ async function publishManagedChronicle(engine: BrainEngine, maintenance: Mainten
     }
     if (priorMemberFailed) continue;
 
+    // A purge locks the source row first, so it either scrubs an admitted event text or is seen here before the text is journaled.
+    const notPurged = async (tx: BrainEngine) => {
+      if (pin?.answerId && !await paidAnswerStored(tx, request.key.sourceId, pin.answerId)) throw supersededError('purged');
+    };
     await engine.transaction(tx => recordActivation(tx, plan.intent));
     for (const submission of memberSubmissions) {
-      await submitDatabaseMaintenanceIntent(engine, maintenance, submission.slug, submission.intent, submission.requestId);
+      await submitDatabaseMaintenanceIntent(engine, maintenance, submission.slug, submission.intent, submission.requestId, undefined, notPurged);
     }
     const depth = await engine.readPageSnapshot(request.key.ownerKey.slice('depth:'.length), { sourceId: request.key.sourceId, includeDeleted: true });
     const activation: ActivationIntent & { expected_revision: string | null } = { ...plan.intent, runKey: plan.intent.activationId,

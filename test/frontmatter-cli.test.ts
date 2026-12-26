@@ -157,7 +157,7 @@ describe('gbrain frontmatter CLI (B4)', () => {
     const original = `${fence}\ntype: concept\ntitle: "P "I" L"\n${fence}\n\nbody`;
     writeFileSync(f, original);
     const { stdout, exitCode } = await runCli(
-      ['frontmatter', 'validate', f, '--fix'],
+      ['frontmatter', 'validate', f, '--fix', '--yes'],
       { env: { GBRAIN_HOME: gbrainHome } },
     );
     expect(exitCode).toBe(0);
@@ -191,7 +191,7 @@ describe('gbrain frontmatter CLI (B4)', () => {
     const gbrainHome = join(tmp, 'home');
     writeFileSync(f, `${fence}\ntype: concept\ntitle: "A "B" C"\n${fence}\n\nbody`);
     const { verdict } = await withEnv({ GBRAIN_HOME: gbrainHome }, () =>
-      runFm(['validate', f, '--fix']),
+      runFm(['validate', f, '--fix', '--yes']),
     );
     expect(verdict).toBe(0);
     expect(existsSync(f + '.bak')).toBe(false);

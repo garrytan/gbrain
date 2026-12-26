@@ -113,7 +113,7 @@ export type FenceFactAppendInput = {
   /** GST-5715 (Loop 3 #5): true when this remember also retires a companion page's holding row. */
   multiPageTargets?: boolean;
 } & (
-  | { mode?: 'append'; supersede?: { rowNum: number; validUntil: Date | null };
+  | { mode?: 'append'; supersede?: ReadonlyArray<{ rowNum: number; validUntil: Date | null }>;
       /** GST-2875: the facts row is stored at this visibility while its cell keeps the fact's (a widening the owner decides). */ storedVisibility?: string }
   | { mode: 'index-existing'; rowNum: number }
 );
@@ -226,8 +226,8 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
 
   if (snapshot && await isConnectorPage(engine, row.source_id, row.slug)) {
     // The page's text stays as it is, except that the row this fact replaces is struck in the table that holds it.
-    const struck = input.supersede ? await prepareFenceRowRetirement(engine, row, config, row.slug,
-      { rowNum: input.supersede.rowNum, note: 'superseded', validUntil: input.supersede.validUntil, ownPage: true }, signal) : null;
+    const struck = input.supersede?.length ? await prepareFenceRowRetirement(engine, row, config, row.slug,
+      { rowNum: input.supersede.map(old => old.rowNum), note: 'superseded', validUntil: input.supersede[0]!.validUntil, ownPage: true }, signal) : null;
     if (struck && struck.observedRevision !== snapshot.revision) throw pageMovedDuringAppend(row);
     return { prepared: struck?.mutation ?? null, rowNum: null, fencesNormalized: {}, apply: async tx => {
       const pageReceipt = struck ? await withPageTierKept(tx, page, () => struck.mutation.apply(tx)) : undefined;
@@ -256,11 +256,11 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
     if (!besideText) return { ...fenced, [section]: upsertFactRow(unfenced, cell, page).body };
     const editor = factRowEditor({ ...fenced, [section]: unfenced, slug: row.slug }, section);
     editor.append({ ...cell, rowNum });
-    if (input.supersede) editor.strike(input.supersede.rowNum, rowNum, input.supersede.validUntil ? formatFenceDate(input.supersede.validUntil) : undefined);
+    for (const old of input.supersede ?? []) editor.strike(old.rowNum, rowNum, old.validUntil ? formatFenceDate(old.validUntil) : undefined);
     const { compiled_truth, timeline } = editor.page();
     return { compiled_truth, timeline };
   });
-  if (input.supersede && !besideText) next = refuseUnparsedRewrite(target.page, row.slug, row.source_id, () => strikeFactRowInPage({ ...next, slug: row.slug }, input.supersede!.rowNum, rowNum, input.supersede!.validUntil ? formatFenceDate(input.supersede!.validUntil) : undefined));
+  if (!besideText) for (const old of input.supersede ?? []) next = refuseUnparsedRewrite(target.page, row.slug, row.source_id, () => strikeFactRowInPage({ ...next, slug: row.slug }, old.rowNum, rowNum, old.validUntil ? formatFenceDate(old.validUntil) : undefined));
   const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
   const content = serializePageToMarkdown({ ...base, ...next }, snapshot?.tags ?? []);
   // The canonical parser/chunker and durable filesystem publication; the CAS binds this render to the snapshot.

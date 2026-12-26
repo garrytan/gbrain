@@ -22,6 +22,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"voice note\", \"ingest this voice memo\", \"transcribe and file\", \"voice note ingest\", \"save this audio note\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # voice-note-ingest — Exact-Phrasing Voice Capture
 
 > **Convention:** see [conventions/quality.md](../conventions/quality.md) for

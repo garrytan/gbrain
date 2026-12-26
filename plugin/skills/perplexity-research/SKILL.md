@@ -17,6 +17,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"perplexity research\", \"perplexity-research\", \"what's new about\", \"current state of\", \"web research\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # perplexity-research — Brain-Augmented Web Research
 
 > **Convention:** see [conventions/quality.md](../conventions/quality.md) for

@@ -26,6 +26,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"ingest this publication\", \"ingest this whole blog\", \"ingest this feed\", \"ingest this newsletter archive\", \"save this whole substack\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # blog-ingest — Feed & Whole-Publication Ingestion
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md)

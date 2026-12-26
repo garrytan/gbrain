@@ -23,6 +23,7 @@ const ROOT = process.argv[2] ?? process.env.GBRAIN_GUARD_ROOT ?? fileURLToPath(n
 
 /** Reviewed: preparers that publish without the core guard, and why that is safe. */
 const EXEMPT = {
+  'src/core/persistence/kept-restore.ts': 'puts a kept copy back as a deleted page for the trusted local owner; restore_page then opens it through preparePageMutation',
   'src/core/persistence/sync-prepare.ts': 'owner git edits (managed sync) pass by design; doctor core_memory reports any overage',
   'src/core/persistence/fast-import-head.ts': 'owner git edits (single-page inline fast-import of committed HEAD, matching sync-prepare.ts); doctor core_memory reports any overage',
   'src/core/persistence/group-publish.ts': 'bulk managed sync of owner git edits; groupable() excludes core-locked members',

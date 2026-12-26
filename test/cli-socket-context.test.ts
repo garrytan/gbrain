@@ -25,6 +25,7 @@ import { _uninstallOutputCaptureForTests, installOutputCapture } from '../src/co
 import { mergeDbPlaneConfig } from '../src/cli/db-plane-config.ts';
 import { reconfigureGatewayWithEngine, requireConfig, resetGateway, settleSavedKeyModels } from '../src/core/ai/gateway.ts';
 import { loadConfig } from '../src/core/config.ts';
+import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { FILE_CONFIG_BY_ENGINE } from '../src/core/published-config.ts';
 import { _resetHnswIterativeScanForTests, resolveHnswIterativeScan } from '../src/core/search/hnsw-iterative-scan.ts';
@@ -51,6 +52,7 @@ afterAll(async () => { await engine.disconnect(); });
 afterEach(() => _uninstallOutputCaptureForTests());
 
 beforeEach(async () => {
+  __resetMountedBrainForTests();
   await resetPgliteState(engine);
   await engine.executeRaw(
     `INSERT INTO sources (id, name, local_path, config) VALUES

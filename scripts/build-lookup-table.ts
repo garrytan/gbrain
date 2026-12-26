@@ -22,7 +22,7 @@ import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const SOURCE = 'skills/conventions/brain-first.md';
-const COPIES = ['AGENTS.md', 'INSTALL_FOR_AGENTS.md', 'templates/bootstrap/AGENTS.md.template', 'skills/RESOLVER.md'];
+const COPIES = ['INSTALL_FOR_AGENTS.md', 'templates/bootstrap/AGENTS.md.template', 'skills/RESOLVER.md'];
 
 const SOURCE_REGION = /<!-- BEGIN lookup-table -->\n([\s\S]*?)<!-- END lookup-table -->/;
 const COPY_REGION = /(<!-- BEGIN GENERATED lookup-table[^>]*-->\n)[\s\S]*?(<!-- END GENERATED lookup-table -->)/;

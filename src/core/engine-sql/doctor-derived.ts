@@ -508,7 +508,7 @@ const BUDGET_LIMITED_SQL = `SELECT p.source_id, b.state, COALESCE(b.reason, 'awa
            AND EXISTS (SELECT 1 FROM page_body_manifest lm WHERE lm.page_id = cc.page_id AND lm.occurrence_id = cc.occurrence_id
              AND lm.staging_id IS NULL AND lm.gen_from <= p.body_generation AND (lm.gen_to IS NULL OR lm.gen_to > p.body_generation)))) AND (cc."__COL__" IS NULL OR (p.body_storage IS DISTINCT FROM 'segmented' AND cc.embedded_at IS NULL)
       OR ($1::text IS NOT NULL AND p.embedding_signature IS NOT NULL AND p.embedding_signature <> $1::text))) w
-      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'call_import')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND w.chunks > 0
+      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'call_import', 'paid_calls_off')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND w.chunks > 0
       GROUP BY 1, 2, 3 ORDER BY p.source_id COLLATE "C", b.state COLLATE "C", COALESCE(b.reason, 'awaiting_approval') COLLATE "C"`;
 // chunk-visibility-ok: the chunkGenerationFilter('p', 'cc') predicate is inlined as literal text (check:engine-sql-dynamic forbids composed SQL), moved from held-embedding.ts
 const BUDGET_LIMITED_SOURCE_SQL = `SELECT p.source_id, b.state, COALESCE(b.reason, 'awaiting_approval') AS reason, count(*)::int AS pages,
@@ -520,7 +520,7 @@ const BUDGET_LIMITED_SOURCE_SQL = `SELECT p.source_id, b.state, COALESCE(b.reaso
            AND EXISTS (SELECT 1 FROM page_body_manifest lm WHERE lm.page_id = cc.page_id AND lm.occurrence_id = cc.occurrence_id
              AND lm.staging_id IS NULL AND lm.gen_from <= p.body_generation AND (lm.gen_to IS NULL OR lm.gen_to > p.body_generation)))) AND (cc."__COL__" IS NULL OR (p.body_storage IS DISTINCT FROM 'segmented' AND cc.embedded_at IS NULL)
       OR ($1::text IS NOT NULL AND p.embedding_signature IS NOT NULL AND p.embedding_signature <> $1::text))) w
-      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'call_import')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND w.chunks > 0 AND p.source_id = $2
+      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'call_import', 'paid_calls_off')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND w.chunks > 0 AND p.source_id = $2
       GROUP BY 1, 2, 3 ORDER BY p.source_id COLLATE "C", b.state COLLATE "C", COALESCE(b.reason, 'awaiting_approval') COLLATE "C"`;
 
 /** Held and capped large pages with chunks still waiting for `column`, by source, state and reason (`sourceId` narrows it). */
@@ -534,7 +534,7 @@ export interface BudgetHoldAge { stale: number; oldest: Date | string | null }
 
 const BUDGET_AGE_SQL = `SELECT count(*) FILTER (WHERE b.updated_at < now() - interval '1 day')::int AS stale, min(b.updated_at) AS oldest
        FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id
-      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'call_import')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`;
+      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'call_import', 'paid_calls_off')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`;
 
 /** How many applying budget holds are older than a day, and the oldest update time. */
 export async function readBudgetHoldAge(raw: EngineRawRead): Promise<BudgetHoldAge | undefined> {
@@ -570,9 +570,22 @@ export function listAmbiguousExtractionInputs(raw: EngineRawRead): Promise<Ambig
   return raw<AmbiguousExtractionRow>(AMBIGUOUS_EXTRACTION_SQL);
 }
 
-const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
-         SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at, NULL::text AS detail
-           FROM page_extraction_state s WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('detection_ambiguous', 'grammar_chosen')
+export const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
+         SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at,
+                CASE WHEN s.input_truncated->>'kind' = 'extraction_retry_paused' THEN
+                  ' ' || COALESCE(s.input_truncated->>'last_error_code', '?') || ' ' ||
+                  COALESCE(s.input_truncated->>'attempts', '?') || '/' || COALESCE(s.input_truncated->>'limit', '?') ||
+                  ' window ' || COALESCE(s.input_truncated->'last_window'->>'ordinal', 'all') END AS detail
+           FROM page_extraction_state s JOIN pages q ON q.id = s.page_id
+          WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('detection_ambiguous', 'grammar_chosen', 'extraction_retry_pending')
+            AND (s.input_truncated->>'kind' IS DISTINCT FROM 'extraction_retry_paused' OR s.page_id = ANY($1::bigint[]) OR (
+              $1::bigint[] IS NULL
+              AND (q.content_hash IS NULL OR COALESCE(s.input_truncated->>'version_token', '') NOT LIKE 'page-%'
+                OR s.input_truncated->>'version_token' = 'page-' || q.content_hash || '-' ||
+                  COALESCE(TO_CHAR(q.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none'))
+              AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=q.source_id AND f.source_markdown_slug=q.slug
+                AND f.expired_at IS NULL AND f.source IN ('cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2')
+                AND f.source_session = f.source || ':' || q.slug || ':' || (s.input_truncated->>'version_token'))))
          UNION ALL
          SELECT d.page_id, d.pipeline, CASE WHEN d.receipt->>'reason' = 'purge_sweep_pending' THEN 'purge_sweep_pending' ELSE COALESCE(d.receipt->>'kind', 'unknown') END AS kind,
                 max(d.updated_at) AS updated_at,
@@ -582,14 +595,27 @@ const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
             AND NOT EXISTS (SELECT 1 FROM page_extraction_state h WHERE h.page_id = d.page_id AND h.pipeline = d.pipeline AND h.input_truncated->>'kind' = 'detection_ambiguous')
           GROUP BY 1, 2, 3)
        SELECT r.pipeline, r.kind, count(DISTINCT r.page_id)::int AS pages,
-              (array_agg(p.source_id || ':' || p.slug || COALESCE(r.detail, '') ORDER BY r.updated_at DESC))[1:3] AS samples
+              (array_agg(p.source_id || ':' || p.slug || COALESCE(r.detail, '') ORDER BY r.updated_at DESC, r.page_id))[1:3] AS samples
          FROM receipts r JOIN pages p ON p.id = r.page_id AND p.deleted_at IS NULL
         GROUP BY 1, 2 ORDER BY r.pipeline COLLATE "C", r.kind COLLATE "C"`;
 
 /** The page extraction receipts that read only part of their input, by pipeline and kind. */
 export function listExtractionInputReceipts(raw: EngineRawRead): Promise<ExtractionReceiptRow[]> {
-  return raw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL);
+  return raw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL, [null]);
 }
+
+export interface UnfinishedSectionsRow { source_id: string; slug: string; saved: number; total: number; pages: number; remaining: number }
+
+// A raw_transcript or unhashed page cannot have its version recomputed here, so its last saved count is shown.
+export const UNFINISHED_SECTIONS_SQL = `SELECT source_id, slug, saved, total, count(*) OVER ()::int AS pages, sum(total - saved) OVER ()::int AS remaining
+         FROM (SELECT p.source_id, p.slug, d.updated_at, d.page_id, jsonb_array_length(d.output->'completed') AS saved, (d.output->>'segment_count')::int AS total
+                 FROM page_segment_derivations d JOIN pages p ON p.id = d.page_id AND p.deleted_at IS NULL
+                WHERE d.pipeline = 'conversation_facts' AND d.state = 'partial' AND d.occurrence_id = 0 AND d.output->>'segment_count' IS NOT NULL
+                  AND ($1::text[] IS NULL OR p.source_id || ':' || p.slug = ANY($1::text[]))
+                  AND (p.content_hash IS NULL OR COALESCE(BTRIM(p.frontmatter->>'raw_transcript'), '') <> ''
+                    OR d.segment_sha256 = sha256(convert_to('page-' || p.content_hash || '-' ||
+                      COALESCE(TO_CHAR(p.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none'), 'UTF8')))) u
+        ORDER BY updated_at DESC, page_id LIMIT $2`;
 
 export interface UnpricedModelRow { model: string; pipelines: string[]; pages: number; samples: string[] }
 

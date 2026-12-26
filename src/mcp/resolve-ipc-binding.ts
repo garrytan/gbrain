@@ -41,7 +41,7 @@ import {
   type IpcServerOpts,
   type TurnContextRequest,
 } from '../core/context/resolve-ipc.ts';
-import { resolveEntitiesToPointers, logDeliveredReflexPointers } from '../core/context/retrieval-reflex.ts';
+import { resolveEntitiesToPointers, logDeliveredReflexPointers, resolveKnownPages } from '../core/context/retrieval-reflex.ts';
 import { lexicalArmsEnabled } from '../core/context/reflex.ts';
 import { VOLUNTEER_MAX_PAGES_CAP } from '../core/context/volunteer.ts';
 import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextResult } from '../core/context/turn-context.ts';
@@ -462,7 +462,7 @@ export async function bindResolveIpcForServe(
       resolve: (req) =>
         withoutEventLoopTurns(engine, RESOLVE_CLIENT_TIMEOUT_MS, () => withRequestConfigSnapshot(engine, () =>
           withEngineScope(engine, () =>
-            resolveEntitiesToPointers(
+            Array.isArray(req.slugs) ? resolveKnownPages(engine, defaultSource, req.slugs.filter((s) => typeof s === 'string')) : resolveEntitiesToPointers(
               engine,
               defaultSource,
               req.candidates ?? [],

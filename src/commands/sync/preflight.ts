@@ -44,6 +44,7 @@ import {
   DEFAULT_SOURCE_ID,
   resolveSlugForPath,
   isSyncable,
+  excludeGlobs,
   matchesAnyGlob,
   unsyncableReason,
   isPoisonedPath,
@@ -64,10 +65,11 @@ import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
+import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
 import { formatUpstreamNotice, readCheckoutUpstream, settleUpstreamAfterPull, type CheckoutUpstream } from '../../core/sync-upstream-rewrite.ts';
 import { guardAgainstOtherHostBookmark, reportRefusedPullFailure } from './other-host-guard.ts';
 
-export type PreflightOutcome = { readonly done: SyncResult } | { readonly plan: SyncPlan };
+export type PreflightOutcome = { readonly done: SyncResult; readonly connector?: true } | { readonly plan: SyncPlan };
 
 export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOpts, holds: LegacyHolds | null): Promise<PreflightOutcome> {
   const repo = await resolveSyncRepo(engine, opts);
@@ -118,7 +120,10 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   });
   // GBRA-218 (A2): the source's folder rules at the synced commit apply before any page of it is imported, including
   // when .gbrain/access.yml is the only changed path (the delta below skips dot paths).
-  if (!opts.dryRun) await syncAccessPolicyAt(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, headCommit, serr);
+  if (!opts.dryRun) {
+    await syncAccessPolicyAt(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, headCommit, serr);
+    await syncWithdrawalFiles(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, anchorPath, { rev: headCommit, required: true, log: serr });
+  }
 
   opts = await applyPersistedScopeConfig(engine, opts);
 
@@ -375,7 +380,7 @@ type SyncRepo = {
 };
 
 /** Repo path, active pack, connector dispatch, repo-state recovery, git root and scope. */
-async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ done: SyncResult } | SyncRepo> {
+async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ done: SyncResult; connector?: true } | SyncRepo> {
   const company = currentCompanyBrainSync(opts.sourceId);
   // v0.41.8.0 (D9 / #1342): phase breadcrumbs. The #1342 reporter saw
   // ZERO stderr output before their sync hang, which made the bug
@@ -389,7 +394,7 @@ async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ d
   const rawRepoPath = opts.repoPath || await readSyncAnchor(engine, opts.sourceId, 'repo_path');
   if (!rawRepoPath) {
     const connector = await runConnectorSync(engine, opts, false);
-    if (connector) return { done: connector };
+    if (connector) return { done: connector, connector: true };
     const hint = opts.sourceId
       ? `Source "${opts.sourceId}" has no local_path. Run: gbrain sources add ${opts.sourceId} --path <path>`
       : `No repo path specified. Use --repo or run gbrain init with --repo first.`;
@@ -428,7 +433,7 @@ async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ d
   }
 
   const connector = await runConnectorSync(engine, opts, false);
-  if (connector) return { done: connector };
+  if (connector) return { done: connector, connector: true };
 
   assertHostRemovableVolumeReadable(repoPath, { sourceId: opts.sourceId, operation: 'sync' });
   await validateSourceRepoState(engine, opts, repoPath);
@@ -883,14 +888,8 @@ async function applyPersistedScopeConfig(engine: BrainEngine, opts: SyncOpts): P
   // ever revisits them.
   try {
     const stored = await engine.getConfig('sync.exclude');
-    const storedPatterns = (stored ?? '')
-      .split(/[\n,]/)
-      .map(p => p.trim())
-      .filter(Boolean)
-      .map(p => (p.endsWith('/') ? `${p}**` : p));
-    if (storedPatterns.length > 0) {
-      opts = { ...opts, exclude: [...new Set([...(opts.exclude ?? []), ...storedPatterns])] };
-    }
+    const exclude = excludeGlobs(stored, opts.exclude);
+    if (exclude.length > 0) opts = { ...opts, exclude };
   } catch { /* config unreadable — never break a sync over the scope read */ }
 
   // #4901: the WAIVER's persisted twin, read exactly like `sync.exclude` above

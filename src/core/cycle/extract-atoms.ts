@@ -71,12 +71,15 @@ import { emptySessionSourceRouting, keepSessionSourceTranscripts, withSessionSou
 import { serializeMarkdown } from '../markdown.ts';
 import { buildExtractedAtomFrontmatter, extractorOwnedAtomSql, isExtractorOwnedAtom, isUserDeletedTombstone, shouldSkipUserDeletedAtom } from '../persistence/atom-preservation.ts';
 import { deriveTrust } from '../trust/taint.ts';
+import { clipLongMessages } from '../google/google-render.ts';
 import { DEFAULT_EXTRACT_MAX_INPUT_CHARS, extractAtomsInput, inputTruncatedLine, recordPartialDisposition, releasePartialDispositions, resolveExtractAtomsInputCap, stampTranscriptTombstone, type ExtractAtomsInput, type ExtractAtomsItem } from './extract-atoms-input.ts';
 import { commitExtractionPlan, readPageWatermark } from '../extraction-watermark.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
 import type { MaintenanceWriteWait } from '../persistence/maintenance-wait.ts';
+import { checkoutRefreshWait } from '../persistence/refresh-hold.ts';
 import { connectorAtomExclusionSql } from './connector-atoms.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { SOURCE_ATOM_OPT_OUT_SQL, SOURCE_ATOM_OPTED_OUT_SQL, sourceAtomPolicySkip } from './source-atom-policy.ts';
 import { resolveExtractAtomsCostGate, resolveEmbedModelForCostGate, settleExtractAtomsCostGate } from './extract-atoms-cost-gate.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
@@ -426,7 +429,7 @@ export async function discoverExtractablePages(
   const hasFilter = Array.isArray(affectedSlugs) && affectedSlugs.length > 0;
   const connectorExclusion = await connectorAtomExclusionSql(engine);
   const cols = `p.id, p.knowledge_revision, (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation, p.slug, p.content_hash, EXTRACT(EPOCH FROM p.updated_at)::double precision AS updated_ms`;
-  const where = `p.source_id = $1 AND p.type = ANY($2::text[]) AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL
+  const where = `p.source_id = $1 AND p.type = ANY($2::text[]) AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.content_hash IS NOT NULL
       AND COALESCE(p.frontmatter->>'imported_from', '') <> 'markdown-greenfield' AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
       ${RAW_SOURCE_HOLDER_EXCLUSION_SQL} AND ${minCompiledTruthChars('$3')}
       AND ((TRUE ${MANAGED_ATOM_DISCOVERY_SQL} ${PAGE_SCAN_STATE_EXCLUSION_SQL} ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamedPrivateReofferSql()})
@@ -687,7 +690,7 @@ export async function runPhaseExtractAtoms(
   const sourceId = opts.sourceId ?? 'default';
   const guestSkip = await (await import('../guests/derived.ts')).guestSourceSkip(engine, 'extract_atoms', sourceId);
   if (guestSkip) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: ${guestSkip.summary}`, details: guestSkip.details };
-  const policySkip = await sourceAtomPolicySkip(engine, sourceId);
+  const policySkip = await sourceAtomPolicySkip(engine, sourceId, { replayOnly: opts.batchReplayOnly });
   if (policySkip) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: ${policySkip.summary}`, details: policySkip.details };
   if (await (await import('../storage-manifest/door.ts')).isStorageManifestSource(engine, sourceId)) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: source ${sourceId} is the storage shelf, which holds archive records, not pages to extract atoms from`, details: { reason: 'storage_manifest_source' } };
   const chat = opts._chat ?? gatewayChat;
@@ -1071,6 +1074,7 @@ export async function runPhaseExtractAtoms(
     }
   }
 
+  const refresh = managed && !opts.dryRun ? checkoutRefreshWait(engine, sourceId, 'atom extraction', { signal: opts.signal, onWait: maybeYield }) : null;
   let stoppedEarly = false;
   await withBudgetTracker(budgetTracker, async () => {
   for (let item of work) {
@@ -1081,6 +1085,7 @@ export async function runPhaseExtractAtoms(
       else pagesSkipped++;
       continue;
     }
+    const refreshing = await refresh?.(); if (refreshing) { failures.push({ source: item.kind === 'transcript' ? item.filePath : item.slug, error: `stopping phase: ${refreshing.message} [transient — retried next run]` }); break; } // #13967: asked before the page is read
     if (item.kind === 'page') { const current = await currentPageInput(engine, sourceId, item, opts); if (!current) continue; item = current; } // GST-4061
 
     const originLabel = item.kind === 'transcript' ? item.filePath : item.slug;
@@ -1092,13 +1097,14 @@ export async function runPhaseExtractAtoms(
     let origin: AtomOrigin | null = null;
     try {
       const omitRows = item.kind === 'page' ? await heldRowsForCaller(engine, true, { sourceId, slug: item.slug, compiled_truth: item.content }) : undefined;
+      const sourcePage = item.kind === 'page' ? await engine.getPage(item.slug, { sourceId }) : null;
+      const mailThread = sourcePage?.type === 'email' && typeof sourcePage.frontmatter?.thread_id === 'string';
       const input = item.kind === 'page'
-        ? extractAtomsInput(item, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows)
+        ? extractAtomsInput(item, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows, mailThread ? clipLongMessages : undefined)
         : extractAtomsInput(item, maxInputChars);
       const { promptContent, truncated } = input;
       origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}),
         ...(item.kind === 'page' && !truncated && input.inputSha256 ? { inputSha256: input.inputSha256 } : {}) } : null;
-      const sourcePage = item.kind === 'page' ? await engine.getPage(item.slug, { sourceId }) : null;
       const contentDate = await (item.kind === 'page' ? atomSourceDate(engine, sourcePage) : transcriptAtomSourceDate(engine, item.content, sourceDate(item.filePath, ''))); // #6720, #7268: captured with the input, before inference
       const visibility = origin?.visibility ?? effectiveVisibility(item.kind === 'transcript' ? { kind: 'transcript' } // #5525
         : { kind: 'page', page: sourcePage && { ...sourcePage, folder_restricted: await folderRestricted(engine, sourceId, item.slug) } });

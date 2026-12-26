@@ -18,6 +18,10 @@
  *   - ambiguous / unverified / unresolved: listed, never moved.
  *   - fence_owned: every fact of the slug is a page's Facts table row, whose
  *     page text the repair does not rewrite; listed, never moved.
+ *   - old_slug_reused (#13121): facts of a slug two pages have had, or of a
+ *     page that was deleted and written again under it, and facts saved before
+ *     their page took another page's old slug. Which page they are about is
+ *     unknown; listed (rows already in the page's Facts table counted), never moved.
  *
  * Explicit-only and preview-bound: the preview lists every page-less slug with
  * its class and the fact ids it would move, prints a hash and saves the
@@ -32,6 +36,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
+import { countKeyedFacts, listPagelessKeys, listReusedSlugPages, readReusedSlugFacts, readSlugRedirect } from '../engine-sql/old-slug-facts.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -48,13 +53,13 @@ export interface PagelessEntity {
   ids: number[];
   /** Facts carrying it that are a page's Facts table row; never moved. */
   fenced: number;
-  class: 'rehome' | 'ambiguous' | 'unverified' | 'unresolved' | 'fence_owned';
-  /** The page a rehome moves the facts to. */
+  class: 'rehome' | 'ambiguous' | 'unverified' | 'unresolved' | 'fence_owned' | 'old_slug_reused';
+  /** The page a rehome moves the facts to, or that may be the one an `old_slug_reused` fact is about. */
   target: string | null;
 }
 
-/** Every page-less entity slug of these sources, classified, in (source, slug) order. Read-only. */
-export async function classifyPagelessEntities(engine: BrainEngine, sourceIds: string[]): Promise<PagelessEntity[]> {
+/** Every page-less entity slug of these sources, classified, in (source, slug) order, then every page that took another page's old slug with facts from before it did. With `keys`, only those slugs. Read-only. */
+export async function classifyPagelessEntities(engine: BrainEngine, sourceIds: string[], keys?: string[]): Promise<PagelessEntity[]> {
   const rows = await engine.executeRaw<{ source_id: string; slug: string; ids: Array<number | string> | null; fenced: number | string }>(`
     SELECT f.source_id, f.entity_slug AS slug,
            array_agg(f.id ORDER BY f.id) FILTER (WHERE f.row_num IS NULL) AS ids,
@@ -62,18 +67,45 @@ export async function classifyPagelessEntities(engine: BrainEngine, sourceIds: s
       FROM facts f
      WHERE f.source_id = ANY($1::text[]) AND f.entity_slug IS NOT NULL
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
+       AND ($2::text[] IS NULL OR f.entity_slug = ANY($2::text[]))
      GROUP BY f.source_id, f.entity_slug
-     ORDER BY f.source_id, f.entity_slug`, [sourceIds]);
+     ORDER BY f.source_id, f.entity_slug`, [sourceIds, keys ?? null]);
   const out: PagelessEntity[] = [];
   for (const row of rows) {
     const ids = (row.ids ?? []).map(Number);
     const base = { source_id: row.source_id, slug: row.slug, ids, fenced: Number(row.fenced) };
     if (!ids.length) { out.push({ ...base, class: 'fence_owned', target: null }); continue; }
     const resolved = await resolveStrictEntityReference(engine, row.source_id, row.slug);
-    if (resolved.slug !== null && resolved.slug !== row.slug) out.push({ ...base, class: 'rehome', target: resolved.slug });
+    if (resolved.slug !== null && resolved.slug !== row.slug) {
+      const reused = (await readReusedSlugFacts(engine, row.source_id, resolved.slug, ids)).size > 0;
+      out.push({ ...base, class: reused ? 'old_slug_reused' : 'rehome', target: resolved.slug });
+      continue;
+    }
+    // A rename record the resolver does not follow: another page had the slug too.
+    const [former] = resolved.slug === null && row.slug.includes('/') ? await readSlugRedirect(engine, row.source_id, [row.slug]) : [];
+    if (former && await engine.heldTargetPageLive(row.source_id, former)) out.push({ ...base, class: 'old_slug_reused', target: former });
     else out.push({ ...base, class: resolved.slug === null && (resolved.miss === 'ambiguous' || resolved.miss === 'unverified') ? resolved.miss : 'unresolved', target: null });
   }
+  if (!keys) for (const page of await listReusedSlugPages(engine, sourceIds)) out.push({ source_id: page.source_id, slug: page.slug, ids: page.ids, fenced: page.fenced, class: 'old_slug_reused', target: page.slug });
   return out;
+}
+
+/** How many keys doctor resolves per source; past it the count is a lower bound. */
+const UNFILED_KEYS = 200;
+
+export interface UnfiledFacts { total: number; complete: boolean; sources: string[] }
+
+/** #13121: the database-only facts kept under a name or old slug although a live page answers to it now, for doctor. Read-only. */
+export async function countUnfiledFacts(engine: BrainEngine, sourceIds: string[]): Promise<UnfiledFacts> {
+  const found: UnfiledFacts = { total: 0, complete: true, sources: [] };
+  for (const sourceId of sourceIds) {
+    const keys = await listPagelessKeys(engine, sourceId, UNFILED_KEYS);
+    if (keys.length === UNFILED_KEYS) found.complete = false;
+    const named = keys.length ? (await classifyPagelessEntities(engine, [sourceId], keys)).filter(e => e.class === 'rehome' || e.class === 'old_slug_reused') : [];
+    const facts = named.length ? await countKeyedFacts(engine, sourceId, named.map(e => e.slug)) : 0;
+    if (facts) { found.total += facts; found.sources.push(sourceId); }
+  }
+  return found;
 }
 
 interface ApprovedEntity extends PagelessEntity { selection: string[] }
@@ -97,6 +129,8 @@ function item(entity: PagelessEntity, index: number, hash: string, last: boolean
 function detail(entity: PagelessEntity): string {
   const kept = entity.fenced ? `; ${entity.fenced} fenced fact(s) kept` : '';
   if (entity.class === 'rehome') return `${entity.ids.length} fact(s) move to ${entity.target}${kept}`;
+  if (entity.class === 'old_slug_reused') return `fact(s) ${entity.ids.join(', ')} may be about ${entity.target} or about another page that had the slug: not moved, ask the user which page each is about, then follow docs/reference/repair-runbook.md#facts-rehome`
+    + (entity.slug === entity.target && entity.fenced ? `; ${entity.fenced} already in this page's Facts table` : '');
   if (entity.class === 'fence_owned') return `${entity.fenced} fact(s), all page Facts table rows: kept as is`;
   return `${entity.ids.length} fact(s) kept: ${entity.class === 'ambiguous' ? 'more than one page answers' : entity.class === 'unverified' ? 'only a bare-name guess answers' : 'no page answers'}${kept}`;
 }

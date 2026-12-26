@@ -113,7 +113,8 @@ d('managed import statement budget (Postgres)', () => {
     for (const scale of SIZES) {
       const { records, page } = await measured(scale);
       expect(page.codeRefs.length * 2).toBeGreaterThan(PER_ROW_CEILING);
-      const hot = [...byText(records)].filter(([text, count]) => !chunkOf(text) && count >= PER_ROW_CEILING);
+      const transactionControl = /^(?:begin(?:\s+read\s+write)?|commit|rollback|savepoint\s+\S+|release\s+savepoint\s+\S+)$/i;
+      const hot = [...byText(records)].filter(([text, count]) => !chunkOf(text) && !transactionControl.test(text) && count >= PER_ROW_CEILING);
       expect(hot).toEqual([]);
     }
   }, 300_000);

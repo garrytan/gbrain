@@ -81,12 +81,12 @@ describe('lint --fix contains a page it cannot write', () => {
     }
   });
 
-  function brainWithReadOnlyPage(): string {
+  function brainWithReadOnlyPage(shape = (page: string) => page): string {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-lint-ro-'));
     roots.push(root);
-    writeFileSync(join(root, 'readonly.md'), `${FM}Of course. Here is the brain page.\n\n# RO\n\nBody.\n`);
+    writeFileSync(join(root, 'readonly.md'), shape(`${FM}Of course. Here is the brain page.\n\n# RO\n\nBody.\n`));
     chmodSync(join(root, 'readonly.md'), 0o444);
-    writeFileSync(join(root, 'writable.md'), `${FM}Of course. Here is the brain page.\n\n# RW\n\nBody.\n`);
+    writeFileSync(join(root, 'writable.md'), shape(`${FM}Of course. Here is the brain page.\n\n# RW\n\nBody.\n`));
     return root;
   }
 
@@ -106,7 +106,8 @@ describe('lint --fix contains a page it cannot write', () => {
   });
 
   test.skipIf(!permsEnforced())('the cycle lint phase warns instead of failing and lists the pending page', async () => {
-    const root = brainWithReadOnlyPage();
+    // #13987: by itself the phase only unwraps a whole-page fence, never a preamble.
+    const root = brainWithReadOnlyPage(page => `\`\`\`markdown\n${page}\`\`\`\n`);
     const result = await runPhaseLint(root, false, null);
     expect(result.status).toBe('warn');
     expect(result.error).toBeUndefined();

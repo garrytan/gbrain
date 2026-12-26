@@ -10,7 +10,8 @@
     },
     {
       "handlers": [
-        "cookieParser()"
+        "cookieParser()",
+        "adminSessions.readOwnCookie"
       ],
       "method": "use",
       "path": null,
@@ -201,6 +202,15 @@
       ],
       "method": "get",
       "path": "/metrics",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/sign-out",
       "when": []
     },
     {
@@ -686,6 +696,93 @@
         "<inline>"
       ],
       "method": "post",
+      "path": "/admin/api/v1/connections/:id/show",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "answer(<inline>, null)"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/key-files",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/encryption/new-recovery-key",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/encryption/confirm",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/encryption/encrypt",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, MAX_UPLOAD_BYTES)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/key-files",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/key-files/:id/show",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/key-files/:id/remove",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "<inline>"
+      ],
+      "method": "post",
       "path": "/admin/api/v1/connections/:id/secret",
       "when": []
     },
@@ -698,6 +795,17 @@
       ],
       "method": "post",
       "path": "/admin/api/v1/connections/:id/use",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/connections/:id/details",
       "when": []
     },
     {

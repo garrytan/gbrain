@@ -12,6 +12,7 @@ import { load } from 'js-yaml';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { shellWords } from '../src/core/setup/hook-launcher.ts';
+import { hermesTurnHookCommand } from '../src/core/setup/hermes-turn-hook.ts';
 import { inspectTurnHook, verifyTurnHook } from '../src/core/setup/turn-hook-check.ts';
 
 setDefaultTimeout(120_000);
@@ -168,6 +169,69 @@ describe('gbrain doctor runs the Hermes hook before it calls it wired (#13160)',
     for (const [at, name] of [[b, 'alpha'], [beta, 'beta'], [{ ...beta, env: { ...beta.env, HERMES_HOME: alias } }, 'beta']] as const) {
       expect((await doctor(at)).fix.argv).toEqual(['gbrain', 'setup', 'hermes', '--instructions-only', '--name', name]);
     }
+  });
+
+  posix('every recorded Hermes home gets its own result, and a repair that names its home', async () => {
+    const b = box();
+    const beta = { ...b, hermes: join(b.root, "beta's home"), env: { ...b.env, HERMES_HOME: join(b.root, "beta's home") } };
+    mkdirSync(beta.hermes);
+    for (const f of ['SOUL.md', 'config.yaml']) writeFileSync(join(beta.hermes, f), readFileSync(join(b.hermes, f), 'utf8'));
+    await setup(b);
+    await runCli(['setup', 'hermes', '--instructions-only', '--gbrain-bin', b.bin, '--name', 'beta', '--json'], { cwd: b.root, env: beta.env });
+    const results = async (at: Box) => ((await doctor(at)).details.turn_hooks as Array<{ state: string; source: string }>).map((h) => [h.source, h.state]);
+    const [a, z] = [join(b.hermes, 'config.yaml'), join(beta.hermes, 'config.yaml')];
+    expect(await results(b)).toEqual([[a, 'wired'], [z, 'wired']]);
+    installEnvBunHook(beta);
+    expect(await results(b)).toEqual([[a, 'wired'], [z, 'hook_failed']]);
+    expect(await results(beta)).toEqual([[z, 'hook_failed'], [a, 'wired']]);
+    expect((await doctor(beta)).fix.argv).toEqual(['gbrain', 'setup', 'hermes', '--instructions-only', '--name', 'beta']);
+    const { message, fix } = await doctor(b);
+    expect(message).toContain(z);
+    expect(fix.argv).toEqual(['env', `HERMES_HOME=${beta.hermes}`, 'gbrain', 'setup', 'hermes', '--instructions-only', '--name', 'beta']);
+    // The printed command, run from the first home's shell, repairs the other home and only that one.
+    const before = command(b);
+    const [, assignment, , ...args] = fix.argv as string[];
+    await runCli([...args, '--gbrain-bin', b.bin, '--json'], { cwd: b.root, env: { ...b.env, HERMES_HOME: assignment!.slice('HERMES_HOME='.length) } });
+    expect(await results(b)).toEqual([[a, 'wired'], [z, 'wired']]);
+    expect(command(b)).toBe(before);
+  });
+
+  posix('two Hermes homes that share one SOUL.md: the repair names the server of the home it is for', async () => {
+    const b = box();
+    const beta = { ...b, hermes: join(b.root, 'beta'), env: { ...b.env, HERMES_HOME: join(b.root, 'beta') } };
+    mkdirSync(beta.hermes);
+    writeFileSync(join(beta.hermes, 'config.yaml'), readFileSync(join(b.hermes, 'config.yaml'), 'utf8'));
+    symlinkSync(join(b.hermes, 'SOUL.md'), join(beta.hermes, 'SOUL.md'));
+    for (const [at, name] of [[beta, 'beta'], [b, 'alpha']] as const) await runCli(['setup', 'hermes', '--instructions-only', '--gbrain-bin', b.bin, '--name', name, '--json'], { cwd: b.root, env: at.env });
+    for (const at of [b, beta]) installEnvBunHook(at);
+    for (const [at, name] of [[beta, 'beta'], [b, 'alpha']] as const) expect((await doctor(at)).fix.argv).toEqual(['gbrain', 'setup', 'hermes', '--instructions-only', '--name', name]);
+  });
+
+  posix.each([[[], {}], [['--surface', 'verbs'], { surface: 'verbs' }], [['--surface', 'full'], { surface: 'full' }]])('a hook in a Hermes home this brain has no record of is listed, and the repair keeps its server and %p', async (flags, access) => {
+    const b = box();
+    const elsewhere = { ...b, env: { ...b.env, GBRAIN_HOME: join(b.root, 'another-brain') } };
+    expect((await doctor(elsewhere)).details.turn_hooks).toBeUndefined();
+    await runCli(['setup', 'hermes', '--instructions-only', '--gbrain-bin', b.bin, '--name', 'team', ...flags, '--json'], { cwd: b.root, env: b.env });
+    const now = command(b);
+    const wired = await doctor(elsewhere);
+    expect(wired.details.turn_hooks).toEqual([expect.objectContaining({ harness: 'hermes', state: 'wired' })]);
+    expect(wired.details.code).toBeUndefined();
+    installEnvBunHook(b);
+    const broken = await doctor(elsewhere);
+    expect(broken).toMatchObject({ status: 'warn', details: { code: 'turn_hook_not_loaded', turn_hook_reason: 'hook_failed' } });
+    expect(broken.fix.argv).toEqual(['gbrain', 'setup', 'hermes', '--instructions-only', '--name', 'team', ...flags]);
+    const { argv } = broken.fix as { argv: string[] };
+    await runCli([...argv.slice(1), '--gbrain-bin', b.bin, '--json'], { cwd: b.root, env: elsewhere.env });
+    for (const at of [b, elsewhere]) expect((await doctor(at)).details.turn_hooks).toEqual([expect.objectContaining({ state: 'wired', access: { kind: 'mcp', server: 'team', ...access } })]);
+    expect(command(b)).toBe(now);
+  });
+
+  posix('the access read back from a hook includes a brain that serves several people', async () => {
+    const b = box();
+    await setup(b);
+    const access = { kind: 'mcp', server: 'team', surface: 'verbs', serves: 'several' } as const;
+    replaceHook(b, hermesTurnHookCommand(access));
+    await withEnv(b.env, async () => { expect(inspectTurnHook('hermes')).toMatchObject({ state: 'wired', access }); });
   });
 
   posix('an earlier hook pasted by hand under the user\'s own hooks: is named for replacement, and seen beside the new one', async () => {

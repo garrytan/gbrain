@@ -119,6 +119,16 @@ cfc4f7ed90206bf42de5596afcf1574624c874ba:test/search/term-evidence.test.ts:gener
 # read as generic-api-key; the tree now builds them via repeat(). These history-only fingerprints are not secrets.
 1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:983
 1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:1129
+# #13414: synthetic secrets in test/transcripts-saved-turns-13414.test.ts (commits c3fb08fd to 57172ca5) read as
+# generic-api-key; the tree now builds them with a join. These history-only fingerprints are not secrets.
+c3fb08fd57f787cb7cc1a8a5438ecd056888ebe3:test/transcripts-saved-turns-13414.test.ts:generic-api-key:132
+c3fb08fd57f787cb7cc1a8a5438ecd056888ebe3:test/transcripts-saved-turns-13414.test.ts:generic-api-key:478
+903bc97a4d83f88d7e4d7a9a40291c28dccc1c07:test/transcripts-saved-turns-13414.test.ts:generic-api-key:554
+726015b69846ae61e8088fcf29308143113e5b31:test/transcripts-saved-turns-13414.test.ts:generic-api-key:573
+726015b69846ae61e8088fcf29308143113e5b31:test/transcripts-saved-turns-13414.test.ts:generic-api-key:574
+07983151f62373fcc29b87041f99ff8d2fabdb40:test/transcripts-saved-turns-13414.test.ts:generic-api-key:646
+57172ca51c9a144ac3a2b29e6d67b6e2d157f19e:test/transcripts-saved-turns-13414.test.ts:generic-api-key:663
+1a037cffad290bbc870af55f4e658e6bd4002b7b:test/transcripts-saved-turns-13414.test.ts:generic-api-key:166
 # #13500: a synthetic job key literal in test/ingest-refused-note-not-completed-13500.test.ts (commit 84a69791) read as
 # generic-api-key; the tree now uses a plain word. This history-only fingerprint is not a secret.
 84a697910f1e4e2d8dc3cd02939f912d4cb8ff9a:test/ingest-refused-note-not-completed-13500.test.ts:generic-api-key:135

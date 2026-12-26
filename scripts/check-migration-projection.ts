@@ -31,7 +31,7 @@
  * Seam: GBRAIN_GUARD_ROOT (fixture tree root).
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const ROOT = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..');
 const REGISTRY = 'src/core/schema-migrations/registry.generated.ts';
@@ -112,7 +112,7 @@ if (!existsSync(registryPath)) {
   console.log('GBRAIN_CHECK_SKIPPED: no migration registry at ' + REGISTRY);
   process.exit(0);
 }
-const { MIGRATIONS } = await import(registryPath) as { MIGRATIONS: Migration[] };
+const { MIGRATIONS } = await import(resolve(registryPath)) as { MIGRATIONS: Migration[] };
 const baseline = new Map<number, { name: string; reason: string }>();
 const baselinePath = join(ROOT, BASELINE);
 if (existsSync(baselinePath)) {

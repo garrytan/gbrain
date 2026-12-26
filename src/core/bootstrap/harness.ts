@@ -43,6 +43,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { askHarnessConsent } from './harness-consent.ts';
 import { CONFIRMATION_REQUIRED_EXIT_CODE, HARNESS_CLEANUP_PENDING_EXIT_CODE, HARNESS_PENDING_VERIFY_EXIT_CODE } from '../exit-codes.ts';
+import { joinRecord, otherChoices, recordFor, splitRecord } from './harness-apps.ts';
 import { cleanupLines, cleanupOutcomeFields, convergeHarnessCleanup, credentialRevoked, defaultTokenStates, harnessCleanupReport, leaveRevokedEnrollment, type TokenStateLookup } from './harness-cleanup.ts';
 import { finishPendingVerify, harnessOutcomeFields, harnessVerifyPending, pendingVerifyStatusLine } from './harness-pending-verify.ts';
 import { dirname, join, resolve } from 'node:path';
@@ -75,7 +76,7 @@ import {
   validateToken,
 } from '../mcp-registration.ts';
 import { revokeLegacyTokenById } from '../token-mint.ts';
-import { checkCarriedTokens, harnessOperationSnapshot, mintedTokenNotes, mintHarnessToken, planTokenCarries, tokensBeforeMint, type MintedHarnessToken, type TokenCarry } from './harness-token.ts';
+import { checkCarriedTokens, harnessOperationSnapshot, mintedTokenNotes, mintHarnessToken, planTokenCarries, tokenLimitsLine, tokensBeforeMint, type MintedHarnessToken, type TokenCarry } from './harness-token.ts';
 export { mintHarnessToken } from './harness-token.ts';
 import { generateToken } from '../utils.ts';
 import { readCredentials, writeCredentials, type HarnessCredentials } from '../harness/credentials.ts';
@@ -706,7 +707,7 @@ async function cleanupStalePriorTargets(
         }
       } else if (pt.host === 'claude-code' && pt.kind === 'hooks') {
         const r = removeClaudeHooksAt(pt.path ?? d.userSettingsPath, pt.marker ?? GBRAIN_HARNESS_MARKER_VALUE, {
-          identity: harnessHookIdentity(prior, pt, { launcher: d.gbrainBin }),
+          identity: harnessHookIdentity(recordFor(prior, pt.host), pt, { launcher: d.gbrainBin }),
         });
         if (r.notes.some((n) => n.startsWith('WARNING'))) throw new Error(r.notes.join('; '));
         if (r.removed > 0) d.log(`stale harness hooks unwired from ${r.settingsPath} (no longer planned).`);
@@ -718,7 +719,7 @@ async function cleanupStalePriorTargets(
       } else if (pt.host === 'claude-code' && pt.kind === 'mcp') {
         const get = await d.runner(['claude', 'mcp', 'get', pt.name ?? 'gbrain']);
         const info = parseClaudeMcpGetUrl(`${get.stdout}\n${get.stderr}`);
-        if (get.code === 0 && info.found && info.url === prior.url) {
+        if (get.code === 0 && info.found && info.url === recordFor(prior, pt.host).url) {
           const rm = await d.runner(['claude', 'mcp', 'remove', pt.name ?? 'gbrain', '--scope', pt.scope]);
           if (rm.code !== 0 && !/not found|No MCP server/i.test(rm.stdout + rm.stderr)) {
             // A failed remove must NOT be forgotten as success — re-append so
@@ -766,7 +767,7 @@ async function cleanupStalePriorTargets(
         const lk = resolve(ocDir) === heldDir ? null : await acquireBootstrapLock(ocDir);
         let r: ReturnType<typeof removeOpencodeMcpEntry>;
         try {
-          r = removeOpencodeMcpEntry(ocPath, pt.name ?? 'gbrain', { url: prior.url });
+          r = removeOpencodeMcpEntry(ocPath, pt.name ?? 'gbrain', { url: recordFor(prior, pt.host).url });
         } finally {
           lk?.release();
         }
@@ -965,16 +966,18 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   const wireHooks = wireClaude && !flags.noHooks && !registrarMode; // Codex capture below: same consent, never registrar
   const wireCodexCapture = wireCodex && !flags.noHooks && !flags.noCapture && !registrarMode;
   const priorState = harnessReceiptStateForInstall(d.gbrainHome, flags.source);
-  const prior = priorState.state === 'ok' ? priorState.receipt : null;
+  const { prior, others, previousIds } = splitRecord(priorState.state === 'ok' ? priorState.receipt : null, flags.harness);
   const hosts: HarnessTarget['host'][] = [...(wireClaude ? ['claude-code' as const] : []), ...(wireCodex ? ['codex' as const] : []), ...(wireOpencode ? ['opencode' as const] : [])];
   // A re-run without --source keeps the source an earlier run named.
-  const source = flags.source ?? (prior && !registrarMode && (prior.source_named ?? prior.source_id !== 'default') ? prior.source_id : undefined);
+  const was = prior && recordFor(prior, hosts[0]!);
+  const source = flags.source ?? (was && !registrarMode && (was.source_named ?? was.source_id !== 'default') ? was.source_id : undefined);
   const skillsPolicy = flags.skills ?? prior?.skills_policy ?? (priorState.state === 'absent' ? 'follow' : 'memory-only');
+  const follows = (host: HarnessTarget['host']) => (flags.skills ?? (prior && recordFor(prior, host).skills_policy) ?? skillsPolicy) === 'follow'; // without --skills, an app keeps its own choice
   const allowedOperations = await harnessOperationSnapshot(skillsPolicy === 'follow');
   const liveServe = () => liveServeRefusal({ tokenName: flags.tokenName, follow: skillsPolicy === 'follow', source: flags.source, prior, earlier: priorState.state !== 'absent' });
   const carries = flags.token !== undefined ? new Map<HarnessTarget['host'], TokenCarry>() : await planTokenCarries({
-    record: prior, firstInstall: priorState.state === 'absent', hosts, explicitSource: !!flags.source, allowedOperations,
-    bearerOf: host => hostBearer({ host, name: flags.name, path: host === 'codex' ? d.codexConfig : d.opencodeConfig }, prior?.url ?? url, d),
+    record: prior, firstInstall: priorState.state === 'absent', hosts, explicitSource: !!flags.source, explicitPolicy: flags.skills !== undefined, allowedOperations,
+    bearerOf: host => hostBearer({ host, name: flags.name, path: host === 'codex' ? d.codexConfig : d.opencodeConfig }, prior ? recordFor(prior, host).url : url, d),
   }, d);
   const hookScope = flags.projects.length > 0 ? `${flags.projects.length} project dir(s)` : 'user scope';
   const consent = buildConsentBlock({
@@ -1001,6 +1004,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   if (harnessFilesUnreadable({ install: { hosts: [...(wireClaude ? ['claude-code' as const] : []), ...(wireCodex ? ['codex' as const] : []), ...(wireOpencode ? ['opencode' as const] : [])], optOut: flags.noInstructions === true, paths: d },
     ambient: instructionsPaths, stale: wb.enabled ? [] : [d.claudeMemoryPath, d.codexAgentsPath], receipt: prior }, d.logError)) return 1;
   d.log(consent);
+  if (others) d.log(others.note);
   const harnesses = [wireClaude ? 'Claude Code' : null, wireCodex ? 'Codex' : null, wireOpencode ? 'opencode' : null].filter(Boolean).join(', ');
   if (!(await askHarnessConsent({ flags, url, harnesses, skillsPolicy, wireHooks, hookScope }, d))) return CONFIRMATION_REQUIRED_EXIT_CODE;
 
@@ -1195,11 +1199,6 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   }
   // [X4] EVERY unrevoked prior minted id is carried — on the --token lane
   // too. A failed rotation must never forget the token before last.
-  const carriedPreviousIds = [...new Set([
-    ...(prior?.token.previous_ids ?? []),
-    ...(prior?.token.minted && prior.token.id ? [prior.token.id] : []),
-    ...Object.values(prior?.harness_tokens ?? {}).flatMap(t => t.minted && t.id ? [t.id] : []),
-  ])];
   // The current token stays on the record until a new one replaces it, and so do the source and the skills policy it goes with.
   const current = flags.token === undefined && prior?.token.minted ? prior.token.id : undefined;
   const bindsTo = { source_id: hookSource ?? 'default', source_named: source !== undefined };
@@ -1210,21 +1209,21 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     url,
     ...(health.engine ? { engine: health.engine } : {}),
     ...(health.version ? { serve_version: health.version } : {}),
-    ...(current ? { source_id: prior!.source_id, source_named: prior!.source_named } : bindsTo),
+    ...(current ? { source_id: was!.source_id, source_named: was!.source_named } : bindsTo),
     ...(unpinnedHooks ? { source_pinned: false as const } : {}),
     token: {
       name: flags.tokenName,
       minted: flags.token === undefined,
       ...(current ? { id: current } : {}),
-      ...(carriedPreviousIds.length > 0 ? { previous_ids: carriedPreviousIds } : {}),
+      ...(previousIds.length > 0 ? { previous_ids: previousIds } : {}),
     },
     skills_policy: skillsPolicy,
     ...(flags.token !== undefined ? { harness_tokens: { ...prior?.harness_tokens } } : tokensBeforeMint(prior, { firstInstall: priorState.state === 'absent', hosts, name: flags.tokenName, skillsPolicy }, carries)),
     shared_skills: [...(prior?.shared_skills ?? [])],
     targets,
   };
-  writeHarnessReceipt(d.gbrainHome, receipt);
-  const save = () => writeHarnessReceipt(d.gbrainHome, receipt);
+  const save = () => writeHarnessReceipt(d.gbrainHome, joinRecord(receipt, others));
+  save();
 
   // ([X3] convergence cleanup of dropped prior targets is DEFERRED to after
   // the smoke passes — see step 9. Unwiring the old working state before the
@@ -1248,8 +1247,8 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
       try {
         minted = await d.mint({
           name: hosts.length === 1 ? flags.tokenName : `${flags.tokenName}-${host}`,
-          scopes: skillsPolicy === 'follow' ? ['read', 'write', 'skills_member_self'] : ['read', 'write'],
-          allowedOperations,
+          scopes: follows(host) ? ['read', 'write', 'skills_member_self'] : ['read', 'write'],
+          allowedOperations: await harnessOperationSnapshot(follows(host)),
           ...(carry ? { carry } : {}),
           // [X2] --source is the write floor — a scalar grant, the stdio
           // env-tier mirror. An implicit non-default source carries its
@@ -1264,10 +1263,10 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
         throw e;
       }
       tokens.set(host, minted.token);
-      const notes = mintedTokenNotes(minted, { recovering: !carry?.fromId && priorState.state !== 'absent' && flags.source !== undefined, revokes: carriedPreviousIds });
+      const notes = mintedTokenNotes(minted, { recovering: !carry?.fromId && priorState.state !== 'absent' && flags.source !== undefined, revokes: previousIds });
       notes.info.forEach(d.log);
       notes.warn.forEach(d.logError);
-      if (minted.limits) tokenLimits.push(`token ${minted.name}: ${minted.limits}`);
+      if (minted.limits) tokenLimits.push(tokenLimitsLine(minted, host, prior));
       delete receipt.first_install;
       receipt.harness_tokens![host] = { id: minted.id, name: minted.name, minted: true };
       if (host === hosts[0]) {
@@ -1278,6 +1277,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     }
     token = tokens.get(hosts[0])!;
     Object.assign(receipt, bindsTo, { skills_policy: skillsPolicy });
+    receipt.apps = otherChoices(receipt, hosts.filter(host => follows(host) !== (skillsPolicy === 'follow')));
     save();
   }
 
@@ -1448,7 +1448,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
           marker: GBRAIN_HARNESS_MARKER_VALUE,
           backupStrategy: 'timestamped',
           refuseOnForeignGbrainMarker: true,
-          identity: harnessHookIdentity(prior, prior?.targets.find((p) => p.kind === 'hooks' && p.path === t.path),
+          identity: harnessHookIdentity(prior && recordFor(prior, t.host), prior?.targets.find((p) => p.kind === 'hooks' && p.path === t.path),
             { launcher: bin, source: hookSource, seat: flags.seat }),
           ...(t.scope === 'user'
             ? { freshMode: 0o600 }
@@ -1596,14 +1596,15 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
         // url is offered as the expectation only when the current one does
         // not classify the entry as ours.
         let expectUrl = url;
-        if (prior && prior.url !== url && existsSync(t.path!)) {
+        const priorUrl = prior ? recordFor(prior, t.host).url : url;
+        if (priorUrl !== url && existsSync(t.path!)) {
           try {
             const parsedExisting = parseOpencodeConfig(readFileSync(t.path!, 'utf8'), t.path!);
             if (
               opencodeEntryKind(parsedExisting, flags.name, { url }) === 'foreign' &&
-              opencodeEntryKind(parsedExisting, flags.name, { url: prior.url }) === 'ours-same-source'
+              opencodeEntryKind(parsedExisting, flags.name, { url: priorUrl }) === 'ours-same-source'
             ) {
-              expectUrl = prior.url;
+              expectUrl = priorUrl;
             }
           } catch {
             /* the writer's own read path raises the real error below */
@@ -1861,12 +1862,15 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   // the smoke (unlike step 9's wiring cleanup).
   if (!wb.enabled) {
     const candidatePaths = new Set<string>([d.claudeMemoryPath, d.codexAgentsPath]);
-    for (const pt of prior?.targets ?? []) {
+    for (const pt of [...(prior?.targets ?? []), ...(others?.targets ?? [])]) {
       if (pt.kind === 'instructions' && pt.path) candidatePaths.add(pt.path);
     }
+    // The setting is off for every app: a block of an app this run leaves alone goes too, and leaves the record once it has.
+    const heldBy = (path: string) => (t: HarnessTarget) => t.kind === 'instructions' && t.path === path;
+    const gone = (path: string) => { if (others?.targets.some(heldBy(path))) { others.targets = others.targets.filter(t => !heldBy(path)(t)); save(); } };
     for (const path of candidatePaths) {
       try {
-        if (!existsSync(path) || !ambientBlockPresent(readFileSync(path, 'utf8'))) continue;
+        if (!existsSync(path) || !ambientBlockPresent(readFileSync(path, 'utf8'))) { gone(path); continue; }
         const blockDir = dirname(path);
         const blockLock = await acquireBootstrapLock(blockDir);
         let r: { removed: boolean };
@@ -1878,6 +1882,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
         if (r.removed) {
           d.log(`ambient-writeback instruction block removed from ${path} (memory.auto_writeback is off — converged).`);
         }
+        gone(path);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         d.logError(
@@ -1888,14 +1893,15 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
         // receipt while STILL instructing every new session — record a
         // failed `instructions` target so --status shows it, --remove and
         // the next converge retry it, and doctor's off-branch probe warns.
-        receipt.targets.push({
+        const held = others?.targets.find(heldBy(path)), failed = { state: 'failed' as const, error: `converge-off: ${msg}` };
+        if (held) Object.assign(held, failed);
+        else receipt.targets.push({
           host: path === d.codexAgentsPath ? 'codex' : 'claude-code',
           kind: 'instructions',
-          state: 'failed',
           scope: 'user',
           path,
           mechanism: 'managed-block',
-          error: `converge-off: ${msg}`,
+          ...failed,
         });
         save();
       }
@@ -1917,8 +1923,8 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   const allConfirmed = targets.every((t) => t.state === 'confirmed');
   let skillsReady = true;
   const currentSkills = new Set<NonNullable<HarnessReceipt['shared_skills']>[number]>();
-  if (smokeOk && skillsPolicy === 'follow') {
-    for (const host of hosts) {
+  if (smokeOk) {
+    for (const host of hosts.filter(follows)) {
       const mcp = targets.find(t => t.host === host && t.kind === 'mcp');
       if (mcp?.state !== 'confirmed') { skillsReady = false; continue; }
       const hostToken = tokens.get(host)!;
@@ -2098,7 +2104,7 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
           continue;
         }
         const info = parseClaudeMcpGetUrl(`${get.stdout}\n${get.stderr}`);
-        if (info.url && info.url !== receipt.url) {
+        if (info.url && info.url !== recordFor(receipt, t.host).url) {
           d.log(
             `MCP '${t.name}' now points at ${info.url} (not ours) — owned by another install; skipping, ` +
               'cleared from the receipt.',
@@ -2169,7 +2175,7 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
             kind = opencodeEntryKind(
               parseOpencodeConfig(readFileSync(ocPath, 'utf8'), ocPath),
               t.name ?? 'gbrain',
-              { url: receipt.url },
+              { url: recordFor(receipt, t.host).url },
             );
           } catch (e) {
             throw new Error(`opencode config unreadable: ${e instanceof Error ? e.message : String(e)}`);
@@ -2179,7 +2185,7 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
           d.log(`opencode entry '${t.name}' already gone — counted as removed.`); // [F2]
         } else if (kind !== 'ours-same-source') {
           d.log(
-            `opencode entry '${t.name}' does not match this receipt's url (${receipt.url}) — owned by another ` +
+            `opencode entry '${t.name}' does not match this receipt's url (${recordFor(receipt, t.host).url}) — owned by another ` +
               'install; skipping, cleared from the receipt.',
           );
         } else {
@@ -2188,7 +2194,7 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
           const ocLock = resolve(ocDir) === resolve(rmCfgDir) ? null : await acquireBootstrapLock(ocDir);
           let r: ReturnType<typeof removeOpencodeMcpEntry>;
           try {
-            r = removeOpencodeMcpEntry(ocPath, t.name ?? 'gbrain', { url: receipt.url });
+            r = removeOpencodeMcpEntry(ocPath, t.name ?? 'gbrain', { url: recordFor(receipt, t.host).url });
           } finally {
             ocLock?.release();
           }
@@ -2375,11 +2381,11 @@ export async function statusHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
         if (info.found && info.url === receipt.url) {
           token = parseClaudeMcpGetBearer(out);
           if (token) tokenSource = 'claude registration';
-        } else if (info.found && info.url) {
+        } else if (info.found && info.url && info.url !== recordFor(receipt, 'claude-code').url) {
           claudeLiveError =
-            `registration now points at ${info.url}, not ${receipt.url} — owned by another install; ` +
+            `registration now points at ${info.url}, not ${recordFor(receipt, 'claude-code').url} — owned by another install; ` +
             're-run `gbrain bootstrap harness --force` to reclaim, or --remove';
-        } else if (info.found) {
+        } else if (info.found && !info.url) {
           // No URL line: a stdio (or other non-HTTP) launch. Only a same-scope
           // entry is a replacement; a project-scope one merely shadows ours
           // from that cwd, which re-running the harness cannot undo.
@@ -2442,8 +2448,9 @@ export async function statusHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
   if (health.ok && Object.keys(receipt.harness_tokens ?? {}).length > 1) {
     for (const target of receipt.targets.filter(t => t.kind === 'mcp')) {
       try {
-        const bearer = await hostBearer(target, receipt.url, d);
-        const result = bearer ? await d.probeIdentity(receipt.url, bearer) : null;
+        const { url } = recordFor(receipt, target.host);
+        const bearer = await hostBearer(target, url, d);
+        const result = bearer ? await d.probeIdentity(url, bearer) : null;
         harnessTokenStatus.push({ host: target.host, verified: !!result && (result.ok || result.reason === 'tool_error') });
       } catch { harnessTokenStatus.push({ host: target.host, verified: false }); }
     }

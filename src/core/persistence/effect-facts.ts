@@ -20,6 +20,7 @@ import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
 import { probeDerivedCoverageSchemaSql, readDurableFactsOfferStateSql } from '../engine-sql/derived-coverage.ts';
 import { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } from '../facts/durable-coverage.ts';
+import { writerPaidCallsOffNow } from '../paid-calls-off.ts';
 import type { PersistenceEffect } from './effect-model.ts';
 import type { WriteRequest } from './model.ts';
 
@@ -162,6 +163,7 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
       throw error;
     }
+    if (await writerPaidCallsOffNow(engine, async () => row)) return { skipped: 'paid_calls_off' } as const;
   } else if (typeof data.page_id === 'number' && Number(snapshot.page.id) !== data.page_id) return { skipped: 'superseded' } as const;
   return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
 }
@@ -187,6 +189,7 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
     if (!current || current.state !== 'running' || current.execution_token !== effect.execution_token) return;
     const snapshot = effect.data.slug ? await tx.readPageSnapshot(effect.data.slug, { sourceId: effect.source_id }) : null;
     if (!snapshot || snapshot.page.id !== effect.data.page_id || snapshot.revision !== effect.revision) skipped ??= 'superseded';
+    if (!skipped && await writerPaidCallsOffNow(tx, async () => row)) skipped = 'paid_calls_off';
     if (!(await isFactsExtractionEnabled(tx))) skipped ??= 'extraction_disabled';
     if (skipped) {
       if (skipped === 'extraction_disabled' && effect.data.page_id != null && effect.revision) {

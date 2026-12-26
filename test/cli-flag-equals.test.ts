@@ -428,6 +428,7 @@ describe('#7619 split rules', () => {
       'src/core/persistence/hosted-repo.ts': 'git child argv',
       'src/core/persistence/sync-freshness.ts': 'git child argv',
       'src/core/persistence/sync-origin-evidence.ts': 'git child argv',
+      'src/core/persistence/sync-undone-rename.ts': 'git child argv',
       'src/core/persistence/topology-filesystem.ts': 'git child argv',
       'src/core/persistence/worktree-refresh.ts': 'git child argv',
       'src/core/reason-trailers.ts': 'git child argv (the reason scan and its notice fix)',
@@ -726,7 +727,7 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
 
   test('OWN_EQUALS_PARSERS and the = option parsers match in both directions', () => {
     const OWNERS: Record<string, string | null> = {
-      'src/commands/company-brain-connect.ts': 'sources connect', 'src/commands/company-brain-inspect.ts': 'sources inspect', 'src/commands/creds.ts': 'creds set',
+      'src/commands/company-brain-connect.ts': 'sources connect', 'src/commands/company-brain-inspect.ts': 'sources inspect', 'src/commands/creds.ts': 'creds set', 'src/commands/custody.ts': 'custody',
       'src/commands/eval-longmemeval.ts': 'eval longmemeval', 'src/commands/git.ts': 'git', 'src/commands/persistence-admin.ts': 'auth local-writer',
       'src/commands/repair.ts': 'repair', 'src/commands/schema-add-type.ts': 'schema add-type', 'src/commands/skillpack/harness.ts': 'skillpack remove',
       'src/commands/source-reconcile.ts': 'sources reconcile', 'src/commands/sources-reset-upstream.ts': 'sources reset-upstream',
@@ -738,7 +739,7 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
       'src/commands/sources-lifecycle-args.ts': null,
     };
     const PARSER_OF: Record<string, string> = {
-      append: 'src/cli/commands/append.ts', 'auth local-writer': 'src/commands/persistence-admin.ts', 'creds set': 'src/commands/creds.ts', 'creds status': 'src/commands/creds.ts', 'eval longmemeval': 'src/commands/eval-longmemeval.ts',
+      append: 'src/cli/commands/append.ts', 'auth local-writer': 'src/commands/persistence-admin.ts', 'creds set': 'src/commands/creds.ts', 'creds status': 'src/commands/creds.ts', custody: 'src/commands/custody.ts', 'eval longmemeval': 'src/commands/eval-longmemeval.ts',
       git: 'src/commands/git.ts', 'google attachments': 'src/commands/google-attachments.ts', 'migrate embeddings': 'src/core/embedding-migration-cli.ts', 'retrieval-upgrade': 'src/core/embedding-migration-cli.ts',
       repair: 'src/commands/repair.ts', 'schema add-type': 'src/commands/schema-add-type.ts', 'skillpack remove': 'src/commands/skillpack/harness.ts',
       'sources connect': 'src/commands/company-brain-connect.ts', 'sources inspect': 'src/commands/company-brain-inspect.ts',

@@ -432,6 +432,11 @@ imports the newer commits (a sync at a narrower selection keeps the marker). Unt
 `sync.admission=classify_only` it reads `admission_paused`, never up to
 date.
 
+An update that changes how files are read makes sync read unchanged files
+again. A pass does that after its checkpoint, so new commits never wait for it:
+`convergence.reread` counts the files the newest pass read again (`done`) and
+left to later syncs (`left`). `gbrain sync --full` reads them all in one run.
+
 | Status `reason` | `state` | What it means | `next` |
 |---|---|---|---|
 | `pass_unfinished` | resumable | The newest pass is open or stopped at a deadline, or it checkpointed a commit older than `HEAD` while other writers kept committing (`convergence.stamped_behind`). | The plain sync (`resume_argv`); safe to loop. |

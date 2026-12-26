@@ -249,6 +249,17 @@ export function edgePairHash(a: string, b: string): string {
   return createHash('sha256').update([a, b].sort().join(':')).digest('hex').slice(0, 32);
 }
 
+/** Refresh link_relationships for every temporal edge touching any of `pageIds`. */
+export async function refreshRelationshipsForPages(exec: RawExec, pageIds: readonly number[]): Promise<void> {
+  const maybeConfig = exec as Partial<Pick<BrainEngine, 'getConfig' | 'listConfigKeys'>>;
+  if (typeof maybeConfig.getConfig === 'function' && typeof maybeConfig.listConfigKeys === 'function') {
+    const { primeRelationSemantics } = await import('./link-semantics-pack.ts');
+    await primeRelationSemantics(maybeConfig);
+  }
+  const keys = await relationshipKeysForPages(exec, pageIds);
+  if (keys.length) await refreshRelationships(exec, keys);
+}
+
 /** Relationship keys with any evidence touching these pages (as endpoint or origin). */
 export async function relationshipKeysForPages(exec: RawExec, pageIds: readonly number[]): Promise<RelationshipKey[]> {
   const ids = [...new Set(pageIds.map(Number).filter(Number.isSafeInteger))];

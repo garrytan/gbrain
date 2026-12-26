@@ -10,7 +10,8 @@
 import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { configDir } from '../../../core/config.ts';
-import { purgeMirrorPath, readPurgeMirror } from '../../../core/belief/purge-mirror.ts';
+import { PURGE_LAST_FILE, purgeMirrorPath, readPurgeMirror, readPurgeRecord } from '../../../core/belief/purge-mirror.ts';
+import { readOwedReplay } from '../../../core/belief/purge-gate.ts';
 import { checkError, doctorVerify } from '../check-fix.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
@@ -22,8 +23,9 @@ const REQUEST_CAP = 10_000;
 const DOCS = 'docs/guides/memory-boundaries.md#purge-mirror';
 
 export async function checkPurgeMirror(engine: BrainEngine, home = configDir()): Promise<Check> {
-  let rows: string[];
+  let rows: string[], owed: Awaited<ReturnType<typeof readOwedReplay>>;
   try {
+    owed = await readOwedReplay(engine, home);
     rows = (await engine.executeRaw<{ request: string }>(`SELECT DISTINCT request FROM (
         SELECT request_id::text AS request FROM page_purges WHERE request_id IS NOT NULL AND purged_at > now() - make_interval(days => $1)
         UNION SELECT request_id::text FROM fact_purges WHERE request_id IS NOT NULL AND purged_at > now() - make_interval(days => $1)
@@ -32,15 +34,21 @@ export async function checkPurgeMirror(engine: BrainEngine, home = configDir()):
   } catch (error) {
     return checkError(NAME, 'read the recent purge tombstones', error);
   }
+  if (owed) return { name: NAME, status: 'warn', details: { path: purgeMirrorPath(home), unapplied: owed.purges },
+    message: `This brain was restored from a backup, and purges made after that backup are not applied to it. ${owed.why} What they removed may be back, and new purges are refused until they are applied.`,
+    fix: { argv: owed.argv, consent: [], actor: 'agent', requires_exclusive: false, verify: doctorVerify(NAME), docs: DOCS, why: 'Shows which purges would be applied, without changing anything. Ask the user, then run it again with --apply.' } };
   const capped = rows.length > REQUEST_CAP;
   const requests = capped ? rows.slice(0, REQUEST_CAP) : rows;
-  const path = purgeMirrorPath(home);
-  if (!requests.length) return { name: NAME, status: 'ok', message: `No purge in the last ${WINDOW_DAYS} days to check against the purge mirror at ${path}.`, details: { path, recent: 0, missing: 0 } };
+  const path = purgeMirrorPath(home), record = readPurgeRecord(path);
+  const uncounted: Check | null = record.last === undefined && record.lines.some(line => line.kind === 'intent') ? { name: NAME, status: 'warn', details: { path, uncounted: true },
+    message: `${PURGE_LAST_FILE} is missing beside the purge mirror at ${path}, so a restore could not tell whether the mirror holds every purge, and would close every source of the restored brain until you decide.`,
+    fix: { argv: ['gbrain', 'post-upgrade'], consent: [], actor: 'agent', requires_exclusive: false, verify: doctorVerify(NAME), docs: DOCS, why: 'Writes the missing file from this brain\'s own record of its purges. The next purge or backup does it too.' } } : null;
+  if (!requests.length) return uncounted ?? { name: NAME, status: 'ok', message: `No purge in the last ${WINDOW_DAYS} days to check against the purge mirror at ${path}.`, details: { path, recent: 0, missing: 0 } };
   const lines = readPurgeMirror(path);
   const mirrored = new Set((lines ?? []).filter(line => line.kind === 'intent').map(line => line.request));
   const missing = requests.filter(request => !mirrored.has(request)).length;
   const details = { path, recent: requests.length, missing, window_days: WINDOW_DAYS, readable: lines !== null, ...(capped ? { capped: true } : {}) };
-  if (!missing && !capped) return { name: NAME, status: 'ok', message: `The purge mirror at ${path} holds all ${requests.length} purge(s) of the last ${WINDOW_DAYS} days, so a restore from an older backup replays them.`, details };
+  if (!missing && !capped) return uncounted ?? { name: NAME, status: 'ok', message: `The purge mirror at ${path} holds all ${requests.length} purge(s) of the last ${WINDOW_DAYS} days, so a restore from an older backup replays them.`, details };
   if (!missing) {
     return {
       name: NAME, status: 'warn', fix_unavailable_reason: 'no_safe_automatic_fix',

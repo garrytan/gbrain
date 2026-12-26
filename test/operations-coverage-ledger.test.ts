@@ -246,6 +246,7 @@ const LEDGER: Record<string, string> = {
   household_add: 'test/household-ops.test.ts',
   at_risk: 'test/household-team-at-risk.test.ts',
   correct: 'test/correct-rules-c2.test.ts',
+  save_scoped_correction: 'test/scoped-correction-owner-save-part2.serial.test.ts',
   correct_explain: 'test/memory-moment/scoped-corrections-shadow.test.ts',
   household_mark: 'test/household-ops.test.ts',
   household_replace: 'test/household-remote.test.ts',

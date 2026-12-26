@@ -1,6 +1,6 @@
 /**
  * #13323: after `gbrain reinit-pglite` moved an unreadable brain aside: the folders and steps it names bring the notes back
- * without putting a brain or its config into Git, and the printed rollback restores the old brain. See reinit-pglite-sources.
+ * without putting a brain or its config into Git, and the printed rollback restores the old brain. See reinit-pglite-unreadable.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';

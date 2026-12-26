@@ -27,6 +27,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
 import { loadConfigFileOnly } from '../config.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
@@ -240,7 +241,8 @@ export type PageRow = ReflexPageRow;
  * Resolve candidates to a pointer block. Returns null when nothing resolves
  * (so the caller injects nothing). Never throws for data reasons — each arm is
  * independently guarded so a pre-v110 brain (no page_aliases) still gets the
- * title/slug arm.
+ * title/slug arm. Reads in the engine's scope whatever scope the caller is in: outside it, a brain that has held an
+ * owner-only source hides every page (access/owner-only.ts).
  */
 export async function resolveEntitiesToPointers(
   engine: BrainEngine,
@@ -248,7 +250,15 @@ export async function resolveEntitiesToPointers(
   candidates: EntityCandidate[],
   opts: ResolvePointersOpts = {},
 ): Promise<PointerBlock | null> {
-  if (!candidates.length) return null;
+  return candidates.length ? withEngineScope(engine, () => resolveInScope(engine, sourceId, candidates, opts)) : null;
+}
+
+async function resolveInScope(
+  engine: BrainEngine,
+  sourceId: string,
+  candidates: EntityCandidate[],
+  opts: ResolvePointersOpts,
+): Promise<PointerBlock | null> {
   const maxPointers = opts.maxPointers ?? DEFAULT_MAX_POINTERS;
   const priorLc = (opts.priorContextText ?? '').toLowerCase();
 
@@ -578,6 +588,20 @@ export async function resolveEntitiesToPointers(
     ...trust.get(pageKey({ source_id: s.source_id, slug: s.slug })),
   }));
   return { pointers, text: renderPointerBlock(pointers) };
+}
+
+/** The pointers of pages already known by slug, through the same scope, privacy filter, trust gate and synopsis as above; a page left out may not be shown now. */
+export async function resolveKnownPages(engine: BrainEngine, sourceId: string, slugs: readonly string[], opts: Pick<ResolvePointersOpts, 'eligibility'> = {}): Promise<PointerBlock | null> {
+  return withEngineScope(engine, () => knownPagesInScope(engine, sourceId, slugs, opts));
+}
+
+async function knownPagesInScope(engine: BrainEngine, sourceId: string, slugs: readonly string[], opts: Pick<ResolvePointersOpts, 'eligibility'>): Promise<PointerBlock | null> {
+  const rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: 'floor' }, { kind: 'slugs', slugs });
+  const trust = await gatePointerCandidates(engine, rows, opts);
+  const shown = rows.filter((r) => trust.has(pageKey(r)));
+  if (!shown.length) return null;
+  const overlaid = await overlaidBoundedRows(engine, shown, { excludePrivate: true });
+  return { text: '', pointers: shown.map((r, i) => ({ display: r.title, slug: r.slug, source_id: r.source_id, synopsis: safeSynopsis(overlaid[i]!), arm: 'slug-suffix', confidence: ARM_CONFIDENCE['slug-suffix'], ...trust.get(pageKey(r)) })) };
 }
 
 /**

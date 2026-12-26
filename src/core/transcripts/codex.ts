@@ -21,9 +21,10 @@
  * text only (lossy by design).
  */
 
-import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type {
@@ -33,9 +34,9 @@ import type {
   TranscriptAdapter,
   TranscriptMessage,
 } from './types.ts';
-import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
+import { utcTimestamp } from './types.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
-import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
+import { jsonlLines, observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /**
  * Head window kept when a rollout exceeds the parse budget. Only needs to
@@ -73,6 +74,18 @@ export const CODEX_SPEC_TARGET: HostSpecTarget = {
     'turn_context, compacted: all skipped. Unknown fields tolerated.',
 };
 
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const RESUMED_ROLLOUT_RE = new RegExp(`-(${UUID})_(${UUID})\\.jsonl$`, 'i');
+
+/**
+ * #12714: a resumed thread goes on in a new rollout, `rollout-<ts>-<thread id>_<rollout id>.jsonl`, whose session_meta
+ * keeps the thread id and which holds only the turns after the resume. Null for every other rollout name.
+ */
+export function resumedCodexRollout(path: string): { threadId: string; rolloutId: string } | null {
+  const m = RESUMED_ROLLOUT_RE.exec(path);
+  return m && m[1]!.toLowerCase() !== m[2]!.toLowerCase() ? { threadId: m[1]!, rolloutId: m[2]! } : null;
+}
+
 function textFromBlocks(content: unknown, blockType: string): string {
   if (!Array.isArray(content)) return '';
   const parts: string[] = [];
@@ -86,11 +99,12 @@ function textFromBlocks(content: unknown, blockType: string): string {
 
 /**
  * #5163: a rollout written across the 0.152 -> 0.153 change can record one
- * typed turn as both `user_message` and `item_completed` UserMessage. The
- * second copy is the same text with no assistant turn between them.
+ * typed turn as both `user_message` and `item_completed` UserMessage, one
+ * right after the other. Only that counts as a copy: the same text in the same
+ * shape, or with any record between the two, was typed again.
  */
-export function isRepeatedCodexUserTurn(previous: { role: string; text: string } | undefined, text: string): boolean {
-  return previous?.role === 'user' && previous.text === text;
+export function isRepeatedCodexUserTurn(previous: CodexUserLine | null, line: CodexUserLine): boolean {
+  return previous !== null && previous.shape !== line.shape && previous.message.text === line.message.text;
 }
 
 /**
@@ -190,9 +204,11 @@ export function isCodexGuardianReviewPayload(payload: Record<string, unknown>): 
   return false;
 }
 
+export type CodexUserLine = Extract<CodexLineResult, { kind: 'user' }>;
+
 export type CodexLineResult =
   | { kind: 'session'; sessionId?: string; cwd?: string; startedAt?: string; cliVersion?: string; modelProvider?: string; subagent?: true; guardianReview?: true; source?: string }
-  | { kind: 'user'; message: TranscriptMessage }
+  | { kind: 'user'; message: TranscriptMessage; shape: 'user_message' | 'item_completed' }
   | { kind: 'assistant'; message: TranscriptMessage }
   | { kind: 'tool_call'; name: string; input: unknown }
   | { kind: 'boundary' }
@@ -242,7 +258,7 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
   if (e.type === 'compacted') return { kind: 'boundary' };
   if (e.type === 'event_msg' && payload.type === 'user_message') {
     const text = typeof payload.message === 'string' ? payload.message.trim() : '';
-    return text ? { kind: 'user', message: { role: 'user', timestamp: lineTs, text } } : { kind: 'skip' };
+    return text ? { kind: 'user', shape: payload.type, message: { role: 'user', timestamp: lineTs, text } } : { kind: 'skip' };
   }
   if (e.type === 'event_msg' && payload.type === 'item_completed') {
     // #5163: codex >= 0.153 records the typed turn only as an item_completed
@@ -251,7 +267,7 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
     const item = (typeof payload.item === 'object' && payload.item !== null ? payload.item : {}) as Record<string, unknown>;
     if (item.type !== 'UserMessage') return { kind: 'skip' };
     const text = textFromBlocks(item.content, 'text');
-    return text ? { kind: 'user', message: { role: 'user', timestamp: lineTs, text } } : { kind: 'skip' };
+    return text ? { kind: 'user', shape: payload.type, message: { role: 'user', timestamp: lineTs, text } } : { kind: 'skip' };
   }
   if (e.type === 'response_item' && payload.type === 'message' && payload.role === 'assistant') {
     const text = textFromBlocks(payload.content, 'output_text');
@@ -266,6 +282,16 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
   // reasoning, *_output rows, injected user/developer response_items,
   // telemetry events: skipped by design.
   return { kind: 'skip' };
+}
+
+/** The lines of the head window, then of everything from tailStart on. What lies between is only checked for library text. */
+function* headAndTailLines(path: string, head: number, tailStart: number, library: LibraryMarkTracker): Generator<string, void> {
+  let line = '';
+  for (line of jsonlLines(path, 0, head)) yield line;
+  // The join is a line boundary neither side owns; both partials fail
+  // JSON.parse and land in skippedLines, which is the honest accounting.
+  observeSkippedRange(path, Math.max(0, head - Buffer.byteLength(line)), tailStart, library); // from the line the head window cut
+  yield* jsonlLines(path, tailStart);
 }
 
 export const codexAdapter: TranscriptAdapter = {
@@ -290,52 +316,24 @@ export const codexAdapter: TranscriptAdapter = {
   },
 
   async *parse(path: string, opts: ParseSessionsOpts = {}): AsyncGenerator<ParsedSession, FileDiagnostics> {
-    const budget = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_JSONL_HARD_CAP));
+    // Read in pieces, so without an explicit maxBytes the size of a rollout has no limit.
+    const budget = opts.maxBytes === undefined ? Infinity : Math.max(1, Math.floor(opts.maxBytes));
     const size = statSync(path).size;
     const library = new LibraryMarkTracker();
-    let raw: string;
-    let bytesRead: number;
-    let truncated = false;
-    let headLines = -1;
-    let skippedFrom = 0;
-    let skippedTo = 0;
-    if (size <= budget) {
-      raw = readFileSync(path, 'utf8');
-      bytesRead = size;
-    } else {
+    const truncated = size > budget;
+    const bytesRead = Math.min(size, budget);
+    let lines = jsonlLines(path);
+    if (truncated) {
       // Bounded degrade rather than rejecting the file: the read stays within
-      // budget, but a huge rollout still contributes its session.
-      //
-      // NOTE: this is NOT "what the claude-code adapter does". That adapter's
-      // import path (parseClaudeSessionFile) throws over cap like the others;
-      // only the hook lane's parseTranscript tail-reads. Oversized *claude*
-      // sessions still contribute nothing — this adapter is the first to
-      // degrade, which is a deliberate divergence, not parity.
+      // budget, but a huge rollout still contributes its session. (An explicit
+      // cap makes the claude-code adapter throw instead.)
       //
       // HEAD + TAIL, not tail alone: `session_meta` — session_id, cwd,
       // cli_version, provenance — is the FIRST record of a rollout (verified:
       // line 0, byte 0). A pure tail read imports the newest turns with no
       // identity, so the head window is what keeps the session attributable.
-      truncated = true;
       const head = Math.min(CODEX_HEAD_WINDOW_BYTES, Math.floor(budget / 4));
-      const tail = budget - head;
-      const fd = openSync(path, 'r');
-      try {
-        const hbuf = Buffer.alloc(head);
-        const hn = readSync(fd, hbuf, 0, head, 0);
-        const tbuf = Buffer.alloc(tail);
-        const tn = readSync(fd, tbuf, 0, tail, size - tail);
-        // The join is a line boundary neither side owns; both partials fail
-        // JSON.parse and land in skippedLines, which is the honest accounting.
-        const headText = hbuf.subarray(0, hn).toString('utf8');
-        headLines = headText.split('\n').length;
-        skippedFrom = hbuf.subarray(0, hn).lastIndexOf(0x0a) + 1; // re-read the line the head window cut
-        skippedTo = size - tail;
-        raw = headText + '\n' + tbuf.subarray(0, tn).toString('utf8');
-        bytesRead = hn + tn;
-      } finally {
-        closeSync(fd);
-      }
+      lines = headAndTailLines(path, head, size - (budget - head), library);
     }
     let skippedLines = 0;
     let sessionId = '';
@@ -345,12 +343,15 @@ export const codexAdapter: TranscriptAdapter = {
     let guardianReview = false;
     let interactive = false;
     const messages: TranscriptMessage[] = [];
+    const repeatedIds: string[] = [];
+    let previousUser: CodexUserLine | null = null;
     let rawMeta: Record<string, unknown> | undefined;
 
-    for (const [i, line] of raw.split('\n').entries()) {
-      if (i === headLines) observeSkippedRange(path, skippedFrom, skippedTo, library);
+    for (const line of lines) {
       const t = line.trim();
       if (!t) continue;
+      const lineBefore = previousUser;
+      previousUser = null;
       let entry: unknown;
       try {
         entry = JSON.parse(t);
@@ -390,8 +391,13 @@ export const codexAdapter: TranscriptAdapter = {
         };
         continue;
       }
-      if (mapped.kind === 'user' && isRepeatedCodexUserTurn(messages.at(-1), mapped.message.text)) continue;
+      if (mapped.kind === 'user' && isRepeatedCodexUserTurn(lineBefore, mapped)) {
+        // A bounded read whose cut lay between the two copies saved this one. The archive has to know that it is still here.
+        repeatedIds.push(archiveMessageId(mapped.message));
+        continue;
+      }
       if (mapped.kind === 'user' || mapped.kind === 'assistant') {
+        if (mapped.kind === 'user') previousUser = mapped;
         messages.push(library.keep(mapped.message));
         continue;
       }
@@ -405,16 +411,19 @@ export const codexAdapter: TranscriptAdapter = {
     if (messages.length > 0) {
       sessions = 1;
       const sid = sessionId || basename(path, '.jsonl');
+      const resumed = resumedCodexRollout(path);
       yield {
         meta: {
           harness: 'codex',
           sessionId: sid,
+          ...(resumed?.threadId.toLowerCase() === sid.toLowerCase() ? { segmentId: resumed.rolloutId } : {}),
           cwd,
           startedAt: startedAt || messages[0].timestamp || undefined,
           raw: rawMeta ?? { session_id: sid, source_path: path },
           ...(interactive ? { ownerBasis: 'session_user' as const } : {}),
         },
         messages,
+        ...(repeatedIds.length ? { filteredMessageIds: repeatedIds } : {}),
       };
     }
     return {

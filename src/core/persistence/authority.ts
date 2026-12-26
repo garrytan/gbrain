@@ -17,6 +17,7 @@ import { ownerSpeaksForItself, sameAttestedActor } from '../access/member-facts.
 import { perCallWriteSource, storedPerCallWriteSource } from '../access/attest-sources.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
 import { requireOauthClientColumns } from '../engine-sql/oauth-clients.ts';
+import { paidCallsAreOff, paidCallsOffHere } from '../paid-calls-off.ts';
 
 function deny(message: string): never { throw new OperationError('permission_denied', message, 'Inspect the current writer registration and source/operation grants.'); }
 function strings(value: unknown): value is string[] { return Array.isArray(value) && value.every(v => typeof v === 'string'); }
@@ -41,6 +42,8 @@ function liveDelegation(row: Record<string, unknown>, jobId: unknown): readonly 
 }
 /** GST-2091: the page writes the brain owner's own credential may make to a private page it reads. */
 const OWNER_PRIVATE_WRITES = new Set(['put_page', 'capture', 'edit_page', 'append_page']);
+/** The writes whose page would be embedded and read for facts right after they are saved. */
+const SAVES_PAGE_TEXT = new Set([...OWNER_PRIVATE_WRITES, 'put_pages']);
 function skillWrite(operation: string): boolean {
   return ['put_skill', 'delete_skill', 'adopt_skillpack'].includes(canonicalSkillOperation(operation));
 }
@@ -69,7 +72,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   // GST-359 C1: an attested call stores its actor (never the bare one-member audience), so publication re-resolves the link.
   const actingFor: WriteAuthority['actingFor'] = access?.actor ? { ...access.actor } : access?.audience?.length ? [...access.audience] : undefined;
   const a: WriteAuthority = {
-    ...(ctx.agentLabel ? { agentLabel: ctx.agentLabel } : {}),
+    ...(ctx.agentLabel ? { agentLabel: ctx.agentLabel } : {}), ...(paidCallsAreOff() && (!SAVES_PAGE_TEXT.has(operation) || paidCallsOffHere()) ? { paidCallsOff: true } : {}),
     version: 1, principal, remote: ctx.remote !== false, sourceId, sourceIncarnation,
     // GBRA-231: a channel audience (anything but one member) never relaxes privacy, so its ceiling hides private pages.
     excludePrivate: (actingFor !== undefined && currentCallerAccess().hidePrivate) || await excludesPrivateWritesAtAdmission(ctx.engine, ctx.remote !== false),
@@ -77,6 +80,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
     // GST-363: a stdio server started with --stdio-member stamps that member, so preparation and publication re-resolve
     // the same member (live) instead of whatever config mcp.stdio_member names then.
     ...(principal.kind === 'local_stdio' && ctx.stdioMember !== undefined ? { stdioMember: ctx.stdioMember } : {}),
+    ...(ctx.remote === false && (operation === 'add_link' || operation === 'remove_link') ? { enforcedMember: ctx.enforcedWriteMember ?? null } : {}),
     ...(access?.actor && ctx.attestedOp ? { attestedOp: ctx.attestedOp } : {}),
     ...(perCallWriteSource(ctx, sourceId, slug) ? { attestedSource: sourceId } : {}),
     autoLinkTrusted: ctx.remote === false || ctx.viaSubagent === true && !ctx.auth && !!ctx.allowedSlugPrefixes?.length,

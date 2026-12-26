@@ -60,6 +60,7 @@ import { StreamedFileContent } from './large-file.ts';
 import { pageDatabaseOnlyPublication, pageFix, pageRefusal, preparePageMutation, prepareFileTarget, snapshotLedger } from './page-prepare.ts';
 import { submitPageMutation } from './page-mutations.ts';
 import { stagedUploadText } from './page-upload.ts';
+import { assertSplicedTablesKeepTheirKind } from './hidden-text.ts';
 import { isWriteRequestId } from './types.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
@@ -445,7 +446,11 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
       const bytes = Buffer.from(separatorFor(tail) + text, 'utf8');
       const at = region === 'truth' ? page.truthBytes : page.bodyBytes;
       mentionRange = region === 'truth' ? { start: at, end: at + bytes.length, sha256: sha256Hex(bytes) } : undefined;
-      return { replacements: [{ start: at, end: at, bytes }], appendTo: region, outcome: { appended_bytes: bytes.length, region } };
+      const replacements = [{ start: at, end: at, bytes }];
+      // Only a code fence in the text, or text joined to the page's last line, can change what code the page's tables sit in.
+      const joined = tail.bytes.length > 0 && tail.bytes[tail.bytes.length - 1] !== 0x0a && !separatorFor(tail);
+      if (remote && (joined || /```|~~~/.test(text))) await assertSplicedTablesKeepTheirKind(engine, row, stored.page, replacements);
+      return { replacements, appendTo: region, outcome: { appended_bytes: bytes.length, region } };
     } });
     if (prepared) {
       if (mentionRange) prepared.mentionRange = mentionRange;

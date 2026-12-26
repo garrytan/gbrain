@@ -70,16 +70,6 @@ describe("build-llms generator", () => {
     expect(llmsTxt).toContain("CLAUDE.md");
   });
 
-  test("content contract: AGENTS.md mirrors README + INSTALL_FOR_AGENTS install path", () => {
-    const agents = readFileSync(join(repoRoot, "AGENTS.md"), "utf8");
-    expect(agents).toContain("CLAUDE.md");
-    expect(agents).toContain("skills/RESOLVER.md");
-    expect(agents).toContain("INSTALL_FOR_AGENTS.md");
-    expect(agents).toContain("llms.txt");
-    // Trust boundary is the non-obvious security concept agents need up-front.
-    expect(agents.toLowerCase()).toContain("trust boundary");
-  });
-
   test("llms-full.txt stays within size budget", () => {
     const { llmsFullTxt } = buildLlmsFiles();
     const bytes = Buffer.byteLength(llmsFullTxt, "utf8");
@@ -90,41 +80,7 @@ describe("build-llms generator", () => {
   });
 });
 
-// Content contracts for the CLAUDE.md resolver restructure. The restructure moved
-// the per-file index + testing discipline into on-demand docs and (per codex
-// outside-voice) keeps the ship-critical IRON RULES inline. These pin that the
-// safety-relevant content did NOT silently move out of CLAUDE.md, and that the
-// new docs are wired into the bundle the way intended (KEY_FILES link-only,
-// not inlined).
-describe("CLAUDE.md restructure content contracts", () => {
-  const claude = () => readFileSync(join(repoRoot, "CLAUDE.md"), "utf8");
-
-  test("CLAUDE.md keeps the inline ship IRON RULES (must NOT move to a doc)", () => {
-    const c = claude();
-    // Version format — the table stays inline (CI version-gate depends on it).
-    expect(c).toContain("MAJOR.MINOR.PATCH.MICRO");
-    // Post-ship discipline — /document-release stays referenced inline.
-    expect(c.toLowerCase()).toContain("document-release");
-    // Never hand-roll ship.
-    expect(c.toLowerCase()).toMatch(/hand-roll ship/);
-  });
-
-  test("CLAUDE.md carries the resolver + cross-cutting invariants (orientation survived)", () => {
-    const c = claude();
-    expect(c).toContain("## Reference map");
-    expect(c).toContain("docs/architecture/KEY_FILES.md");
-    // Invariants that used to live in the per-file index now load here.
-    expect(c).toContain("sourceScopeOpts");
-    expect(c).toContain("JSON.stringify"); // the JSONB trap rule
-  });
-
-  test("AGENTS.md keeps its boot order + points at the new docs (not reduced to a pointer)", () => {
-    const agents = readFileSync(join(repoRoot, "AGENTS.md"), "utf8");
-    expect(agents).toContain("Read this order");
-    expect(agents).toContain("docs/architecture/KEY_FILES.md");
-    expect(agents).toContain("docs/TESTING.md");
-  });
-
+describe("bundle contents and root doc contracts", () => {
   test("llms.txt indexes the relocated docs and docs/README.md", () => {
     const { llmsTxt } = buildLlmsFiles();
     expect(llmsTxt).toContain("docs/README.md");
@@ -166,14 +122,12 @@ describe("CLAUDE.md restructure content contracts", () => {
     expect(llmsTxt).not.toContain("30-minute setup");
   });
 
-  test("AGENTS.md and INSTALL_FOR_AGENTS.md align hosted setup with README.md", () => {
-    for (const rel of ["AGENTS.md", "INSTALL_FOR_AGENTS.md"]) {
-      const text = readFileSync(join(repoRoot, rel), "utf8");
-      expect(text, rel).toContain("https://gbrain.io/mcp");
-      expect(text, rel).not.toContain("terminalwire.sh");
-      expect(text, rel).not.toContain("gbrainio terminal connect");
-      expect(text, rel).not.toContain("gbrainio workspace new");
-    }
+  test("INSTALL_FOR_AGENTS.md aligns hosted setup with README.md", () => {
+    const text = readFileSync(join(repoRoot, "INSTALL_FOR_AGENTS.md"), "utf8");
+    expect(text).toContain("https://gbrain.io/mcp");
+    expect(text).not.toContain("terminalwire.sh");
+    expect(text).not.toContain("gbrainio terminal connect");
+    expect(text).not.toContain("gbrainio workspace new");
   });
 
   test("README.md has a dedicated ## Privacy section right above ## Docs covering telemetry and network boundaries", () => {

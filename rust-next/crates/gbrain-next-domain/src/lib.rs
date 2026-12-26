@@ -6,10 +6,10 @@ pub mod access;
 pub mod completeness;
 pub mod counters;
 pub mod errors;
+pub mod inert;
 pub mod memory;
 pub mod primitives;
 pub mod protocol;
-pub mod redact;
 pub mod schema;
 pub mod vectors;
 
@@ -27,6 +27,7 @@ pub use counters::{NativeCounters, NativeCountersSnapshot};
 pub use errors::{
     AgentErrorMapping, ErrorClass, KernelError, OwnerUnavailableReason, SideEffects, TimeoutReason,
 };
+pub use inert::inert_text;
 pub use memory::{
     AliasResolution, AliasTable, FINGERPRINT_PUNCTUATION, FactRecord, FactWithdrawal,
     MICROS_PER_DAY, RecencyDecayConfig, check_withdrawal_fence, compare_timestamp_tie_bytes,
@@ -47,7 +48,6 @@ pub use protocol::{
     FactEvaluationResult, KernelCommand, KernelResponse, ResponseMeta, SCHEMA_FORMAT_VERSION,
     SalienceEntry, SuccessEnvelope, WireEnvelope,
 };
-pub use redact::{inert_text, redact_secrets_and_urls};
 pub use schema::{
     EXPECTED_SCHEMA_FINGERPRINT_FNV1A, WireContractSchema, canonical_wire_schema_json,
     canonicalize_json, fnv1a_64, fnv1a_64_hex, wire_schema_fingerprint,

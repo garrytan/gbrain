@@ -39,7 +39,8 @@ import { withPageTierKept } from '../trust/fence-append.ts';
 import { pageFencesNormalized } from '../fence-repair/report.ts';
 import { declaredWriteTrust, derivedWriteTrust, readDerivationDeclaration, readTaintInputs, recordTaintEdges } from '../trust/taint.ts';
 import { derivationWriteTrust, newHoldingPageFrontmatter } from '../trust/page-write.ts';
-import { minTrust, type TaintInput, type WriteTrust } from '../trust/tier.ts';
+import { guessKeepsFact, minTrust, storedTrustTier, type TaintInput, type WriteTrust } from '../trust/tier.ts';
+import { recordContestedFact, supersessionGuarded } from '../trust/supersede-handlers.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite, recordFlaggedRow, type GatedRowDecision } from '../write-gate-store.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
@@ -280,7 +281,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const maximum = await engine.maxFenceRowNum(row.source_id, row.slug);
   const rows = [fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts);
   let nextRow = Math.max(maximum, ...rows.map(fact => fact.rowNum)) + 1;
-  const entries: Array<typeof facts[number] & { duplicateId: number | null; originalDuplicate?: true; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; gate?: GatedRowDecision }> = [];
+  const entries: Array<typeof facts[number] & { duplicateId: number | null; originalDuplicate?: true; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; kept?: FactCandidate; gate?: GatedRowDecision }> = [];
   const seen = new Map<string, number[]>();
   // #5575 B3: a new row passes the write gate at the extraction's declared tier (ENG-18) before it reaches the fence;
   // held rows are recorded at publication, rejected rows are counted and skipped.
@@ -313,8 +314,12 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       : await checkManagedOriginalDuplicate(engine, row, fact, originalSubject, { canReadPrivate: canReadPrivatePrepare, dedupVetoMode, onVeto: () => { dedupVetoed++; }, restrictedCache, lockKeys });
     const shadow = decision.candidate || originalDuplicateId !== null ? null : await samePageRewording(engine, row.source_id, fact, dedupEmbedding(fact), { vetoMode: dedupVetoMode });
     if (shadow) { wouldDedupSamePage++; warnSamePageShadow(fact.source_session ?? null, shadow.id, shadow.score); }
-    const supersedes = p.supersede === true && decision.status === 'superseded' ? decision.candidate! : undefined;
-    if (decision.candidate && !supersedes) { entries.push({ fact, originalSubject, duplicateId: decision.candidate.id }); continue; }
+    const replaced = p.supersede === true && decision.status === 'superseded' ? decision.candidate! : undefined;
+    // As for remember: a fact taken from less trusted text ends no more trusted one, and a guess ends nothing the user said.
+    const kept = replaced && taint && (supersessionGuarded(taint.trust.tier, replaced.trust_tier)
+      || guessKeepsFact(taint.trust.origin?.content_origin, replaced.write_origin)) ? replaced : undefined;
+    const supersedes = kept ? undefined : replaced;
+    if (decision.candidate && !replaced) { entries.push({ fact, originalSubject, duplicateId: decision.candidate.id }); continue; }
     if (originalDuplicateId !== null) { entries.push({ fact, originalSubject, duplicateId: originalDuplicateId, originalDuplicate: true }); continue; }
     const gate = taint ? decideFactWrite(fact, { sourceId: row.source_id, slug: row.slug, pageId: row.page_id, payload: { ...fact, embedding: null },
       input: derivedGateInput(taint.trust, row.id), cfg: gateCfg! }) : undefined;
@@ -340,7 +345,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       refuseUnparsedRewrite(fenced, row.slug, row.source_id, () =>
         fence.strike(struck.rowNum, rowNum ?? null, until ? formatFenceDate(until) : undefined));
     }
-    entries.push({ fact: filed, originalSubject, duplicateId: null, rowNum, supersedes, gate });
+    entries.push({ fact: filed, originalSubject, duplicateId: null, rowNum, supersedes, kept, gate });
   }
   const next = refuseUnparsedRewrite(fenced, row.slug, row.source_id, () => fence.page());
   const struckOnly = connectorPage && (next.compiled_truth !== fenced.compiled_truth || next.timeline !== fenced.timeline);
@@ -391,7 +396,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
         const current = await decideSingleFact(tx, row.source_id, entry.fact, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode });
         const currentMatchId = current.candidate?.id
           ?? await checkManagedOriginalDuplicate(tx, row, entry.fact, entry.originalSubject, { canReadPrivate: canReadPrivateValidate, dedupVetoMode: validateVetoMode });
-        if (currentMatchId !== (entry.duplicateId ?? entry.supersedes?.id ?? null)) throw factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
+        if (currentMatchId !== (entry.duplicateId ?? entry.supersedes?.id ?? entry.kept?.id ?? null)) throw factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
           `A matching fact in source ${row.source_id} was added or retired before publication, so the deduplication decision for ${row.slug} is stale and none of these facts were published.`);
       }
       await page?.validate?.(tx);
@@ -415,6 +420,8 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
         inserted++;
         if (taint) await recordTaintEdges(tx, { table: 'facts', id: ids[ids.length - 1], sourceId: row.source_id }, taint.inputs);
         if (entry.gate) await recordFlaggedRow(tx, entry.gate, { table: 'facts', id: ids[ids.length - 1], sourceId: row.source_id });
+        if (entry.kept && taint) await recordContestedFact(tx, { sourceId: row.source_id, oldId: Number(entry.kept.id), oldTier: storedTrustTier(entry.kept.trust_tier),
+          newId: Number(ids[ids.length - 1]), newTier: taint.trust.tier, guard: 'derived_fact' });
         if (entry.supersedes) {
           await tx.executeRaw('UPDATE facts SET expired_at=COALESCE(expired_at,now()),superseded_by=$3,valid_until=COALESCE($4::timestamptz,valid_until) WHERE id=$1 AND source_id=$2',
             [entry.supersedes.id, row.source_id, ids[ids.length - 1], supersededValidUntil(entry.supersedes, entry.fact.valid_from ?? null)]);

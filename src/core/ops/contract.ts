@@ -609,6 +609,11 @@ export interface OperationContext {
    */
   stdioMember?: string;
   /**
+   * The member a local CLI write was checked for (GBRAIN_ENFORCED_MEMBER). Set only by src/cli/main.ts after
+   * checkEnforcedWrite; trust stays local. add_link and remove_link store it (WriteAuthority.enforcedMember).
+   */
+  enforcedWriteMember?: string;
+  /**
    * GBRA-504: the guest attribution channels a remote call carried (the X-Gbrain-Guest header, request-level
    * _meta.guest), set by dispatch from the transport; never from tool arguments. Read only for a write to a guest
    * source (guests/admission.ts), and stored nowhere for any other write.
@@ -688,6 +693,12 @@ export interface OperationContext {
    * tokens from comments.)
    */
   deferEmbeds?: boolean;
+  /**
+   * #13989: refuse a write while a refresh holds the checkout, also with `persistence.refresh_barrier` on, which would accept
+   * it and refuse it for good after its wait limit. Set for a dream synthesis child only, which keeps its paid answer and
+   * sends the write again after the refresh.
+   */
+  refuseDuringRefresh?: boolean;
   /**
    * #5232: how long a coordinated write waits for its commit before returning
    * `write_pending` with its receipt. Unset keeps the agent default (5 s);

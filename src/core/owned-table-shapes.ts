@@ -4,7 +4,7 @@
  * upgrade stopped midway on the first statement that compared the wrong type, naming neither table nor column.
  * Before the schema blob replays (engine-sql/bootstrap.ts) and before a migration run (migrate.ts), every table here
  * that already exists must have every column gbrain has given it since it first created the table (v32 for OAuth,
- * v360 for reference libraries), with the same type. Otherwise schema setup refuses with `foreign_table` and changes
+ * v360 for reference libraries, v362 for kept copies of deleted pages), with the same type. Otherwise schema setup refuses with `foreign_table` and changes
  * nothing: the table is another application's data, so moving it is the user's decision.
  */
 import { opError, type OperationError } from './ops/contract.ts';
@@ -24,6 +24,13 @@ const OWNED_TABLE_COLUMNS: Record<string, ReadonlyArray<readonly [column: string
     ['code_hash', 'text'], ['client_id', 'text'], ['scopes', 'text[]'], ['code_challenge', 'text'],
     ['code_challenge_method', 'text'], ['redirect_uri', 'text'], ['state', 'text'], ['resource', 'text'],
     ['expires_at', 'bigint'], ['created_at', 'timestamp with time zone'],
+  ],
+  kept_pages: [
+    ['id', 'bigint'], ['source_id', 'text'], ['slug', 'text'], ['page_id', 'bigint'], ['deleted_at', 'timestamp with time zone'],
+    ['kept_at', 'timestamp with time zone'], ['closed', 'boolean'], ['limited', 'boolean'], ['restored_at', 'timestamp with time zone'],
+  ],
+  kept_page_rows: [
+    ['id', 'bigint'], ['kept_id', 'bigint'], ['tbl', 'text'], ['data', 'jsonb'],
   ],
   libraries: [
     ['library_id', 'text'], ['library_slug', 'text'], ['title', 'text'], ['backend', 'text'], ['endpoint', 'text'],

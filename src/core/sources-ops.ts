@@ -987,6 +987,8 @@ export async function listSources(
 export interface RemoveResult {
   id: string;
   pages_deleted: number;
+  /** Kept copies of deleted pages that go with the source. Only the owner knows of them, so a remote caller never gets this. */
+  kept_copies_deleted?: number;
   clone_removed: boolean;
   clone_path: string | null;
   /** #7646: why a gbrain-managed clone was left on disk (`relative_path`: its stored path names no fixed directory). */
@@ -1038,6 +1040,8 @@ export async function removeSource(
   }
 
   const pageCount = await countAllPages(engine, opts.id);
+  const keptCount = await (await import('./persistence/kept-pages.ts')).countKeptPages(engine, opts.id);
+  const keptCopies = keptCount > 0 && opts.remote === false ? { kept_copies_deleted: keptCount } : {};
   const ownedFiles = await (await import('./owned-folder/remove.ts')).previewOwnedRemoval(engine, opts.id);
   const episodeEnrollments = await inspectSourceEpisodeEnrollments(engine, opts.id);
 
@@ -1045,6 +1049,7 @@ export async function removeSource(
     return {
       id: opts.id,
       pages_deleted: pageCount,
+      ...keptCopies,
       clone_removed: false,
       clone_path: src.local_path,
       ...(ownedFiles ? { owned_files: ownedFiles } : {}),
@@ -1064,10 +1069,12 @@ export async function removeSource(
     throw episodeEnrolledError(opts.id, episodeEnrollments, { operation: 'remove' });
   }
 
-  if (pageCount > 0 && !opts.confirmDestructive && !opts.yes) {
+  // A remote caller is always asked: being asked only for some sources without pages would tell it that they hold kept copies.
+  if ((pageCount > 0 || keptCount > 0 || opts.remote === true) && !opts.confirmDestructive && !opts.yes) {
+    const holds = [...(pageCount > 0 ? [`${pageCount} pages`] : []), ...(keptCopies.kept_copies_deleted ? [`${keptCount} kept copies of deleted pages`] : [])].join(' and ');
     throw new SourceOpError(
       'protected_id',
-      `Refusing to remove source "${opts.id}" with ${pageCount} pages without --confirm-destructive or --yes.`,
+      `Refusing to remove source "${opts.id}"${holds ? ` with ${holds}` : ''} without --confirm-destructive or --yes.`,
     );
   }
 
@@ -1144,6 +1151,7 @@ export async function removeSource(
   return {
     id: opts.id,
     pages_deleted: pageCount,
+    ...keptCopies,
     clone_removed: cloneRemoved,
     clone_path: src.local_path,
     ...(ownedFiles ? { owned_files: ownedFiles } : {}),

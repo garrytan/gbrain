@@ -112,9 +112,9 @@ export interface CorpusWindowRun {
    * #6786 `unavailable`: the extractor answered a non-terminal skip (no
    * servable model); nothing was recorded for that window. #6785 `backoff` /
    * `dead_lettered`: the next window failed after its model call before and
-   * waits out its retry delay, or reached CORPUS_WINDOW_FAILURE_CAP.
+   * waits out its retry delay, or reached CORPUS_WINDOW_FAILURE_CAP. `switched_off`: `switchedOff` stopped the next window.
    */
-  status: 'complete' | 'partial' | 'aborted' | 'contended' | 'changed' | 'source_changed' | 'unavailable' | 'backoff' | 'dead_lettered';
+  status: 'complete' | 'partial' | 'aborted' | 'contended' | 'changed' | 'source_changed' | 'unavailable' | 'backoff' | 'dead_lettered' | 'switched_off';
   windowsDone: number;
   windowsRemaining: number;
   /** Cumulative across every sweep that worked on this file. */
@@ -277,8 +277,9 @@ export function resumePoint(turns: CorpusTurn[], progress: CorpusProgress | null
   let turn = 0;
   while (turn < turns.length && done.has(turns[turn].sha256)) turn++;
   const cont = progress.continuation;
-  const offset = cont && turn < turns.length && turns[turn].sha256 === cont.turn_sha256
-    ? Math.min(cont.stripped_offset, turns[turn].body.length)
+  // #13619: an offset past the turn's end is not this turn's, so the turn is read again instead of counted as read.
+  const offset = cont && turn < turns.length && turns[turn].sha256 === cont.turn_sha256 && cont.stripped_offset <= turns[turn].body.length
+    ? cont.stripped_offset
     : 0;
   return { turn, offset };
 }
@@ -735,6 +736,8 @@ export async function runCorpusWindows(opts: {
   maxWindows: number;
   extract: (text: string) => Promise<PipelineResult>;
   overBudget: () => boolean;
+  /** Asked before each paid window: extraction was turned off since the run began (#13619). */
+  switchedOff?: () => Promise<boolean>;
   signal: AbortSignal;
   /** #6268: the file's resolved source; binds on the first run, refuses a resume under another. */
   source?: CorpusProgressSource;
@@ -788,6 +791,7 @@ export async function runCorpusWindows(opts: {
         if (opts.overBudget() || signal.aborted) { status = 'aborted'; break; }
         const gate = await failureGate(failure, key, incarnation, opts.failures);
         if (gate !== 'run') { status = gate; break; }
+        if (await opts.switchedOff?.()) { status = 'switched_off'; break; }
         const text = win.text;
         if (opts.attempted) opts.attempted.count++;
         const attempt = await extractUnderFailureCount({ full, record: failure, key, incarnation, fingerprint, nowMs: clock, signal }, () => opts.extract(text));
@@ -873,6 +877,20 @@ export async function runCorpusWindows(opts: {
     ...(shadowStrippedBytes > 0 ? { shadowStrippedBytes } : {}),
   };
 }
+
+/** The file's next window alone, for a compact that reads inline; the sweep reads the rest (#13619). */
+export async function runNextCorpusWindow(full: string, opts: Omit<Parameters<typeof runCorpusWindows>[0], 'full' | 'fileStat' | 'raw' | 'maxWindows'>): Promise<CorpusWindowRun> {
+  return runCorpusWindows({ ...opts, full, fileStat: corpusFileStat(await stat(full)), raw: await readFile(full, 'utf-8'), maxWindows: 1 });
+}
+
+/**
+ * Why a run that read no window left the file waiting. #6786: no servable model is not an outcome. #13277: a page that
+ * refused its facts, or a failed read, is counted and retried; the file is never marked as read.
+ */
+export const UNREAD_WINDOW_REASONS: Partial<Record<CorpusWindowRun['status'], string>> = {
+  aborted: 'aborted', unavailable: 'extract_skipped_chat_unavailable', backoff: 'facts_refused', dead_lettered: 'facts_refused',
+  contended: 'claimed_elsewhere', source_changed: 'corpus_source_changed', switched_off: 'extraction_disabled',
+};
 
 /**
  * The sweep's candidate list: files without a final `.ingested` (#6786: a

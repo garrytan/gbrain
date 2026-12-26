@@ -214,7 +214,7 @@ export type FactsBackstopResult =
       mode: 'queue';
       enqueued: boolean;
       queueDepth: number;
-      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | `eligibility_failed:${string}`;
+      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | 'superseded' | `eligibility_failed:${string}`;
     }
   | {
       mode: 'inline';
@@ -499,6 +499,8 @@ export async function runFactsBackstop(
           const { isSegmentedPage } = await import('../page-body/page-shape.ts');
           const seg = isSegmentedPage(pageRow.page);
           const liveCompiledTruth = seg ? null : pageRow.page.compiled_truth;
+          // #13122: a sync read this text from the stored page. Whoever stored another since decides whether that one is read.
+          if (ctx.durable && liveCompiledTruth !== null && computeExtractableContentHash(liveCompiledTruth) !== computeExtractableContentHash(parsedPage.compiled_truth)) return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'superseded' };
           if (liveCompiledTruth !== null) liveBodyForHash = liveCompiledTruth;
           offered = offeredText(liveCompiledTruth === null ? { bodyGeneration: pageRow.bodyGeneration } : { extractableHash: computeExtractableContentHash(liveCompiledTruth) });
           const marked = await markFactsPending(ctx.engine, {
@@ -603,6 +605,7 @@ export async function runFactsBackstop(
       remote: ctx.remote === true,
       sessionId: ctx.sessionId ?? null,
       policyHash: queuePolicyHash,
+      storedText: ctx.durable ? queuedExtractableHash : null,
     });
     if (pendingRes.skipReason) {
       return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: pendingRes.skipReason };
@@ -619,6 +622,8 @@ export async function runFactsBackstop(
     // The extraction outlives the sync that queued it, so it must not inherit that sync's checkout lock.
     const enqueued = outsideSourceFilesystem(() => queue.enqueue(async (signal) => {
       try {
+        // It can wait behind other work: the switch, and who may read the page, are read again when it starts.
+        if (!await isFactsExtractionEnabled(ctx.engine)) return;
         await runInProcessQueuedExtractionWithCoverage(ctx.engine, {
           unmanaged: pendingRes.unmanaged,
           slug: parsedPage.slug,
@@ -631,7 +636,8 @@ export async function runFactsBackstop(
           matchesSnapshot: (snap) => queuedExtractableHash === null
             ? isSegmentedPage(snap.page)
             : (!isSegmentedPage(snap.page) && computeExtractableContentHash(snap.page.compiled_truth) === queuedExtractableHash),
-          execute: (hooks) => runPipeline(parsedPage, { ...ctx, ...hooks }, signal),
+          execute: async (hooks, live) => runPipeline(live ? { ...parsedPage, frontmatter: live.frontmatter ?? {} } : parsedPage, { ...ctx, ...hooks,
+            ...(live && await tightenToStoredPage(ctx.engine, ctx.sourceId, 'world', live) === 'private' ? { visibility: 'private' as const } : {}) }, signal),
         });
       } catch (err) {
         const { writeFactsAbsorbFailure } = await import('./absorb-log.ts');

@@ -100,7 +100,7 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     Number((await engine.putPage(slug, { type, title: slug, compiled_truth: `${slug} body.` }, { sourceId: source })).id);
 
   /** A source with an old page, the page it became, and two pages that stay. */
-  async function pair(): Promise<Ids & { now: number; nowSlug: string; move: () => Promise<void>; purge: () => Promise<void> }> {
+  async function pair(): Promise<Ids & { now: number; nowSlug: string; move: () => Promise<unknown>; purge: () => Promise<void> }> {
     const source = `mv-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     await rows("INSERT INTO sources (id, name, config) VALUES ($1, $1, '{}')", [source]);
     const ids = { source, oldSlug: 'people/old-example', nowSlug: 'people/new-example', peer: await put(source, 'people/peer-example'), old: await put(source, 'people/old-example'),

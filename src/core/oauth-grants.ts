@@ -14,6 +14,9 @@ import { clientHoldsAuthorization, GrantError, recordFirstConsentInTransaction }
 
 export type OAuthTransaction = <T>(fn: (sql: SqlQuery) => Promise<T>) => Promise<T>;
 type ClientRow = Record<string, unknown>;
+/** Every access token this server issues starts with it; access_tokens keys are `gbrain_` and hex, so they never do. */
+export const OAUTH_ACCESS_TOKEN_PREFIX = 'gbrain_at_';
+
 export function oauthPgArray(values: string[]): string {
   return `{${values.map(s => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(',')}}`;
 }
@@ -502,7 +505,7 @@ export class OAuthGrants {
           VALUES (${hashToken(token)}, ${type}, ${clientId}, ${oauthPgArray(scopes)}, ${expiresAt}, ${resource?.toString() ?? null}, to_timestamp(${now}), ${grant})`
       : sql`INSERT INTO oauth_tokens (token_hash, token_type, client_id, scopes, expires_at, resource, created_at)
           VALUES (${hashToken(token)}, ${type}, ${clientId}, ${oauthPgArray(scopes)}, ${expiresAt}, ${resource?.toString() ?? null}, to_timestamp(${now}))`;
-    const access = generateToken('gbrain_at_');
+    const access = generateToken(OAUTH_ACCESS_TOKEN_PREFIX);
     await insert(access, 'access', now + ttl);
     const result: OAuthTokens = { access_token: access, token_type: 'bearer', expires_in: ttl, scope: scopes.join(' ') };
     if (refresh) {

@@ -31,6 +31,7 @@ import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { resolveSearchDateBounds } from '../search/date-bounds.ts';
 import { normalizeStrictUtcTimestamp, resolvePartialUtcBound, resolveTighterUpperBound, type UtcDateBound } from '../link-validity.ts';
+import { readRenamedPage } from '../engine-sql/old-slug-facts.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
@@ -53,9 +54,12 @@ export interface EntityResolveOpts {
   minTrust?: TrustTier;
   suppressFlagged?: boolean;
   liveReadPolicy?: boolean;
+  /** #13121: whether a renamed page's current slug may answer for its old one. A refused one is treated as no record. */
+  acceptRename?: (slug: string) => boolean;
 }
 
 interface NormalizedResolveCtx {
+  acceptRename?: (slug: string) => boolean;
   beforeDate?: string;
   beforeDateInclusive?: boolean;
   excludePrivate: boolean;
@@ -110,6 +114,7 @@ function normalizeResolveOpts(opts?: EntityResolveOpts, defaultForCaller = true)
     minTrust,
     suppressFlagged,
     liveReadPolicy,
+    acceptRename: opts?.acceptRename,
     hasPolicy: Boolean(beforeDate || excludePrivate || minTrust || suppressFlagged || liveReadPolicy),
   };
 }
@@ -170,6 +175,11 @@ async function selectLiveSlugs(
 /** A markdown file name without a folder. Left in a reference only when no page is that file's (referenceText). */
 const MARKDOWN_FILE = /^[^\s/]+\.mdx?$/i;
 
+/** A markdown path or file name without its leading `./` and extension; null for any other reference. */
+function markdownBase(trimmed: string): string | null {
+  return /^(?:\S*[^/\s])\.mdx?$/i.test(trimmed) ? trimmed.replace(/^(?:\.?\/)+/, '').replace(/\.mdx?$/i, '') : null;
+}
+
 /**
  * A reference as resolution reads it: trimmed, and a markdown file name with no whitespace
  * (`people/alice-example.md`, `alice-example.mdx`) names the page its file holds (#12452).
@@ -181,10 +191,9 @@ const MARKDOWN_FILE = /^[^\s/]+\.mdx?$/i;
  */
 async function referenceText(engine: BrainEngine, source_id: string, raw: string, ctx: NormalizedResolveCtx): Promise<string> {
   const trimmed = raw.trim();
-  if (!/^(?:\S*[^/\s])\.mdx?$/i.test(trimmed)) return trimmed;
+  const base = markdownBase(trimmed);
+  if (base === null || base.includes('/')) return base ?? trimmed;
   const file = trimmed.replace(/^(?:\.?\/)+/, '');
-  const base = file.replace(/\.mdx?$/i, '');
-  if (base.includes('/')) return base;
   const spelled = normalizeSlug(base);
   const inDirs = (name: string) => name.includes('-') ? NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${name}`) : [];
   for (const own of [[base, ...inDirs(spelled)], inDirs(fallbackSlugify(base) ?? '')]) {
@@ -212,7 +221,8 @@ function matchToken(raw: string): string {
  *      it next, before any other page's alias, and so does (#6925) a
  *      slug-shaped organization reference's one live page under another
  *      organization directory (`companies/x` → `orgs/x`). Then an
- *      unambiguous alias.
+ *      unambiguous alias. A slug a page was renamed or merged away from
+ *      (#13121) resolves to that page before any of these.
  *   2. Resolve a bare name only when prefix expansion finds one candidate,
  *      or one candidate whose title is exactly that name.
  *   3. For multi-token input, take a fuzzy candidate within the source only
@@ -244,6 +254,10 @@ export async function resolveEntitySlug(
     const exact = await tryExactSlug(engine, source_id, slugForm, ctx);
     if (exact) return exact.retired ? (await followRetirementWithCtx(engine, source_id, exact.slug, ctx))?.slug ?? fallbackSlugify(trimmed) : exact.slug;
   }
+
+  // 1.1. A renamed page's old slug names that page (#13121).
+  const renamed = await followSlugAliasWithCtx(engine, source_id, trimmed, ctx);
+  if (renamed) return renamed.slug;
 
   // 1.25. Exact own name: a live page whose slug basename IS the mention wins
   //       over another page's alias — "Jordan Lee-Example" is
@@ -348,6 +362,23 @@ async function tryOrgDirVariant(engine: BrainEngine, source_id: string, raw: str
   const rows = await selectLiveSlugs(engine, source_id, variants, ctx);
   const live = await canonicalPages(engine, source_id, rows.map(r => r.slug), ctx.retirementPrivacy, ctx);
   return live.length === 1 ? live[0].slug : null;
+}
+
+/**
+ * #13121: the live page a path-shaped slug was renamed or merged into, when no other page ever had that slug (readRenamedPage).
+ * A live page that holds the slug now wins, also when the reference spells it in another case, and one the caller may
+ * not read hides the record: the slug names that page, not the one that left it. Null for a bare name, a slug with no
+ * record, a page gone or outside the caller's read policy, and a renamed page that names another page as its
+ * replacement: facts under the old slug would then be read as, or filed on, a page that never had it.
+ */
+async function followSlugAliasWithCtx(engine: BrainEngine, source_id: string, trimmed: string, ctx: NormalizedResolveCtx): Promise<{ slug: string; type: string | null } | null> {
+  if (!trimmed.includes('/')) return null;
+  const slug = storedSlugForm(trimmed);
+  const held = await engine.heldTargetPageLive(source_id, slug);
+  const target = held ? slug : await readRenamedPage(engine, source_id, slug);
+  if (!target) return null;
+  const [page] = await canonicalPages(engine, source_id, [target], ctx.retirementPrivacy, ctx);
+  return page && (held || page.slug === target && (!ctx.acceptRename || ctx.acceptRename(page.slug))) ? page : null;
 }
 
 const NAME_NOISE_TOKENS = new Set(['the', 'inc', 'llc', 'ltd', 'co', 'corp', 'corporation', 'plc', 'gmbh']);
@@ -747,6 +778,9 @@ export async function resolveEntitySlugWithSource(
     }
   }
 
+  const renamed = await followSlugAliasWithCtx(engine, source_id, trimmed, ctx);
+  if (renamed) return { slug: renamed.slug, source: 'alias_exact' };
+
   const basenames = await findExactBasenameCandidates(engine, source_id, trimmed, ctx);
   if (basenames.length === 1) return { slug: basenames[0].slug, source: 'fuzzy_match' };
 
@@ -771,6 +805,17 @@ export async function resolveEntitySlugWithSource(
 
   const accented = await accentedSlugFallback(engine, source_id, trimmed, ctx);
   return accented ? { slug: accented, source: 'fallback_slugify' } : fallbackResult(trimmed);
+}
+
+/**
+ * `resolveEntitySlugWithSource` for a caller that may not read private pages (#13121): the slug it gave stands when a page
+ * holds it, and any other page answers only if the caller may read it, so a page it may not read is never named.
+ */
+export async function resolveEntityForCaller(engine: BrainEngine, source_id: string, raw: string, opts: Pick<EntityResolveOpts, 'excludePrivate' | 'acceptRename'>): Promise<ResolveResult | null> {
+  const page = await resolveEntitySlugWithSource(engine, source_id, raw, { acceptRename: opts.acceptRename });
+  const path = markdownBase(raw.trim());
+  return !opts.excludePrivate || page?.slug === exactSlugForm(path?.includes('/') ? path : raw.trim()) ? page
+    : resolveEntitySlugWithSource(engine, source_id, raw, { ...opts, forCaller: true });
 }
 
 function fallbackResult(trimmed: string): ResolveResult | null {
@@ -840,6 +885,8 @@ export async function resolveStrictEntityReference(
     const exact = await pick(await live([exactSlugForm(trimmed)]), 'exact_page');
     if (exact) return exact;
   }
+  const renamed = await followSlugAliasWithCtx(engine, source_id, trimmed, ctx);
+  if (renamed) return await isEntity(renamed) ? { slug: renamed.slug, arm: 'alias_exact' } : { slug: null, miss: 'not_entity' };
   const token = matchToken(trimmed);
   // #12451: a one-word name matches a page's whole basename only when the caller explicitly named the entity;
   // inferred subjects keep the multi-word rule so bare prose words never attach to a page.

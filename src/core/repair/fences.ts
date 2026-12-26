@@ -65,7 +65,7 @@ import type { OwnerRefusal } from '../persistence/owner-refusal.ts';
 import { repairBusy, repairBusyMessage } from '../persistence/repair-busy.ts';
 import { analyzeFences, attemptCandidate, runTier3, tier3Estimate, tier3Memo, type AnalyzeOpts, type FenceAnalysis } from '../fence-repair/repair-tiers.ts';
 import type { FenceFix, FenceIssue, FencePage, FenceReason, FenceTier, GateLetter } from '../fence-repair/types.ts';
-import { lineDiff } from './frontmatter.ts';
+import { lineDiff } from '../brain-writer.ts';
 import type { RepairHandler, RepairItem, RepairItemOutcome, RepairListing, RepairPlan, RepairPlanOptions, RepairResult, RepairScope } from './core.ts';
 import { rotate, rotationAfter, rotationBrain, rotationKeyOf, saveRotation } from './rotation.ts';
 
