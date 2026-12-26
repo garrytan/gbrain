@@ -532,7 +532,7 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
         argv: ['gbrain', 'reindex-code', ...args.filter(a => a !== '--yes' && a !== '-y')],
         preview_argv: ['gbrain', 'reindex-code', ...args.filter(a => a !== '--yes' && a !== '-y' && a !== '--json'), '--dry-run', '--json'],
         est_usd: costUsd,
-        args: args,
+        args,
       }, { json, env: engineConsentEnv(engine) });
       if (!auth) return;
       if (auth.via === 'tokenmax' && json) {

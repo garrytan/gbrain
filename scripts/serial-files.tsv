@@ -567,3 +567,4 @@ test/whoknows-clear-matches.serial.test.ts	global-state	global-state: configures
 test/stop-approved-run.serial.test.ts	global-state	global-state: spawns a real gbrain CLI child that opens one on-disk PGLite brain in a temp GBRAIN_HOME, then signals it and counts the calls a slow HTTP listener in this process receives; the timing needs the machine to itself
 test/keep-ignored-files.serial.test.ts	global-state	global-state: replaces console.error and the process-wide CLI exit verdict around a real gbrain upgrade of a clone; restored in finally
 test/hook-long-sessions.serial.test.ts	R1	R1: the hooks read GBRAIN_HOME, GBRAIN_SOURCE and the database variables from process.env, and the chat transport override is process-wide
+test/typed-cost-cap-13605.serial.test.ts	R2	R2: mock.module(../src/core/skillopt/orchestrator.ts) replaces modules for every file in the process
