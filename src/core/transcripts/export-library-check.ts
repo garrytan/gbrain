@@ -83,7 +83,7 @@ function groupIn(groups: Map<string, Group>, key: string): Group {
  * Looks for a gbrain read in a Claude export whose result can't be followed: missing, not text, claimed by two tools,
  * without a tool name, or in one message with a person's words, which can then be what the tool returned.
  */
-export function unclearClaudeReads(rows: readonly ExportRow[]): UnclearReads | undefined {
+export function unclearClaudeReads(rows: readonly ExportRow[], messageText: (row: ExportRow) => string): UnclearReads | undefined {
   const groups = new Map<string, Group>();
   const namesById = new Map<string, Set<string>>();
   const keyOf = (p: ToolPart) => (p.id ? `id:${p.id}` : `name:${p.name}`);
@@ -111,7 +111,7 @@ export function unclearClaudeReads(rows: readonly ExportRow[]): UnclearReads | u
       const shown = shownText(isRec(r.payload) && 'content' in r.payload ? r.payload.content : r.payload);
       if (names.size === 0 || (reader && names.size > 1) || (read && shown === null)) unclear = true;
     }
-    if (row.sender === 'human' && holdsRead && typeof row.text === 'string' && row.text.trim()) unclear = true;
+    if (row.sender === 'human' && holdsRead && messageText(row)) unclear = true;
     const blocks = Array.isArray(row.content) ? row.content.filter(isRec) : [];
     const steps = blocks.filter((b) => /tool_?(?:use|result)$/.test(String(b.type)));
     if (steps.some((b) => /use$/.test(String(b.type)) && !(typeof b.name === 'string' && b.name))) unclear = true;
