@@ -49,15 +49,15 @@ fn broken<T>(why: &str) -> Result<T> {
 pub fn as_read(claim: &str) -> Option<String> {
     let read = tables::shown(&written(claim))
         .replace("\\|", "|")
-        .replace('\0', "")
         .trim()
         .to_owned();
     let is_struck = read.len() > 4 && read.starts_with("~~") && read.ends_with("~~");
     (!is_struck).then_some(read)
 }
-/// So that it stays one cell in one line, and no marker.
+/// So that it stays one cell in one line, and no marker. The store takes every NUL out of a file, which could make one.
 fn written(text: &str) -> String {
     let mut out = text
+        .replace('\0', "")
         .replace('|', "\\|")
         .replace("\r\n", "<br>")
         .replace(['\r', '\n'], "<br>");
@@ -106,19 +106,26 @@ fn number(row: &Row) -> u64 {
     row.number().unwrap_or(0)
 }
 
-/// The page's table, if every line in it is understood. A change of any other could lose rows. Between the --- lines there is none, as for the store.
-fn table(file: &str) -> Result<Option<tables::Table>> {
+/// The facts tables that the store finds. Between the --- lines there is none.
+fn tables_of(file: &str) -> Result<Vec<tables::Table>> {
     let from = body(file);
     let text = &file[from..];
     let mut all =
         tables::read(text, &without_code(text, true), &FACTS).or_else(|why| broken(&why))?;
-    let Some(mut table) = all.pop() else {
+    for table in &mut all {
+        let places = [&mut table.header, &mut table.all].into_iter();
+        for at in places.chain(table.rows.iter_mut().map(|r| &mut r.line)) {
+            *at = at.start + from..at.end + from;
+        }
+    }
+    Ok(all)
+}
+/// The page's table, if every line in it is understood. A change of any other could lose rows.
+fn table(file: &str) -> Result<Option<tables::Table>> {
+    let mut all = tables_of(file)?;
+    let Some(table) = all.pop() else {
         return Ok(None);
     };
-    let places = [&mut table.header, &mut table.all].into_iter();
-    for at in places.chain(table.rows.iter_mut().map(|r| &mut r.line)) {
-        *at = at.start + from..at.end + from;
-    }
     if !all.is_empty() {
         return broken("it is there more than once");
     }
@@ -280,10 +287,12 @@ pub fn with_fact(file: &str, new: &Fact) -> Result<(String, u64)> {
         ..new.clone()
     };
     let at = end_of_rows(&table);
+    // The marker below may be in the line of the last row.
+    let end = if file[..at].ends_with('\n') { "" } else { nl };
     if new.entity.is_empty() || table.columns.contains(&"entity") {
         return Ok((
             format!(
-                "{}{}{}",
+                "{}{end}{}{}",
                 &file[..at],
                 row(&table.columns, &new, nl),
                 &file[at..]
@@ -300,7 +309,7 @@ pub fn with_fact(file: &str, new: &Fact) -> Result<(String, u64)> {
     let (above, rows) = (&file[..table.header.start], &file[table.header.end..at]);
     Ok((
         format!(
-            "{above}{}{rows}{}{}",
+            "{above}{}{rows}{end}{}{}",
             header(FACTS.columns, nl),
             row(FACTS.columns, &new, nl),
             &file[at..]
@@ -386,7 +395,11 @@ fn closed(file: &str) -> Option<Range<usize>> {
         return None;
     }
     let is_empty = |line: &&str| line.trim().is_empty();
-    let Range { mut start, mut end } = around(file)?;
+    // An example in code is none of it, unless nobody can say what is one.
+    let Range { mut start, mut end } = match tables_of(file) {
+        Ok(all) => all.first()?.all.start..all.last()?.all.end,
+        Err(_) => around(file)?,
+    };
     end += file[end..]
         .split_inclusive('\n')
         .take_while(is_empty)
@@ -879,6 +892,12 @@ mod tests {
         let last = format!(
             "{begin}\n| # | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim |\n| 1 | fact | 1.0 | private | low | | | | | secret\\|\n| 2 | fact | 1.0 | world | low | | | | superseded by #1\\| | open\\|\n{end}\n"
         );
+        let glued = format!(
+            "{begin}\n{head}| 1 | open | fact | 1.0 | world | low | | | | |\n| 2 | secret | fact | 1.0 | private | low | | | | |{end}\n"
+        );
+        let hidden_only =
+            format!("{begin}\n{head}| 1 | secret | fact | 1.0 | private | low | | | | |\n{end}\n");
+        let example = format!("```\n{begin}\n| example |\n{end}\n```\ntext\n");
         let parts = [
             &other,
             &other,
@@ -925,6 +944,26 @@ mod tests {
             "| 6 | open | fact | 1.0 | world | low | | | a |\u{a0}\n",
             &last,
             &last,
+            &glued,
+            &glued,
+            &hidden_only,
+            &hidden_only,
+            &example,
+        ];
+        let words = [
+            "added",
+            "a\\|",
+            "a\\",
+            "`",
+            "```",
+            "~~",
+            "a\0b",
+            "a<br>\r\nb",
+            "&amp;",
+            "<!--- gbrain\0:facts:end -->",
+            "<!--- gbrain:facts:begin -->",
+            "gbrain:\0facts:end",
+            "superseded by #1",
         ];
         let mut seed = 7_u64;
         let mut any = |below: usize| {
@@ -940,7 +979,7 @@ mod tests {
                 facts.count() + t.private.len()
             })
         };
-        let (mut kept, mut had, mut struck_out) = (0, 0, 0);
+        let (mut kept, mut had, mut struck_out, mut twins) = (0, 0, 0, 0);
         for _ in 0..ROUNDS {
             // From a few parts at a time, so that the same ones meet often.
             let few: Vec<&str> = (0..5)
@@ -972,14 +1011,51 @@ mod tests {
                 facts.into_iter().map(|f| row(f.0)).collect()
             };
             let clean = as_the_store(&old);
-            if let Ok((file, n)) = with_fact(&clean, &fact("added"))
+            // The same page without the hidden rows, and without a table that has no others.
+            let is_whole = table(&clean).is_ok();
+            let mut twin = clean.clone().into_owned();
+            if let Ok(Some(t)) = table(&clean) {
+                if t.rows.iter().all(is_private) {
+                    twin.replace_range(t.all, "");
+                } else {
+                    for row in t.rows.iter().rev().filter(|r| is_private(r)) {
+                        let end = clean[row.line.clone()].trim_end_matches('\n').len();
+                        let is_last = end == row.line.len();
+                        let line = if is_last {
+                            row.line.clone()
+                        } else {
+                            row.line.start..row.line.start + end + 1
+                        };
+                        twin.replace_range(line, "");
+                    }
+                }
+            }
+            // What code is, may change with a table that goes.
+            let is_twin = is_whole
+                && table(&twin).is_ok_and(|t| t.is_none_or(|t| !t.rows.iter().any(is_private)));
+            let texts = |file: &str| file.matches("text\n").count();
+            if is_whole {
+                assert_eq!(texts(&seen), texts(&clean), "{old:?}\n=> {seen:?}");
+            }
+            let one = Fact {
+                source: words[any(words.len())].into(),
+                ..fact(&as_read(words[any(words.len())]).unwrap())
+            };
+            let added = one.claim.clone();
+            let why = format!("x | y{}", words[any(words.len())]);
+            if is_twin {
+                twins += usize::from(there > 0);
+                let ok = |file: &str| with_fact(file, &one).is_ok();
+                assert_eq!(ok(&clean), ok(&twin), "{old:?}\n=> {twin:?}");
+            }
+            if let Ok((file, n)) = with_fact(&clean, &one)
                 && read(&clean).is_some()
             {
                 let mut now = rows(&clean);
-                now.push((n, "added".into(), "world".into(), true));
+                now.push((n, added.trim().into(), "world".into(), true));
                 assert_eq!(rows(&file), now, "{old:?}\n=> {file:?}");
                 for (at, (n, ..)) in now.clone().into_iter().enumerate() {
-                    let file = struck(&file, n, "2026-01-01", "x | y").unwrap();
+                    let file = struck(&file, n, "2026-01-01", &why).unwrap();
                     let mut now = now.clone();
                     now[at].3 = false;
                     assert_eq!(rows(&file), now, "{old:?}\n=> {file:?}");
@@ -1012,12 +1088,20 @@ mod tests {
                 format!("{some}{seen}"),
                 seen.replace("text", "new"),
             ] {
-                let Ok(file) = with_facts_of(&old, &new) else {
+                let saved = |old: &str| {
+                    let file = with_facts_of(old, &new)?;
+                    has_all_of(old, &file).map(|()| file)
+                };
+                if is_twin {
+                    assert_eq!(
+                        saved(&old).is_ok(),
+                        saved(&twin).is_ok(),
+                        "{old:?}\n+ {new:?}\n=> {twin:?}"
+                    );
+                }
+                let Ok(file) = saved(&old) else {
                     continue;
                 };
-                if has_all_of(&old, &file).is_err() {
-                    continue;
-                }
                 kept += usize::from(there > 0);
                 assert_eq!(
                     hidden(&file),
@@ -1033,8 +1117,10 @@ mod tests {
             }
         }
         assert!(
-            had > ROUNDS / 20 && kept > ROUNDS / 20 && struck_out > ROUNDS / 20,
-            "{had} {kept} {struck_out}"
+            [had, kept, struck_out, twins]
+                .iter()
+                .all(|n| *n > ROUNDS / 20),
+            "{had} {kept} {struck_out} {twins}"
         );
     }
 

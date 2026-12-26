@@ -145,6 +145,13 @@ impl Ask<'_> {
             );
         };
         let claim = claim.as_str();
+        if claim.is_empty() {
+            return refuse(
+                "invalid_params",
+                "The fact has no words. Nothing was saved.",
+                "Pass fact with the words to remember.",
+            );
+        }
         let provenance = self.need("provenance", self.p.provenance.as_ref())?.trim();
         if provenance.chars().count() > PROVENANCE_MOST {
             return refuse(

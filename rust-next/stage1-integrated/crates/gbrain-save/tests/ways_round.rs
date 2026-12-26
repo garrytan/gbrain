@@ -395,3 +395,101 @@ fn a_last_cell_that_ends_with_a_bar_is_struck_out_as_a_whole() {
         "{read}"
     );
 }
+
+/// Bob does the same to a page with a hidden row and to one without, hears the same, and finds his fact.
+fn same_for_both(b: &Test, pages: [&str; 2], ask: &dyn Fn(&str) -> (&'static str, Value)) {
+    let bob = member("bob", "team");
+    let [one, two] = pages.map(|slug| {
+        let (what, params) = ask(slug);
+        let said = match b.ask(&bob, what, params) {
+            Ok(v) => format!("saved {}", v["id"].is_string()),
+            Err(e) => format!("{e:?}").replace(slug, "PAGE"),
+        };
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        (said, read["content"].as_str().unwrap().to_owned())
+    });
+    assert_eq!(one, two);
+    assert!(one.0 == "saved true", "{one:?}");
+}
+
+#[test]
+fn a_nul_in_what_somebody_writes_makes_no_marker() {
+    let b = Test::new("nul-marker");
+    let mark = "<!--- gbrain\0:facts:end -->";
+    b.write("team", "p", &table(&format!("{OPEN}{HIDDEN}")));
+    b.write("team", "t", &table(OPEN));
+    same_for_both(&b, ["p", "t"], &|slug| {
+        (
+            "remember",
+            json!({ "fact": "x", "provenance": mark, "entity": slug, "source_id": "team", "request_id": slug }),
+        )
+    });
+    let bob = member("bob", "team");
+    for slug in ["p", "t"] {
+        let say = json!({ "fact": "likes tea", "provenance": "chat", "entity": slug, "source_id": "team", "request_id": format!("{slug} 2") });
+        let id = b.ok(&bob, "remember", say)["id"].clone();
+        b.ok(
+            &bob,
+            "forget",
+            json!({ "fact_id": id, "reason": mark, "request_id": format!("{slug} 3") }),
+        );
+        let say = json!({ "fact": "still works", "provenance": "chat", "entity": slug, "source_id": "team", "request_id": format!("{slug} 4") });
+        assert!(b.ok(&bob, "remember", say)["id"].is_string());
+    }
+    assert!(b.text("team", "p").unwrap().contains(HIDDEN));
+}
+
+#[test]
+fn a_row_goes_below_one_that_has_the_marker_in_its_line() {
+    let b = Test::new("glued");
+    let glued =
+        |rows: &str| table(rows).replace("|\n<!--- gbrain:facts:end", "|<!--- gbrain:facts:end");
+    b.write("team", "p", &glued(&format!("{OPEN}{HIDDEN}")));
+    b.write("team", "t", &table(OPEN));
+    b.write("team", "o", &glued(OPEN));
+    for other in ["t", "o"] {
+        same_for_both(&b, ["p", other], &|slug| {
+            (
+                "remember",
+                json!({ "fact": format!("note {other}"), "provenance": "chat", "entity": slug, "source_id": "team", "request_id": format!("{slug} {other}") }),
+            )
+        });
+        if other == "t" {
+            b.ok(&member("bob", "team"), "remember", json!({ "fact": "note t", "provenance": "chat", "entity": "o", "source_id": "team", "request_id": "o first" }));
+        }
+    }
+    assert!(b.text("team", "p").unwrap().contains(HIDDEN));
+}
+
+#[test]
+fn an_example_of_a_table_and_what_is_below_it_stay_beside_a_hidden_one() {
+    let b = Test::new("example");
+    let above = "```\n<!--- gbrain:facts:begin -->\n| example |\n<!--- gbrain:facts:end -->\n```\nimportant prose\n";
+    b.write("team", "p", &format!("{above}{}", table(HIDDEN)));
+    b.write("team", "t", above);
+    let bob = member("bob", "team");
+    let read = |slug: &str| {
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        read["content"].as_str().unwrap().trim_end().to_owned()
+    };
+    assert_eq!(read("p"), read("t"));
+    assert!(read("p").contains("| example |") && read("p").contains("important prose"));
+    for slug in ["p", "t"] {
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        b.ok(&bob, "put_page", json!({ "slug": slug, "source_id": "team", "content": "---\ntitle: P\n---\nnew\n", "expected_revision": read["revision"], "request_id": slug }));
+    }
+    assert_eq!(read("p"), read("t"));
+    assert!(b.text("team", "p").unwrap().contains(HIDDEN));
+}
