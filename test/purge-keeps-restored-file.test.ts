@@ -2,7 +2,7 @@
  * The 72-hour purge of a deleted page leaves a file the user put back from Git and has not committed yet (#13019).
  *
  * 1. Protects: on a brain that manages its checkout, an agent's `delete_page` and the dream cycle's phantom redirect remove the page's
- *    file at the delete. A file back at that path is the user's, so the purge removes the page's rows only. Once it is committed, sync
+ *    file at the delete, and a sync deletes the page whose file the user removed. A file back at that path is the user's, so the purge removes the page's rows only. Once it is committed, sync
  *    asks, and the page comes back with the user's yes, a private one as private. A page whose file stays gone stays deleted, and `gbrain delete --purge` still
  *    removes the file.
  * 2. Fails when: the purge deletes or changes the file that was put back, a deleted page is readable again without its file, or a
@@ -18,7 +18,7 @@ import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
+import { purgeDeletedPagesCoordinated, purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
@@ -34,21 +34,23 @@ const page = (title: string, type: string, body: string, extra = '') => `---\nti
 const PLAN = { rel: 'notes/offsite-plan.md', bytes: page('Offsite plan', 'note', '\nVenue and agenda for the Acme Example offsite.\n') };
 const PRIVATE = { rel: 'notes/offsite-plan.md', bytes: page('Offsite plan', 'note', '\nVenue and agenda for the Acme Example offsite.\n', 'visibility: private\n') };
 const STUB = { rel: 'alice.md', bytes: page('Alice', 'person', '') };
+const ALICE = page('Alice Example', 'person', '\nRuns procurement at Acme Example.\n', 'id: alice-example-1\n');
 const slugOf = (rel: string) => rel.replace(/\.md$/, '');
 const call = (ctx: OperationContext, name: string, params: Record<string, unknown>, remote = false) => operationsByName[name]!.handler({ ...ctx, remote } as OperationContext, params) as Promise<Record<string, any>>;
 const rows = async (engine: BrainEngine, slug: string) => (await engine.executeRaw<{ live: boolean }>('SELECT deleted_at IS NULL AS live FROM pages WHERE slug=$1', [slug])).map(r => r.live);
 
 for (const backend of testBackends()) {
-  const brain = (name: string, file: { rel: string; bytes: string }, run: (b: { engine: BrainEngine; ctx: OperationContext; root: string; path: string; slug: string; putBack: () => void }) => Promise<void>) =>
+  const brain = (name: string, file: { rel: string; bytes: string }, run: (b: { engine: BrainEngine; ctx: OperationContext; root: string; path: string; slug: string; putBack: () => void }) => Promise<void>, removed: 'by order' | 'in Git' = 'by order') =>
     test(`${backend}: ${name}`, () => managedBrain(async ({ engine, ctx, root }) => {
       const path = join(root, file.rel), slug = slugOf(file.rel);
-      for (const [rel, bytes] of [['people/alice-example.md', page('Alice Example', 'person', '\nRuns procurement at Acme Example.\n')], [file.rel, file.bytes]] as const) {
+      for (const [rel, bytes] of [['people/alice-example.md', ALICE], [file.rel, file.bytes]] as const) {
         mkdirSync(dirname(join(root, rel)), { recursive: true });
         writeFileSync(join(root, rel), bytes);
       }
       commitAll(root, 'pages');
       await sync(engine);
-      if (file === STUB) await withEnv({ GBRAIN_AUDIT_DIR: join(root, '..', 'audit') }, () => runExtractFacts(engine, { sourceId: 'default', brainDir: root }));
+      if (removed === 'in Git') git(root, 'rm', '-q', '--', file.rel);
+      else if (file === STUB) await withEnv({ GBRAIN_AUDIT_DIR: join(root, '..', 'audit') }, () => runExtractFacts(engine, { sourceId: 'default', brainDir: root }));
       else await call(ctx, 'delete_page', { slug, request_id: randomUUID(), expected_revision: (await call(ctx, 'get_page', { slug })).revision, wait_ms: 30_000 });
       await settleManagedGitEffects(engine);
       commitAll(root, 'page gone');
@@ -65,6 +67,30 @@ for (const backend of testBackends()) {
       expect({ file: existsSync(path) && readFileSync(path, 'utf8'), rows: await rows(engine, slug) }).toEqual({ file: file.bytes, rows: [] });
     });
   }
+
+  brain('a file put back after the user removed it in Git stays, and its page is back once it is committed', PLAN, async ({ engine, root, path, slug, putBack }) => {
+    putBack();
+    await purgeDeletedPagesCoordinated(engine, 0);
+    expect({ file: existsSync(path) && readFileSync(path, 'utf8'), rows: await rows(engine, slug) }).toEqual({ file: PLAN.bytes, rows: [] });
+    commitAll(root, 'plan is back');
+    await sync(engine);
+    expect({ file: readFileSync(path, 'utf8'), rows: await rows(engine, slug) }).toEqual({ file: PLAN.bytes, rows: [true] });
+  }, 'in Git');
+
+  brain('a page the user removed in Git stays deleted while its file stays gone', PLAN, async ({ engine, path, slug }) => {
+    await purgeDeletedPagesCoordinated(engine, 0);
+    await sync(engine);
+    expect({ file: existsSync(path), rows: await rows(engine, slug) }).toEqual({ file: false, rows: [] });
+  }, 'in Git');
+
+  brain('a file put back stays after a save under the retired name went to the page that has its text', STUB, async ({ engine, ctx, path, slug, putBack }) => {
+    const saved = await call(ctx, 'put_page', { slug, content: ALICE, request_id: randomUUID(), wait_ms: 30_000,
+      expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))!.revision }).catch(error => ({ status: `refused: ${error.code} ${error.message}` }));
+    expect({ status: saved.status, rows: await rows(engine, slug) }).toEqual({ status: 'duplicate', rows: [false] });
+    putBack();
+    await purgeDeletedPagesForCycle(engine, 0);
+    expect({ file: existsSync(path) && readFileSync(path, 'utf8'), rows: await rows(engine, slug) }).toEqual({ file: STUB.bytes, rows: [] });
+  });
 
   for (const committed of [false, true]) brain(`a file put back after the agent repeated its delete stays, ${committed ? 'committed' : 'not committed yet'}`, PLAN, async ({ engine, ctx, root, path, slug, putBack }) => {
     const { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))!;
