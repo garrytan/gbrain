@@ -225,6 +225,7 @@ export function ignoredPrivacyLabelNotice(input: {
   slug?: string;
   run?: 'import' | 'sync';
   honorAliases?: boolean;
+  everyPageHasAlias?: boolean;
   restrictedRemoteOnly?: boolean;
   folderCheckUnknown?: boolean;
 }): Notice {
@@ -238,8 +239,8 @@ export function ignoredPrivacyLabelNotice(input: {
   const hasAlias = !honorAliases && sorted.some(l => isRecognizedPrivacyAlias(l.key, l.value));
   const hasUnrecognized = honorAliases || sorted.some(l => !isRecognizedPrivacyAlias(l.key, l.value));
   const aliasKeptOutOfGit = canonicalGit && hasAlias;
-  // On a single page, any recognized alias keeps the entire page database-only under strictPageClass.
-  const pageKeptOutOfGit = Boolean(input.slug) && aliasKeptOutOfGit;
+  // Placement applies to the whole page, even if its other label is unrecognized.
+  const pageKeptOutOfGit = aliasKeptOutOfGit && (Boolean(input.slug) || input.pages === 1 || input.everyPageHasAlias === true);
   const canReachGit = input.repo && !pageKeptOutOfGit && (hasUnrecognized || !aliasKeptOutOfGit);
 
   let why: string;
@@ -328,10 +329,13 @@ export async function ignoredPrivacyLabelRunNotice(engine: Pick<BrainEngine, 'ge
   try {
     const honorAliases = await readHonorAliases(engine as BrainEngine, { timeoutMs: NOTICE_READ_TIMEOUT_MS });
     const rows = await engine.readIgnoredPrivacyLabelPages(sourceId, scope, { honorAliases });
-    const tally = tallyIgnoredLabels(rows.map(row => ignoredPrivacyLabels(row, { honorAliases })));
+    const pages = rows.map(row => ignoredPrivacyLabels(row, { honorAliases }));
+    const tally = tallyIgnoredLabels(pages);
     if (!tally.pages) return null;
     const repoMode = await sourceRepoMode(engine, sourceId);
-    return ignoredPrivacyLabelNotice({ ...tally, repo: repoMode.hasRepo, canonicalGit: repoMode.canonicalGit, sourceId, run, honorAliases });
+    const everyPageHasAlias = !honorAliases && repoMode.canonicalGit &&
+      pages.every(labels => !labels.length || labels.some(l => isRecognizedPrivacyAlias(l.key, l.value)));
+    return ignoredPrivacyLabelNotice({ ...tally, everyPageHasAlias, repo: repoMode.hasRepo, canonicalGit: repoMode.canonicalGit, sourceId, run, honorAliases });
   } catch {
     return null;
   }

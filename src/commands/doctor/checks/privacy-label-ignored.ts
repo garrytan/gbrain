@@ -32,7 +32,7 @@ import {
   privacyLabelKeySql,
   SCAN_CAP,
 } from '../../../core/search/ignored-privacy-labels.ts';
-import { readHonorAliases } from '../../../core/search/private-visibility.ts';
+import { privacyAliasSql, readHonorAliases } from '../../../core/search/private-visibility.ts';
 import { edgeTrimSql } from '../../../core/edge-whitespace.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
@@ -47,7 +47,7 @@ const MESSAGE_VALUES = 10;
 /** `gbrain list --where` takes a string value of at most this many characters, and a comma splits it into a list. */
 const WHERE_VALUE_CHARS = 256;
 
-interface LabelRow { key: string; raw: string; is_string: boolean; pages: number; scanned: number; groups: number }
+interface LabelRow { key: string; raw: string; is_string: boolean; pages: number; scanned: number; groups: number; all_aliased: boolean | null }
 interface CandidateBatchRow { last_id: string | null; scanned: number; key: string | null; raw: string | null; is_string: boolean | null }
 interface ScopeRepoMode {
   hasRepo: boolean;
@@ -95,7 +95,8 @@ function buildGroupScanSql(opts: {
       WHERE p.deleted_at IS NULL ${scopeWhere}
         AND ${predicate}
       LIMIT ${opts.scanCap + 1})
-   SELECT l.key, l.raw, l.is_string, count(*)::int AS pages, (SELECT count(*)::int FROM hits) AS scanned, (count(*) OVER ())::int AS groups
+   SELECT l.key, l.raw, l.is_string, count(*)::int AS pages, (SELECT count(*)::int FROM hits) AS scanned, (count(*) OVER ())::int AS groups,
+          ${opts.honorAliases ? 'false' : `(SELECT bool_and(${privacyAliasSql('h')}) FROM hits h)`} AS all_aliased
    FROM hits p CROSS JOIN LATERAL (VALUES ${opts.values}) AS l(key, raw, is_string)
    WHERE NULLIF(${edgeTrimSql('l.raw')}, '') IS NOT NULL
    GROUP BY l.key, l.raw, l.is_string
@@ -457,7 +458,8 @@ export async function privacyLabelIgnoredCheck(
     const shown = allLabels.slice(0, MESSAGE_VALUES).map(l => `${l.key}: ${displayLabelValue(l.value)} (${l.pages})`).join(', ');
     const more = details.value_count > MESSAGE_VALUES ? ` and ${details.value_count - MESSAGE_VALUES} more value(s)` : '';
     const hasAlias = !honorAliases && labels.some(l => l.recognized_alias);
-    const hasUnrecognized = honorAliases || labels.some(l => !l.recognized_alias) || restrictedLabels.length > 0;
+    const allAliased = !capped && rows[0]?.all_aliased === true;
+    const hasUnrecognized = honorAliases || (!allAliased && labels.some(l => !l.recognized_alias)) || restrictedLabels.length > 0;
     const canonicalOnly = repo.canonicalGit && !repo.nonCanonicalRepo;
 
     let lead: string;
