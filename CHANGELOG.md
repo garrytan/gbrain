@@ -10,6 +10,218 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.889.0] - 2026-12-26
+
+**GBrain asks less before paid work, and a run you approved now goes to the end.** `gbrain embed --stale` starts without a question when the estimate is $0.50 or less (`sync.cost_gate_min_usd`), with no limit unless you set one. A paid run you started and approved is no longer stopped at 1.5 times its estimate. `--max-usd <usd>` still stops a run at your amount, and limits on nightly and automatic work are unchanged.
+
+**GBrain's own spending limits go away in a release on or after January 12, 2027.** Every limit you set works until then. If you had set dollar limits, GBrain copies them into a small program of your own (`spend.hook`) on each machine and lists them once. Each machine counts for itself.
+
+**A page you delete and restore is what it was, and stays that way at the next sync.**
+
+**Facts saved with a page can be found by meaning right away, and a saved session GBrain hasn't read to the end is no longer deleted.**
+
+**A first `gbrain init` that was stopped or refused is finished by the next one, and "Mirror this book" suggests the right skill.**
+
+**After upgrading, restart `gbrain serve` if it runs all the time.** For OpenClaw or Pi, also run `gbrain setup openclaw` or `gbrain setup pi` again. If you come from v0.60.886.0 or older, also read "Before you upgrade" under v0.60.887.0.
+
+**GBrain asks before it embeds only when it costs more than an amount you choose, $0.50 by default.**
+
+**Facts saved with a page can now be found by meaning right away.**
+
+**The nightly sync speed check compares two commits on the same machine.**
+
+**One page says what GBrain protects against, what is never a finding, and what it doesn't promise.**
+
+**The facts found in one conversation turn are now embedded in one request instead of one request per fact.**
+
+**A plain yes is enough for paid work: you no longer have to make up an amount.**
+
+**You can plug in your own spending limit.** GBrain asks a program of yours before every paid model call and tells it afterwards what was used.
+
+**Spending limits you set are now also in a small program that you own and can change.** GBrain's built-in limits go away in a release on or after January 12, 2027.
+
+**Meeting timelines no longer fail on every run when a person in a meeting also has a page in an archived source.**
+
+**Facts that name their page only in their context stay with that page when it is renamed, makes room for another page, or is erased.**
+
+**Stabilize a batch of flaky verification tests.**
+
+**Saved-rule checks run even when the database answers their settings slowly.**
+
+**Large staged uploads get the maintenance preparation budget so slow machines do not fail them at 30 s.**
+
+**Tests on a managed Postgres brain keep `GBRAIN_HOME` at that brain's home for the whole test, so the test process never prepares a write its CLI child queued under another host id.**
+
+**Skill suggestions pick the right skill more often: "Mirror this book" now suggests `book-mirror` first, not its follow-up `book-mirror-synthesis`.**
+<!-- behavior-change: skill_suggestions_core_1_3_2 -->
+
+GBrain's prompt hook for Claude Code, Codex and Hermes and its OpenClaw and Pi plugins now use `@gskills/core` 1.3.2 instead of 1.1.1. On GBrain's own 315 routing examples the right answer comes first in 269 instead of 257, and for a skill's own trigger phrase in 485 instead of 442 of 583.
+
+- **Nothing to do in Claude Code, Codex and Hermes.** An existing skill index keeps working and is rebuilt once in the background. OpenClaw uses the new version shortly after its next gateway restart; run your `gbrain setup openclaw` command again as well, so the first turn after a restart gets its suggestions in time (`gbrain doctor` reminds you). The same goes for `gbrain setup pi`.
+- **Fewer weak suggestions.** A suggestion far behind the best one is dropped. One matching word alone needs a strong match, so a few one-word messages such as "maintenance" now suggest nothing.
+- **Shorter block text.** It now also says that a suggested skill is no permission to publish, send, pay or delete.
+- **Fewer missing suggestions on a busy machine.** In Claude Code, Codex and Hermes a turn may take up to 500 ms instead of 50 ms, and the picker up to 1 second instead of 250 ms to load. A normal turn takes about 10 ms longer than before.
+
+**A first `gbrain init` that was stopped or refused is finished by the next one.**
+
+**A saved session that gbrain hasn't read to the end is no longer deleted.**
+
+<!-- behavior-change: unread_sessions_kept_13603 -->
+
+**A page you delete and restore is what it was, and stays that way at the next sync.**
+
+**GBrain's own spending limits go away in a release on or after January 12, 2027.** Every limit you set works until then. Limits GBrain set by itself can end sooner; a notice says so each time.
+
+**The daily stable run says how many workflow files differ from master, and tries again when GitHub runs out of time comparing them.**
+
+**On Postgres, the last step of a sync no longer reads every page the source ever imported.**
+
+**Stop the persistence consumer before PGLite closes in the access-federated teardown.**
+
+### Known issues
+- **GBrain's cost figures are estimates from its own price table. Your provider's bill is what counts.** For Chinese, Japanese and Korean text, some dream steps count too few tokens before a call ([#12678](https://github.com/garrytan/gbrain/issues/12678)).
+- **If you set `purge.retention_hours`, don't run `gbrain pages purge-deleted --yes`,** even if `gbrain doctor` proposes it. It ignores this setting, always uses 72 hours, and keeps no copy ([#14116](https://github.com/garrytan/gbrain/issues/14116)).
+- **Filling thin pages can drop text you wrote ([#13874](https://github.com/garrytan/gbrain/issues/13874)).** `gbrain enrich`, and the nightly step `cycle.enrich_thin` if you turned it on, replace the page with the model's reply, and lines you wrote can be missing from it. The page as it was before is in `gbrain history <page>`, unless you have pruned its history. Until this is fixed, don't run `gbrain enrich`, and turn the nightly step off with `gbrain config set cycle.enrich_thin.enabled false` (it's off unless you turned it on). Reported by @DaCal90.
+- **Your agent can't read a page after marking it private.** This happens on a normal install for one person. You can still read the page with the `gbrain` command.
+- **On a shared brain, someone who marks a page private can't read it any more, not even in their own source.** Until this is fixed, only the brain's owner should use the mark.
+- With `particle-1`, a pasted text that claims the user confirmed it can still be saved as the user's own words (2 of 59 test texts).
+- When a take isn't in its page's takes table, the next takes step still retires it. Its claim and outcome are kept, but the drift decision and the citations that refer to it are removed. This happens on renamed and unrenamed pages alike, as before.
+- A connection that accepts only entries from a certain trust level can still see a less trusted entry in a page's text. No change is planned.
+- A background import can pay for one file's embeddings twice. This happens if the database is away after they were paid for and also when the job records that it stopped, or when a later `gbrain sync` picks the file up.
+- A page that is edited while the model reads it is judged again, and paid for again, if the edit changed the part the model reads.
+- The other known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version. Fixed since then: #13161, #13330, #13401, #13452, #13468, #13501, #13568, #13736, the purge preview that could show less than a purge removes, and the part of #13603 about `sync.exclude`. The nightly cleanup now keeps a copy of each page it erases (`gbrain pages kept`). The fixes planned there for December 26 and December 30 aren't in this version.
+
+### Changed
+- **`gbrain embed --stale` and `features --auto-fix` start without a question** when the estimate is at or below `sync.cost_gate_min_usd`, the setting `gbrain sync` already used. So a scheduled `gbrain embed --stale` now runs without `--yes` when little is waiting. Above the amount, or without a known price, they ask as before. If the run finds more text than it first counted, it asks before it sends anything. `embed --all`, `embed --held` and queued embedding jobs always ask. A run that starts without a question has no limit either, unless you set one with `--max-usd <usd>`.
+- **The question offers "yes, and don't ask again".** That saves `sync.cost_gate_min_usd off`. `0` asks every time.
+- **With nobody there to answer, the message names the setting.** `gbrain sync` no longer waits forever at an unattended terminal: after five minutes it stops and changes nothing. In CI or under an agent it saves the pages and leaves the embedding for later.
+- `gbrain doctor` no longer warns that a paid run stopped to ask.
+
+- The Sync freshness gate compared its times with fixed limits in milliseconds and failed whenever CI handed out a slower processor. It now also measures a fixed older commit in the same run and fails when the current code is more than 25% slower. The run takes about 45 minutes instead of 20.
+
+- **`gbrain migrate embeddings --yes` runs without `--max-cost-usd`.** Your yes authorizes the worst case the plan prints. An interrupted migration keeps the total it already had, and a model without a price is still refused before anything changes.
+- **`gbrain embed --held --source <id> --yes` embeds the listed large pages** for the amount it prints. Asking first now shows the estimate for those pages. `--slugs ... --yes` still never releases a held page.
+- **`gbrain onboard --auto --yes`** runs the plan. The run stops once it has spent 1.5 times the plan's estimate (at least $0.25); steps a separate worker runs aren't counted. MCP `run_onboard` takes `yes: true` instead of `max_usd` and returns the amount as `approved_max_usd`. An unknown `mode` is refused.
+- A standing approval (`consent.preapprove.paid.max_usd_per_run`) no longer covers a run whose cost is unknown. That run asks.
+
+- **A paid run you started and approved now goes to the end.** Until now GBrain stopped it at 1.5 times its own estimate, or at $5 when it had no estimate, although nobody had set that limit. That is gone for `gbrain embed`, `reindex`, `reindex-code`, `enrich`, `book-mirror`, `dream retriage`, `doctor --remediate`, `onboard --auto --yes` and `jobs submit enrich|subagent`. They still ask first and print the estimate. `--max-usd <usd>` still stops a run at your amount.
+- **A model GBrain has no price for is no longer refused** in `gbrain enrich` and `gbrain onboard --auto --yes`. It is refused only when you set a limit, because GBrain can't count toward it.
+- **What a run costs is easier to see.** If GBrain has no price for the model, it says so before you agree. While an approved run is going, it prints the cost so far at most every 10 seconds, and Ctrl-C stops it. For queued jobs, `gbrain jobs list --group <id>` shows the cost so far and `gbrain jobs cancel --group <id>` stops them; the command prints both when it queues them.
+
+Limits on nightly and automatic work are unchanged. These amounts stay too: approved large pages, MCP `run_onboard`, jobs already in the queue, and the $5 of `reindex-code` when a running `gbrain serve` does the work, because your command can't show or stop what that costs.
+
+<!-- behavior-change: no_default_limits_on_approved_runs -->
+
+- What `spend.hook` gets as `source` is now also set for the per-source steps of the nightly cycle.
+
+<!-- behavior-change: spend_limits_copied_to_hook -->
+
+- On a brain that already holds data and has managed writes off, `gbrain init` says so and gives the command that turns them on.
+
+<!-- behavior-change: init_finishes_stopped_first_setup_13995 -->
+
+### Fixed
+- **The estimate for `gbrain embed --stale` counts what it really embeds.** After a change of embedding model it left out everything that has to be embedded again and showed about $0. It also counts saved takes that have no vector yet, and leaves out large pages on hold, which that command skips.
+- `gbrain embed` refuses options after `--`. It used to follow some of them without showing what they cost. `--start-over` there is still ignored, as before.
+
+See [when GBrain asks first](docs/operations/spend-controls.md#when-gbrain-asks-first).
+
+<!-- behavior-change: ask_above_amount -->
+
+- When you save a page that has a facts table, its facts now get their embedding together with the page. Before, only the page's text did, so on a brain with coordinated writes those facts could not be found by meaning until a separate job embedded them. Each fact is sent once. One save embeds up to 500 facts, the newest first, and leaves the rest to upkeep, so a page with thousands of facts doesn't hold up the next save. A later save sends only the facts that changed or are still waiting. Nothing is sent for a page with `embed_skip`, or while embedding is turned off.
+- Autopilot's brain-wide pass now embeds saved facts that have no current embedding, up to 1,000 per source per pass. Free upkeep used to be the only job doing this, and it stands aside while autopilot runs, so those facts stayed without one and `gbrain doctor` still said upkeep was fine. It uses your configured embedding model and the same `maintenance.embed_daily_usd` setting as free upkeep. To turn it off, set that to `0`, or set `maintenance.auto` to `false`.
+- Free upkeep now embeds up to 1,000 facts per source per run. Before, it stopped at 100, so a busy brain could fall further behind every day.
+- On Postgres, the same pass finishes the smaller keyword table (`chunk_fts`) on brains with up to 25,000 chunks, also when `maintenance.auto` is `false`, because it costs nothing. A larger brain is left alone, and `gbrain doctor` (`keyword_plan`) now says that the table was never built and names the command, `gbrain repair chunk-fts --apply`.
+
+<!-- behavior-change: autopilot_embeds_saved_facts -->
+
+- After the model finds the facts of a turn, gbrain now sends their texts to the embedding provider together. Before, ten facts meant ten requests, one after another. When a session was compacted, which has an 8-second limit, slow embedding requests could use up the time, and none of the facts were saved until a later run paid for the model again. The number of embedded tokens stays the same. (#13227)
+- If the provider refuses a request because of one text, gbrain sends each text on its own, so only the refused fact is stored without an embedding. (#13227)
+
+Contributed by @DaCal90.
+
+- **An amount GBrain can't read stops the command.** `gbrain embed`, `reindex`, `book-mirror`, `jobs submit` and `features` ignored `--max-usd 1,50`, `--max-usd '$1'` and `--max-usd 0` and used 1.5 times the estimate instead. They now say what the flag accepts and nothing runs. `doctor --remediate --max-usd 0` still runs only the free steps. Reported by @DaCal90 (#13605).
+- `gbrain eval suspected-contradictions` read a malformed `--budget-usd` or `--limit` as no limit. Both are refused.
+
+<!-- behavior-change: ask_first_without_amount -->
+
+- **A spending limit no longer makes GBrain give up on a page.** A page whose fact extraction was ended five times by a limit was never read again, even after you raised the limit. That no longer counts against the page. Up to 25 pages already given up this way are read again on their own; for more, `gbrain doctor` and `gbrain facts retry-dead --list` show the number and what it costs, and `gbrain facts retry-dead --reset spending-limit` starts them (#13441).
+- Facts that were already paid for are kept when only their embedding is stopped.
+
+<!-- behavior-change: spend_hook_limit_stops_retry -->
+
+- With `link_resolution.cross_source` on, `extract-timeline-from-meetings` could pick a person's page in an archived source, fail with "The maintenance source is not active" on every run, and leave the active page without its timeline row. Archived sources no longer supply names, meetings or attendees, so the active page gets the row and the job finishes. (#11441, contributed by @salmad and @Masashi-Ono0611)
+- The mention pass, `extract links --by-mention` (also with `--rebuild`) and `--ner` leave archived sources alone. Links that start or end in one stay as they are, so restoring the source brings it back with its links. The next pass moves a mention of an archived source's page to the active page with the same name.
+- `gbrain doctor` names both sources of a stale mention link that crosses sources, and suggests the rebuild command for it. Its earlier `gbrain unlink` suggestion could remove the good link with the same page names.
+
+- An older version filed some facts on no page and named the page only in the fact's context. Such a fact could stay behind under the page's old name and be read as part of the next page there. It now goes with its page, and the cleanup of deleted pages reaches it.
+
+- Split two long-running tests into smaller cases, remove a sync-process race from the drift classifier fixture, compare recall latency to a same-run entity-card reference, avoid auto-link work in a large upload test, ignore transaction-control statements in the managed-import budget, and make the connector statement count tolerate background upkeep.
+
+- The memory-moment check that applies saved rules before an action no longer treats a slow or failed database read of its two on/off settings as "off". It reads within the hook's existing deadline; when a setting cannot be read in time, the check runs anyway, and if the check itself cannot finish its result says so. A fast read of an explicitly disabled setting still turns it off.
+
+<!-- behavior-change: pre_action_check_slow_setting -->
+
+- A remote `put_page` from a staged upload now prepares under the 120 s maintenance budget instead of the 30 s foreground cut, so a slow host does not end the commit as `preparation_stalled` after two attempts.
+
+<!-- behavior-change: staged_upload_preparation_budget -->
+
+- `test/household-replace-blank-selector.test.ts`, `test/remove-link-strict-optional-13044.test.ts` and `test/e2e/serve-delegated-managed-sync.serial.test.ts` used to set `GBRAIN_HOME` only around single calls. A write the CLI child admitted sits in the brain's shared `persistence_requests` queue, and whichever process polls first prepares it, reading the host id from its own current `GBRAIN_HOME`: the test process minted the test default home's host id and refused with `owner_unavailable` (host_mismatch). No assertion changed; the product code is untouched.
+
+- When a first `gbrain init` was stopped, for example with Ctrl-C on Postgres, or refused, the next one said "Brain ready" but left managed writes off, and on Postgres agents then couldn't save pages. As long as nothing was saved in the brain, the next `gbrain init` now completes the setup, also on a brain an earlier version left in this state.
+- `gbrain init --content-root` on a folder that already has files stops before it creates anything, and says how to use that folder.
+- A first `gbrain init` works in a folder with a `.gbrain-source` file, or with `GBRAIN_SOURCE` set, for a source of another brain.
+- On Postgres, running `gbrain init` again right after stopping it no longer fails with `duplicate key value violates unique constraint "pg_extension_name_index"`.
+- `gbrain init` works again on a finished brain whose content folder got a new device number, which can happen after a restart.
+
+- The cleanup at the end of a session deleted saved session files 90 days after they were written, although nothing had read them, for example while `facts.extraction_enabled` was `false`. With extraction off, a sweep also deleted files it had read only in part. Both now stay until they're read to the end. A file that was read is still deleted after `dream.synthesize.corpus_retention_days` (30 days). (#13603)
+- A session file is no longer deleted when the record that says it was read is damaged, or when the session was resumed while the cleanup looked at it. (#13603)
+
+One older rule stays: a session marked as read before v0.60.32.0 counts as read, although only its first 8,000 characters were.
+
+If nothing reads your sessions, because extraction is off or no model is set up, the files add up. `gbrain doctor` (`memory_writeback`) says how many are waiting and in which folder, so you can delete the ones you don't need.
+
+- `gbrain restore` and `restore_page` marked a page you wrote as written by an agent, in the brain and in your own file, and left an item in `gbrain trust review`, though nothing in the page had changed. A restored page now keeps the trust it had. Contributed by @DaCal90.
+- A page restored after its deletion was committed disappeared again at the next sync, until its file was committed. Its file stayed in the folder, but searches and questions no longer found the page. It now stays, also when an agent writes a new page over the name of a deleted one. Contributed by @DaCal90.
+- When an older file from Git was at the page's path, a restore was refused without saying what was at stake: that file can lack facts you saved after its last commit. `gbrain restore`, `gbrain pages kept restore` and the preview of `gbrain repair file-drift` now say how many lines and saved facts the file lacks, and how to get the whole page back.
+- `gbrain pages kept restore` brings the facts in a page's text back with the trust they had, a fact you confirmed or one read by a tool, instead of as new facts written by an agent.
+- `gbrain pages kept restore` now counts what stayed in the copy (links from other pages, facts that aren't in the page's text, older versions, hidden entries) instead of printing the same sentence every time.
+
+- After a sync, GBrain looks up which pages that run imported, so it can connect their links first. On a source with one large first import, Postgres could answer that by reading every import of the source, each with its full text. It now reads only the imports of the runs in question: 35 blocks instead of 31,140 for a sync of one page, on a made-up source with 4,000 pages. The pages it finds are the same.
+
+- The test now disposes the process-wide persistence consumer before disconnecting PGLite, so background polling and workers do not hold the 5 s close limit after the 25 MiB upload case.
+
+### For contributors
+- A new build check, `bun run check:user-text-rewrites`, fails when new code rewrites a file a person also edits without the shared exact reader, or erases a page instead of hiding it. Existing places are listed with a reason in `scripts/user-text-rewrites-baseline.tsv`, and that list can only shrink. Part of #13615.
+
+- `skill-resolver.v1` schemas: the build receipt gains `lesson_policy` and `applicability`, the turn output `vetoes`, `active_task` and `domain_abstained`, the turn input four optional fields.
+
+- GitHub's own token can move `stable` to a release only while about 4 or fewer files in `.github/workflows/` differ from master. The daily run and `promote-stable.yml` now log that number and the file names, and warn past 4. After GitHub's timeout they try the same push up to twice more, then stop without changing anything and say what to do (docs/RELEASING.md, "Stable channel promotion").
+
+### Added
+- `docs/SECURITY.md`: who is trusted with what, what counts as a real problem, what doesn't, and where to report. The root `SECURITY.md`, `AGENTS.md` and `CLAUDE.md` link to it.
+
+- **`gbrain config set spend.hook '["/full/path/my-hook"]'`** runs that program before and after each paid call, for commands, `gbrain serve`, background jobs and guests. It gets one line of JSON: the feature, the model, the size, a price estimate and who asked, never your text. If it answers `{"stop":true,"reason":"..."}`, the call isn't made and the work waits: pages are still saved, search matches words, jobs try again later without using up an attempt. Chunk summaries already paid for are kept for the next try. A program that fails twice counts as "stop". Each machine needs its own setting. See [spend controls](docs/operations/spend-controls.md#your-own-spending-hook).
+- `gbrain doctor` shows what is waiting because of the hook, and since when.
+
+- [examples/spend-limits](examples/spend-limits/README.md): an example program for `spend.hook` with limits per call, run, day, feature, source and guest. It is unsupported: change it, or write your own.
+- If you had set dollar limits in GBrain, or a daily budget for a guest, the first command on each machine copies them into that program, installs it and lists them once. Each machine counts for itself, so $10 on three machines can become $30. GBrain's own limits and your settings stay as they are, and a program you had already set stays too. Without such limits nothing is installed.
+
+### To take advantage
+- Pages restored before this version may still count as written by an agent. `gbrain trust review` lists them, with the command that takes the change back.
+
+<!-- behavior-change: restore_keeps_page_trust_13829 -->
+
+- Nothing to do after upgrading, except restarting `gbrain serve` if it runs all the time.
+
+### Deprecated
+- **The dollar settings, the limits GBrain sets when you set none, and guests' daily budgets.** After the removal, what your models may cost is up to you. If you want a limit, name your own program with `gbrain config set spend.hook`. [examples/spend-limits](examples/spend-limits/README.md) is an unsupported example. See [what goes and what replaces it](docs/operations/spend-controls.md#the-built-in-limits-end).
+- **`--max-usd` stays, but changes.** GBrain will pass the amount to your program, and refuse it when you have none.
+- A step you turned off stays off, also with an amount of 0.
+- Setting one of these limits, or typing one for a command, now says so.
+
+<!-- behavior-change: spend_limits_end_20270112 -->
+
 ## [0.60.888.0] - 2026-12-25
 
 **Deleting a page no longer takes live pages with it when the nightly cleanup erases it.** People, companies, notes and saved answers made from that page stay. If an earlier cleanup hid some, `gbrain repair hidden-derived-pages` shows them, then brings them back.

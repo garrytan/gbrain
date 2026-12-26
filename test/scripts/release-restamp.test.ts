@@ -11,7 +11,7 @@
  * second run, repeated restamp after master moves again, squash-merged and
  * cherry-picked migrations, a decoy integer, leftover references, genuine
  * conflicts with --continue / --abort, dirty tree, offline fetch, --dry-run,
- * --no-commit, a missing CHANGELOG entry, and the CLAUDE.md coverage contract.
+ * --no-commit, a missing CHANGELOG entry, and the RELEASING.md coverage contract.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -505,9 +505,9 @@ describe('release:restamp helpers', () => {
     expect(rebuildChangelog(once, entry, 'Unreleased', '0.1.2.0', '2026-10-05')).toBe(once);
   });
 
-  test('every required row of the CLAUDE.md "Version locations" table is restamped', () => {
-    const claude = read(REPO, 'CLAUDE.md');
-    const table = claude.slice(claude.indexOf('**Required (every release must update every row):**'), claude.indexOf('**Auto-derived'));
+  test('every required row of the RELEASING.md "Version locations" table is restamped', () => {
+    const releasing = read(REPO, 'docs/RELEASING.md');
+    const table = releasing.slice(releasing.indexOf('**Required (every release must update every row):**'), releasing.indexOf('**Auto-derived'));
     const files = [...table.matchAll(/^\| (.+?) \|/gm)].flatMap(([, cell]) => [...cell!.matchAll(/`([^`]+)`/g)].map((m) => m[1]!));
     expect(files.length).toBeGreaterThan(5);
     const covered = new Set([...STAMPS.map((s) => s.file), ...OTHER_STAMPED_FILES]);
