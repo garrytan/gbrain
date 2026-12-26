@@ -268,18 +268,17 @@ test('nobody reads the number from the screen, the page or its accessibility tre
   shop.changeWhenFilled = "document.getElementById('total').textContent='$20.00'";
   const seen: string[] = [];
   let watching = true;
-  aside.beforePay = () => { void (async () => {
-    while (watching) {
-      for (const tab of aside.tabs) for (const frame of tab.frames()) {
-        const text = await frame.evaluate(() => `${document.documentElement.innerText}|${Array.from(document.querySelectorAll('input')).filter(el => el.value && el.name !== 'address').map(el => el.type).join()}`).catch(() => '');
-        const devtools = await tab.context().newCDPSession(frame).catch(() => null);
-        const tree = devtools ? JSON.stringify(await devtools.send('Accessibility.getFullAXTree').catch(() => '')) : '';
-        await devtools?.detach().catch(() => undefined);
-        seen.push(text, tree);
-      }
-      await new Promise(resolve => setTimeout(resolve, 20));
+  const read = async () => {
+    for (const tab of aside.tabs) for (const frame of tab.frames()) {
+      const text = await frame.evaluate(() => `${document.documentElement.innerText}|${Array.from(document.querySelectorAll('input')).filter(el => el.value && el.name !== 'address').map(el => el.type).join()}`).catch(() => '');
+      const devtools = await tab.context().newCDPSession(frame).catch(() => null);
+      const tree = devtools ? JSON.stringify(await devtools.send('Accessibility.getFullAXTree').catch(() => '')) : '';
+      await devtools?.detach().catch(() => undefined);
+      seen.push(text, tree);
     }
-  })(); };
+  };
+  aside.beforePay = () => { void (async () => { while (watching) { await read(); await new Promise(resolve => setTimeout(resolve, 20)); } })(); };
+  aside.beforePress = read;
   await sayYes(await ask(agent, shop));
   await ends('Paid');
   watching = false;

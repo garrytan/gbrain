@@ -81,6 +81,8 @@ export class AsideStandIn {
   url = ''; readonly token = 'made-up-token'; seen: string[] = []; answers: string[] = []; calls = 0;
   /** Runs right before a script that pays, with the tab in it. */
   beforePay: (() => Promise<void> | void) | null = null;
+  /** Runs with the card filled in, right before the pay button is pressed. */
+  beforePress: (() => Promise<void>) | null = null;
   pressesTwice = false;
   /** Uses the payment company's real frame instead of the made-up one. */
   realFrames = false;
@@ -115,7 +117,7 @@ export class AsideStandIn {
     const openTab = async (url: string) => { const page = await this.context.newPage(); this.tabs.add(page); page.on('close', () => this.tabs.delete(page)); await page.goto(url).catch(() => undefined);
       // Aside doesn't know a trial click and presses the button.
       const locator = page.locator.bind(page);
-      page.locator = (...args) => { const found = locator(...args), click = found.click.bind(found); found.click = async options => { await click({ ...options, trial: false }); if (this.pressesTwice) await click({ ...options, trial: false }); }; return found; };
+      page.locator = (...args) => { const found = locator(...args), click = found.click.bind(found); found.click = async options => { await this.beforePress?.(); await click({ ...options, trial: false }); if (this.pressesTwice) await click({ ...options, trial: false }); }; return found; };
       return page; };
     return createContext({ openTab, closeTab: (page: Page) => page.close(), sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)), TextEncoder, TextDecoder, atob, btoa,
       console: { log: (text: unknown) => { this.output.push({ type: 'text', text: String(text) }); } }, display: (image: Buffer) => { this.pictures.push({ type: 'image', data: image.toString('base64'), mimeType: 'image/jpeg' }); } });
