@@ -19,7 +19,7 @@ import type { BrainEngine } from '../engine.ts';
 import { LIBRARY_REPLY_WITHHELD, withheldText } from '../libraries/session-mark.ts';
 import { archiveMessageId, namedLines } from './archive-message-id.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
-import { DEFAULT_PRIVATE_PATTERNS } from '../skillpack/harvest-lint.ts';
+import { loadPatterns } from '../skillpack/harvest-lint.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
 import { pageTurns, readOwnText, readSavedParts, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
@@ -519,7 +519,7 @@ function startOf(text: string, chars: number): string {
 }
 
 /** Earlier versions of the import also masked these two, meant for published skills: an agent's name, email addresses. */
-const FORMERLY_MASKED = DEFAULT_PRIVATE_PATTERNS.slice(0, 2).map(source => new RegExp(source, 'g'));
+const FORMERLY_MASKED = loadPatterns().slice(0, 2).map(pattern => pattern.regex);
 const USER_MARK = '<REDACTED:user-pattern>';
 
 /** A text in pieces: what was masked then has `was`. */
