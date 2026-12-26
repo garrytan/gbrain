@@ -1217,6 +1217,7 @@ export const DOMAIN_OF: Record<string, string> = {
   '_searchKeywordCJK': OOS.helper,
   'runVectorAttempt': OOS.helper,
   'vectorIterativeScanSupported': OOS.helper,
+  'vectorSearchEstimates': OOS.helper,
   'keywordStatementTimeoutSetting': OOS.helper,
 
   // pages
