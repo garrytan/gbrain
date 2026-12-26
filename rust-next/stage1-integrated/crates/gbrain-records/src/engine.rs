@@ -293,13 +293,16 @@ impl Inner {
     }
     fn log_and_note(&self, all: &[(&Change, Option<&str>)], check: Option<Check>) -> Result<Value> {
         let mut answer = self.log(all, check)?;
-        if all.iter().any(|c| c.0.is_purge()) {
-            // What it said is known beside the store too from then on, so it stays away also if the store is lost.
-            if let Some(to) = &self.beside {
-                let _one = self.checkpointing.lock().unwrap();
-                self.write_beside(to)
-                    .inspect_err(|_| self.stopped.store(true, SeqCst))?;
-            }
+        let is_purge = all.iter().any(|c| c.0.is_purge());
+        if let Some(to) = &self.beside
+            && (is_purge || self.store.snapshot()?.only_here > self.beside_has.load(SeqCst))
+        {
+            // What it said, or is private from then on, is known beside the store too, also if the store is lost.
+            let _one = self.checkpointing.lock().unwrap();
+            self.write_beside(to)
+                .inspect_err(|_| self.stopped.store(true, SeqCst))?;
+        }
+        if is_purge {
             answer["still_in"] = STILL_IN.as_slice().into();
         }
         Ok(answer)

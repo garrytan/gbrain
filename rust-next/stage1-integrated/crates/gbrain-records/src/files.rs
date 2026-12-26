@@ -181,6 +181,7 @@ impl Saving {
             purged: Vec::new(),
             moved_from: None,
             after: String::new(),
+            frees: Vec::new(),
         }
     }
 }
@@ -272,6 +273,12 @@ impl Writer<'_> {
                 return refuse(format!("changed_meanwhile: {path}"));
             }
             files.iter_mut().for_each(|f| f.number = page);
+            let is_private = |f: &&File| f.now.as_ref().is_some_and(|n| n.page.is_private());
+            if let Some(slug) = pages.slug(path) {
+                for f in files.iter().filter(is_private) {
+                    self.private_texts_go((source, &slug), (&s.source, &f.slug))?;
+                }
+            }
         }
         let mut purged = Vec::new();
         for path in &s.purges {
@@ -483,9 +490,8 @@ impl Writer<'_> {
                     for k in self.r.prints(&t.content) {
                         self.note_once(&k, 1)?;
                     }
-                    if self.r.page_at(source, &r.slug)?.is_none() {
-                        self.stays_private(source, &r.slug)?;
-                    }
+                    let (page, body) = (&t.content.page, &t.content.body);
+                    self.said_in_private(source, &r.slug, page, body)?;
                     self.only_here()?;
                 }
             }

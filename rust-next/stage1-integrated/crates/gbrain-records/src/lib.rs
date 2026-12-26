@@ -17,6 +17,7 @@ pub mod files;
 pub mod follow;
 mod log;
 mod names;
+mod private_texts;
 mod reads;
 pub mod rebuild;
 pub mod rows;
