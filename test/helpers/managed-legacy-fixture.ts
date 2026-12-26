@@ -7,7 +7,7 @@ import { renderTakesFence } from '../../src/core/takes-fence.ts';
 /**
  * Legacy (pre-activation) brain content the managed migrations must adopt:
  * a file-backed entity page with a takes fence that has no `takes` rows,
- * unfenced legacy facts with vectors, a conversation-extractor fact on the
+ * unfenced legacy facts with current vectors, a conversation-extractor fact on the
  * same page, and a page under a declared `storage.db_only` directory with
  * its own legacy fact. Seeded with
  * direct SQL before `claimWorktree` / activation, as an old binary wrote it.
@@ -38,9 +38,9 @@ async function embeddingLiteral(engine: BrainEngine, seed: number): Promise<stri
 async function legacyFact(engine: BrainEngine, slug: string, fact: string, seed: number, validFrom = '2026-02-03T00:00:00Z'): Promise<number> {
   const [row] = await engine.executeRaw<{ id: number }>(
     `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, source,
-       source_session, confidence, embedding, embedded_at, embedding_model)
+       source_session, confidence, embedding, embedded_at, embedding_model, embedded_text_hash)
      VALUES ('default', $1, $2, 'fact', 'world', 'high', 'from a call', $4::timestamptz, 'mcp:put_page',
-       'session-legacy', 0.9, $3::vector, '2026-02-04T00:00:00Z', 'openai:text-embedding-3-large') RETURNING id`,
+       'session-legacy', 0.9, $3::vector, '2026-02-04T00:00:00Z', 'openai:text-embedding-3-large', md5($2)) RETURNING id`,
     [slug, fact, await embeddingLiteral(engine, seed), validFrom]);
   return Number(row.id);
 }

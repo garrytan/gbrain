@@ -4,7 +4,7 @@
  * Bulk extract writes go through insertFacts and therefore skip
  * writeSingleFact's resolveEntitySlug hop. This module is the missing
  * write-path caller: it runs each extractor-provided entity through
- * resolveEntitySlugWithSource, which already owns the v0.46.15
+ * resolveNameForSave (resolveEntitySlugWithSource for a writer), which already owns the v0.46.15
  * alias_exact cascade via engine.resolveAliases.
  *
  * It does not re-implement the read-time cascade and does not introduce
@@ -15,9 +15,9 @@ import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { ExtractedFact } from '../facts/extract.ts';
 import {
-  resolveEntitySlugWithSource,
   type ResolutionSource,
 } from './resolve.ts';
+import { isOneWordFileKey, resolveNameForSave } from './name-key.ts';
 
 /** Shipped resolution tags, in stable log order. */
 export const SAVE_TIME_RESOLUTION_SOURCES = [
@@ -50,11 +50,11 @@ export async function unbackedEntityKeysEnabled(engine: BrainEngine): Promise<bo
 /**
  * GBRA-574 B1: the name key of an extractor entity that resolved only by fallback_slugify: the bare basename slug
  * (`Alice Example`, `alice-example` and `people/alice-example` all give `alice-example`), kept only for a name of at least
- * two words. A first name or a topic (`Alice`, `travel`) gives null.
+ * two words. A first name or a topic (`Alice`, `travel`) gives null; a file name (`claude.md`) keeps its key.
  */
 export function unbackedEntityKey(fallbackSlug: string): string | null {
   const key = fallbackSlug.split('/').filter(Boolean).pop() ?? '';
-  return key.split('-').filter(Boolean).length >= 2 ? key : null;
+  return key.split('-').filter(Boolean).length >= 2 || isOneWordFileKey(key) ? key : null;
 }
 
 export function mergeSaveTimeResolutionCounts(
@@ -108,7 +108,7 @@ export async function resolveExtractedEntitiesForSave(
     const raw = facts[i].entity_slug;
     if (raw === null) continue;
     try {
-      const resolved = await resolveEntitySlugWithSource(engine, sourceId, raw);
+      const resolved = await resolveNameForSave(engine, sourceId, raw);
       const key = unbacked && resolved?.source === 'fallback_slugify' ? unbackedEntityKey(resolved.slug) : null;
       const kept = key && (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL LIMIT 1',
         [sourceId, key])).length === 0 ? key : null;

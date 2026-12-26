@@ -53,7 +53,9 @@ import { ENTITY_LINKABLE_SQL, entityLinkable } from './attribution.ts';
 import { inferConversationSubject, inferSubjectFromHints } from './conversation-subject-infer.ts';
 import { conversationEntityHints } from './conversation-entity-hints.ts';
 import { unbackedEntitySql } from './withdrawal-schema.ts';
-import { resolveStrictEntityReference } from '../entities/resolve.ts';
+import { isMarkdownFileName, resolveStrictEntityReference } from '../entities/resolve.ts';
+import { isOneWordFileKey } from '../entities/name-key.ts';
+import { isSignedName } from '../entities/name-signs.ts';
 import { dropRekeyDuplicates } from './ontology-rekey.ts';
 import { isOwnerSubject, sourceOwner, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
 
@@ -118,8 +120,9 @@ async function planUnbackedPages(engine: BrainEngine, sourceId: string, slugs: s
     pages.set(row.slug, page);
     if (!entityLinkable(row.attributed_to)) { page.notUserAttributed++; continue; }
     const cacheKey = `${row.entity_slug}\u0000${row.visibility}`;
-    if (!targets.has(cacheKey)) targets.set(cacheKey, (await resolveStrictEntityReference(engine, sourceId, row.entity_slug.replace(/-/g, ' '),
-      { sameName: true, excludePrivate: row.visibility === 'world' })).slug);
+    if (!targets.has(cacheKey)) targets.set(cacheKey, isOneWordFileKey(row.entity_slug) ? null
+      : (await resolveStrictEntityReference(engine, sourceId, isMarkdownFileName(row.entity_slug) || isSignedName(row.entity_slug) ? row.entity_slug : row.entity_slug.replace(/-/g, ' '),
+        { sameName: true, forSave: true, excludePrivate: row.visibility === 'world' })).slug);
     const target = targets.get(cacheKey);
     if (!target) page.misses.push({ id: Number(row.id), reason: 'no_page' });
     else if (isOwnerSubject(owner, target)) page.misses.push({ id: Number(row.id), reason: 'owner_unproven' });

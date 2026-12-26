@@ -13,6 +13,7 @@ import { privateProvenanceFilterFragment, privateProvenanceFilterUnderPolicy, pr
 import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import type { FenceRowInput, UnfencedFactRow } from '../facts/unfenced-facts.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
+import { isRenamedKeySql, oldKeySql } from '../entities/basename-dirs.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { derivationAfterSql, type DerivationKey } from '../page-body/segment-derive.ts';
@@ -506,13 +507,15 @@ export async function readHeldRowVisibility(raw: EngineRawRead, sourceId: string
   return page ?? null;
 }
 
-/** moveRuledSharedHeld: whether a rule now narrows a held row's entity below its holding page's readers. */
+/** moveRuledSharedHeld: whether a rule now narrows a held row's entity, or the key its name had before (GST-7207), below its holding page's readers. */
 export async function heldMoveDue(raw: EngineRawRead, sourceId: string): Promise<boolean> {
   const { text } = renderFragment(sqlFragment`SELECT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = ${trustedSql(P.p1)}
       AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = ${trustedSql(P.p1)} AND ${trustedSql(holdingSlugSql('hp.slug'))})
       AND f.row_num IS NOT NULL AND f.dimension IS NULL AND f.entity_slug IS NOT NULL AND NOT ${trustedSql(holdingSlugSql('f.entity_slug'))}
       AND (NOT COALESCE(gbrain_access_folder_rules(f.source_id, f.entity_slug), '{}') <@ COALESCE(gbrain_access_folder_rules(f.source_id, f.source_markdown_slug), '{}')
-        OR (gbrain_access_pending_covers(f.source_id, f.entity_slug) AND NOT gbrain_access_pending_covers(f.source_id, f.source_markdown_slug)))) AS due`);
+        OR (gbrain_access_pending_covers(f.source_id, f.entity_slug) AND NOT gbrain_access_pending_covers(f.source_id, f.source_markdown_slug))
+        OR CASE WHEN ${trustedSql(isRenamedKeySql('f.entity_slug'))} THEN NOT COALESCE(gbrain_access_folder_rules(f.source_id, ${trustedSql(oldKeySql('f.entity_slug'))}), '{}') <@ COALESCE(gbrain_access_folder_rules(f.source_id, f.source_markdown_slug), '{}')
+        OR (gbrain_access_pending_covers(f.source_id, ${trustedSql(oldKeySql('f.entity_slug'))}) AND NOT gbrain_access_pending_covers(f.source_id, f.source_markdown_slug)) ELSE FALSE END)) AS due`);
   const [row] = await raw<{ due: boolean }>(text, [sourceId]);
   return Boolean(row?.due);
 }

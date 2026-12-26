@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+A fact is now saved under a key that keeps apart names that used to share one: a Markdown file name keeps its dot (dana-example.md, not dana-example-md), and + and # are written out (C++ is c--plus--plus, C# is c--sharp). Such a fact no longer lands on, shows on or moves to the page of "Dana Example, MD" or "C". A reference with a folder, such as projects/C++, is a page address and still means projects/c. When remember is given a name that only resembles the address of a page outside the entity folders, it saves nothing, lists the page and shows the entity value to use (/guide-md); when a name fits two pages, it lists both. Facts saved before keep their old key and are still found by the same name; recall for C++ also returns older facts saved for C, because both were stored under c. Facts that already ended up on a wrong page are not moved back: withdraw such a fact with gbrain forget and save it again for the right name.

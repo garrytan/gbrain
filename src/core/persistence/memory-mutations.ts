@@ -150,7 +150,7 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
   const { holdingHome, refuseUnheldFact } = await import('../facts/held-fact-move.ts');
   const home = !inferred && memberPage === null && entitySlug !== null && !snapshot && writeThrough ? await holdingHome(ctx.engine, sourceId, entitySlug) : null;
   // An exact page rule on the entity, or an access state this role cannot read: no holding page carries those readers.
-  if (home && 'refused' in home) await refuseUnheldFact(ctx.engine, sourceId, entitySlug!, home.refused, ctx.remote !== false);
+  if (home && 'refused' in home) await refuseUnheldFact(ctx.engine, sourceId, entitySlug!, home, ctx.remote !== false);
   const holdingSlug = home && 'slug' in home ? home.slug : null;
   const holding = holdingSlug ? await ctx.engine.readPageSnapshot(holdingSlug, { sourceId, includeDeleted: true }) ?? 'absent' : null;
   const held = holding !== null && (holding === 'absent' || !holding.page.deleted_at && (Boolean(holding.page.source_path) || holdingSlug !== UNATTRIBUTED_MEMORY_SLUG));
@@ -537,20 +537,30 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
  * named: its fact keeps the slug it was given (#13121); a folder-less one must resolve to exactly one readable
  * entity page by identity evidence, else the call is refused with the pages
  * it could mean instead of keying the fact under a bare slug no page carries.
- * `./notes.md` has no folder either. A name no page resembles keeps its
- * slugified key, as a fact about an entity with no page yet always has.
+ * `./notes.md` has no folder either. A name no page resembles keeps its own
+ * key (entities/name-key.ts), as a fact about an entity with no page yet always has.
  */
 async function resolveRememberEntity(ctx: OperationContext, sourceId: string, given: string): Promise<{ slug: string }> {
-  const entity = given.trim().replace(/^(?:\.?\/)+(?=[^\s/]+\.mdx?$)/i, '');
-  const { entityReferenceCandidates, resolveEntityForCaller, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
+  const { entityReferenceCandidates, resolveEntityForCaller, resolveStrictEntityReference } = await import('../entities/resolve.ts');
+  const { fileNameWithoutDotSlash, nameKey, pageSharingKey, resolveEntityForSave } = await import('../entities/name-key.ts');
+  const entity = fileNameWithoutDotSlash(given);
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  if (entity.includes('/')) return (await resolveEntityForCaller(ctx.engine, sourceId, entity, { excludePrivate, acceptRename: slug => !slugOutsideCallerFence(ctx, slug) }))!;
-  const strict = await resolveStrictEntityReference(ctx.engine, sourceId, entity, { sameName: true, excludePrivate, forCaller: true, wholeWordBasename: true });
+  if (entity.includes('/')) {
+    const page = { excludePrivate, acceptRename: (slug: string) => !slugOutsideCallerFence(ctx, slug) };
+    const found = (await resolveEntityForCaller(ctx.engine, sourceId, entity, page))!;
+    // A page found by a likeness of names must also agree on the signs (resolveNameForSave).
+    return found.source === 'fuzzy_match' ? (await resolveEntityForCaller(ctx.engine, sourceId, entity, { ...page, forSave: true }))! : found;
+  }
+  const read = { excludePrivate, forCaller: true, forSave: true };
+  const strict = await resolveStrictEntityReference(ctx.engine, sourceId, entity, { ...read, sameName: true, wholeWordBasename: true });
   if (strict.slug !== null) return { slug: strict.slug };
-  const candidates = await entityReferenceCandidates(ctx.engine, sourceId, entity, { excludePrivate, forCaller: true });
-  if (strict.miss === 'no_page' && !candidates.length) {
-    const unnamed = await resolveEntitySlugWithSource(ctx.engine, sourceId, entity);
+  let candidates = await entityReferenceCandidates(ctx.engine, sourceId, entity, read);
+  let miss = strict.miss;
+  if (miss === 'no_page' && !candidates.length) {
+    const unnamed = await resolveEntityForSave(ctx.engine, sourceId, entity);
     if (unnamed?.source === 'fallback_slugify') return { slug: unnamed.slug };
+    const shared = unnamed ? null : await pageSharingKey(ctx.engine, sourceId, entity, nameKey(entity) ?? '');
+    if (shared && await ctx.engine.readPageSnapshot(shared, { sourceId, excludePrivate })) { miss = 'not_entity'; candidates = [shared]; }
   }
   const named = candidates.length ? ` It could mean: ${candidates.join(', ')}.` : '';
   const what = {
@@ -558,11 +568,11 @@ async function resolveRememberEntity(ctx: OperationContext, sourceId: string, gi
     unverified: `entity "${entity}" is not a page name; it only begins one.`,
     not_entity: `entity "${entity}" names a page that is not a person, company or other entity.`,
     no_page: `No page is named "${entity}".`,
-  }[strict.miss];
-  const example = candidates[0] ?? `people/${entity.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+  }[miss];
+  const example = candidates[0]?.replace(/^(?=[^/]+$)/, '/') ?? `people/${entity.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
   const error = verbError('invalid_params', `${what}${named} Nothing was saved.`,
     `Pass entity as the page slug with its folder, e.g. entity: "${example}". A slug with a folder saves under that page, even one not written yet; a name without one must match exactly one page.`);
-  error.reason = `entity_${strict.miss}`;
+  error.reason = `entity_${miss}`;
   if (candidates.length) error.detail = `candidates: ${candidates.join(', ')}`;
   throw error;
 }

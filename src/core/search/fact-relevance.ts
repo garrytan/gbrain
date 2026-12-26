@@ -42,6 +42,7 @@ import { factVisibilityCandidateSql, factVisibilitySql, withdrawalCoversFactSql 
 import { FACT_WORD_RE, NAME_BREAK_RE } from '../word-pattern.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
+import { namedKeys } from '../entities/name-key.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { projectionEligibleSql, trustFloorSql } from '../eligibility/sql.ts';
 import { pipelined } from '../page-state/transactions.ts';
@@ -854,6 +855,10 @@ function keyCandidates(query: string): string[] {
       const key = fallbackSlugify(words.slice(i, i + n).join(' ')) ?? '';
       if (key.includes('-')) keys.add(key);
     }
+  }
+  const spoken = query.split(/\s+/).map(word => word.replace(/^[("'`\[]+|[)"'`\]?!.,;:]+$/g, '')).filter(Boolean).slice(-MAX_KEY_SCAN_WORDS);
+  for (let i = 0; i < spoken.length; i++) {
+    for (let n = 1; n <= MAX_KEY_WORDS && i + n <= spoken.length; n++) for (const key of namedKeys(spoken.slice(i, i + n).join(' '))) keys.add(key);
   }
   return [...keys];
 }

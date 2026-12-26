@@ -10,6 +10,7 @@ import { chat, isAvailable } from '../ai/gateway.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import type { BrainEngine } from '../engine.ts';
 import { fallbackSlugify, isFactEntityPage, retiredPageSql } from '../entities/resolve.ts';
+import { nameKey } from '../entities/name-key.ts';
 import { privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
 import { getFactsExtractionModel } from './extract.ts';
 import { normalizeSlot, slotBaseDimension } from './slots.ts';
@@ -172,8 +173,7 @@ export async function tagSlots<T extends TaggableRow>(engine: BrainEngine, sourc
     if (!slot || !TAGGED_SLOT_SET.has(base)) continue;
     if (NON_SELF_RELATIONS.has(base)) {
       const entityTail = c.row.entity_slug!.split('/').pop() ?? '';
-      const valSlug = fallbackSlugify(slot.value) ?? '';
-      if (valSlug && entityTail && valSlug === entityTail) continue;
+      if (entityTail && (fallbackSlugify(slot.value) === entityTail || nameKey(slot.value) === entityTail)) continue;
     }
     tagged.add(c.i);
     out[c.i] = { ...c.row, ...slot };

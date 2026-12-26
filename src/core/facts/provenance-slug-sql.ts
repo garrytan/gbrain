@@ -2,10 +2,11 @@
  * Pure SQL expressions locating the origin page(s) a fact was derived from,
  * independent of the page it is currently filed on (`source_markdown_slug`).
  *
- * Kept dependency-free so eligibility predicates, private-visibility filters,
+ * Kept free of other imports than the key directories, so eligibility predicates, private-visibility filters,
  * private-fact-pages checks, and read-only diagnostics can all share one
  * canonical provenance expression without circular imports.
  */
+import { isRenamedKeySql, oldKeySql } from '../entities/basename-dirs.ts';
 
 /**
  * Fail-closed RLS catalog guard for a table: when row-level security is active
@@ -236,4 +237,11 @@ export function factProvenanceOriginRuledSql(factAlias: string, opts: Provenance
   const renamedAliasDenied = `SELECT 1 FROM slug_aliases pr_rna WHERE EXISTS (SELECT 1 FROM slug_aliases pr_rna_any LIMIT 1) AND pr_rna.source_id = ${factAlias}.source_id AND pr_rna.alias_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rna.canonical_slug', opts)}`;
   const renamedHistDenied = `SELECT 1 FROM slug_rename_history pr_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history pr_rnh_any LIMIT 1) AND pr_rnh.source_id = ${factAlias}.source_id AND pr_rnh.old_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rnh.new_slug', opts)}`;
   return ` AND NOT (NOT ${RENAME_TABLES_READABLE_SQL} OR NOT ${ACCESS_TABLES_READABLE_SQL} OR (SELECT gbrain_access_state_unreadable()) OR ${directProv} OR ${directHolding} OR EXISTS (${renamedAliasDenied} UNION ALL ${renamedHistDenied}))`;
+}
+
+/** Whether a folder rule outside `satisfiedArraySql` or a pending prefix covers `f.entity_slug`, or the key that name had before (GST-7207). */
+export function factKeyRuledSql(f: string, satisfiedArraySql: string): string {
+  const ruled = (key: string) => `NOT COALESCE(gbrain_access_folder_rules(${f}.source_id, ${key}) <@ ${satisfiedArraySql}, true) OR gbrain_access_pending_covers(${f}.source_id, ${key})`;
+  const key = `${f}.entity_slug`;
+  return `${ruled(key)} OR CASE WHEN ${isRenamedKeySql(key)} THEN ${ruled(oldKeySql(key))} ELSE FALSE END`;
 }
