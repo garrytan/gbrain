@@ -201,7 +201,7 @@ async function formerWorktreeHolds(engine: BrainEngine, sourceId: string, worktr
 
 export type ParkedPushRefusal = { source_id: string; request_id: string; code: string; message: string; suggestion?: string; fix?: Action };
 export type ParkedPushRetry = { status: 'ok' | 'partial'; requests: number; queued: number; unchanged: number; refused: ParkedPushRefusal[] };
-const REQUEST_REFUSALS = new Set(['permission_denied', 'source_changed', 'write_claim_lost', 'page_not_found']);
+const REQUEST_REFUSALS = new Set(['permission_denied', 'access_member_disabled', 'source_changed', 'write_claim_lost', 'page_not_found']);
 
 /**
  * #7110: the stored remote authority can no longer see the request's page (it became private), so the retry's

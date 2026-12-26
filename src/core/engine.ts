@@ -3299,8 +3299,8 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** The brain's persistence identity (`persistence_brain.brain_id`), or null when the schema holds no such row. */
   readPersistenceBrainId(): Promise<string | null>;
 
-  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`. */
-  readLocalWriterRow(id: string, opts?: { lock?: boolean }): Promise<LocalWriterRow | undefined>;
+  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`, `configKey` adds that config key's value as `config_value`. */
+  readLocalWriterRow(id: string, opts?: { lock?: boolean; configKey?: string }): Promise<LocalWriterRow | undefined>;
 
   /** Registers a local writer unless its id or credential hash is already registered; true when this call inserted the row. */
   insertLocalWriterRow(row: LocalWriterInsert): Promise<boolean>;

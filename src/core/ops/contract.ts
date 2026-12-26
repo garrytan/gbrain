@@ -605,7 +605,7 @@ export interface OperationContext {
   /**
    * GST-363: the member this stdio server was started with (`gbrain serve --stdio-member <id>`, written into one
    * harness's own MCP entry). Set only by the stdio server from its process argv, never from a request; it wins over
-   * config mcp.stdio_member, and a named member that is not enabled reads as nobody.
+   * config mcp.stdio_member, and a named member that is not enabled is refused on every call but whoami (requireStdioMember).
    */
   stdioMember?: string;
   /**

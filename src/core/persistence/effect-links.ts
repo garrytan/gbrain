@@ -260,7 +260,7 @@ async function lockedPage(tx: BrainEngine, effect: PersistenceEffect, row: Write
   await guardEffectSource(tx, effect, hostId);
   try { await authorizeStoredRequest(tx, row, true); }
   catch (error) {
-    if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) { await skip(error.code); return null; }
+    if (error instanceof OperationError && ['permission_denied', 'access_member_disabled', 'source_changed', 'page_not_found'].includes(error.code)) { await skip(error.code); return null; }
     throw error;
   }
   await tx.lockPageKeys([{ sourceId, slug: snapshot.page.slug }, ...[...targets.keys()].map(slug => ({ sourceId, slug }))]);
