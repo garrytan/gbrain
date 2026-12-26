@@ -57,6 +57,12 @@ a time, never when the archive is off, and never fails the pass: its outcome, er
 `transcripts.archive.backfill_days_per_run` older days) and by time: after 120 seconds it starts no new conversation,
 and the next pass picks up the rest.
 
+When passes are further apart than the run window (a laptop closed from Friday evening to Monday), the next pass runs
+the same capped backfill from the last day complete passes reached (`through` in `transcripts.archive.backfill_state`),
+so the rest of Friday and any day no pass ran on are archived too. Like other backfilled days, they are searchable by
+keyword at once and their embedding waits for your approval. A brain archived by an earlier release catches up once,
+from the day its first backfill finished.
+
 `gbrain transcripts archive run` archives now, on demand, whatever the pass is doing; it works with automatic
 maintenance turned off (`maintenance.auto false`), and `gbrain transcripts archive status` says so when it is off.
 On a PGLite brain whose agent `gbrain serve` is still shutting down after its session, `run` waits up to 15 seconds
@@ -74,7 +80,16 @@ exists.
 On a managed brain the pass writes each day page as a `put_page` write request through the write coordinator, under the
 same local identity as `gbrain transcripts archive run` (`local_cli`). Waiting for the coordinator counts against the
 120 seconds; a write it accepted but has not published yet counts as archived, publishes on the coordinator's next turn,
-and is not written again.
+and is not written again. Turns the chat gains in the meantime are added by the first pass after it was published.
+
+## Grok sessions
+
+Grok records no time per message, so the archive dates its turns from the session's `summary.json`: the last turn to
+the session's last activity, the ones before it to the day the session was created. An archived turn keeps its day as
+the session grows. The creation day can be older than the run window, or `summary.json` can still show only an old
+time (for example after a crash). A pass that finds turns on such a day that are not archived runs the same capped
+backfill for it, and `archive run` names how many days are waiting. The first pass after an upgrade checks every Grok
+log once, so turns an earlier release left out are archived too, for as long as Grok keeps the log.
 
 ## Search
 
@@ -94,6 +109,11 @@ false` turns both off.
   their deadline before that reader. The fix is `gbrain transcripts archive run`;
 - the archive is on but no maintenance pass has run it in that long. The fix is `gbrain autopilot --install`
   (a persistent service, so it asks first);
+- a session on this machine is missing from the archive or saved only in part, because its file could not be read or is
+  over the size limit of its harness (50 MiB for OpenClaw, Grok and Gemini CLI, none for Claude Code and Codex unless
+  `transcripts.archive.max_bytes` sets one below that). The message says how many sessions of each harness that is. An OpenClaw message the Gateway returns only in part counts too. The run prints the same line and its `--json`
+  has it under `unread`, but it doesn't fail for it. Claude Code deletes its session files after 30 days by default, so
+  set `cleanupPeriodDays` higher in its `settings.json` to keep them until gbrain can read them;
 - days are held (each is listed with its code, such as `archive_owner_unset` or `archive_redaction_failed`), a reader
   failed on the last run, or the last pass recorded an error.
 
@@ -102,7 +122,8 @@ Off is ok with no detail, and a harness with no readable sessions, or one no run
 Neither this check nor `gbrain transcripts archive status` reads a session or calls the OpenClaw Gateway, so both
 answer in about a second however many sessions there are. They read the archive's ledger and config, and what each
 run (`run`, `backfill` or the maintenance pass, never a `--dry-run`) recorded about every reader: how many
-conversations it read, the newest session day any run has seen, and the reader's error if the last run failed. Status
+conversations it read, the newest session day any run has seen, how many session files it couldn't read completely, and
+the reader's error if the last run failed. Status
 shows those as of that run, with its time; a reader no run has read yet says so.
 
 Every command takes `--json` and `--source <id>` (the archive source, `conversations` by default).
@@ -125,6 +146,14 @@ Days are local days in `transcripts.archive.timezone` (an IANA name such as `Ame
 zone when unset). The first run pins the zone for the archive source, so a later timezone change never re-slices
 days already written. `run` covers today and the previous `transcripts.archive.run_window_days` days (default 2).
 
+## Long Claude Code and Codex sessions
+
+A session file of any size is saved whole. Releases before this one skipped a Claude Code file over 50 MiB and left out
+the middle of a Codex one. After the upgrade, the next maintenance pass on each machine goes over the old ones once and
+adds what is missing, as long as the harness still has the file. A file it can't read then is tried again on the next
+pass. `gbrain transcripts archive backfill --from <day>` does it at once.
+A page that was saved with a gap keeps its address, and the messages on it stay as they are.
+
 ## Large Hermes stores (`transcripts.archive.max_bytes`)
 
 By default, the Hermes SQLite adapter caps `state.db` plus its `-wal` and `-shm` sidecars at 512 MiB. When a long-lived store grows past that cap, `run`, `backfill`, and unattended maintenance fail visibly with an `archive_reader_failed` error naming the store size and cap instead of reporting no readable sessions.
@@ -141,7 +170,7 @@ Three safety guards apply whenever the cap is raised:
 
 - **Hard ceiling (16 GiB):** values above `16gb` are rejected at `config set` time, on `--max-bytes`, and at runtime.
 - **Single snapshot + tmpdir free-space guard:** each archive run takes at most one transactional SQLite snapshot (`VACUUM INTO` / copy) per Hermes store, reuses it across scan and per-session loads, and removes the temp directory in `finally`. Before writing any snapshot bytes, gbrain checks available free space in `TMPDIR` (requiring `ceil(1.25 * storeBytes) + 64 MiB`) and fails closed if space is insufficient or unreadable.
-- **Separate JSONL cap (50 MiB):** raising `transcripts.archive.max_bytes` or `--max-bytes` for Hermes never widens single-file JSONL harnesses (`claude-code`, `codex`, `openclaw`, `grok`, `gemini-cli`) past their 50 MiB per-file memory cap.
+- **Separate JSONL cap (50 MiB):** raising `transcripts.archive.max_bytes` or `--max-bytes` for Hermes never widens the harnesses whose files are read whole into memory (`openclaw`, `grok`, `gemini-cli`) past their 50 MiB per-file cap. `claude-code` and `codex` files are read in pieces and have no size limit; only a value below 50 MiB limits them.
 
 ## Backfill
 
@@ -311,6 +340,13 @@ caps a page at 512 KiB, and one before 2026.10 refuses the byte budget, so gbrai
 to 4 sessions at once. The messages of each session, and the order of the conversations, are the same as one read at
 a time; if any session cannot be read, the whole Gateway read fails once the reads already running have ended.
 
+A message of any length is saved whole. `chat.history` cuts long texts, so gbrain asks for the longest it gives and reads
+a message over 128 KiB on its own with `chat.message.get`. A message the Gateway can't return whole is saved as far as it
+comes, and the run and doctor count its session as read only in part. Releases before this one saved only the first 8,000
+characters of a message. The next maintenance pass after the upgrade goes over the old sessions once and puts the whole
+text in the place of the shortened one, as long as OpenClaw still lists the session; `gbrain transcripts archive backfill
+--from <day>` does it at once. Run that command too when an OpenClaw update brings `chat.message.get` later.
+
 Session files OpenClaw keeps on disk are read too, even when the Gateway is down: `<id>.jsonl.reset.<stamp>`, the
 zstd-compressed `<id>.jsonl.deleted.<stamp>.<hex>.zst` and the legacy compact backup `<id>.jsonl.bak.<stamp>`.
 Several files of one session merge into one conversation (`gbrain transcripts ingest` reads only live files). Migration copies (`*.migrated`, `*.migrated.<n>`,
@@ -325,10 +361,51 @@ Three OpenClaw limits to know:
   keeps it to the owner.
 - `sessions.reset` keeps the same session id and the Gateway then returns only the messages after the reset. The
   archive merges the `.jsonl.reset.<stamp>` file of the same session with the Gateway's history, each message once,
-  so the earlier messages stay. When neither holds a message the day page already has, the page is kept as it is
-  (day status `kept`), so a reset never shrinks or replaces the archive.
+  so the earlier messages stay. When neither holds a message the day page already has, the
+  [rule below](#when-a-tool-shortens-its-chat-file) applies.
+
+## When a tool shortens its chat file
+
+A saved turn stays on its page when the chat file no longer holds it. Tools shorten their own chat files. Grok replaces the
+file when it compacts a long chat, and gbrain reads only the start and the end of a very large Codex session. A shorter
+file does not say that you removed anything, so for every tool the archive and `gbrain transcripts ingest` add the new
+turns to the ones already on the page. A day with nothing new keeps its page as it is (day status `kept`), and an import
+prints `kept: N saved turn(s) that the chat files no longer hold`.
+
+- A turn is removed only when the chat file shows that you took it back (`/rewind` in Gemini CLI), or
+  when you delete the page.
+- When you edit a message or ask for a new answer inside a chat, the page can show both versions, the older one first.
+- What you or an agent added to the page stays too: a note, a dated timeline entry, tags, links, facts and takes. A note
+  written under a message moves above the chat, so that it is never read as something a speaker said. Text written into a
+  message itself is replaced by the chat's words, and a line you add in the form of a chat message counts as a turn. To
+  tell the two apart, gbrain records the length and a hash of each message it writes. On a page an older version wrote,
+  a note under a message that the chat file no longer holds stays where it is.
+- A reply that an earlier version saved in full stays when gbrain now leaves out replies that follow text from a
+  [reference library](libraries.md).
+- When gbrain cannot tell whether two turns are the same one, it keeps both. A turn can then appear twice, for example
+  one that an older gbrain version saved in another form, or a short answer in a Grok chat, whose file has no message
+  times. Two identical, very long messages in a row can become one.
+- A secret that the page shows as `<REDACTED:...>` stays redacted when the turn that gave it away is no longer in the
+  file. For this, gbrain records for each such message hashes of its text and where the secret stands in it. The record
+  holds neither the text nor the secret, and a password that is easy to guess is behind a slow, salted hash.
+- A page that an older gbrain version saved has no such record. If the chat was shortened before the upgrade, gbrain
+  recognizes a redacted message by the words around the secret and by its minute. In a Grok chat that is not always
+  possible for a password that is short or has no digit, so an import can put that password on the page. A single
+  word sent in the same minute as a redacted one can be redacted by mistake.
+- Turns that an earlier version already removed come back only if the tool still has them. gbrain cannot rebuild them
+  from a shortened file.
+
+Gemini CLI: when it compresses a long chat, or when you cancel a request, its session file stops listing the turns the
+model is no longer sent. They were still said, so the archive and `gbrain transcripts ingest` keep them, and the summary
+Gemini CLI writes is not saved as something you said. A turn you take back with `/rewind` is removed. When the file does
+not show which of the two happened, the turns stay and the run prints `chat(s) dropped turns without showing whether you
+took them back`. A day that lost turns to a compression before this was fixed is completed by the next run while it is
+one of the last three days, and by `gbrain transcripts archive backfill --from <day>` after that, as long as Gemini CLI
+still has the session file.
 
 ## Auditing unwritten memory promises (`gbrain transcripts audit-unwritten`)
+
+> **Deprecated:** this command will be removed on or after 2027-01-12. Nothing replaces it; ask your agent to check your sessions instead.
 
 **Say to your agent:** *"Run a read-only audit on my recent Claude Code transcripts to check for unkept memory promises or unwritten corrections."*
 

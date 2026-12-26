@@ -131,6 +131,13 @@ config while serve resolves it from DB config. Keep
 resolves as a typed `not_found` skip on the flush and the sweep extracts from
 wherever the hook actually wrote.
 
+**A folder of your own is safe to name there.** Only in gbrain's default folder
+does the end of a session delete old files. In any other folder nothing is
+deleted by age, because neither a name nor a session record proves that gbrain
+wrote a file. So the transcripts gbrain saves there stay as well; delete them
+yourself when you no longer want them. A resumed session writes its transcript
+again and keeps text it would replace in a `.replaced-` file beside it.
+
 **Remote thin clients:** link re-pull over remote MCP sees world-grade fences
 (private-visibility facts are stripped by `get_page`'s trust boundary). The
 trusted-local lane (CLI, hooks, IPC) sees the full fence.
@@ -166,6 +173,13 @@ detector family. Engine read errors abort the run without writing. The
 openclaw target writes the file only — nothing auto-loads
 `.gbrain/compiled-context.md` yet; reference it from a workspace file your
 engine already loads.
+
+With `--include-core` or `--include-rules`, every target writes only to a file
+git leaves alone; otherwise the command exits 2 and leaves the file as it is.
+The files `claude-code`, `openclaw` and `hermes` write in full are added to the
+repository's local `.git/info/exclude` when nothing ignores them yet, and the
+command says so. `codex` never hides your `AGENTS.md` from git: it adds core
+memory only if you ignore that file yourself.
 
 ### Withdrawal and purge tracking
 

@@ -110,7 +110,7 @@ function targetConfig(host: GBrainConfig, brainId: string): GBrainConfig {
   if (!mount || mount.enabled === false) {
     throw opError('not_found', `Brain '${brainId}' is not an enabled mount.`, 'Run `gbrain mounts list` to see mounted brains.');
   }
-  return { ...host, engine: mount.engine, database_path: mount.database_path, database_url: mount.database_url };
+  return { ...host, engine: mount.engine, database_path: mount.database_path, database_url: mount.database_url, mounted: true };
 }
 
 function brainArgs(brainId: string): string[] {

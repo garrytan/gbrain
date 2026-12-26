@@ -1,21 +1,25 @@
 name: Stress
 
-# Repeated-run lanes, both driven by `bun run test:stress` (scripts/stress/run.ts)
-# and planned and reported by scripts/stress/gate.ts. test.yml calls this
-# workflow twice:
-#   - stress-changed-tests (mode gate): every event, inside test-status. On
-#     pull_request and merge_group it runs every added or modified test file,
-#     plus direct importers of changed test/helpers/ files (fan-in rule), 10
-#     times each; elsewhere it succeeds with "not a PR event". A dispatch with
-#     stress_files or stress_base/stress_head runs it for real as a diagnostic.
-#   - race-hunt (mode race-hunt): the nightly Test schedule and a race_hunt
+# Repeated-run lanes, all driven by `bun run test:stress` (scripts/stress/run.ts)
+# and planned and reported by scripts/stress/gate.ts:
+#   - stress-changed-tests (mode gate, from test.yml): every event, inside
+#     test-status. It runs every added or modified test file, plus direct
+#     importers of changed test/helpers/ files (fan-in rule), once on
+#     pull_request and 10 times on merge_group; elsewhere it succeeds with
+#     "not a PR event". A dispatch with stress_files or
+#     stress_base/stress_head runs it 10 times as a diagnostic.
+#   - READY check (mode ready, from ready-check.yml): changed test files 10
+#     times and the most related 60 test minutes once, on `merge_head`
+#     merged into `ref`.
+#   - race-hunt (mode race-hunt, from test.yml): the nightly Test schedule and a race_hunt
 #     dispatch only, outside test-status. Every file in test/postgres-unit-arms.txt
 #     10 times against Postgres.
 # Every database iteration gets a fresh database (CREATE DATABASE … TEMPLATE).
 # Shard jobs record results and exit 0 on test failures; the result job alone
 # decides, so a known failure with a trusted exemption can pass while any
 # other failure, a missing receipt or a failed plan fails it.
-# Docs: docs/TESTING.md#stress-gate, docs/TESTING.md#race-hunt.
+# Docs: docs/TESTING.md#stress-gate, docs/TESTING.md#race-hunt,
+# scripts/stress/README.md#ready-check.
 
 on:
   workflow_call:
@@ -30,6 +34,17 @@ on:
         type: string
         default: ''
       stress_head:
+        type: string
+        default: ''
+      # READY check only: the master commit, the commit merged into it, and the
+      # date exemptions must predate.
+      ref:
+        type: string
+        default: ''
+      merge_head:
+        type: string
+        default: ''
+      since:
         type: string
         default: ''
 
@@ -53,6 +68,7 @@ jobs:
         timeout-minutes: 6
         continue-on-error: true
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
           filter: tree:0
       - name: Check out again after a stalled first attempt
@@ -60,8 +76,24 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 6
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
           filter: tree:0
+      # Only this job has history, so it merges once and the shards apply the result.
+      - name: Merge the pull request into master
+        if: inputs.merge_head != ''
+        timeout-minutes: 5
+        env:
+          MERGE_HEAD: ${{ inputs.merge_head }}
+        run: bash scripts/stress/merge-head.sh merge "$MERGE_HEAD" "$RUNNER_TEMP/ready-change.patch"
+      - name: Upload the merged change
+        if: inputs.merge_head != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ready-change
+          path: ${{ runner.temp }}/ready-change.patch
+          retention-days: 14
+          overwrite: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -131,8 +163,9 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           STRESS_FILES: ${{ inputs.stress_files }}
-          STRESS_BASE: ${{ inputs.stress_base }}
+          STRESS_BASE: ${{ inputs.stress_base || inputs.ref }}
           STRESS_HEAD: ${{ inputs.stress_head }}
+          MERGE_HEAD: ${{ inputs.merge_head }}
         run: bun scripts/stress/gate.ts plan --mode "$MODE"
       - name: Upload plan
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -143,14 +176,15 @@ jobs:
           overwrite: true
 
   shards:
-    name: ${{ inputs.mode == 'gate' && 'Stress shard' || 'Race hunt shard' }} ${{ matrix.shard }}
+    name: ${{ inputs.mode == 'gate' && 'Stress shard' || inputs.mode == 'ready' && 'READY shard' || 'Race hunt shard' }} ${{ matrix.shard }}
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: ubicloud-standard-4-ubuntu-2404
+    # One test file runs at a time, so the READY check takes half-size machines; a shard that may build the addon does not.
+    runs-on: ${{ inputs.mode == 'ready' && matrix.addon != true && 'ubicloud-standard-2-ubuntu-2404' || 'ubicloud-standard-4-ubuntu-2404' }}
     # Gate shards are planned under 12 minutes (25 when a 12-minute plan would pass
     # GitHub's 256-job matrix limit) and race-hunt shards under 55;
     # the margin covers checkout, install and the snapshot build.
-    timeout-minutes: ${{ fromJSON(inputs.mode == 'gate' && '35' || '65') }}
+    timeout-minutes: ${{ fromJSON(inputs.mode == 'race-hunt' && '65' || '35') }}
     strategy:
       fail-fast: false
       # Bounded so a large fix-wave PR queues its shards instead of starving
@@ -173,10 +207,23 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+        with:
+          ref: ${{ inputs.ref }}
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Download the merged change
+        if: inputs.merge_head != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: ready-change
+          path: ${{ runner.temp }}/change
+      - name: Apply the merged change to master
+        if: inputs.merge_head != ''
+        run: bash scripts/stress/merge-head.sh apply "$RUNNER_TEMP/change/ready-change.patch"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -208,11 +255,19 @@ jobs:
         env:
           GBRAIN_STRESS_ADMIN_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
           STRESS_WORK: ${{ matrix.work }}
+          GBRAIN_STRESS_SHA: ${{ inputs.merge_head }}
           GBRAIN_TEST_RUST_ADDON_REQUIRED: ${{ contains(matrix.work, 'test/e2e/shadow-en-us-purge-readiness.test.ts') && '1' || '0' }}
         run: |
           rc=0
           bun run test:stress --postgres --work "$STRESS_WORK" --out "$RUNNER_TEMP/stress" || rc=$?
           [ "$rc" -le 1 ]
+      # A file that also fails on plain master is not this change's fault.
+      - name: Run failed files once more on master
+        if: inputs.mode == 'ready'
+        env:
+          GBRAIN_STRESS_ADMIN_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
+          BASE_SHA: ${{ inputs.ref }}
+        run: bun scripts/stress/ready.ts on-master --out "$RUNNER_TEMP/stress"
       - name: Upload manifest and receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -224,7 +279,7 @@ jobs:
           overwrite: true
 
   result:
-    name: ${{ inputs.mode == 'gate' && 'stress-changed-tests result' || 'race-hunt result' }}
+    name: ${{ inputs.mode == 'gate' && 'stress-changed-tests result' || inputs.mode == 'ready' && 'ready-check result' || 'race-hunt result' }}
     needs: [plan, shards]
     if: always()
     runs-on: ubicloud-standard-2-ubuntu-2404
@@ -238,10 +293,14 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+        with:
+          ref: ${{ inputs.ref }}
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
+        with:
+          ref: ${{ inputs.ref }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -267,7 +326,7 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           SHARDS_RESULT: ${{ needs.shards.result }}
           GH_TOKEN: ${{ github.token }}
-          GATE_SINCE: ${{ github.event.pull_request.created_at || github.event.merge_group.head_commit.timestamp }}
+          GATE_SINCE: ${{ github.event.pull_request.created_at || github.event.merge_group.head_commit.timestamp || inputs.since }}
         run: bun scripts/stress/gate.ts report --mode "$MODE" --plan "$RUNNER_TEMP/plan/plan.json" --manifests "$RUNNER_TEMP/manifests"
       # Event parity (docs/TESTING.md#event-parity): master push and nightly
       # schedule only; updates the rolling stress iteration weight cache from

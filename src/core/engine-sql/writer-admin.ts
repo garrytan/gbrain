@@ -86,7 +86,8 @@ export type WriterAdminBody<T> = (store: WriterAdminStore, tx: BrainEngine) => P
 
 type RawSql = Pick<BrainEngine, 'executeRaw'>;
 
-const WRITER_ADMIN_STATE_SQL = `SELECT jsonb_build_object(
+/** `claim_origins` (persistence/claim-origins.ts) is in it only when recorded: a person claiming a folder a save had claimed changes nothing else. */
+const WRITER_ADMIN_STATE_SQL = `SELECT (jsonb_build_object(
     'brain', (SELECT jsonb_build_object('id',brain_id,'enabled',enabled,
       'skill_bundles_enabled',to_jsonb(persistence_brain)->'skill_bundles_enabled',
       'writer_protocol_floor',to_jsonb(persistence_brain)->'writer_protocol_floor',
@@ -98,7 +99,7 @@ const WRITER_ADMIN_STATE_SQL = `SELECT jsonb_build_object(
     'hosts', (SELECT jsonb_agg(jsonb_build_array(worktree_id,host_id,local_path,coordination_path,git_durability) ORDER BY worktree_id,host_id) FROM persistence_host_bindings),
     'legacy_locks', (SELECT jsonb_agg(jsonb_build_array(id,holder_pid,holder_host,acquisition_token,acquired_at) ORDER BY id COLLATE "C") FROM gbrain_cycle_locks
       WHERE NOT starts_with(id, $1))
-  )::text AS state`;
+  ) || COALESCE((SELECT jsonb_build_object('claim_origins', value) FROM config WHERE key='persistence.claim_origins'), '{}'::jsonb))::text AS state`;
 
 /** The worktree's recorded manifest; null when it has none or the worktree is missing. */
 export async function readWorktreeManifest(engine: RawSql, worktreeId: string): Promise<StoredWorktreeManifest | null> {

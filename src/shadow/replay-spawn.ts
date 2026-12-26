@@ -1,21 +1,22 @@
 /**
- * How the shadow replay child process starts (docs/guides/shadow-replay.md). Its argv literal (`--no-env-file`) is a
- * Bun runtime flag for the child, not a gbrain flag: scripts/generate-flag-registry.ts skips this module.
+ * How the shadow replay child process starts (docs/guides/shadow-replay.md). The flags it adds
+ * are Bun's, not gbrain's: scripts/generate-flag-registry.ts skips this module.
  */
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { BUN_START_FLAGS } from '../core/bun-start-flags.ts';
 
 /**
  * How the replay child starts: in its own empty, private working directory inside the run folder (never the parent's,
- * so no `.env`, `bunfig.toml` or preload there is read), and, when it runs on the Bun runtime, with `--no-env-file`
- * (Bun 1.4.4) so no `.env` file is loaded anywhere. A compiled gbrain binary reads neither from an empty directory.
+ * so no `.env`, `bunfig.toml` or preload there is read), and, when it runs on the Bun runtime, with Bun's start flags
+ * (core/bun-start-flags.ts), so none is loaded from anywhere above it either. A compiled gbrain binary reads neither from an empty directory.
  */
 export function replayChildSpawn(command: string[], runDir: string): { argv: string[]; cwd: string } {
   const cwd = join(runDir, 'cwd');
   mkdirSync(cwd, { recursive: true, mode: 0o700 });
   const [exe, ...rest] = command;
   const runtime = /(^|[\\/])bun(-[a-z0-9-]+)?(\.exe)?$/i.test(exe ?? '');
-  return { argv: runtime ? [exe!, '--no-env-file', ...rest] : command, cwd };
+  return { argv: runtime ? [exe!, ...BUN_START_FLAGS, ...rest] : command, cwd };
 }
 
 /** Starts the replay child the way `replayChildSpawn` says, with only `env` (childEnv's allowlist). */

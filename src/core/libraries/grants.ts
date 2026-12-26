@@ -367,22 +367,16 @@ export async function resolveAuthorizedLibraries(
 }
 
 /**
- * Filter caller-supplied library_pins against currently authorized libraries & epochs.
+ * The caller's library_pins for libraries they may read now. A pin's grant_epoch isn't compared: that counter moves with
+ * anyone's access to the library, so it says nothing about this caller's.
  */
 export function filterAuthorizedLibraryPins(
   pins: readonly LibraryPinToken[] | undefined,
   authorizedLibraries: readonly LibraryRecord[],
 ): LibraryPinToken[] {
   if (!pins || pins.length === 0) return [];
-  const bySlug = new Map(authorizedLibraries.map((l) => [l.library_slug, l]));
-  return pins.filter((pin) => {
-    const lib = bySlug.get(pin.library_slug);
-    if (!lib) return false;
-    if (pin.grant_epoch !== undefined && pin.grant_epoch < lib.access_epoch) {
-      return false;
-    }
-    return true;
-  });
+  const readable = new Set(authorizedLibraries.map((l) => l.library_slug));
+  return pins.filter((pin) => readable.has(pin.library_slug));
 }
 
 /**

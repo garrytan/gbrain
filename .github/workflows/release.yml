@@ -29,9 +29,9 @@ name: Release
 # src/core/binary-self-update.ts, pinned by test/release-workflow.test.ts.
 #
 # CI gate (docs/RELEASING.md#release-ci-gate): the `ci-gate` job waits for
-# the push-to-master runs of Test and E2E Tests on the release commit
-# (scripts/release-gate.ts). Build, publication and the latest-stable move
-# run only after both succeed. A failed or cancelled run publishes nothing
+# the push-to-master runs of Test and E2E Tests on the release commit and for
+# a macos-validation run of its code (scripts/release-gate.ts). Build,
+# publication and the latest-stable move run only after all succeed. A failed or cancelled run publishes nothing
 # and the job fails with the next step; master push runs are keyed by commit,
 # so no newer push cancels them, and no later commit is published in the
 # release commit's place (it may carry unreleased changes under the same
@@ -293,7 +293,7 @@ jobs:
       # release runner is a flakier duplicate gate — it blocked the first
       # release on ambient-env tests (run 30698650484). The build job's gate
       # is the artifact itself: compile, then smoke-test the binary.
-      - run: bun build --compile --bytecode --format=esm --no-compile-autoload-bunfig --define GBRAIN_BUILD_COMMIT='"${{ github.sha }}"' --target=${{ matrix.target }} --outfile bin/${{ matrix.artifact }} src/cli.ts src/core/skills/resolver/hook-worker.ts
+      - run: bun build --compile --bytecode --format=esm --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_BUILD_COMMIT='"${{ github.sha }}"' --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --target=${{ matrix.target }} --outfile bin/${{ matrix.artifact }} src/cli.ts src/core/skills/resolver/hook-worker.ts
       - name: Verify Darwin executable signature before execution
         if: runner.os == 'macOS'
         run: codesign --verify --strict --verbose=2 "bin/${{ matrix.artifact }}"

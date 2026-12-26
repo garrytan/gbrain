@@ -129,6 +129,7 @@ export async function chatWithFallback(
     } catch (err) {
       if (isAIInvocationPolicyError(err) || err instanceof BudgetExhausted || opts.abortSignal?.aborted) throw err;
       if (model === models[0]) primaryError = err;
+      if ((err as { savedKeyStopped?: boolean } | null)?.savedKeyStopped) throw primaryError ?? err; // the owner stopped this key, so its work goes nowhere else
       const blocked = providerContentBlockReason(err);
       if (blocked !== undefined && !onRefusal) {
         console.warn(`[ai.gateway] chat ${model} refused the request (${blocked}); chat_fallback_on_refusal is false, so it is not sent to another model`);

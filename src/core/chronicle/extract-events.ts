@@ -17,6 +17,9 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { chroniclePageDate } from './eligibility.ts';
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from './contract.ts';
+import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
+import { protectedRegions } from '../fence-scan.ts';
+import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { digest, sha256 } from '../persistence/digest.ts';
 import { buildChronicleEvent, pinDepth, publishChronicleGeneration, type BuiltChronicleEvent } from './publish.ts';
 import { diagnoseMalformedProposals, type MalformedProposalDiagnostics } from './proposal-diagnostics.ts';
@@ -130,6 +133,8 @@ export interface ChronicleJudgeContext {
   attendees: string[];
   /** The instants that date the page itself: its own date (eligibility's), a meeting's end, a conversation's last message. */
   pageDates: Date[];
+  /** The judge doesn't read all of the page's own text: it is longer than JUDGE_BODY_CHARS, or a table marker without its end hides the rest. */
+  bodyTruncated: boolean;
 }
 
 /** A date-only value (YYYY-MM-DD, stored as midnight UTC) is its own day; an instant is its day in `tz`. */
@@ -247,9 +252,12 @@ export function chronicleJudgeContext(page: { slug: string; type: string; title:
     effectiveDateSource: page.effective_date_source ?? null, frontmatter: fm });
   const last = lastMessage !== undefined ? lastMessage : lastMessageAt(body, own?.toISOString().slice(0, 10));
   const pageDates = [own, asDate(fm.end), last].filter((d): d is Date => d !== null);
+  // As fact extraction does: the judge reads the page's own text, not its facts and takes tables.
+  const ownText = stripProtectedFencesForLlmExtraction(body);
   return {
     effectiveDate, attendees, pageDates,
-    input: { slug: page.slug, type: page.type, title: page.title, body, effectiveDate, attendees },
+    bodyTruncated: ownText.length > JUDGE_BODY_CHARS || protectedRegions(body, PROTECTED_PAIRS).truncatedAt !== -1,
+    input: { slug: page.slug, type: page.type, title: page.title, body: ownText, effectiveDate, attendees },
   };
 }
 
@@ -312,7 +320,7 @@ export async function runChronicleExtract(
   const pin = await pinDepth(engine, snapshot);
   const built = buildChronicleEvents(proposals, ctx, { slug: pin.slug, visibility: pin.visibility, contentHash: pin.contentHash },
     { tz, now: new Date(), maxEvents });
-  const bodyTruncated = isSegmentedPage(snapshot.page) || ctx.input.body.length > JUDGE_BODY_CHARS;
+  const bodyTruncated = isSegmentedPage(snapshot.page) || ctx.bodyTruncated;
   const generation = await publishChronicleGeneration(engine, {
     sourceId, pin, maintenance, decisionRequestId: null, signal: opts.signal, events: built.events,
     replaces: replacesPreviousGeneration(built, bodyTruncated),

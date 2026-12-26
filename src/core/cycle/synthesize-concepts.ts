@@ -37,7 +37,9 @@ import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
 import { validatePageSlug } from '../ops/context.ts';
 import { privatePagesFilterFragment, strictestVisibility, type Visibility } from '../search/private-visibility.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
+import { checkoutRefreshWait, type RefreshWait } from '../persistence/refresh-hold.ts';
 import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-through.ts';
 import { addSpellingRedirects, canonicalConceptStem, loadConceptRedirects, loadLiveConceptStems } from './concept-redirects.ts';
 import { conceptProvenanceCovers, conceptPublicationHold, conceptPublishesDatabaseOnly, stripFenceSections } from './concept-publication.ts';
@@ -250,6 +252,17 @@ async function checkPrefetchedConceptSkip(
   return 'unchanged';
 }
 
+/**
+ * #13967: a refresh refuses the save of a concept with a file, so a paid concept (`refresh` is null for a free one) waits
+ * for it before the model call, and its page is read again as the refresh left it.
+ */
+async function readAfterRefresh<T>(read: () => Promise<T>, refresh: RefreshWait | null, databaseOnly: (page: T) => boolean) {
+  const page = await read();
+  if (!refresh || databaseOnly(page)) return { existingSnapshot: page, refreshing: null };
+  const refreshing = await refresh();
+  return { existingSnapshot: refreshing ? page : await read(), refreshing };
+}
+
 export async function runPhaseSynthesizeConcepts(
   engine: BrainEngine,
   opts: SynthesizeConceptsOpts = {},
@@ -276,6 +289,7 @@ export async function runPhaseSynthesizeConcepts(
           WHERE type = 'atom'
             AND source_id = $1
             AND deleted_at IS NULL
+            AND ${rederiveHiddenSql('pages', 'pages')}
             AND (frontmatter->>'imported_from') IS NULL`,
         [opts.sourceId ?? 'default'],
       );
@@ -415,6 +429,7 @@ export async function runPhaseSynthesizeConcepts(
   // maintenance authority before any model spend so a missing canonical owner
   // fails fast; null on an unmanaged brain.
   const maintenance = opts.dryRun ? null : await maintenancePreflight(engine, opts.sourceId ?? 'default', opts.brainDir);
+  const refresh = maintenance && checkoutRefreshWait(engine, opts.sourceId ?? 'default', 'concept synthesis', { signal: opts.signal, onWait: maybeYield });
   const conceptFiles = await derivedWriteThrough(engine, 'synthesize_concepts', opts.sourceId ?? 'default', { managed: maintenance !== null, dryRun: opts.dryRun ?? false });
   // Managed publication outcomes, kept out of `failures` (LLM fallback). A
   // deferred concept moved under a concurrent writer and is retried next run;
@@ -468,7 +483,9 @@ export async function runPhaseSynthesizeConcepts(
     if (prefetchSkip) { skippedUnchanged.push(conceptSlug); if (prefetchSkip === 'unchanged_restored') provenanceRestored.push(conceptSlug); continue; }
     // A concept page this phase did not write belongs to a human (or another
     // writer). Check before any spend; never replace its body.
-    const existingSnapshot = await engine.readPageSnapshot(conceptSlug, { sourceId: opts.sourceId ?? 'default', includeDeleted: true });
+    const { existingSnapshot, refreshing } = await readAfterRefresh(() => engine.readPageSnapshot(conceptSlug, { sourceId: opts.sourceId ?? 'default', includeDeleted: true }),
+      hashModel ? refresh : null, page => conceptPublishesDatabaseOnly(conceptSlug, page, opts.brainDir));
+    if (refreshing) { publicationDeferred.push({ concept: group.conceptSlug, reason: `${refreshing.code}: ${refreshing.message}` }); continue; }
     // #6161: a deleted concept is never resurrected, except (#9653) one hidden only by an input purge and carrying nothing
     // stated: after the model call its tombstone is purged and a fresh page written from the current members (concept-rebuild.ts).
     const rebuild = existingSnapshot?.page.deleted_at ? await conceptRebuildFor(engine, src, existingSnapshot, group, !!opts.dryRun, rebuildKept) : null;

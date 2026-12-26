@@ -10,6 +10,7 @@
  * `--dry-run` prints the plan (target, job, every file it would write) and
  * changes nothing.
  */
+import { savedProviderKeys } from '../../core/ai/saved-provider-keys.ts';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
 import { gbrainPath, loadConfigFileOnly } from '../../core/config.ts';
@@ -45,7 +46,7 @@ export function installWrites(plan: AutopilotInstallPlan): string[] {
 function providerKeysPresent(): boolean {
   const file = loadConfigFileOnly() as Record<string, unknown> | null;
   return !!(process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY || process.env.VOYAGE_API_KEY
-    || file?.anthropic_api_key || file?.openai_api_key || file?.voyage_api_key);
+    || file?.anthropic_api_key || file?.openai_api_key || file?.voyage_api_key || Object.keys(savedProviderKeys()).length > 0);
 }
 
 /** `--dry-run`: the plan, nothing written. */

@@ -15,6 +15,7 @@
 import type { BrainEngine } from './engine.ts';
 import { parseSourceConfig } from './sources-load.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
+import { classicSyncClaims } from './persistence/pre-activation-release.ts';
 import { syncContentDirectory } from './sync-applicability.ts';
 
 /**
@@ -27,8 +28,8 @@ export function isSyncDisabledConfig(config: unknown): boolean {
 }
 
 /**
- * #5198: source ids that are claimed (`sources writer claim`) while persistence
- * is not yet activated. performSync refuses these with
+ * #5198: source ids that are claimed on purpose (`sources writer claim`) while persistence
+ * is not yet activated; a claim gbrain made by itself still syncs (#13375). performSync refuses these with
  * `writer_coordinator_required` until deliberate activation
  * (resolveSyncPersistenceMode in persistence/sync-authority.ts), so automatic
  * dispatchers skip their sync instead of queueing a job that fails the same
@@ -42,12 +43,11 @@ export function isSyncDisabledConfig(config: unknown): boolean {
  * with the typed `storage_error`; this filter never routes a write.
  */
 export async function loadActivationPendingSourceIds(
-  engine: Pick<BrainEngine, 'executeRaw'>,
+  engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'kind' | 'getConfig'>>,
 ): Promise<Set<string>> {
   try {
     if (await readManagedMode(engine)) return new Set();
-    const rows = await engine.executeRaw<{ source_id: string }>('SELECT b.source_id FROM persistence_source_bindings b');
-    return new Set(rows.map((r) => r.source_id));
+    return new Set((await classicSyncClaims(engine)).filter((claim) => claim.refusal).map((claim) => claim.sourceId));
   } catch {
     return new Set();
   }

@@ -9,6 +9,7 @@ import {
 } from './import-admission.ts';
 import { createSymlinkAncestorGuard, gitIgnoresDir } from './import-reserved-paths.ts';
 import { hasMalformedPathSegment, isPathPruned, pruneDir } from '../core/sync.ts';
+import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, type UncheckablePath } from './sync/uncheckable.ts';
 
 export interface DocumentImportCliFlags {
   readonly convertDocuments: boolean;
@@ -28,6 +29,14 @@ export function parseDocumentImportFlags(args: readonly string[]): DocumentImpor
   };
 }
 
+type OnUnreadable = (entry: UncheckablePath) => void;
+
+/** Reports a path the walk could not read; one that is simply gone is no failure. */
+function reportUnreadable(onUnreadable: OnUnreadable | undefined, dir: string, full: string, err: unknown, isDir?: true): void {
+  if (isConfirmedMissingError(err)) return;
+  onUnreadable?.({ path: relative(dir, full).split(sep).join('/'), code: errnoCodeOf(err), message: errorMessageOf(err), ...(isDir ? { isDir } : {}) });
+}
+
 /**
  * Walks `dir` for opt-in `--convert-documents` files (.docx, .xlsx, .pptx, .csv,
  * .tsv, .svg) using the same symlink and directory-pruning rules as `collectSyncableFiles`.
@@ -35,12 +44,13 @@ export function parseDocumentImportFlags(args: readonly string[]): DocumentImpor
 function gitListConvertibleDocumentFiles(
   dir: string,
   includeHidden?: string[],
+  onUnreadable?: OnUnreadable,
 ): string[] | null {
   const stdout = gitLsFiles(dir, ['--cached', '--others', '--exclude-standard', '-z']);
   if (stdout === null) return null;
   if (stdout === '' && gitIgnoresDir(dir)) return null;
   const out: string[] = [];
-  const throughSymlink = createSymlinkAncestorGuard(dir);
+  const throughSymlink = createSymlinkAncestorGuard(dir, onUnreadable);
   for (const rel of stdout.split('\0')) {
     if (!rel) continue;
     if (hasMalformedPathSegment(rel)) continue;
@@ -51,8 +61,8 @@ function gitListConvertibleDocumentFiles(
     let st;
     try {
       st = lstatSync(full);
-    // silent-read-ok: file deleted or unreadable between git ls-files and lstat is skipped
-    } catch {
+    } catch (err) {
+      reportUnreadable(onUnreadable, dir, full, err);
       continue;
     }
     if (st.isSymbolicLink() || !st.isFile()) continue;
@@ -65,9 +75,10 @@ export function collectConvertibleDocumentFiles(
   dir: string,
   includeHidden?: string[],
   includeGitignored?: boolean,
+  onUnreadable?: OnUnreadable,
 ): string[] {
   if (!includeGitignored) {
-    const gitFiles = gitListConvertibleDocumentFiles(dir, includeHidden);
+    const gitFiles = gitListConvertibleDocumentFiles(dir, includeHidden, onUnreadable);
     if (gitFiles) return gitFiles;
   }
   const out: string[] = [];
@@ -78,8 +89,8 @@ export function collectConvertibleDocumentFiles(
     let entries: string[];
     try {
       entries = readdirSync(current);
-    // silent-read-ok: unreadable or vanished directory during opt-in document walk is skipped
-    } catch {
+    } catch (err) {
+      reportUnreadable(onUnreadable, dir, current, err, true);
       return;
     }
     for (const entry of entries) {
@@ -90,7 +101,8 @@ export function collectConvertibleDocumentFiles(
       let st;
       try {
         st = lstatSync(full, { bigint: true });
-      } catch {
+      } catch (err) {
+        reportUnreadable(onUnreadable, dir, full, err);
         continue;
       }
       if (st.isSymbolicLink()) continue;
@@ -121,9 +133,10 @@ export function mergeConvertibleDocuments(
   convertDocuments: boolean,
   includeHidden?: string[],
   includeGitignored?: boolean,
+  onUnreadable?: OnUnreadable,
 ): string[] {
   if (singleFile || !convertDocuments) return baseFiles;
-  const extra = collectConvertibleDocumentFiles(dir, includeHidden, includeGitignored);
+  const extra = collectConvertibleDocumentFiles(dir, includeHidden, includeGitignored, onUnreadable);
   if (extra.length === 0) return baseFiles;
   const merged = new Set(baseFiles);
   for (const f of extra) merged.add(f);

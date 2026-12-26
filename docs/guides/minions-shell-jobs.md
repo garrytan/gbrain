@@ -272,8 +272,8 @@ gbrain jobs list --status dead --json | jq '.[] | select(.name == "shell")'
 - **Audit log is advisory.** Disk-full or EACCES silently disables it.
 - **Cancel latency is lock-renewal-bounded** (~7-15 s by default). A cancelled
   child keeps running until the next lock-renewal tick fails.
-- **`--follow` claim order** is by priority/created_at. If another job is
-  waiting in the same queue at the time of `--follow`, that one runs first.
+- **`--follow` runs its own job only** (and that job's children). Other jobs
+  waiting in the queue stay waiting for a worker.
 - **`cwd` symlink TOCTOU.** The absolute-path check doesn't guard against
   symlinks pointing elsewhere at execution time. Operator-scope concern.
 

@@ -169,6 +169,8 @@ export interface ResolveRequest {
    * `false` wins; otherwise the server applies its own file-config gate.
    */
   lexicalArms?: boolean;
+  /** Ask for these pages by exact slug instead of `candidates` (reflex.ts pagesStillShown). An older serve ignores it and finds nothing. */
+  slugs?: string[];
 }
 
 export interface TurnContextRequest {
@@ -939,12 +941,13 @@ function roundTrip(
     const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 1;
     const sock = new net.Socket();
     sock.setTimeout(ms);
+    sock.setEncoding('utf8');
     sock.once('connect', () => {
       if (settled) return;
       try { sock.write(requestLine + '\n'); } catch { finish(IPC_UNAVAILABLE); }
     });
     sock.on('data', (chunk) => {
-      buf += chunk.toString('utf8');
+      buf += chunk;
       if (buf.length > MAX_MSG_BYTES) return finish(IPC_UNAVAILABLE);
       const nl = buf.indexOf('\n');
       if (nl < 0) return;

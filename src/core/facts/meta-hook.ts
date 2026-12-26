@@ -651,6 +651,8 @@ export async function getBrainHotMemoryMeta(
     tailScoring,
     identityKey,
     ownerOnlyFormKey,
+    // A read that skipped the closed-source test may not answer one that has to make it.
+    currentCallerAccess().nothingClosed === true,
   ]);
 
   // Cache hit?

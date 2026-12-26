@@ -169,6 +169,24 @@ describe('acceptProposal', () => {
     expect(row.acted_at).not.toBeNull();
   });
 
+  test('a rename that moves the take before the accept records its row keeps the row number it wrote', async () => {
+    const id = await insertProposal({ slug: 'companies/acme-example', claim: 'Acme opens a second office' });
+    const { executeRaw } = engine;
+    let moved = false;
+    engine.executeRaw = (async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
+      if (!moved && sql.startsWith('UPDATE take_proposals SET promoted_row_num')) {
+        moved = true;
+        await executeRaw.call(this, "UPDATE take_proposals SET promoted_row_num = 41, page_slug = 'companies/widget-co' WHERE id = $1", [id]);
+      }
+      return executeRaw.call(this, sql, params);
+    }) as typeof executeRaw;
+    try {
+      const { rowNum, proposal } = await acceptProposal({ engine, brainDir: repo, sourceId: 'default', config: testConfig }, id);
+      expect([moved, rowNum, proposal.page_slug]).toEqual([true, 41, 'companies/widget-co']);
+    } finally { engine.executeRaw = executeRaw; }
+    expect(await proposalRow(id)).toMatchObject({ status: 'accepted', promoted_row_num: 41 });
+  });
+
   test('#4480 TOCTOU: concurrent accepts — exactly one wins, one fence write, loser gets not_pending', async () => {
     const id = await insertProposal({
       slug: 'companies/acme-example', claim: 'Acme signs exactly one concurrent deal', kind: 'take',

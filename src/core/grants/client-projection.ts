@@ -11,6 +11,7 @@
  */
 import type { AttestRight } from '../access/actor-model.ts';
 import type { AuthInfo as CoreAuthInfo } from '../operations.ts';
+import { hasAnyWorkScope, parseScopeString } from '../scope.ts';
 import { NO_SOURCES } from '../source-id.ts';
 import { storedMinTrust } from '../trust/tier.ts';
 import { grantFromClient, grantFromRow, privatePagesAuth } from './model.ts';
@@ -143,6 +144,7 @@ export function projectOAuthClientGrant(input: ProjectOAuthClientGrantInput): Pr
     clientName: input.clientName,
     scopes: resolvedSources.effectiveScopes,
     issuedScopes: input.issuedScopes,
+    ...(hasAnyWorkScope(input.issuedScopes) || hasAnyWorkScope(parseScopeString(String(currentGrant.scope ?? ''))) ? { workOnly: true } : {}),
     sourceActive: input.rowSourceId === undefined ? undefined : input.sourceActive === true,
     allowedOperations: Array.isArray(input.allowedOperationsRaw) ? (input.allowedOperationsRaw as string[]) : null,
     grantRevision: Number(input.grantRevisionRaw ?? 0),

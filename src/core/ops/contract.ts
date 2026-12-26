@@ -342,6 +342,8 @@ export interface AuthInfo {
   /** Operator-approved operation snapshot; NULL/undefined keeps legacy grants. */
   allowedOperations?: string[] | null;
   issuedScopes?: string[];
+  /** The client or the stored token holds a work_* scope, so this credential reaches no memory even when `scopes` is empty. */
+  workOnly?: boolean;
   sourceActive?: boolean;
   boundTools?: string[] | null;
   boundSourceId?: string | null;
@@ -607,6 +609,11 @@ export interface OperationContext {
    */
   stdioMember?: string;
   /**
+   * The member a local CLI write was checked for (GBRAIN_ENFORCED_MEMBER). Set only by src/cli/main.ts after
+   * checkEnforcedWrite; trust stays local. add_link and remove_link store it (WriteAuthority.enforcedMember).
+   */
+  enforcedWriteMember?: string;
+  /**
    * GBRA-504: the guest attribution channels a remote call carried (the X-Gbrain-Guest header, request-level
    * _meta.guest), set by dispatch from the transport; never from tool arguments. Read only for a write to a guest
    * source (guests/admission.ts), and stored nowhere for any other write.
@@ -686,6 +693,12 @@ export interface OperationContext {
    * tokens from comments.)
    */
   deferEmbeds?: boolean;
+  /**
+   * #13989: refuse a write while a refresh holds the checkout, also with `persistence.refresh_barrier` on, which would accept
+   * it and refuse it for good after its wait limit. Set for a dream synthesis child only, which keeps its paid answer and
+   * sends the write again after the refresh.
+   */
+  refuseDuringRefresh?: boolean;
   /**
    * #5232: how long a coordinated write waits for its commit before returning
    * `write_pending` with its receipt. Unset keeps the agent default (5 s);
@@ -897,6 +910,8 @@ export interface Operation {
    * parameter, so a client that never read the schema gets the whole required shape, not only the nearest name.
    */
   callShape?: string;
+  /** Throws when the call is refused whatever the brain holds. A write runs it before the saved-rule check reads the brain (operation-load.ts). */
+  refuse?: (ctx: OperationContext, params: Record<string, unknown>) => void;
   handler: (ctx: OperationContext, params: Record<string, unknown>) => Promise<unknown>;
   outputRedaction: OutputRedactionPolicy;
   mutating?: boolean;

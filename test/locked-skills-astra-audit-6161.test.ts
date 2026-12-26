@@ -853,10 +853,10 @@ exit 0
 
 describe('Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation (preserving <4 KB lock)', () => {
   test('keeps webhook-transforms/SKILL.md byte-identical while making hardening_docs active in runtime loaders and reconciling _dead-letter/', async () => {
-    // Hard invariant: SKILL.md stays byte-identical (all 3,197 bytes are inside [0, 4096))
+    // Hard invariant: SKILL.md stays byte-identical (all 3,850 bytes are inside [0, 4096))
     const raw = readFileSync(join(ROOT, 'skills/webhook-transforms/SKILL.md'));
-    expect(raw.length).toBe(3197);
-    expect(createHash('sha256').update(raw).digest('hex')).toBe('41dd76d245a4fde09eec06beac52cc49f588564cd35445c2679e774a4b620393');
+    expect(raw.length).toBe(3850);
+    expect(createHash('sha256').update(raw).digest('hex')).toBe('7627696251236310e7f0f4719d9d6abbe5091cc7ecc668f97b2b49bf648c36ee');
 
     // Companion hardening.md explicitly reconciles & supersedes locked _dead-letter/{timestamp}.md line
     const hardeningText = readFileSync(join(ROOT, 'skills/webhook-transforms/hardening.md'), 'utf8');

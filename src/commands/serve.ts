@@ -278,6 +278,7 @@ export async function finishHttpServe(
   deadline.unref?.();
 
   try {
+    await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
     await engine.disconnect();
   } catch (err: unknown) {
     log(`GBrain MCP server: cleanup error: ${err instanceof Error ? err.message : String(err)}`);
@@ -289,9 +290,35 @@ export async function finishHttpServe(
   exitOnce(0);
 }
 
+const SERVE_DIRECT_ROUTE_CHECK_TIMEOUT_MS = 2500;
+
+/** #13130: verify an active Postgres direct route reaches the same database before starting resident consumers. */
+async function verifyServeDirectRoute(engine: BrainEngine, args: string[]): Promise<void> {
+  if (readOnlyServeSkipsResidentDuties(isReadOnlyServeArgs(args), engine.kind)) return;
+  const cm = (engine as unknown as {
+    connectionManager?: {
+      isDualPoolActive?: () => boolean;
+      verifyDirectRoute?: (opts?: { timeoutMs?: number }) => Promise<void>;
+    } | null;
+  }).connectionManager;
+  if (!cm?.isDualPoolActive?.() || !cm.verifyDirectRoute) return;
+  try {
+    await cm.verifyDirectRoute({ timeoutMs: SERVE_DIRECT_ROUTE_CHECK_TIMEOUT_MS });
+  } catch (err: unknown) {
+    if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'direct_database_mismatch') {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`GBrain MCP server: direct-route startup check deferred (${msg}); continuing on database_url.`);
+  }
+}
+
 /** gbrain serve (stdio and --http) runs in a local scope, so its own AI calls use the process gateway (engine-scope.ts). */
 export function runServe(engine: BrainEngine, args: string[] = [], opts: ServeOptions = {}) {
-  return withLocalScope(() => serveBrain(engine, args, opts));
+  return withLocalScope(async () => {
+    await verifyServeDirectRoute(engine, args);
+    return serveBrain(engine, args, opts);
+  });
 }
 
 async function serveBrain(
@@ -302,10 +329,10 @@ async function serveBrain(
   // v0.26+: --http dispatches to the full OAuth 2.1 server (serve-http.ts)
   // with admin dashboard, scope enforcement, SSE feed, and the requireBearerAuth
   // middleware. Master's simpler startHttpTransport from v0.22.7 is superseded
-  // — the OAuth provider in serve-http.ts handles bearer auth via
-  // verifyAccessToken with legacy access_tokens fallback (so v0.22.7 callers
+  // — the OAuth provider in serve-http.ts handles bearer auth via verifyAccessToken with legacy access_tokens fallback (so v0.22.7 callers
   // that used `gbrain auth create` keep working unchanged).
   const isHttp = args.includes('--http');
+  (await import('../core/pglite-event-loop.ts')).shareEventLoop(engine);
   // Wakeshift (docs/guides/wakeshift.md): the 5 s wake drainer for stdio and HTTP alike; a no-op tick while reporting back is off.
   const wakeDrain = (await import('../core/wakeshift/drain.ts')).startWakeDrain(engine);
   // #7082: a keyword statement that timed out is re-run in the background so its skip ends once the cache is warm.
@@ -673,11 +700,12 @@ function installGraduationHandoff(engine: BrainEngine, opts: ServeOptions): Serv
  * `gbrain config set facts.extraction_enabled false` or `GBRAIN_SWEEP=0`.
  */
 function installFactsDrain(engine: BrainEngine, opts: ServeOptions, deps: StdioLifecycleDeps, shuttingDown: () => boolean): FactsDrainScheduler | null {
-  if (opts.factsDrain === false || engine.kind !== 'pglite' || process.env.GBRAIN_SWEEP === '0') return null;
+  if (opts.factsDrain === false || engine.kind !== 'pglite') return null;
   let lastStdinDataAt = 0;
   let listenerAttached = false;
   return startFactsDrainScheduler(engine, {
     owner: 'serve',
+    env: process.env,
     ...(opts.factsDrain ?? {}),
     setInterval: deps.setInterval,
     clearInterval: deps.clearInterval,
@@ -879,6 +907,7 @@ function installStdioLifecycle(
       })
       .then(() => drainRegisteredCleanups())
       .then(async () => {
+        await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
         await engine.disconnect();
         disconnectOk = true;
       })

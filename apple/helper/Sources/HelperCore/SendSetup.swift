@@ -47,15 +47,15 @@ public struct SendSetup {
         case .notRunning where helperRunning():
             return SendSetupResult(out: [saved], err: "Nothing answered on 127.0.0.1:\(config.port), but a \(HelperIdentity.executable) process is still running, so sending off isn't confirmed. The config switch stops any new text being handed to Messages, but a text it was already handing over may still go out.", code: 69)
         case .notRunning:
-            return SendSetupResult(out: [saved, "GBrain Helper isn't running, and the config switch stops every send."], err: nil, code: 0)
+            return SendSetupResult(out: [saved, "\(HelperIdentity.appName) isn't running, and the config switch stops every send."], err: nil, code: 0)
         case .noReply:
-            return SendSetupResult(out: [saved], err: "GBrain Helper didn't confirm within \(Int(Self.offWait)) seconds. The config switch stops any new text being handed to Messages, but a text it was already handing over may still go out.", code: 69)
+            return SendSetupResult(out: [saved], err: "\(HelperIdentity.appName) didn't confirm within \(Int(Self.offWait)) seconds. The config switch stops any new text being handed to Messages, but a text it was already handing over may still go out.", code: 69)
         case .answered(200, _):
-            return SendSetupResult(out: [saved, "GBrain Helper confirmed sending is off. " + Self.afterStop], err: nil, code: 0)
+            return SendSetupResult(out: [saved, "\(HelperIdentity.appName) confirmed sending is off. " + Self.afterStop], err: nil, code: 0)
         case .answered(let status, let body):
             let code = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["code"] as? String ?? "HTTP \(status)"
             let busy = code == "overloaded" || code == "HTTP \(status)"
-            let answer = code == "overloaded" ? "GBrain Helper was busy (overloaded)" : "GBrain Helper answered \(code)"
+            let answer = code == "overloaded" ? "\(HelperIdentity.appName) was busy (overloaded)" : "\(HelperIdentity.appName) answered \(code)"
             let caveat = busy ? ", but a text it was already handing over may still go out" : ""
             return SendSetupResult(out: [saved], err: "\(answer) and didn't record sending off in its keychain item. The config switch still stops any new text being handed to Messages\(caveat).", code: 1)
         }
@@ -64,11 +64,15 @@ public struct SendSetup {
     public func on() -> SendSetupResult {
         let unlock = lockConfig()
         var config = loadConfig()
-        let notAnswering = "GBrain Helper isn't answering on 127.0.0.1:\(config.port). Start it, then run send-setup again."
+        let notAnswering = "\(HelperIdentity.appName) isn't answering on 127.0.0.1:\(config.port). Start it, then run send-setup again."
         if config.send?.enabled != true {
-            guard case .answered(200, _) = post(["action": "off"], Self.offWait) else {
+            guard case .answered(let status, let body) = post(["action": "off"], Self.offWait) else {
                 unlock()
                 return SendSetupResult(out: [], err: notAnswering, code: 69)
+            }
+            guard status == 200 else {
+                unlock()
+                return SendSetupResult(out: [String(decoding: body, as: UTF8.self)], err: nil, code: 1)
             }
         }
         config.send = SendSetting(enabled: true)

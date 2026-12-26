@@ -1,0 +1,19 @@
+[package]
+name = "gbrain-sources"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gbrain-git = { workspace = true }
+gbrain-records = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+gbrain-pages = { workspace = true }
+gbrain-search = { workspace = true }
+serde = { workspace = true }

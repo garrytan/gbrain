@@ -4,6 +4,7 @@ import * as factsTrust from '../src/core/engine-sql/facts-trust.ts';
 import * as versionReasons from '../src/core/engine-sql/version-reasons.ts';
 import * as repairApplies from '../src/core/engine-sql/repair-applies.ts';
 import * as takesReads from '../src/core/engine-sql/takes-reads.ts';
+import { isRenamedKeySql, oldKeySql } from '../src/core/entities/basename-dirs.ts';
 
 /**
  * Caller SQL pins for the Exact-21 members 7a adds (handoff EMBER-p7r3-split-lean).
@@ -84,8 +85,8 @@ test('expireFactsOfGonePages runs the four master updates in order on the paired
   expect(calls[1]).toEqual({ text: `UPDATE facts f SET expired_at = now(), row_num = NULL, dimension = NULL, value = NULL, value_hash = NULL, dim_status = NULL
   FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.source_markdown_slug = g.slug AND f.expired_at IS NULL AND f.dimension IS NOT NULL AND f.row_num IS NOT NULL AND COALESCE(source, '') LIKE 'cli:extract-conversation-facts%'`, params: [['s1', 's2'], ['notes/a', 'notes/b']] });
   expect(calls[2]).toEqual({ text: `UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug)
-  WHERE f.source_id = g.source_id AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import')
-    AND md5(split_part(f.context, ' — ', 1)) = md5(g.slug) AND split_part(f.context, ' — ', 1) = g.slug)`, params: [['s1', 's2'], ['notes/a', 'notes/b']] });
+  WHERE f.source_id = g.source_id AND f.expired_at IS NULL AND ((f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import')
+    AND md5(split_part(f.context, ' — ', 1)) = md5(g.slug) AND split_part(f.context, ' — ', 1) = g.slug) AND NOT (f.expired_at IS NULL AND COALESCE(f.trust_tier, '') = 'user_confirmed'))`, params: [['s1', 's2'], ['notes/a', 'notes/b']] });
   expect(calls[3]).toEqual({ text: `UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug)
   WHERE f.source_id = g.source_id AND f.entity_slug = g.slug AND f.expired_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> g.slug)`, params: [['s1', 's2'], ['notes/a', 'notes/b']] });
@@ -102,12 +103,15 @@ test('heldEntityPageDeleted and heldTargetPageLive retain their master statement
 
 test('heldMoveDue retains its master rendered EXISTS and bind vector', async () => {
   const { raw, calls } = recorder();
+  // GST-7207: the master condition, over the entity and over the key its name had before.
+  const narrowed = (key: string) => `NOT COALESCE(gbrain_access_folder_rules(f.source_id, ${key}), '{}') <@ COALESCE(gbrain_access_folder_rules(f.source_id, f.source_markdown_slug), '{}')
+        OR (gbrain_access_pending_covers(f.source_id, ${key}) AND NOT gbrain_access_pending_covers(f.source_id, f.source_markdown_slug))`;
   await factsPurge.heldMoveDue(raw, 'src');
   expect(calls).toEqual([{ text: `SELECT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1
       AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = $1 AND (hp.slug = 'memory/unattributed' OR hp.slug LIKE '%/memory/unattributed'))
       AND f.row_num IS NOT NULL AND f.dimension IS NULL AND f.entity_slug IS NOT NULL AND NOT (f.entity_slug = 'memory/unattributed' OR f.entity_slug LIKE '%/memory/unattributed')
-      AND (NOT COALESCE(gbrain_access_folder_rules(f.source_id, f.entity_slug), '{}') <@ COALESCE(gbrain_access_folder_rules(f.source_id, f.source_markdown_slug), '{}')
-        OR (gbrain_access_pending_covers(f.source_id, f.entity_slug) AND NOT gbrain_access_pending_covers(f.source_id, f.source_markdown_slug)))) AS due`, params: ['src'] }]);
+      AND (${narrowed('f.entity_slug')}
+        OR CASE WHEN ${isRenamedKeySql('f.entity_slug')} THEN ${narrowed(oldKeySql('f.entity_slug'))} ELSE FALSE END)) AS due`, params: ['src'] }]);
 });
 
 test('lockSourceShared and lockAgentWritebackSetting retain their master lock statements and bind vectors', async () => {

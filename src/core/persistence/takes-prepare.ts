@@ -107,6 +107,21 @@ async function keepGradedRows(tx: BrainEngine, row: WriteRequest, pageId: number
   return new Set(stored.map(t => Number(t.row_num)));
 }
 
+/** `calibration --undo-wave` on the brain host sends takes_resolve with the wave to clear: the grade it wrote goes, the take stays. */
+function undoneWave(row: WriteRequest): string | undefined {
+  const wave = row.intent?.undo_wave;
+  return row.operation === 'takes_resolve' && row.authority.remote === false && typeof wave === 'string' ? wave : undefined;
+}
+
+/** Clears a grade `by` stored for this take, and marks its verdicts from `wave` as not applied, in the transaction that takes the grade off the page. */
+async function clearWaveGrade(tx: BrainEngine, row: WriteRequest, pageId: number, rowNum: number, wave: string): Promise<void> {
+  const cleared = await tx.executeRaw(`WITH cleared AS (UPDATE takes SET resolved_at=NULL,resolved_quality=NULL,resolved_outcome=NULL,resolved_source=NULL,
+      resolved_value=NULL,resolved_unit=NULL,resolved_by=NULL WHERE page_id=$1 AND row_num=$2 AND resolved_by=$3 RETURNING id),
+    unapplied AS (UPDATE take_grade_cache SET applied=false WHERE wave_version=$4 AND applied AND take_id IN (SELECT id FROM cleared))
+    SELECT id FROM cleared`, [pageId, rowNum, row.intent?.resolved_by, wave]);
+  if (!cleared.length) throw takesRefusal('revision_conflict', `Take row #${rowNum} on ${row.slug} no longer has the grade to undo.`, row, 'Its grade was changed or removed after this request read it.');
+}
+
 function fail(error: unknown): never {
   if (!(error instanceof TakesWriteError)) throw error;
   const code = error.code === 'holder_denied' ? 'permission_denied' : error.code === 'row_not_found' ? 'not_found'
@@ -201,6 +216,7 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
   // W9F item 4: a new row number never seen on this page, fence rows (reservations included) and stored rows alike.
   let allocated: number | undefined;
   let changedTake: ParsedTake | undefined;
+  const undoWave = undoneWave(row);
   const nextRow = async () => nextFreeRowNum({ compiled_truth: body, timeline: '' },
     await storedFenceRows(engine, row.source_id, row.slug, snapshot.page.id));
   if (row.operation === 'takes_add') {
@@ -218,9 +234,9 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
     const number=Number(p.row_num);
     const target=edit.findFenceRow(parsed.takes,number,holders,row.slug);
     requiredHolders.add(target.holder);
-    if (target.resolvedAt || target.resolvedQuality) throw new TakesWriteError('already_resolved','Resolved takes are immutable.');
-    changedTake=target;
-    if (row.operation!=='takes_remove') await refuseStoredGrade(engine,row,snapshot.page.id,target);
+    if ((target.resolvedAt || target.resolvedQuality) && !(undoWave && target.resolvedBy===p.resolved_by)) throw new TakesWriteError('already_resolved','Resolved takes are immutable.');
+    if (!undoWave) changedTake=target;
+    if (row.operation!=='takes_remove' && !undoWave) await refuseStoredGrade(engine,row,snapshot.page.id,target);
     if (row.operation==='takes_remove') {
       const [stored]=await engine.executeRaw<{id:number;claim:string;trust_tier:string}>('SELECT id,claim,trust_tier FROM takes WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,number]);
       // The owner who confirmed this take's `forget` proposal decided to remove this exact take, graded or not.
@@ -238,6 +254,10 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
       removedTake=stored;
       next=edit.replaceFence(body,parsed.takes.filter(t=>t.rowNum!==number),[number]);
       result={slug:row.slug,row_num:number,removed:true};
+    } else if (undoWave) {
+      const { resolvedAt, resolvedQuality, resolvedOutcome, resolvedEvidence, resolvedValue, resolvedUnit, resolvedBy, ...ungraded }=target;
+      if (resolvedAt || resolvedQuality) next=edit.replaceFence(body,parsed.takes.map(t=>t.rowNum===number?ungraded:t));
+      result={slug:row.slug,row_num:number,undone:true};
     } else if (!target.active) throw new TakesWriteError('row_inactive','The take was superseded.');
     else if (row.operation==='takes_supersede') {
       if (typeof p.claim!=='string' || !p.claim.trim()) throw takesRefusal('invalid_params','claim is required.',row,
@@ -325,13 +345,14 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
       WHERE id=$1::uuid`, [row.id, JSON.stringify([...requiredHolders].sort())]);
   },apply:async tx=>{
     const outcome=await prepared.apply(tx);
+    if (undoWave) await clearWaveGrade(tx,row,snapshot.page.id,Number(p.row_num),undoWave);
     if (!prepared.noop) {
       const batch:TakeBatchInput[]=[...changed,...reindexed.filter(t=>!graded.has(t.rowNum))].map(t=>edit.toBatchInput(snapshot.page.id,t,
         t.rowNum===oldRow?Number(result.new_row):null));
       if (batch.length) await tx.addTakesBatch(batch);
       if (removedRow!==undefined) await tx.executeRaw('DELETE FROM takes WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,removedRow]);
       if (acceptedRemoval!==null && !await transitionTrustProposal(tx,acceptedRemoval,'pending','accepted')) throw new Error(`trust proposal tp${acceptedRemoval} is no longer pending`);
-      if (row.operation==='takes_resolve') {
+      if (row.operation==='takes_resolve' && !undoWave) {
         const t=changed[0];
         await tx.resolveTake(snapshot.page.id,t.rowNum,{quality:t.resolvedQuality!,outcome:t.resolvedOutcome,
           value:t.resolvedValue,unit:t.resolvedUnit,source:t.resolvedEvidence,resolvedBy:t.resolvedBy!});

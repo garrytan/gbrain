@@ -85,7 +85,7 @@ function resolveOpenClawGatewayUrl(opts: { url?: string; env?: Record<string, st
   return typeof fromEnv === 'string' && fromEnv.trim().length > 0 ? { url: fromEnv.trim(), source: 'env' } : { url: null, source: 'missing' };
 }
 
-function resolveOpenClawToken(opts: { token?: string; tokenFile?: string; disableEnvCredentialFallback?: boolean; env?: Record<string, string | undefined> }): string | null {
+export function resolveOpenClawToken(opts: { token?: string; tokenFile?: string; disableEnvCredentialFallback?: boolean; env?: Record<string, string | undefined> }): string | null {
   if (typeof opts.token === 'string' && opts.token.trim().length > 0) return opts.token.trim();
   if (opts.tokenFile && opts.tokenFile.trim().length > 0) return readPrivateGatewaySecretFile(opts.tokenFile.trim(), 'OpenClaw gateway token');
   if (opts.disableEnvCredentialFallback) return null;

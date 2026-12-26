@@ -143,6 +143,10 @@ self_test_guard() {
       echo "FAIL  $guard: did NOT flag the known-bad fixture $(basename "$bad_tree") — the guard is a no-op there (the check-no-double-retry class)"
       failed=$((failed + 1))
       guard_ok=0
+    elif [ "$rc" != "1" ]; then
+      echo "FAIL  $guard: exited $rc on the known-bad fixture $(basename "$bad_tree") — a finding exits 1, so this run crashed or never started and proves nothing"
+      failed=$((failed + 1))
+      guard_ok=0
     fi
   done
   rc="$(cat "$OUT_DIR/$guard.good.rc" 2>/dev/null)"
@@ -180,6 +184,11 @@ ELAPSED=$(( $(date +%s) - START ))
 echo "guard self-test: $tested guard(s) self-tested, ${ELAPSED}s (budget ${BUDGET_SECONDS}s)"
 if [ "$ELAPSED" -gt "$BUDGET_SECONDS" ]; then
   echo "FAIL  guard self-test exceeded the ${BUDGET_SECONDS}s runtime budget — trim fixtures or parallelize before adding more"
+  # Slow is not blind: with every guard proven, verify shows this and goes on.
+  if [ "$failures" -eq 0 ]; then
+    echo "GBRAIN_CHECK_SHOWN: trim fixtures or raise GUARD_SELF_TEST_JOBS until bun run check:guard-self-test takes under ${BUDGET_SECONDS}s"
+    exit 1
+  fi
   failures=$((failures + 1))
 fi
 

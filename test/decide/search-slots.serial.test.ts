@@ -5,7 +5,7 @@
  * Protects: all-off output is byte-identical to a brain with no decide keys;
  * S3 prunes below threshold without reordering, never below min_keep, never a
  * protected result, and fails open on provider failure, timeout, budget and
- * model drift; private pages are never sent; receipts carry hashes only; S1
+ * model drift; decide.egress.private deny keeps private pages back; receipts carry hashes only; S1
  * reranks through the decide core, stamps meta.rerank.model_resolved, writes
  * receipts in on mode and fails open on mixed resolved models; S1 shadow
  * beside a disabled reranker records rank agreement without changing results.
@@ -82,7 +82,7 @@ async function receipts(): Promise<Array<Record<string, unknown>>> {
 const S3_ON = {
   'decide.provider': 'typesafe:jev-1.13.0', 'decide.slots.evidence.mode': 'on', 'decide.slots.evidence.threshold': '0.5',
   'decide.slots.evidence.force_on': 'true', 'decide.slots.evidence.min_keep': '1',
-  'decide.egress.typesafe.query': 'allow', 'decide.egress.typesafe.candidates': 'allow',
+  'decide.egress.typesafe.query': 'allow', 'decide.egress.typesafe.candidates': 'allow', 'decide.egress.private': 'deny',
 };
 
 beforeAll(async () => {
@@ -173,7 +173,15 @@ describe('S3 evidence gate', () => {
     expect(results.some((r) => r.slug === 'notes/three')).toBe(true);
   });
 
-  test('private pages are never sent and are kept (unjudged)', async () => {
+  test('by default a private page is sent and judged like any other', async () => {
+    const { 'decide.egress.private': _deny, ...byDefault } = S3_ON;
+    await setConfig(byDefault);
+    decideTransport(() => 0.9);
+    await search();
+    expect(JSON.stringify(decideBodies)).toContain('private secret');
+  });
+
+  test('decide.egress.private deny: private pages are never sent and are kept (unjudged)', async () => {
     const baseline = await search();
     await setConfig(S3_ON);
     decideTransport(() => 0.9);

@@ -50,6 +50,7 @@ import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-time
 import { hasCJK } from '../../cjk.ts';
 import { isDatetimeInputError } from '../../utils.ts';
 import { RERANK_POOL_TAIL_CAP_RATIO } from '../supersession-chain.ts';
+import { paidModelBlocked } from '../../paid-calls-off.ts';
 
 /** RRF over every role-tagged arm, cosine rescore, then the post-fusion boosts. */
 export async function fuseArms(
@@ -466,6 +467,7 @@ function canExecuteReranker(rerankerOpts: RerankerOpts, fallbackModel: string): 
   try {
     const gw = requireConfig();
     const model = rerankerOpts.model ?? getRerankerModel() ?? fallbackModel;
+    if (paidModelBlocked(model, 'rerank')) return false;
     return rerankerReadiness(model, gw.env ?? {}, { baseUrlOverrides: gw.base_urls ?? null }).ready;
   } catch { // silent-read-ok: unconfigured or unscoped gateway skips rerank with no_key inside applyReranker
     return false;
@@ -910,7 +912,7 @@ export async function rerankAndPin(
   // The identity tiers' reads run alongside pre-rerank reads and the reranker call; sizeReturnPool
   // applies them after it. W3 rerank gate (no-op under `off`): grades a
   // read-only view of `deduped` with the same reads. The reranker's input is unchanged.
-  const identityPending = readIdentityLookups(req, exactLookupOpts);
+  const identityPending = readIdentityLookups(req, exactLookupOpts).then(l => ({ ...l, exactHits: filterExcludedRows(l.exactHits, req.operators) }));
   const gatePending = prepareRerankGate(req, { deduped, rerankerOpts, egressDenied, lookups: identityPending, multimodal });
   // Both promises are awaited only after the reranker call. A capability refusal that lands while it runs would
   // otherwise be an unhandled rejection (the process exits); the no-op catches keep it for the awaits below.

@@ -8,7 +8,7 @@ import { scanFencedBlocks, MAX_FENCES_PER_PAGE } from './fence-scan.ts';
 import { isQuarantined } from './quarantine.ts';
 import { resolveMaxChunkTokens } from './embedding-input-limit.ts';
 import { estimateEmbedTokens } from './chunkers/token-estimate.ts';
-import { fenceTrustMarker, loadFenceChunkOverlay, markFenceChunk, splitFenceOverlay, type FenceChunkOverlay } from './eligibility/fence-overlay.ts';
+import { bindPendingFenceRows, fenceOverlayKey, fenceTrustMarker, loadFenceChunkOverlay, markFenceChunk, splitFenceOverlay, type FenceChunkOverlay, type FenceOverlaySplit } from './eligibility/fence-overlay.ts';
 
 /** Recognized fence tags select the existing code grammar; unknown tags stay prose. */
 const FENCE_TAG_TO_PSEUDO_PATH: Record<string, string> = {
@@ -158,13 +158,20 @@ async function overlaidChunks(page: { compiled_truth: string; timeline?: string 
     }
   }
   if (fenced && truth.main.trim()) chunks.push(...await fenced(truth.main, chunks.length));
-  for (const { tier, unconfirmed, body } of [...truth.lowTier, ...timeline.lowTier]) {
-    const room = Math.max(1, maxTokens - estimateEmbedTokens(fenceTrustMarker(tier, unconfirmed)) - 1);
-    for (const c of chunkText(body, { maxTokens: room })) {
-      chunks.push({ chunk_index: chunks.length, chunk_text: markFenceChunk(tier, c.text, unconfirmed), chunk_source: 'compiled_truth' });
-    }
-  }
+  for (const text of lowTierChunkTexts([...truth.lowTier, ...timeline.lowTier], maxTokens)) chunks.push({ chunk_index: chunks.length, chunk_text: text, chunk_source: 'compiled_truth' });
   return chunks;
+}
+
+function lowTierChunkTexts(lowTier: FenceOverlaySplit['lowTier'], maxTokens: number): string[] {
+  return lowTier.flatMap(({ tier, unconfirmed, body }) => {
+    const room = Math.max(1, maxTokens - estimateEmbedTokens(fenceTrustMarker(tier, unconfirmed)) - 1);
+    return chunkText(body, { maxTokens: room }).map(c => markFenceChunk(tier, c.text, unconfirmed));
+  });
+}
+
+/** The trailing marked chunks prepareMarkdownChunks makes of a body under `overlay`, and none of its other chunks. */
+export function markedFenceChunkTexts(page: { compiled_truth: string; timeline?: string | null }, overlay: FenceChunkOverlay | undefined, maxTokens = resolveMaxChunkTokens()): string[] {
+  return lowTierChunkTexts([...splitFenceOverlay(page.compiled_truth, overlay).lowTier, ...splitFenceOverlay(page.timeline ?? '', overlay).lowTier], maxTokens);
 }
 
 /**
@@ -197,4 +204,29 @@ export function prepareProseChunks(page: { compiled_truth: string; timeline?: st
 export async function prepareFenceAwareMarkdownChunks(engine: Pick<BrainEngine, 'readFenceOverlayRows'>, sourceId: string, slug: string,
   page: Parameters<typeof prepareMarkdownChunks>[0]): Promise<ChunkInput[]> {
   return prepareMarkdownChunks(page, undefined, await loadFenceChunkOverlay(engine, { sourceId, slug, compiled_truth: page.compiled_truth, timeline: page.timeline }));
+}
+
+/**
+ * prepareFenceAwareMarkdownChunks for a write that commits later. `refresh`, called under the page guard before the write
+ * changes anything, makes `chunks` again in place when a fence row's state changed since they were made, keeping the
+ * vector of each chunk whose text stands, and returns whether it did.
+ */
+export async function prepareRefreshableFenceChunks(engine: Pick<BrainEngine, 'readFenceOverlayRows'>, sourceId: string, slug: string,
+  page: Parameters<typeof prepareMarkdownChunks>[0]): Promise<{ chunks: ChunkInput[]; refresh(exec: Pick<BrainEngine, 'readFenceOverlayRows'>): Promise<boolean> }> {
+  const load = bindPendingFenceRows((exec: Pick<BrainEngine, 'readFenceOverlayRows'>) =>
+    loadFenceChunkOverlay(exec, { sourceId, slug, compiled_truth: page.compiled_truth, timeline: page.timeline }));
+  const prepared = await load(engine);
+  let key = fenceOverlayKey(prepared);
+  const chunks = await prepareMarkdownChunks(page, undefined, prepared);
+  return { chunks, refresh: async exec => {
+    const overlay = await load(exec);
+    if (fenceOverlayKey(overlay) === key) return false;
+    key = fenceOverlayKey(overlay);
+    const embedded = new Map(chunks.filter(c => c.embedding).map(c => [`${c.chunk_source}\0${c.chunk_text}`, c]));
+    chunks.splice(0, chunks.length, ...(await prepareMarkdownChunks(page, undefined, overlay)).map(c => {
+      const { embedding, token_count, model } = embedded.get(`${c.chunk_source}\0${c.chunk_text}`) ?? {};
+      return embedding ? { ...c, embedding, token_count, model } : c;
+    }));
+    return true;
+  } };
 }

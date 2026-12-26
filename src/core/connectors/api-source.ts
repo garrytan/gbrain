@@ -23,14 +23,20 @@ import { join, relative } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
+import type { Page } from '../types.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
-import { carryStoredFences } from './fence-carry.ts';
+import { carryStoredFences, storedConnectorPage } from './fence-carry.ts';
+import { hasHeaderComment } from './header-comment.ts';
+import { setAsideLabelledPages, withStoredLabels } from './owner-labels.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
-import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { FACTS_PAGES_PER_RUN, offerTaken, openOwedFacts, settleOwedFacts, type OwedFacts } from '../facts/owed.ts';
+import { newestFactIdSql, type OwedRetirement } from '../engine-sql/facts-owed.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -38,7 +44,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fe
 import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { literalPathspecs } from '../git-env.ts';
-import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
+import { folderRestricted, isDerivationPrivate, isPrivacyDerivationPrivate } from '../search/private-visibility.ts';
 import { contentHash } from '../utils.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 
@@ -125,6 +131,9 @@ export interface StagedConnectorWrite {
   relPath: string;
   filePath: string;
   markdown: string;
+  /** What the connector rendered, and that with the settings its page had when it was staged. */
+  render: string;
+  labelled: string;
   created: boolean;
   expectedFileSha: string | null;
   retireReason: string;
@@ -206,6 +215,13 @@ async function assertReplaceableWorkingFile(
   );
 }
 
+/** Whether a page's file holds text that deleting it would lose: neither Git history nor the stored page has it. */
+async function onlyCopyOfText(root: string, path: string, relPath: string, text: string, stored: Page | null): Promise<boolean> {
+  const { git } = await import('../git/git-run.ts');
+  if (isCommittedBlob(git, root, path)) return false;
+  return !stored?.content_hash || hasHeaderComment(text) || markdownContentHash(text, relPath) !== stored.content_hash;
+}
+
 export interface StagedConnectorRemoval {
   relPath: string;
   filePath: string;
@@ -232,6 +248,8 @@ export interface ConnectorPublishCtx {
   gated?: boolean;
   /** Opt-in staged unmanaged-Git mode: screens fences/privacy/writeGate before touching disk, batches into 1 Git commit. */
   stagedGit?: StagedConnectorGitBatch;
+  /** Records each page the run saves as owed its facts, so a run that stops early does not lose them (connectorOwedFacts). */
+  owed?: OwedFacts | null;
 }
 
 export interface ConnectorPage {
@@ -329,15 +347,16 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let markdown = page.markdown;
   let status: 'imported' | 'skipped';
   let created: boolean;
+  let retire: OwedRetirement | undefined;
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
     const result = await managed.importMarkdown(relPath, markdown);
     status = result.status; created = result.created;
     summary.chunksCreated += result.chunks;
   } else if (ctx.stagedGit) {
-    const existing = await engine.getPage(slug, { sourceId });
-    if (existing) assertInlineBody(existing, `${ctx.tag} staged connector publish`);
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} staged connector publish`);
+    const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
     const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
@@ -347,21 +366,14 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       || (existing ? isDerivationPrivate({ type: existing.type, frontmatter: existing.frontmatter, folder_restricted: folderRestr }) : false);
 
     const { importFromContent } = await import('../import-file.ts');
-    const existingFm = (existing?.frontmatter ?? {}) as Record<string, unknown>;
     if (existing && isPrivate) {
-      const mergedFm: Record<string, unknown> = { ...parsed.frontmatter };
-      for (const key of ['visibility', 'readable_by', 'readers', 'private_reason', 'access', 'confidentiality', 'pinned_question'] as const) {
-        if (existingFm[key] !== undefined) mergedFm[key] = existingFm[key];
-      }
-      // A privacy alias counts only while `visibility` is absent, so the render's `visibility: world` must not appear on a page that had none.
-      if (existingFm.visibility === undefined) delete mergedFm.visibility;
       markdown = serializePageToMarkdown({
         ...existing,
         type: parsed.type,
         title: parsed.title,
         compiled_truth: parsed.compiled_truth,
         timeline: parsed.timeline || '',
-        frontmatter: mergedFm,
+        frontmatter: parsed.frontmatter,
       }, parsed.tags);
     }
     const importOpts = {
@@ -413,7 +425,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
           expectedFileSha = disk?.sha ?? null;
         }
         if (removalIdx >= 0) ctx.stagedGit.removals.splice(removalIdx, 1);
-        const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, created: !existing, expectedFileSha, retireReason: page.retireReason, onStage: page.onStage };
+        const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, render: page.markdown, labelled, created: !existing, expectedFileSha, retireReason: page.retireReason, onStage: page.onStage };
         if (idx >= 0) ctx.stagedGit.writes[idx] = entry;
         else ctx.stagedGit.writes.push(entry);
         return existing ? 'modified' : 'added';
@@ -428,26 +440,59 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       await page.onStage?.('imported');
     }
   } else {
-    const existing = await engine.getPage(slug, { sourceId });
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
-    const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
+    const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector publish`);
+    const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
+    const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
       const filePath = join(ctx.dir, relPath);
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
+      const disk = readWorkingFile(filePath);
+      // Until #13252 no sync wrote the file of a page stored in segments, so edits someone made there may exist nowhere else.
+      if (disk && (!existing || existing.body_bytes || (isPrivate ? isPrivacyDerivationPrivate(existing) : existing.content_hash))) {
+        await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
+      }
       const { commitPathsLocked } = await import('../git/commit-push.ts');
+      // The commit lock can take up to 30 s: an edit saved in that time stays, and only a file this sync wrote is put back.
+      let changed = false;
+      const change = (apply: () => void) => () => {
+        if (sha256FileIfExists(filePath) !== (disk?.sha ?? null)) {
+          throw new OperationError('revision_conflict', `Working-tree file ${relPath} changed while the sync was writing it.`, `Import or discard local edits to ${relPath} before re-running gbrain sync --source ${sourceId}.`);
+        }
+        apply();
+        changed = true;
+      };
       if (isPrivate) {
-        if (existsSync(filePath)) { rmSync(filePath); commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000 }); }
+        if (disk && await onlyCopyOfText(root, checkoutPath(root, ctx.dir, relPath), relPath, disk.text, existing)) {
+          process.stderr.write(`[${ctx.tag}] ${sourceId}: ${slug} is private, so the brain alone keeps it, but its file ${relPath} has text that is neither in the brain nor in Git. The file was left as it is: move that text to a page of your own, then delete the file and commit the deletion.\n`);
+        } else if (disk) {
+          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000, beforeCommit: change(() => rmSync(filePath)) });
+        }
       } else {
-        mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
-        atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
-        commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000 });
+        try {
+          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000, noQueue: true, beforeCommit: change(() => {
+            mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
+            atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
+          }) });
+        } catch (error) {
+          if (changed && readWorkingFile(filePath)?.text === markdown) {
+            if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
+            else try { rmSync(filePath); } catch { /* already gone */ }
+          }
+          throw error;
+        }
       }
     }
     const { importFromContent } = await import('../import-file.ts');
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+      beforeCommit: async (tx, stored, unchanged) => {
+        if (existing && !unchanged) await tx.transaction(async savepoint => { retire = { reason: page.retireReason, upTo: await newestFactIdSql(savepoint) }; }).catch(rethrowCapabilityRefusal);
+        // An update is not recorded without that limit: a later run would withdraw the facts of the new text as well.
+        if (!existing || retire) await ctx.owed?.record(tx, stored, unchanged, retire);
+      },
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);
     status = result.status === 'imported' ? 'imported' : 'skipped';
@@ -458,7 +503,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   summary.pagesAffected.push(slug);
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
-  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
+  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, upTo: retire?.upTo });
   summary.factsRetired += retired.retired;
   return 'modified';
 }
@@ -491,10 +536,14 @@ export async function flushStagedConnectorGit(
       commitPaths.push(checkoutPath(root, ctx.dir, r.relPath));
     }
   }
+  const settingsChanged = async (w: StagedConnectorWrite) => await withStoredLabels(ctx.engine, ctx.sourceId, w.render, w.slug) !== w.labelled;
+  const settingsConflict = (slugs: string[]) => new OperationError('revision_conflict', `The settings in the header of ${slugs.join(', ')} changed while the staged batch was running.`,
+    `Re-run gbrain sync --source ${ctx.sourceId}; it writes the page with its settings as they are now.`);
   for (const w of batch.writes) {
     if (!isWriteTargetContained(w.filePath, ctx.dir)) {
       throw new OperationError('invalid_params', `${w.relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
     }
+    if (await settingsChanged(w)) throw settingsConflict([w.slug]);
     commitPaths.push(checkoutPath(root, ctx.dir, w.relPath));
   }
   if (commitPaths.length > 0) {
@@ -537,8 +586,13 @@ export async function flushStagedConnectorGit(
   batch.removals.length = 0;
 
   let imported = 0;
+  const changed: string[] = [];
   const { importFromContent } = await import('../import-file.ts');
   for (const w of writes) {
+    if (await settingsChanged(w)) {
+      changed.push(w.slug);
+      continue;
+    }
     await w.onStage?.('committed');
     const result = await importFromContent(ctx.engine, w.slug, w.markdown, {
       noEmbed: true,
@@ -563,12 +617,14 @@ export async function flushStagedConnectorGit(
     }
     await w.onStage?.('imported');
   }
+  if (changed.length) throw settingsConflict(changed);
   return { committed: commitPaths.length, imported };
 }
 
 /**
  * Deletes one page whose item was deleted upstream, after retiring its facts. `soft` (apple-contacts) soft-deletes the
- * database row, so `gbrain restore` brings it back within the purge window; the default removes it.
+ * database row, so `gbrain restore` brings it back within the purge window; the default removes it, unless its owner
+ * set something on it (`setAsideLabelledPages`).
  */
 export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string, opts: { soft?: boolean } = {}): Promise<void> {
   const { engine, sourceId, managed, summary } = ctx;
@@ -583,7 +639,10 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
     const filePath = join(ctx.dir, relPath);
     const root = await gitCheckoutOf(ctx.dir);
     if (!root) throw connectorBindingMissing(ctx.label, sourceId);
-    if (isWriteTargetContained(filePath, ctx.dir) && existsSync(filePath)) {
+    const disk = isWriteTargetContained(filePath, ctx.dir) ? readWorkingFile(filePath) : null;
+    if (disk && await onlyCopyOfText(root, checkoutPath(root, ctx.dir, relPath), relPath, disk.text, null)) {
+      process.stderr.write(`[${ctx.tag}] ${sourceId}: ${slug} is gone at its source and leaves the brain, but its file ${relPath} has text that is neither in the brain nor in Git. The file was left as it is: move that text to a page of your own, then delete the file and commit the deletion.\n`);
+    } else if (disk) {
       rmSync(filePath);
       const { commitPathsLocked } = await import('../git/commit-push.ts');
       commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], commitMessage, { lockWaitMs: 30_000 });
@@ -591,11 +650,14 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
   }
   const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
   if (rows.length) {
-    if (opts.soft) {
-      const { maintenanceTransaction } = await import('../persistence/attribution.ts');
-      await maintenanceTransaction(engine, tx => tx.softDeletePages([slug], { sourceId }));
+    const { keepDeletedPages } = await import('../persistence/sync-delete-tombstones.ts');
+    if (!await keepDeletedPages(engine, sourceId, [slug])) {
+      if (opts.soft) {
+        const { maintenanceTransaction } = await import('../persistence/attribution.ts');
+        await maintenanceTransaction(engine, tx => tx.softDeletePages([slug], { sourceId }));
+      }
+      else await engine.deletePages(await setAsideLabelledPages(engine, sourceId, [slug]), { sourceId });
     }
-    else await engine.deletePages([slug], { sourceId });
     summary.deleted++;
   }
 }
@@ -610,24 +672,37 @@ export async function restoreConnectorPage(engine: BrainEngine, sourceId: string
 }
 
 /** A connector run queues fact extraction for at most this many pages; the cycle's backfill covers the rest. */
-export const CONNECTOR_FACTS_PAGE_LIMIT = 50;
+export const CONNECTOR_FACTS_PAGE_LIMIT = FACTS_PAGES_PER_RUN;
+
+/** The `owed` of a run's publish context. A managed brain needs none: each import's publication queues its own extraction. */
+export const connectorOwedFacts = async (engine: BrainEngine, sourceId: string, managed: unknown, opts: SyncOpts): Promise<OwedFacts | null> =>
+  managed ? null : openOwedFacts(engine, { sourceId, noExtract: opts.noExtract, remote: opts.remote });
+
+/**
+ * The facts step of a run that ends early (the provider's limit, a refused credential, `--timeout`), so its pages do not
+ * wait for a sync that may never come. Embeddings wait for the stale sweep. The caller reports what stopped the run.
+ */
+export async function afterStoppedConnectorRun(ctx: Parameters<typeof afterConnectorPublish>[0], opts: SyncOpts): Promise<void> {
+  await afterConnectorPublish(ctx, { ...opts, noEmbed: true }).catch(() => undefined);
+}
 
 /** Facts and embeddings for the pages a run published (the connector path has no sync finalize). */
-export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'managed' | 'tag'>, opts: SyncOpts): Promise<void> {
+export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'managed' | 'tag' | 'owed'>, opts: SyncOpts): Promise<void> {
   const { engine, sourceId, summary, managed } = ctx;
-  if (!summary.pagesAffected.length) return;
   const overLimit = summary.pagesAffected.length > CONNECTOR_FACTS_PAGE_LIMIT;
   // #9552: on a managed brain each import's publication queued its own fact extraction (connector-sync.ts).
   if (!opts.noExtract && !overLimit && !managed) {
     const { runFactsBackstop } = await import('../facts/backstop.ts');
     let failed = 0;
     let firstError = '';
+    const offered: string[] = [];
     for (const slug of summary.pagesAffected) {
       try {
         const page = await engine.getPage(slug, { sourceId });
-        if (!page || isSegmentedPage(page)) continue;
-        await runFactsBackstop({ slug, type: page.type, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {} },
-          { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', notabilityFilter: 'high-only', sourceSlug: slug });
+        if (!page || isSegmentedPage(page)) { offered.push(slug); continue; }
+        const result = await runFactsBackstop({ slug, type: page.type, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {} },
+          { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', durable: true, ...(opts.remote === true ? { remote: true } : {}), notabilityFilter: 'high-only', sourceSlug: slug });
+        if (offerTaken(result)) offered.push(slug);
       } catch (error) {
         failed++;
         firstError ||= error instanceof Error ? error.message : String(error);
@@ -636,10 +711,16 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
       }
     }
     if (failed) process.stderr.write(`[${ctx.tag}] ${sourceId}: fact extraction was not queued for ${failed} page(s): ${firstError}\n`);
+    await ctx.owed?.settled(offered).catch(rethrowCapabilityRefusal);
   } else if (!opts.noExtract && overLimit) {
     process.stderr.write(`[${ctx.tag}] ${summary.pagesAffected.length} pages changed; ${managed ? `facts were queued for the first ${CONNECTOR_FACTS_PAGE_LIMIT}, the rest` : 'facts'} are extracted by the cycle's backfill\n`);
   }
-  if (managed || opts.noEmbed || summary.pagesAffected.length > 100) return;
+  if (!managed) {
+    await (overLimit ? ctx.owed?.withdraw() : settleOwedFacts(engine, { sourceId, noExtract: opts.noExtract, offered: summary.pagesAffected, session: slug => ({ sessionId: connectorFactsSession(sourceId, slug), sourceSlug: slug }) }))?.catch(error => {
+      process.stderr.write(`[${ctx.tag}] ${sourceId}: pages an earlier, stopped sync saved were not queued for fact extraction: ${error instanceof Error ? error.message : String(error)}\n`);
+    });
+  }
+  if (managed || opts.noEmbed || !summary.pagesAffected.length || summary.pagesAffected.length > 100) return;
   try {
     const { runEmbedCore } = await import('../../commands/embed.ts');
     await runEmbedCore(engine, { slugs: summary.pagesAffected, sourceId });
