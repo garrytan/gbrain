@@ -12,8 +12,8 @@ import { APPROVAL_MINUTES, type PaymentFiles, type Purchase } from './store.ts';
 
 export class PaymentRefused extends Error { constructor(readonly code: string) { super(code); } }
 
-/** The browser program ends with one of these only when it has not pressed the button. */
-const NOT_SENT = new Set(['already_used', 'browser_restarted', 'card_not_readable', 'not_a_test_card', 'changed_shop', 'changed_total', 'changed_card_form', 'changed_button', 'changed_page', 'too_late',
+/** The browser program ends with one of these only when it has not pressed the button. `already_used` isn't one: the first call may have. */
+const NOT_SENT = new Set(['browser_restarted', 'card_not_readable', 'not_a_test_card', 'changed_shop', 'changed_total', 'changed_card_form', 'changed_button', 'changed_page', 'too_late',
   'fill_failed', 'button_not_ready', 'page_not_readable', 'no_card_form', 'more_than_one_card_form', 'card_fields_not_protected', 'no_pay_button', 'more_than_one_pay_button']);
 /** How long the program watches the page after the click. With loading twice before and a look for the order after it, a call stays under Aside's 120 seconds. */
 const WATCH_MS = 40_000;

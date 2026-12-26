@@ -24,9 +24,12 @@ export class Shop {
   changeWhenFilled = '';
   orders: { number: string; exp: string; cvc: string; total: string }[] = [];
   loads = 0;
+  /** How often the button that pays was pressed, whatever came of it. */
+  presses = 0;
   url = '';
   private server = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://shop').pathname;
+    if (path === '/pressed') { this.presses++; return void res.end(); }
     if (path === '/order' && req.method === 'POST') { void bodyOf(req).then(body => { this.orders.push({ ...JSON.parse(body), total: this.total }); res.end('{}'); }); return; }
     if (path === '/done' || (this.orders.length > 0 && this.afterPay === 'nothing_but_paid')) return void res.setHeader('Content-Type', 'text/html').end(`<title>Thanks</title><h1>Thank you for your order</h1><p>1 paper lamp</p><p>Total $${this.total}</p>`);
     if (path === '/bank') return void res.setHeader('Content-Type', 'text/html').end('<h1>Your bank</h1><p>Type the code we sent you</p>');
@@ -42,7 +45,7 @@ export class Shop {
     return `<title>Checkout</title><style>body{font:16px sans-serif;margin:32px;max-width:460px}button{padding:12px 20px}</style><h1>Example Lamps</h1><p>1 paper lamp</p><p>Ship to <input name="address" value="${this.address}"></p>
       <p>Total <b id="total">$${this.total}</b></p>${this.extra}<form action="${this.formGoesTo}">${card}<p><button type="button" id="pay">${this.button}</button></p></form><div id="more"></div><script>
       const after=${JSON.stringify(this.afterPay)},change=${JSON.stringify(this.changeWhenFilled)};
-      document.getElementById('pay').onclick=()=>document.getElementById('card')?.contentWindow.postMessage('confirm','*');
+      document.getElementById('pay').onclick=()=>{navigator.sendBeacon('/pressed');document.getElementById('card')?.contentWindow.postMessage('confirm','*')};
       addEventListener('message',async e=>{ if(e.data==='filled'&&change){eval(change);return} if(!e.data.number)return;
         if(after==='declined'){document.getElementById('more').textContent='Your card was declined.';return}
         await fetch('/order',{method:'POST',body:JSON.stringify(e.data)});
@@ -62,6 +65,7 @@ export class AsideStandIn {
   url = ''; readonly token = 'made-up-token'; seen: string[] = []; answers: string[] = []; calls = 0;
   /** Runs right before a script that pays, with the tab in it. */
   beforePay: (() => Promise<void> | void) | null = null;
+  pressesTwice = false;
   /** Uses the payment company's real frame instead of the made-up one. */
   realFrames = false;
   /** Every script it got, without the program itself, which names the public test numbers. */
@@ -92,7 +96,11 @@ export class AsideStandIn {
   private output: { type: 'text'; text: string }[] = [];
   private pictures: { type: 'image'; data: string; mimeType: string }[] = [];
   private scriptArea() {
-    const openTab = async (url: string) => { const page = await this.context.newPage(); this.tabs.add(page); page.on('close', () => this.tabs.delete(page)); await page.goto(url).catch(() => undefined); return page; };
+    const openTab = async (url: string) => { const page = await this.context.newPage(); this.tabs.add(page); page.on('close', () => this.tabs.delete(page)); await page.goto(url).catch(() => undefined);
+      // Aside doesn't know a trial click and presses the button.
+      const locator = page.locator.bind(page);
+      page.locator = (...args) => { const found = locator(...args), click = found.click.bind(found); found.click = async options => { await click({ ...options, trial: false }); if (this.pressesTwice) await click({ ...options, trial: false }); }; return found; };
+      return page; };
     return createContext({ openTab, closeTab: (page: Page) => page.close(), sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)), TextEncoder, TextDecoder, atob, btoa,
       console: { log: (text: unknown) => { this.output.push({ type: 'text', text: String(text) }); } }, display: (image: Buffer) => { this.pictures.push({ type: 'image', data: image.toString('base64'), mimeType: 'image/jpeg' }); } });
   }

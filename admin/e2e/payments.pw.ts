@@ -94,6 +94,7 @@ test('the agent asks, the owner says yes on the phone, and the shop is paid once
   await sayYes(asked);
   await ends('Paid');
   expect(shop.orders).toEqual([{ number: NUMBER, exp: '1234', cvc: CODE, total: '20.00' }]);
+  expect(shop.presses).toBe(1);
   expect(await agent.call('purchase_status', { purchase_id: asked.purchase_id })).toMatchObject({ status: 'paid', card: 'ending 4242' });
   await expect(phone.getByAltText('What the shop showed afterwards')).toBeVisible();
   await noNumberAnywhere(brain.home, [...agent.heard, brain.printed(), ...aside.sent(BROWSER_PROGRAM), ...aside.answers, await phone.content()]);
@@ -104,19 +105,21 @@ test('the agent asks, the owner says yes on the phone, and the shop is paid once
 test('a changed total, cart or address after the yes stops it before anything is filled in', async ({ shop, aside, agent }) => {
   for (const [change, message] of [
     [() => { shop.total = '35.00'; }, 'The total changed after your yes.'],
+    [() => { shop.total = '35.00'; shop.button = 'Pay $35.00'; }, 'The total changed after your yes.'],
     [() => { shop.address = '2 Other Street'; }, 'The checkout changed after your yes'],
     [() => { shop.frame = 'https://frames.example/card.html'; }, 'isn’t one by Stripe or Shopify'],
     [() => { shop.ownFields = true; }, 'isn’t one by Stripe or Shopify'],
   ] as const) {
-    Object.assign(shop, { total: '20.00', address: '1 Example Street', frame: 'https://js.stripe.com/v3/card.html', ownFields: false });
+    Object.assign(shop, { total: '20.00', button: 'Pay now', address: '1 Example Street', frame: 'https://js.stripe.com/v3/card.html', ownFields: false });
     aside.beforePay = change;
-    const asked = await ask(agent, shop);
+    const asked = await ask(agent, shop, { pay_button: 'Pay' });
     await sayYes(asked);
     await ends('Not paid');
     await expect(phone.getByRole('status')).toContainText(message);
     expect(await agent.call('purchase_status', { purchase_id: asked.purchase_id })).toMatchObject({ status: 'refused' });
   }
   expect(shop.orders).toEqual([]);
+  expect(shop.presses).toBe(0);
   expect(aside.tabs.size).toBe(0);
 });
 
@@ -126,6 +129,7 @@ test('a total or shop that changes once the card is in empties the fields and pa
   await ends('Not paid');
   await expect(phone.getByRole('status')).toContainText('The total changed after your yes.');
   expect(shop.orders).toEqual([]);
+  expect(shop.presses).toBe(0);
   expect(aside.tabs.size).toBe(0);
 });
 
@@ -192,11 +196,13 @@ test('no answer after paying: it looks for the order, never pays again, and says
   await ends('Paid');
   expect(shop.orders).toHaveLength(1);
 
-  shop.orders = []; shop.afterPay = 'nothing';
+  shop.orders = []; shop.presses = 0; shop.afterPay = 'nothing';
+  aside.pressesTwice = true;
   const asked = await ask(agent, shop);
   await sayYes(asked);
   await ends('Not sure');
   expect(shop.orders).toHaveLength(1);
+  expect(shop.presses).toBe(1);
   const again = await ask(agent, shop);
   expect(again.earlier_unclear).toHaveLength(1);
   await phone.goto(local(again.approve_url));
@@ -258,17 +264,18 @@ test('switched off, no new payment starts, not even with a yes', async ({ brain,
   const asked = await ask(agent, shop);
   await phone.goto(local(asked.approve_url));
   await expect(phone.getByRole('heading', { name: 'Pay this?', exact: true })).toBeVisible({ timeout: 20_000 });
-  const owner = await phone.context().newPage();
-  await owner.goto(`${local(brain.url)}/admin/#credentials`);
-  await owner.getByRole('switch', { name: 'Card payments', exact: true }).click();
-  await expect(owner.getByText('Card payments are off. No new payment starts.')).toBeVisible();
-  await phone.bringToFront();
+  const flip = async (says: string) => {
+    const owner = await phone.context().newPage();
+    await owner.goto(`${local(brain.url)}/admin/#credentials`);
+    await owner.getByRole('switch', { name: 'Card payments', exact: true }).click();
+    await expect(owner.getByText(says)).toBeVisible();
+    await owner.close(); // a passkey is only asked for in the tab in front
+  };
+  await flip('Card payments are off. No new payment starts.');
   await phone.getByLabel(/^3-digit code/).fill(CODE);
   await phone.getByRole('button', { name: 'Pay $20.00', exact: true }).click();
   await expect(phone.getByRole('alert')).toContainText('switched off');
   expect(await ask(agent, shop)).toMatchObject({ error: 'payments_not_ready' });
-  await owner.getByRole('switch', { name: 'Card payments', exact: true }).click();
-  await expect(owner.getByText('Card payments are on.')).toBeVisible();
-  await owner.close();
+  await flip('Card payments are on.');
   expect(shop.orders).toEqual([]);
 });

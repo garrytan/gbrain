@@ -1,0 +1,8 @@
+**Your agent can ask to buy something, and you pay with one yes on your phone (first version, test cards only).**
+
+### Added
+- Save a card on the Credentials page. It is encrypted with a passkey on your phone, so neither GBrain nor an agent can read it. The 3-digit code is never kept; you type it with each yes.
+- `request_purchase` (`gbrain request-purchase`) gives your agent a link to send you. It shows the shop, the total and a picture of the checkout. After your yes, GBrain fills the card into the shop's Stripe or Shopify form in your Aside browser and presses the button once.
+- One yes pays once, for that shop and that total. If the total, cart, address or card form changed, nothing is filled in.
+- `purchase_status` (`gbrain purchase-status`) tells the agent how it ended. Every attempt leaves a receipt on the Credentials page, and one switch there turns card payments off.
+- Nothing changes until you save a card. This version refuses every number that isn't a public test number. [How it works and what it can't stop](docs/guides/card-payments.md).

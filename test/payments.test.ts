@@ -1,0 +1,183 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readAnswer, type BrowserAnswer, type PaymentBrowser } from '../src/core/payments/aside.ts';
+import { tell } from '../src/core/payments/messages.ts';
+import { verifyApproval, type Assertion } from '../src/core/payments/passkey.ts';
+import { CardPayments, checkoutUrl, currencyForm, readTotal } from '../src/core/payments/payments.ts';
+import { amountsIn, canonicalSnapshot } from '../src/core/payments/shared.ts';
+import { PaymentFiles, type Purchase } from '../src/core/payments/store.ts';
+import { paymentsOperations } from '../src/core/ops/payments.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const ORIGIN = 'https://brain.example';
+const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const passkey = { credential_id: 'cred', public_key: keys.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'), origin: ORIGIN };
+const sha = (value: string | Buffer): Buffer => createHash('sha256').update(value).digest();
+
+function yes(canonical: string, change: { client?: object; flags?: number; host?: string; key?: typeof keys.privateKey; id?: string } = {}): Assertion {
+  const client = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: sha(canonical).toString('base64url'), origin: ORIGIN, crossOrigin: false, ...change.client }));
+  const authenticator = Buffer.concat([sha(change.host ?? 'brain.example'), Buffer.from([change.flags ?? 0x05, 0, 0, 0, 1])]);
+  return { credential_id: change.id ?? 'cred', client_data: client.toString('base64url'), authenticator_data: authenticator.toString('base64url'),
+    signature: sign('sha256', Buffer.concat([authenticator, sha(client)]), change.key ?? keys.privateKey).toString('base64url') };
+}
+
+const dirs: string[] = [];
+const folder = (): string => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-payments-')); dirs.push(dir); return dir; };
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const saveCard = (files: PaymentFiles): void => {
+  files.saveCard({ version: 1, last4: '4242', ...passkey, prf_salt: 'x', iv: 'x', data: 'x', saved_at: '2026-01-01T00:00:00.000Z' });
+  files.saveSettings({ version: 1, enabled: true, browser_url: 'http://127.0.0.1:1/mcp' });
+};
+const request = { url: 'https://shop.example/checkout', item: '1 paper lamp', amount_minor: 2000, currency: 'USD', pay_button: 'Pay', requested_by: 'client:a' };
+
+/** A browser that answers from a list and remembers what it was asked. */
+class FakeBrowser implements PaymentBrowser {
+  asked: string[] = [];
+  constructor(private readonly answers: Partial<Record<'prepare' | 'pay' | 'lookAgain', () => Promise<Partial<BrowserAnswer>>>>) {}
+  async run(program: string): Promise<BrowserAnswer> {
+    const name = /await globalThis\.gbrainPay\.(\w+)\(/.exec(program.slice(program.lastIndexOf('\n')))![1] as 'prepare' | 'pay' | 'lookAgain';
+    this.asked.push(name);
+    return { code: 'no_answer', picture: null, ...await this.answers[name]?.() };
+  }
+  async close(): Promise<void> {}
+}
+const ready = async () => ({ code: 'ready', shop: 'https://shop.example', page: 'https://shop.example/checkout', button: 'Pay $20.00', card_frames: ['https://js.stripe.com'], text_sha256: 'abc', browser_key: 'key' });
+async function atTheYes(answers: ConstructorParameters<typeof FakeBrowser>[0], clock = { now: Date.now() }) {
+  const files = new PaymentFiles(folder(), () => clock.now), browser = new FakeBrowser({ prepare: ready, ...answers });
+  saveCard(files);
+  const payments = new CardPayments({ files, connect: async () => browser, token: async () => null, log: () => {} });
+  const { id } = files.create(request), purchase = await payments.prepare(id);
+  expect(purchase.status).toBe('ready');
+  return { files, browser, payments, id, clock, assertion: yes(canonicalSnapshot(purchase.snapshot!)), sealed: { key: 'k', iv: 'i', data: 'd' } };
+}
+
+describe('the yes', () => {
+  test('only the owner’s passkey, on this address, for exactly this purchase, with Face ID', () => {
+    expect(verifyApproval(yes('a'), passkey, 'a')).toBe(true);
+    const stranger = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey;
+    const wrong: [string, Assertion][] = [
+      ['another purchase', yes('b')], ['another key', yes('a', { key: stranger })], ['another passkey', yes('a', { id: 'other' })],
+      ['another address', yes('a', { client: { origin: 'https://evil.example' } })], ['another host', yes('a', { host: 'evil.example' })],
+      ['inside another page', yes('a', { client: { crossOrigin: true } })], ['a sign-up, not a yes', yes('a', { client: { type: 'webauthn.create' } })],
+      ['without Face ID', yes('a', { flags: 0x01 })], ['nobody there', yes('a', { flags: 0x04 })], ['no signature', { ...yes('a'), signature: '' }], ['nothing', { credential_id: 'cred', client_data: '', authenticator_data: '', signature: '' }],
+    ];
+    for (const [name, given] of wrong) expect(verifyApproval(given, passkey, 'a'), name).toBe(false);
+  });
+
+  test('covers every field of the purchase', () => {
+    const base = { id: '1', shop: 's', page: 'p', item: 'i', amount_minor: 1, currency: 'USD', button: 'b', card_frames: ['f'], text_sha256: 't', browser_key: 'k', expires_at: 'e' };
+    for (const field of Object.keys(base) as (keyof typeof base)[]) {
+      expect(canonicalSnapshot({ ...base, [field]: field === 'amount_minor' ? 2 : field === 'card_frames' ? ['f', 'g'] : 'x' } as typeof base), field).not.toBe(canonicalSnapshot(base));
+    }
+  });
+
+  test('pays once, however often it is sent', async () => {
+    const it = await atTheYes({ pay: async () => ({ code: 'paid' }) });
+    const { done } = it.payments.approve(it.id, it.assertion, it.sealed);
+    expect(() => it.payments.approve(it.id, it.assertion, it.sealed)).toThrow('already_used');
+    expect((await done).status).toBe('paid');
+    expect(() => it.payments.approve(it.id, it.assertion, it.sealed)).toThrow('already_used');
+    expect(it.browser.asked).toEqual(['prepare', 'pay']);
+  });
+
+  test('runs out after ten minutes, and a wrong one leaves the purchase untouched', async () => {
+    const it = await atTheYes({ pay: async () => ({ code: 'paid' }) });
+    expect(() => it.payments.approve(it.id, yes('something else'), it.sealed)).toThrow('yes_not_valid');
+    expect(it.files.claimed(it.id)).toBe(false);
+    it.clock.now += 10 * 60_000;
+    expect(() => it.payments.approve(it.id, it.assertion, it.sealed)).toThrow('too_late');
+    expect(it.browser.asked).toEqual(['prepare']);
+  });
+});
+
+describe('when the answer is lost while paying', () => {
+  test('it looks for the order and never pays again', async () => {
+    for (const [found, status] of [['paid', 'paid'], ['unknown', 'unknown'], ['bank', 'bank'], ['no_answer', 'unknown']] as const) {
+      const it = await atTheYes({ lookAgain: async () => ({ code: found }) });
+      const end = await it.payments.approve(it.id, it.assertion, it.sealed).done;
+      expect(end.status, found).toBe(status);
+      expect(it.browser.asked).toEqual(['prepare', 'pay', 'lookAgain']);
+    }
+  });
+
+  test('a browser that breaks, or says the yes was used, ends as not sure and not as unpaid', async () => {
+    for (const pay of [async () => { throw new Error('gone'); }, async () => ({ code: 'already_used' }), async () => ({ code: 'browser_failed' }), async () => ({ code: 'something new' })]) {
+      const it = await atTheYes({ pay });
+      expect((await it.payments.approve(it.id, it.assertion, it.sealed).done).status).toBe('unknown');
+    }
+  });
+
+  test('a GBrain that stopped in the middle says not sure after it is back', () => {
+    const clock = { now: Date.now() }, files = new PaymentFiles(folder(), () => clock.now), { id } = files.create(request);
+    expect(files.claim(id)).toBe(true);
+    files.change(id, { status: 'paying' });
+    clock.now += 5 * 60_000;
+    const back = new PaymentFiles(files.dir, () => clock.now);
+    expect(back.purchase(id)).toMatchObject({ status: 'unknown' });
+    expect(back.claim(id)).toBe(false);
+  });
+});
+
+test('a request nobody opens runs out after a day, and its files are only for the owner', () => {
+  const clock = { now: Date.now() }, files = new PaymentFiles(folder(), () => clock.now), { id } = files.create(request);
+  clock.now += 24 * 3_600_000 + 1;
+  expect(files.purchase(id)?.status).toBe('expired');
+  expect(files.purchase('../../etc/passwd')).toBeNull();
+  expect(statSync(join(files.dir, 'purchases', id, 'purchase.json')).mode & 0o777).toBe(0o600);
+});
+
+test('reads amounts as shops write them', () => {
+  const usd = currencyForm('USD'), eur = currencyForm('EUR'), jpy = currencyForm('JPY');
+  expect(amountsIn('Pay $1,234.50', usd)).toEqual([123450]);
+  expect(amountsIn('Total US$ 20', usd)).toEqual([2000]);
+  expect(amountsIn('CA$20.00 A$20.00', usd)).toEqual([]);
+  expect(amountsIn('Summe 1.234,50 €', eur)).toEqual([123450]);
+  expect(amountsIn('¥1,200', jpy)).toEqual([1200]);
+  expect(amountsIn('$1.2.3', usd)).toEqual([]);
+  expect([readTotal('19.99', 'USD'), readTotal('20', 'USD'), readTotal('1200', 'JPY')]).toEqual([1999, 2000, 1200]);
+  for (const bad of ['0', '-5', '19.999', '1,000', '$5', '1e3', '']) expect(readTotal(bad, 'USD'), bad).toBeNull();
+});
+
+test('a checkout has to be https unless it is on this computer', () => {
+  expect(checkoutUrl('https://shop.example/c')?.href).toBe('https://shop.example/c');
+  expect(checkoutUrl('http://127.0.0.1:1/c')).not.toBeNull();
+  for (const bad of ['http://shop.example/c', 'file:///etc/passwd', 'javascript:alert(1)', 'https://a:b@shop.example', 'nonsense']) expect(checkoutUrl(bad), bad).toBeNull();
+});
+
+test('what the browser says is only taken in the program’s own words', () => {
+  expect(readAnswer([{ type: 'text', text: 'Error: fill("4242424242424242") failed' }])).toEqual({ code: 'browser_failed', picture: null });
+  expect(readAnswer([{ type: 'text', text: 'noise\nGBRAIN_PAY {"code":"paid"}' }]).code).toBe('paid');
+});
+
+test('an agent can only ask, sees only its own purchases, and hears what is missing', async () => {
+  const home = folder(), op = (name: string) => paymentsOperations.find(entry => entry.name === name)!;
+  const as = (clientId: string) => ({ remote: true, auth: { clientId } }) as unknown as OperationContext;
+  await withEnv({ GBRAIN_HOME: home }, async () => {
+    const ask = { url: request.url, item: request.item, total: '20.00', currency: 'usd', pay_button: 'Pay' };
+    await expect(op('request_purchase').handler(as('a'), ask)).rejects.toMatchObject({ code: 'payments_not_ready' });
+    const files = new PaymentFiles();
+    expect(files.dir.startsWith(home)).toBe(true);
+    saveCard(files);
+    const asked = await op('request_purchase').handler(as('a'), ask) as { purchase_id: string; approve_url: string; status: string };
+    expect(asked).toMatchObject({ status: 'requested', total: '$20.00', card: null });
+    expect(asked.approve_url).toBe(`${ORIGIN}/pay/${asked.purchase_id}`);
+    expect(await op('purchase_status').handler(as('a'), { purchase_id: asked.purchase_id })).toMatchObject({ status: 'requested' });
+    await expect(op('purchase_status').handler(as('b'), { purchase_id: asked.purchase_id })).rejects.toMatchObject({ code: 'not_found' });
+    expect(await op('purchase_status').handler(as('b'), {})).toEqual({ purchases: [] });
+    files.change(asked.purchase_id, { status: 'unknown' });
+    expect(await op('request_purchase').handler(as('a'), ask)).toMatchObject({ earlier_unclear: [{ purchase_id: asked.purchase_id }] });
+    files.saveSettings({ ...files.settings(), enabled: false });
+    await expect(op('request_purchase').handler(as('a'), ask)).rejects.toMatchObject({ code: 'payments_not_ready' });
+  });
+});
+
+test('every end says plainly whether money moved', () => {
+  const say = (status: Purchase['status'], code: string | null = null) => tell({ status, code });
+  for (const status of ['requested', 'opening', 'ready'] as const) expect(say(status)).toContain('Nothing is paid yet');
+  for (const status of ['refused', 'declined', 'expired'] as const) expect(say(status, 'changed_total')).toContain('Nothing was paid');
+  expect(say('unknown')).toContain('Not sure');
+});

@@ -28,7 +28,7 @@ type Seen = { ok: true; origin: string; page: string; text: string; button: stri
 export interface PrepareInput { id: string; url: string; button: string; amount_minor: number; form: CurrencyForm; seed: string }
 export interface PayInput { snapshot: PurchaseSnapshot; form: CurrencyForm; sealed: SealedCard; wait_ms: number }
 export interface LookInput { snapshot: PurchaseSnapshot; form: CurrencyForm }
-interface Run { page: Page; secret: Uint8Array; used: boolean; frames: number }
+interface Run { page: Page; secret: Uint8Array; used: boolean; frames: number; button: string }
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 const toBase64url = (value: Uint8Array): string => btoa(String.fromCharCode(...value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -71,6 +71,24 @@ function inPage({ mark, tag, wanted }: { mark: string; tag: string; wanted: stri
     .map(el => { const field = el as HTMLInputElement; return `${field.name}=${field.type === 'checkbox' || field.type === 'radio' ? String(field.checked) + field.value : field.value}`; });
   const big = Array.from(document.querySelectorAll('iframe')).filter(el => { const box = el.getBoundingClientRect(); return shown(el) && box.width >= 240 && box.height >= 240; }).length;
   return { origin: location.origin, page: location.href.split('#')[0]!, text: squeeze(document.body.innerText), filled: filled.join('\n'), button: buttons.length === 1 ? label(buttons[0]!) : null, buttons: buttons.length, big };
+}
+
+/**
+ * Runs in the shop's page right before the click. Says whether the button can be pressed, and lets only the first press
+ * through: two presses can be two payments. Aside presses the button even when asked for a trial click, so never use one.
+ */
+function readyForOneClick({ selector }: { selector: string }): boolean {
+  const button = document.querySelector<HTMLElement>(selector);
+  if (!button || (button as HTMLButtonElement).disabled || button.getAttribute('aria-disabled') === 'true') return false;
+  button.scrollIntoView({ block: 'center' });
+  const box = button.getBoundingClientRect(), hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  if (!hit || !button.contains(hit)) return false;
+  let pressed = 0;
+  window.addEventListener('click', event => {
+    if (pressed > 0 && Date.now() - pressed < 15_000) { event.preventDefault(); event.stopImmediatePropagation(); return; }
+    if (event.composedPath().includes(button)) pressed = Date.now();
+  }, true);
+  return true;
 }
 
 interface Tag { frames: string; button: string }
@@ -133,7 +151,7 @@ async function prepare(input: PrepareInput): Promise<Record<string, unknown>> {
   const half = await quietly(() => page.evaluate(() => Array.from(crypto.getRandomValues(new Uint8Array(32))), null));
   if (!half || half.length !== 32) { await close(page); return { code: 'page_not_readable' }; }
   const secret = hkdf(sha256, new Uint8Array([...half, ...fromBase64url(input.seed)]), undefined, bytes('gbrain-browser-key-1'), 32);
-  runs.set(input.id, { page, secret, used: false, frames: seen.big ?? 0 });
+  runs.set(input.id, { page, secret, used: false, frames: seen.big ?? 0, button: input.button });
   return { code: 'ready', shop: seen.origin, page: seen.page, button: seen.button, card_frames: seen.frames, text_sha256: seen.text, browser_key: toBase64url(x25519.getPublicKey(secret)) };
 }
 
@@ -187,7 +205,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   try { card = open(run, snapshot, input.sealed); } catch { await close(page); return { code: 'card_not_readable' }; } finally { run.secret.fill(0); }
   if (!isTestCard(card.number)) { await close(page); return { code: 'not_a_test_card' }; }
   await quietly(() => page.goto(snapshot.page, { timeout: 25_000 }));
-  const seen = await settled(page, snapshot.button, form, tag);
+  const seen = await settled(page, run.button, form, tag);
   const same = (now: Seen): string | null => !now.ok ? now.code
     : now.origin !== snapshot.shop || now.page !== snapshot.page ? 'changed_shop'
     : now.amounts.length !== 1 || now.amounts[0] !== snapshot.amount_minor ? 'changed_total'
@@ -210,12 +228,12 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   card = { number: '', exp: '', cvc: '', name: '', zip: '' };
   for (const value of values) value[1] = '';
   await sleep(300);
-  const again = await quietly(() => look(page, snapshot.button, form, tag));
+  const again = await quietly(() => look(page, run.button, form, tag));
   const moved = again ? same(again) : 'page_not_readable';
   if (moved) return stop(moved);
-  const button = page.locator(`[${MARK}="${tag.button}-pay"]`);
-  if (!await quietly(async () => { await button.click({ trial: true, timeout: 5000 }); return true; })) return stop('button_not_ready');
-  await quietly(() => button.click({ timeout: 5000 }));
+  const payButton = `[${MARK}="${tag.button}-pay"]`;
+  if (!await quietly(() => page.evaluate(readyForOneClick, { selector: payButton }))) return stop('button_not_ready');
+  await quietly(() => page.locator(payButton).click({ timeout: 5000 }));
   let last: Awaited<ReturnType<typeof outcome>> = 'unreadable';
   const started = Date.now();
   // The form's own code reads the fields in the moment of the click. Three seconds later nothing needs them any more.

@@ -36,6 +36,7 @@ export const connectAside: ConnectBrowser = async (url, token) => {
         return readAnswer(result.content);
       } catch { return { code: 'no_answer', picture: null }; } // silent-read-ok: the caller treats it as an unclear end
     },
-    close: async () => { try { await client.close(); } catch { /* gone already */ } },
+    close: async () => { try { await client.close(); } catch { /* gone already */ } // silent-read-ok: a connection that is already gone is closed
+      },
   };
 };

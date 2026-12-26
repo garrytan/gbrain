@@ -48,6 +48,7 @@ const load_page_batch = () => import('./ops/page-batch.ts') as Promise<Record<st
 const load_page_edit = () => import('./ops/page-edit.ts') as Promise<Record<string, unknown>>;
 const load_page_upload = () => import('./ops/page-upload.ts') as Promise<Record<string, unknown>>;
 const load_pages = () => import('./ops/pages.ts') as Promise<Record<string, unknown>>;
+const load_payments = () => import('./ops/payments.ts') as Promise<Record<string, unknown>>;
 const load_persistence = () => import('./ops/persistence.ts') as Promise<Record<string, unknown>>;
 const load_policy = () => import('./ops/policy.ts') as Promise<Record<string, unknown>>;
 const load_propose = () => import('./ops/propose.ts') as Promise<Record<string, unknown>>;
@@ -177,6 +178,8 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "storage_register": [load_storage_manifest, "storageManifestOperations"],
   "storage_update": [load_storage_manifest, "storageManifestOperations"],
   "reveal_secret": [load_secrets, "secretsOperations"],
+  "request_purchase": [load_payments, "paymentsOperations"],
+  "purchase_status": [load_payments, "paymentsOperations"],
   "check_claims": [load_claims, "claimsOperations"],
   "correct": [load_correct, "correctOperations"],
   "save_scoped_correction": [load_correct, "correctOperations"],
