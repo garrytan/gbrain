@@ -162,9 +162,9 @@ export async function rehomeRows(tx: BrainEngine, keys: MoveKeys): Promise<{ fac
   // Facts read out of the page under a name it had before take the present one and go along; where that can't be told, they stay and close.
   await claimContextFacts(tx, keys.from, [keys.slug]);
   await closeDoubtfulFacts(tx, [keys.page_id]);
-  // The target has neither the other pages such a fact is about or was made from nor their folder's rules, so if one of them is hidden, or a rule covers one that is gone, the fact needs a mark of its own.
+  // The target has neither the other pages such a fact is about or was made from nor their folder's rules, so if one of them is hidden, or a rule covers one that is gone, the fact needs a mark of its own. One in the page's own facts table stands in the page's text and is read with it.
   const open = `EXISTS (SELECT 1 FROM pages p WHERE p.id = pp.id AND ${privatePagesFilterFragment('p')} AND NOT ${LIMITED_SQL})`;
-  await run(`UPDATE facts t SET visibility = 'private' WHERE ${ownFactSql('t', keys.opens)} AND t.source_markdown_slug IS NULL AND t.visibility = 'world'
+  await run(`UPDATE facts t SET visibility = 'private' WHERE ${ownFactSql('t', keys.opens)} AND (t.source_markdown_slug IS NULL OR t.row_num IS NULL) AND t.visibility = 'world'
     AND (NOT ${factProvenancePagesAllowedSql('t', `pp.id = :page_id OR ${open}`)} OR NOT (true ${factProvenanceOriginRuledSql('t', { satisfiedArraySql: 'ARRAY[]::text[]' })}) OR (t.entity_slug IS NOT NULL AND t.entity_slug <> :slug AND (${factKeyRuledSql('t', 'ARRAY[]::text[]')})) OR EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = :from AND pp.id <> :page_id AND NOT ${open}
       AND (pp.slug = t.entity_slug OR (strpos(t.entity_slug, '/') = 0 AND pp.slug = ANY(${nameKeyPagesSql('t.entity_slug')})))))`);
   // A fact is hidden while the page it is about is private in the fact's own source. With the page gone, only its own mark hides it; the same goes for one that was made from the page.

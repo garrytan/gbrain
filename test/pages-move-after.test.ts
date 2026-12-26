@@ -142,11 +142,13 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move, 
     const aboutHidden = await readOut(engine, 'notes/plan', 'people/hidden-example', 'Hidden Example is ill.');
     const bareName = await readOut(engine, 'notes/plan', 'hidden-example', 'Hidden Example moved house.');
     const fileName = await readOut(engine, 'notes/plan', 'hidden-example.md', 'Hidden Example sold the car.');
+    const filed = await readOut(engine, 'notes/plan', 'people/hidden-example', 'Hidden Example resigned.', { source: 'cli:extract-conversation-facts', source_session: null });
+    await unmanagedWhile(engine, true, () => engine.executeRaw("UPDATE facts SET source_markdown_slug='notes/plan' WHERE id=$1", [filed]));
     const fromDiary = await readOut(engine, 'notes/diary', 'notes/plan', 'The plan is a bluff.');
     const aboutClosed = await readOut(engine, 'notes/diary', 'notes/closed', 'It closed in May.');
     await move(engine, ['notes/plan', 'notes/closed'], 'default', 'private');
-    expect(await facts(engine, [aboutHidden, bareName, fileName, fromDiary, aboutClosed])).toEqual([
-      ['private', 'private', 'notes/plan'],      ['private', 'private', 'notes/plan'], ['private', 'private', 'notes/plan'], ['default', 'world', 'notes/diary'], ['default', 'private', 'notes/diary']]);
+    expect(await facts(engine, [aboutHidden, bareName, fileName, filed, fromDiary, aboutClosed])).toEqual([
+      ['private', 'private', 'notes/plan'], ['private', 'private', 'notes/plan'], ['private', 'private', 'notes/plan'], ['private', 'private', 'notes/plan'], ['default', 'world', 'notes/diary'], ['default', 'private', 'notes/diary']]);
   }), 240_000);
 
   test('nor does a fact open that was saved another way, or is about a page limited to some readers', () => twoSources(databaseUrl, async ({ engine, put }) => {
