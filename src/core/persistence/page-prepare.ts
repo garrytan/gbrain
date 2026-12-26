@@ -117,7 +117,6 @@ import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
 import { originCommitted, readDeletesWithheld } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
-import { readFileRemovingDeletes } from './sync-pass.ts';
 import { withTrustKeep } from './context.ts';
 import { longPageFromCopyWithFacts } from './kept-pages.ts';
 import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, keepsPageTier, labelGuardApplies, labelGuardOwner, labelGuardTier, pageGateTrust, privacyLabelGuard, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier,
@@ -862,7 +861,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   // shared it, the source was unbound, ...) still has the purge finish that removal. Publication re-checks, so a commit made after preparation is kept too.
   const retentionFile = purge && p.retention === true && snapshot.page.deleted_at != null && (!!file || !!verifyAbsentOverlong) && !shared && excludedPath === null;
   // #13019: a delete that did remove the file owes nothing more, so a file back at that path is the user's, committed or not.
-  const removedByDelete = async (exec: BrainEngine) => (await readFileRemovingDeletes(exec, row.source_id, [{ path: row.slug, slug: row.slug, pageId: Number(snapshot.page.id) }])).size > 0
+  const removedByDelete = async (exec: BrainEngine) => (await (await import('./sync-pass.ts')).readFileRemovingDeletes(exec, row.source_id, [{ path: row.slug, slug: row.slug, pageId: Number(snapshot.page.id) }])).size > 0
     // The dream cycle retires a page with an operation of its own.
     || (await exec.executeRaw(`SELECT 1 FROM persistence_requests r WHERE r.source_id=$1 AND r.slug=$2 AND r.page_id=$3 AND r.state='committed' AND r.operation<>'delete_page'
       AND r.outcome->>'status'='soft_deleted' AND r.outcome->'write_through'->>'written'='true' AND NOT EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=r.source_id AND l.slug=r.slug
