@@ -15,14 +15,14 @@
 
 import { existsSync, readFileSync, lstatSync, type Stats } from 'fs';
 import { syncDispatchRow } from './sync-dispatch-read.ts';
-import { join, dirname, isAbsolute, resolve } from 'path';
+import { join, dirname, isAbsolute, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import { requestSnapshotRead } from './config-snapshot.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { opError, type ExplicitReadBinding, type OperationError } from './ops/contract.ts';
 import { isSourceFederated, parseSourceConfig } from './sources-load.ts';
 import { SOURCE_ID_RE, isValidSourceId, ALL_SOURCES } from './source-id.ts';
-import { isTrustedDotfile, realpathOrResolve, realpathOrResolveAsync } from './path-confine.ts';
+import { isTrustedDotfile, realpathOrResolve, realpathOrResolveAsync, resolvedPrefixContained } from './path-confine.ts';
 import { noteResolvedSource } from './fix-routing.ts';
 import { hookSessionCwd } from './session-cwd.ts';
 import { sortSourcesById } from './source-rows.ts';
@@ -148,7 +148,7 @@ async function resolveRegisteredPathMatch(
     for (let i = 0; i < registered.length; i++) {
       if ((registered[i].archived === true) !== archivedTier) continue;
       const p = resolvedPaths[i];
-      if (cwdResolved === p || cwdResolved.startsWith(p + '/')) {
+      if (resolvedPrefixContained(cwdResolved, p, sep)) {
         if (!best || p.length > best.pathLen) {
           best = { id: registered[i].id, path: p, pathLen: p.length };
         }
@@ -839,7 +839,7 @@ export async function resolveSourceForRepoPath(
   for (const r of registered) {
     if (!isAbsolute(r.local_path)) continue;
     const p = realpathOrResolve(r.local_path);
-    if (dirResolved === p || dirResolved.startsWith(p + '/')) {
+    if (resolvedPrefixContained(dirResolved, p, sep)) {
       if (!best || p.length > best.pathLen) {
         best = { id: r.id, path: p, pathLen: p.length };
       }
