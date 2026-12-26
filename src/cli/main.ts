@@ -79,7 +79,7 @@ import { printRouterHelp } from './router-help.ts';
 import { strictArgsRefusal, strictSpecFor } from './strict-args.ts';
 import { migrationCliArgumentError } from '../core/embedding-migration-cli.ts';
 import { VERSION } from '../version.ts';
-import { armCliTelemetryExitHook, recordCliExitOnce } from './telemetry-hook.ts';
+import { armCliTelemetryExitHook, recordCliExitOnce } from './telemetry-hook.ts'; import { noteFirstRun } from '../core/telemetry/new-install.ts';
 import { bigintToStringReplacer } from '../core/utils.ts';
 import {
   CLI_ONLY,
@@ -305,6 +305,7 @@ async function main() {
   // The stripped argv is what the command sees.
   const rawArgs = process.argv.slice(2);
   const { cliOpts, rest: args } = parseGlobalFlags(rawArgs);
+  if (!rawArgs.some(a => a === '--help' || a === '-h')) noteFirstRun(args[0]); // before anything of gbrain's is written
   if (hasDryRunFlag(rawArgs)) cliOpts.rawDryRun = true;
   setCliOptions(cliOpts);
   let command = args[0];

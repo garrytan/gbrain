@@ -56,6 +56,11 @@ into the send queue; `off` deletes them. Nothing else is kept before an answer.
 A brain created before this question existed is not asked; answer any time with
 the same commands, and anything it holds expires unsent after 7 days.
 
+gbrain also leaves one empty file outside its own folder,
+`~/.local/state/gbrain/installed-before`. It is never sent. It only tells a later
+gbrain that this user already had one, so a changed default for new installs can
+never reach somebody who deleted `~/.gbrain`.
+
 ## What you can turn on
 
 | Tier | What is sent |
@@ -64,7 +69,8 @@ the same commands, and anything it holds expires unsent after 7 days.
 | `community` (recommended) | Setup, upgrade and doctor results and daily counts, plus a random install id, so a setup and a later upgrade on one machine can be linked. |
 | `anonymous` | The same usage results and daily counts, with no install id. |
 
-`GBRAIN_TELEMETRY=off` in the environment forces `off` whatever the setting says.
+`GBRAIN_TELEMETRY=off` or `DO_NOT_TRACK=1` in the environment forces `off`
+whatever the setting says.
 If a `.env` file in the current directory assigns `GBRAIN_TELEMETRY`, quarantine
 fails closed and forces `GBRAIN_TELEMETRY=off` so a repository `.env` can never
 defeat the kill switch.
