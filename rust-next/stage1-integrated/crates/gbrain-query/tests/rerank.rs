@@ -33,7 +33,7 @@ fn brain(name: &str, hidden: bool) -> Test {
         let frontmatter = if slug.starts_with("private/") { json!({ "visibility": "private" }) } else { json!({}) };
         save(&Change::PutPage {
             page: Page { frontmatter, source: "s".into(), slug, kind: "note".into(), title: "Note".into(), content_hash: "h".into(), revision: "r".into(), ..Page::default() },
-            body: Body { truth: text.clone(), timeline: String::new() },
+            body: Body { truth: text.clone(), ..Body::default() },
             chunks: vec![Chunk { text, ..Chunk::default() }],
             links: vec![],
             entries: vec![],

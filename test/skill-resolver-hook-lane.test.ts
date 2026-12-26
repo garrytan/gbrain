@@ -5,7 +5,7 @@
  * resolve` against a temp HOME, then runs the exact command setup wrote.
  *
  * Protects: the block names each skill with the harness's own load line
- * (Codex adds the SKILL.md path); dedupe and the compaction reset; the 50 ms
+ * (Codex adds the SKILL.md path); dedupe and the compaction reset; the 500 ms
  * deadline, measured from outside the process, for a blocking, hung and late
  * worker (exit 0, no output, no dedupe commit), counted from the worker's
  * ready message and the end of the stdin read, so a slow worker start or a
@@ -36,8 +36,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { runCli } from './helpers/cli-spawn.ts';
+import { waitFor } from './helpers/wait-for.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { CLAUDE_PLUGINS_CATALOG, HERMES_HOOK_FIELDS, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, runSkillResolverLane, SESSION_START_DEADLINE_MS, skillResolverOwner, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
+import { BOOK_MIRROR_REQUESTS, seedBookMirrorSkills } from './helpers/book-mirror-skills.ts';
+import { CLAUDE_PLUGINS_CATALOG, HERMES_HOOK_FIELDS, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, runSkillResolverLane, skillResolverOwner, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
 import { cpuMsAsync } from './helpers/cpu-time.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warmDeadlineMs } from '../src/core/skills/resolver/limits.ts';
 import { readHookFields } from '@gskills/core/hooks';
@@ -53,8 +55,8 @@ import { renderPinnedBlock } from '../src/core/skills/resolver/pinned-block.ts';
 
 setDefaultTimeout(60_000);
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
-const CLAUDE_LOAD = 'To use one, load it with the Skill tool (by its id) before acting.';
-const CODEX_LOAD = 'To use one, open the SKILL.md at its path and follow it.';
+const CLAUDE_LOAD = 'To use: call Skill tool(id).';
+const CODEX_LOAD = 'To use: open path.';
 const roots: string[] = [];
 afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 
@@ -229,6 +231,35 @@ describe('skill-resolver lane: delivery per harness', () => {
   });
 });
 
+describe('skill-resolver lane: a request for a book mirror', () => {
+  for (const harness of ['claude-code', 'codex'] as const) {
+    test(`${harness}: the wired hook puts book-mirror ahead of its follow-up skill, also from an index an older gbrain built, which it then rebuilds`, async () => {
+      const b = box();
+      seedBookMirrorSkills(harness === 'codex' ? codexSkills(b) : claudeSkills(b));
+      await setup(b, harness);
+      const cmd = wired(b, harness);
+      const ask = async (tag: string, env: Record<string, string | undefined> = WIDE) => {
+        for (const [i, prompt] of BOOK_MIRROR_REQUESTS.entries()) {
+          const r = await hook(b, cmd, { prompt, session_id: `sess-${tag}-${i}`, hook_event_name: 'UserPromptSubmit' }, env);
+          expect({ prompt, first: /- id: "([^"]*)"/.exec(contextOf(r))?.[1] }).toEqual({ prompt, first: 'book-mirror' });
+        }
+      };
+      await ask('fresh');
+      const dir = join(catalogRoot(b), `${harness}-user`);
+      const receipt = readJson(join(dir, 'receipt.json'));
+      const { applicability, lesson_policy: _policy, ...catalog } = receipt.catalog;
+      expect(applicability.file).toBe('skills-applicability.json');
+      rmSync(join(dir, applicability.file));
+      writeFileSync(join(dir, 'receipt.json'), JSON.stringify({ ...receipt, catalog }));
+      await ask('older', { ...WIDE, GBRAIN_SKILLS_NO_AUTOREBUILD: '1' });
+      expect(readJson(join(dir, 'receipt.json')).catalog.applicability).toBeUndefined();
+      await ask('upgrading');
+      await waitFor(() => readJson(join(dir, 'receipt.json')).catalog.applicability !== undefined, { label: 'the older index is rebuilt' });
+      await ask('rebuilt');
+    });
+  }
+});
+
 describe('skill-resolver lane: deadline, measured outside the process', () => {
   for (const stall of ['block', 'hang', 'late'] as const) {
     test(`${stall}: exits 0 at the deadline with no output and no dedupe commit`, async () => {
@@ -251,15 +282,15 @@ describe('skill-resolver lane: deadline, measured outside the process', () => {
     });
   }
 
-  test('200 skills or fewer (or an unknown count) keep the 50 ms warm deadline; more get 100 ms', () => {
-    expect(LANE_DEADLINE_MS).toBe(WARM_DEADLINE_MS);
+  test('a turn gets 500 ms; the warm deadline is 50 ms for 200 skills or fewer (or an unknown count) and 100 ms for more', () => {
+    expect(LANE_DEADLINE_MS).toBe(500);
     expect(LARGE_CATALOG_SKILLS).toBe(200);
     expect(warmDeadlineMs(200)).toBe(50);
     expect(warmDeadlineMs(201)).toBe(100);
     expect([0, 3, LARGE_CATALOG_SKILLS, LARGE_CATALOG_SKILLS + 1, 2000].map(warmDeadlineMs)).toEqual([50, 50, 50, 100, 100]);
   });
 
-  test('catalogs of more than 200 skills in all (by their receipts) give the turn 100 ms; a wedged worker still ends there with no output and no dedupe commit', async () => {
+  test('catalogs of more than 200 skills in all (by their receipts) give the turn 50 ms more; a wedged worker still ends there with no output and no dedupe commit', async () => {
     const b = box();
     seedSkills(claudeSkills(b));
     await setup(b, 'claude-code');
@@ -267,7 +298,7 @@ describe('skill-resolver lane: deadline, measured outside the process', () => {
     await hook(b, cmd, { prompt: 'hello there', session_id: 'warm' }, WIDE);
     const small = await hook(b, cmd, { prompt: 'please deploy the widget to staging', session_id: 'sess-small' }, { GBRAIN_TEST_SKILL_LANE_STALL: 'hang' });
     expect(small.stdout).toBe('');
-    expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: WARM_DEADLINE_MS });
+    expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: LANE_DEADLINE_MS });
     const receipt = join(b.home, '.gbrain', 'skill-index', 'claude-code-user', 'receipt.json');
     const doc = readJson(receipt);
     writeFileSync(receipt, JSON.stringify({ ...doc, catalog: { ...doc.catalog, skill_count: LARGE_CATALOG_SKILLS + 1 } }));
@@ -275,10 +306,11 @@ describe('skill-resolver lane: deadline, measured outside the process', () => {
     expect(r.exitCode).toBe(0);
     expect(r.stdout).toBe('');
     const last = laneLog(b).at(-1);
-    expect(last).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
-    // gstack-timing-ok: the turn ending at the 100 ms deadline, not before and not long after, is the contract under test
-    expect(last.ms).toBeGreaterThanOrEqual(LARGE_CATALOG_DEADLINE_MS - 1);
-    expect(last.ms).toBeLessThan(LARGE_CATALOG_DEADLINE_MS + 250); // gstack-timing-ok: same contract
+    const largeMs = LANE_DEADLINE_MS + LARGE_CATALOG_DEADLINE_MS - WARM_DEADLINE_MS;
+    expect(last).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: largeMs });
+    // gstack-timing-ok: the turn ending at the large-catalog deadline, not before and not long after, is the contract under test
+    expect(last.ms).toBeGreaterThanOrEqual(largeMs - 1);
+    expect(last.ms).toBeLessThan(largeMs + 250); // gstack-timing-ok: same contract
     expect(sessions(b).some((s) => readFileSync(join(b.home, '.gbrain', 'skill-index', 'sessions', s), 'utf8').includes('deploy-widget'))).toBe(false);
   });
 
@@ -1070,24 +1102,25 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
   }
 
   for (const harness of ['claude-code', 'codex'] as const) {
-    test(`${harness}: a core that exceeds the per-message limit still delivers the pins, and one that hangs ends the start at its own limit`, async () => {
+    test(`${harness}: a session start that hangs or answers late ends at the same 500 ms limit as a turn, and the next start delivers the pins`, async () => {
       const b = box();
       seedSkills(harness === 'codex' ? codexSkills(b) : claudeSkills(b));
       await setup(b, harness);
       expect((await cli(b, ['skills', 'pin', 'add', 'deploy-widget', '--catalog', `${harness}-user`])).exitCode).toBe(0);
       const start = wired(b, harness, 'SessionStart');
       const event = { source: 'startup', session_id: 'sess-slow-core', hook_event_name: 'SessionStart' };
-      const slow = await hook(b, start, event, { GBRAIN_TEST_SKILL_LANE_STALL: 'late' });
-      expect(slow.exitCode).toBe(0);
+      for (const stall of ['hang', 'late']) {
+        const missed = await hook(b, start, event, { GBRAIN_TEST_SKILL_LANE_STALL: stall });
+        expect(missed.exitCode).toBe(0);
+        expect(missed.stdout).toBe('');
+        expect(laneLog(b).at(-1)).toMatchObject({ event: 'session-start', outcome: 'timeout', deadline_ms: 500 });
+      }
+      const next = await hook(b, start, event, WIDE);
       expect(laneLog(b).at(-1)).toMatchObject({ event: 'session-start', outcome: 'delivered' });
-      expect(startContext(slow)).toContain('id: "deploy-widget"');
-      const hung = await hook(b, start, event, { GBRAIN_TEST_SKILL_LANE_STALL: 'hang' });
-      expect(hung.exitCode).toBe(0);
-      expect(hung.stdout).toBe('');
-      expect(laneLog(b).at(-1)).toMatchObject({ event: 'session-start', outcome: 'timeout', deadline_ms: SESSION_START_DEADLINE_MS });
+      expect(startContext(next)).toContain('id: "deploy-widget"');
       const turn = await hook(b, wired(b, harness), { prompt: 'triage this bug report', session_id: 'sess-slow-core', hook_event_name: 'UserPromptSubmit' }, { GBRAIN_TEST_SKILL_LANE_STALL: 'late' });
       expect(turn.stdout).toBe('');
-      expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'timeout', deadline_ms: LANE_DEADLINE_MS });
+      expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'timeout', deadline_ms: 500 });
     });
   }
 

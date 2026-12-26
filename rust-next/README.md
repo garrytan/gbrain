@@ -18,6 +18,8 @@ On Linux `x86_64` with Rust `1.99.0`, the release binary compiles to **5.44 MiB*
 
 To keep the surface small and verifiable, `rust-next/` intentionally excludes Node-API JavaScript glue, TypeScript bindings, and speculative multi-tenant server relaxation flags. Every crate enforces workspace-wide `unsafe_code = "forbid"` and `clippy::pedantic` with `-D warnings`.
 
+[`swarmboard/`](swarmboard/README.md) is a separate program with its own lockfile: a board where coding agents hand each other jobs over MCP. It shares no code or data with the engine.
+
 | Crate | Role | Direct External Deps |
 |---|---|---|
 | `crates/gbrain-next-domain` | Pure zero-IO domain types, fail-closed `CallerAccess` privacy lattice (compiler-checked and tested), single-owner memory rules (salience decay, supersession DAG, PostgreSQL-parity `pg_fact_normalize` / `pg_fact_normalize_v1` withdrawal fence, `NULL` valid-time handling, deterministic UTF-8 byte-order tie-breaking, Unicode NFKC alias normalization), multi-space `VectorSpace` (`1536` & `1024` dim), two-axis completeness + four-valued evidence predicates, canonical `error-registry.ts` error mapping, non-spoofable `AtomicU64` counters, neutralized agent-block markers in every error, and pinned `schemars` FNV-1a schema digest (`8c1b932886f69af4`) | `serde`, `serde_json`, `schemars`, `unicode-normalization` |

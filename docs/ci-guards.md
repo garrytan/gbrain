@@ -214,6 +214,30 @@ the same PR and write the reason in the note column, as
 `scripts/module-size-limits.tsv` does; a reviewer sees the baseline change. A
 moved or split file carries its rows with it in the same PR.
 
+### User text rewrites
+
+`scripts/check-user-text-rewrites.ts` (`bun run check:user-text-rewrites`, in
+`bun run verify`) stops new code from going around the shared write and delete
+paths. A file a person also edits is rewritten through `openUserFile`
+(`src/core/user-file.ts`), and a note through the persistence coordinator or
+`src/core/write-through.ts`; a page is hidden with `softDeletePages`, so its
+owner can restore it. Per file under `src/` it counts:
+
+- `text_rewrite`: a write or rename onto a path that the same outermost function
+  also read as UTF-8 text. Letters that are not UTF-8, and edits made between
+  the two, are lost for good. Exact reads and create-only writes don't count;
+- `page_erase`: calls to `deletePage` or `deletePages`.
+
+Rows in `scripts/user-text-rewrites-baseline.tsv` are
+`path<TAB>metric<TAB>count<TAB>note`. The note starts with `own state:` (a file
+only gbrain edits), `engine:` (the storage method itself), `purge:` (the erase
+the owner asked for, or the end of the restore window) or `to move:` with the
+step that removes the row. Counts only fall (`--prune` lowers stale rows).
+
+It reads one function at a time, so it misses a path read in one function and
+written in another, and a write behind a helper whose name says neither "write"
+nor "rename". It can't tell whether a note is true: read each new row.
+
 ### Engine-kind branches
 
 `scripts/check-engine-kind-branches.ts` (`bun run check:engine-kind-branches`,

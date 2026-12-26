@@ -11,6 +11,7 @@
  * which owns the outcome reducer (see recordDecisionReceipts).
  * Contract: docs/architecture/decide.md.
  */
+import { paidCallsAreOff, paidModelBlocked } from '../../paid-calls-off.ts';
 import { splitProviderModelId } from '../../model-id.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
@@ -78,6 +79,7 @@ export async function loadDecideConfig(engine: BrainEngine | null, opts: { evalS
 
 /** TypeSafe key presence in the gateway env snapshot (falls back to process env before configure). */
 export function hasTypesafeKey(): boolean {
+  if (paidCallsAreOff()) return false;
   try { return typesafeApiKey(requireConfig().env) !== null; } catch { return typesafeApiKey(process.env) !== null; }
 }
 
@@ -100,6 +102,8 @@ export async function runDecide(req: DecideRequest, ctx: DecideContext): Promise
   const lane = req.lane ?? SLOT_SPECS[req.slot].lane;
   const kind = providerKind(provider);
   if (kind === 'none') throw new DecideError('no_provider', 'decide: no provider configured');
+  if (paidModelBlocked(kind === 'llm' ? provider.slice('llm:'.length) : provider, kind === 'llm' ? 'chat' : 'decide')) throw new DecideError('remote_off', 'decide: paid model calls are off for this connection (mcp.paid_calls_off)');
+  if (req.remote && !cfg.remote) throw new DecideError('remote_off', 'decide: decisions for remote callers are off (decide.remote)');
   if (req.questions.length === 0) return emptyResult(provider, lane, {});
   if (new Set(req.questions.map((q) => q.id)).size !== req.questions.length) throw new Error('decide: question ids must be unique');
   if (ctx.engine && isReadOnlyEngine(ctx.engine)) {

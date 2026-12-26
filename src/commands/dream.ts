@@ -422,7 +422,8 @@ Options:
                       unlike toggling the flag on/off around the run, a
                       crash mid-invocation can't leave it stuck. Applies to
                       patterns, synthesize, conversation_facts_backfill,
-                      enrich_thin, skillopt, drift, lint, consolidate; no-op
+                      enrich_thin, skillopt, drift, lint, consolidate,
+                      propose_takes, grade_takes, calibration_profile; no-op
                       on phases with no such gate. Requires an EXPLICIT
                       --phase <name> — a phase implied by --input or
                       --drain does not count (bare

@@ -1,17 +1,11 @@
-//! What is purged is gone from the brain's files, doesn't come back with an import, and doesn't come back from a backup unless the restore says so.
+//! What is purged is gone from the brain's rows, doesn't come back with a restart or an import.
 
 use common::*;
 use gbrain_records::access::Caller;
-use gbrain_records::backup::{Restored, restore};
 use gbrain_records::engine::Engine;
 use gbrain_records::rows::*;
 use gbrain_records::store::{Error, Way};
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::time::Duration;
 
 mod common;
 
@@ -25,106 +19,32 @@ fn page_with(slug: &str, text: &str) -> Change {
     }
     c
 }
-fn times_in(dir: &Path, text: &str) -> usize {
-    let files = std::fs::read_dir(dir).unwrap().flatten();
-    let files = files.filter(|f| f.path().is_file());
-    let count = |all: Vec<u8>| {
-        let found = all.windows(text.len()).filter(|w| *w == text.as_bytes());
-        found.count()
-    };
-    files.map(|f| count(std::fs::read(f.path()).unwrap())).sum()
-}
 fn there(e: &Engine, page: u64) -> bool {
     let v = e.store.snapshot().unwrap();
     v.unchecked().get::<Page>(page, 0).unwrap().is_some()
 }
 
+/// The answer also says where the text still is, each time it's asked for.
 #[test]
-fn a_purge_is_not_finished_while_a_read_from_before_it_is_open() {
+fn a_read_that_began_before_a_purge_does_not_give_the_page_either() {
     let b = Brain::new("open-read");
-    let files = b.dir.at("brain");
-    for n in 0..200 {
-        b.go(put(&format!("p{n}"), json!({})));
-    }
-    let id = b.go(page_with("gone", &format!("{SECRET} ").repeat(50)));
-    b.e.checkpoint().unwrap();
+    let id = b.go(page_with("gone", SECRET));
     let old = b.now();
-    let answer = b.save(&purge(id));
-    assert_eq!(answer["finished"], false);
-    let short = Duration::from_millis(50);
-    assert!(!b.e.finish_purges(short).unwrap());
-    // Asked again, with a newer read open as well: still not.
-    let new = b.now();
-    assert!(!b.e.finish_purges(short).unwrap() && !b.e.store.purges_finished().unwrap());
-    assert!(times_in(&files, SECRET) > 0);
-    assert!(old.read_page(&Caller::local(), id).unwrap().is_none());
-    drop((old, new));
-    assert!(b.e.finish_purges(Duration::from_secs(5)).unwrap());
-    assert!(b.e.store.purges_finished().unwrap());
-    assert_eq!(times_in(&files, SECRET), 0);
-    assert!(times_in(&files, "the text of p7") > 0, "control");
-}
-
-#[test]
-fn saves_and_reads_beside_the_end_of_a_purge_go_on_and_leave_no_text() {
-    for round in 0..3 {
-        let b = Brain::new(&format!("beside-{round}"));
-        for n in 0..2000 {
-            b.go(put_text(
-                &format!("p{n}"),
-                json!({}),
-                &format!("filler {n} ").repeat(50),
-            ));
-        }
-        let mut saves = 0;
-        // On a busy machine a purge can end before ten saves had their turn. Then the next one counts too.
-        for _ in 0..5 {
-            if saves > 10 {
-                break;
-            }
-            let id = b.go(page_with("gone", &format!("{SECRET} ").repeat(50)));
-            b.e.checkpoint().unwrap();
-            assert!(times_in(&b.dir.at("brain"), SECRET) > 0);
-            b.save(&purge(id));
-            let stop = AtomicBool::new(false);
-            saves += std::thread::scope(|s| {
-                let saving = s.spawn(|| {
-                    let mut n = 0;
-                    while !stop.load(Relaxed) {
-                        n += 1;
-                        b.go(put_text(
-                            &format!("new{n}"),
-                            json!({}),
-                            &"new text ".repeat(300),
-                        ));
-                    }
-                    n
-                });
-                s.spawn(|| {
-                    while !stop.load(Relaxed) {
-                        let v = b.now();
-                        std::thread::sleep(Duration::from_millis(3));
-                        v.unchecked().page_at("s", "p1").unwrap();
-                    }
-                });
-                std::thread::sleep(Duration::from_millis(20));
-                assert!(b.e.finish_purges(Duration::from_secs(20)).unwrap());
-                stop.store(true, Relaxed);
-                saving.join().unwrap()
-            });
-            assert_eq!(times_in(&b.dir.at("brain"), SECRET), 0, "round {round}");
-        }
-        println!("{saves} saves beside it");
-        assert!(saves > 10);
+    assert!(old.read_page(&Caller::local(), id).unwrap().is_some());
+    let still_in = json!(["git_history", "older_backups", "free_space"]);
+    for _ in 0..2 {
+        let answer = b.e.commit(&purge(id), Some("one purge")).unwrap();
+        assert_eq!(answer["still_in"], still_in);
+        assert!(old.read_page(&Caller::local(), id).unwrap().is_none());
     }
 }
 
 /// The text of a page, of its older versions, chunks, links, entries, takes and facts, of any size and between any others, saved alone or together with
-/// others, and purged alone or together with others. Nothing of it stays in any part of a disk page, also not in a brain restored from a backup.
+/// others, and purged alone or together with others. No row holds any of it afterwards.
 #[test]
-fn a_finished_purge_leaves_no_trace_in_the_files() {
+fn a_purge_leaves_the_text_in_no_row() {
     let env = |name: &str, d: u64| std::env::var(name).map_or(d, |v| v.parse().unwrap());
-    let (mut was_there, mut from_backups, mut kills) = (0, 0, 0);
+    let (mut was_there, mut kills) = (0, 0);
     for seed in 0..env("SEEDS", 150) {
         let b = Brain::new(&format!("trace-{seed}"));
         let r = &mut Random::new(seed);
@@ -222,12 +142,7 @@ fn a_finished_purge_leaves_no_trace_in_the_files() {
         }
         others(r);
         b.e.checkpoint().unwrap();
-        was_there += times_in(&b.dir.at("brain"), SECRET);
-        let backup = b.dir.at("backup.redb");
-        let has_backup = r.one_in(2);
-        if has_backup {
-            b.e.store.backup(&backup).unwrap();
-        }
+        was_there += times_in_rows(&b.dir.at("brain"), SECRET);
         let purges = slugs.iter().map(|s| purge(page_of(&b.e, s)));
         let purges: Vec<_> = purges
             .chain([Change::PurgeFact {
@@ -250,38 +165,29 @@ fn a_finished_purge_leaves_no_trace_in_the_files() {
             }
             if r.one_in(2) {
                 copy_files(&b.dir.at("brain"), &killed);
-                let e = open(&killed);
-                assert!(e.finish_purges(Duration::from_secs(5)).unwrap());
-                assert_eq!(times_in(&killed, SECRET), 0, "seed {seed}, step {step}");
+                drop(open(&killed));
+                assert_eq!(
+                    times_in_rows(&killed, SECRET),
+                    0,
+                    "seed {seed}, step {step}"
+                );
                 kills += 1;
             }
         }
-        assert!(b.e.finish_purges(Duration::from_secs(5)).unwrap());
-        assert_eq!(times_in(&b.dir.at("brain"), SECRET), 0, "seed {seed}");
-        if has_backup {
-            let to = b.dir.at("restored");
-            restored(&b, &backup, &to);
-            assert_eq!(times_in(&to, SECRET), 0, "seed {seed}: restored");
-            from_backups += 1;
-        }
+        assert_eq!(times_in_rows(&b.dir.at("brain"), SECRET), 0, "seed {seed}");
     }
-    println!("{was_there} times in the files before, {from_backups} restores, {kills} kills");
-    assert!(
-        was_there > 1000 && from_backups > 30 && kills > 100,
-        "control"
-    );
+    println!("{was_there} times in the rows before, {kills} kills");
+    assert!(was_there > 1000 && kills > 100, "control");
 }
 
-/// A fact that is withdrawn can still be in a backup. Its purge finds none here, and it's still purged there. Nobody saves these words again.
+/// Its purge finds none then. Nobody saves these words again either way.
 #[test]
-fn a_purge_of_a_fact_counts_in_a_backup_also_if_it_was_withdrawn_before() {
+fn a_fact_can_be_purged_also_if_it_was_withdrawn_before() {
     for withdrawn in [false, true] {
         let b = Brain::new("withdrawn");
         b.go(put("p", json!({})));
         let f = b.go(fact(Some("p"), Some("p"), SECRET));
         let other = b.go(fact(Some("p"), Some("p"), "another"));
-        let backup = b.dir.at("backup.redb");
-        b.e.store.backup(&backup).unwrap();
         let (source, subject, text) = ("s".to_owned(), "p".to_owned(), SECRET.to_owned());
         if withdrawn {
             b.save(&Change::WithdrawFact {
@@ -296,19 +202,12 @@ fn a_purge_of_a_fact_counts_in_a_backup_also_if_it_was_withdrawn_before() {
             text,
         });
         assert_eq!(done["facts"], usize::from(!withdrawn));
-        assert!(b.e.finish_purges(Duration::from_secs(5)).unwrap());
-        let to = b.dir.at("restored");
-        let r = restored(&b, &backup, &to);
-        assert_eq!(r.purged_again, 1);
-        let e = open(&to);
-        let v = e.store.snapshot().unwrap();
+        let v = b.now();
         let there = [f, other].map(|f| v.unchecked().get::<Fact>(f, 0).unwrap().is_some());
         assert_eq!(there, [false, true]);
-        assert_eq!(times_in(&to, SECRET), 0);
-        for e in [&b.e, &e] {
-            let again = e.commit(&fact(Some("p"), Some("p"), SECRET), None);
-            assert!(matches!(again, Err(Error::Refused(w)) if w == "fact_withdrawn"));
-        }
+        assert_eq!(times_in_rows(&b.dir.at("brain"), SECRET), 0);
+        let again = b.refused(&fact(Some("p"), Some("p"), SECRET));
+        assert_eq!(again, "fact_withdrawn");
     }
 }
 
@@ -326,8 +225,6 @@ fn a_purge_of_a_fact_finds_it_whatever_the_person_is_called() {
             }
             let f = b.go(fact(None, Some(said), SECRET));
             let of_dave = b.go(fact(None, Some("people/dave"), SECRET));
-            let backup = b.dir.at("backup.redb");
-            b.e.store.backup(&backup).unwrap();
             if said != names[2] && purged == names[2] {
                 b.go(rename(names[0], names[2]));
             }
@@ -337,24 +234,15 @@ fn a_purge_of_a_fact_finds_it_whatever_the_person_is_called() {
                 text: SECRET.to_uppercase(),
             });
             assert_eq!(done["facts"], 1, "{said}, {purged}");
-            assert!(b.e.finish_purges(Duration::from_secs(5)).unwrap());
-            let to = b.dir.at("restored");
-            let r = restored(&b, &backup, &to);
-            assert_eq!(r.purged_again, 1);
-            let e = open(&to);
-            for e in [&b.e, &e] {
-                let v = e.store.snapshot().unwrap();
-                let there =
-                    [f, of_dave].map(|f| v.unchecked().get::<Fact>(f, 0).unwrap().is_some());
-                assert_eq!(there, [false, true], "{said}, {purged}");
-                // Nobody can say who a bare name without a page is.
-                for again in [said, purged, "people/carol", "carol", "erin"] {
-                    let again = e.commit(&fact(None, Some(again), SECRET), None);
-                    assert!(matches!(again, Err(Error::Refused(w)) if w == "fact_withdrawn"));
-                }
-                let other = e.commit(&fact(None, Some("people/dave"), SECRET), None);
-                assert!(other.is_ok());
+            let v = b.now();
+            let there = [f, of_dave].map(|f| v.unchecked().get::<Fact>(f, 0).unwrap().is_some());
+            assert_eq!(there, [false, true], "{said}, {purged}");
+            // Nobody can say who a bare name without a page is.
+            for again in [said, purged, "people/carol", "carol", "erin"] {
+                let again = b.refused(&fact(None, Some(again), SECRET));
+                assert_eq!(again, "fact_withdrawn");
             }
+            b.go(fact(None, Some("people/dave"), SECRET));
         }
     }
 }
@@ -365,8 +253,6 @@ fn a_purge_of_a_fact_takes_it_from_the_deleted_page_of_that_name_too() {
     let b = Brain::with_people("anew");
     let old = b.go(put("people/carol", json!({})));
     let f = b.go(fact(None, Some("carol"), SECRET));
-    let backup = b.dir.at("backup.redb");
-    b.e.store.backup(&backup).unwrap();
     b.go(delete("people/carol"));
     b.go(put("people/carol", json!({})));
     let done = b.save(&Change::PurgeFact {
@@ -375,116 +261,47 @@ fn a_purge_of_a_fact_takes_it_from_the_deleted_page_of_that_name_too() {
         text: SECRET.into(),
     });
     assert_eq!(done["facts"], 1);
-    assert!(b.e.finish_purges(Duration::from_secs(5)).unwrap());
-    let to = b.dir.at("restored");
-    restored(&b, &backup, &to);
-    let v = open(&to);
-    let v = v.store.snapshot().unwrap();
+    let v = b.now();
     assert!(v.unchecked().get::<Fact>(f, 0).unwrap().is_none());
     assert!(v.unchecked().get::<Page>(old, 0).unwrap().is_some());
-    assert_eq!(
-        times_in(&b.dir.at("brain"), SECRET) + times_in(&to, SECRET),
-        0
-    );
+    assert_eq!(times_in_rows(&b.dir.at("brain"), SECRET), 0);
 }
 
-/// Two people, and one has the name now that the other had. What is said about the other stays, here and in a restored brain.
+/// Two people, and one has the name now that the other had. What is said about the other stays.
 #[test]
 fn a_purge_of_a_fact_leaves_the_same_words_about_who_had_the_name_before() {
-    for renamed_before_the_backup in [true, false] {
-        let b = Brain::with_people("had-the-name");
-        b.go(put("people/carol", json!({})));
-        let first = b.go(fact(None, Some("carol"), SECRET));
-        let rename_first = || {
-            b.go(rename("people/carol", "people/carol-example"));
-        };
-        if renamed_before_the_backup {
-            rename_first();
-        }
-        let backup = b.dir.at("backup.redb");
-        b.e.store.backup(&backup).unwrap();
-        if !renamed_before_the_backup {
-            rename_first();
-        }
-        b.go(put("people/carol", json!({})));
-        let second = b.go(fact(None, Some("carol"), SECRET));
-        let done = b.save(&Change::PurgeFact {
-            source: "s".into(),
-            subject: "people/carol".into(),
-            text: SECRET.into(),
-        });
-        assert_eq!(done["facts"], 1);
-        assert!(b.e.finish_purges(Duration::from_secs(5)).unwrap());
-        let to = b.dir.at("restored");
-        restored(&b, &backup, &to);
-        for e in [&b.e, &open(&to)] {
-            let v = e.store.snapshot().unwrap();
-            let there = [first, second].map(|f| v.unchecked().get::<Fact>(f, 0).unwrap().is_some());
-            assert_eq!(there, [true, false], "{renamed_before_the_backup}");
-        }
-    }
+    let b = Brain::with_people("had-the-name");
+    b.go(put("people/carol", json!({})));
+    let first = b.go(fact(None, Some("carol"), SECRET));
+    b.go(rename("people/carol", "people/carol-example"));
+    b.go(put("people/carol", json!({})));
+    let second = b.go(fact(None, Some("carol"), SECRET));
+    let done = b.save(&Change::PurgeFact {
+        source: "s".into(),
+        subject: "people/carol".into(),
+        text: SECRET.into(),
+    });
+    assert_eq!(done["facts"], 1);
+    let v = b.now();
+    let there = [first, second].map(|f| v.unchecked().get::<Fact>(f, 0).unwrap().is_some());
+    assert_eq!(there, [true, false]);
 }
 
-/// Which facts a purge takes depends on the pages there were, so a restore repeats purges in their order.
+/// Then `carol` can be a company as well.
 #[test]
-fn a_restore_repeats_purges_in_their_order() {
-    for n in 0..8 {
-        let b = Brain::new(&format!("in-order-{n}"));
-        let page = b.go(put("people/carol", json!({})));
-        let f = b.go(fact(None, Some("carol"), SECRET));
-        let backup = b.dir.at("backup.redb");
-        b.e.store.backup(&backup).unwrap();
-        // From here on `carol` can be a company as well.
-        b.save(&purge(page));
-        let done = b.save(&Change::PurgeFact {
-            source: "s".into(),
-            subject: "companies/carol".into(),
-            text: SECRET.into(),
-        });
-        assert_eq!(done["facts"], 1);
-        assert!(b.e.finish_purges(Duration::from_secs(5)).unwrap());
-        let to = b.dir.at("restored");
-        restored(&b, &backup, &to);
-        let e = open(&to);
-        let left = e.store.snapshot().unwrap().unchecked().get::<Fact>(f, 0);
-        assert!(left.unwrap().is_none(), "{n}");
-    }
-}
-
-/// The copy reads the page from a snapshot, and what that can see isn't overwritten. The list has the purge by the time somebody restores.
-#[test]
-fn a_purge_while_a_backup_is_being_made_is_finished_after_that() {
-    let b = Brain::new("meanwhile");
-    let backup = b.dir.at("backup.redb");
-    for n in 0..2000 {
-        b.go(put_text(&format!("p{n}"), json!({}), &"filler ".repeat(40)));
-    }
-    let (mut waited, stop) = (0, Duration::from_millis(1));
-    for round in 0..200 {
-        // On a slow disk the backup can be finished before the purge is saved, each of the first twelve times. Then it goes on until one isn't.
-        if round >= 12 && waited > 0 {
-            break;
-        }
-        let m = b.go(page_with(&format!("m{round}"), SECRET));
-        let made = AtomicBool::new(false);
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                b.e.store.backup(&backup).unwrap();
-                made.store(true, Relaxed);
-            });
-            std::thread::sleep(Duration::from_millis(round % 12 * 3));
-            b.save(&purge(m));
-            while !b.e.finish_purges(stop).unwrap() {
-                waited += u32::from(!made.load(Relaxed));
-                std::thread::sleep(Duration::from_millis(2));
-            }
-        });
-        let to = b.dir.at(&format!("restored-{round}"));
-        restored(&b, &backup, &to);
-        assert!(!there(&open(&to), m), "round {round}");
-    }
-    println!("{waited} times it waited for a backup");
-    assert!(waited > 0, "control");
+fn a_short_name_can_mean_another_page_once_the_first_is_purged() {
+    let b = Brain::new("in-order");
+    let page = b.go(put("people/carol", json!({})));
+    let f = b.go(fact(None, Some("carol"), SECRET));
+    b.save(&purge(page));
+    let done = b.save(&Change::PurgeFact {
+        source: "s".into(),
+        subject: "companies/carol".into(),
+        text: SECRET.into(),
+    });
+    assert_eq!(done["facts"], 1);
+    let left = b.now().unchecked().get::<Fact>(f, 0).unwrap();
+    assert!(left.is_none());
 }
 
 /// A page was made from the purged one, and facts, entries, takes and links on a third were made from that. They hold its words as well.
@@ -666,7 +483,6 @@ fn a_purge_destroys_nothing_a_person_wrote_on_a_page_a_job_wrote_into() {
         b.refused(&common::restore(diary)),
         "made_from_a_purged_page"
     );
-    assert!(b.e.finish_purges(Duration::from_secs(5)).unwrap());
     let kept = |f: u64| b.now().unchecked().get::<Fact>(f, 0).unwrap().is_some();
     assert!(kept(own) && !kept(from_it));
     assert!(b.now().read_fact(&Caller::local(), own).unwrap().is_none());
@@ -696,33 +512,9 @@ fn an_import_without_a_hash_is_refused_only_for_its_words() {
     b.save(&without("n", "two"));
 }
 
-/// With the brain's list as it is now.
-fn restored(b: &Brain, backup: &Path, to: &Path) -> Restored {
-    let r = restore(backup, to, &b.e.store.purges().unwrap(), &Arc::default()).unwrap();
-    assert!(r.list_was_whole);
-    r
-}
-
-/// Through a link as well. The brain goes on as it was.
+/// What was on the page or taken from it goes with it.
 #[test]
-fn a_backup_into_a_folder_that_holds_a_brain_is_refused() {
-    let b = Brain::new("into-itself");
-    let page = b.go(put("m", json!({})));
-    let link = b.dir.at("link");
-    std::os::unix::fs::symlink(b.dir.at("brain"), &link).unwrap();
-    for folder in [b.dir.at("brain"), link] {
-        for file in ["records.redb", "saves-a", "lock", "backup.redb"] {
-            let e = b.e.store.backup(&folder.join(file)).unwrap_err();
-            assert!(e.to_string().contains("backup_into_a_brain"), "{e}");
-        }
-    }
-    drop(b.e);
-    assert!(there(&open(&b.dir.at("brain")), page));
-}
-
-/// What was on the page or taken from it goes with it, also from a backup.
-#[test]
-fn facts_links_entries_and_takes_of_a_purged_page_do_not_come_back_from_a_backup() {
+fn facts_links_entries_and_takes_of_a_purged_page_go_with_it() {
     let b = Brain::with_people("items");
     let full = |slug: &str, fields, taken_from: Vec<Origin>, words: &str| {
         let mut c = put_text(slug, fields, words);
@@ -788,24 +580,12 @@ fn facts_links_entries_and_takes_of_a_purged_page_do_not_come_back_from_a_backup
     };
     assert_eq!(count(&b.e, "owner"), (3, [2, 2, 2], [true, true]));
     assert_eq!(count(&b.e, "bob"), (1, [0, 2, 2], [false, true]));
-    let backup = b.dir.at("backup.redb");
-    b.e.store.backup(&backup).unwrap();
-    assert!(times_in(&b.dir.0, SECRET) > 0, "a backup is a backup");
+    assert!(times_in_rows(&b.dir.at("brain"), SECRET) > 0, "control");
     b.save(&purge(m));
-    assert!(b.e.finish_purges(Duration::from_secs(5)).unwrap());
-    let to = b.dir.at("restored");
-    assert_eq!(restored(&b, &backup, &to).purged_again, 1);
-    let e = open(&to);
-    for e in [&b.e, &e] {
-        for who in ["owner", "bob"] {
-            assert_eq!(count(e, who), (1, [0, 0, 2], [false, false]));
-        }
+    for who in ["owner", "bob"] {
+        assert_eq!(count(&b.e, who), (1, [0, 0, 2], [false, false]));
     }
-    drop(e);
-    assert_eq!(
-        times_in(&to, SECRET) + times_in(&b.dir.at("brain"), SECRET),
-        0
-    );
+    assert_eq!(times_in_rows(&b.dir.at("brain"), SECRET), 0);
 }
 
 /// Where something is written doesn't matter, nor whether it was taken from another page as well.
@@ -879,27 +659,19 @@ fn what_was_taken_from_a_purged_page_goes_wherever_it_is_written() {
         ]
     };
     assert_eq!(left(&b.e), [["m", "both", "n"]; 4]);
-    let backup = b.dir.at("backup.redb");
-    b.e.store.backup(&backup).unwrap();
-    assert!(times_in(&b.dir.at("brain"), &words("both")) > 0, "control");
+    let in_rows = |name: &str| times_in_rows(&b.dir.at("brain"), &words(name));
+    assert!(in_rows("both") > 0, "control");
     assert_eq!(b.save(&purge(m))["deleted"], json!([]));
-    assert!(b.e.finish_purges(Duration::from_secs(5)).unwrap());
-    let to = b.dir.at("restored");
-    let again = restored(&b, &backup, &to);
-    assert_eq!((again.purged_again, again.deleted), (1, vec![]));
-    let e = open(&to);
-    for (e, dir) in [(&b.e, b.dir.at("brain")), (&e, to)] {
-        let [f, entries, takes, links] = left(e);
-        assert_eq!([f, entries, takes], [["n"]; 3]);
-        // A link names one page it's from.
-        assert_eq!(links, ["both", "n"]);
-        assert!(!there(e, m) && there(e, on));
-        let v = e.store.snapshot().unwrap();
-        let gone = facts.map(|f| v.unchecked().get::<Fact>(f, 0).unwrap().is_none());
-        assert_eq!(gone, [true, true, false]);
-        assert_eq!(times_in(&dir, &words("m")), 0);
-        assert!(times_in(&dir, &words("n")) > 0, "control");
-    }
+    let [f, entries, takes, links] = left(&b.e);
+    assert_eq!([f, entries, takes], [["n"]; 3]);
+    // A link names one page it's from.
+    assert_eq!(links, ["both", "n"]);
+    assert!(!there(&b.e, m) && there(&b.e, on));
+    let v = b.now();
+    let gone = facts.map(|f| v.unchecked().get::<Fact>(f, 0).unwrap().is_none());
+    assert_eq!(gone, [true, true, false]);
+    assert_eq!(in_rows("m"), 0);
+    assert!(in_rows("n") > 0, "control");
 }
 
 /// As in shipped GBrain, those that one of the brain's own jobs wrote, also if they were deleted before. Nothing brings their text back, and written
@@ -949,20 +721,15 @@ fn pages_the_brain_made_from_a_purged_page_are_deleted_and_stay_deleted() {
         let who = |e: &Engine| made.map(|p| each(|w| sees(e, w, p)));
         let before = who(&b.e);
         assert_eq!(before, [[!closed, !closed, true]; 5]);
-        let backup = b.dir.at("backup.redb");
-        b.e.store.backup(&backup).unwrap();
-
         // Also the one that was deleted before, which nobody can restore from now on.
         let deleted = |mut all: Vec<u64>| {
             all.sort_unstable();
             assert_eq!(all, [&made[..], &[before_it]].concat());
         };
         deleted(numbers(&b.save(&purge(m))["deleted"]));
-        assert!(b.e.finish_purges(Duration::from_secs(5)).unwrap());
-        let to = b.dir.at("restored");
-        let known = restored(&b, &backup, &to);
-        deleted(known.deleted);
-        for e in [&b.e, &open(&to)] {
+        let killed = b.dir.at("killed");
+        copy_files(&b.dir.at("brain"), &killed);
+        for e in [&b.e, &open(&killed)] {
             assert_eq!(there_now(e), [[false; 5], [true; 5]].concat());
             assert_eq!(who(e), [[false; 3]; 5]);
             e.commit(&delete("again"), None).unwrap();
@@ -1052,136 +819,4 @@ fn a_fact_that_was_only_read_from_a_purged_page_stays() {
     assert_eq!(there(), [false, false], "hidden with the page");
     b.save(&purge(m));
     assert_eq!(there(), [false, true]);
-}
-
-/// Two brains, each in a process of its own, may be set to back up to one file. A backup that was made can be restored at once.
-#[test]
-fn two_brains_that_back_up_to_one_place_at_once_leave_a_whole_backup() {
-    let (io, dir) = (Arc::default(), Dir::new("one-place"));
-    let backup = dir.at("backup.redb");
-    let brains = ["one", "two"].map(|name| open(&dir.at(name)));
-    for (e, n) in brains.iter().zip([200, 300]) {
-        for p in 0..n {
-            e.commit(&put(&format!("p{p}"), json!({})), None).unwrap();
-        }
-    }
-    let mut busy = 0;
-    for round in 0..50 {
-        let start = std::sync::Barrier::new(2);
-        let made: usize = std::thread::scope(|s| {
-            let one = |e| {
-                let (start, backup) = (&start, &backup);
-                s.spawn(move || {
-                    let e: &Engine = e;
-                    start.wait();
-                    match e.store.backup(backup) {
-                        Ok(()) => 1,
-                        Err(e) => {
-                            assert!(e.to_string().contains("backup_busy"), "{e}");
-                            0
-                        }
-                    }
-                })
-            };
-            let all = brains.each_ref().map(one);
-            all.into_iter().map(|t| t.join().unwrap()).sum()
-        });
-        assert!(made > 0, "neither was made");
-        busy += 2 - made;
-        let to = dir.at(&format!("restored-{round}"));
-        restore(&backup, &to, &[], &io).unwrap();
-        let n = pages(&open(&to)).len();
-        assert!(n == 200 || n == 300, "{n} pages");
-    }
-    println!("{busy} times one was refused");
-    assert!(busy > 0, "control");
-}
-
-/// Every page by the name it has on lists.
-fn pages(e: &Engine) -> BTreeMap<String, u64> {
-    let mut all = BTreeMap::new();
-    let v = e.store.snapshot().unwrap();
-    let add = |id, _, p: Page| {
-        all.insert(p.uid, id);
-        Ok(true)
-    };
-    v.unchecked().scan((0, 0), None, add).unwrap();
-    all
-}
-
-/// Brains made from the backups of others, with the list of the brain that made the backup, of another one, or an older one. The new brain has a list of
-/// its own, which holds both, so what was purged once stays away from every brain that is made from it later.
-#[test]
-fn a_restore_leaves_out_what_its_list_says_and_nothing_else() {
-    let env = |name: &str, d: u64| std::env::var(name).map_or(d, |v| v.parse().unwrap());
-    let (mut restores, mut again, mut not_whole) = (0, 0, 0);
-    for seed in 0..env("SEEDS", 40) {
-        let (dir, r) = (
-            Dir::new(&format!("restores-{seed}")),
-            &mut Random::new(seed),
-        );
-        let mut brains = vec![open(&dir.at("brain0"))];
-        let mut lists: Vec<Vec<Purge>> = vec![Vec::new()];
-        // Who made the backup at each place, what is in it, and what had been purged by then.
-        let mut made: BTreeMap<usize, (usize, BTreeSet<String>, Vec<Purge>)> = BTreeMap::new();
-        for step in 0..60 {
-            let (b, place) = (r.below(brains.len()), r.below(3));
-            let backup = dir.at(&format!("backup{place}.redb"));
-            match r.below(12) {
-                0..=3 => {
-                    let c = put(&format!("p{seed}-{step}"), json!({}));
-                    brains[b].commit(&c, None).unwrap();
-                }
-                4..=6 => {
-                    let all: Vec<(String, u64)> = pages(&brains[b]).into_iter().collect();
-                    if !all.is_empty() {
-                        let (uid, id) = r.pick(&all).clone();
-                        brains[b].commit(&purge(id), None).unwrap();
-                        let list = brains[b].store.purges().unwrap();
-                        assert_eq!(list.last().unwrap().uid, uid);
-                        lists.push(list);
-                    }
-                }
-                7 | 8 => {
-                    let has = pages(&brains[b]).into_keys().collect();
-                    brains[b].store.backup(&backup).unwrap();
-                    made.insert(place, (b, has, brains[b].store.purges().unwrap()));
-                }
-                _ => {
-                    let Some((maker, has, had)) = made.get(&place) else {
-                        continue;
-                    };
-                    let list = if r.one_in(2) {
-                        brains[*maker].store.purges().unwrap()
-                    } else {
-                        r.pick(&lists).clone()
-                    };
-                    let to = dir.at(&format!("brain{step}"));
-                    let how = restore(&backup, &to, &list, &Arc::default()).unwrap();
-                    let what = format!("seed {seed} step {step}: {how:?}");
-                    let e = open(&to);
-                    let on_it: BTreeSet<&String> = list.iter().map(|p| &p.uid).collect();
-                    let mut left = has.clone();
-                    left.retain(|uid| !on_it.contains(uid));
-                    let there: BTreeSet<String> = pages(&e).into_keys().collect();
-                    assert_eq!(there, left, "{what}");
-                    assert_eq!(how.purged_again, has.len() - left.len(), "{what}");
-                    let whole = had.iter().all(|p| list.contains(p));
-                    assert_eq!(how.list_was_whole, whole, "{what}");
-                    let new = list.iter().filter(|p| !had.contains(p));
-                    let both: Vec<Purge> = had.iter().chain(new).cloned().collect();
-                    assert_eq!(e.store.purges().unwrap(), both, "{what}");
-                    assert!(e.store.purges_finished().unwrap(), "{what}");
-                    restores += 1;
-                    again += how.purged_again;
-                    not_whole += usize::from(!whole);
-                    brains.push(e);
-                }
-            }
-        }
-    }
-    println!(
-        "{restores} restores, {again} pages purged again, {not_whole} with a list that lacked some"
-    );
-    assert!(restores > 100 && again > 50 && not_whole > 10, "control");
 }

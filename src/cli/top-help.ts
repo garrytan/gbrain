@@ -206,7 +206,7 @@ CODE INDEXING (v0.19.0 / v0.20.0 Cathedral II)
   reindex-code [--source id] [--yes] [--force] Explicit code-page reindex (v0.20.0; --force re-chunks unchanged pages)
   reindex-search-vector [--dry-run] [--yes] [--json]
                                 Recreate FTS triggers + backfill under
-                                $GBRAIN_FTS_LANGUAGE (default 'english')
+                                $GBRAIN_FTS_LANGUAGE (default: the brain's)
   sync --strategy code               Sync code files into the brain
 
 JOBS (Minions)

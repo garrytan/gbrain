@@ -29,6 +29,8 @@ brain_first: true
 when_to_use: "Use when the user asks: \"bulk delete\", \"wipe the\", \"rm -rf\", \"purge the\", \"truncate\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Data Loss Gate — Confirmation Before Destructive Operations
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md) —

@@ -884,7 +884,7 @@
           "readLivePageIdBySlug: (slug: string, sourceId: string) => Promise<number | null>",
           "readLiveStoredBody: (sourceId: string, slug: string, lock?: boolean) => Promise<StoredBodyRow | null>",
           "readLiveSyncPassRows: <V = Record<string, unknown>>(sourceIds: readonly string[] | null) => Promise<Array<SyncPassRowRead<V> & { source_id: string; }>>",
-          "readLocalWriterRow: (id: string, opts?: { lock?: boolean; }) => Promise<LocalWriterRow | undefined>",
+          "readLocalWriterRow: (id: string, opts?: { lock?: boolean; configKey?: string; }) => Promise<LocalWriterRow | undefined>",
           "readLongPageSizes: (ids: readonly number[], scope: PageReadScope, opts: { includeTimeline: boolean; }) => Promise<LongPageSizeRow[]>",
           "readManagedModeRows: () => Promise<Array<{ enabled: unknown; }>>",
           "readManifest: (pageId: number, opts?: { generation?: number; stagingId?: string; region?: BodyRegion; lastN?: number; }) => Promise<ManifestRow[]>",
@@ -1526,7 +1526,7 @@
         "kind": "variable",
         "name": "DEGRADED_REASONS",
         "signature": [
-          "readonly [\"no_provider\", \"provider_error\", \"timeout\", \"variant_embed_failed\", \"original_embed_failed\", \"first_result_truncated\", \"no_key\", \"empty_result_set\", \"malformed_shape\", \"budget\", \"rate_limited\", \"unreachable\", \"auth\", \"candidate_budget\", \"bounds_exceeded\", \"iterative_scan_unavailable\", \"egress_denied\", \"embedding_disabled\", \"skipped_after_timeout\"]"
+          "readonly [\"no_provider\", \"paid_calls_off\", \"spend_hook\", \"provider_error\", \"timeout\", \"variant_embed_failed\", \"original_embed_failed\", \"first_result_truncated\", \"no_key\", \"empty_result_set\", \"malformed_shape\", \"budget\", \"rate_limited\", \"unreachable\", \"auth\", \"candidate_budget\", \"bounds_exceeded\", \"iterative_scan_unavailable\", \"egress_denied\", \"embedding_disabled\", \"skipped_after_timeout\"]"
         ]
       },
       {
@@ -1540,7 +1540,7 @@
         "kind": "type",
         "name": "DegradedReason",
         "signature": [
-          "\"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\""
+          "\"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"paid_calls_off\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"spend_hook\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\""
         ]
       },
       {
@@ -1553,7 +1553,7 @@
       {
         "kind": "interface",
         "members": [
-          "reason?: \"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\" | undefined",
+          "reason?: \"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"paid_calls_off\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"spend_hook\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\" | undefined",
           "stage: \"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"steps_failed\" | \"steps_incomplete\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
         ],
         "name": "DegradedStageEntry"
@@ -2024,7 +2024,7 @@
           "sourceIds?: string[] | undefined",
           "tag?: string | undefined",
           "type?: string | undefined",
-          "updatedAfterKeyset?: { updatedAt: string; slug: string; } | undefined",
+          "updatedAfterKeyset?: { updatedAt: string; slug: string; sourceId?: string; } | undefined",
           "updated_after?: string | undefined",
           "where?: FrontmatterWhere | undefined"
         ],
@@ -2861,6 +2861,7 @@
           "private keywordStatementTimeout",
           "private keywordStatementTimeoutSetting",
           "private keywordTimeouts",
+          "private leadingMinChunks",
           "private linkRead",
           "private onPoisoned",
           "private open",
@@ -3022,7 +3023,7 @@
           "readLivePageIdBySlug: (slug: string, sourceId: string) => Promise<number | null>",
           "readLiveStoredBody: (sourceId: string, slug: string, lock?: boolean) => Promise<StoredBodyRow | null>",
           "readLiveSyncPassRows: <V = Record<string, unknown>>(sourceIds: readonly string[] | null) => Promise<(SyncPassRowRead<V> & { source_id: string; })[]>",
-          "readLocalWriterRow: (id: string, opts?: { lock?: boolean; }) => Promise<LocalWriterRow | undefined>",
+          "readLocalWriterRow: (id: string, opts?: { lock?: boolean; configKey?: string; }) => Promise<LocalWriterRow | undefined>",
           "readLongPageSizes: (ids: readonly number[], scope: PageReadScope, opts: { includeTimeline: boolean; }) => Promise<LongPageSizeRow[]>",
           "readManagedModeRows: () => Promise<{ enabled: unknown; }[]>",
           "readManifest: (pageId: number, opts?: { generation?: number; stagingId?: string; region?: BodyRegion; lastN?: number; }) => Promise<ManifestRow[]>",
@@ -4731,7 +4732,8 @@
           "job_id?: string | number | undefined",
           "job_name?: string | undefined",
           "phase?: string | undefined",
-          "request_id?: string | undefined"
+          "request_id?: string | undefined",
+          "source_id?: string | undefined"
         ],
         "name": "AIAttribution"
       },
@@ -4740,8 +4742,9 @@
         "members": [
           "cacheWriteTtl?: \"5m\" | \"1h\" | undefined",
           "deferSettle?: boolean | undefined",
+          "estimatedCostUsd?: number | undefined",
           "estimatedInputTokens?: number | undefined",
-          "kind: \"embedding\" | \"rerank\" | \"chat\" | \"transcription\" | \"multimodal\" | \"decide\"",
+          "kind: \"chat\" | \"decide\" | \"embedding\" | \"multimodal\" | \"rerank\" | \"transcription\" | \"web_search\"",
           "maxInputTokens?: number | undefined",
           "maxOutputTokens?: number | undefined",
           "model: string",
@@ -4901,6 +4904,13 @@
         "name": "withAIInvocationPreflight",
         "signature": [
           "<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>, opts?: { keepRetries?: boolean; }) => Promise<T>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "withSpendHook",
+        "signature": [
+          "<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>, rejected?: (error: unknown) => AIInvocationUsage | null) => Promise<T>"
         ]
       }
     ],
@@ -5064,6 +5074,7 @@
           "self_upgrade?: { mode?: \"auto\" | \"notify\" | \"off\"; channel?: \"stable\" | \"alpha\" | \"latest\"; mode_prompted?: boolean; quiet_hours?: { start?: number; end?: number; tz?: string; }; failed_versions?: string[]; attempting_version?: string; last_check_ts?: number; last_applied_version?: string; autopilot_launcher?: \"external\"; serve_launcher?: \"external\"; worker_launcher?: \"external\"; } | undefined",
           "serve_cli_socket?: boolean | undefined",
           "serve_vector_prewarm?: boolean | undefined",
+          "spend?: { hook?: string[]; } | undefined",
           "storage?: unknown",
           "together_api_key?: string | undefined",
           "voyage_api_key?: string | undefined"
@@ -6722,7 +6733,7 @@
           "readLivePageIdBySlug: (slug: string, sourceId: string) => Promise<number | null>",
           "readLiveStoredBody: (sourceId: string, slug: string, lock?: boolean) => Promise<StoredBodyRow | null>",
           "readLiveSyncPassRows: <V = Record<string, unknown>>(sourceIds: readonly string[] | null) => Promise<Array<SyncPassRowRead<V> & { source_id: string; }>>",
-          "readLocalWriterRow: (id: string, opts?: { lock?: boolean; }) => Promise<LocalWriterRow | undefined>",
+          "readLocalWriterRow: (id: string, opts?: { lock?: boolean; configKey?: string; }) => Promise<LocalWriterRow | undefined>",
           "readLongPageSizes: (ids: readonly number[], scope: PageReadScope, opts: { includeTimeline: boolean; }) => Promise<LongPageSizeRow[]>",
           "readManagedModeRows: () => Promise<Array<{ enabled: unknown; }>>",
           "readManifest: (pageId: number, opts?: { generation?: number; stagingId?: string; region?: BodyRegion; lastN?: number; }) => Promise<ManifestRow[]>",
@@ -8715,21 +8726,21 @@
         "kind": "variable",
         "name": "importFile",
         "signature": [
-          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; text?: string; }) => Promise<ImportResult>"
+          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; text?: string; beforeCommit?: (tx: BrainEngine, slug: string, unchanged?: boolean) => Promise<void>; }) => Promise<ImportResult>"
         ]
       },
       {
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; replacesPage?: boolean; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; replacesPage?: boolean; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string, unchanged?: boolean) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
         ]
       },
       {
         "kind": "function",
         "name": "importFromFile",
         "signature": [
-          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; text?: string; }) => Promise<ImportResult>"
+          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; text?: string; beforeCommit?: (tx: BrainEngine, slug: string, unchanged?: boolean) => Promise<void>; }) => Promise<ImportResult>"
         ]
       },
       {
@@ -10472,6 +10483,7 @@
           "emitNotice?: ((n: Notice) => void) | undefined",
           "emitResponseMeta?: ((key: string, value: unknown) => void) | undefined",
           "emitToolTail?: ((tail: { text?: string; meta?: Record<string, unknown>; }) => void) | undefined",
+          "enforcedWriteMember?: string | undefined",
           "engine: BrainEngine",
           "explicitReadBinding?: ExplicitReadBinding | undefined",
           "guestChannels?: GuestChannels | undefined",
@@ -10486,6 +10498,7 @@
           "logger: Logger",
           "mcpCaller?: { client?: string; userAgent?: string; meta?: Record<string, unknown>; } | undefined",
           "notifyToolListChanged?: (() => Promise<void>) | undefined",
+          "refuseDuringRefresh?: boolean | undefined",
           "remote: boolean",
           "replayAuthority?: WriteAuthority | undefined",
           "resultRows?: \"full\" | \"lean\" | undefined",
@@ -11599,7 +11612,7 @@
           "readLivePageIdBySlug: (slug: string, sourceId: string) => Promise<number | null>",
           "readLiveStoredBody: (sourceId: string, slug: string, lock?: boolean) => Promise<factsCycleImpl.StoredBodyRow | null>",
           "readLiveSyncPassRows: <V = Record<string, unknown>>(sourceIds: readonly string[] | null) => Promise<(syncHoldStoreImpl.SyncPassRowRead<V> & { source_id: string; })[]>",
-          "readLocalWriterRow: (id: string, opts?: { lock?: boolean; }) => Promise<persistenceStateImpl.LocalWriterRow | undefined>",
+          "readLocalWriterRow: (id: string, opts?: { lock?: boolean; configKey?: string; }) => Promise<persistenceStateImpl.LocalWriterRow | undefined>",
           "readLongPageSizes: (ids: readonly number[], scope: PageReadScope, opts: { includeTimeline: boolean; }) => Promise<cliReadsOpsImpl.LongPageSizeRow[]>",
           "readManagedModeRows: () => Promise<{ enabled: unknown; }[]>",
           "readManifest: (pageId: number, opts?: { generation?: number; stagingId?: string; region?: BodyRegion; lastN?: number; }) => Promise<ManifestRow[]>",
@@ -13488,7 +13501,7 @@
           "block: { token_cap: number; tokenizer: string; }",
           "build: { args: string[]; rebuild_argv: string[] | null; ms: number; built_at: string; generation: number; }",
           "bundled_content_hash?: string | undefined",
-          "catalog: { name: string; catalog_hash: string; source: { kind: \"bundled\" | \"claude_plugins\" | \"dir\" | \"json\"; dirs?: string[]; stdin?: boolean; file?: string; snapshot?: \"source.json\"; bundled_skills?: number; claude_dir?: string; }; fingerprint_sha256: string | null; skill_count: number; skipped: SkippedSkill[]; scope: \"project\" | \"user\"; hints: \"names_only\" | \"shown\"; harness: string | null; routing: { file: string; rows: number; unmatched: number; stat: [string, number, number]; } | null; audiences?: 1; declared_jobs?: number; composes?: 1; }",
+          "catalog: { name: string; catalog_hash: string; source: { kind: \"bundled\" | \"claude_plugins\" | \"dir\" | \"json\"; dirs?: string[]; stdin?: boolean; file?: string; snapshot?: \"source.json\"; bundled_skills?: number; claude_dir?: string; }; fingerprint_sha256: string | null; skill_count: number; skipped: SkippedSkill[]; scope: \"project\" | \"user\"; hints: \"names_only\" | \"shown\"; harness: string | null; routing: { file: string; rows: number; unmatched: number; stat: [string, number, number]; } | null; audiences?: 1; lesson_policy?: 1; declared_jobs?: number; composes?: 1; applicability?: ApplicabilityReceipt; }",
           "gbrain_commit: string | null",
           "gbrain_version: string",
           "index: { file: \"index.bin\"; index_hash: string; size: number; n_terms: number; n_postings: number; truncated_skills: number; }",
@@ -13531,7 +13544,7 @@
         "kind": "type",
         "name": "CatalogTurnOptions",
         "signature": [
-          "{ audience?: \"others\" | \"owner\"; failOpen?: boolean; deadlineMs?: number; sessionTokenBudget?: number; loadHint?: string; readRoot?: string; pathRouted?: boolean; hidden?: readonly string[]; preloaded?: readonly string[]; namesOnly?: boolean; explainTarget?: string; router?: boolean | \"openclaw\"; offline?: boolean; verifyDigest?: boolean; env?: NodeJS.ProcessEnv; now?: (() => number) | undefined; beforeExpandCompose?: ((primaryId: string) => void) | undefined; }"
+          "{ audience?: \"others\" | \"owner\"; failOpen?: boolean; deadlineMs?: number; sessionTokenBudget?: number; loadHint?: string; readRoot?: string; pathRouted?: boolean; actorId?: string; callerScope?: CallerScope; revocations?: RevocationSnapshot; hidden?: readonly string[]; hostShadowed?: readonly string[]; hostShadowedReasons?: Readonly<Record<string, HostShadowedReason>>; preloaded?: readonly string[]; disabledClaudePlugins?: readonly string[]; namesOnly?: boolean; explainTarget?: string; router?: boolean | \"openclaw\"; offline?: boolean; verifyDigest?: boolean; env?: NodeJS.ProcessEnv; now?: (() => number) | undefined; applicabilityLayer?: (ApplicabilityMode | string); allowOptInHint?: boolean; confirmedRead?: boolean; confirmedSkills?: readonly string[]; beforeExpandCompose?: ((primaryId: string) => void) | undefined; }"
         ]
       },
       {
@@ -13560,6 +13573,7 @@
           "catalog: string | null",
           "deduped: boolean",
           "excluded: boolean",
+          "failure_mode?: { id: string; invariant: string; matched: string[]; } | undefined",
           "fields: Record<string, string[]>",
           "in_block: boolean",
           "indexed: boolean",
@@ -13568,7 +13582,8 @@
           "session: { turn: number; spent: number; budget: number; remaining: number; } | null",
           "skip_reason: string | null",
           "target: string",
-          "vector?: { cosine: number; floor: number; } | undefined"
+          "vector?: { cosine: number; floor: number; } | undefined",
+          "veto?: ApplicabilityVeto | undefined"
         ],
         "name": "Explain"
       },
@@ -13670,11 +13685,13 @@
           "catalog: string",
           "compose_mode?: \"optional\" | \"required\" | undefined",
           "composed_for?: string[] | undefined",
+          "hardening_docs?: string[] | undefined",
           "id: string",
           "match_strength: MatchStrength | \"composed\"",
           "name: string",
           "path?: string | undefined",
           "reason: string",
+          "rev?: string | undefined",
           "role?: string | undefined",
           "score: number",
           "sections?: string[] | undefined",
@@ -13687,8 +13704,15 @@
         "members": [
           "activated?: { ctx: string; ids: string[]; } | undefined",
           "activationOnly?: boolean | undefined",
+          "active_task?: ActiveTaskState | null | undefined",
+          "checks_resurfaced_inc?: number | undefined",
+          "checks_surfaced?: [string, string][] | undefined",
           "dep_suggested?: string[] | undefined",
+          "expected_active_task_rev?: number | undefined",
+          "forget_suggested?: string[] | undefined",
+          "hinted_set?: string | undefined",
           "history?: number | undefined",
+          "pending_task?: PendingTaskState | null | undefined",
           "picker_cache?: CacheReceipt | undefined",
           "reset: boolean",
           "resuggested: string[]",
@@ -13700,6 +13724,8 @@
       {
         "kind": "interface",
         "members": [
+          "active_task_ttl_ms?: number | undefined",
+          "actor_id?: string | undefined",
           "exclude?: string[] | undefined",
           "expected_catalog_hash?: string | undefined",
           "harness?: string | undefined",
@@ -13707,8 +13733,10 @@
           "min_match_strength?: MatchStrength | undefined",
           "previous_user_message?: string | undefined",
           "reset_session?: boolean | undefined",
+          "scheduled_resume?: boolean | undefined",
           "session_id?: string | undefined",
           "shadow?: boolean | undefined",
+          "task_lifecycle?: \"cancel\" | \"pause\" | \"retry\" | undefined",
           "top_gate?: number | undefined",
           "top_k?: number | undefined"
         ],
@@ -13717,6 +13745,7 @@
       {
         "kind": "interface",
         "members": [
+          "active_task?: ActiveTaskReport | undefined",
           "block: string",
           "block_reason: BlockReason | null",
           "block_tokens: number",
@@ -13728,16 +13757,18 @@
           "error?: TurnError | undefined",
           "gbrain_version: string",
           "index_hash: string | null",
-          "meta: { timing_ms: number; index_age_s: number | null; index_stale: boolean; }",
+          "meta: { timing_ms: number; index_age_s: number | null; index_stale: boolean; applicability_config_invalid?: string; }",
           "no_skill: boolean",
-          "no_skill_reason: \"ack\" | \"no_match\" | null",
+          "no_skill_reason: \"ack\" | \"domain_abstained\" | \"no_match\" | null",
+          "opt_in_hint?: { set: string; representative_skill: string; command: string; preview_command?: string; } | undefined",
           "ranker: { id: string; version: number; variant: string | null; k: number; }",
           "router?: RouterReport | undefined",
           "schema_version: 1",
           "shadow: boolean",
           "suggestions: Suggestion[]",
           "tokenizer: string",
-          "vectors?: VectorsReport | undefined"
+          "vectors?: VectorsReport | undefined",
+          "vetoes?: ApplicabilityVeto[] | undefined"
         ],
         "name": "TurnOutput"
       },
@@ -14443,7 +14474,7 @@
         "kind": "variable",
         "name": "DEGRADED_REASONS",
         "signature": [
-          "readonly [\"no_provider\", \"provider_error\", \"timeout\", \"variant_embed_failed\", \"original_embed_failed\", \"first_result_truncated\", \"no_key\", \"empty_result_set\", \"malformed_shape\", \"budget\", \"rate_limited\", \"unreachable\", \"auth\", \"candidate_budget\", \"bounds_exceeded\", \"iterative_scan_unavailable\", \"egress_denied\", \"embedding_disabled\", \"skipped_after_timeout\"]"
+          "readonly [\"no_provider\", \"paid_calls_off\", \"spend_hook\", \"provider_error\", \"timeout\", \"variant_embed_failed\", \"original_embed_failed\", \"first_result_truncated\", \"no_key\", \"empty_result_set\", \"malformed_shape\", \"budget\", \"rate_limited\", \"unreachable\", \"auth\", \"candidate_budget\", \"bounds_exceeded\", \"iterative_scan_unavailable\", \"egress_denied\", \"embedding_disabled\", \"skipped_after_timeout\"]"
         ]
       },
       {
@@ -14457,7 +14488,7 @@
         "kind": "type",
         "name": "DegradedReason",
         "signature": [
-          "\"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\""
+          "\"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"paid_calls_off\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"spend_hook\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\""
         ]
       },
       {
@@ -14470,7 +14501,7 @@
       {
         "kind": "interface",
         "members": [
-          "reason?: \"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\" | undefined",
+          "reason?: \"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"paid_calls_off\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"spend_hook\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\" | undefined",
           "stage: \"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"steps_failed\" | \"steps_incomplete\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
         ],
         "name": "DegradedStageEntry"
@@ -14941,7 +14972,7 @@
           "sourceIds?: string[] | undefined",
           "tag?: string | undefined",
           "type?: string | undefined",
-          "updatedAfterKeyset?: { updatedAt: string; slug: string; } | undefined",
+          "updatedAfterKeyset?: { updatedAt: string; slug: string; sourceId?: string; } | undefined",
           "updated_after?: string | undefined",
           "where?: FrontmatterWhere | undefined"
         ],

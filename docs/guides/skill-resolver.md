@@ -94,7 +94,13 @@ accumulate single-word hits across hundreds of hoisted triggers while specific
 child-workflow matches still clear `top_gate`. A rebuild keeps T until the
 share drops below 20%. Existing v1 and v2 indexes are flagged `ranker_changed`
 / `skill_index_incompatible` and rebuild automatically on the hook lane and
-OpenClaw worker. Constants are recorded in the receipt.
+OpenClaw worker. An index built before 0.60.889.0 keeps answering and is
+rebuilt once in the background. Constants are recorded in the receipt.
+
+A suggestion that scores under 0.28 of the best one is dropped, and when only
+one word of the message matches, that match has to be strong: `kubernetes`
+alone suggests nothing where `drain a kubernetes node` does. Naming a skill
+always works.
 
 ## Hook lane: Claude Code and Codex
 
@@ -157,18 +163,19 @@ so it works with serve down and with no brain. Each block names the skill ids
 and gives the harness's own load line; Codex lines also carry the SKILL.md path.
 The lane always exits 0 and prints nothing when it cannot deliver:
 
-- **Deadline:** 50 ms for the turn (100 ms when the turn's catalogs hold
+- **Deadline:** 500 ms for the turn (550 ms when the turn's catalogs hold
   more than 200 skills in all, by their build receipts), counted from the moment the ranking
   worker thread has loaded and the hook's input has been read, plus at most
-  250 ms for both. A cold machine can take most of 50 ms just to load the
+  1 second for both. These are limits for a busy machine; a turn normally
+  ranks in a few milliseconds. A cold machine can take most of 50 ms just to load the
   worker (measured: up to about 50 ms on an idle 4-core machine with an empty
   file cache, and up to about 105 ms with the CPU oversubscribed), and Hermes
   pipes a long session's whole conversation history to stdin, so the turn's
   own clock starts once both are done. With the [model picker](#model-picker-opt-in) on, the turn also
-  gets the picker's wait (`router_timeout_ms`) plus 100 ms; with it off and a
+  gets the picker's wait (`router_timeout_ms`) plus 150 ms; with it off and a
   catalog built with [skill vectors](#skill-vectors), the turn also gets 1
-  second for the message's vector plus 100 ms. A session start gets 500 ms
-  instead of 50, because its pins come only once per session. At either limit
+  second for the message's vector plus 150 ms. A session start gets the same
+  500 ms. At either limit
   the process prints nothing, exits and commits no session state.
 - **Turn settings:** `skills.resolver.top_k` (1-8, default 5),
   `skills.resolver.min_match` (the weakest `match_strength` to suggest;
@@ -310,10 +317,10 @@ least a description match in `appendContext`, and the pinned block for the
 turn's session class in `appendSystemContext`. Each suggestion carries its exact `SKILL.md` path, and OpenClaw blocks use a
 compact format (omitting duplicate `name` when identical to `id` and fitting
 summaries to keep 3-skill blocks within 150 tokens while keeping the
-untrusted-data header and full paths). The load line tells the model to open
-the path with `read` first and fall back to `skills_read` by name (through
+untrusted-data header and full paths). The load line names the ways to load a
+skill, best first: `read` with the path, `skills_read` with the name, then
 `dispatch_action` when OpenClaw lists `skills_read` only behind its tool
-search). That still works with OpenClaw's
+search. That still works with OpenClaw's
 skill listing off (`skillsLimits.maxSkillsPromptChars: 0`). When a
 suggested skill sits where the agent's `read` cannot reach (outside the
 workspace under `tools.fs.workspaceOnly`, or anywhere in a sandbox), the
@@ -1114,7 +1121,8 @@ A threshold that fits one catalog and one kind of turn is not known to fit
 another. The [gbrain-evals gate probe](https://github.com/garrytan/gbrain-evals/tree/main/docs/benchmarks/2026-11-07-skill-ranker-offline),
 on turns written to break length-based gates (terse skill requests, long
 no-skill messages), found no threshold that removed false suggestions there
-without hiding many right ones. In ordinary use, one-word requests that match only a skill's body, and catalogs
+without hiding many right ones. The table and the probe were measured before
+`@gskills/core` 1.3.2. In ordinary use, one-word requests that match only a skill's body, and catalogs
 where many skills share the request's words, score lower and are the first
 to lose their block. Set `skills.resolver.top_gate` (or
 `per_harness.<harness>.top_gate`) to tune it, or to `0` to turn it off.
@@ -1128,9 +1136,12 @@ match was excluded or below `min_match_strength`), `weak_top_match` (the best
 skill scored below `top_gate`, or with skill vectors no skill reached the
 floor), `deduped` (every match was
 already suggested in the session), `paced` (past half the budget and the top
-match is not on a name, trigger or routing row), `budget_exhausted`, `shadow`
+match is not on a name, trigger or routing row), `domain_abstained` (the
+request is outside what the catalog's skills cover), `budget_exhausted`, `shadow`
 (the live output of a `--shadow` turn) or `error`. It is null when the block
-has a suggestion.
+has a suggestion. Skills that match by words but do not apply to the turn (a
+request to buy something, say) are left out and listed in `vetoes` with a
+`reason`.
 
 ### Exit codes and fail-open
 
@@ -1356,8 +1367,9 @@ holder is reclaimed when its lease expires.
 ### skill_resolve_timeout
 
 The turn ran past the caller's deadline. Nothing was committed. Check the
-catalog size with `gbrain skills index status`: catalogs over 200 skills get
-100 ms instead of 50 ms in every harness. A session start gets 500 ms. For OpenClaw, doctor names the
+catalog size with `gbrain skills index status`. In Claude Code, Codex and
+Hermes a turn gets 500 ms (550 ms over 200 skills) and a session start 500 ms;
+in OpenClaw and Pi a turn gets 50 ms (100 ms over 200 skills). For OpenClaw, doctor names the
 deadline that was missed and the p50, p95 and p99 turn durations, and warns
 above 5% over at least 20 turns. From the hook lane, doctor
 warns once 20% or more of at least 20 recent prompts from one harness time
@@ -1530,7 +1542,8 @@ lines do not say `owner_sender` and a verified owner sender's group turns get
 no owner-only suggestions, and before version 18 it does not record skill
 activations in `skill-activated.json`, and before version 23 it can restart its
 worker while that is still loading, which delays suggestions after a start on a
-busy machine. This happens when only the state was refreshed
+busy machine, and before version 24 the first turn after a gateway start is
+slower and may get no suggestions. This happens when only the state was refreshed
 (`--skills-index-only`, which the plugin runs on its own after a gbrain
 upgrade), or when the files are new but the gateway has not restarted since
 (doctor reads the version each logged turn ran). Rerun the `gbrain setup

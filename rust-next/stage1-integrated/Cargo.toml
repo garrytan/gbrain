@@ -2,9 +2,12 @@
 resolver = "2"
 members = [
     "crates/gbrain-contract",
+    "crates/gbrain-git",
+    "crates/gbrain-pages",
     "crates/gbrain-query",
     "crates/gbrain-records",
     "crates/gbrain-search",
+    "crates/gbrain-sources",
     "crates/gbrain-steps",
     "crates/gbrain-wal",
 ]
@@ -20,6 +23,8 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 gbrain-contract = { path = "crates/gbrain-contract" }
+gbrain-git = { path = "crates/gbrain-git" }
+gbrain-pages = { path = "crates/gbrain-pages" }
 gbrain-records = { path = "crates/gbrain-records" }
 gbrain-search = { path = "crates/gbrain-search" }
 gbrain-steps = { path = "crates/gbrain-steps" }
@@ -27,6 +32,7 @@ gbrain-wal = { path = "crates/gbrain-wal" }
 redb = "=5.0.1"
 roaring = "0.11"
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event", "process"] }
+saphyr-parser = "=0.4.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"

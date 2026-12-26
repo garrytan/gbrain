@@ -69,7 +69,7 @@ import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
 import { formatUpstreamNotice, readCheckoutUpstream, settleUpstreamAfterPull, type CheckoutUpstream } from '../../core/sync-upstream-rewrite.ts';
 import { guardAgainstOtherHostBookmark, reportRefusedPullFailure } from './other-host-guard.ts';
 
-export type PreflightOutcome = { readonly done: SyncResult } | { readonly plan: SyncPlan };
+export type PreflightOutcome = { readonly done: SyncResult; readonly connector?: true } | { readonly plan: SyncPlan };
 
 export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOpts, holds: LegacyHolds | null): Promise<PreflightOutcome> {
   const repo = await resolveSyncRepo(engine, opts);
@@ -380,7 +380,7 @@ type SyncRepo = {
 };
 
 /** Repo path, active pack, connector dispatch, repo-state recovery, git root and scope. */
-async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ done: SyncResult } | SyncRepo> {
+async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ done: SyncResult; connector?: true } | SyncRepo> {
   const company = currentCompanyBrainSync(opts.sourceId);
   // v0.41.8.0 (D9 / #1342): phase breadcrumbs. The #1342 reporter saw
   // ZERO stderr output before their sync hang, which made the bug
@@ -394,7 +394,7 @@ async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ d
   const rawRepoPath = opts.repoPath || await readSyncAnchor(engine, opts.sourceId, 'repo_path');
   if (!rawRepoPath) {
     const connector = await runConnectorSync(engine, opts, false);
-    if (connector) return { done: connector };
+    if (connector) return { done: connector, connector: true };
     const hint = opts.sourceId
       ? `Source "${opts.sourceId}" has no local_path. Run: gbrain sources add ${opts.sourceId} --path <path>`
       : `No repo path specified. Use --repo or run gbrain init with --repo first.`;
@@ -433,7 +433,7 @@ async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ d
   }
 
   const connector = await runConnectorSync(engine, opts, false);
-  if (connector) return { done: connector };
+  if (connector) return { done: connector, connector: true };
 
   assertHostRemovableVolumeReadable(repoPath, { sourceId: opts.sourceId, operation: 'sync' });
   await validateSourceRepoState(engine, opts, repoPath);

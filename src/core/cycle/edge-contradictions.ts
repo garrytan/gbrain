@@ -22,6 +22,7 @@
  * Bounded by max_subjects and the cycle budget meter (max_usd).
  */
 import { redactProviderKeys } from '../ai/key-redact.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
 import { applyRedaction, planRedaction } from '../secret-scan.ts';
 import { LINK_EXTRACTION_GENERATION_KEY } from '../line-grammar.ts';
@@ -322,6 +323,7 @@ export async function runPhaseEdgeContradictions(engine: BrainEngine, opts: Edge
     let failure = 'malformed: judge output missing or malformed';
     try { verdict = await judge({ subject: g, relationships, modelHint: model, maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS }); }
     catch (e) {
+      if (isSpendHookStop(e)) { budgetExhausted = true; break; }
       failure = judgeFailureDetail(e);
       process.stderr.write(`[edge_contradictions] judge failed for ${g.slug}: ${failure}\n`);
     }

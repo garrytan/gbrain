@@ -1,9 +1,9 @@
 //! The owner can see what the indexes still lack, and have it finished. What can't be finished is named.
 
 use gbrain_query::{Ask, Mode};
-use gbrain_query::brain::{Brain, Columns, Count, Embeddings};
+use gbrain_query::brain::{Brain, Columns, Count, Embeddings, indexed};
 use gbrain_records::access::Caller;
-use gbrain_records::rows::{Body, Change, Chunk, Origin, Page};
+use gbrain_records::rows::{Body, Change, Chunk, Fact, Origin, Page};
 use gbrain_records::store::Error;
 use gbrain_steps::name_key;
 use serde_json::{Value, json};
@@ -29,7 +29,7 @@ fn folder(name: &str) -> Folder {
 fn page(slug: &str, passages: &[&str]) -> Change {
     Change::PutPage {
         page: Page { source: "s".into(), slug: slug.into(), kind: "note".into(), title: slug.into(), revision: passages.concat(), content_hash: passages.concat(), ..Page::default() },
-        body: Body { truth: passages.join("\n\n"), timeline: String::new() },
+        body: Body { truth: passages.join("\n\n"), ..Body::default() },
         chunks: passages.iter().map(|t| Chunk { text: (*t).into(), ..Chunk::default() }).collect(),
         links: vec![],
         entries: vec![],
@@ -178,26 +178,27 @@ fn a_purge_names_the_pages_that_go_with_it_and_these_can_be_purged_by_name() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<Value>>()
     };
-    let done = json!({ "finished": true });
+    let still_in = json!(["git_history", "older_backups", "free_space"]);
     let said = purge("first");
     assert_eq!(said[0], json!({ "purged": "s/first", "deleted_for_good": ["s/second", "s/third"] }));
-    assert_eq!(said[1]["purges"], done);
-    // The deleted pages keep their text in the store until somebody purges them. The indexes don't.
-    assert_eq!(holding(&root, "quagswick"), ["records.redb"]);
+    assert_eq!(said[1]["still_in"], still_in);
+    // The answer said where it can still be. The indexes have nothing of it.
+    let in_indexes = |text: &str| holding(&root.join("search"), text);
+    assert_eq!(in_indexes("quagswick"), [""; 0]);
     assert_eq!(found(&Brain::open(&root).unwrap(), "quagswick"), [""; 0]);
     for slug in ["second", "third"] {
         let said = purge(slug);
-        assert_eq!((&said[0], &said[1]["purges"]), (&json!({ "purged": format!("s/{slug}"), "deleted_for_good": [], "were_deleted": 1 }), &done));
+        assert_eq!((&said[0], &said[1]["still_in"]), (&json!({ "purged": format!("s/{slug}"), "deleted_for_good": [], "were_deleted": 1 }), &still_in));
     }
-    // A purge by number is finished as well.
+    // A purge by number says the same.
     let brain = Brain::open(&root).unwrap();
     let number = brain.save(&page("fourth", &["quagswick lid"]), &near(1)).unwrap()["page"].clone();
     brain.flush().unwrap();
     drop(brain);
     std::fs::write(&changes, json!({ "change": { "PurgePage": { "page": number } } }).to_string()).unwrap();
     let out = Command::new(PROGRAM).arg("load").arg(&root).arg("--changes").arg(&changes).arg("--vectors").arg(&vectors).output().unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["purges"], done);
-    assert_eq!(holding(&root, "quagswick"), [""; 0]);
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["still_in"], still_in);
+    assert_eq!(in_indexes("quagswick"), [""; 0]);
     // A purge that finds nothing says so, or somebody believes that the text is gone.
     let brain = Brain::open(&root).unwrap();
     let words = |text: &str| json!({ "source": "s", "subject": "lid", "text": text });
@@ -217,10 +218,14 @@ fn a_purge_names_the_pages_that_go_with_it_and_these_can_be_purged_by_name() {
         let out = Command::new(PROGRAM).arg("load").arg(&root).arg("--changes").arg(&changes).arg("--vectors").arg(&vectors).output().unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success() == why.is_empty() && said.contains(why), "{line}: {said}");
-        assert_eq!(holding(&root, "lid is blue").is_empty(), why.is_empty(), "{line}");
     }
     assert_eq!(serde_json::to_value(Brain::open(&root).unwrap().waiting().unwrap()).unwrap()["unfinished"], 0, "a page with a number like the one that isn't there stays whole");
-    assert_eq!(holding(&root, "quagswick"), [""; 0]);
+    let brain = Brain::open(&root).unwrap();
+    assert_eq!(found(&brain, "quagswick"), [""; 0]);
+    let now = brain.records.0.store.snapshot().unwrap();
+    let mut facts = Vec::new();
+    now.unchecked().scan::<Fact>((0, 0), None, |_, _, f| { facts.push(f.text); Ok(true) }).unwrap();
+    assert_eq!(facts, [""; 0]);
 }
 
 #[test]
@@ -313,4 +318,49 @@ fn a_page_that_is_never_embedded_is_found_by_its_words_and_lacks_nothing() {
     brain.save(&page("notes/mine", &["a robot arm"]), &[].into()).unwrap();
     assert_eq!(answer().degraded[0].reason, "embeddings_missing");
     assert!(brain.finish().is_err());
+}
+
+/// The same pages have other numbers then, and their embeddings were paid for.
+#[test]
+fn a_store_that_is_made_again_keeps_the_embeddings() {
+    let dir = folder("made-again");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let root = dir.0.join("brain");
+    let brain = Brain::create(&root, &[("m".into(), 2)].into()).unwrap();
+    brain.save(&page("one", &["a red kettle", "and its lid"]), &[("m".into(), vec![(0, vec![1.0, 0.0]), (1, vec![0.0, 1.0])])].into()).unwrap();
+    brain.flush().unwrap();
+    let of = brain.records.of();
+    drop(brain);
+    let other = gbrain_search::Of { made: of.made ^ 1, ..of };
+    drop(gbrain_search::Indexes::open(&root.join("search"), other, &[("m", 2)]).unwrap());
+    let left = Brain::open(&root).unwrap().waiting().unwrap();
+    assert_eq!((left.unfinished, &left.vectors["m"]), (0, &count(2, 2)));
+}
+
+/// The words are on the disk already, and the vectors are still those of the store before.
+#[test]
+fn a_crash_while_the_embeddings_are_taken_over_loses_none() {
+    let dir = folder("made-again-crash");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let root = dir.0.join("brain");
+    let brain = Brain::create(&root, &[("m".into(), 2)].into()).unwrap();
+    let chunks = ["a red kettle", "and its lid"];
+    let saved = brain.save(&page("one", &chunks), &[("m".into(), vec![(0, vec![1.0, 0.0]), (1, vec![0.0, 1.0])])].into()).unwrap();
+    brain.flush().unwrap();
+    let number = saved["page"].as_u64().unwrap();
+    let row = brain.records.now().unwrap().page(number).unwrap().unwrap();
+    let of = brain.records.of();
+    drop(brain);
+    let other = gbrain_search::Of { made: of.made ^ 1, ..of };
+    drop(gbrain_search::Indexes::open(&root.join("search"), other, &[("m", 2)]).unwrap());
+    let cut = gbrain_search::Indexes::open(&root.join("search"), of, &[("m", 2)]).unwrap();
+    let text = indexed(&row.title, chunks.iter().copied());
+    let text: Vec<(u32, &str)> = text.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    cut.put_text(number as u32, row.text_lsn, &text).unwrap();
+    cut.text().flush().unwrap();
+    drop(cut);
+    for _ in 0..2 {
+        let left = Brain::open(&root).unwrap().waiting().unwrap();
+        assert_eq!((left.unfinished, &left.vectors["m"]), (0, &count(2, 2)));
+    }
 }

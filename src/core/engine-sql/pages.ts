@@ -522,7 +522,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
     const typeCondition = filters?.type ? sqlFragment`AND p.type = ${filters.type}` : sqlFragment``;
     const tagJoin = filters?.tag ? sqlFragment`JOIN tags t ON t.page_id = p.id` : sqlFragment``;
     const tagCondition = filters?.tag ? sqlFragment`AND t.tag = ${filters.tag}` : sqlFragment``;
-    // v0.45.7 keyset (updated_at, slug) supersedes updated_after when set.
+    // v0.45.7 keyset (updated_at, slug[, source_id]) supersedes updated_after when set.
     const keyset = filters?.updatedAfterKeyset;
     const updatedCondition = keyset
       // Exact only when the cursor carries the column's microseconds: callers
@@ -532,7 +532,9 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       // postgres.js driver, which serializes strings through a JS Date and
       // truncates the cursor to milliseconds (re-selecting the whole
       // millisecond; a >limit cluster inside one millisecond never drains).
-      ? sqlFragment`AND (p.updated_at > ${keyset.updatedAt}::text::timestamptz OR (p.updated_at = ${keyset.updatedAt}::text::timestamptz AND p.slug > ${keyset.slug}))`
+      ? sqlFragment`AND (p.updated_at > ${keyset.updatedAt}::text::timestamptz OR (p.updated_at = ${keyset.updatedAt}::text::timestamptz AND ${keyset.sourceId === undefined
+        ? sqlFragment`p.slug > ${keyset.slug}`
+        : sqlFragment`(p.slug, p.source_id) > (${keyset.slug}::text, ${keyset.sourceId}::text)`}))`
       : updatedAfter
         ? sqlFragment`AND p.updated_at > ${updatedAfter}::text::timestamptz`
         : sqlFragment``;
@@ -843,7 +845,7 @@ export async function resolveSlugs(
       SELECT slug, similarity(title, ${partial}) AS sim
       FROM pages
       WHERE deleted_at IS NULL AND ${visible} AND (title % ${partial} OR slug ILIKE ${'%' + partial + '%'})${scopeFragment}${privacy}
-      ORDER BY sim DESC
+      ORDER BY sim DESC, slug COLLATE "C", source_id COLLATE "C"
       LIMIT 5
     `);
     return fuzzy.rows.map((r) => r.slug);
@@ -1352,13 +1354,14 @@ export async function bumpPageRetrievals(exec: SqlExecutor, pageIds: number[]): 
 }
 
 /**
- * Record where a live page's file lives: set `source_path` and, when `sourceUri` is given and the page has none or
- * differs, `source_uri`. A page already holding both writes nothing (a zero-row UPDATE would still fire the
+ * Record where a live page's file lives: set `source_path`, clear the reason it had none (as `putPage` does) and, when
+ * `sourceUri` is given and the page has none or differs, `source_uri`. A page already holding both writes nothing (a zero-row UPDATE would still fire the
  * generation-clock trigger). The caller holds the origin claim (`assertOriginUnclaimed`) in the same transaction.
  */
 export async function refreshPageOrigin(exec: SqlExecutor, slug: string, opts: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void> {
   // origin-guard-ok: the caller (import-file refreshSourcePath) runs assertOriginUnclaimed in the same savepoint
-  await exec.executeRaw(`UPDATE pages SET source_path = $1, source_uri = COALESCE($4::text, source_uri) WHERE source_id = $2 AND slug = $3
-        AND deleted_at IS NULL AND (source_path IS DISTINCT FROM $1 OR source_uri IS DISTINCT FROM COALESCE($4::text, source_uri))`,
+  await exec.executeRaw(`UPDATE pages SET source_path = $1, source_uri = COALESCE($4::text, source_uri),
+        database_only_reason = CASE WHEN database_only_reason IN ('detached', 'origin_twin', 'mirror_read_only') THEN NULL ELSE database_only_reason END
+        WHERE source_id = $2 AND slug = $3 AND deleted_at IS NULL AND (source_path IS DISTINCT FROM $1 OR source_uri IS DISTINCT FROM COALESCE($4::text, source_uri))`,
   [opts.sourcePath, opts.sourceId, slug, opts.sourceUri ?? null]);
 }

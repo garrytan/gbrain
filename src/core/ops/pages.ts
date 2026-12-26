@@ -42,7 +42,7 @@ import { withIgnoredPrivacyLabelNotice } from '../search/ignored-privacy-labels.
 import { withImplicitPlacement } from '../access/implicit-placement.ts';
 import { CAPTURE_DESCRIPTION } from '../operations-descriptions.ts';
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
-import { namingKeptCopies } from './kept-copies-hint.ts';
+import { namingFileInTheWay, namingKeptCopies } from './kept-copies-hint.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { normalizeSlug } from '../utils.ts';
 import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
@@ -457,9 +457,12 @@ const delete_page: Operation = {
         enforceClientSlugFence(ctx, p.slug, 'delete_page');
         enforceSubagentSlugFence(ctx, p.slug, 'delete_page');
       }
-      return p.purge === true && typeof p.slug === 'string' ? (await import('../belief/purge-gate.ts')).previewPagePurge(ctx.engine, sourceId, p.slug) : { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug };
+      return p.purge === true && typeof p.slug === 'string' ? (await import('../belief/purge-gate.ts')).previewPagePurge(ctx.engine, sourceId, p.slug) : { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug, source_id: sourceId };
     }
-    if (p.purge === true) delete p.force; // a purge names the revision that was shown (belief/purge-gate.ts)
+    if (p.purge === true) { // a purge names the revision that was shown (belief/purge-gate.ts)
+      delete p.force;
+      if (p.expected_revision !== undefined) p.expected_revision = await (await import('../belief/purge-gate.ts')).shownPurgeRevision(ctx.engine, sourceId, p);
+    }
     if (typeof p.slug === 'string') await (await import('../household/placement.ts')).householdDeleteAdmission(ctx.engine, sourceId, normalizeSlug(p.slug), ctx.remote, callerIsOwner());
     return (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId).catch(error => { throw namingKeptCopies(ctx, p, error); });
   },
@@ -490,7 +493,8 @@ const restore_page: Operation = {
       }
       return { dry_run: true, action: 'restore_page', slug: p.slug };
     }
-    return submitPageMutation(ctx, { operation: 'restore_page', params: p, includeDanglingLinks: true }).catch(error => { throw namingKeptCopies(ctx, p, error); });
+    return submitPageMutation(ctx, { operation: 'restore_page', params: p, includeDanglingLinks: true })
+      .catch(async error => { throw await namingFileInTheWay(ctx, sourceId, String(p.slug), namingKeptCopies(ctx, p, error), `gbrain restore ${String(p.slug)} --source-id ${sourceId}`); });
   },
   cliHints: { name: 'restore', positional: ['slug'] },
 };
@@ -544,6 +548,7 @@ const capture: Operation = {
     local_file: { type: 'string', description: 'Local CLI only.', required: false, fullSurfaceOnly: true },
     slug: { type: 'string', required: false, description: 'Default inbox/<date>-<hash>.' },
     type: { type: 'string', required: false, description: 'Page type (default note).' },
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
   },
   scope: 'write',
   mutating: true,

@@ -10,7 +10,7 @@
 import { ownerOnlyTakeSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { DerivationRef } from '../facts/derivation-inputs.ts';
-import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
+import { readFromPageAloneSql } from '../facts/gone-page-facts.ts';
 import { rowSecurityTables } from '../repair/slug-spelling-guards.ts';
 import { folderRestrictedSql, originAllowedSql, privacyAliasSql, privacyPartSql } from '../search/private-visibility.ts';
 import { ContentHashStream } from '../page-body/content-hash-stream.ts';
@@ -21,14 +21,18 @@ import { opError } from '../ops/contract.ts';
 import { CREATED_SQL } from '../engine-sql/facts-purge.ts';
 import { addsNoText } from './kept-claims.ts';
 import { withStoredAttribution, withTrustBackfill, withTrustPromotion } from './context.ts';
-import { followRename, keptOfPagesSql, OTHER_PAGES, readMovedOn } from './moved-on.ts';
+import { gateInput, loadWriteGateConfig } from '../trust/gate-outcomes.ts';
+import { storedTrustTier } from '../trust/tier.ts';
+import { recordWriteGateReceipt } from '../write-gate-store.ts';
+import { assessFactForGate, type GateFactRow } from '../write-gate.ts';
+import { followRename, keptAnywhereSql, keptOfPagesSql, OTHER_PAGES, readMovedOn } from './moved-on.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
 
 /** Copies the owner can still be told about: `restored_at` is set once the page came back from this one. */
 export interface KeptPage { id: number; source_id: string; slug: string; page_id: number; deleted_at: string; kept_at: string; closed: boolean; limited: boolean; restored_at: string | null }
 
-const PAGE_FACTS = `(t.source_markdown_slug = k.slug OR ${extractedFromPageSql('t', 'k.slug')})`;
+const PAGE_FACTS = `(t.source_markdown_slug = k.slug OR ${readFromPageAloneSql('t', 'k.slug')})`;
 
 /** Those pages as source/slug: ids change when the brain moves to another engine. */
 const named = (tbl: string) => `jsonb_build_object('named', jsonb_build_object(${OTHER_PAGES[tbl]!.map(column => `'${column}', (SELECT n.source_id || '/' || n.slug FROM pages n WHERE n.id = t.${column})`).join(', ')}))`;
@@ -66,7 +70,7 @@ const COPIED: ReadonlyArray<readonly [tbl: string, data: string, from: string]> 
 ];
 
 /** Something other than the page's own labels keeps readers from it: a folder rule, its origins, an owner-only source, or an ordered purge that hid it. */
-const LIMITED_SQL = `(${folderRestrictedSql('p')} OR NOT ${originAllowedSql('p')} OR gbrain_owner_only_lineage_strict('pages', p.id)
+export const LIMITED_SQL = `(${folderRestrictedSql('p')} OR NOT ${originAllowedSql('p')} OR gbrain_owner_only_lineage_strict('pages', p.id)
   OR EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'pages' AND n.derived_id = p.id::text))`;
 
 /**
@@ -129,7 +133,7 @@ const copyKeySql = (k: string) => `(${k}.source_id || '/' || ${k}.slug || ' ' ||
  */
 export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: readonly string[]; pageIds?: readonly number[]; ids?: readonly number[]; rowsOf?: { slugs: readonly string[]; pageIds: readonly number[] } }): Promise<{ copies: number; rows: number; blobs: string[]; dropped: string[]; cut: string[] }> {
   const slugs = which.slugs ?? [], pageIds = which.pageIds ?? [];
-  const dropped = await tx.executeRaw<{ id: number; key: string }>(`SELECT k.id, ${copyKeySql('k')} AS key FROM kept_pages k WHERE k.source_id = $1 AND (${keptOfPagesSql('k', '$2::text[]', '$3::bigint[]')} OR k.id = ANY($4::bigint[])) FOR UPDATE`,
+  const dropped = await tx.executeRaw<{ id: number; key: string }>(`SELECT k.id, ${copyKeySql('k')} AS key FROM kept_pages k WHERE ${keptAnywhereSql('k', '$1', '$2::text[]', '$3::bigint[]')} OR k.id = ANY($4::bigint[]) FOR UPDATE`,
     [sourceId, [...slugs], [...pageIds], [...which.ids ?? []]]), gone = dropped.map(row => Number(row.id));
   const blobs = !gone.length ? [] : (await tx.executeRaw<{ path: string }>(`SELECT DISTINCT r.data->>'storage_path' AS path FROM kept_page_rows r WHERE r.kept_id = ANY($1::bigint[]) AND r.tbl = 'files'
     AND r.data->>'storage_path' <> '' AND NOT EXISTS (SELECT 1 FROM files f WHERE f.storage_path = r.data->>'storage_path')
@@ -159,7 +163,7 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
       COALESCE(p.page_id <> 0 AND p.first_id = $5::bigint AND ${dated}, false) AS maybe,
       COALESCE(CASE WHEN $5::bigint IS NULL THEN p.slug = $4 AND p.hash = ANY($7::text[]) ELSE p.page_id = $5::bigint END AND ${dated}, false) OR p.page_id <> 0 AND (COALESCE(p.page_id = $9::bigint, false) ${lifetime}) AS mine
     FROM (SELECT k.*, (r.data->>'id')::bigint AS first_id, (r.data->>'created_at')::timestamptz AS created_at, (r.data->>'updated_at')::timestamptz AS updated, COALESCE(r.data->>'content_hash', '') AS hash
-      FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = 'pages' WHERE k.source_id = $1) p`,
+      FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = 'pages' WHERE k.source_id = $1 OR ${copyKeySql('k')} = ANY($2::text[])) p`,
   [sourceId, [...purge.copies], then, purge.slug, purge.pageId ?? null, purge.created ?? null, [...purge.hashes], purge.existedBy, purge.restoredId ?? null, ...purge.lifetimes ? [purge.lifetimes] : []])).map(copy => ({ ...copy, id: Number(copy.id), page_id: Number(copy.page_id) }));
   const known = copies.filter(copy => copy.listed || copy.there && (copy.mine || copy.slug === purge.slug) || copy.mine && copy.stated), gone = [...known], edited: typeof copies = [];
   // In a restored brain another page can have the purged page's number; the rows with that number are its own then.
@@ -264,6 +268,33 @@ async function putPageRows(tx: Sql, keptId: number, tbl: 'takes' | 'timeline_ent
   }
 }
 
+/**
+ * Puts the facts filed in the page's text back with the tier and history they had; restore_page finds them by row number, as
+ * it does within the 72 hours. The write gate's mark on a fact that reads like an instruction isn't in the copy, so it is made
+ * again. Ended facts left at `slug` by a page that is gone give up their row numbers first, or they would keep these out.
+ */
+async function putPageFacts(tx: BrainEngine, keptId: number, sourceId: string, slug: string): Promise<void> {
+  await tx.executeRaw('UPDATE facts SET row_num = NULL WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NOT NULL', [sourceId, slug]);
+  const back = await putRows(tx, keptId, 'facts', { source_markdown_slug: slug }, { omit: ['id', 'superseded_by', 'consolidated_at', 'consolidated_into', 'embedded_at', 'embedding_model', 'embedded_text_hash'],
+    data: `k.data || $2::text::jsonb || CASE WHEN k.data->>'entity_slug' = k.data->>'source_markdown_slug' THEN jsonb_build_object('entity_slug', $2::text::jsonb->>'source_markdown_slug') ELSE '{}'::jsonb END`,
+    where: `k.data->>'row_num' IS NOT NULL AND k.data->>'expired_at' IS NULL`, returning: `jsonb_build_object('id', id, 'fact', fact, 'context', context, 'source', source, 'tier', trust_tier)` });
+  if (!back.length) return;
+  const cfg = await loadWriteGateConfig(tx);
+  for (const { id, tier, ...fact } of back as Array<GateFactRow & { id: number; tier: string }>) {
+    const assessment = assessFactForGate(fact, gateInput({ tier: storedTrustTier(tier), origin: null }, null), cfg);
+    if (assessment.verdict !== 'allow') await recordWriteGateReceipt(tx, { targetTable: 'facts', targetId: id, sourceId, assessment: { ...assessment, verdict: 'flag' } });
+  }
+}
+
+/**
+ * Whether the deleted page `pageId` was just put back from a copy, is too long to be read whole and has a facts table: a row
+ * there may have no fact row that says who wrote it, so its restore can't keep the page at the owner's tier.
+ */
+export async function longPageFromCopyWithFacts(tx: Sql, pageId: number): Promise<boolean> {
+  return (await tx.executeRaw(`SELECT 1 FROM kept_pages k JOIN pages p ON p.id = k.page_id AND p.deleted_at = k.restored_at
+    WHERE k.page_id = $1 AND EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.page_id = p.id AND m.staging_id IS NULL AND m.gen_to IS NULL AND m.facts_slots <> '[]'::jsonb) LIMIT 1`, [pageId])).length > 0;
+}
+
 /** Why the copy can't come back at `slug`, checked before anything is submitted and again under the page's lock. */
 export async function assertKeptName(engine: Sql, sourceId: string, slug: string): Promise<void> {
   const [there] = await engine.executeRaw<{ deleted: boolean }>('SELECT deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
@@ -315,6 +346,7 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
     await putRows(tx, keptId, 'tags', page, { omit: ['id'] });
     await putPageRows(tx, keptId, 'takes', was);
     await putPageRows(tx, keptId, 'timeline_entries', was);
+    await putPageFacts(tx, keptId, kept.source_id, slug);
   })));
   await putRows(tx, keptId, 'raw_data', page, { omit: ['id'] });
   await putRows(tx, keptId, 'page_label_guards', page);

@@ -40,6 +40,7 @@ const PLAIN: Record<string, string> = {
   'src/core/engine-sql/identity-decisions.ts listRestrictedIdentityMembers privatePagesFilterFragment': 'write-side: which duplicate-decision members may be written into the home repository, judged as world; local dedupe only',
   'src/core/engine-sql/facts-purge.ts readHeldRowVisibility privatePagesFilterFragment': 'write-side: whether the target page is world (the held-fact move plan read)',
   'src/core/facts/held-fact-move.ts planHeldMoves privatePagesFilterFragment': 'write-side: whether the target page is world',
+  'src/core/facts/owned-facts.ts openToAll privatePagesFilterFragment': 'write-side: whether a purge may keep a public fact read from the page, judged as world under withoutCallerAccess; it returns no page to a caller',
   'src/core/facts/slot-tagging.ts tagSlots privatePagesFilterFragment': 'write-side: whether the entity page is world-readable under withoutCallerAccess, so a world fact is not tagged against a private page',
   'src/core/link-relationships.ts refreshRelationships privatePagesFilterFragment': 'write-side: records whether a link origin is public',
   'src/core/link-single-value.ts openOriginsSql privatePagesFilterFragment': 'write-side: whether a relationship may be ended on a page others read, under withoutCallerAccess; never a remote read',
@@ -50,8 +51,10 @@ const PLAIN: Record<string, string> = {
   'src/core/schema-pack/page-conversion.ts storedPageSql privatePagesFilterFragment': 'maintenance: the unify-types job keeps a page that is not world-readable, judged as world under withoutCallerAccess, and reports only how many',
   'src/core/persistence/origin-twins.ts readOriginClaimants privatePagesFilterFragment': 'maintenance: classifies twin pages as private',
   'src/core/persistence/rows-behind.ts scanRowsBehind privatePagesFilterFragment': 'maintenance: lineage privacy of rows behind the projection',
+  'src/core/persistence/page-move-rows.ts rehomeRows privatePagesFilterFragment': 'write-side: picks the hidden pages whose facts turn private before a move; it returns no rows to a caller',
   'src/core/published-works/linker.ts loadLinkableEntities privatePagesFilterFragment': 'write-side: filters candidate link targets for public catalog Markdown to world-visible pages only',
   'src/core/published-works/linker.ts validateOwnerSlug privatePagesFilterFragment': 'write-side: validates that the configured catalog owner entity is world-visible before writing catalog frontmatter',
+  'src/core/persistence/context-facts.ts mayClose privatePagesFilterFragment': 'write-side: picks the private pages whose facts keep the owner-only setting; it returns no rows to a caller',
   'src/core/published-works/sync.ts findExistingUrlCollision privatePagesFilterFragment': 'write-side: detects public URL collisions and validates stored alias targets before emitting catalog related links',
   'src/core/published-works/works-ops.ts worksAdopt privatePagesFilterFragment': 'write-side: verifies the adoption target page is world-visible before copying metadata into a public catalog entry',
 };

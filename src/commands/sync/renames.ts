@@ -3,6 +3,7 @@
  * renames with an observed fallback to add + reconcile (#3056), guarded by
  * the tracked-file liveness index (#3583) and `<rename:…>` sentinels.
  */
+import { carryContextFacts } from '../../core/persistence/context-facts.ts';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { softDeleteSyncPages } from '../../core/company-brain/profile.ts';
@@ -11,6 +12,7 @@ import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import { importFile, isImageFilePath as isImageImportPath, importImageFile } from '../../core/import-file.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
+import { renewSlugAlias } from '../../core/engine-sql/links-fence-targets.ts';
 import { movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
@@ -315,7 +317,7 @@ async function applyRename(
       // through importFile threw UTF-8 errors). Same gate as import.ts.
       const result = isImageImportPath(to) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId })
-        : await importFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) });
+        : await importFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), beforeCommit: run.owed?.record });
       importResult = result;
       noteTypeWarning(run, result.type_warning);
       noteScreenedImport(holds, to, result);
@@ -385,6 +387,8 @@ export async function carryRenameIdentity(engine: BrainEngine, sourceId: string,
   const publication = await maintenanceTransaction(engine, async tx => {
     await tx.lockPageKeys([{ sourceId, slug: staleSlug }, { sourceId, slug: newSlug }]);
     return recordFallbackRename(tx, { sourceId, staleSlug, newSlug, fromPageId: Number(from.id), toPageId: Number(to.id) }, async () => {
+      await carryContextFacts(tx, sourceId, staleSlug, newSlug);
+      await renewSlugAlias(tx, sourceId, staleSlug);
       await recordRenameAlias(tx, sourceId, staleSlug, newSlug);
       await moveSlugBindings(tx, sourceId, staleSlug, newSlug);
       await movePageIdReferences(tx, Number(from.id), Number(to.id));

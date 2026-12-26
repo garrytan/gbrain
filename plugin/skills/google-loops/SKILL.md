@@ -29,6 +29,8 @@ writes_pages: false
 when_to_use: "Use when the user asks: \"connect gmail\", \"connect google\", \"connect calendar\", \"connect contacts\", \"who is waiting on me\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Google Loops — Setup and Daily Operation
 
 The connector ingests Gmail threads, calendar events, and contacts into the

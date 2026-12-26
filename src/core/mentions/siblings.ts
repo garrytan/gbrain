@@ -136,32 +136,44 @@ export async function siblingCanonical(engine: BrainEngine, sourceId: string, sl
  * its identity siblings, the slug of its title subject (what a fact saved
  * by name got before its siblings resolved) and its bare basename
  * (`companies/acme-example` -> `acme-example`, what a fact saved before the
- * page existed got, #4828) when no other page claims that basename, and the
- * page's old slugs no other page ever had (#13121; none for a page the caller may not read). The
+ * page existed got, #4828) when no other page claims that basename, plus the
+ * page's own file name (`acme-example.md`, GST-7207), the page's old slugs no
+ * other page ever had (#13121; none for a page the caller may not read) and, with `named`, what
+ * a save of the name the reader was asked for picks (entities/name-key.ts savedNameSlugs). The
  * entity card and recall read all of them, so a saved fact shows up whichever
  * sibling a reader asks for.
  */
-export async function factEntitySlugs(engine: BrainEngine, sourceId: string, slug: string, opts: { excludePrivate?: boolean; beforeDate?: string; beforeDateInclusive?: boolean } = {}): Promise<string[]> {
+export async function factEntitySlugs(engine: BrainEngine, sourceId: string, slug: string, opts: { excludePrivate?: boolean; beforeDate?: string; beforeDateInclusive?: boolean; named?: string | null } = {}): Promise<string[]> {
+  const { nameKey, namedKeys, savedNameSlugs } = await import('../entities/name-key.ts');
+  const { named: name, ...unnamed } = opts;
+  const named: string[] = [];
+  for (const other of await savedNameSlugs(engine, sourceId, name, { excludePrivate: opts.excludePrivate ?? true })) {
+    named.push(...(other === slug || namedKeys(name).includes(other) ? [other] : await factEntitySlugs(engine, sourceId, other, unnamed)));
+  }
+  const { privatePagesFilterForCaller } = await import('../search/private-visibility.ts');
   const pageParams: unknown[] = [sourceId, slug];
   const cutoffSql = opts.beforeDate
     ? (pageParams.push(opts.beforeDate), ` AND COALESCE(effective_date, updated_at, created_at) ${opts.beforeDateInclusive ? '<=' : '<'} $${pageParams.length}::text::timestamptz`)
     : '';
   const [page] = !opts.beforeDate && lacksRawSql(engine)
     ? []
-    : await engine.executeRaw<{ title: string | null }>(
-      `SELECT title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL${cutoffSql}`, pageParams).catch((err) => { // silent-read-ok: fallback to slug-only facts if title probe fails
+    : await engine.executeRaw<{ title: string | null; readable?: boolean }>(
+      `SELECT title, ${opts.excludePrivate ?? true ? privatePagesFilterForCaller('pages') : 'TRUE'} AS readable FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL${cutoffSql}`, pageParams).catch((err) => { // silent-read-ok: fallback to slug-only facts if title probe fails
       if (opts.beforeDate) rethrowCapabilityRefusal(err);
-      return [] as Array<{ title: string | null }>;
+      return [] as Array<{ title: string | null; readable?: boolean }>;
     });
   const cutoff = opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : undefined;
   const folded = await unheldFoldedSlug(engine, sourceId, slug, cutoff);
-  if (!page) return folded ? [slug, folded] : [slug];
+  if (!page) return [...new Set([slug, ...(folded ? [folded] : []), ...named])];
   const siblings = await readIdentitySiblings(engine, sourceId, { slug, title: page.title }, { excludePrivate: opts.excludePrivate ?? true, ...cutoff });
   const { slugify } = await import('../entities/resolve.ts');
   const subject = slugify(titleName(page.title ?? ''));
+  const dir = slug.slice(0, slug.lastIndexOf('/') + 1);
+  // GST-7207: only a page the caller can read adds the keys of its title and of its own file.
+  const titleKeys = !page.readable ? [] : namedKeys(titleName(page.title ?? '')).flatMap(key => dir ? [key, dir + key] : [key]);
   const basename = await unclaimedBasename(engine, sourceId, slug, cutoff);
   const oldSlugs = lacksRawSql(engine) ? [] : await readOldSlugs(engine, sourceId, slug, opts.excludePrivate ?? true);
-  return [...new Set([slug, ...siblings.pages.map(p => p.slug), ...(subject && subject !== slug ? [subject] : []), ...(basename ? [basename] : []), ...(folded ? [folded] : []), ...oldSlugs])];
+  return [...new Set([slug, ...siblings.pages.map(p => p.slug), ...(subject && subject !== slug ? [subject] : []), ...(basename ? [basename, ...(page.readable ? fileKeys(basename, nameKey) : [])] : []), ...(folded ? [folded] : []), ...oldSlugs, ...titleKeys, ...named])];
 }
 
 /**
@@ -190,6 +202,10 @@ async function unheldFoldedSlug(engine: BrainEngine, sourceId: string, slug: str
     return null;
   }
 }
+
+/** The keys facts about the page's own file were saved under. A one-word file name is left out: `CLAUDE.md` is not a person called Claude (#13278). */
+const fileKeys = (basename: string, nameKey: (raw: string) => string | null) =>
+  basename.includes('-') ? ['.md', '.mdx'].map(extension => basename + extension).filter(file => nameKey(file) === file) : [];
 
 /** The page's bare basename, when its directory is in NAME_KEY_PAGE_DIRS and no page sits at it or at the same basename under another name-key directory. */
 async function unclaimedBasename(engine: BrainEngine, sourceId: string, slug: string, cutoff?: { beforeDate?: string; beforeDateInclusive?: boolean }): Promise<string | null> {

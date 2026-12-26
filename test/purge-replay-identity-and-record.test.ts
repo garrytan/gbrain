@@ -580,7 +580,7 @@ describe('the purge record on disk', () => {
         expect({ exit: status.status, work: work(answer), waiting: answer.waiting }).toEqual({ exit: 10, work: 2, waiting: { pages: ['people/alice-example'], git: true, worker: false } });
         expect(answer.message).toContain('The fact is deleted from the database. Until queued work has run, it can still be read in the file of people/alice-example. The last commit of the page folder still has it in people/alice-example.md, until the change is committed.');
       }
-      const said = cli(['forget', '--purge', '--status', '--request-id', queued.request_id]).stdout, printed = /No running gbrain process does the queued work\. To finish it, run (gbrain [^\n]*--continue)\./.exec(said)?.[1];
+      const said = cli(['forget', '--purge', '--status', '--request-id', queued.request_id]).stdout, printed = /No running gbrain process does the queued work\. To finish it, run (gbrain [^\n]*)\./.exec(said)?.[1];
       expect({ printed: !!printed, said: printed ? '' : said }).toEqual({ printed: true, said: '' });
       const finished = cli(printed!.split(' ').slice(1));
       expect({ exit: finished.status, said: finished.status === 19 ? '' : `${finished.stdout}${finished.stderr}` }).toEqual({ exit: 19, said: '' });

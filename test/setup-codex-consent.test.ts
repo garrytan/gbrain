@@ -10,18 +10,26 @@ const { box, cleanup } = createSetupFixture();
 afterAll(cleanup);
 
 describe('gbrain setup codex: consent and flags', () => {
-  test('provider keys present + capture declined + existing opt-outs: no capture hook, no provider traffic, keyless brain', async () => {
+  const startRecorder = async () => {
     const seen: string[] = [];
     const recorder: Server = createServer((sock) => {
       sock.once('data', (d) => { seen.push(d.toString('utf8').split('\r\n')[0] ?? ''); sock.destroy(); });
     });
     await new Promise<void>((ok) => recorder.listen(0, '127.0.0.1', ok));
     const port = (recorder.address() as { port: number }).port;
-    const providerEnv = {
-      OPENAI_API_KEY: 'sk-test-setup', ANTHROPIC_API_KEY: 'sk-ant-test-setup', VOYAGE_API_KEY: 'pa-test-setup', GEMINI_API_KEY: 'gm-test-setup',
-      HTTPS_PROXY: `http://127.0.0.1:${port}`, HTTP_PROXY: `http://127.0.0.1:${port}`, https_proxy: `http://127.0.0.1:${port}`, http_proxy: `http://127.0.0.1:${port}`,
-      OPENAI_BASE_URL: `http://127.0.0.1:${port}/v1`, ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
+    return {
+      seen,
+      recorder,
+      providerEnv: {
+        OPENAI_API_KEY: 'sk-test-setup', ANTHROPIC_API_KEY: 'sk-ant-test-setup', VOYAGE_API_KEY: 'pa-test-setup', GEMINI_API_KEY: 'gm-test-setup',
+        HTTPS_PROXY: `http://127.0.0.1:${port}`, HTTP_PROXY: `http://127.0.0.1:${port}`, https_proxy: `http://127.0.0.1:${port}`, http_proxy: `http://127.0.0.1:${port}`,
+        OPENAI_BASE_URL: `http://127.0.0.1:${port}/v1`, ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
+      },
     };
+  };
+
+  test('provider keys present + capture declined: no capture hook, no provider traffic, keyless brain', async () => {
+    const { seen, recorder, providerEnv } = await startRecorder();
     try {
       const fresh = box();
       const r = await setup(fresh, ['codex', '--no-capture', '--json'], providerEnv);
@@ -31,7 +39,16 @@ describe('gbrain setup codex: consent and flags', () => {
       expect(readJson(join(fresh.gbrainHome, '.gbrain', 'config.json')).embedding_disabled).toBe(true);
       expect(groups(fresh, 'SessionEnd')).toEqual([]);
       expect(trustKeys(fresh).some((k) => k.includes(':session_end:'))).toBe(false);
+      expect(seen.filter((l) => /openai|anthropic|voyage|googleapis|\/v1\//i.test(l))).toEqual([]);
+      expect(existsSync(join(fresh.gbrainHome, '.gbrain', 'corpus'))).toBe(false);
+    } finally {
+      recorder.close();
+    }
+  });
 
+  test('existing memory.auto_writeback opt-out declines --capture', async () => {
+    const { seen, recorder, providerEnv } = await startRecorder();
+    try {
       const optedOut = box();
       expect((await runCli(['init', '--pglite', '--no-embedding'], { home: optedOut.home })).exitCode).toBe(0);
       const cfgPath = join(optedOut.gbrainHome, '.gbrain', 'config.json');
@@ -41,7 +58,16 @@ describe('gbrain setup codex: consent and flags', () => {
       expect(o.doc.consent.capture).toMatchObject({ value: 'declined', source: 'opt_out' });
       expect(o.doc.notes.join(' ')).toContain('--capture ignored');
       expect(Object.keys(readJson(hooksJson(optedOut)).hooks).sort()).toEqual(['SessionStart', 'UserPromptSubmit']);
+      expect(seen.filter((l) => /openai|anthropic|voyage|googleapis|\/v1\//i.test(l))).toEqual([]);
+      expect(existsSync(join(optedOut.gbrainHome, '.gbrain', 'corpus'))).toBe(false);
+    } finally {
+      recorder.close();
+    }
+  });
 
+  test('GBRAIN_HOOKS=0 opts out of hooks with keyless brain', async () => {
+    const { seen, recorder, providerEnv } = await startRecorder();
+    try {
       const hooksOff = box();
       const k = await setup(hooksOff, ['codex', '--capture', '--json'], { ...providerEnv, GBRAIN_HOOKS: '0' });
       expect(k.exitCode).toBe(0);
@@ -49,9 +75,8 @@ describe('gbrain setup codex: consent and flags', () => {
       expect(existsSync(hooksJson(hooksOff))).toBe(false);
       expect(trustKeys(hooksOff)).toEqual([]);
       expect(k.doc.states).toEqual(['configured', 'connection-verified', 'native-pending']);
-
       expect(seen.filter((l) => /openai|anthropic|voyage|googleapis|\/v1\//i.test(l))).toEqual([]);
-      for (const b of [fresh, optedOut, hooksOff]) expect(existsSync(join(b.gbrainHome, '.gbrain', 'corpus'))).toBe(false);
+      expect(existsSync(join(hooksOff.gbrainHome, '.gbrain', 'corpus'))).toBe(false);
     } finally {
       recorder.close();
     }

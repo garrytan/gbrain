@@ -194,9 +194,9 @@ Two engine-free commands diagnose and fix connectivity even while the database i
 
 Reports effective vs configured engine, `db_url_source`, redacted URLs, cwd-`.env` shadow notes, and (on Postgres) pooler/prepared-statement resolution. `--probe` runs one bounded `SELECT 1` (lock-aware on PGLite: reports `locked_by_serve` instead of hanging), checks that a configured direct route reaches the same Postgres database (`direct_database_mismatch`, exit 1), and prints `brain_ref` (16-char one-way persistence digest).
 
-### `gbrain db-repair [--yes] [--apply-rewrites] [--json] [--force] [--undo-last-rewrite] [--dry-run]`
+### `gbrain db-repair [--dry-run | --yes [--apply-rewrites | --undo-last-rewrite] [--force]] [--json]`
 
-Diagnose-only by default (redirects PGLite brains to `gbrain pglite-repair`). Runs a single probe connection, keeps redacted receipts in `~/.gbrain/db-repair-receipts.jsonl` (doctor `db_repair_recurrence` flags 3+ same-reason repairs in 7 days), and stores the previous URL in 0600 `~/.gbrain/db-repair-undo.json`:
+Diagnose-only by default (`--dry-run` says so explicitly and is refused with `--yes`; PGLite brains are redirected to `gbrain pglite-repair`). Runs a single probe connection, keeps redacted receipts in `~/.gbrain/db-repair-receipts.jsonl` (doctor `db_repair_recurrence` flags 3+ same-reason repairs in 7 days), and stores the previous URL in 0600 `~/.gbrain/db-repair-undo.json`:
 
 | Tier | Actions | Applied when |
 |---|---|---|

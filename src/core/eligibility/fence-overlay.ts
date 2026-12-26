@@ -184,6 +184,18 @@ export function withPendingFenceRows<T>(rows: PendingFenceRows, fn: () => Promis
   return pendingRows.run(rows, fn);
 }
 
+/**
+ * `fn` prepares the text of a page a restore brings back: a fence row that has no fact row gets one in this publication, at
+ * a restore's tier for new facts, so it is not the page's own.
+ */
+export async function withRestoredFenceRows<T>(engine: Pick<BrainEngine, 'readFenceOverlayRows'>, page: { sourceId: string; slug: string; compiled_truth: string; timeline?: string | null }, fn: () => Promise<T>): Promise<T> {
+  const rows = [...worldFenceRows(page.compiled_truth), ...worldFenceRows(page.timeline)];
+  if (!rows.length) return fn();
+  const found = await engine.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug }, rows.map(row => ({ row_num: row.rowNum, claim: row.claim, visibility: row.visibility, fp: null })), { hideHeld: false });
+  const rowNums = found.filter(row => !isTrustTier(row.row_tier)).map(row => Number(row.row_num));
+  return rowNums.length ? withPendingFenceRows({ sourceId: page.sourceId, slug: page.slug, rowNums, tier: fenceAppendPendingTier() }, fn) : fn();
+}
+
 /** `fn` with the pending rows declared here, wherever it is called later (a publication applied outside the preparation's context). */
 export function bindPendingFenceRows<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
   const pending = pendingRows.getStore();

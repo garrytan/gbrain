@@ -1408,11 +1408,11 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const parsed = parseMarkdown(rendered, row.slug, { activePack });
   if (parsed.slug !== row.slug) throw connectorPublicationRefusal('invalid_params', 'The connector content changes its page identity.', row,
     `The provider content's frontmatter names a slug other than ${row.slug}.`);
-  // #5567: carry materialized and database-only timeline rows forward into the connector render.
-  const carried = await materializeTimeline(engine, parsed, row.slug, snapshot, 'preserving');
-  // Facts and takes fences added on the brain (remember, loop extraction) are not part of the provider's render;
-  // carry them over verbatim so a re-render does not expire those facts. A render that brings its own fence
-  // (a provider body that contains one) owns it, and ambiguous stored fences are left to the existing path.
+  // No connector renders a timeline: the stored one, added on the brain, stays word for word, with its database rows (#5567, fence-carry.ts).
+  const storedTimeline = parsed.timeline?.trim() ? '' : snapshot?.page.timeline?.trim() ?? '';
+  const carried = await materializeTimeline(engine, storedTimeline ? { ...parsed, timeline: storedTimeline } : parsed, row.slug, snapshot, 'preserving');
+  // Facts and takes fences added on the brain (remember, loop extraction) are carried over verbatim, so a re-render does
+  // not expire them. A render that brings its own fence owns it; ambiguous stored fences are left to the existing path.
   const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(begin => (text ?? '').includes(begin));
   // Fix wave 4: a stored fence the render cannot carry verbatim (below the timeline sentinel, duplicated,
   // unbalanced or unparseable) is refused instead of silently expiring its rows on re-render.
@@ -1421,7 +1421,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (hold) throw connectorFenceRefusal(row.source_id, row.slug, hold);
   const fenced = storedFence && hasFence(snapshot!.page.compiled_truth)
     ? preserveCanonicalFences(snapshot!.page, parsed.compiled_truth) : parsed.compiled_truth;
-  const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, (carried.materialized || fenced !== parsed.compiled_truth) && snapshot
+  const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, (carried.materialized || storedTimeline || fenced !== parsed.compiled_truth) && snapshot
     ? serializePageToMarkdown({ ...snapshot.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : snapshot.page.type }, parsed.tags)
     : rendered, p.sourcePath);
   let prepared: PreparedContentImport | undefined;

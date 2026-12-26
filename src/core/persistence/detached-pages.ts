@@ -30,7 +30,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { resolvePageWriteTarget, scannerSlugRootMode } from '../write-through.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
-import { readGitSourceHolds } from './sync-holds.ts';
+import { readGitSourceHolds, SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 
@@ -121,6 +121,32 @@ export async function detachRestoredPage(tx: SqlEngine, row: Pick<WriteRequest, 
   if (row.operation !== 'restore_page' || row.intent?.detach !== true) return;
   await tx.executeRaw('UPDATE pages SET source_path=NULL, database_only_reason=$3 WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL',
     [row.source_id, row.slug, DETACHED_REASON]);
+}
+
+/**
+ * #13816: a publication that writes the file of a soft-deleted page again (`restore_page`, or a put over its slug). The page's
+ * import record names the Git blob of the file that was deleted, so until this file is committed a sync would take it for a
+ * lingering copy (#5459) and delete the page again. The record says `working` instead, as for any file Git does not hold yet;
+ * an import that publishes here writes its own record after this.
+ */
+export async function keepRepublishedFile(tx: SqlEngine, row: Pick<WriteRequest, 'source_id' | 'source_incarnation'>, before: PageSnapshot | null, writesFile: boolean): Promise<void> {
+  if (!before?.page.deleted_at || !writesFile) return;
+  await tx.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,working}','true'::jsonb) WHERE op=$1 AND fingerprint=$2",
+    [SYNC_IMPORT_PROVENANCE_OP, `${row.source_id}:${row.source_incarnation}:${before.page.id}`]);
+}
+
+/**
+ * The same case on a brain without managed persistence, where the delete is only read from the commit: of `slugs`, those a
+ * committed `restore_page` or `put_page` brought back after the newest `delete_page` that removed their file.
+ */
+export async function broughtBackAfterDelete(engine: SqlEngine, sourceId: string, slugs: readonly string[]): Promise<Set<string>> {
+  if (!slugs.length) return new Set();
+  const rows = await engine.executeRaw<{ slug: string }>(`SELECT x.slug FROM unnest($2::text[]) AS x(slug)
+    CROSS JOIN LATERAL (SELECT r.sequence FROM persistence_requests r WHERE r.source_id=$1 AND r.slug=x.slug AND r.state='committed' AND r.operation='delete_page'
+      AND r.outcome->>'noop' IS DISTINCT FROM 'true' ORDER BY r.sequence DESC LIMIT 1) d
+    WHERE EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=$1 AND l.slug=x.slug AND l.sequence>d.sequence AND l.state='committed'
+      AND l.operation IN ('restore_page','put_page') AND l.outcome->>'noop' IS DISTINCT FROM 'true' AND l.outcome->>'status' IS DISTINCT FROM 'duplicate')`, [sourceId, [...slugs]]);
+  return new Set(rows.map(row => row.slug));
 }
 
 /** Live pages of a source read per scan; past it the result says `truncated`. */

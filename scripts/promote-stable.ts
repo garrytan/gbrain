@@ -374,6 +374,40 @@ async function gitOut(deps: PromoteDeps, args: string[], refusal: string, input?
   return r.stdout.trim();
 }
 
+/** GitHub looks up every workflow file a pushed tag changes against master and gives up after about 5 seconds: up to 4 files always passed, 5 passed 2 of 8 times (measured 2026-12-25). */
+export const MAX_DIFFERING_WORKFLOWS = 4;
+const WORKFLOW_LOOKUP_TIMEOUT = 'Unable to determine if workflow can be created or updated due to timeout';
+const STABLE_PUSH_TRIES = 3;
+
+/** The workflow files of `commit` that differ from master's, or null when git cannot compare them. */
+export async function differingWorkflows(deps: PromoteDeps, commit: string): Promise<string[] | null> {
+  const r = await deps.git(['diff', '--name-only', '--no-renames', commit, RELEASE_BRANCH_REF, '--', '.github/workflows']);
+  return r.code === 0 ? r.stdout.split('\n').filter(Boolean) : null;
+}
+
+/** One log line on how many workflow files keep `commit` from being pushed as stable; a warning past the limit. */
+export function workflowsNote(version: string, files: string[]): string {
+  const names = files.map(f => f.replace('.github/workflows/', '')).join(', ');
+  const count = `${files.length} workflow file${files.length === 1 ? '' : 's'} of v${version} differ${files.length === 1 ? 's' : ''} from master${names ? ` (${names})` : ''}`;
+  if (files.length > MAX_DIFFERING_WORKFLOWS) return `::warning::${count}; GitHub usually refuses to move stable past ${MAX_DIFFERING_WORKFLOWS}. Docs: ${DOCS}`;
+  return `${count}; GitHub moves stable with up to ${MAX_DIFFERING_WORKFLOWS}${files.length === MAX_DIFFERING_WORKFLOWS ? ', so merge no other workflow change before this promotion' : ''}.`;
+}
+
+/** The atomic stable push. Only GitHub's workflow lookup timeout is tried again: it refuses the whole push, so the leases still hold. */
+async function pushStable(deps: PromoteDeps, version: string, commit: string, args: string[], refusal: string): Promise<void> {
+  const files = await differingWorkflows(deps, commit);
+  if (files) deps.log(workflowsNote(version, files));
+  for (let attempt = 1; ; attempt++) {
+    const r = await deps.git(['push', '--atomic', ...args]);
+    if (r.code === 0) return;
+    const stderr = r.stderr.trim();
+    deps.log(`[promote-stable] git push said:\n${stderr}`);
+    if (!stderr.includes(WORKFLOW_LOOKUP_TIMEOUT)) throw new Refusal(`${refusal}${stderr ? ` (git: ${stderr.split('\n').at(-1)})` : ''}`);
+    if (attempt < STABLE_PUSH_TRIES) continue;
+    throw new Refusal(`GitHub refused to move stable to v${version} ${STABLE_PUSH_TRIES} times and nothing changed on the remote: it ran out of time comparing workflow files (${files ? `${files.length} differ from master` : 'the number that differ is unknown'}; up to ${MAX_DIFFERING_WORKFLOWS} work). ${files && files.length <= MAX_DIFFERING_WORKFLOWS ? 'Re-run this workflow later' : 'Merge no more workflow changes and promote the next release, whose files match master'} (${DOCS}).`);
+  }
+}
+
 export async function refExists(deps: PromoteDeps, ref: string): Promise<boolean> {
   return (await deps.git(['rev-parse', '--verify', '--quiet', ref])).code === 0;
 }
@@ -547,7 +581,7 @@ async function recordCurrentStable(deps: PromoteDeps, inputs: PromoteInputs, rel
   if (lists !== (tagged.lists ?? priorLists)) {
     await gitOut(deps, ['tag', '-a', '-f', '--cleanup=verbatim', '-m', renderTagMessage({ ...tagged, lists }), 'stable', commit], 'Could not rewrite the stable tag; re-run this workflow.');
   }
-  await gitOut(deps, ['push', '--atomic', `--force-with-lease=${STABLE_REF}:${current.tagObject}`, `--force-with-lease=${RECORD_BRANCH_REF}:${prior?.commit ?? ''}`, 'origin',
+  await pushStable(deps, version, commit, [`--force-with-lease=${STABLE_REF}:${current.tagObject}`, `--force-with-lease=${RECORD_BRANCH_REF}:${prior?.commit ?? ''}`, 'origin',
     `${STABLE_REF}:${STABLE_REF}`, `${recordCommit}:${RECORD_BRANCH_REF}`],
     'Writing the stable record failed and nothing changed on the remote (stable or the record may have moved since this run read them); re-run this workflow, which re-reads both.');
   deps.log(`[promote-stable] stable.json now records v${version} (${commit}); stable did not move.`);
@@ -647,7 +681,7 @@ export async function promote(deps: PromoteDeps, inputs: PromoteInputs): Promise
   // One atomic push: the record tag, stable and the evidence record land together or not at all. stable and the record
   // branch are leased on the values read above (empty: must not exist yet), so a concurrent move refuses instead of being
   // overwritten.
-  await gitOut(deps, ['push', '--atomic', `--force-with-lease=${STABLE_REF}:${current?.tagObject ?? ''}`,
+  await pushStable(deps, version, commit, [`--force-with-lease=${STABLE_REF}:${current?.tagObject ?? ''}`,
     `--force-with-lease=${RECORD_BRANCH_REF}:${priorRecordCommit ?? ''}`, 'origin',
     ...(recordExists ? [] : [`${recordRef}:${recordRef}`]), `${STABLE_REF}:${STABLE_REF}`, `${recordCommit}:${RECORD_BRANCH_REF}`],
     'Moving the stable tag failed and nothing changed on the remote (stable may have moved since this run read it); re-run this workflow, which re-reads the current stable.');

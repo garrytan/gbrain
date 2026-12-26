@@ -5853,6 +5853,23 @@ own pages, and its `fix` is the next step this connection can actually take:
 A fix never names a call the connection cannot make: read-only access,
 operator pins, the grant's snapshot and `GBRAIN_MCP_FORCE_SURFACE` all hold.
 
+### Tool not listed
+
+`tool_not_listed` (info): a `fix`, a suggestion or a notice in this result
+names a tool that this stdio session serves but leaves off `tools/list` (a
+server started with `--advertise`, as the Claude Code plugin and
+`gbrain setup claude-code` do). Claude Code calls only listed tools, so the
+notice gives the call that adds it: `request_tools {"tools":["<name>"]}`.
+
+- Only gbrain's own guidance counts. A page, title or fact that mentions a tool
+  name adds nothing.
+- One result carries at most one of these notices, and each tool is named once
+  per session. It is left out when `request_tools` is not callable, and it never
+  names a tool this connection may not use.
+- A successful result carries it as an extra text block and in
+  `_meta.gbrain_notices`; an error carries it in the envelope's `notices`.
+- `gbrain notices mute tool_not_listed` turns it off.
+
 <a id="identity-backfill"></a>
 ## Identity backfill
 

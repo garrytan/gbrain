@@ -44,6 +44,7 @@
  */
 
 import { withAdmissionOrigin } from './persistence/admission-origin.ts';
+import { currentSpendRun, withSpendRun } from './spend-hook/setting.ts';
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, statSync, realpathSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { randomUUID } from 'node:crypto';
@@ -1909,7 +1910,8 @@ export async function runCycle(
   opts: CycleOpts,
 ): Promise<CycleReport> {
   // #6696 (A5): every cycle phase is background work, even under an operator's command.
-  const report = await withAdmissionOrigin('background', () => runCycleUnscoped(engine, opts));
+  const report = await withAdmissionOrigin('background', () => currentSpendRun() ? runCycleUnscoped(engine, opts)
+    : withSpendRun({ id: `cycle:${randomUUID()}`, job: 'cycle', source: opts.sourceId ?? null, engine }, () => runCycleUnscoped(engine, opts)));
   if (!engine || report.status === 'skipped' || opts.dryRun) return report;
   const notices = await (await import('./persistence/capacity-snapshot.ts')).capacityNotices(engine, { throttle: false, muted: (await import('./notice-ledger.ts')).mutedNoticeCodes() }).catch(() => []);
   return notices.length ? { ...report, notices } : report;
@@ -2750,7 +2752,7 @@ async function runCycleUnscoped(
           checkAborted(cycleSignal);
           progress.start('cycle.grade_takes');
           const { runPhaseGradeTakes } = await import('./cycle/grade-takes.ts');
-          const { result, duration_ms } = await timePhase(() => runPhaseGradeTakes(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null }) as Promise<PhaseResult>, 'grade_takes');
+          const { result, duration_ms } = await timePhase(() => runPhaseGradeTakes(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null, once: opts.onceForPhase === 'grade_takes' }) as Promise<PhaseResult>, 'grade_takes');
           result.duration_ms = duration_ms;
           phaseResults.push(result);
           progress.finish();
@@ -2761,7 +2763,7 @@ async function runCycleUnscoped(
           checkAborted(cycleSignal);
           progress.start('cycle.calibration_profile');
           const { runPhaseCalibrationProfile } = await import('./cycle/calibration-profile.ts');
-          const { result, duration_ms } = await timePhase(() => runPhaseCalibrationProfile(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null }) as Promise<PhaseResult>, 'calibration_profile');
+          const { result, duration_ms } = await timePhase(() => runPhaseCalibrationProfile(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null, once: opts.onceForPhase === 'calibration_profile' }) as Promise<PhaseResult>, 'calibration_profile');
           result.duration_ms = duration_ms;
           phaseResults.push(result);
           progress.finish();

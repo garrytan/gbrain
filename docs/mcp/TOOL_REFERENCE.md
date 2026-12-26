@@ -39,6 +39,7 @@ Append an entry to the canonical Markdown timeline and structured timeline store
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 | `expected_revision` | string | full only | Revision read; omit to merge onto the current page. |
 | `force` | boolean | full only | Ignore the revision. |
 | `slug` (required) | string | starter | Slug of the page whose timeline to append to. |
@@ -92,6 +93,7 @@ Capture a quick note into the brain — the "just remember this" write. Auto-der
 | `local_file` | string | full only | Trusted local CLI only (--file): the absolute path of the captured file. Recorded as the page origin only when it lies inside the source and names the slug; the path itself is never stored. Remote callers are refused. |
 | `slug` | string | starter | Target slug. Default: `inbox/YYYY-MM-DD-<sha8-of-content>` (stable per content — recapturing identical text hits the same slug); type diary/event routes under life/. Fenced clients: the default lands under your first bound prefix. |
 | `type` | string | starter | Page type for the stamped frontmatter. Omitted: the content's frontmatter `type:` when present, else 'note'. An explicit type (this param or a frontmatter `type:`) must be declared by the active schema pack; undeclared types are rejected before writing, naming the declared vocabulary. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 
 ## `context_pack`
 
@@ -172,6 +174,7 @@ Change part of an existing page without resending it: prefer this over put_page 
 | `within` | object { byte_start, byte_end } | starter (callable) | Match only in this stored-body range: edit_target's byte_start/byte_end from a get_page window read. |
 | `source_id` | string | starter | Source to mutate. Defaults to the selected source. Remote callers may only use their current write source. |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 | `reason` | string | full only | Why this change, one line (max 500 chars); kept in page history. |
 | `refuse_lowering` | boolean | starter (callable) | Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written. |
 
@@ -241,6 +244,7 @@ MEMORY VERB (v1): expire a remembered fact by id — the protocol delete verb. `
 | `id` | string | starter | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
 | `reason` | string | starter | Optional reason, written to the fact's audit trail. Default: "forgotten". |
 | `semantic_review` | boolean | full only | false: skip overnight rewording review. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 
 ## `get_agent_job`
 
@@ -373,7 +377,7 @@ _No parameters._
 
 **Surfaces:** `core`, `starter`, `full` · **Scope:** `read` · **Area:** `pages` · **Hints:** read-only
 
-List pages with optional filters. For 'what's recent / what did I touch this week' questions, use list_pages with sort=updated_desc instead of semantic search. Default 50 rows; remote callers are capped at 100 (local CLI callers' explicit limits are honored). A result with exactly `limit` rows may be truncated. For exhaustive listing, page with `updated_after=<last row's updated_at_iso>` + `updated_after_slug=<last row's slug>` until a page returns fewer rows than the limit (the keyset forces sort=updated_asc; a bare updated_after cursor skips rows sharing the cursor timestamp).
+List pages with optional filters. For 'what's recent / what did I touch this week' questions, use list_pages with sort=updated_desc instead of semantic search. Default 50 rows; remote callers are capped at 100 (local CLI callers' explicit limits are honored). A result with exactly `limit` rows may be truncated. For exhaustive listing, page with `updated_after=<last row's updated_at_iso>` + `updated_after_slug=<last row's slug>` (+ `updated_after_source_id=<last row's source_id>` across several sources) until a page returns fewer rows than the limit (the keyset forces sort=updated_asc; a bare updated_after cursor skips rows sharing the cursor timestamp).
 
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
@@ -383,6 +387,7 @@ List pages with optional filters. For 'what's recent / what did I touch this wee
 | `offset` | number | starter (callable) | Skip first N rows (pagination). |
 | `updated_after` | string | starter | ISO date (YYYY-MM-DD) or full timestamp. Returns pages with updated_at > value. Bare (without updated_after_slug) this is LOSSY across rows sharing one timestamp — a bulk sync stamps one now() across a transaction; pair with updated_after_slug to page exactly. |
 | `updated_after_slug` | string | starter | Keyset cursor slug: pass the last row's slug together with updated_after set to that row's updated_at_iso (column precision — a millisecond-rounded value re-selects same-millisecond rows). Resumes strictly after (updated_at, slug) and forces sort=updated_asc. |
+| `updated_after_source_id` | string | starter (callable) | Keyset cursor source: pass the last row's source_id together with updated_after_slug when the listing covers several sources, so two sources' pages with the same slug and updated_at are both returned. Without it the second one is skipped. |
 | `sort` | string (`updated_desc`, `updated_asc`, `created_desc`, `slug`) | starter | Sort order. Default updated_desc. Options: updated_desc, updated_asc, created_desc, slug. |
 | `include_deleted` | boolean | full only | Include soft-deleted pages (default: false). Used by restore workflows and operator diagnostics. Full surface only: a starter caller that passes it is refused (`param_not_on_surface`). |
 | `slug_prefix` | string | starter (callable) | Literal slug prefix, e.g. 'deals/'. |
@@ -558,6 +563,7 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 | `claim_period` | string | full only | Typed claim period, e.g. monthly. |
 | `facet` | string | starter (callable) | Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile. |
 | `promote_from_library` | boolean | starter (callable) | Explicit opt-in to save a quoted reference-library excerpt into personal memory (requires provenance). |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 | `content_origin` | string (`user_said`, `tool_output`, `inferred`) | starter | Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). It never raises the trust tier: `tool_output` lowers it, and the other two stay written by an agent. |
 
 ## `request_tools`

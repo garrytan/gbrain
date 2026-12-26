@@ -231,6 +231,10 @@
       },
       {
         "category": "ops",
+        "name": "spend_hook"
+      },
+      {
+        "category": "ops",
         "name": "relay_parent_cards"
       },
       {

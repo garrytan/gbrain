@@ -91,6 +91,11 @@ for (const kind of testBackends()) for (const managed of [false, true]) describe
     }
   }, 60_000);
 
+  test('a turn cut off by the serve deadline is degraded, not an empty real answer', async () => {
+    const timed = await assembleTurnContext(engine, { sourceId: 'default', window: [{ role: 'user', text: ASK }], ownerSession: { remote: false, ownerBrainAllowed: true }, deadlineMs: 1 } as never);
+    expect({ text: timed.text, degradedReason: timed.degradedReason }).toEqual({ text: '', degradedReason: 'server_budget' });
+  });
+
   test('the session start leaves it to the prompt, so it is not shown twice', async () => {
     expect((await rulesSectionFor(engine, { remote: false, sourceId: 'default' }))?.text ?? '').not.toContain(SECRET);
     expect((await rulesSectionFor(engine, { remote: false, sourceId: 'default', includeScoped: true }))!.text).toContain(SECRET);

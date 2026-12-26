@@ -32,6 +32,7 @@ import { logPhantomEvent } from '../facts/phantom-audit.ts';
 import { COPY_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
+import { renewSlugAlias } from '../engine-sql/links-fence-targets.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { hashFile } from '../persistence/large-file.ts';
 import { prepareFileTarget, preparePageMutation } from '../persistence/page-prepare.ts';
@@ -392,6 +393,7 @@ export async function preparePhantomDelete(engine: BrainEngine, row: WriteReques
       await recordPhantomRedirectTombstone(tx, Number(row.page_id), row.source_id, row.slug);
       await markMovedOn(tx, Number(row.page_id), canonical.page.id);
       await movePhantomWithdrawals(tx, row.source_id, row.slug, canonicalSlug);
+      await renewSlugAlias(tx, row.source_id, row.slug);
       await recordRenameAlias(tx, row.source_id, row.slug, canonicalSlug);
       return outcome;
     } };

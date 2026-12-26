@@ -23,6 +23,7 @@ import { transientDatabaseFailure, transientInterruption } from '../persistence/
 import { registerEngineView } from '../persistence/switches.ts';
 import { syncPreparationBudgetMs } from '../persistence/sync-waivers.ts';
 import { requestConfigValue } from '../config-snapshot.ts';
+import { isOneWordFileKey, oldKey } from '../entities/name-key.ts';
 import { isRuleSlug } from '../rules/record.ts';
 import { isConnectorPage } from './connector-pages.ts';
 import { isFenceHold, pageHasFile, planManagedPage, type UnfencedFactRow } from './unfenced-facts.ts';
@@ -44,6 +45,9 @@ export interface HeldFactMoveOutcome {
   pending: Array<{ slug: string; from: string; request_id: string }>;
 }
 
+/** Why no holding page may keep a fact: an exact page rule covers it (`page`: the page the rule is on, when that is the key the entity's name had before), or the access state cannot be read. */
+export type HomeRefusal = { refused: 'page_rule'; page?: string } | { refused: 'access_unreadable' };
+
 /**
  * Where a fact for `entity` (null: no entity) that has no page of its own is held on this source. Null when it is not
  * held: the source is not strict, write-through is off, or the entity's page is soft-deleted (it may be private, and its
@@ -52,7 +56,7 @@ export interface HeldFactMoveOutcome {
  * this database role cannot read, are refused: no holding page carries their readers.
  */
 export async function holdingHome(engine: BrainEngine, sourceId: string, entity: string | null):
-  Promise<{ slug: string } | { refused: 'page_rule' | 'access_unreadable' } | null> {
+  Promise<{ slug: string } | HomeRefusal | null> {
   if ((await getWorktreeBinding(engine, sourceId))?.canonical_git !== true) return null;
   if (/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true')) return null;
   if (entity !== null && entity !== UNATTRIBUTED_MEMORY_SLUG
@@ -62,8 +66,12 @@ export async function holdingHome(engine: BrainEngine, sourceId: string, entity:
 
 /** The holding page holdingHome classifies `entity` to by its access rules alone, whether or not a writer holds rows now. */
 export async function holdingPageFor(engine: BrainEngine, sourceId: string, entity: string | null):
-  Promise<{ slug: string } | { refused: 'page_rule' | 'access_unreadable' }> {
+  Promise<{ slug: string } | HomeRefusal> {
   if (entity === null || entity === UNATTRIBUTED_MEMORY_SLUG) return { slug: UNATTRIBUTED_MEMORY_SLUG };
+  // GST-7207: a rule on the key the name had before covers it too.
+  const before = oldKey(entity);
+  const ruled = before === null ? null : await holdingPageFor(engine, sourceId, before);
+  if (ruled && !('slug' in ruled && ruled.slug === UNATTRIBUTED_MEMORY_SLUG)) return 'refused' in ruled && ruled.refused === 'page_rule' ? { refused: 'page_rule', page: before! } : ruled;
   const access = await engine.executeRaw<{ unreadable: boolean; page_rule: boolean; restricted: boolean }>(
     `SELECT gbrain_access_state_unreadable() AS unreadable,
        (EXISTS (SELECT 1 FROM access_rules r WHERE r.source_id=$1 AND r.prefix=$2)
@@ -82,24 +90,39 @@ export async function holdingPageFor(engine: BrainEngine, sourceId: string, enti
 /**
  * The page a held row keyed `key` moves to: the page at that slug, else, for a key with no folder (remember keys a new
  * name that way), the one page `remember` itself would resolve the name to. Two or more such pages: the row stays held and
- * the candidates are named. Null: no page yet.
+ * the candidates are named. Null: no page yet, or a one-word file name (GST-7207: `claude.md` is what `CLAUDE.md` and
+ * `claude.md` both save under, so its facts stay held and are read by the file name). `forSave: false` matches the name
+ * without its signs, as before GST-7207.
  */
-export async function heldFactTarget(engine: BrainEngine, sourceId: string, key: string): Promise<{ slug: string } | { ambiguous: string[] } | null> {
+export async function heldFactTarget(engine: BrainEngine, sourceId: string, key: string, forSave = true): Promise<{ slug: string } | { ambiguous: string[] } | null> {
   if (await engine.heldTargetPageLive(sourceId, key)) return { slug: key };
-  if (key.includes('/')) return null;
+  if (key.includes('/') || isOneWordFileKey(key)) return null;
   const { entityReferenceCandidates, resolveStrictEntityReference } = await import('../entities/resolve.ts');
-  const strict = await resolveStrictEntityReference(engine, sourceId, key, { sameName: true });
+  const strict = await resolveStrictEntityReference(engine, sourceId, key, { sameName: true, forSave });
   if (strict.slug !== null) return { slug: strict.slug };
-  return strict.miss === 'ambiguous' ? { ambiguous: await entityReferenceCandidates(engine, sourceId, key) } : null;
+  return strict.miss === 'ambiguous' ? { ambiguous: await entityReferenceCandidates(engine, sourceId, key, { forSave }) } : null;
 }
 
 /**
  * The refusal of every fact writer for an entity holdingHome refused to hold (remember, and GST-2635 the managed facts
  * writer's attribute fallback), before anything is written: an exact page rule on a strict source refuses
- * `git_home_required` naming the entity's page to create; otherwise the access state cannot be read, so retry.
+ * `git_home_required` naming the page to create, or, when the caller can read that page, how to save on it (GST-7207: a
+ * rule on `d` also covers `D++`, which is not that page's name); otherwise the access state cannot be read, so retry.
  */
-export async function refuseUnheldFact(engine: BrainEngine, sourceId: string, entity: string, refused: 'page_rule' | 'access_unreadable', remote: boolean): Promise<never> {
-  if (refused === 'page_rule') await assertStrictGitHome(engine, { source_id: sourceId, slug: entity }, remote);
+export async function refuseUnheldFact(engine: BrainEngine, sourceId: string, entity: string, home: HomeRefusal, remote: boolean): Promise<never> {
+  if (home.refused === 'page_rule') {
+    const docs = 'docs/guides/write-refusals.md#git_home_required', page = home.page ?? entity, address = oldKey(page);
+    if (address) {
+      throw opError('git_home_required', `Source ${sourceId} is git-canonical and ${page} cannot be a page's address, so no file in Git can hold its fact; nothing was written.`,
+        `Remember the fact again with entity set to the page it belongs on, with its folder, and a new request_id.${remote ? '' : ` A page rule names ${page}; put it on ${address} to keep that page to its readers.`}`, { reason: 'facts_lane', docs });
+    }
+    const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
+    if (await engine.readPageSnapshot(page, { sourceId, excludePrivate: await resolveExcludePrivatePages(engine, remote) })) {
+      throw opError('git_home_required', `Source ${sourceId} is git-canonical and only the page ${page} can hold a fact saved for ${entity}; nothing was written.`,
+        `If the fact belongs on ${page}, remember it again with entity: "/${page}" and a new request_id. If not, pass the page it belongs on, with its folder.`, { reason: 'facts_lane', docs });
+    }
+    await assertStrictGitHome(engine, { source_id: sourceId, slug: page }, remote);
+  }
   throw accessStateUnreadable(sourceId, entity);
 }
 
@@ -142,11 +165,20 @@ export async function heldRowDestination(engine: BrainEngine, sourceId: string, 
   home: (key: string) => Promise<HoldingHome> = k => holdingHome(engine, sourceId, k)):
   Promise<{ slug: string; kind: 'page' | 'create' | 'rehome' } | { unmovable: string } | null> {
   if (isRuleSlug(key)) return null;
-  const target = await heldFactTarget(engine, sourceId, key);
+  let target = await heldFactTarget(engine, sourceId, key);
+  // GST-7207: a fact from before that a page rule on its key hides moves only where it would have moved before, so telling names apart by their signs never opens it.
+  if (target && 'slug' in target && target.slug !== key && oldKey(key) === null) {
+    const ruled = await home(key) ?? await holdingPageFor(engine, sourceId, key);
+    if ('refused' in ruled && ruled.refused === 'page_rule') target = await heldFactTarget(engine, sourceId, key, false);
+  }
   if (target && 'ambiguous' in target) return { unmovable: ambiguousHeldReason(target.ambiguous) };
   if (target) return { slug: target.slug, kind: 'page' };
   const h = await home(key);
-  if (h && 'refused' in h) return h.refused === 'access_unreadable' ? { unmovable: 'access_unreadable' } : { slug: key, kind: 'create' };
+  if (h && 'refused' in h && h.refused === 'access_unreadable') return { unmovable: 'access_unreadable' };
+  if (h && 'refused' in h) {
+    const page = h.page ?? key, address = oldKey(page);
+    return address ? { unmovable: `page_rule: ${page} cannot be a page's address; put the rule on ${address} and the fact moves there` } : { slug: page, kind: 'create' };
+  }
   return h && h.slug !== from && from === UNATTRIBUTED_MEMORY_SLUG ? { slug: h.slug, kind: 'rehome' } : null;
 }
 
@@ -309,8 +341,8 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
       } else {
         if (kind === 'create') {
           // An exact page rule on the entity: only its own page carries those readers, so the page is created for its rows.
-          try { await ensurePageForHeldRows(engine, sourceId, key); } catch (error) {
-            unmovable(key, group.map(r => r.id), (error instanceof Error ? error.message : String(error)).slice(0, 300));
+          try { await ensurePageForHeldRows(engine, sourceId, slug); } catch (error) {
+            unmovable(slug, group.map(r => r.id), (error instanceof Error ? error.message : String(error)).slice(0, 300));
             continue;
           }
         }

@@ -415,7 +415,9 @@ It works on every provider; on a local one that bills nothing the printed N is
 $0.01 and the run costs nothing. A run stopped by its cap, or interrupted,
 keeps every vector it wrote: the page it was on is no longer held and the stale
 sweep finishes it under its new allowance, and pages it never reached stay
-held for the next approval. `--yes` never approves a held page. An approval is
+held for the next approval. `gbrain embed --held --source <id> --yes` approves
+the listed pages without an amount from you: it prints N and uses it. `--yes` on
+`--slugs` never approves a held page. An approval is
 refused, with every hold and cap unchanged, when embeddings are unavailable
 (disabled, no provider credentials) or the paid model has no price.
 
@@ -552,7 +554,10 @@ The agent tries `gbrain restore notes/plan`, and if the page is already gone it
 runs `gbrain pages kept notes/plan` and brings the copy back.
 
 `gbrain delete` hides a page. For 72 hours (`purge.retention_hours`),
-`gbrain restore <slug>` undoes that. After that the nightly cleanup erases the
+`gbrain restore <slug>` undoes that: the page is what it was, with its text, facts,
+trust, private mark, tags and links. If another file is at the page's path, often an
+older one from Git, the restore changes nothing and says how many lines and saved facts
+that file lacks. Move the file out of the folder and run the restore again. After that the nightly cleanup erases the
 page, and keeps a copy first:
 
 - `gbrain pages kept` lists the copies, and `gbrain pages kept show <id>` prints one.
@@ -561,9 +566,10 @@ page, and keeps a copy first:
   overwritten: add `--to <new slug>`.
 - `gbrain pages kept erase <id>` deletes a copy for good.
 
-**Links, facts and older versions don't come back by themselves yet,** and neither do
-takes and timeline entries that others couldn't see. They are in the copy:
-`gbrain pages kept show <id> --json`. Originals of secrets that gbrain sealed
+The facts and links written in its text come back with it. **Links from other pages, facts
+that aren't in its text and older versions don't come back by themselves yet,** and neither do
+takes and timeline entries that others couldn't see. The command counts what stayed behind;
+it is in the copy: `gbrain pages kept show <id> --json`. Originals of secrets that gbrain sealed
 aren't copied.
 
 A page never comes back more open than it was. If a folder rule or the page it was

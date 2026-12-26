@@ -2,7 +2,7 @@
  * The encrypted `credentials.json`: moving there and back keeps every entry, an interrupted move loses nothing, and the
  * file opens again after a changed or lost machine key. Made-up keys, throwaway homes; no provider is called.
  */
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { executeCreds } from '../src/commands/creds.ts';
@@ -14,6 +14,7 @@ import { parseSealedVault } from '../src/core/creds/vault-seal.ts';
 import { custodyDirs, withStoreLock } from '../src/core/custody/state.ts';
 import { FileVaultBackend, parseVaultFile, withVaultLockAsync } from '../src/core/creds/vault.ts';
 import { cleanMachines, machine, owner, piped, type Machine } from './helpers/custody-home.ts';
+import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const KEY = 'fake-encrypted-openai-key-000000';
@@ -30,6 +31,7 @@ const OLD = JSON.stringify({
   grant_generations: { 'openai:default': 4, 'google:alice@example.com': 2, 'exa:default': 7 },
 }, null, 3) + '\n\n';
 
+beforeEach(__resetMountedBrainForTests);
 afterEach(cleanMachines);
 
 const file = (m: Machine) => join(m.gbrain, 'credentials.json');

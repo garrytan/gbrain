@@ -74,7 +74,7 @@ impl Test {
                 frontmatter: fields,
                 ..Page::default()
             },
-            body: Body { truth: text.into(), timeline: String::new() },
+            body: Body { truth: text.into(), ..Body::default() },
             chunks: vec![Chunk { text: text.into(), ..Chunk::default() }],
             links: vec![],
             entries: vec![],

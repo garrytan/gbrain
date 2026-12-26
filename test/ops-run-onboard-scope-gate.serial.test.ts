@@ -16,19 +16,20 @@ import { describe, test, expect, beforeEach, mock } from 'bun:test';
 type Step = { id: string; job: string };
 
 let checksBehavior: () => Promise<Array<{ remediations: Step[] }>> = async () => [];
-let runRemediationCalls: Array<{ extraRemediations: Step[] }> = [];
+let runRemediationCalls: Array<{ extraRemediations: Step[]; maxUsd?: number }> = [];
 let computePlanCalls = 0;
 
 mock.module('../src/core/onboard/checks.ts', () => ({
   runAllOnboardChecks: async () => checksBehavior(),
 }));
 mock.module('../src/core/remediation/index.ts', () => ({
-  computeRemediationPlan: async (_e: unknown, _o: unknown) => {
+  computeRemediationPlan: async (_e: unknown, o: { extraRemediations: Step[] }) => {
     computePlanCalls++;
-    return { steps: [], score: 42 };
+    return { steps: [], score: 42, planned: o.extraRemediations };
   },
-  runRemediation: async (_e: unknown, opts: { extraRemediations: Step[] }) => {
-    runRemediationCalls.push({ extraRemediations: opts.extraRemediations });
+  approvedRunCapUsd: (plan: { planned: Step[] }) => plan.planned.length * 2,
+  runRemediation: async (_e: unknown, opts: { extraRemediations: Step[]; maxUsd?: number }) => {
+    runRemediationCalls.push({ extraRemediations: opts.extraRemediations, maxUsd: opts.maxUsd });
     return { submitted: opts.extraRemediations.map(r => r.id) };
   },
 }));
@@ -97,6 +98,15 @@ describe('run_onboard protected-scope gate', () => {
     expect(thrown).toBeInstanceOf(OperationError);
     expect((thrown as OperationError).code).toBe('invalid_params');
     expect(runRemediationCalls.length).toBe(0);
+  });
+
+  test("mode='auto' with yes=true runs under the amount of the steps this caller may run", async () => {
+    const res = await run_onboard.handler(ctxOf(['admin']), { mode: 'auto', yes: true });
+    expect(res).toMatchObject({ submitted: ['r-plain'], approved_max_usd: 2 });
+    expect(runRemediationCalls[0].maxUsd).toBe(2);
+    const own = await run_onboard.handler(ctxOf(['admin']), { mode: 'auto', yes: true, max_usd: 1 });
+    expect(own).not.toHaveProperty('approved_max_usd');
+    expect(runRemediationCalls[1].maxUsd).toBe(1);
   });
 
   test("mode='check' never submits — plan + report only", async () => {

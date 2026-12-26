@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Random, Temp, all_bytes, holds};
+use common::{Random, Temp, all_bytes, holds, plain, of};
 use gbrain_search::files::Dir;
 use gbrain_search::quantize::{Rotation, dot, to_f16};
 use gbrain_search::vectors::Vectors;
@@ -55,12 +55,12 @@ fn matches_a_full_scan_through_edits_purges_and_restarts() {
     let (temp, mut r) = (Temp::new(), Random(3));
     let dir = Dir::open(&temp.0, None).unwrap();
     let topics: Vec<_> = (0..200).map(|_| r.vector(DIMS)).collect();
-    let (mut index, mut model) = (Vectors::open(&dir, 1, DIMS).unwrap(), Model::new());
+    let (mut index, mut model) = (Vectors::open(&dir, of(1), DIMS).unwrap(), Model::new());
     let (mut found, mut truth) = (0, 0);
     for lsn in 1..12_000 {
         let page = r.below(5000) as u32;
         let items: Vec<_> = (0..r.below(4) as u32).map(|n| (n, near(&mut r, &topics))).collect();
-        index.put(page, lsn, &items.iter().map(|(n, v)| (*n, v.as_slice())).collect::<Vec<_>>()).unwrap();
+        index.put(page, lsn, &plain(&items.iter().map(|(n, v)| (*n, v.as_slice())).collect::<Vec<_>>())).unwrap();
         model.insert(page, (lsn, items));
         match lsn % 400 {
             100 => index.flush().unwrap(),
@@ -72,7 +72,7 @@ fn matches_a_full_scan_through_edits_purges_and_restarts() {
             300 if lsn % 1200 == 300 => {
                 index.flush().unwrap();
                 drop(index);
-                index = Vectors::open(&dir, 1, DIMS).unwrap();
+                index = Vectors::open(&dir, of(1), DIMS).unwrap();
                 assert!(index.whole());
             }
             0 => {
@@ -97,7 +97,7 @@ fn matches_a_full_scan_through_edits_purges_and_restarts() {
 #[test]
 fn finds_the_nearest_of_many() {
     let (temp, mut r) = (Temp::new(), Random(8));
-    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, 512).unwrap();
+    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), of(1), 512).unwrap();
     let topics: Vec<_> = (0..400).map(|_| r.vector(512)).collect();
     let mut near = || {
         let (topic, noise) = (r.below(topics.len()), r.vector(512));
@@ -105,7 +105,7 @@ fn finds_the_nearest_of_many() {
     };
     let all: Vec<_> = (0..40_000).map(|_| near()).collect();
     for (page, v) in all.iter().enumerate() {
-        index.put(page as u32, 1, &[(0, v)]).unwrap();
+        index.put(page as u32, 1, &plain(&[(0, v)])).unwrap();
     }
     let mut found = 0;
     for _ in 0..50 {
@@ -120,10 +120,10 @@ fn finds_the_nearest_of_many() {
 #[test]
 fn equal_vectors_come_in_page_order() {
     let temp = Temp::new();
-    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
+    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), of(1), DIMS).unwrap();
     let v = Random(1).vector(DIMS);
     for page in (0..3000).rev() {
-        index.put(page, 1, &[(1, &v), (0, &v)]).unwrap();
+        index.put(page, 1, &plain(&[(1, &v), (0, &v)])).unwrap();
     }
     let found = |within: Option<&Pages>, count| index.search(&v, within, count).unwrap().iter().map(|h| (h.page, h.number)).collect::<Vec<_>>();
     assert_eq!(found(None, 500), (0..250).flat_map(|p| [(p, 0), (p, 1)]).collect::<Vec<_>>());
@@ -138,18 +138,18 @@ fn a_replaced_vector_never_comes_back() {
     for order in 0..2 {
         let temp = Temp::new();
         let dir = Dir::open(&temp.0, None).unwrap();
-        let index = Vectors::open(&dir, 1, DIMS).unwrap();
-        index.put(1, 1, &[(0, &old), (1, &old)]).unwrap();
+        let index = Vectors::open(&dir, of(1), DIMS).unwrap();
+        index.put(1, 1, &plain(&[(0, &old), (1, &old)])).unwrap();
         index.flush().unwrap();
-        index.put(1, 2, &[(0, &new)]).unwrap();
-        index.put(1, 1, &[(1, &old)]).unwrap();
+        index.put(1, 2, &plain(&[(0, &new)])).unwrap();
+        index.put(1, 1, &plain(&[(1, &old)])).unwrap();
         if order == 0 {
             index.flush().unwrap();
         }
         assert!(index.search(&old, None, 9).unwrap().iter().all(|h| h.score < 0.9 && h.text_lsn == 2 && h.number == 0));
         index.flush().unwrap();
         drop(index);
-        let index = Vectors::open(&dir, 1, DIMS).unwrap();
+        let index = Vectors::open(&dir, of(1), DIMS).unwrap();
         assert_eq!((index.version(1), index.len(), index.whole()), (Some((2, 1)), 1, true));
         assert!(index.search(&old, None, 9).unwrap()[0].score < 0.9);
     }
@@ -158,13 +158,13 @@ fn a_replaced_vector_never_comes_back() {
 #[test]
 fn a_purge_leaves_no_vector_bytes() {
     let (temp, mut r) = (Temp::new(), Random(6));
-    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
+    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), of(1), DIMS).unwrap();
     let turn = Rotation::new(DIMS);
     let mut stored = Vec::new();
     for page in 0..2000 {
         let v = r.vector(DIMS);
         stored.push(turn.unit(&v).unwrap().iter().flat_map(|x| to_f16(*x).to_le_bytes()).collect::<Vec<u8>>());
-        index.put(page, 1, &[(0, &v)]).unwrap();
+        index.put(page, 1, &plain(&[(0, &v)])).unwrap();
         if page == 1500 {
             index.flush().unwrap();
         }
@@ -184,14 +184,14 @@ fn a_purge_leaves_no_vector_bytes() {
 fn every_damaged_byte_is_noticed_and_never_changes_an_answer() {
     let (temp, mut r) = (Temp::new(), Random(7));
     let dir = Dir::open(&temp.0, None).unwrap();
-    let index = Vectors::open(&dir, 1, 64).unwrap();
+    let index = Vectors::open(&dir, of(1), 64).unwrap();
     let all: Vec<_> = (0..8).map(|_| r.vector(64)).collect();
     for (page, v) in all.iter().enumerate() {
-        index.put(page as u32, 1, &[(0, v)]).unwrap();
+        index.put(page as u32, 1, &plain(&[(0, v)])).unwrap();
     }
     index.flush().unwrap();
     drop(index);
-    let entry = 24 + 8 + 4;
+    let entry = 32 + 8 + 4;
     for (name, bytes) in [("slots", 8 * entry), ("vectors", 8 * 128)] {
         let path = temp.0.join(name);
         let good: Vec<(std::path::PathBuf, Vec<u8>)> = ["head", "slots", "vectors"].map(|n| (temp.0.join(n), std::fs::read(temp.0.join(n)).unwrap())).into();
@@ -202,7 +202,7 @@ fn every_damaged_byte_is_noticed_and_never_changes_an_answer() {
             }
             bad[at] ^= 1;
             std::fs::write(&path, bad).unwrap();
-            let index = Vectors::open(&dir, 1, 64).unwrap();
+            let index = Vectors::open(&dir, of(1), 64).unwrap();
             for (page, v) in all.iter().enumerate() {
                 for h in index.search(v, None, 3).unwrap() {
                     assert!((h.score - f64::from(dot(&unit(&all[h.page as usize]), &unit(v)))).abs() < 1e-3, "{name} byte {at}, page {page}");
@@ -213,17 +213,17 @@ fn every_damaged_byte_is_noticed_and_never_changes_an_answer() {
             good.iter().for_each(|(p, b)| std::fs::write(p, b).unwrap());
         }
     }
-    assert!(Vectors::open(&dir, 1, 64).unwrap().whole());
+    assert!(Vectors::open(&dir, of(1), 64).unwrap().whole());
 }
 
 #[test]
 fn bad_vectors_are_refused_and_change_nothing() {
     let temp = Temp::new();
-    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
+    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), of(1), DIMS).unwrap();
     let v = Random(1).vector(DIMS);
-    index.put(1, 1, &[(0, &v)]).unwrap();
+    index.put(1, 1, &plain(&[(0, &v)])).unwrap();
     for bad in [&v[1..], &[0.0; DIMS][..], &[f32::NAN; DIMS][..]] {
-        assert!(index.put(1, 2, &[(0, &v), (1, bad)]).is_err());
+        assert!(index.put(1, 2, &plain(&[(0, &v), (1, bad)])).is_err());
         assert!(index.search(bad, None, 1).is_err());
     }
     assert_eq!((index.version(1), index.search(&v, None, 5).unwrap().len()), (Some((1, 1)), 1));
@@ -234,13 +234,13 @@ fn large_embeddings_use_whole_sectors() {
     let (temp, mut r) = (Temp::new(), Random(4));
     let dir = Dir::open(&temp.0, None).unwrap();
     let all: Vec<_> = (0..40).map(|_| r.vector(2560)).collect();
-    let index = Vectors::open(&dir, 1, 2560).unwrap();
+    let index = Vectors::open(&dir, of(1), 2560).unwrap();
     for (page, v) in all.iter().enumerate() {
-        index.put(page as u32, 9, &[(0, v), (1, &all[0])]).unwrap();
+        index.put(page as u32, 9, &plain(&[(0, v), (1, &all[0])])).unwrap();
     }
     index.flush().unwrap();
     drop(index);
-    let index = Vectors::open(&dir, 1, 2560).unwrap();
+    let index = Vectors::open(&dir, of(1), 2560).unwrap();
     assert!(index.whole());
     for (page, v) in all.iter().enumerate().skip(1) {
         let hit = index.search(v, None, 1).unwrap()[0];
@@ -260,9 +260,9 @@ fn at(cosine: f32) -> Vec<f32> {
 #[test]
 fn a_hidden_page_in_a_freed_slot_never_stands_in_for_the_callers_own() {
     let temp = Temp::new();
-    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
-    index.put(1, 1, &[(0, &at(0.8))]).unwrap();
-    index.put(2, 1, &[(0, &at(-0.5))]).unwrap();
+    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), of(1), DIMS).unwrap();
+    index.put(1, 1, &plain(&[(0, &at(0.8))])).unwrap();
+    index.put(2, 1, &plain(&[(0, &at(-0.5))])).unwrap();
     let within: Pages = [1, 2].into();
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -274,9 +274,9 @@ fn a_hidden_page_in_a_freed_slot_never_stands_in_for_the_callers_own() {
             });
         }
         for lsn in 2..6000 {
-            index.put(1, lsn, &[(0, &at(if lsn % 2 == 0 { 0.9 } else { 0.8 }))]).unwrap();
+            index.put(1, lsn, &plain(&[(0, &at(if lsn % 2 == 0 { 0.9 } else { 0.8 }))])).unwrap();
             index.flush().unwrap();
-            index.put(100, lsn, &[(0, &at(-1.0))]).unwrap();
+            index.put(100, lsn, &plain(&[(0, &at(-1.0))])).unwrap();
             index.purge(&[100]).unwrap();
         }
         done.store(true, SeqCst);
@@ -289,11 +289,11 @@ fn a_hidden_page_in_a_freed_slot_never_stands_in_for_the_callers_own() {
 #[test]
 fn many_hidden_puts_never_make_a_search_miss_an_edited_page() {
     let temp = Temp::new();
-    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
+    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), of(1), DIMS).unwrap();
     let (near, far) = (at(1.0), at(0.0));
     let last = 40_000;
-    (0..last).for_each(|p| index.put(p, 1, &[(0, &far)]).unwrap());
-    index.put(last, 1, &[(0, &near)]).unwrap();
+    (0..last).for_each(|p| index.put(p, 1, &plain(&[(0, &far)])).unwrap());
+    index.put(last, 1, &plain(&[(0, &near)])).unwrap();
     index.flush().unwrap();
     index.purge(&[0]).unwrap();
     let within: Pages = (1..=last).collect();
@@ -307,8 +307,8 @@ fn many_hidden_puts_never_make_a_search_miss_an_edited_page() {
             });
         }
         for lsn in 2..150 {
-            index.put(last, lsn, &[(0, &near)]).unwrap();
-            (0..4200).for_each(|p| index.put(100_000 + p, lsn, &[]).unwrap());
+            index.put(last, lsn, &plain(&[(0, &near)])).unwrap();
+            (0..4200).for_each(|p| index.put(100_000 + p, lsn, &plain(&[])).unwrap());
             index.flush().unwrap();
         }
         done.store(true, SeqCst);
@@ -319,12 +319,12 @@ fn many_hidden_puts_never_make_a_search_miss_an_edited_page() {
 #[test]
 fn a_search_never_mixes_two_versions_of_a_page() {
     let temp = Temp::new();
-    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
-    (10..40).for_each(|p| index.put(p, 1, &[(0, &at(0.5))]).unwrap());
+    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), of(1), DIMS).unwrap();
+    (10..40).for_each(|p| index.put(p, 1, &plain(&[(0, &at(0.5))])).unwrap());
     let put = |lsn: u64| {
         let near = (lsn % 100) as usize;
         let items: Vec<_> = (0..100).map(|i| at(if i == near { 1.0 } else { 0.6 })).collect();
-        index.put(1, lsn, &items.iter().enumerate().map(|(i, v)| (i as u32, &v[..])).collect::<Vec<_>>()).unwrap();
+        index.put(1, lsn, &plain(&items.iter().enumerate().map(|(i, v)| (i as u32, &v[..])).collect::<Vec<_>>())).unwrap();
     };
     put(1);
     let done = AtomicBool::new(false);
@@ -351,9 +351,9 @@ fn a_search_never_mixes_two_versions_of_a_page() {
 fn a_search_never_finds_an_item_twice_when_only_vectors_change() {
     for purge in [false, true] {
         let temp = Temp::new();
-        let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
-        index.put(2, 1, &[(0, &at(0.8))]).unwrap();
-        let first = || index.put(1, 1, &[(0, &at(1.0)), (1, &at(0.6))]).unwrap();
+        let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), of(1), DIMS).unwrap();
+        index.put(2, 1, &plain(&[(0, &at(0.8))])).unwrap();
+        let first = || index.put(1, 1, &plain(&[(0, &at(1.0)), (1, &at(0.6))])).unwrap();
         first();
         index.flush().unwrap();
         let within: Pages = [1, 2].into();
@@ -374,12 +374,12 @@ fn a_search_never_finds_an_item_twice_when_only_vectors_change() {
             for _ in 0..6000 {
                 if purge {
                     index.purge(&[1]).unwrap();
-                    index.put(99, 1, &[(0, &at(0.0))]).unwrap();
-                    index.put(1, 1, &[(0, &at(0.4)), (1, &at(0.6))]).unwrap();
+                    index.put(99, 1, &plain(&[(0, &at(0.0))])).unwrap();
+                    index.put(1, 1, &plain(&[(0, &at(0.4)), (1, &at(0.6))])).unwrap();
                     index.purge(&[1, 99]).unwrap();
                 } else {
                     for (number, cosine) in [(0, 0.95), (1, 0.65), (0, 0.4)] {
-                        index.put(1, 1, &[(number, &at(cosine))]).unwrap();
+                        index.put(1, 1, &plain(&[(number, &at(cosine))])).unwrap();
                         index.flush().unwrap();
                     }
                 }

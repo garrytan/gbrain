@@ -45,6 +45,7 @@ import { RemoteMcpError } from '../core/remote-mcp-error.ts';
 import { activeRemoteConnectionKey, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveSourceId, resolveSourceIdEngineFree, SourceTargetError } from '../core/source-resolver.ts';
 import { usageError } from '../cli/cli-error.ts';
+import { printHostNotices } from '../cli/op-notices.ts';
 import { helpFlagRequested } from '../cli/subcommands.ts';
 import { parseSinceParam, SINCE_GRAMMAR } from '../core/facts/since-parse.ts';
 import { formatDateBracket } from '../core/search/chunk-header.ts';
@@ -1029,16 +1030,16 @@ function advanceCursor(
 }
 
 /** #4828: every entity_slug this entity's facts may be saved under (siblings, title subject, bare basename). */
-async function entityFactSlugs(engine: BrainEngine, sourceId: string, slug: string): Promise<string[]> {
+async function entityFactSlugs(engine: BrainEngine, sourceId: string, slug: string, named: string): Promise<string[]> {
   const { factEntitySlugs } = await import('../core/mentions/siblings.ts');
-  return factEntitySlugs(engine, sourceId, slug, { excludePrivate: false }).catch(() => [slug]);
+  return factEntitySlugs(engine, sourceId, slug, { named, excludePrivate: false }).catch(() => [slug]);
 }
 
 /** GST-3170: the recall op's read-time slot ends (search/slot-ends.ts) on a local read, the entity's fact keys grouped as one entity. */
 async function withSlotEnds(engine: BrainEngine, flags: ParsedFlags, sourceIds: string[], rows: FactRow[], activeOnly: boolean): Promise<FactRow[]> {
   const { applySlotEnds } = await import('../core/search/slot-ends.ts');
   const entities = flags.entity
-    ? await Promise.all(sourceIds.map(async src => ({ source_id: src, slugs: await entityFactSlugs(engine, src, (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!) })))
+    ? await Promise.all(sourceIds.map(async src => ({ source_id: src, slugs: await entityFactSlugs(engine, src, (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!, flags.entity!) })))
     : undefined;
   const scope = sourceIds.length === 1 ? { sourceId: sourceIds[0]!, worldOnly: false, excludePrivate: false } : { sourceIds, worldOnly: false, excludePrivate: false };
   return applySlotEnds(engine, scope, rows, { activeOnly, entities });
@@ -1158,6 +1159,7 @@ async function runWatchLoop(
           break;
         }
       }
+      printHostNotices();
 
       if (sigintReceived) break;
 
@@ -1247,7 +1249,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     const { opError } = await import('../core/operations.ts');
     const { reportPersistenceCliError } = await import('./persistence-delegate.ts');
     const error = opError('invalid_params', `gbrain forget takes one fact id per run, and ${ids.length} were given (${ids.join(', ')}), so nothing was forgotten.`,
-      `Run gbrain forget once for each fact id, e.g. gbrain forget ${ids[0]}.`);
+      `Run gbrain forget once for each fact id, e.g. ${purge.commandOnThisBrain('forget', ids[0]!)}.`);
     if (await reportPersistenceCliError(error, args.includes('--json'))) return;
     throw error;
   }
@@ -1279,7 +1281,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
   try {
     if (requestIndex >= 0 && (!requestValue || requestValue.startsWith('--'))) {
       throw opError('invalid_params', '--request-id requires a UUID.',
-        `Give --request-id the UUID an earlier attempt of this forget printed, or omit it and gbrain forget ${id} generates one.`);
+        `Give --request-id the UUID an earlier attempt of this forget printed, or omit it and ${purge.commandOnThisBrain('forget', String(id))} generates one.`);
     }
     if (sourceIndex >= 0 && (!sourceValue || sourceValue.startsWith('--'))) {
       throw opError('invalid_params', '--source requires a source ID.', `Give --source the id of the source that holds fact ${id}, e.g. --source default, or omit it to use the default source.`,
@@ -1305,9 +1307,12 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
         { fix: { argv: ['gbrain', 'forget', String(id), ...(reason !== undefined ? ['--reason', reason] : []), '--request-id', requestId], consent: [], actor: 'agent',
           requires_exclusive: false, why: `The same forget of fact ${id} without --source, under the same request id.` } });
       const raw = await callRemoteTool(cfg!, 'forget', params, { timeoutMs: 30_000 });
-      const result = unpackToolResult<{ id: string; expired: boolean }>(raw);
+      const { withCommandNotices } = await import('../cli/op-notices.ts');
+      const shown = withCommandNotices('forget', unpackToolResult(raw), json);
+      const result = shown.result as { id: string; expired: boolean };
       if (json) console.log(JSON.stringify(result, null, 2));
       else process.stdout.write(result.expired ? `Forgot fact id=${id}\n` : `Fact id=${id} was already withdrawn\n`);
+      if (shown.stderr) process.stderr.write(shown.stderr);
     } catch (error) {
       if (await reportPersistenceCliError(error, json)) return;
       console.error(error instanceof Error ? error.message : String(error));
@@ -1343,9 +1348,11 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     }
     const shown = withCommandNotices('forget', result, json, delegated.handled ? delegated.meta : undefined);
     result = shown.result as typeof result;
-    if (json) console.log(JSON.stringify(result, null, 2));
+    const brain = (await import('../cli/fix-routing-provider.ts')).chosenBrain();
+    if (json) console.log(JSON.stringify(brain ? { ...result, brain } : result, null, 2));
     else {
-      process.stdout.write(result.expired ? `Forgot fact id=${id}\n` : `Fact id=${id} was already withdrawn\n`);
+      const which = brain ? ` in brain ${brain}` : '';
+      process.stdout.write(result.expired ? `Forgot fact id=${id}${which}\n` : `Fact id=${id} was already withdrawn${which}\n`);
       const similar = result.similar_active;
       if (similar?.candidates?.length) {
         process.stdout.write(`Close matches still active: ${similar.candidates.map(c => `#${c.fact_id} (${c.similarity})`).join(', ')}\n`);

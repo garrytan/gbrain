@@ -74,7 +74,6 @@ enum Request {
         source: String,
         slug: String,
     },
-    FinishPurges,
     Status,
     /// Whether a member is in the brain, before anything is done for him.
     Knows {
@@ -170,11 +169,10 @@ fn run(args: &[String]) -> Result<()> {
             let done = with(dir, |ask| {
                 let mut purged = false;
                 let done = load(changes, vectors, ask, &mut purged);
-                // What was purged before a line that failed is purged.
-                let purges = purged.then(|| ask(&json!({ "op": "finish_purges" }))).transpose()?;
                 let mut done = done?;
-                if let Some(purges) = purges {
-                    done["purges"] = purges["purges"].clone();
+                if purged {
+                    // Nobody finds it any more, and whoever has the files still can.
+                    done["still_in"] = json!(gbrain_records::engine::STILL_IN);
                 }
                 Ok(done)
             })?;
@@ -472,7 +470,6 @@ fn act(brain: &Brain, request: Request) -> Result<Value> {
         Request::Purge { source, slug } => {
             serde_json::to_value(brain.purge(&source, &slug)?)?
         }
-        Request::FinishPurges => json!({ "purges": { "finished": brain.finish_purges()? } }),
         Request::Waiting => json!({ "waiting": brain.waiting()? }),
         Request::Finish => json!({ "finished": brain.finish()? }),
         Request::Status => json!({ "status": brain.status()? }),

@@ -76,14 +76,14 @@ export const SECTIONS: DocSection[] = [
       {
         title: "AGENTS.md",
         description:
-          "Canonical agent contract: hosted/self-hosted install pointer, lookup table, memory operating protocol, shared-checkout Git rules, operator error contract, trust boundary, and on-demand task index.",
+          "Rules for every agent: install pointer, build and test, landing, what never to commit, data protection, memory operating protocol, shared-checkout Git rules, and operator error contract.",
         path: "AGENTS.md",
       },
       {
         title: "CLAUDE.md",
-        description:
-          "Claude Code and contributor delta built on AGENTS.md: North Star, two axes, architecture invariants, on-demand reference map, and inline ship IRON RULES.",
+        description: "Claude Code entry point: imports AGENTS.md.",
         path: "CLAUDE.md",
+        includeInFull: false,
       },
       {
         title: "docs/architecture/KEY_FILES.md",
@@ -604,7 +604,7 @@ export const SECTIONS: DocSection[] = [
       {
         title: "docs/RELEASING.md",
         description:
-          "Full release + contributor process: pre-ship test requirements, the CHANGELOG voice + release-summary template, the 'To take advantage of vX' block, version migrations, GitHub Actions SHA refresh, PR conventions, community-PR-wave. (Ship IRON RULES stay inline in CLAUDE.md.)",
+          "Full release + contributor process: pre-ship test requirements, the CHANGELOG voice + release-summary template, the 'To take advantage of vX' block, version migrations, GitHub Actions SHA refresh, PR conventions, community-PR-wave. (The rules for an ordinary change are in AGENTS.md.)",
         path: "docs/RELEASING.md",
         includeInFull: false,
       },

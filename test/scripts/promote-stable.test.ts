@@ -319,6 +319,48 @@ describe('tag message and summary', () => {
   });
 });
 
+describe('workflow files that differ from master', () => {
+  const TIMEOUT = " ! [remote rejected] stable -> stable (Unable to determine if workflow can be created or updated due to timeout; `workflows` scope may be required.)\nerror: failed to push some refs";
+  /** `files` differ from master, and GitHub refuses the first `refusals` pushes. */
+  const slow = (files: number, refusals: number, stderr = TIMEOUT) => {
+    const h = harness();
+    const git = h.deps.git;
+    let left = refusals;
+    h.deps.git = async (args, input) => {
+      if (args[0] === 'diff') return ok(Array.from({ length: files }, (_, i) => `.github/workflows/w${i + 1}.yml`).join('\n'));
+      if (args[0] === 'push' && left-- > 0) { h.calls.push(args.join(' ')); return { code: 1, stdout: '', stderr }; }
+      return git(args, input);
+    };
+    return { h, pushes: () => h.calls.filter(c => c.startsWith('push')) };
+  };
+
+  test('the same push is tried again when GitHub ran out of time, and the promotion then completes', async () => {
+    const { h, pushes } = slow(4, 2);
+    expect(await promote(h.deps, inputs())).toMatchObject({ version: '0.60.361.0', recordCreated: true });
+    expect(pushes().length).toBe(3);
+    expect(new Set(pushes()).size).toBe(1);
+    expect(h.repo.tags.stable!.commit).toBe(sha('b'));
+    expect(h.logs).toContain('4 workflow files of v0.60.361.0 differ from master (w1.yml, w2.yml, w3.yml, w4.yml); GitHub moves stable with up to 4, so merge no other workflow change before this promotion.');
+  });
+
+  test('it gives up after three tries, names the number of files and what to do, and marks nothing Latest', async () => {
+    const many = slow(5, 9);
+    await expect(promote(many.h.deps, inputs())).rejects.toThrow(/refused to move stable to v0\.60\.361\.0 3 times and nothing changed on the remote.*5 differ from master; up to 4 work.*promote the next release/);
+    expect(many.pushes().length).toBe(3);
+    expect(many.h.writes).toEqual([]);
+    expect(many.h.repo.remote!.stable).toBe('tagobj-stable-old');
+    expect(many.h.logs.some(l => l.startsWith('::warning::5 workflow files of v0.60.361.0 differ from master'))).toBe(true);
+    const few = slow(1, 9);
+    await expect(promote(few.h.deps, inputs())).rejects.toThrow(/1 differ from master; up to 4 work\)\. Re-run this workflow later/);
+  });
+
+  test('any other refusal is not tried again', async () => {
+    const { h, pushes } = slow(0, 9, '! [rejected] stable -> stable (stale info)');
+    await expect(promote(h.deps, inputs())).rejects.toThrow(/Moving the stable tag failed and nothing changed on the remote.*stale info/);
+    expect(pushes().length).toBe(1);
+  });
+});
+
 describe('promote', () => {
   test('a maintainer promotes a newer release: the record tag and the leased stable move in one atomic push', async () => {
     const h = harness();

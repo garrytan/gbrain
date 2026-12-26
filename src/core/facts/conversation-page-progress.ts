@@ -47,6 +47,7 @@ import type { ConversationSegment } from './conversation-types.ts';
 import { renderSegmentForExtraction } from './conversation-windows.ts';
 import { listRunPage } from './conversation-run-status.ts';
 import type { DeclinedWindow } from './conversation-window-extract.ts';
+import { UNFINISHED_SECTIONS_SQL, type UnfinishedSectionsRow } from '../engine-sql/doctor-derived.ts';
 import { resolveFactsExtractionModel } from './extract.ts';
 import { contextsOfEarlierModels } from './model-change.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
@@ -104,7 +105,7 @@ export function sha256Hex(text: string): string {
   return bytesToHex(sha256Bytes(text));
 }
 
-/** One page whose extraction stopped mid-page due to a budget or abort cap (#12034). */
+/** One page whose extraction stopped mid-page: a budget or abort cap (#12034), or a failed section (#11579). */
 export interface BudgetCutPage {
   source_id?: string;
   slug: string;
@@ -112,6 +113,8 @@ export interface BudgetCutPage {
   segments_total: number;
   segments_this_run: number;
   progress_saved: boolean;
+  /** The section (1-based) whose model call failed; absent on a budget or abort cut. */
+  failed_section?: number;
 }
 
 /** One completed whole-page segment recorded in `page_segment_derivations.output`. Strictly text-free. */
@@ -722,7 +725,7 @@ export function mergeBudgetCutResultCounts(
   }
 }
 
-/** Format human-readable CLI summary lines for pages cut mid-page by a budget cap. */
+/** Format human-readable CLI summary lines for pages that stopped mid-page. */
 export function formatBudgetCutSummaryLines(
   aggregate: { pages_partial?: number; budget_cut_pages?: BudgetCutPage[] },
 ): string[] {
@@ -736,6 +739,13 @@ export function formatBudgetCutSummaryLines(
   const multiSource = new Set(cuts.map((c) => c.source_id).filter(Boolean)).size > 1;
   for (const cut of cuts) {
     const label = multiSource && cut.source_id ? `${cut.source_id}:${cut.slug}` : cut.slug;
+    if (cut.failed_section !== undefined) {
+      const lost = !cut.progress_saved && cut.segments_this_run > 0;
+      lines.push(`  Unfinished: ${label}: section ${cut.failed_section} failed; ` + (lost
+        ? `the ${cut.segments_this_run} section(s) finished in this run were not saved`
+        : `${cut.segments_completed} of ${cut.segments_total} section(s) saved, ${cut.segments_total - cut.segments_completed} left`));
+      continue;
+    }
     const status = cut.progress_saved
       ? `+${cut.segments_this_run} saved; re-run to resume`
       : cut.segments_this_run === 0
@@ -744,6 +754,17 @@ export function formatBudgetCutSummaryLines(
     lines.push(`  Budget cut: ${label} (${cut.segments_completed}/${cut.segments_total} segments completed; ${status})`);
   }
   return lines;
+}
+
+/** Unfinished pages with saved sections, newest first, with totals over all of them; `pages` limits it to `source:slug` names. */
+export function unfinishedSections(engine: Pick<BrainEngine, 'executeRaw'>, limit: number, pages: string[] | null = null) {
+  return engine.executeRaw<UnfinishedSectionsRow>(UNFINISHED_SECTIONS_SQL, [pages, limit]);
+}
+
+/** True when any run saved progress for this version of the page, whatever its settings or --since. */
+export async function hasWholePageProgress(engine: BrainEngine, pageId: number, versionToken: string): Promise<boolean> {
+  const rows = await engine.readSegmentDerivations(pageId, { kind: WHOLE_PAGE_PROGRESS_KIND });
+  return rows.some((r) => r.occurrenceId === WHOLE_PAGE_OCCURRENCE_ID && sameBytes(r.segmentSha256, sha256Bytes(versionToken)));
 }
 
 /** Return the uncompleted segments of a page for --dry-run estimation without mutating any state. */

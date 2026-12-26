@@ -4,7 +4,7 @@ use gbrain_query::{Answer, Ask, Mode, Search};
 use gbrain_records::access::Caller;
 use gbrain_records::engine::Engine;
 use gbrain_records::rows::*;
-use gbrain_search::Indexes;
+use gbrain_search::{Indexes, Of, Origin};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -90,9 +90,12 @@ impl Brain {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         let engine = Engine::open(&dir, 16 << 20).unwrap();
-        let indexes =
-            Indexes::open(&dir.join("search"), engine.store.id(), &[("chunks", DIMS)]).unwrap();
-        indexes.checked();
+        let of = Of {
+            brain: engine.store.id(),
+            made: engine.store.made(),
+        };
+        let indexes = Indexes::open(&dir.join("search"), of, &[("chunks", DIMS)]).unwrap();
+        indexes.checked().unwrap();
         let b = Self {
             engine,
             indexes,
@@ -135,7 +138,7 @@ impl Brain {
             },
             body: Body {
                 truth: text,
-                timeline: String::new(),
+                ..Body::default()
             },
             chunks: new
                 .chunks
@@ -162,8 +165,10 @@ impl Brain {
         let text = gbrain_query::brain::indexed(new.title, new.chunks.iter().copied());
         let text: Vec<(u32, &str)> = text.iter().map(|(n, t)| (*n, t.as_str())).collect();
         self.indexes.put_text(page, text_lsn, &text).unwrap();
-        let vectors: Vec<(u32, &[f32])> =
-            (0..).zip(new.vectors.iter().map(Vec::as_slice)).collect();
+        let vectors: Vec<(u32, Origin, &[f32])> = (0..)
+            .zip(&new.vectors)
+            .map(|(n, v)| (n, Origin([0; 8]), v.as_slice()))
+            .collect();
         if !vectors.is_empty() {
             self.indexes
                 .put_vectors("chunks", page, text_lsn, &vectors)

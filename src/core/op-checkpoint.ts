@@ -6,6 +6,7 @@ import { FENCE_CANDIDATE_OP, FENCE_SCAN_OP } from './fence-repair/census-store.t
 import { FENCE_UNCOMMITTED_OP } from './fence-repair/uncommitted.ts';
 import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
+import { FACTS_OWED_OP } from './engine-sql/facts-owed.ts';
 import { PHANTOM_REDIRECT_TOMBSTONE_OP } from './engine-sql/phantom-residue.ts';
 import { PAGE_MOVED_ON_OP } from './persistence/moved-on.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
@@ -494,7 +495,7 @@ export function syncFingerprint(p: { sourceId?: string; lastCommit: string }): s
  * Cycle's purge phase calls this to drop stale checkpoints. 7-day TTL is
  * deliberately generous — any reasonable long-running op finishes inside
  * that window, and the row is cheap (few KB). Durable state is exempt: Git
- * sync holds, their summary while it counts any, retry requests, sync
+ * sync holds, the pages a stopped sync still owes their facts, holds' summary while it counts any, retry requests, sync
  * import provenance, the blocked-cursor conversion log, and the #6188 fence
  * census (candidates and scan cursors), paid fence-repair attempt claims
  * and memos, uncommitted legacy fence-repair notices, and the #6712 managed
@@ -542,7 +543,7 @@ export async function purgeStaleCheckpoints(
              SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint
                AND s.incarnation::text=op_checkpoints.completed_keys->0->>'source_incarnation'
                AND s.archived IS NOT TRUE))
-           AND NOT (op IN ('sync-hold','sync-hold-retry','sync-import-provenance','plain-directory-agreed','sync-hold-summary','sync-conversions','${FENCE_CANDIDATE_OP}','${FENCE_SCAN_OP}','${FENCE_REPAIR_ATTEMPT_OP}','${FENCE_UNCOMMITTED_OP}',${SYNC_PASS_ROW_OPS.map(op => `'${op}'`).join(',')})
+           AND NOT (op IN ('${FACTS_OWED_OP}','sync-hold','sync-hold-retry','sync-import-provenance','plain-directory-agreed','sync-hold-summary','sync-conversions','${FENCE_CANDIDATE_OP}','${FENCE_SCAN_OP}','${FENCE_REPAIR_ATTEMPT_OP}','${FENCE_UNCOMMITTED_OP}',${SYNC_PASS_ROW_OPS.map(op => `'${op}'`).join(',')})
              AND NOT (op='sync-hold-summary' AND COALESCE((completed_keys->0->>'count')::int,0)=0)
              AND EXISTS (SELECT 1 FROM sources s WHERE s.id=op_checkpoints.completed_keys->0->>'source_id'
                AND s.incarnation::text=op_checkpoints.completed_keys->0->>'incarnation'))

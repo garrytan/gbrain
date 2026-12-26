@@ -21,7 +21,9 @@
 
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig, isThinClient } from '../core/config.ts';
-import { opError } from '../core/ops/contract.ts';
+import { commandOnThisBrain, onThisBrain } from '../core/agent-output.ts';
+export { commandOnThisBrain } from '../core/agent-output.ts';
+import { opError, OperationError } from '../core/ops/contract.ts';
 import { isInteractive, readLine } from '../core/interaction.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { CONFIRMATION_REQUIRED_EXIT_CODE } from '../core/exit-codes.ts';
@@ -63,7 +65,7 @@ function invoker(engine: BrainEngine | (() => Promise<BrainEngine>), source: str
     const { getCliOptions } = await import('../core/cli-options.ts');
     const cli = getCliOptions();
     const delegated = await maybeDelegateLocalOperation('purge_fact', params, cfg, { brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined });
-    if (delegated.handled) return delegated.result as Record<string, unknown>;
+    if (delegated.handled) { (await import('../cli/op-notices.ts')).keepHostNotices(delegated.meta?.gbrain_notices); return delegated.result as Record<string, unknown>; }
     const connected = typeof engine === 'function' ? await engine() : engine;
     const sourceId = await resolveSourceId(connected, source);
     const { submitPurgeFactMutation } = await import('../core/facts/purge.ts');
@@ -71,6 +73,21 @@ function invoker(engine: BrainEngine | (() => Promise<BrainEngine>), source: str
       logger: { info: console.log, warn: console.warn, error: console.error } }, params, { startWorker: true });
   };
 }
+
+const PRINTED_COMMAND = /\bgbrain (?:forget|doctor)(?: (?:--source [a-z0-9-]+|--[a-z-]+|<[a-z_-]+>|[0-9a-f-]{8,}|\d+|"[^"]*"))+/g;
+const namingBrain = (text: string) => text.replace(PRINTED_COMMAND, command => onThisBrain(command.match(/"[^"]*"|\S+/g) ?? [command]).join(' '));
+
+/**
+ * A purge result for this terminal: its `next` commands name the brain, and `brain` does when this machine has more than one.
+ * Done here because the result can come from a running serve, which doesn't know which name this machine gave the brain.
+ */
+async function onChosenBrain(result: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const { chosenBrain } = await import('../cli/fix-routing-provider.ts');
+  const brain = chosenBrain(), { next } = result;
+  return { ...onThisBrain(result), ...(brain ? { brain } : {}),
+    ...(typeof next === 'string' ? { next: namingBrain(next) } : Array.isArray(next) ? { next: next.map(n => namingBrain(String(n))) } : {}) };
+}
+const inBrain = (result: Record<string, unknown>) => result.brain ? ` in brain ${result.brain}` : '';
 
 type Report = { items?: unknown[]; store: string; status: string; removed?: number; remaining?: number; reason?: string; detail?: string };
 
@@ -83,7 +100,7 @@ const visibleLine = (line: string) => line.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/g
 /** Human receipt: residuals first, then (dry run) each statement it would delete, then each swept store. Never repeats the purged claim's own text. */
 export function renderPurgeReceipt(r: Record<string, unknown>): string {
   const lines: string[] = [];
-  lines.push(`${r.dry_run ? 'Purge dry run' : 'Purge'} for fact ${r.fact_id} (hash ${r.hash8}, subject ${r.subject}, ${r.visibility})`);
+  lines.push(`${r.dry_run ? 'Purge dry run' : 'Purge'} for fact ${r.fact_id}${inBrain(r)} (hash ${r.hash8}, subject ${r.subject}, ${r.visibility})`);
   if (typeof r.summary === 'string') lines.push(r.summary);
   lines.push('', 'Residuals (not removed by purge):');
   for (const s of (r.residuals as Report[] | undefined) ?? []) {
@@ -113,7 +130,7 @@ export function renderPurgeReceipt(r: Record<string, unknown>): string {
 }
 
 function renderPurgeStatus(status: Record<string, unknown>): string {
-  return `Purge ${status.request_id}: ${status.completion} (${status.state})\n${((status.effects as Array<{ kind: string; state: string }>) ?? []).map(e => `  effect ${e.kind}: ${e.state}`).join('\n')}\n${status.message ? `${status.message}\n` : ''}${((status.next as string[] | undefined) ?? []).map(n => `Next: ${n}\n`).join('')}`;
+  return `Purge ${status.request_id}${inBrain(status)}: ${status.completion} (${status.state})\n${((status.effects as Array<{ kind: string; state: string }>) ?? []).map(e => `  effect ${e.kind}: ${e.state}`).join('\n')}\n${status.message ? `${status.message}\n` : ''}${((status.next as string[] | undefined) ?? []).map(n => `Next: ${n}\n`).join('')}`;
 }
 
 /** Test seam: the terminal probe and the typed-token reader (defaults: isInteractive and a stderr prompt). */
@@ -139,23 +156,24 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
   const { purgeHostOnly } = await import('../core/facts/purge.ts');
   const out = (value: Record<string, unknown>, human: string) => process.stdout.write(json ? `${JSON.stringify(value, null, 2)}\n` : human);
   // A printed command names the source this one was given, so it can be run as it stands.
-  const source = flagValue(args, '--source'), named = source === undefined ? [] : ['--source', source], from = named.map(a => ` ${shellQuote(a)}`).join('');
+  const source = flagValue(args, '--source'), named = source === undefined ? [] : ['--source', source];
   let preview: (() => Promise<Record<string, unknown>>) | undefined, typed = false;
   try {
     if (args.includes('--help') || args.includes('-h')) { process.stdout.write(USAGE); return; }
     const idArg = (await forgetFactIds(args))[0];
     if (!args.includes('--purge') && hasFlag(args, '--expected-revision')) {
       throw opError('invalid_params', '--expected-revision confirms a purge; a plain forget checks no dry run, so nothing was forgotten.',
-        idArg ? `Add --purge to purge fact ${idArg} as its dry run showed, or run gbrain forget ${idArg}${from} to forget the fact.` : 'Run gbrain forget --help for the forget and purge forms.');
+        idArg ? `Add --purge to purge fact ${idArg} as its dry run showed, or run ${commandOnThisBrain('forget', idArg, ...named)} to forget the fact.` : 'Run gbrain forget --help for the forget and purge forms.');
     }
     if (!args.includes('--purge')) {
       throw opError('invalid_params', '--dry-run previews a purge only; a plain forget has no dry run, so nothing was forgotten.',
-        idArg ? `Run gbrain forget ${idArg} --purge --dry-run${from} to preview a purge, or gbrain forget ${idArg}${from} to forget the fact.` : 'Run gbrain forget --help for the forget and purge forms.');
+        idArg ? `Run ${commandOnThisBrain('forget', idArg, '--purge', '--dry-run', ...named)} to preview a purge, or ${commandOnThisBrain('forget', idArg, ...named)} to forget the fact.` : 'Run gbrain forget --help for the forget and purge forms.');
     }
     const cfg = loadConfig();
     if (isThinClient(cfg)) throw purgeHostOnly(idArg);
     const requestId = parseWriteRequestId(flagValue(args, '--request-id'));
-    const invoke = invoker(engine, flagValue(args, '--source') ?? null);
+    const run = invoker(engine, flagValue(args, '--source') ?? null);
+    const invoke: Invoke = async params => await onChosenBrain(await run(params));
     const match = flagValue(args, '--match');
     if (args.includes('--status')) {
       if (!requestId) throw opError('invalid_params', '--status needs --request-id.', 'Pass the request id the purge printed.');
@@ -167,7 +185,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     if (match !== undefined) {
       const found = await invoke({ match });
       const rows = (found.candidates as Array<{ id: number; entity_slug: string | null; visibility: string; expired: boolean; fact: string }>) ?? [];
-      out(found, rows.length ? `${rows.map(c => `  #${c.id} ${c.entity_slug ?? '(no entity)'} [${c.visibility}${c.expired ? ', expired' : ''}] ${c.fact}`).join('\n')}\nPick one id: gbrain forget <id> --purge${from}\n` : 'No fact in this source contains that text.\n');
+      out(found, rows.length ? `${rows.map(c => `  #${c.id} ${c.entity_slug ?? '(no entity)'} [${c.visibility}${c.expired ? ', expired' : ''}] ${c.fact}`).join('\n')}\nPick one id: ${onThisBrain(['gbrain', 'forget', '<id>', '--purge', ...named]).join(' ')}\n` : 'No fact in this source contains that text.\n');
       return;
     }
     if (!idArg) { process.stderr.write(USAGE); setCliExitVerdict(1); return; }
@@ -197,7 +215,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     const token = String(dry.confirm_token ?? '');
     if ((io.interactive ?? isInteractive)() && !args.includes('--yes')) {
       process.stdout.write(renderPurgeReceipt(dry));
-      const prompt = `\nType ${token} to purge fact ${idArg} from live stores (anything else cancels): `;
+      const prompt = `\nType ${token} to purge fact ${idArg}${inBrain(dry)} from live stores (anything else cancels): `;
       const answer = io.readToken ? await io.readToken(prompt) : await readLine({ prompt, output: process.stderr }).then(r => r.kind === 'line' ? r.text : null);
       if (answer === null || answer.trim() !== token) {
         process.stderr.write('Not purged.\n');
@@ -207,7 +225,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
       typed = true;
     } else if (!args.includes('--yes') || !requestId) {
       throw opError('confirmation_required', 'A purge without a terminal needs --yes and --request-id.',
-        `Show the user the dry run (gbrain forget ${idArg} --purge --dry-run${from}), then, with their agreement, run the command it prints. Reuse its request id to retry.`,
+        `Show the user the dry run (${commandOnThisBrain('forget', idArg, '--purge', '--dry-run', ...named)}), then, with their agreement, run the command it prints. Reuse its request id to retry.`,
         { fix: { argv: ['gbrain', 'forget', idArg, '--purge', '--dry-run', '--json', ...named], consent: [], actor: 'agent', requires_exclusive: false,
           why: 'Prints what the purge would remove, residuals first, without changing anything.' } });
     }
@@ -222,6 +240,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     }
     setCliExitVerdict(Number(done.exit_code ?? 0));
   } catch (error) {
+    if (error instanceof OperationError && error.suggestion) error.suggestion = namingBrain(error.suggestion);
     const refused = (error as { canonical?: string; code?: string }).canonical ?? (error as { code?: string }).code;
     const now = preview && (typed || args.includes('--yes') && parseWriteRequestId(flagValue(args, '--request-id'))) && (refused === 'revision_conflict' || refused === 'confirmation_required') ? await preview().catch(() => null) : null;
     if (now && !json) process.stdout.write(renderPurgeReceipt(now));

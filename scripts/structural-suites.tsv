@@ -62,9 +62,8 @@ test/brain-score-breakdown.test.ts	linkable scope — archive pages do not drag 
 test/brainstorm-timeout.test.ts	orchestrator entry-point wrap (CV11 single-point classification)	2	bun-file
 test/budget/no-pricing-registration.test.ts	explicit cap + unpriced model: refused with lookup-and-register guidance	3	readFileSync
 test/budget/no-pricing-registration.test.ts	trust boundary: a remote caller cannot register a price	3	readFileSync
-test/build-llms.test.ts	CLAUDE.md restructure content contracts	10	readFileSync
 test/build-llms.test.ts	INSTALL_FOR_AGENTS.md install-canary markers	2	readFileSync
-test/build-llms.test.ts	build-llms generator	7	readFileSync
+test/build-llms.test.ts	bundle contents and root doc contracts	7	readFileSync
 test/bun-start-flags.test.ts	a compiled gbrain	1	readFileSync
 test/canonical-writer-inventory.test.ts	(file-level)	4	readFileSync
 test/chat-key-plane.test.ts	#3944 both planner surfaces share the helper (source guard)	2	readFileSync,source-surface-helper
@@ -86,6 +85,9 @@ test/claude-cli-recipe.test.ts	claude-cli LanguageModel — output cap (#6424)	2
 test/claude-cli-recipe.test.ts	claude-cli LanguageModel — text-only round trip	4	readFileSync
 test/claude-cli-recipe.test.ts	claude-cli LanguageModel — tool use	17	readFileSync
 test/claude-cli-recipe.test.ts	claude-cli recipe registration	2	readFileSync
+test/cli-dry-run-policy.test.ts	the preview table	9	readFileSync
+test/cli-dry-run-policy.test.ts	the reported commands change nothing	7	readFileSync
+test/cli-dry-run-policy.test.ts	zsh hands the comment of a pasted line over as arguments	8	readFileSync
 test/cli-flag-equals.test.ts	#7619 refusals that keep consent, scope and targets right	28	readFileSync,source-surface-helper
 test/cli-flag-equals.test.ts	#7619 split rules	22	readFileSync,source-surface-helper
 test/cli-force-exit-teardown-arming.test.ts	cli.ts — disconnect hard-deadline armed at teardown entry, not before the op body	1	readFileSync,source-surface-helper
@@ -94,7 +96,7 @@ test/cli.test.ts	CLI structure	2	source-surface-helper
 test/cli.test.ts	CLI version	2	readFileSync
 test/code-intel-remote-suspension-message.test.ts	remote code reads stay suspended with a useful refusal	5	readFileSync
 test/codex-plugin-manifest.test.ts	codex mcp.json	3	readFileSync
-test/codex-plugin-manifest.test.ts	curated tree membership + scanner guard	6	readFileSync
+test/codex-plugin-manifest.test.ts	curated tree membership + scanner guard	8	readFileSync
 test/codex-plugin-manifest.test.ts	generator negative fixtures (a guard that cannot fail is not coverage)	9	readFileSync
 test/codex-plugin-manifest.test.ts	variant ${def.plugin_name} (persona ${personaName})	5	readFileSync
 test/company-brainify-export-purge.test.ts	company-brainify copies	1	readFileSync
@@ -126,7 +128,6 @@ test/cycle-patterns.test.ts	patterns private-queue keepalive wiring	1	readFileSy
 test/cycle-phase-deadline-drift.test.ts	propose_takes deadline < job timeout (#4168)	4	readFileSync
 test/cycle/nightly-probe-routes.test.ts	resolveNightlyProbeModelRoutes	6	source-surface-helper
 test/cycle/nightly-probe-routes.test.ts	resolveNightlyProbeModelRoutesForDaemon (autopilot step dep)	3	source-surface-helper
-test/deletion-inventory.test.ts	deletion inventory	3	readFileSync
 test/derived-state-maintainers-7637.test.ts	owner behaviour is unchanged	6	readFileSync
 test/destructive-guard.test.ts	FK-RESTRICT lifecycle (clientsReferencingSource + purge skip)	9	readFileSync
 test/destructive-guard.test.ts	assessDestructiveImpact	5	readFileSync
@@ -302,7 +303,7 @@ test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSy
 test/openclaw-plugin.test.ts	setup	2	readFileSync
 test/openclaw-plugin.test.ts	the package	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
-test/openclaw-skill-plugin.test.ts	(file-level)	121	readFileSync
+test/openclaw-skill-plugin.test.ts	(file-level)	122	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/page-purge-text-sweep-parity.test.ts	(file-level)	3	readFileSync
@@ -393,7 +394,7 @@ test/scripts/ci-local-rendering.test.ts	ci-local command rendering	1	readFileSyn
 test/scripts/ci-local-rendering.test.ts	ci-local execution coverage	7	readFileSync
 test/scripts/ci-local-rendering.test.ts	local test configuration through run-e2e	2	readFileSync
 test/scripts/ci-local-rendering.test.ts	required PgBouncer execution through run-e2e	1	readFileSync
-test/scripts/ci-manifest-diff.test.ts	test.yml dependency-audit scope	2	readFileSync
+test/scripts/ci-manifest-diff.test.ts	test.yml dependency-audit scope	4	readFileSync
 test/scripts/ci-pr-scope.test.ts	pull-request CI scope	15	readFileSync
 test/scripts/ci-readme-quickstart.test.ts	.github/workflows/readme-quickstart.yml contract	1	readFileSync
 test/scripts/ci-readme-quickstart.test.ts	extractReadmeQuickstart	5	readFileSync
@@ -470,6 +471,7 @@ test/scripts/stable-daily.test.ts	stable-daily.yml	2	readFileSync
 test/scripts/stress-gate.test.ts	docs anchors	1	readFileSync
 test/scripts/stress-gate.test.ts	gate plan	11	readFileSync
 test/scripts/stress-plan.test.ts	execution profiles	3	readFileSync
+test/scripts/sync-freshness-gate.test.ts	compareCell	4	readFileSync
 test/scripts/test-env-opt-ins-guard.test.ts	check-test-env-opt-ins	5	readFileSync
 test/scripts/test-shard.slow.test.ts	test-shard.sh — LPT balance contract	5	readFileSync
 test/scripts/test-shard.slow.test.ts	test-shard.sh — exclusion contract	8	readFileSync
@@ -489,7 +491,7 @@ test/session-start-budget-fitter.test.ts	import-allowlist & engine-free guard	1	
 test/setup-brain-layout-personal.test.ts	setup --shape personal	9	readFileSync
 test/setup-household.test.ts	setup --shape household	3	readFileSync
 test/setup-migrations.test.ts	gbrain setup: setup migrations on the brain it creates (Cat 41 run 4)	4	readFileSync
-test/setup-pi-skill-extension.test.ts	(file-level)	9	readFileSync
+test/setup-pi-skill-extension.test.ts	(file-level)	10	readFileSync
 test/setup-voice-hint-block.test.ts	voice-hint Pass 2 hardening: concurrency, doctor quoting/preservation, Hermes precheck, and Codex secondary targets	8	readFileSync
 test/setup-voice-hint-block.test.ts	voice-hint dual activation gate & lifecycle	13	readFileSync
 test/setup-voice-hint-block.test.ts	voice-hint eval corpus & plain-language guide hygiene	2	readFileSync
@@ -572,6 +574,7 @@ test/sources-webhook.test.ts	Webhook sync job extraction contract	1	source-surfa
 test/spec-drain-lease-constants.test.ts	the TLA+ workflow runs when anything a mutant names changes	1	readFileSync
 test/spec-refresh-barrier.test.ts	spec/tla/README.md documents the refresh-barrier mutants	1	readFileSync
 test/spec-refresh-barrier.test.ts	the TLA+ workflow runs when anything a refresh-barrier mutant names changes	1	readFileSync
+test/spend-limits-end.test.ts	(file-level)	3	readFileSync
 test/spend-off-switch.test.ts	reindex / onboard off-switch dispatch (regression guards)	3	bun-file
 test/spring-skill-index.test.ts	spring-loaded skill index	10	readFileSync
 test/st-write-move-parity.test.ts	moved writes before and after (${kind})	10	readFileSync

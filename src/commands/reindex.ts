@@ -22,6 +22,7 @@
  */
 
 import { previewCap } from '../core/embed-consent.ts';
+import { SPEND_HOOK_ENDED } from '../core/spend-hook/setting.ts';
 import { estimateReindexSpend, requireReindexConsent } from '../core/reindex-consent.ts';
 import { formatUsdAmount } from '../core/budget/format-usd.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -416,7 +417,7 @@ export async function runReindex(engine: BrainEngine, args: string[], runOpts: R
 
   if (opts.dryRun) {
     const plan = opts.noEmbed ? null : await estimateReindexSpend(engine, { type, target });
-    const quote = plan ? `${plan.model ?? 'embedding provider'}: ${plan.est_usd === null ? 'cost unknown' : formatUsdAmount(plan.est_usd)}, ${previewCap(args, plan.est_usd)}` : 'no embeddings';
+    const quote = plan ? `${plan.model ?? 'embedding provider'}: ${plan.est_usd === null ? 'cost unknown' : formatUsdAmount(plan.est_usd)}, ${previewCap(args)}` : 'no embeddings';
     if (opts.json) {
       process.stdout.write(JSON.stringify({ pending, pending_after: pending, would_reindex: target, quote, est_usd: plan ? plan.est_usd : 0, dry_run: true, chunker_version: MARKDOWN_CHUNKER_VERSION, type }) + '\n');
     } else {
@@ -432,12 +433,12 @@ export async function runReindex(engine: BrainEngine, args: string[], runOpts: R
   let capHit: BudgetExhausted | null = null;
   if (!opts.noEmbed && !runOpts.authorized) {
     const gate = await requireReindexConsent(engine, { args, type, target, ...(runOpts.interactive === false ? { interactive: false } : {}) });
-    const capUsd = gate?.auth.cap_usd;
-    if (typeof capUsd === 'number' && Number.isFinite(capUsd) && capUsd > 0) {
-      cap = await createBudgetTracker(engine, { pricingOverrides: gate!.pricingOverrides, maxCostUsd: capUsd, label: 'reindex', capSource: gate!.auth.cap_source ?? undefined });
+    if (gate) {
+      const capUsd = gate.auth.cap_usd ?? undefined;
+      cap = await createBudgetTracker(engine, { pricingOverrides: gate.pricingOverrides, maxCostUsd: capUsd, label: 'reindex', capSource: gate.auth.cap_source ?? undefined, showSpend: true });
       // An import swallows a refused embedding (its chunks wait for `embed --stale`), so the run stops at the next page.
       const tracker = cap;
-      tracker.onExhausted(() => { capHit = new BudgetExhausted(`reindex reached its ${formatUsdAmount(capUsd)} cost cap`, { reason: 'cost', spent: tracker.totalSpent, cap: capUsd }); });
+      if (capUsd !== undefined) tracker.onExhausted(() => { capHit = new BudgetExhausted(`reindex reached its ${formatUsdAmount(capUsd)} cost cap`, { reason: 'cost', spent: tracker.totalSpent, cap: capUsd }); });
     }
   }
   const metered = <T>(fn: () => Promise<T>): Promise<T> => (cap ? withBudgetTracker(cap, fn) : fn());
@@ -598,7 +599,8 @@ async function reportBudgetStop(engine: BrainEngine, e: BudgetExhausted, r: { pe
   if (r.reindexed > 0) await refreshProjectionStatistics(engine, r.reindexed);
   const pendingAfter = await countPending(engine, r.type, false);
   setCliExitVerdict(1);
-  const message = `stopped at the ${formatUsdAmount(e.cap)} cost cap after spending ${formatUsdAmount(e.spent)} (${e.message}). ${pendingAfter} page(s) still pending, and pages re-chunked after the cap wait for gbrain embed --stale; ask the user before running again with a higher --max-usd.`;
+  const message = e.reason === 'hook' ? `${SPEND_HOOK_ENDED} ${pendingAfter} page(s) still pending.`
+    : `stopped at the ${formatUsdAmount(e.cap)} cost cap after spending ${formatUsdAmount(e.spent)} (${e.message}). ${pendingAfter} page(s) still pending, and pages re-chunked after the cap wait for gbrain embed --stale; ask the user before running again with a higher --max-usd.`;
   if (r.json) {
     process.stdout.write(JSON.stringify({ pending: r.pending, pending_after: pendingAfter, reindexed: r.reindexed, skipped: r.skipped, failed: r.failed,
       chunker_version: MARKDOWN_CHUNKER_VERSION, type: r.type, budget_exhausted: { cap_usd: e.cap, spent_usd: e.spent, reason: e.reason } }) + '\n');

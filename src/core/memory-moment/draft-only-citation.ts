@@ -5,7 +5,7 @@
  * TURN_CONTEXT_ENVELOPE so lower-priority hot facts and hook tail-truncation never erase active rules.
  */
 import type { BrainEngine } from '../engine.ts';
-import { getCorrectionMode } from './correction-mode.ts';
+import { getCorrectionModeStrict } from './correction-mode.ts';
 import {
   deriveShadowSessionContext,
   hasExplicitSendSignal,
@@ -38,25 +38,32 @@ function byteLen(s: string): number {
   return Buffer.byteLength(s, 'utf8');
 }
 
+export interface DraftOnlyCorrectionLines {
+  lines: string[];
+  /** The deadline stopped this arm (config read or rule scan); an empty result then is not a real answer. */
+  timedOut: boolean;
+}
+
 export async function resolveDraftOnlyCorrectionLines(
   engine: BrainEngine,
   opts: { sourceId: string; project?: string | null; ownerSession?: OwnerTurnSessionContext; deadlineAt?: number },
   prompt: string,
-): Promise<string[]> {
-  if (!opts.ownerSession || !prompt.trim()) return [];
+): Promise<DraftOnlyCorrectionLines> {
+  if (!opts.ownerSession || !prompt.trim()) return { lines: [], timedOut: false };
   const remainingBeforeMode = opts.deadlineAt !== undefined ? opts.deadlineAt - Date.now() : undefined;
-  if (remainingBeforeMode !== undefined && remainingBeforeMode <= MIN_CITATION_REMAINING_MS) return [];
+  if (remainingBeforeMode !== undefined && remainingBeforeMode <= MIN_CITATION_REMAINING_MS) return { lines: [], timedOut: true };
   let resolveTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     const modeTimeoutMs = remainingBeforeMode !== undefined ? Math.max(10, Math.min(500, remainingBeforeMode)) : undefined;
-    const mode = await getCorrectionMode(engine, modeTimeoutMs !== undefined ? { timeoutMs: modeTimeoutMs } : {});
-    if (mode !== 'draft_only') return [];
-    if (opts.ownerSession.senderIsOwner === false) return [];
+    const modeRead = await getCorrectionModeStrict(engine, modeTimeoutMs !== undefined ? { timeoutMs: modeTimeoutMs } : {});
+    if (!modeRead.ok) return { lines: [], timedOut: modeRead.reason === 'config_read_timeout' };
+    if (modeRead.mode !== 'draft_only') return { lines: [], timedOut: false };
+    if (opts.ownerSession.senderIsOwner === false) return { lines: [], timedOut: false };
     const trimmedSessionKey = typeof opts.ownerSession.sessionKey === 'string' ? opts.ownerSession.sessionKey.trim() : '';
     if (trimmedSessionKey.length > 0) {
       const keyClass = classifyOpenClawSessionKeyClass(trimmedSessionKey);
       const keyAllowed = keyClass === 'main' || keyClass === 'owner' || (keyClass === 'direct' && opts.ownerSession.senderIsOwner === true);
-      if (!keyAllowed) return [];
+      if (!keyAllowed) return { lines: [], timedOut: false };
     }
     const session = deriveShadowSessionContext({
       remote: opts.ownerSession.remote,
@@ -65,9 +72,9 @@ export async function resolveDraftOnlyCorrectionLines(
       ownerBrainAllowed: opts.ownerSession.ownerBrainAllowed,
       unauthorized: opts.ownerSession.unauthorized,
     });
-    if (session.room_type !== 'owner_direct') return [];
+    if (session.room_type !== 'owner_direct') return { lines: [], timedOut: false };
     const remainingBeforeResolve = opts.deadlineAt !== undefined ? opts.deadlineAt - Date.now() : undefined;
-    if (remainingBeforeResolve !== undefined && remainingBeforeResolve <= MIN_CITATION_REMAINING_MS) return [];
+    if (remainingBeforeResolve !== undefined && remainingBeforeResolve <= MIN_CITATION_REMAINING_MS) return { lines: [], timedOut: true };
     const ac = new AbortController();
     const roomKey = opts.ownerSession.room_key;
     const resolveIn = (source_id: string) => resolveOwnerDirectRules(engine, {
@@ -98,7 +105,7 @@ export async function resolveDraftOnlyCorrectionLines(
       if (raced.timedOut) {
         // silent-read-ok: suppress unhandled rejection if an in-flight DB query settles after deadline
         resolvePromise.catch(() => undefined);
-        return [];
+        return { lines: [], timedOut: true };
       }
       resolved = raced.res;
     } else {
@@ -106,7 +113,7 @@ export async function resolveDraftOnlyCorrectionLines(
     }
     const items = resolved.flatMap(r => r.wire.outcome === 'items' ? r.wire.items : [])
       .sort((a, b) => (DISPOSITION_STRICTNESS[b.disposition] ?? 0) - (DISPOSITION_STRICTNESS[a.disposition] ?? 0));
-    if (items.length === 0) return [];
+    if (items.length === 0) return { lines: [], timedOut: false };
     const explicitProject = Boolean(opts.project?.trim());
     const promptHasSendSignal = hasExplicitSendSignal(prompt);
     const matched = items
@@ -123,13 +130,13 @@ export async function resolveDraftOnlyCorrectionLines(
         }
         return false;
       });
-    return matched.map(
+    return { lines: matched.map(
       (item) =>
         `- ${item.action_class === 'guidance' ? '' : `[${item.disposition}] `}${neutralizeForPrompt(item.claim).text} — source: ${neutralizeForPrompt(item.provenance_display).text}`,
-    );
+    ), timedOut: false };
   } catch (err) { // silent-read-ok: draft_only citation arm degrades silently on transient lookup failure unless capability refusal fires
     rethrowCapabilityRefusal(err);
-    return [];
+    return { lines: [], timedOut: false };
   } finally {
     if (resolveTimer) clearTimeout(resolveTimer);
   }

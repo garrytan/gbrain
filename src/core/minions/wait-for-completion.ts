@@ -25,6 +25,11 @@ const TERMINAL_SET = new Set<MinionJobStatus>(TERMINAL_STATES);
 /** completed, failed, dead or cancelled: the job will not run again unless someone retries it. */
 export function isTerminalJobStatus(status: MinionJobStatus): boolean { return TERMINAL_SET.has(status); }
 
+/** The user's spending hook put the job back for an hour or a day (`spend-hook-pause.ts`): whoever waits for it in the foreground gets that answer now. */
+export function isPausedBySpendHook(job: { status: string; error_text?: string | null }): boolean {
+  return job.status === 'delayed' && job.error_text?.startsWith('deferred (spend_hook)') === true;
+}
+
 export interface WaitOpts {
   /** Abort after this many ms. Default: 24h (long enough for most durable runs). */
   timeoutMs?: number;
@@ -82,7 +87,7 @@ export async function waitForCompletion(
   // Fast-path first read (don't wait pollMs just to learn it's already done).
   let job = await queue.getJob(jobId);
   if (!job) throw new Error(`job ${jobId} not found`);
-  if (TERMINAL_SET.has(job.status)) return job;
+  if (TERMINAL_SET.has(job.status) || isPausedBySpendHook(job)) return job;
 
   while (true) {
     if (opts.signal?.aborted) {
@@ -101,7 +106,7 @@ export async function waitForCompletion(
 
     job = await queue.getJob(jobId);
     if (!job) throw new Error(`job ${jobId} disappeared mid-wait`);
-    if (TERMINAL_SET.has(job.status)) return job;
+    if (TERMINAL_SET.has(job.status) || isPausedBySpendHook(job)) return job;
   }
 }
 

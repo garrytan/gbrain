@@ -7,7 +7,7 @@
  * `ctx.emitNotice` (ops) or dispatch's notice list (MCP). Notices interpolate
  * ids and closed-vocabulary stage names only, never page text.
  */
-import { cliRenderContext, renderNotice, type Action, type Notice } from './agent-output.ts';
+import { cliRenderContext, commandOnThisBrain, renderNotice, type Action, type Notice } from './agent-output.ts';
 import { renderCliNotices } from './agent-markers.ts';
 import { isHumanTerminal } from './interaction.ts';
 import type { GBrainConfig } from './config.ts';
@@ -80,7 +80,7 @@ export const DEGRADED_STAGE_GUIDANCE: Readonly<Record<RecallStage, StageGuidance
  * Every other recall stage is transient and rides each affected call.
  */
 const CONFIGURATION_PERSISTENT_STAGES: ReadonlySet<string> = new Set([
-  'embed_unavailable:embedding_disabled', 'embed_unavailable:no_provider', 'keyword_only_no_embedding_provider:',
+  'embed_unavailable:embedding_disabled', 'embed_unavailable:no_provider', 'embed_unavailable:paid_calls_off', 'keyword_only_no_embedding_provider:',
 ]);
 
 const NOT_ABSENCE = 'Treat a thin or empty result as "not found with a degraded search", never as "the brain has nothing on this".';
@@ -385,7 +385,7 @@ export function crossEntityDuplicateNotice(opts: {
 
 /** Local CLI remember with visibility private: recall-only, never pushed into agent sessions (#6606). */
 export function privateFactNotice(factId?: string | number): Notice {
-  const forget = factId !== undefined ? ` (then \`gbrain forget ${factId}\` drops the private copy; replaces cannot change visibility)` : '';
+  const forget = factId !== undefined ? ` (then \`${commandOnThisBrain('forget', String(factId))}\` drops the private copy; replaces cannot change visibility)` : '';
   return {
     code: 'private_fact_not_pushed',
     kind: 'info',

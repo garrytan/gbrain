@@ -16,6 +16,8 @@ import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { sqlQueryForEngine } from '../sql-query.ts';
 import { sharedReadSources } from '../grants/read-shared.ts';
+import { privateSourceOwner } from '../access/private-source.ts';
+import { parseSourceConfig } from '../sources-load.ts';
 import { MEMORY_VERBS_VERSION } from '../verbs.ts';
 import { getEmbeddingDimensions, getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
 import { calibrationKey } from './supersession-threshold.ts';
@@ -77,7 +79,18 @@ export async function unlinkedNamesakes(engine: BrainEngine, lists: Array<Array<
   const { identityIdsForPages } = await import('../entity-identity.ts');
   const ids = await identityIdsForPages(engine, candidates.map(c => ({ sourceId: c.source_id, slug: c.entity_slug })));
   const groups = new Set(candidates.map(c => ids.get(`${c.source_id}:${c.entity_slug}`) ?? null));
-  return groups.size === 1 && !groups.has(null) ? null : candidates;
+  return (groups.size === 1 && !groups.has(null)) || await onePersonInPrivateSource(engine, candidates) ? null : candidates;
+}
+
+/**
+ * #295631: a private source (access/private-source.ts) holds one person's own pages about the people and projects the shared
+ * source describes, so the same slug there and in one other source is one entity. A guest source's pages are somebody
+ * else's words, so a namesake there stays apart. The lists hold only facts the caller may read.
+ */
+async function onePersonInPrivateSource(engine: BrainEngine, candidates: EntityCandidate[]): Promise<boolean> {
+  if (candidates.length !== 2 || candidates[0]!.entity_slug !== candidates[1]!.entity_slug) return false;
+  const configs = await Promise.all(candidates.map(async c => (await engine.readSourceState(c.source_id))?.config));
+  return configs.some(config => privateSourceOwner(config) !== null) && !configs.some(config => parseSourceConfig(config).guest === true);
 }
 
 /**
@@ -253,10 +266,11 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
   try {
     if (input.entity) {
       const { resolveEntityForCaller } = await import('../entities/resolve.ts');
+      const { savedNameSlugs } = await import('../entities/name-key.ts');
       // #13121: a page's facts saved under its old slugs are its facts, so the namesake check reads them as the page's.
       const named = await Promise.all(input.factSources.map(async src => {
         const slug = (await resolveEntityForCaller(ctx.engine, src, input.entity!, { excludePrivate: scope.excludePrivate }))?.slug ?? input.entity!;
-        return { src, slug, held: [slug, ...await readOldSlugs(ctx.engine, src, slug, scope.excludePrivate)] };
+        return { src, slug, held: [slug, ...await readOldSlugs(ctx.engine, src, slug, scope.excludePrivate), ...await savedNameSlugs(ctx.engine, src, input.entity, { excludePrivate: scope.excludePrivate })] };
       }));
       filters.entities = named.flatMap(n => n.held.map(slug => ({ sourceId: n.src, slug })));
       const pairs = (await poolEntityPairs(ctx.engine, scope, filters)).map(p => ({ ...p, entity_slug: named.find(n => n.src === p.source_id)?.slug ?? p.entity_slug }));

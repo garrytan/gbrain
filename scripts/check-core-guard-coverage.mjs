@@ -37,6 +37,7 @@ const EXEMPT = {
   'src/core/persistence/sync-image.ts': 'owner git edits (managed sync image branch, prepared through importImageFile as import-prepare.ts is); doctor core_memory reports any overage',
   'src/core/persistence/connector-sync.ts': 'connector-owned pages; core marking is owner-written frontmatter the connector never sets',
   'src/core/persistence/connector-google-receipts.ts': 'connector receipt rows, not page text',
+  'src/core/persistence/page-move.ts': 'gbrain pages move, run by the owner on the command line: the page row changes its source with its text and core marking as they are, and the core budget counts the whole brain, so nothing it guards changes',
   'src/core/people/moves.ts': 'moves fact rows between entity keys for an owner-approved people promote or undo; no page text (the page itself goes through put_page)',
   'src/core/persistence/projection-reindex.ts': 'rebuilds derived projections; page text is unchanged',
   'src/core/persistence/change-reason.ts': 'wraps the PreparedMutation preparePageMutation returned (service.ts) in place: the core guard, exclusiveSources and every other field are the guarded object\'s own',

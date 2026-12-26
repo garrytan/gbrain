@@ -7,7 +7,7 @@ import { prepareEmbeddingProjections, countArchivedEmbeddingWork, reportBlockedP
 import { embedStaleFacts, refusedFactsLine, type EmbedFactsResult } from '../core/embed-facts.ts';
 import { embedTakesForStaleDrain, type EmbedTakesResult } from '../core/embed-takes.ts';
 import { parseFactEmbedArgs } from './embed-facts-delegate.ts';
-import { readProjectionSnapshot, installPageProjection, installPageEmbeddings, PageProjectionConflictError, resealSafeChunks, retryProjectionConflict } from '../core/page-state/projections.ts';
+import { embeddingWriteTarget, readProjectionSnapshot, installPageProjection, installPageEmbeddings, PageProjectionConflictError, resealSafeChunks, retryProjectionConflict } from '../core/page-state/projections.ts';
 import { rebuildDue } from '../core/search/safe-chunks.ts';
 import { projectionConflictLine } from '../core/agent-output.ts';
 import { withChunkStatisticsRefresh } from '../core/search/projection-statistics.ts';
@@ -15,7 +15,7 @@ import { PageRevisionConflictError } from '../core/page-state/types.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { unwrapReadOnlyEngine } from '../core/read-only-state.ts';
 import { currentEmbeddingSignature } from '../core/embedding.ts';
-import type { ChunkInput } from '../core/types.ts';
+import type { ChunkInput, Page } from '../core/types.ts';
 import { carryChunkMetadata, probeEmbedder, resolveProvenanceStamp, stampIfPageProvenanceComplete } from '../core/embed-stale.ts';
 import type { StaleImageSweepResult } from '../core/embed-stale-images.ts';
 import { resolveMaxChunkTokens } from '../core/embedding-input-limit.ts';
@@ -37,7 +37,7 @@ import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStat
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import { slog, serr } from '../core/console-prefix.ts';
 import { embedBudgetStopVerdict, noteEmbedBudgetStop } from '../core/embed-budget-stop.ts';
-import { embedCostCap, embedCostStopVerdict, noteEmbedCostStop } from '../core/embed-cost-cap.ts';
+import { embedCostCap, embedCostStopVerdict, embedSpendShown, noteEmbedCostStop, showEmbedSpend } from '../core/embed-cost-cap.ts';
 import type { Authorization } from '../core/consent.ts';
 import { loadPricingOverrides } from '../core/budget/budget-tracker.ts';
 import { filterOutEmbedSkipped, isEmbedSkipped } from '../core/embed-skip.ts';
@@ -50,8 +50,9 @@ import {
   readPaceEnv,
   type PaceKeyOverrides,
 } from '../core/pace-mode.ts';
-import { tryAcquireDbLock, type DbLockHandle } from '../core/db-lock.ts';
-import { embedBackfillLockId } from '../core/embed-backfill-lock.ts';
+import type { DbLockHandle } from '../core/db-lock.ts';
+import { takeBackfillLocks } from '../core/embed-single-flight.ts';
+import { EmbedAllRun, embedAllContinueArgs, embedAllLeftMessage, embedAllOutcomeLines, type EmbedAllAsk, type EmbedAllOutcome } from '../core/embed-all-run.ts';
 import { stopAtWrongWidth } from '../core/ai/embedding-answer-faults.ts';
 import { embedPageTexts } from '../core/embed-page-texts.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
@@ -234,9 +235,12 @@ export interface EmbedOpts {
    * backfill and a queued job can't grind the same source at once (closing the
    * NULL→non-NULL upsert race window that paced — longer — runs widen). Set
    * ONLY by the CLI (`runEmbed`); the minion path already locks. All-source
-   * runs lock every source in sorted order. dryRun skips it.
+   * runs lock every source in sorted order. dryRun skips it. An `all` run
+   * always takes the locks.
    */
   singleFlight?: boolean;
+  /** #13396, `all`: what the user asked for and when, so a repeated or approved request is not paid for twice. */
+  allAsk?: EmbedAllAsk;
   /**
    * #394: suppress human stdout summaries (the `[dry-run] Would embed ...` /
    * `Embedded N chunks ...` slog lines). Set by structured-output callers —
@@ -266,6 +270,8 @@ export interface EmbedOpts {
    */
   heldLocks?: DbLockHandle[];
   assertOwned?: (tx?: BrainEngine) => Promise<void>;
+  /** `stale`: asked once all stale text is marked, before any is embedded; false stops with reason `ask_first`. */
+  startOnlyIf?: () => Promise<boolean>;
   /**
    * #5885: a `stale` drain also embeds stale takes (missing, claim-drifted or
    * other-model vectors). Unset follows `takes.auto_embed` / GBRAIN_EMBED_TAKES
@@ -333,6 +339,8 @@ export interface EmbedResult {
    * misreporting embed failures.
    */
   lock_skipped?: boolean;
+  /** #13396: where an `all` run ended: pages done, still owed, and left out on purpose. */
+  all_run?: EmbedAllOutcome;
   /** #6529: the image sweep a `--stale` run on a multimodal install made before its text drain (core/embed-stale-images.ts). */
   images?: StaleImageSweepResult;
   /**
@@ -372,7 +380,7 @@ export interface EmbedResult {
    * failures>0 consumers surface it unchanged.
    */
   /** `wrong_width` (#12110): the provider's vectors don't fit the brain's column, so the run stopped at the first one. */
-  reason?: 'stall_timeout' | 'time_budget' | 'cost_cap' | 'wrong_width';
+  reason?: 'stall_timeout' | 'time_budget' | 'cost_cap' | 'wrong_width' | 'ask_first';
   /** With `reason: 'time_budget'` (src/core/embed-budget-stop.ts): stale chunks left and the command that finishes them. */
   remaining_stale?: number;
   resume_command?: string;
@@ -507,9 +515,8 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
   if (opts.all || opts.stale) {
     // E-2 (paced-backfill): CLI single-flight. Take the SAME per-source lock as
     // the embed-backfill minion handler so a hand-run backfill and a queued job
-    // are mutually exclusive per source. All-source runs lock every source in
-    // sorted (deterministic) order to avoid acquire-order deadlock. Released in
-    // the finally below. Skipped for dryRun and when the caller didn't opt in
+    // are mutually exclusive per source. Released in the finally below. An
+    // `all` run always takes them (#13396). Skipped for dryRun and when the caller didn't opt in
     // (cycle / catch-up / sync-auto-embed callers never single-flight).
     //
     // Migration hardening: when the caller ALREADY holds the locks
@@ -519,43 +526,16 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
     // lock_skipped. Ownership stays with the caller (no release here).
     const sfLocks: DbLockHandle[] = [];
     const callerHeld = opts.heldLocks !== undefined && opts.heldLocks.length > 0;
-    if (callerHeld === false && opts.singleFlight && opts.stale && !opts.dryRun) {
-      let lockSourceIds: string[];
-      if (opts.sourceId) {
-        lockSourceIds = [opts.sourceId];
-      } else {
-        try {
-          const rows = await engine.listAllSources();
-          lockSourceIds = rows.map((r) => r.id).sort();
-        } catch {
-          lockSourceIds = [];
-        }
+    const everyPage = !!opts.all && !opts.stale;
+    if (callerHeld === false && !opts.dryRun && (everyPage || (opts.singleFlight && opts.stale))) {
+      const { locks, busy } = await takeBackfillLocks(engine, opts.sourceId, everyPage);
+      if (busy !== undefined) {
+        serr(`  [embed] another backfill is already running for source "${busy}"; skipping (single-flight).`);
+        result.lock_skipped = true;
+        if (everyPage) recordFailure(result, 1, '<embed --all>', new Error(`another embedding run is active for source "${busy}", so nothing was embedded; run the same command again when it has finished`));
+        return result;
       }
-      for (const sid of lockSourceIds) {
-        let lock: DbLockHandle | null = null;
-        try {
-          lock = await tryAcquireDbLock(engine, embedBackfillLockId(sid), 60);
-        } catch {
-          // Fail-open: a lock-subsystem error must not crash a backfill. Drop
-          // single-flight for this run (release what we took) and proceed.
-          for (const h of sfLocks) {
-            try { await h.release(); } catch { /* best-effort */ }
-          }
-          sfLocks.length = 0;
-          break;
-        }
-        if (!lock) {
-          // Another backfill (CLI or job) holds this source. Release what we
-          // took and bail cleanly rather than racing the upsert path.
-          for (const h of sfLocks) {
-            try { await h.release(); } catch { /* best-effort */ }
-          }
-          serr(`  [embed] another backfill is already running for source "${sid}"; skipping (single-flight).`);
-          result.lock_skipped = true;
-          return result;
-        }
-        sfLocks.push(lock);
-      }
+      sfLocks.push(...locks);
     }
 
     // Lock heartbeat (round-2 C3/#5): the TTL is 60 minutes and million-chunk
@@ -749,9 +729,10 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
           paceMaxConcurrency,
           quiet: opts.quiet,
           includeNullSignature: opts.includeNullSignature,
-          assertOwned: opts.assertOwned,
+          assertOwned: opts.assertOwned, startOnlyIf: opts.startOnlyIf,
+          allAsk: opts.allAsk,
         }, drainSignal));
-        if (opts.stale && !isAborted(drainSignal) && result.reason !== 'wrong_width') await embedTakesForStaleDrain(engine, {
+        if (opts.stale && !isAborted(drainSignal) && result.reason !== 'wrong_width' && result.reason !== 'ask_first') await embedTakesForStaleDrain(engine, {
           dryRun: !!opts.dryRun, signal: drainSignal, sourceId: opts.sourceId, assertOwned: opts.assertOwned, quiet: opts.quiet,
           takes: opts.takes, onProgress: (_done, _total, embedded) => { takesEmbedded = embedded; },
         }, result);
@@ -897,7 +878,7 @@ function slugsAfter(args: readonly string[], at: number): string[] {
 
 export async function runEmbed(engine: BrainEngine, args: string[], selectedConfig: GBrainConfig | null = null,
   /** The CLI's consent outcome (src/cli/commands/embed.ts); its cap meters the run (fix wave 13 P1.18). */
-  consent: { authorization: Authorization | null; plan?: EmbedBackfillPlan } | null = null): Promise<EmbedResult | EmbedFactsResult | StaleImageSweepResult | undefined> {
+  consent: { authorization: Authorization | null; plan?: EmbedBackfillPlan; startOnlyIf?: EmbedOpts['startOnlyIf'] } | null = null): Promise<EmbedResult | EmbedFactsResult | StaleImageSweepResult | undefined> {
   if (args.includes('--facts')) {
     const result = await embedStaleFacts(engine, parseFactEmbedArgs(args), selectedConfig);
     if (!jsonRequested(args)) console.log(JSON.stringify(result, null, 2));
@@ -922,11 +903,17 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
   }
 
   if (args.includes('--held')) {
-    const held = await heldEmbedArgv(engine, args, currentEmbeddingSignature(), args.includes('--json') ? serr : slog);
+    const held = await heldEmbedArgv(engine, args, currentEmbeddingSignature(), args.includes('--json') ? serr : slog,
+      consent?.authorization?.via === 'tty_prompt' || args.includes('--yes') ? consent?.authorization?.cap_usd ?? 'auto' : undefined);
     return 'argv' in held ? runEmbed(engine, held.argv, selectedConfig, consent) : held;
   }
   const authorization = consent?.authorization ?? null;
+  // Read as the consent did (src/cli/commands/embed.ts): nothing after `--` is a flag.
+  const flags = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+  const continueRun = consent?.plan?.continue_run ?? undefined;
+  const startOver = flags.includes('--start-over');
   const costCap = args.includes('--dry-run') || authorization?.cap_usd == null ? null : embedCostCap(authorization.cap_usd, authorization.cap_source, consent?.plan?.pricingOverrides ?? await loadPricingOverrides(engine));
+  if (authorization && !costCap && !args.includes('--dry-run') && !args.includes('--background') && !embedSpendShown()) return showEmbedSpend(consent?.plan?.pricingOverrides ?? await loadPricingOverrides(engine), () => runEmbed(engine, args, selectedConfig, consent));
   if (args.includes('--images')) return (await import('../core/embed-stale-images.ts')).runEmbedStaleImagesCli(engine, args, costCap, consent?.plan?.imagePlan); // lazy: keeps import-file out of embed's graph
   // v0.36+ T7: --background submits via Minion queue, returns job_id to
   // stdout, exits. Same semantics in TTY and cron (D9).
@@ -944,8 +931,10 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
         const bsRaw = bsI >= 0 ? parseInt(cleanArgs[bsI + 1] ?? '', 10) : NaN;
         const prI = cleanArgs.indexOf('--priority');
         return {
-          all: cleanArgs.includes('--all'),
+          all: flags.includes('--all') && !startOver && continueRun === undefined, // the handler reads the run instead
           stale: cleanArgs.includes('--stale'),
+          ...(startOver && { startOver: true }),
+          ...(continueRun !== undefined && { continueRun }),
           noImages: cleanArgs.includes('--no-images'),
           dryRun: cleanArgs.includes('--dry-run'),
           slugs: slugsI >= 0 ? slugsAfter(cleanArgs, slugsI) : undefined,
@@ -963,8 +952,10 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
         };
       },
       source: 'cli',
+      // #13396: the job answers the request as made at the price question; each --start-over is a request of its own.
+      ...(flags.includes('--all') && { unkeyed: { allAskedAt: consent?.plan?.asked_at }, afterCompleted: startOver }),
       // Fix wave 13 P1.18: the approval travels on the row; the worker meters the job under its cap.
-      ...(authorization ? { spendAuthorization: jobSpendAuthorization(authorization, { command: 'embed', of: 1, argv: ['gbrain', 'embed', ...args.filter(a => a !== '--yes')] }) } : {}),
+      ...(authorization ? { spendAuthorization: jobSpendAuthorization(authorization, { command: 'embed', of: 1, argv: ['gbrain', 'embed', ...(consent?.plan?.continue_argv ?? args).filter(a => a !== '--yes')] }) } : {}),
     });
     if (backgrounded) return;
     // PGLite runs inline: meter it like any foreground run.
@@ -972,7 +963,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
   }
 
   const slugsIdx = args.indexOf('--slugs');
-  const all = args.includes('--all');
+  const all = flags.includes('--all');
   const stale = args.includes('--stale');
   const dryRun = args.includes('--dry-run');
   // v0.31.12: --source <id> scopes to a single source.
@@ -991,16 +982,17 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
   const pace = parsePaceArgs(args);
 
   let opts: EmbedOpts;
+  let allRun: string | undefined;
   if (slugsIdx >= 0) {
     const approvedPageCapUsd = await heldApprovalUsd(engine, args);
     opts = { slugs: slugsAfter(args, slugsIdx), dryRun, sourceId, batchSize, priority, catchUp, ...(approvedPageCapUsd !== undefined && { approvedPageCapUsd }) };
   } else if (all || stale) {
     // E-2: CLI-only single-flight for stale runs (the minion path locks itself).
-    opts = { all, stale, dryRun, sourceId, batchSize, priority, catchUp, ...(pace && { pace }), ...(stale && { singleFlight: true }), ...(includeNullSignature && { includeNullSignature: true }) };
+    opts = { all, stale, dryRun, sourceId, batchSize, priority, catchUp, ...(pace && { pace }), ...(stale && { singleFlight: true }), ...(all && { allAsk: { askedAt: consent?.plan?.asked_at, startOver, continueRun, onRun: startedAt => { allRun = startedAt; } } }), ...(includeNullSignature && { includeNullSignature: true }), startOnlyIf: consent?.startOnlyIf };
   } else {
     const slug = (await import('./embed-slug-args.ts')).embedSlugTarget(args);
     if (!slug) {
-      serr('Usage: gbrain embed [<slug>|--all|--stale|--slugs s1 s2 ...|--held] [--dry-run] [--batch-size N] [--priority recent] [--catch-up] [--include-null-signature] [--yes | --max-usd N] | --stale --images (gbrain embed --help: paid runs need the user\'s approval)');
+      serr('Usage: gbrain embed [<slug>|--all [--start-over]|--stale|--slugs s1 s2 ...|--held] [--dry-run] [--batch-size N] [--priority recent] [--catch-up] [--include-null-signature] [--yes | --max-usd N] | --stale --images (gbrain embed --help: paid runs need the user\'s approval)');
       process.exit(1);
     }
     opts = { slug, dryRun, sourceId, batchSize, priority, catchUp };
@@ -1024,7 +1016,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
     if (progressDone !== null) progress.finish();
     const capped = costCap?.hit();
     if (capped) {
-      noteEmbedCostStop(result, capped, args);
+      noteEmbedCostStop(result, capped, allRun ? embedAllContinueArgs(args, allRun) : args);
       (args.includes('--json') ? serr : slog)(embedCostStopVerdict(result, capped));
       return result;
     }
@@ -1052,7 +1044,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
     const capped = costCap?.hit();
     if (capped) {
       const stopped: EmbedResult = { embedded: 0, skipped: 0, would_embed: 0, total_chunks: 0, pages_processed: 0, failures: 0, failure_samples: [], dryRun: false, chunkless_pages_healed: 0 };
-      noteEmbedCostStop(stopped, capped, args);
+      noteEmbedCostStop(stopped, capped, allRun ? embedAllContinueArgs(args, allRun) : args);
       (args.includes('--json') ? serr : slog)(embedCostStopVerdict(stopped, capped));
       return stopped;
     }
@@ -1081,7 +1073,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
  * chunk read. A dry run only counts those rows.
  */
 async function embedSegmented(engine: BrainEngine, page: SegmentedEmbedPage, result: EmbedResult,
-  opts: { dryRun: boolean; signal?: AbortSignal; signature?: string; approvedCapUsd?: number; all?: boolean }): Promise<void> {
+  opts: { dryRun: boolean; signal?: AbortSignal; signature?: string; approvedCapUsd?: number; all?: boolean; isDone?: (column: string) => Promise<boolean> }): Promise<void> {
   if (opts.dryRun) {
     const counts = await countSegmentedEmbedRows(engine, page.id);
     result.total_chunks += counts.total;
@@ -1091,7 +1083,7 @@ async function embedSegmented(engine: BrainEngine, page: SegmentedEmbedPage, res
   }
   try {
     const done = await embedSegmentedPage(engine, page, { embedFn: (texts, o) => embedBatchWithBackoff(texts, o),
-      signal: opts.signal, signature: opts.signature, approvedCapUsd: opts.approvedCapUsd, all: opts.all });
+      signal: opts.signal, signature: opts.signature, approvedCapUsd: opts.approvedCapUsd, all: opts.all, isDone: opts.isDone });
     result.embedded += done.embedded;
     const stamp = done.complete ? await resolveProvenanceStamp(engine, opts.signature) : undefined;
     if (stamp) await stampIfPageProvenanceComplete(engine, page.slug, page.source_id, stamp);
@@ -1318,6 +1310,8 @@ async function embedAll(
     /** #3391: lift the NULL-signature grandfather clause (see EmbedOpts). */
     includeNullSignature?: boolean;
     assertOwned?: (tx?: BrainEngine) => Promise<void>;
+    startOnlyIf?: EmbedOpts['startOnlyIf'];
+    allAsk?: EmbedAllAsk;
   },
   signal?: AbortSignal,
 ) {
@@ -1351,19 +1345,10 @@ async function embedAll(
   // resolved cap instead of adding a separate permit.
   const pacer = staleOpts?.pacer ?? createNoopPacer();
 
-  // v0.31.12: when sourceId is set, scope listPages to that source.
-  // v0.41 (D8 + Codex r2 #11): apply embed-skip filter via the shared
-  // helper so the `--all` path honors `frontmatter.embed_skip` the same
-  // way the `--stale` path does. Without this filter, `gbrain embed --all`
-  // (common after model swaps) re-embeds every soft-blocked page,
-  // defeating the soft-block. Filtering JS-side here mirrors the SQL-side
-  // filter that listStaleChunks/countStaleChunks apply on --stale.
-  const allPages = await engine.listPages({ limit: 100000, ...(sourceId && { sourceId }) });
-  const pages = filterOutEmbedSkipped(allPages);
-  const skippedByEmbedSkip = allPages.length - pages.length;
-  if (skippedByEmbedSkip > 0) {
-    serr(`[embed] skipped ${skippedByEmbedSkip} page(s) with frontmatter.embed_skip set`);
-  }
+  const run = await EmbedAllRun.begin(engine, { sourceId, signature: signature ?? null, dryRun, ask: staleOpts?.allAsk });
+  if (run.note) serr(`[embed] ${run.note}`);
+  let listed = 0;
+  let skippedByEmbedSkip = 0;
   let processed = 0;
 
   // Concurrency limit for parallel page embedding.
@@ -1379,7 +1364,7 @@ async function embedAll(
   // never raise above an operator's existing env cap.
   const CONCURRENCY = resolveEmbedConcurrency(engine.kind, staleOpts?.paceMaxConcurrency);
 
-  async function embedOnePage(page: typeof pages[number]) {
+  async function embedOnePage(page: Page) {
     // #1737: bail before doing any work for this page if the run was aborted.
     if (isAborted(signal) || result.reason === 'wrong_width') return;
     // v0.31.12: thread source_id from the page row so getChunks/upsertChunks
@@ -1387,7 +1372,11 @@ async function embedAll(
     const pageSourceId = page.source_id;
     const pageOpts = pageSourceId ? { sourceId: pageSourceId } : undefined;
     const segmented = await observed(pacer, () => readSealedSegmentedEmbedPage(engine, page, !dryRun));
-    if (segmented) { await embedSegmented(engine, segmented, result, { dryRun, signal, signature, all: true }); return; }
+    if (segmented) {
+      if (!dryRun && run.columnMoved((await embeddingWriteTarget(engine)).column.name)) return;
+      await embedSegmented(engine, segmented, result, { dryRun, signal, signature, all: true, isDone: column => run.sendsNoMore(segmented, column) });
+      return;
+    }
     const prepared = await observed(pacer, () => readProjectionSnapshot(engine, page.slug, pageSourceId, { requireLiveSource: !dryRun }));
     if (!prepared) {
       if (!dryRun) recordFailure(result, 1, page.slug, EMBED_UNAVAILABLE_MESSAGE);
@@ -1403,7 +1392,7 @@ async function embedAll(
     if (toEmbed.length === 0) {
       processed++;
       result.pages_processed++;
-      onProgress?.(processed, pages.length, result.embedded);
+      onProgress?.(processed, Math.max(run.total, listed), result.embedded);
       return;
     }
 
@@ -1411,15 +1400,18 @@ async function embedAll(
       result.would_embed += toEmbed.length;
       processed++;
       result.pages_processed++;
-      onProgress?.(processed, pages.length, result.embedded);
+      onProgress?.(processed, Math.max(run.total, listed), result.embedded);
       return;
     }
 
+    // Every path that embeds a page holds its lease, so one that finished it since the listing is not paid for again.
+    await using lease = await acquirePageEmbeddingLease(engine, page.id, { signal });
+    if (lease.busy || run.columnMoved(prepared.embeddingColumn.name) || await run.isDone(page.id)) return;
     const metered = await meterPageBatch(engine, page, toEmbed, { signature, announceHeld: true });
     if (!metered) {
       processed++;
       result.pages_processed++;
-      onProgress?.(processed, pages.length, result.embedded);
+      onProgress?.(processed, Math.max(run.total, listed), result.embedded);
       return;
     }
     toEmbed = metered.chunks;
@@ -1452,6 +1444,7 @@ async function embedAll(
       // Partial failures retain their old context; a full completion stamps
       // its vectors and title-tier convention in the same guarded transaction.
       const install = await observed(pacer, () => engine.transaction(async tx => {
+        await lease.assertHeld(tx);
         const whole = failed === 0 && !partial && toEmbed.length === chunks.length;
         const installed = await installPageEmbeddings(tx, prepared, updated, whole ? signature : undefined);
         if (whole && installed.complete) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, page.slug, pageSourceId);
@@ -1477,7 +1470,7 @@ async function embedAll(
 
     processed++;
     result.pages_processed++;
-    onProgress?.(processed, pages.length, result.embedded);
+    onProgress?.(processed, Math.max(run.total, listed), result.embedded);
     // Cooperative DB-contention pace between pages (no-op when unpaced).
     try {
       await pacer.pace(signal);
@@ -1488,27 +1481,42 @@ async function embedAll(
 
   // Sliding worker pool (src/core/worker-pool.ts). #3037: embedOnePage reads the snapshot before its own
   // try, so a failed read lands here as a page that never embedded; count it unless the run is aborting.
-  await runSlidingPool({
-    items: pages,
-    workers: CONCURRENCY,
-    ...(signal && { signal }), // #1737: pool stops claiming pages once aborted
-    onItem: (page) => embedOnePage(page),
-    failureLabel: (page) => page.slug,
-    onError: (e, page) => {
-      if (isAIInvocationPolicyError(e)) throw e;
-      if (isAborted(signal)) return 'continue';
-      recordFailure(result, 1, page.slug, e);
-      serr(`\n  Error embedding ${page.slug}: ${e instanceof Error ? e.message : e}`);
-      return 'continue';
-    },
-  });
+  const stopped = () => isAborted(signal) || result.reason === 'wrong_width';
+  for await (const batch of run.batches()) {
+    if (stopped()) break;
+    // Honor `frontmatter.embed_skip` as the SQL side of `--stale` does.
+    const pages = filterOutEmbedSkipped(batch);
+    skippedByEmbedSkip += batch.length - pages.length;
+    listed += pages.length;
+    await runSlidingPool({
+      items: pages,
+      workers: CONCURRENCY,
+      ...(signal && { signal }), // #1737: pool stops claiming pages once aborted
+      onItem: (page) => embedOnePage(page),
+      failureLabel: (page) => page.slug,
+      onError: (e, page) => {
+        if (isAIInvocationPolicyError(e)) throw e;
+        if (isAborted(signal)) return 'continue';
+        recordFailure(result, 1, page.slug, e);
+        serr(`\n  Error embedding ${page.slug}: ${e instanceof Error ? e.message : e}`);
+        return 'continue';
+      },
+    });
+    if (stopped()) break;
+  }
+  if (skippedByEmbedSkip > 0) serr(`[embed] skipped ${skippedByEmbedSkip} page(s) with frontmatter.embed_skip set`);
+  if (!dryRun && !isAborted(signal)) {
+    result.all_run = await run.finish(stopped());
+    for (const line of embedAllOutcomeLines(result.all_run)) serr(line);
+    if (result.all_run.pages_left > 0 && result.failures === 0) recordFailure(result, result.all_run.pages_left, '<embed --all>', new Error(embedAllLeftMessage(result.all_run)));
+  }
 
   // Stdout summary preserved for scripts/tests that grep for counts.
   if (!staleOpts?.quiet) {
     if (dryRun) {
-      slog(`[dry-run] Would embed ${result.would_embed} chunks across ${pages.length} pages`);
+      slog(`[dry-run] Would embed ${result.would_embed} chunks across ${listed} pages`);
     } else {
-      slog(`Embedded ${result.embedded} chunks across ${pages.length} pages`);
+      slog(`Embedded ${result.embedded} chunks across ${listed} pages`);
     }
   }
 }
@@ -1702,6 +1710,7 @@ async function embedAllStale(
     /** #3391: lift the NULL-signature grandfather clause (see EmbedOpts). */
     includeNullSignature?: boolean;
     assertOwned?: (tx?: BrainEngine) => Promise<void>;
+    startOnlyIf?: EmbedOpts['startOnlyIf'];
   },
   signature?: string,
   externalSignal?: AbortSignal,
@@ -1857,10 +1866,8 @@ async function embedAllStale(
 
   // #4246: invalidate chunks whose embedding was computed from a PREVIOUS
   // chunk_text revision (embedded_text_hash <> md5(chunk_text)) so content
-  // edits flow through the NULL cursor. NOT probe-gated: the blast radius is
-  // bounded by real content edits (config-independent, unlike signature
-  // drift) and those vectors point at stale text either way. NULL hash
-  // (pre-v133 rows) is grandfathered.
+  // edits flow through the NULL cursor. Not probe-gated: those vectors point at stale text
+  // either way. NULL hash (pre-v133 rows) is grandfathered.
   // #7117: bounded batches, a saved cursor and a per-run time budget (core/content-drift-sweep.ts);
   // a failed batch is reported, never thrown, so the NULL-only loop still runs.
   if (!dryRun) {
@@ -1869,6 +1876,7 @@ async function embedAllStale(
     const line = contentDriftSweepLine(result.content_drift, !!staleOpts?.quiet);
     if (line) serr(`  [embed] ${line}`);
     if (isAborted(externalSignal)) return;
+    if (staleOpts?.startOnlyIf && !await staleOpts.startOnlyIf()) { result.reason = 'ask_first'; return; }
   }
 
   // Pre-flight: 0 stale chunks → nothing to do, no further DB reads.
@@ -1905,11 +1913,8 @@ async function embedAllStale(
     result.would_embed += staleCount - restamp;
     result.would_restamp = restamp;
     result.total_chunks += staleCount;
-    // No progress event: a dry run reads a count and processes zero pages, so
-    // there is no page total to report. The previous synthetic onProgress(1,1,0)
-    // made `embed.pages` claim total:1 next to a summary naming a much larger
-    // stale count. docs/progress-events.md allows omitting `total` when it is
-    // not known up front; it does not allow asserting a wrong one.
+    // No progress event: a dry run processes zero pages, so it has no page total to
+    // report (docs/progress-events.md allows omitting it, not asserting a wrong one).
     //
     // Log result.would_embed (staleCount + any chunkless-page-healing
     // contribution from above), not the bare staleCount — otherwise this

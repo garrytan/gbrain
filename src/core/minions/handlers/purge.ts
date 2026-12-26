@@ -9,9 +9,10 @@ export const APPROVED_PURGE_JOB = 'purge-approved';
 
 export function makePurgeHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
+    // An archived source stays until somebody deletes it, so the job takes sources along only when it names them.
     const scope = (typeof job.data.scope === 'string' && ['pages', 'sources', 'all'].includes(job.data.scope))
       ? (job.data.scope as 'pages' | 'sources' | 'all')
-      : 'all';
+      : 'pages';
     const olderThanHours = typeof job.data.olderThanHours === 'number' ? job.data.olderThanHours : await (await import('../../sync-reconcile.ts')).readPurgeRetentionHours(engine);
     const dryRun = !!job.data.dryRun;
     let pagesPurged = 0;

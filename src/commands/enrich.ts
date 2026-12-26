@@ -30,9 +30,11 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { SPEND_HOOK_ENDED } from '../core/spend-hook/setting.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EnrichCandidate, Link, PageType } from '../core/types.ts';
 import { operations, OperationError } from '../core/operations.ts';
+import { checkoutRefreshWait, isCheckoutRefreshRefusal, saveAfterRefresh, type RefreshWait } from '../core/persistence/refresh-hold.ts';
 import { provesNotAdmitted } from '../core/ops/contract.ts';
 import { beginPaidCall, endPaidCall, mayAskAgain, paidCallUnknown, readPaidCall, readPurgeEpoch, savePaidAnswer, type PaidCallKey } from '../core/ai/paid-call.ts';
 import { isLostAnswer, throughConnectionLoss } from '../core/settled-transaction.ts';
@@ -66,11 +68,11 @@ import {
   type OpCheckpointKey,
 } from '../core/op-checkpoint.ts';
 import { createProgress } from '../core/progress.ts';
-import { consentGateOrExit, engineConsentEnv, tokenmaxUncappedEnv } from '../core/consent-cli.ts';
-import { derivedCapUsd } from '../core/consent.ts';
+import { consentGateOrExit, engineConsentEnv } from '../core/consent-cli.ts';
 import { jobSpendAuthorization, spendSubmitSummary, type SpendAuthorization } from '../core/minions/spend-authorization.ts';
 import { getCliOptions, cliOptsToProgressOptions, maybeBackground } from '../core/cli-options.ts';
 import { loadConfig } from '../core/config.ts';
+import { unpricedChat } from '../core/unpriced-work.ts';
 import { isMustAbortError, runSlidingPool } from '../core/worker-pool.ts';
 import { parseWorkers, resolveWorkersWithClamp } from '../core/sync-concurrency.ts';
 import { withRefreshingLock, LockUnavailableError } from '../core/db-lock.ts';
@@ -154,6 +156,8 @@ export interface EnrichCoreOpts {
   reenrichAfterMs?: number;
   /** Cost cap (USD) when budgetTracker is NOT passed. Default DEFAULT_MAX_COST_USD. */
   maxCostUsd?: number;
+  /** The command line shows what the run has cost so far. */
+  showSpend?: boolean;
   /** Externally-managed tracker. If present, used as-is (no withBudgetTracker wrap). */
   budgetTracker?: BudgetTracker;
   /** Preview only: count candidates + grounding decisions; no LLM, no write. */
@@ -456,6 +460,8 @@ interface EnrichOneCtx {
   config: ReturnType<typeof loadConfig>;
   /** Managed brains publish through the maintenance coordinator (#5280); null when unmanaged. */
   maintenance: MaintenanceAuthority | null;
+  /** #13967: the run's wait for a checkout refresh, which refuses the save; null when unmanaged. */
+  refresh: RefreshWait | null;
   /** With `force`: a call made before this moment may be asked again. */
   askAgainBefore: Date | null;
 }
@@ -634,7 +640,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     // An accepted write still publishes: the record stays until the page has changed.
     if (acceptedPendingReceipt(error)) throw error;
     // Only a typed refusal is a known result; after any other database error the call stays recorded, so it is not paid for again.
-    if (error instanceof OperationError && !isLostAnswer(error) && !provesNotAdmitted(error)) {
+    if (error instanceof OperationError && !isLostAnswer(error) && !provesNotAdmitted(error) && !isCheckoutRefreshRefusal(error)) {
       await end();
       throw error;
     }
@@ -670,7 +676,7 @@ async function saveEnrichedPage(ctx: EnrichOneCtx, slug: string, content: string
   beforeAdmit: (tx: BrainEngine) => Promise<void>): Promise<void> {
   const { engine, sourceId } = ctx;
   if (ctx.maintenance) {
-    await publishMaintenancePage(engine, ctx.maintenance, slug, content, { expectedRevision: revision, beforeAdmit });
+    await saveAfterRefresh(ctx.refresh!, () => publishMaintenancePage(engine, ctx.maintenance!, slug, content, { expectedRevision: revision, beforeAdmit }));
     return;
   }
   const putPageOp = operations.find((o) => o.name === 'put_page');
@@ -791,6 +797,7 @@ export async function runEnrichCore(
       signal,
       config,
       maintenance,
+      refresh: maintenance && checkoutRefreshWait(engine, sourceId, 'enrichment', { signal }),
       askAgainBefore: opts.force ? opts.forcedAt ?? new Date() : null,
     };
 
@@ -831,6 +838,8 @@ export async function runEnrichCore(
           return 'continue';
         },
         onItem: async (c) => {
+          const refreshing = await oneCtx.refresh?.();
+          if (refreshing) throw refreshing;
           await enrichOne(oneCtx, c);
           // Periodic checkpoint flush so a crash mid-run doesn't lose progress.
           if (!dryRun && !signal?.aborted && done.size - lastFlush >= CHECKPOINT_FLUSH_EVERY) {
@@ -881,6 +890,7 @@ export async function runEnrichCore(
   const tracker = opts.budgetTracker ?? new BudgetTracker({
     maxCostUsd: resolvedCap,
     label: `enrich:${sourceId}`,
+    showSpend: opts.showSpend,
     pricingOverrides: await loadPricingOverrides(engine),
   });
   try {
@@ -1174,6 +1184,7 @@ export function budgetExhaustedMessage(reason?: BudgetReason, modelId?: string, 
       : `Look up the model's per-token price and register it with \`gbrain pricing set\` (see ${ERROR_CATALOGUE.no_pricing.docs}), then retry.`;
     return `  No pricing${m} — the cost cap cannot be enforced. ${steps} Or re-run uncapped (--max-usd off).`;
   }
+  if (reason === 'hook') return `  ${SPEND_HOOK_ENDED}`;
   return '  Budget cap reached. Re-run with a higher --max-usd to continue.';
 }
 
@@ -1216,12 +1227,9 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
   const sourceIds = background && listed.length === 0 ? ['default'] : listed;
 
   // A4 consent before spending, and before queueing paid jobs. `--max-usd
-  // <usd>`, `--yes` (derived cap: the estimate x1.5), a per-run preapproval or
-  // spend.posture=tokenmax authorize it; `--max-usd off` is the explicit
-  // uncapped choice. tokenmax keeps its documented meaning here (D15A: the
-  // ceiling is removed, spend is still ledgered), so unattended tokenmax runs
-  // do not flip to a derived-cap stop. Without authorization: a TTY prompt,
-  // else exit 3 with the consent payload and nothing queued.
+  // <usd>`, `--yes`, a per-run preapproval or spend.posture=tokenmax authorize
+  // it; `--max-usd off` starts it without asking. Without authorization: a
+  // TTY prompt, else exit 3 with the consent payload and nothing queued.
   const explicitOff = parsed.maxCostUsd === Infinity;
   let maxCostUsd = parsed.maxCostUsd;
   const base = args.filter(a => a !== '--yes');
@@ -1231,20 +1239,22 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
   }
   if (!parsed.dryRun && !explicitOff) {
     const limit = parsed.limit ?? DEFAULT_LIMIT;
-    const estUsd = Math.ceil(limit * sourceIds.length * COST_ESTIMATE_PER_PAGE_USD * 100) / 100;
+    const unpriced = await unpricedChat(engine, parsed.model);
+    const estUsd = unpriced ? null : Math.ceil(limit * sourceIds.length * COST_ESTIMATE_PER_PAGE_USD * 100) / 100;
+    const cost = estUsd === null ? unpriced : `about $${estUsd.toFixed(2)}`;
     const auth = await consentGateOrExit({
       command: 'enrich', effects: ['paid'], actor: 'agent',
       what: `Enrich up to ${limit} page(s) per source across ${sourceIds.length} source(s)${background ? ' as background jobs' : ''}`,
       why: 'Fills thin person and company pages with model-written summaries from the brain\'s own evidence.',
-      risk: `Spends about $${estUsd.toFixed(2)} with the chat model provider; pages gain model-written text (each write is attributed and can be reviewed).${background ? ' Without --max-usd, a model with no known price runs unmetered under the derived or default cap.' : ''}`,
-      user_message: `Enrich up to ${limit} thin page(s) per source across ${sourceIds.length} source(s) for about $${estUsd.toFixed(2)}?`,
-      argv: ['gbrain', 'enrich', ...base, ...(background && parsed.maxCostUsd === undefined ? ['--max-usd', derivedCapUsd(estUsd).toFixed(2)] : [])],
+      risk: `${estUsd === null ? `Spends with the chat model provider. ${cost} P` : `Spends ${cost} with the chat model provider; p`}ages gain model-written text (each write is attributed and can be reviewed).`,
+      user_message: `Enrich up to ${limit} thin page(s) per source across ${sourceIds.length} source(s)${estUsd === null ? `? ${cost}` : ` for ${cost}?`}`,
+      argv: ['gbrain', 'enrich', ...base],
       preview_argv: ['gbrain', 'enrich', ...base.filter(a => a !== '--json' && a !== '--background' && a !== '--follow'), '--dry-run'],
       est_usd: estUsd,
       args,
-    }, { json: parsed.json === true, env: engineConsentEnv(engine, await tokenmaxUncappedEnv(engine, parsed.maxCostUsd !== undefined)) });
-    if (maxCostUsd === undefined && auth.cap_usd !== null) maxCostUsd = auth.cap_usd;
-    if (background) spend = jobSpendAuthorization(auth, { command: 'enrich', est_usd: estUsd, of: sourceIds.length, argv: ['gbrain', 'enrich', ...base] });
+    }, { json: parsed.json === true, env: engineConsentEnv(engine) });
+    maxCostUsd ??= auth.cap_usd ?? Infinity;
+    if (background) spend = jobSpendAuthorization(auth, { command: 'enrich', ...(estUsd !== null ? { est_usd: estUsd } : {}), of: sourceIds.length, argv: ['gbrain', 'enrich', ...base] });
   }
 
   if (background) {
@@ -1275,9 +1285,8 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
     return;
   }
 
-  const uncapped = !parsed.dryRun && maxCostUsd === Infinity;
-  if (uncapped) {
-    console.error(`${explicitOff ? '--max-usd off' : 'spend.posture=tokenmax'}: running uncapped, spend ledgered. docs: docs/operations/spend-controls.md`);
+  if (!parsed.dryRun && explicitOff) {
+    console.error('--max-usd off: running uncapped, spend ledgered. docs: docs/operations/spend-controls.md');
   }
 
   const aggregate = emptyAgg();
@@ -1296,9 +1305,10 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
         limit: parsed.limit,
         workers: parsed.workers,
         model: parsed.model,
-        // uncapped (off / tokenmax) → Infinity sentinel; runEnrichCore maps it
+        // no limit → Infinity sentinel; runEnrichCore maps it
         // to "no BudgetTracker ceiling".
         maxCostUsd,
+        showSpend: true,
         minContextChars: parsed.minContextChars,
         thinThreshold: parsed.thinThreshold,
         reenrichAfterMs: parsed.reenrichAfterMs,

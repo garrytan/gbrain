@@ -215,6 +215,15 @@ export function isSourceFederated(config: unknown): boolean {
   return parsed.federated === true && parsed.qm_scope !== true && privateSourceOwner(parsed) === null;
 }
 
+/**
+ * True iff a page of this source may link to a page that only the default source has (#3478: the fallback of
+ * resolveCandidateSources). A federated source may, and so may someone's private source (#295631): its pages are about the
+ * people and projects the shared source describes. Nothing resolves the other way round, into a private source.
+ */
+export function linksToDefaultSource(config: unknown): boolean {
+  return isSourceFederated(config) || privateSourceOwner(parseSourceConfig(config)) !== null;
+}
+
 /** GST-1113: whether a source is a QM scope source (config.qm_scope, set when a credential first lists it in attest_sources). */
 export function isScopeSourceConfig(config: unknown): boolean {
   return parseSourceConfig(config).qm_scope === true;

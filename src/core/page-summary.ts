@@ -31,11 +31,13 @@
  */
 
 import { readProviderFailureSignals } from './ai/errors.ts';
+import { isSpendHookStop } from './spend-hook/setting.ts';
 import { chat, thinkingOffOutputCap, type ChatOpts, type ChatResult } from './ai/gateway.ts';
 import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { logSynopsisFailure, type SynopsisFailureKind } from './audit-synopsis.ts';
 import { sanitizeSynopsis } from './embedding-context.ts';
 import { resolveTierDefault } from './model-config.ts';
+import { resolveRecipe } from './ai/model-resolver.ts';
 import { reservationCostUsd } from './budget/reservation-cost.ts';
 import { safeSplitIndex } from './text-safe.ts';
 
@@ -194,7 +196,8 @@ export async function generatePerChunkSynopsis(
   try {
     result = await chat(chatOpts);
   } catch (err) {
-    if (isAIInvocationPolicyError(err)) throw err;
+    // A policy refusal, the spending hook's stop included, is no verdict on the page: it keeps its tier and is done later.
+    if (isSpendHookStop(err) || isAIInvocationPolicyError(err)) throw err;
     const classified = classifyChatError(err);
     logSynopsisFailure({
       pageSlug: args.pageSlug,
@@ -263,6 +266,13 @@ export async function generatePerChunkSynopsis(
   // parse a JSON-shaped response with `{synopsis, confidence}`.
 
   return { kind: 'success', synopsis, usage: result.usage };
+}
+
+/** What tells one synopsis request from another as the provider gets it: two spellings of a model or a limit are the same request. */
+export function synopsisRequest(model: string, maxTokens: number | undefined, pageTitle: string, documentText: string, chunkText: string): unknown[] {
+  let id: string;
+  try { const { parsed } = resolveRecipe(model); id = `${parsed.providerId}:${parsed.modelId}`; } catch { id = model; }
+  return [id, thinkingOffOutputCap(model, maxTokens ?? SYNOPSIS_MAX_TOKENS), SYNOPSIS_SYSTEM_PROMPT, buildPagePrompt(pageTitle, documentText), buildChunkPrompt(chunkText)];
 }
 
 export function buildPagePrompt(pageTitle: string, documentText: string): string {

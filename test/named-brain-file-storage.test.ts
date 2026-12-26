@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { persistenceSocketPathForConfig } from '../src/core/persistence/ipc.ts';
-import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { __resetBackupNoticeForTests, dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { fileHashes } from './helpers/two-postgres-brains.ts';
@@ -54,7 +54,7 @@ describe('two PGLite brains', () => {
     const mirrored = await gbrain('files', 'mirror', dir);
     expect(mirrored.exitCode, mirrored.stderr).toBe(0);
   }, 180_000);
-  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  afterAll(() => { __resetBackupNoticeForTests(); rmSync(root, { recursive: true, force: true }); });
 
   for (const [name, args] of [
     ['files redirect', () => ['files', 'redirect', dir]],

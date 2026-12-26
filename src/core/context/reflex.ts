@@ -495,9 +495,13 @@ async function connectPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEng
         // adapter sizes its own (GBRAIN_POOL_SIZE, else 4).
         poolSize: 4,
       };
+      const { readFtsLanguageStamp } = await loadContextModule('src/core/fts-language-stamp.ts', () => import('../fts-language-stamp.ts'));
+      const { setBrainFtsLanguage } = await loadContextModule('src/core/fts-language.ts', () => import('../fts-language.ts'));
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
+      const lang = await readFtsLanguageStamp(engine).catch(async e => { await engine.disconnect().catch(() => {}); throw e; });
       if (_pg !== conn) { await engine.disconnect(); return null; }
+      if (lang) setBrainFtsLanguage(lang);
       conn.engine = engine;
       return engine;
     } catch {

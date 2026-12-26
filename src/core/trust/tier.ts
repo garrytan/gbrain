@@ -39,6 +39,13 @@ export const TRUST_TIER_LABELS: Readonly<Record<TrustTier, string>> = Object.fre
 /** Writers at or above this tier restamp a row on a content rewrite (CEO-12); lower writers can only lower it. */
 export const OWNER_TIER_FLOOR: TrustTier = 'operator_curated';
 
+/** SQL: a person confirmed the row (`gbrain trust confirm`), so no sync, edit or new read of the page it came from takes it away (#13276). Rows taken from their notes are `operator_curated` and don't count. */
+export const ownerHeldSql = (alias: string) => `COALESCE(${alias}.trust_tier, '') = 'user_confirmed'`;
+export const isOwnerHeld = (tier: string | null | undefined) => tier === 'user_confirmed';
+/** Which facts a new read of a page leaves alone: the confirmed ones, or only those of them that are private, when not everyone may read the page. */
+export type KeepFacts = 'confirmed' | 'confirmed_private';
+export const keptFactSql = (keep: KeepFacts, alias: string) => `(${ownerHeldSql(alias)}${keep === 'confirmed' ? '' : ` AND ${alias}.visibility <> 'world'`})`;
+
 export function isTrustTier(value: unknown): value is TrustTier {
   return typeof value === 'string' && Object.hasOwn(TRUST_TIER_RANK, value);
 }

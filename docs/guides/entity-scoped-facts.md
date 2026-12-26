@@ -51,6 +51,23 @@ page by slug, title or alias. Add `question` to rank within the client's facts
 (`gbrain recall --entity companies/client-a-example --question "annual price"`
 returns the $5,000 row alone).
 
+## Names that look alike
+
+A fact stays with the name you save it for. `dana-example.md` is a file and
+"Dana Example, MD" is a person; `C`, `C++` and `C#` are three names. Each keeps
+its own facts, also when a page for one of them is added later.
+
+When `remember` can't tell which page a name means, it saves nothing, lists the
+pages and shows the `entity` value for each. A page outside the entity folders
+is written with a leading slash: `--entity /guide-md`.
+
+A name with a folder in front is a page address: `projects/C++` means the page
+`projects/c`.
+
+Facts saved before this rule keep the key they had. `gbrain recall "C++"` finds
+the old facts saved for `C++`, and also those saved for `C`, because both were
+stored under `c`. Save new facts and they stay apart.
+
 ## When no client is named
 
 `recall {question}` with no entity ranks every fact the caller can read. Today

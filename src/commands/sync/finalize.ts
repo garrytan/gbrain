@@ -8,6 +8,8 @@ import { chunkerStamp } from '../../core/chunkers/code.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { clearOpCheckpoint } from '../../core/op-checkpoint.ts';
+import { FACTS_PAGES_PER_RUN, offerTaken } from '../../core/facts/owed.ts';
+import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 import { commitTimeMsAsync } from '../../core/source-health.ts';
 import { writeSyncAnchor, writeChunkerVersion } from '../../core/sync-anchor.ts';
 import { recordMetafilePagesApplied } from '../../core/sync-metafile-pages.ts';
@@ -218,7 +220,11 @@ export async function finalizeIncrementalSync(
     ? await collectExtractSlugs(run, opts.sourceId ?? DEFAULT_SOURCE_ID)
     : [];
   const gated = await applyBookmarkGate(run, plan, headVerificationSucceeded, extractSlugs);
-  if ('done' in gated) return gated.done;
+  if ('done' in gated) {
+    // #13122: one failing file does not hold back the facts of the pages this run saved; the run that resumes skips those.
+    await backstopAffectedPageFacts(run, plan);
+    return gated.done;
+  }
   const { gate, prefetchedTree } = gated;
 
   // Advanced. Surface what the gate did past the failures.
@@ -793,9 +799,11 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
   // ('conversation'/'transcript'/'therapy'/'call' aren't real
   // PageTypes), (b) a divergent eligibility shape from put_page,
   // and (c) raw extract→insert without dedup/supersede.
-  if (!opts.noExtract && pagesAffected.length > 0 && pagesAffected.length <= 50) {
+  if (pagesAffected.length > FACTS_PAGES_PER_RUN) await run.owed?.withdraw().catch(rethrowCapabilityRefusal);
+  if (!opts.noExtract && pagesAffected.length > 0 && pagesAffected.length <= FACTS_PAGES_PER_RUN) {
     const { runFactsBackstop } = await import('../../core/facts/backstop.ts');
     const factsSourceId = opts.sourceId ?? 'default';
+    const offered: string[] = [];
     for (const slug of pagesAffected) {
       try {
         // v0.40 D21: source-scoped getPage. Pre-v0.40 this called
@@ -806,7 +814,7 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
         // catch on the v0.40 plan review.
         const page = await engine.getPage(slug, { sourceId: factsSourceId });
         if (!page) continue;
-        await runFactsBackstop(
+        const result = await runFactsBackstop(
           {
             slug,
             type: page.type,
@@ -824,8 +832,10 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
             notabilityFilter: 'high-only',
           },
         );
-      } catch { /* per-page enqueue is best-effort */ }
+        if (offerTaken(result)) offered.push(slug);
+      } catch { /* per-page enqueue is best-effort; the next sync offers an owed page again */ }
     }
+    await run.owed?.settled(offered).catch(rethrowCapabilityRefusal);
   }
 }
 

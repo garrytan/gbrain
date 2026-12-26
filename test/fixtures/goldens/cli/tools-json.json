@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 369254,
-    "stdoutSha256": "c6bcd1d594ab01c9dbe8e93f8efe2f61dca4c3d9cc126e778f255d9555848653",
+    "stdoutBytes": 371204,
+    "stdoutSha256": "aecd8b15aba1e2ed7d0bfa47f41900135822b627052a3c8038242f31517453a4",
     "toolNames": [
       "remember",
       "entity",
@@ -273,7 +273,8 @@
           "source_id": "string?",
           "ttl": "string?",
           "valid_from": "string?",
-          "visibility": "string?"
+          "visibility": "string?",
+          "wait_ms": "number?"
         },
         "required_scopes": [],
         "schema": {
@@ -384,6 +385,10 @@
                 "private"
               ],
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             }
           },
           "required": [],
@@ -486,7 +491,8 @@
           "id": "string?",
           "reason": "string?",
           "request_id": "string?",
-          "semantic_review": "boolean?"
+          "semantic_review": "boolean?",
+          "wait_ms": "number?"
         },
         "required_scopes": [],
         "schema": {
@@ -510,6 +516,10 @@
             "semantic_review": {
               "description": "false: skip overnight rewording review.",
               "type": "boolean"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             }
           },
           "required": [],
@@ -861,7 +871,7 @@
         "scope": "write"
       },
       {
-        "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: continue with updated_after + updated_after_slug from the last row.",
+        "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: offset, or updated_asc + updated_after + updated_after_slug.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -878,6 +888,7 @@
           "type": "string?",
           "updated_after": "string?",
           "updated_after_slug": "string?",
+          "updated_after_source_id": "string?",
           "where": "object?"
         },
         "required_scopes": [],
@@ -934,6 +945,10 @@
             },
             "updated_after_slug": {
               "description": "Last row's slug (with updated_after).",
+              "type": "string"
+            },
+            "updated_after_source_id": {
+              "description": "Last row's source_id (with updated_after_slug).",
               "type": "string"
             },
             "where": {
@@ -1048,6 +1063,7 @@
           "source_kind": "string?",
           "source_uri": "string?",
           "type": "string?",
+          "wait_ms": "number?",
           "what": "string?",
           "where": "string?",
           "who": "string?"
@@ -1115,6 +1131,10 @@
             "type": {
               "description": "Page type (default note).",
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             },
             "what": {
               "description": "Event.",
@@ -1240,6 +1260,7 @@
           "section": "object?",
           "slug": "string",
           "source_id": "string?",
+          "wait_ms": "number?",
           "within": "object?"
         },
         "required_scopes": [],
@@ -1331,6 +1352,10 @@
             "source_id": {
               "description": "Write source.",
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             },
             "within": {
               "additionalProperties": false,
@@ -3100,7 +3125,8 @@
           "request_id": "string?",
           "slug": "string",
           "source": "string?",
-          "summary": "string"
+          "summary": "string",
+          "wait_ms": "number?"
         },
         "required_scopes": [],
         "schema": {
@@ -3136,6 +3162,10 @@
             "summary": {
               "description": "One line.",
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             }
           },
           "required": [
@@ -8288,7 +8318,7 @@
               "type": "number"
             },
             "max_usd": {
-              "description": "Hard spend bound in USD for everything this run queues, retries included; pages beyond it are not queued (cap_reached).",
+              "description": "Hard spend bound in USD for everything this run queues, retries included; pages beyond it are not queued (cap_reached). From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
               "type": "number"
             },
             "recent": {
@@ -9962,7 +9992,7 @@
               "type": "boolean"
             },
             "max_cost_usd": {
-              "description": "Finite total paid authorization. Required for new work and must cover plan.worst_case_authorization (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume preserves debits. Increase explicitly to renew.",
+              "description": "Finite total paid authorization. Optional: yes=true alone authorizes plan.worst_case_authorization. When given it must cover that worst case (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume keeps the stored total and its debits. Increase explicitly to renew.",
               "type": "number"
             },
             "reranker": {
@@ -10186,22 +10216,32 @@
         "parameters": {
           "max_usd": "number?",
           "mode": "string?",
-          "target_score": "number?"
+          "target_score": "number?",
+          "yes": "boolean?"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
             "max_usd": {
-              "description": "USD cap for autopilot path (required for auto modes)",
+              "description": "USD cap for the auto modes, which need it or yes=true. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
               "type": "number"
             },
             "mode": {
               "description": "'check' (default), 'auto', or 'auto-with-prompt'",
+              "enum": [
+                "check",
+                "auto",
+                "auto-with-prompt"
+              ],
               "type": "string"
             },
             "target_score": {
               "description": "Target brain_score (default 90)",
               "type": "number"
+            },
+            "yes": {
+              "description": "The user agreed to the plan mode 'check' showed. Auto modes then run without max_usd: this server stops the run once it has spent approved_max_usd (returned; 1.5 times the plan's estimate, at least $0.25). A step that a separate worker runs isn't counted.",
+              "type": "boolean"
             }
           },
           "required": [],
@@ -10271,7 +10311,7 @@
               "type": "number"
             },
             "max_cost_usd": {
-              "description": "Default 5.00 (an unpriced model then warns and runs). When set, an unpriced model is refused with no_pricing. Remote callers must pass a positive value; 0 (uncapped) is host-only.",
+              "description": "Default 5.00 (an unpriced model then warns and runs). When set, an unpriced model is refused with no_pricing. Remote callers must pass a positive value; 0 (uncapped) is host-only. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
               "type": "number"
             },
             "no_mutate": {

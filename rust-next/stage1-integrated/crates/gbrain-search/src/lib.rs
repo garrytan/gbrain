@@ -1,5 +1,5 @@
-//! Search indexes for a brain's pages, facts and takes. The record store holds the text, so the keyword index can be rebuilt from it at any
-//! time. It doesn't have to hold the embeddings: the ones here can be the only ones, and making them again costs money.
+//! Search indexes for a brain's pages, facts and takes. The record store holds the text, so the keyword index can be made from it again at any
+//! time. The embeddings are only here: without these files a brain loses nothing that anybody wrote, but has to pay for them once more.
 //!
 //! - **An entry names a page by its number and `text_lsn`,** the save that last changed its text. The caller checks both against the page's
 //!   row before it shows a hit.
@@ -8,6 +8,8 @@
 //! - **A put is found at once** and is on disk after the next `flush`. After a crash the caller puts again what its log still holds.
 //! - **After `open`, the caller compares** its pages with `pages` and the `version`s here, puts what differs, purges what it doesn't have,
 //!   then calls `checked`. Until then every search says that it may be incomplete.
+//! - **A text is embedded once.** For a page's new text `take_vectors` finds the vectors of what stayed the same, and after the store was
+//!   rebuilt those of every text it had before. Only the others need a call to the model.
 //!
 //! After a purge no index file in use holds anything of the page's words or vectors. Disk blocks that the filesystem has freed keep their
 //! old content until they are used again: hashes of words, not the words.
@@ -29,6 +31,7 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use vectors::Vectors;
+pub use vectors::{Of, Origin};
 
 /// Page numbers. Facts have numbers from the same sequence, so no page and fact share one.
 pub type Pages = roaring::RoaringBitmap;
@@ -73,11 +76,11 @@ impl Indexes {
     ///
     /// No embedding is ever removed here. A column on disk that isn't named, or that was made for another brain or number of dimensions, is an
     /// error: it can't stay unnoticed either, because no purge would reach it. To drop a column, delete its directory while nothing has it open.
-    pub fn open(dir: &Path, brain: u128, columns: &[(&str, usize)]) -> io::Result<Self> {
-        Self::open_watched(dir, brain, columns, None)
+    pub fn open(dir: &Path, of: Of, columns: &[(&str, usize)]) -> io::Result<Self> {
+        Self::open_watched(dir, of, columns, None)
     }
 
-    pub fn open_watched(dir: &Path, brain: u128, columns: &[(&str, usize)], watch: Option<Watch>) -> io::Result<Self> {
+    pub fn open_watched(dir: &Path, of: Of, columns: &[(&str, usize)], watch: Option<Watch>) -> io::Result<Self> {
         let mut named = HashSet::new();
         for (column, _) in columns {
             if column.is_empty() || !column.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || !named.insert(format!("vectors-{column}")) {
@@ -91,9 +94,9 @@ impl Indexes {
         }
         let mut opened = BTreeMap::new();
         for (column, dims) in columns {
-            opened.insert((*column).to_owned(), Vectors::open(&dir.inside(&format!("vectors-{column}"))?, brain, *dims)?);
+            opened.insert((*column).to_owned(), Vectors::open(&dir.inside(&format!("vectors-{column}"))?, of, *dims)?);
         }
-        Ok(Self { text: Keywords::open(&dir.inside("text")?, brain)?, columns: opened, dir, checked: AtomicBool::new(false), _lock: lock })
+        Ok(Self { text: Keywords::open(&dir.inside("text")?, of.made)?, columns: opened, dir, checked: AtomicBool::new(false), _lock: lock })
     }
 
     pub fn text(&self) -> &Keywords {
@@ -108,8 +111,14 @@ impl Indexes {
         self.text.put(page, text_lsn, chunks)
     }
 
-    pub fn put_vectors(&self, column: &str, page: u32, text_lsn: u64, vectors: &[(u32, &[f32])]) -> io::Result<()> {
+    pub fn put_vectors(&self, column: &str, page: u32, text_lsn: u64, vectors: &[(u32, Origin, &[f32])]) -> io::Result<()> {
         self.column(column)?.put(page, text_lsn, vectors)
+    }
+
+    /// Puts what a page's new text needs, as far as it's known by what it was made from, and returns the numbers of those that still have to
+    /// be made. Call it before every embedding: what it finds costs nothing.
+    pub fn take_vectors(&self, column: &str, page: u32, text_lsn: u64, wanted: &[(u32, Origin)]) -> io::Result<Vec<u32>> {
+        self.column(column)?.take(page, text_lsn, wanted)
     }
 
     /// The `count` best chunks for `query` among the pages in `within`, which the caller always has to name: an access rule that couldn't be
@@ -125,9 +134,11 @@ impl Indexes {
         Ok(Found { hits, complete: self.checked.load(SeqCst) && column.whole() })
     }
 
-    /// The caller has compared every page with the store and put or purged what differed.
-    pub fn checked(&self) {
+    /// The caller has compared every page with the store and put, taken or purged what differed. The vectors of the store before go now.
+    pub fn checked(&self) -> io::Result<()> {
+        self.columns.values().try_for_each(Vectors::checked)?;
         self.checked.store(true, SeqCst);
+        Ok(())
     }
 
     /// Reads every index file once, so that the system has them in memory. Searches after a start are slow until it does. Takes as long as
@@ -143,7 +154,8 @@ impl Indexes {
         self.columns.values().try_for_each(Vectors::flush)
     }
 
-    /// Returns once no index file in use holds a word or a vector of these pages or facts. If it fails or is cut short, call it again.
+    /// Returns once no index file in use holds a word or a vector of these pages or facts. If it fails or is cut short, call it again. After a rebuild
+    /// the vectors of the store before are still there, until `checked`.
     pub fn purge(&self, numbers: &[u32]) -> io::Result<()> {
         self.text.purge(numbers)?;
         self.columns.values().try_for_each(|c| c.purge(numbers))

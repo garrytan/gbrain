@@ -14,8 +14,16 @@ import {
   type DestructiveImpact,
   type PurgeExpiredResult,
 } from '../core/destructive-guard.ts';
+import { opError } from '../core/ops/contract.ts';
 import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
 import { ensureLocalGitExclude } from '../cli/local-git-exclude.ts';
+
+/** A managed brain previews a restore; a classic one has no preview, so the flag is refused before the source comes back (#13431). */
+export function refuseRestoreDryRun(args: string[]): void {
+  if (!hasExplicitDryRunOrPreviewFlag(args)) return;
+  throw opError('invalid_params', 'gbrain sources restore has no preview on this brain, so --dry-run was refused and nothing was restored.',
+    'See what is archived with gbrain sources archived. To restore the source, leave out --dry-run.');
+}
 
 export async function previewArchiveSource(
   engine: BrainEngine,

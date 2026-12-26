@@ -2,7 +2,7 @@
 //!
 //! Puts gather in memory. A flush writes them as one new file, so an edit writes its own page and nothing else. Small files are joined when
 //! enough of them have gathered, and a file is written again once a quarter of it is out of date. No file grows much past `SEGMENT_MOST`, so
-//! neither a join nor a purge costs more as the brain grows.
+//! neither a join nor a purge costs more as the store grows.
 //!
 //! A page's newest `text_lsn` decides which of its entries count. The order of the files never does.
 
@@ -179,7 +179,7 @@ struct Parts {
 
 pub struct Keywords {
     dir: Dir,
-    brain: u128,
+    store: u128,
     most: u64,
     parts: RwLock<Arc<Parts>>,
     current: RwLock<Arc<Versions>>,
@@ -200,19 +200,20 @@ struct Upkeep {
 }
 
 impl Keywords {
-    /// Opens the index, or starts an empty one if its list of files is missing, unreadable, or from another brain. A damaged file is dropped.
-    pub fn open(dir: &Dir, brain: u128) -> io::Result<Self> {
-        Self::with_most(dir, brain, SEGMENT_MOST)
+    /// Opens the index, or starts an empty one if its list of files is missing, unreadable, or for another `store`. A damaged file is dropped.
+    pub fn open(dir: &Dir, store: u128) -> io::Result<Self> {
+        Self::with_most(dir, store, SEGMENT_MOST)
     }
 
-    pub fn with_most(dir: &Dir, brain: u128, most: u64) -> io::Result<Self> {
+    pub fn with_most(dir: &Dir, store: u128, most: u64) -> io::Result<Self> {
         let list = dir.file(LIST)?;
         let mut bytes = vec![0; list.size()? as usize];
         list.read_at(&mut bytes, 0)?;
-        let known = unseal(&bytes).filter(|b| b.len() >= 28 && b[..8] == MAGIC[..] && b[8..24] == brain.to_le_bytes() && b.len() == 28 + u32_at(b, 24) as usize * 8);
+        let read = unseal(&bytes).filter(|b| b.len() >= 28 && b[..8] == MAGIC[..] && b.len() == 28 + u32_at(b, 24) as usize * 8);
+        let known = read.filter(|b| b[8..24] == store.to_le_bytes());
         let ids: Vec<u64> = known.map_or(Vec::new(), |b| (28..b.len()).step_by(8).map(|at| u64_at(b, at)).collect());
         let names = dir.names()?;
-        let mut damage = known.is_none() && (!bytes.is_empty() || names.iter().any(|n| segment::id(n).is_some()));
+        let mut damage = read.is_none() && (!bytes.is_empty() || names.iter().any(|n| segment::id(n).is_some()));
         let mut segments = Vec::new();
         for id in &ids {
             match Segment::open(dir, *id) {
@@ -224,7 +225,7 @@ impl Keywords {
         let highest = names.iter().filter_map(|n| segment::id(n)).max().unwrap_or(0);
         let index = Self {
             dir: dir.clone(),
-            brain,
+            store,
             most,
             parts: RwLock::new(Arc::new(Parts { segments, buffers: vec![Arc::default()] })),
             current: RwLock::default(),
@@ -274,7 +275,7 @@ impl Keywords {
 
     fn list(&self, segments: &[Arc<Segment>]) -> io::Result<()> {
         let mut b = MAGIC.to_vec();
-        b.extend_from_slice(&self.brain.to_le_bytes());
+        b.extend_from_slice(&self.store.to_le_bytes());
         b.extend_from_slice(&(segments.len() as u32).to_le_bytes());
         segments.iter().for_each(|s| b.extend_from_slice(&s.id.to_le_bytes()));
         self.dir.sync()?;

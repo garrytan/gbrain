@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
+import { namingFileInTheWay } from '../ops/kept-copies-hint.ts';
 import { maintenanceTransaction } from './attribution.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { assertKeptName, listKeptPages, putKeptPageBack, stoppedAt } from './kept-pages.ts';
@@ -17,6 +18,21 @@ export async function prepareKeptRestore(row: WriteRequest): Promise<PreparedMut
     const back = await putKeptPageBack(tx, Number(row.intent!.kept_id), row.slug);
     return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, page_id: back.page_id };
   } };
+}
+
+/** What of the copy isn't on the page that came back, by kind: only what is missing is named. */
+export async function leftInCopy(engine: BrainEngine, id: number, sourceId: string, slug: string): Promise<Record<string, number>> {
+  const end = (column: string) => `CASE WHEN r.data->>'${column}' = (SELECT p.data->>'id' FROM kept_page_rows p WHERE p.kept_id = r.kept_id AND p.tbl = 'pages') THEN $2 || '/' || $3 ELSE r.data->'named'->>'${column}' END`;
+  const [row] = await engine.executeRaw<Record<string, number>>(`SELECT
+      count(*) FILTER (WHERE r.tbl = 'facts' AND r.data->>'expired_at' IS NULL AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2 AND f.fact = r.data->>'fact' AND f.expired_at IS NULL))::int AS facts,
+      count(*) FILTER (WHERE r.tbl = 'links' AND NOT EXISTS (SELECT 1 FROM links l JOIN pages a ON a.id = l.from_page_id JOIN pages b ON b.id = l.to_page_id
+        WHERE a.source_id || '/' || a.slug = ${end('from_page_id')} AND b.source_id || '/' || b.slug = ${end('to_page_id')} AND l.link_type = r.data->>'link_type'))::int AS links,
+      count(*) FILTER (WHERE r.tbl = 'page_versions')::int AS older_versions,
+      count(*) FILTER (WHERE r.tbl IN ('takes', 'timeline_entries') AND (r.data ? 'kept_hidden' OR r.data->>'event_page_id' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages e WHERE e.id = (r.data->>'event_page_id')::int)))::int AS hidden_entries,
+      count(*) FILTER (WHERE r.tbl = 'slug_aliases' AND NOT EXISTS (SELECT 1 FROM slug_aliases s WHERE s.source_id = $2 AND s.alias_slug = r.data->>'alias_slug')
+        OR r.tbl = 'entity_identities' AND NOT EXISTS (SELECT 1 FROM entity_identities e JOIN pages p ON p.id = e.page_id WHERE p.source_id = $2 AND p.slug = $3))::int AS other_names
+    FROM kept_page_rows r WHERE r.kept_id = $1`, [id, sourceId, slug]);
+  return Object.fromEntries(Object.entries(row ?? {}).map(([kind, n]) => [kind, Number(n)] as const).filter(([, n]) => n > 0));
 }
 
 export async function restoreKeptPage(ctx: OperationContext, id: number, as?: string): Promise<Record<string, unknown>> {
@@ -43,6 +59,8 @@ export async function restoreKeptPage(ctx: OperationContext, id: number, as?: st
     });
   }
   const back = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-  const restored = await submitPageMutation({ ...ctx, sourceId }, { operation: 'restore_page', params: { slug, source_id: sourceId, expected_revision: back?.revision, request_id: randomUUID() } });
-  return { ...restored, kept_id: id, ...(kept.closed ? { visibility: 'private' } : {}) };
+  const restored = await submitPageMutation({ ...ctx, sourceId }, { operation: 'restore_page', params: { slug, source_id: sourceId, expected_revision: back?.revision, request_id: randomUUID() } })
+    .catch(async error => { throw await namingFileInTheWay({ ...ctx, sourceId }, sourceId, slug, error, `gbrain pages kept restore ${id}${slug === kept.slug ? '' : ` --to ${slug}`}`); });
+  const left = await leftInCopy(engine, id, sourceId, slug);
+  return { ...restored, kept_id: id, ...(Object.keys(left).length ? { left_in_copy: left } : {}), ...(kept.closed ? { visibility: 'private' } : {}) };
 }

@@ -593,6 +593,11 @@ pages exist, the arm could not rank them in time.
 **Say to your agent:** *"Check whether keyword search is hitting its time
 limit"* — the agent runs `gbrain doctor` and reads the `keyword_plan` check.
 
+If `keyword_plan` says `chunk_fts` is not built, keyword search still reads the
+larger `content_chunks` table. Upkeep and autopilot don't build it on a brain
+with more than 25,000 chunks. Preview it with `gbrain repair chunk-fts`, then run
+`gbrain repair chunk-fts --apply` on the brain host after the user agrees.
+
 `gbrain doctor` reports `keyword_plan` (Postgres only):
 
 - `ok`: the brain's commonest keyword term (from the planner's statistics for
@@ -626,7 +631,15 @@ strict count still read every match of a term that matches most of the corpus,
 so prefer narrowing with `--source-id` (MCP `source_id`), `--types` or
 `--since`.
 
-**A timed-out keyword search is skipped for up to 10 minutes.** After hybrid
+**A step that runs out of time still answers.** On Postgres the keyword, title
+and vector steps answer from a smaller part of the matches when their statement
+hits its time limit, and the search says so with
+`keyword_candidates_incomplete: timeout` (or `vector_candidates_incomplete:
+timeout`). Such rows are real matches, but better ones can be missing; repeat
+the search a little later for the complete answer. `keyword_arm_failed` now
+means that this smaller statement found or read nothing either.
+
+**A timed-out keyword statement is skipped for up to 10 minutes.** After hybrid
 search's keyword statement hits the bound, a serving process (`gbrain serve`,
 an MCP session) skips that exact statement for at most
 `search.keyword_timeout_negative_cache_seconds` (integer seconds, default 600,
@@ -639,8 +652,11 @@ re-run that answers ends the skip, and the next search runs keyword search
 again. A re-run uses the same statement, scope and bound, starts only when the
 pool has no waiting query and keeps a connection free for other queries
 (otherwise it waits for the next step), runs one at
-a time per brain, throws its rows away and is not recorded as a search. The skipped search answers from the vector arm at once and its
-metadata carries `keyword_arm_failed` with reason `skipped_after_timeout`
+a time per brain, throws its rows away and is not recorded as a search. While it is skipped, a
+search runs only the smaller statements, each for at most 2 seconds, and reports
+`keyword_candidates_incomplete: timeout`. If they bring no rows either, its
+metadata carries `keyword_arm_failed` with reason `skipped_after_timeout`, and after a
+failure the same search doesn't try them again for 10 seconds
 (error code `keyword_skipped_after_timeout` in `gbrain errors`). The skip
 covers the same statement only: the same terms with the same source scope,
 types, dates, slug filters, visibility and trust floor of the caller, and the

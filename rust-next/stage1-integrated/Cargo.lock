@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -82,6 +88,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "gbrain-git"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "gbrain-pages"
+version = "0.1.0"
+dependencies = [
+ "gbrain-records",
+ "saphyr-parser",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "gbrain-query"
 version = "0.1.0"
 dependencies = [
@@ -98,6 +125,7 @@ dependencies = [
 name = "gbrain-records"
 version = "0.1.0"
 dependencies = [
+ "gbrain-git",
  "redb",
  "roaring",
  "serde",
@@ -113,7 +141,20 @@ dependencies = [
  "gbrain-wal",
  "roaring",
  "rustix",
+ "sha2",
  "unicode-normalization",
+]
+
+[[package]]
+name = "gbrain-sources"
+version = "0.1.0"
+dependencies = [
+ "gbrain-git",
+ "gbrain-pages",
+ "gbrain-records",
+ "gbrain-search",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -220,6 +261,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphyr-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
+dependencies = [
+ "arraydeque",
+ "thiserror",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -282,6 +333,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "thiserror"
+version = "2.0.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+dependencies = [
+ "thiserror-impl",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
 ]
 
 [[package]]
