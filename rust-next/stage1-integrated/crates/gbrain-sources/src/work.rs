@@ -50,6 +50,12 @@ struct Moved {
     /// Those with facts.
     facts: Vec<Went>,
 }
+/// Of its own for each move of the branch and each `whose`: two sources can be folders of one repository.
+fn moved_id(what: &str, at: &str, to: &str, whose: &[&str]) -> String {
+    let short = |c: &str| c[..16.min(c.len())].to_string();
+    let whose = short(&hash(whose.join("\0").as_bytes()));
+    format!("{what}-{}-{}-{whose}", short(to), short(at))
+}
 /// What it says, line by line, without what only marks it.
 fn lines(text: &[u8]) -> BTreeSet<&[u8]> {
     let all = text.split(|c| *c == b'\n').map(<[u8]>::trim_ascii);
@@ -400,12 +406,7 @@ impl Inner {
                 from: None,
             };
             let save = Save {
-                id: format!(
-                    "undone-{}-{}-{}",
-                    &to[..16.min(to.len())],
-                    &at[..16.min(at.len())],
-                    &hash(f.path.as_bytes())[..16]
-                ),
+                id: moved_id("undone", at, to, &[source, &f.path]),
                 files: vec![file],
                 who: itself(),
                 with: String::new(),
@@ -417,14 +418,29 @@ impl Inner {
                 settles: Vec::new(),
                 asked: String::new(),
             };
-            let id = save.id.clone();
-            let it = Saving {
+            self.keep(Saving {
                 undone: true,
                 ..Saving::new(source, save)
-            };
-            self.engine.commit(&Change::Save(it), Some(&id))?;
+            })?;
         }
         Ok(())
+    }
+
+    /// Under the first number that is free, because the branch can go the same way twice. A copy that waits already and says the same is enough, for
+    /// example from before a crash.
+    fn keep(&self, mut it: Saving) -> Result<()> {
+        let first = it.save.id.clone();
+        for n in 2.. {
+            let Some(there) = self.known(&it.save.id)? else {
+                break;
+            };
+            if there.save.is_some() && there.asked == Some(it.save.asked()) {
+                return Ok(());
+            }
+            it.save.id = format!("{first}-{n}");
+        }
+        let id = it.save.id.clone();
+        self.engine.commit(&Change::Save(it), Some(&id)).map(|_| ())
     }
 
     /// Nobody meant to take these saves out of the branch. Git's version counts, and what they said is kept for somebody to look at. A purge is done again.
@@ -461,14 +477,13 @@ impl Inner {
                 files.push(file);
             }
         }
-        let short = &to[..16.min(to.len())];
         for (files, what) in [(purges, "purge"), (files, "undone")] {
             if files.is_empty() {
                 continue;
             }
             let is_purge = what == "purge";
             let save = Save {
-                id: format!("{what}-{short}-{}", &at[..16.min(at.len())]),
+                id: moved_id(what, at, to, &[source]),
                 who: itself(),
                 with: String::new(),
                 why: if is_purge {
@@ -483,14 +498,12 @@ impl Inner {
                 asked: String::new(),
                 files,
             };
-            let id = save.id.clone();
             let all = save.files.iter().map(|f| f.path.clone()).collect();
-            let it = Saving {
+            self.keep(Saving {
                 undone: !is_purge,
                 purges: if is_purge { all } else { Vec::new() },
                 ..Saving::new(source, save)
-            };
-            self.engine.commit(&Change::Save(it), Some(&id))?;
+            })?;
         }
         Ok(())
     }

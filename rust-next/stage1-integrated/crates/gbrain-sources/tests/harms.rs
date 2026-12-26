@@ -1017,3 +1017,160 @@ fn whoever_goes_to_the_same_commit_twice_stops_nothing() {
     t.made_again();
     assert_eq!(t.held("s").len(), 2);
 }
+
+/// Two sources in folders of one repository, `x` and `y`, both with a `notes.md` that a save has changed. What people wrote there last is `saved x` and
+/// `saved y`, and the repository was at the first commit before that.
+fn two_in_one(name: &str) -> (Test, String, String) {
+    let mut t = start(name);
+    for source in ["x", "y"] {
+        t.by_hand(
+            &format!("{source}/notes.md"),
+            Some(&format!("{source} was\n")),
+        );
+    }
+    t.places = ["x", "y"].map(|s| place(s, &t.repo().join(s))).into();
+    t.open();
+    let head = |t: &Test| git(&t.repo(), &["rev-parse", "main"]).trim().to_string();
+    for source in ["x", "y"] {
+        t.source(source, "");
+        t.round(source).unwrap();
+    }
+    let before = head(&t);
+    for source in ["x", "y"] {
+        let base = t.file(source, "notes.md").unwrap().base;
+        let text = format!("saved {source}\n");
+        let s = save(&format!("s-{source}"), "notes.md", base, Some(&text));
+        t.save(source, s, Value::Null, &|_| Ok(())).unwrap();
+        t.round(source).unwrap();
+    }
+    both(&t);
+    let after = head(&t);
+    (t, before, after)
+}
+fn both(t: &Test) {
+    for source in ["x", "y"] {
+        t.round(source).unwrap();
+        assert_eq!(t.now(source).unwrap().trouble, None);
+    }
+}
+fn kept(t: &Test, source: &str) -> Vec<String> {
+    let all = t.held(source).into_iter();
+    all.map(|k| {
+        assert_eq!((k.state.code(), k.source.as_str()), ("undone", source));
+        let f = &k.save.unwrap().files[0];
+        String::from_utf8(f.bytes.clone().unwrap().0).unwrap()
+    })
+    .collect()
+}
+/// As `git rebase --abort` and `git stash` do it.
+fn puts_back(t: &Test, to: &str) {
+    let why = "reset: moving to HEAD";
+    git(&t.repo(), &["update-ref", "-m", why, "refs/heads/main", to]);
+    git(&t.repo(), &["reset", "-q", "--hard"]);
+}
+fn has_both(t: &mut Test) {
+    for _ in 0..2 {
+        both(t);
+        for source in ["x", "y"] {
+            assert_eq!(kept(t, source), [format!("saved {source}\n")]);
+            let now = t.file(source, "notes.md").unwrap().bytes.unwrap();
+            assert_eq!(now, format!("{source} was\n").into_bytes());
+        }
+        t.made_again();
+    }
+}
+#[test]
+fn two_sources_in_one_repository_both_keep_what_somebody_put_back() {
+    let (mut t, _, _) = two_in_one("harms-two-by-hand");
+    for source in ["x", "y"] {
+        edit(
+            &t.repo().join(source).join("notes.md"),
+            &format!("{source} was\n"),
+        );
+    }
+    git(&t.repo(), &["commit", "-qam", "by hand"]);
+    has_both(&mut t);
+}
+#[test]
+fn two_sources_in_one_repository_both_keep_what_git_took_out() {
+    let (mut t, before, _) = two_in_one("harms-two-unseen");
+    puts_back(&t, &before);
+    has_both(&mut t);
+}
+#[test]
+fn a_purge_that_git_took_out_is_done_again_in_both_sources() {
+    let (t, before, _) = two_in_one("harms-two-purges");
+    puts_back(&t, &before);
+    both(&t);
+    let before = git(&t.repo(), &["rev-parse", "main"]);
+    for source in ["x", "y"] {
+        let base = t.file(source, "notes.md").unwrap().base;
+        let s = save(&format!("p-{source}"), "notes.md", base, None);
+        t.purge(source, s, Value::Null, &|_| Ok(())).unwrap();
+        t.round(source).unwrap();
+    }
+    both(&t);
+    let after = git(&t.repo(), &["rev-parse", "main"]);
+    for _ in 0..2 {
+        puts_back(&t, before.trim());
+        both(&t);
+        both(&t);
+        for source in ["x", "y"] {
+            assert_eq!(t.in_git(&format!("{source}/notes.md")), None);
+        }
+        // The same way once more, now that the first one is done.
+        git(&t.repo(), &["reset", "-q", "--hard", after.trim()]);
+        both(&t);
+    }
+}
+#[test]
+fn what_git_takes_out_again_after_somebody_settled_it_is_kept_again() {
+    let (mut t, before, after) = two_in_one("harms-two-again");
+    puts_back(&t, &before);
+    both(&t);
+    for source in ["x", "y"] {
+        let base = t.file(source, "notes.md").unwrap().base;
+        let mut s = save(&format!("e-{source}"), "notes.md", base, Some("settled\n"));
+        s.settles = t.held(source).into_iter().map(|k| k.id).collect();
+        t.save(source, s, Value::Null, &|_| Ok(())).unwrap();
+        t.round(source).unwrap();
+        assert!(t.held(source).is_empty());
+    }
+    both(&t);
+    git(&t.repo(), &["reset", "-q", "--hard", &after]);
+    both(&t);
+    puts_back(&t, &before);
+    has_both(&mut t);
+}
+#[test]
+fn whoever_puts_a_page_back_twice_to_nearly_the_same_stops_nothing() {
+    let mut t = start("harms-nearly");
+    let text = |n: &str| format!("one\n\ntwo\n\n{n}\n");
+    let his = format!("{}\nfour\n\nfive\n", text("three"));
+    t.by_hand("a.md", Some(&text("three")));
+    t.commits();
+    t.put("s1", "a.md", Some(&text("saved")));
+    t.commits();
+    let saved = git(&t.repo(), &["rev-parse", "HEAD"]);
+    t.by_hand("a.md", Some(&his));
+    let back = git(&t.repo(), &["rev-parse", "HEAD"]);
+    t.commits();
+    assert_eq!(t.held("s").len(), 1);
+    // By now there is a text of a save's that's nearer to his.
+    t.put("s2", "a.md", Some(&format!("{his}\nsix\n")));
+    t.commits();
+    t.put("s3", "a.md", Some("something else\n"));
+    t.commits();
+    git(&t.repo(), &["reset", "-q", "--hard", saved.trim()]);
+    t.commits();
+    git(&t.repo(), &["reset", "-q", "--hard", back.trim()]);
+    t.commits();
+    assert_eq!(t.now("s").unwrap().trouble, None);
+    let held = t.held("s").len();
+    t.put("s4", "b.md", Some("goes on\n"));
+    t.commits();
+    assert!(matches!(t.state("s4"), State::InGit { .. }));
+    t.made_again();
+    t.commits();
+    assert_eq!(t.held("s").len(), held);
+}
