@@ -39,7 +39,7 @@ import * as path from 'node:path';
 
 import type { BrainEngine } from '../engine.ts';
 import { contentHash } from '../utils.ts';
-import { assertInlineBody } from '../page-body/page-shape.ts';
+import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import type { Page } from '../types.ts';
 import {
   resolvePhantomCanonical,
@@ -56,6 +56,7 @@ import {
 import { locateOutsideCode } from '../fence-scan.ts';
 import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseMarkdown, resolveSourceLocalFilePath, splitBody, serializeMarkdown } from '../markdown.ts';
+import { slugifySegment } from '../sync.ts';
 import { tryAcquireDbLock, syncLockId, type DbLockHandle } from '../db-lock.ts';
 import { isAborted } from '../abort-check.ts';
 import { logPhantomEvent, type PhantomOutcome } from '../facts/phantom-audit.ts';
@@ -173,6 +174,13 @@ export function emptyPhantomPassResult(): PhantomPassResult {
  * still gates as empty residue.
  */
 export function stripFenceAndFrontmatterAndLeadingH1(body: string): string {
+  return withoutFactsBlock(body).replace(LEADING_H1_RE, '').trim();
+}
+
+/** The leading H1 (`# text` at the very top); phantom stubs open with `# <slug>`. */
+const LEADING_H1_RE = /^\s*#\s+([^\n]*)\n?/;
+
+function withoutFactsBlock(body: string): string {
   if (!body) return '';
   let working = body;
 
@@ -197,7 +205,7 @@ export function stripFenceAndFrontmatterAndLeadingH1(body: string): string {
         headingStart = prevLineStart;
         continue;
       }
-      if (/^#{1,6}\s+facts\b/i.test(prevLine)) {
+      if (/^#{1,6}\s+facts\s*$/i.test(prevLine)) {
         headingStart = prevLineStart;
       }
       break;
@@ -205,13 +213,18 @@ export function stripFenceAndFrontmatterAndLeadingH1(body: string): string {
     working = working.slice(0, headingStart)
       + working.slice(endIdx + FACTS_FENCE_END.length);
   }
+  return working;
+}
 
-  // 2. Strip the leading H1 (` # text\n` at the very top — phantom stubs
-  //    open with `# <slug>`).
-  working = working.replace(/^\s*#\s+[^\n]*\n?/, '');
-
-  // 3. Whitespace-trim. Empty (or only whitespace) is the gate.
-  return working.trim();
+/**
+ * What the title and the first heading of a page say that its name does not and `canonical` does not say either: a
+ * redirect would delete it with the page (`# Alice moved out, door code 4512` in `alice.md`).
+ */
+function ownHeadline(page: Page, canonical: Page | null): string[] {
+  const plain = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim();
+  const there = canonical && !isSegmentedPage(canonical) ? plain([canonical.title, canonical.compiled_truth, canonical.timeline].join('\n')) : '';
+  return [page.title ?? '', LEADING_H1_RE.exec(withoutFactsBlock(page.compiled_truth ?? ''))?.[1] ?? '']
+    .filter(text => text.trim() && slugifySegment(text) !== slugifySegment(page.slug) && !there.includes(plain(text)));
 }
 
 /**
@@ -867,6 +880,12 @@ export async function tryRedirectPhantom(
       source_id: sourceId,
     });
     return { outcome: 'ambiguous', canonical };
+  }
+
+  if (ownHeadline(page, await engine.getPage(canonical, { sourceId })).length > 0) {
+    logPhantomEvent({ phantom_slug: page.slug, canonical_slug: canonical, outcome: 'not_phantom_has_residue', source_id: sourceId,
+      reason: `its title or heading says something ${canonical} does not` });
+    return { outcome: 'not_phantom' };
   }
 
   // Only parsed rows move and the phantom is then deleted, so a phantom fence
