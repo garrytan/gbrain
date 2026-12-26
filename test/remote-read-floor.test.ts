@@ -40,6 +40,7 @@ const PLAIN: Record<string, string> = {
   'src/core/engine-sql/identity-decisions.ts listRestrictedIdentityMembers privatePagesFilterFragment': 'write-side: which duplicate-decision members may be written into the home repository, judged as world; local dedupe only',
   'src/core/engine-sql/facts-purge.ts readHeldRowVisibility privatePagesFilterFragment': 'write-side: whether the target page is world (the held-fact move plan read)',
   'src/core/facts/held-fact-move.ts planHeldMoves privatePagesFilterFragment': 'write-side: whether the target page is world',
+  'src/core/facts/owned-facts.ts openToAll privatePagesFilterFragment': 'write-side: whether a purge may keep a public fact read from the page, judged as world under withoutCallerAccess; it returns no page to a caller',
   'src/core/facts/slot-tagging.ts tagSlots privatePagesFilterFragment': 'write-side: whether the entity page is world-readable under withoutCallerAccess, so a world fact is not tagged against a private page',
   'src/core/link-relationships.ts refreshRelationships privatePagesFilterFragment': 'write-side: records whether a link origin is public',
   'src/core/link-single-value.ts openOriginsSql privatePagesFilterFragment': 'write-side: whether a relationship may be ended on a page others read, under withoutCallerAccess; never a remote read',

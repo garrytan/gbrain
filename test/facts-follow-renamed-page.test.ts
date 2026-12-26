@@ -17,6 +17,7 @@ import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { recordSlugLineAlias } from '../src/core/page-state/rename-alias.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { claimContextFacts, returnContextFacts } from '../src/core/persistence/context-facts.ts';
+import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { vacateTombstoneForRename } from '../src/core/persistence/sync-rename-tombstone.ts';
 import { keptBrain, type KeptBrain } from './helpers/kept-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -57,6 +58,18 @@ async function rename(at: KeptBrain, from: string, to: string): Promise<void> {
 
 for (const backend of testBackends()) for (const managed of [true, false]) describe(`${backend}, managed writing ${managed ? 'on' : 'off'}`, () => {
   const brain = (name: string, run: (at: KeptBrain) => Promise<void>) => test(name, () => keptBrain(backend, managed, run), 180_000);
+
+  for (const labels of [[], [PRIVATE]]) brain(`a confirmed public fact of a renamed ${labels.length ? 'private page opens to nobody' : 'open page stays'} when a cleanup erases the page (#13276)`, async at => {
+    await at.put(LATER, page('Plan', ...labels));
+    await oldRow(at, PLAN_FACT, LATER, "source_session = 'put_page:notes/later'");
+    const [fact] = await at.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact = $1', [PLAN_FACT]);
+    expect(await at.raw(() => setRowTier(at.engine, { table: 'facts', id: Number(fact!.id), sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' }))).toBe(true);
+    await rename(at, LATER, PLAN);
+    await at.remove(PLAN);
+    await at.night();
+    for (const params of [{}, { include_expired: true }]) expect(await memberSees(at, params)).toEqual(labels.length ? [] : [PLAN_FACT]);
+    if (!labels.length) expect(await ownerSees(at)).toEqual([PLAN_FACT]);
+  });
 
   brain('a page moved onto the name of a deleted one keeps its own facts and takes none', async at => {
     await at.put(PLAN, page('Plan', PRIVATE));

@@ -357,9 +357,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
 
   test('one that came from another page is retired when that page changes or is deleted', brain(async b => {
     const before = await textOf(b), session = connectorFactsSession(SOURCE, 'meetings/planning');
-    const fact = { ...inputFact(CLAIM), sessionId: session };
+    const fact = { ...inputFact(CLAIM), source: 'sync:import', sessionId: session };
     if (b.managed) await publishManagedEntityFacts(b.engine, SOURCE, SLUG, [fact]);
-    else await b.engine.insertFact({ fact: CLAIM, kind: 'fact', entity_slug: SLUG, visibility: 'private', source: 'chat (synthetic)', source_session: session }, { source_id: SOURCE });
+    else await b.engine.insertFact({ fact: CLAIM, kind: 'fact', entity_slug: SLUG, visibility: 'private', source: 'sync:import', source_session: session }, { source_id: SOURCE });
     await onlyInDatabase(b, before, CLAIM);
     expect(await retireFactsFromPage(b.engine, { sourceId: SOURCE, slug: 'meetings/planning', reason: 'the meeting changed', managed: b.managed })).toMatchObject({ retired: 1, failed: 0 });
     expect(await b.stored(CLAIM)).toMatchObject([{ active: false }]);
@@ -370,7 +370,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
 
   if (managed) test('retiring one that failed once works on the next run', brain(async b => {
     const session = connectorFactsSession(SOURCE, 'meetings/planning');
-    await publishManagedEntityFacts(b.engine, SOURCE, SLUG, [{ ...inputFact(CLAIM), sessionId: session }]);
+    await publishManagedEntityFacts(b.engine, SOURCE, SLUG, [{ ...inputFact(CLAIM), source: 'sync:import', sessionId: session }]);
     await b.engine.executeRaw(`CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN IF NEW.expired_at IS NOT NULL THEN RAISE EXCEPTION 'made-up failure'; END IF; RETURN NEW; END $f$`);
     await b.engine.executeRaw('CREATE TRIGGER fail_once BEFORE UPDATE ON facts FOR EACH ROW EXECUTE FUNCTION fail_once()');
     const retire = () => retireFactsFromPage(b.engine, { sourceId: SOURCE, slug: 'meetings/planning', reason: 'the meeting changed', managed: true });

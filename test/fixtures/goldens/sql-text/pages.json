@@ -977,8 +977,8 @@
               "array<>",
               "array<>"
             ],
-            "sql": "UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(g.slug) AND split_part(f.context, ' — ', 1) = g.slug)",
-            "textSha256": "3c6424904075e7fa459e5e738b9daeb38b04e334b540fc1b47d4933e9e9f7ba6"
+            "sql": "UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.expired_at IS NULL AND ((f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(g.slug) AND split_part(f.context, ' — ', 1) = g.slug) AND NOT (f.expired_at IS NULL AND COALESCE(f.trust_tier, '') = 'user_confirmed'))",
+            "textSha256": "a5e15d2d02e1237c41269661abe9b64a8ad0cfb428ec37d42b612b8c5f6da981"
           },
           {
             "lane": "tx",

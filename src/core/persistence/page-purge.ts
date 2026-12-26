@@ -56,7 +56,8 @@ import { lockedPhantomTombstoneHasResidue, PHANTOM_RESIDUE_HELD_CODE, preservePh
 import { carryingNeedles, findRequestsCarrying, findRequestsForSlugs, JOURNAL_SWEEP_MATCH_CAP, recheckRequestsCarrying, redactRequestIntents, sweepRequestsCarrying, sweepRequestsForGroups,
   type IntentRedactionTarget, type JournalRecheck, type JournalSweep } from './intent-redaction.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
-import { isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
+import { CONVERSATION_FACTS_SOURCE_PREFIX, isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
+import { ownerHeldSql } from '../trust/tier.ts';
 import { derivedRowsFrom, hideDerivedRows } from '../facts/derivation-inputs.ts';
 import { formatHeldDerivedPagesNotice, packCompactHeldDerivedPages, readHeldDerivedPages, unpackCompactHeldDerivedPages, type CompactHeldDerivedPagesNotice, type HeldDerivedPagesNotice } from '../engine-sql/derived-purge-filter.ts';
 import { assertDerivedPurgeEffectsFit, assertDerivedPurgeGitConsumers, DERIVED_PURGE_NEEDLE_CAP, listDerivedFactTargetSlugs, mirrorScrubbedDerivedPagesToDisk, queueDerivedPurgeEffects, readDerivedPurgeClaims, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, scrubDerivedPurgeSecondaryStores, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
@@ -64,7 +65,8 @@ import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { continueDerivationPurges } from '../page-body/segment-derive.ts';
 import { appendPurgeCommitted } from '../belief/purge-mirror.ts';
 import { markBeliefCommits } from '../belief/append.ts';
-import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
+import { ownPageFactsSql, PAGE_EXTRACTION_SOURCE_LIST } from '../facts/gone-page-facts.ts';
+import { describeKeptFacts, keepOwnedFacts, keptFactRecords } from '../facts/owned-facts.ts';
 import { contentHash } from '../utils.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { rewrittenContentHash } from '../page-body/segment-rewrite.ts';
@@ -112,19 +114,24 @@ const PURGE_CONTEXT_LIMIT = 64;
 const purgeReceipts = new Map<string, { receipt: Record<string, unknown>; purge: Record<string, unknown> }>();
 
 /** #8859: the page's facts, $1 its source and $2 its slug: those filed on it and those extracted from it and filed on none. */
-const PAGE_FACTS = `(source_markdown_slug=$2 OR ${extractedFromPageSql('facts', '$2')})`;
+const PAGE_FACTS = ownPageFactsSql('facts', '$2');
+
+/** #13276: a person saved or confirmed the same claim themselves, so it stays theirs: no tombstone, and nothing that carries it is redacted. */
+const SAVED_BY_PERSON = `EXISTS (SELECT 1 FROM facts own WHERE own.source_id=facts.source_id AND own.expired_at IS NULL AND own.visibility=facts.visibility AND (facts.entity_slug IS NULL OR own.entity_slug=facts.entity_slug)
+  AND own.source_markdown_slug IS DISTINCT FROM $2 AND (${ownerHeldSql('own')} OR NOT (own.source = ANY('{${PAGE_EXTRACTION_SOURCE_LIST.join(',')}}'::text[])) AND NOT starts_with(own.source,'${CONVERSATION_FACTS_SOURCE_PREFIX}')) AND gbrain_fact_fingerprint(own.fact)=gbrain_fact_fingerprint(facts.fact))`;
+const PURGED_PAGE_CLAIMS = `(${PAGE_FACTS} AND NOT ${SAVED_BY_PERSON})`;
 
 /** The page's claims (facts filed on it, its takes) that the journal sweep searches for, bounded, trimmed, deduplicated. */
 export async function readPurgeClaims(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, pageId: number) {
-  const factRows = await engine.executeRaw<{ id: number; fact: string; source: string | null }>(`SELECT id,fact,source FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} ORDER BY id LIMIT 1000`, [sourceId, slug]);
+  const factRows = await engine.executeRaw<{ id: number; fact: string; source: string | null; saved: boolean }>(`SELECT id,fact,source,${SAVED_BY_PERSON} AS saved FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} ORDER BY id LIMIT 1000`, [sourceId, slug]);
   const takeRows = await engine.executeRaw<{ id: number; claim: string }>('SELECT id,claim FROM takes WHERE page_id=$1 ORDER BY id LIMIT 1000', [pageId]);
-  const needles = [...new Set([...factRows.filter(f => !isOutcomeMarker(f)).map(f => f.fact), ...takeRows.map(t => t.claim)].map(t => t.trim()).filter(t => t.length >= 8))].slice(0, 32);
+  const needles = [...new Set([...factRows.filter(f => !f.saved && !isOutcomeMarker(f)).map(f => f.fact), ...takeRows.map(t => t.claim)].map(t => t.trim()).filter(t => t.length >= 8))].slice(0, 32);
   return { factRows, takeRows, needles };
 }
 
 /** Every claim of the page (its facts, withdrawn ones included, and its takes), trimmed and deduplicated, unbounded: the segment-text sweep's needles. */
 export async function readSegmentClaims(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, pageId: number): Promise<string[]> {
-  const rows = await engine.executeRaw<{ c: string }>(`SELECT fact AS c FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')} UNION SELECT claim FROM takes WHERE page_id=$3`,
+  const rows = await engine.executeRaw<{ c: string }>(`SELECT fact AS c FROM facts WHERE source_id=$1 AND ${PURGED_PAGE_CLAIMS} AND NOT ${outcomeMarkerSql('facts')} UNION SELECT claim FROM takes WHERE page_id=$3`,
     [sourceId, slug, pageId]);
   return [...new Set(rows.map(r => r.c.trim()).filter(t => t.length >= 8))];
 }
@@ -329,7 +336,7 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
   const page = snapshot.page;
   await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
     SELECT DISTINCT source_id,visibility,COALESCE(entity_slug,'*'),gbrain_fact_fingerprint(fact),$3::uuid,$4,'page purge'
-    FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')} ON CONFLICT DO NOTHING`, [sourceId, slug, requestId, actor]);
+    FROM facts WHERE source_id=$1 AND ${PURGED_PAGE_CLAIMS} AND NOT ${outcomeMarkerSql('facts')} ON CONFLICT DO NOTHING`, [sourceId, slug, requestId, actor]);
   await tx.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id)
     SELECT DISTINCT $1,$2,gbrain_fact_fingerprint(claim),$4::uuid FROM takes WHERE page_id=$3 ON CONFLICT DO NOTHING`, [sourceId, slug, pageId, requestId]);
   // Tombstone the content hash of the page and of every retained version, each as an import of that body would
@@ -580,7 +587,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const lifetimes = ledgerPresent ? await pageLifetimesOf(tx, sourceId, slug, page.id) : [];
   const inventory = ledgerPresent ? await lookup('ledger_redaction', () => pagePurgeClaims(tx, { sourceId, slug, pageId: page.id, lifetimes })) : { claims: [], fps: [] };
   const mirrorFacts = retention ? [] : await tx.executeRaw<{ fact_hash: string; visibility: string; subject: string }>(`SELECT DISTINCT gbrain_fact_fingerprint(fact) AS fact_hash,
-    visibility, COALESCE(entity_slug,'*') AS subject FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')}`, [sourceId, slug]);
+    visibility, COALESCE(entity_slug,'*') AS subject FROM facts WHERE source_id=$1 AND ${PURGED_PAGE_CLAIMS} AND NOT ${outcomeMarkerSql('facts')}`, [sourceId, slug]);
   const mirrorTakes = retention ? [] : (await tx.executeRaw<{ claim_hash: string }>('SELECT DISTINCT gbrain_fact_fingerprint(claim) AS claim_hash FROM takes WHERE page_id=$1', [page.id])).map(t => t.claim_hash);
   const hashes = new Set<string>();
   if (!retention) await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes);
@@ -608,7 +615,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     ...takeIds.map(id => `takes:${id}`),
     ...refInputs.inputs.map(i => `${i.table}:${i.id}`),
   ]);
-  const derivedRows = derivedFrom.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
+  const { rows: derivedRows, kept } = await keepOwnedFacts(tx, { id: Number(page.id), source_id: sourceId, slug }, derivedFrom.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`)));
   const targets = !retention && derivedRows.length ? await lookup('ledger_redaction', () => derivedBeliefTargets(tx, sourceId, derivedRows, { allSources: true })) : [];
   const heldTargets = targets.filter(t => { try { assertHeldPageKeys(tx, [{ sourceId: t.draft.sourceId, slug: t.slug }]); return true; } catch { return false; } });
   const walk = derivedFrom.truncated || heldTargets.length < targets.length ? 'truncated' as const : 'complete' as const;
@@ -716,7 +723,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   if (derivedScrub.versionsRedacted) removed.derived_page_versions = derivedScrub.versionsRedacted;
   if (derivedScrub.chunksRemoved) removed.derived_content_chunks = derivedScrub.chunksRemoved;
   if (derivedScrub.tombstonedFacts.length) removed.derived_fact_tombstones = derivedScrub.tombstonedFacts.length;
-  const outcome: Record<string, unknown> = { status: 'purged', slug, source_id: sourceId, residuals: PURGE_RESIDUALS, journal_sweep: journalSweep, ...(retention ? { retention: true } : {}),
+  const outcome: Record<string, unknown> = { status: 'purged', slug, source_id: sourceId, ...(kept.length ? { kept_fact_ids: kept } : {}), residuals: PURGE_RESIDUALS, journal_sweep: journalSweep, ...(retention ? { retention: true } : {}),
     purge: { page_id: page.id, created, content_hash8: storedHash?.slice(0, 8) ?? null, tombstoned: hashes.size > 0, content_hashes_tombstoned: hashes.size, removed, ...(retention ? {} : { files: paths }),
       ...(hiddenDerivedCompact ? { hidden_derived_pages_compact: hiddenDerivedCompact } : {}),
       ...(missingCaches.length ? { missing_caches: missingCaches } : {}),
@@ -738,7 +745,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       allMirrorFacts.push(derivedFullHashes.has(f.fact_hash) ? f : { ...f, partial: true });
     }
     appendPurgeIntent({ request: row.id, request_id: row.request_id, source_id: sourceId, source_incarnation: row.source_incarnation,
-      scope: 'page', slug, page_id: page.id, created, ...copies, purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: mirrorTakes, lifetimes }, undefined, await listRecordedPurges(tx.executeRaw.bind(tx)));
+      scope: 'page', slug, page_id: page.id, created, ...copies, purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: mirrorTakes, lifetimes, kept: await keptFactRecords(tx, kept) }, undefined, await listRecordedPurges(tx.executeRaw.bind(tx)));
   }
   const key = `${sourceId}:${row.request_id}`;
   purgeContext.delete(key);
@@ -786,8 +793,13 @@ export async function deletePurgedFiles(ctx: Pick<OperationContext, 'engine' | '
  * After commit: delete the purged page's stored blobs (any that remain are listed by storage path), then build the
  * store-by-store receipt the fact purge returns: residuals first, every swept inventory store with a status.
  */
-export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'config'>, result: Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'config' | 'remote'>, result: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (result.status !== 'purged') return result;
+  if (Array.isArray(result.kept_fact_ids)) {
+    const { kept_fact_ids: ids, ...rest } = result;
+    const kept = await describeKeptFacts(ctx.engine, ids as number[], ctx.remote);
+    result = kept.length ? { ...rest, kept_facts: kept } : rest;
+  }
   const { attachedFilesLeft, attachedFilesTried, PAGE_PURGE_RECEIPT_NOTE, purgeCompletion, verifyPagePurge } = await import('../facts/purge-verify.ts'), { queuedWorkFinisher } = await import('../facts/purge.ts');
   const sourceId = String(result.source_id), slug = String(result.slug), key = `${sourceId}:${String(result.request_id)}`;
   // A same-id replay in this process returns what the purge call returned (blobs and verification are not re-run).

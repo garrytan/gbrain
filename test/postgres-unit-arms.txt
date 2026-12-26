@@ -530,6 +530,7 @@ test/facts-future-valid-from-gst3170.test.ts
 test/facts-home-review-gst2492.test.ts
 test/facts-insert-guards-7105.test.ts
 test/facts-multi-fence-safety-11003.test.ts
+test/facts-name-keys-7207.test.ts
 test/facts-publication-large-fence-6898.test.ts
 test/facts-relink-owner-gst3216.test.ts
 test/facts-stranded-recovery-6991.test.ts
@@ -1492,6 +1493,9 @@ test/unsupported-write-previews.test.ts
 test/upgrade-foreign-libraries-table.test.ts
 test/upgrade-foreign-oauth-table.test.ts
 test/url-source-origin.test.ts
+test/user-owned-facts-purge.test.ts
+test/user-owned-facts-restore.test.ts
+test/user-owned-facts.test.ts
 test/utc-timezone-persistence-12465-11992.test.ts
 test/v273-validate-timeouts.test.ts
 test/valid-time-gbra217.test.ts

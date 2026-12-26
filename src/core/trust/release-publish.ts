@@ -140,7 +140,7 @@ export async function submitTrustRelease(engine: BrainEngine, holdId: number, by
     snapshot = await engine.readPageSnapshot(home.slug, { sourceId: hold.source_id, includeDeleted: true });
   }
   // GST-2676: a fact no holding page can carry (an exact page rule, an unreadable access state) refuses, never a database-only release.
-  if (home && 'refused' in home) await refuseUnheldFact(engine, hold.source_id, releaseEntitySlug(hold, bound)!, home.refused, false);
+  if (home && 'refused' in home) await refuseUnheldFact(engine, hold.source_id, releaseEntitySlug(hold, bound)!, home, false);
   if (!target || !snapshot && !isHoldingSlug(target.slug)) return null;
   const { initializeLocalPersistence, requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
   const { submissionAuthority } = await import('../persistence/authority.ts');

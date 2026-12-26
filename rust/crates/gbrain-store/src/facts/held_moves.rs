@@ -13,7 +13,7 @@
 //! - A text comparison is a byte comparison, and a NUL byte in a text argument is refused whether or not a row would
 //!   match, as Postgres refuses the bound parameter.
 
-use super::privacy::holding_slug;
+use super::privacy::{holding_slug, old_key};
 use super::purge::fence_columns;
 use super::{
     FactRecord, PrivacyPolicy, hidden_by_deleted_page, hidden_by_quarantine, page_hidden,
@@ -268,6 +268,7 @@ impl Store {
 
     /// `heldMoveDue(sourceId)`: whether a rule narrows a held row's entity below its holding page: the entity's folder
     /// rule ids are not all among the holding page's, or a pending prefix covers the entity and not the holding page.
+    /// The key the entity's name had before GST-7207 ([`old_key`]) counts as the entity.
     /// Expired rows count: the SQL does not filter them.
     pub fn held_move_due(&self, source_id: &str) -> Result<bool> {
         no_nul("heldMoveDue", &[("sourceId", source_id)])?;
@@ -287,11 +288,16 @@ impl Store {
             else {
                 continue;
             };
-            if !rule_ids(entity)?.is_subset(&rule_ids(holding)?)
-                || (pending_covers(&*read, source_id, entity)?
-                    && !pending_covers(&*read, source_id, holding)?)
+            for key in [Some(entity.to_string()), old_key(entity)]
+                .into_iter()
+                .flatten()
             {
-                return Ok(true);
+                if !rule_ids(&key)?.is_subset(&rule_ids(holding)?)
+                    || (pending_covers(&*read, source_id, &key)?
+                        && !pending_covers(&*read, source_id, holding)?)
+                {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
