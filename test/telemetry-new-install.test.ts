@@ -73,7 +73,7 @@ describe('a new install', () => {
     expect(wire).not.toContain('installation_id');
     const rows = sent.flatMap(p => JSON.parse(p.body) as Array<Record<string, unknown>>);
     expect(rows).toEqual(shown.next_send);
-    expect(rows.map(r => Object.keys(r).sort())).toEqual([['arch', 'bun_version', 'deployment', 'duration_s', 'embedding', 'event_type', 'gbrain_version', 'install_method', 'os', 'outcome', 'source', 'step', 'tier', 'v', ...('ts' in rows[0]! ? ['ts'] : [])].sort()]);
+    expect(rows.map(r => Object.keys(r).sort())).toEqual([['arch', 'duration_s', 'event_type', 'gbrain_version', 'install_method', 'os', 'outcome', 'source', 'step', 'tier', 'v', ...('ts' in rows[0]! ? ['ts'] : [])].sort()]);
     expect(wire).not.toContain(home);
     expect(JSON.stringify(shown)).not.toContain(home);
 
@@ -190,6 +190,14 @@ describe('nobody from before', () => {
       }
     }, 300_000);
   }
+
+  test('writing only the instructions leaves no note, and the first brain after it stays off', async () => {
+    const home = freshHome('instructions-only');
+    await cli(home, ['setup', 'claude-code', '--instructions-only']);
+    expect(existsSync(join(home, '.gbrain', 'telemetry'))).toBe(false);
+    expect((await cli(home, INIT)).stdout).not.toContain(USAGE_NOTICE);
+    expect(settings(home)?.tier ?? 'off').toBe('off');
+  }, 300_000);
 
   test('a project folder named gbrain is no earlier install', async () => {
     const home = freshHome('checkout');
