@@ -125,7 +125,7 @@ export async function ownerConfirmsRecord(mirror: string, owner: RecordOwner = {
   const record = readPurgeRecord(mirror);
   if (!lacksOnlyMarker(record)) return false;
   const last = record.lines.filter(l => l.kind === 'intent').at(-1)?.recorded_at;
-  return ownerSays(owner, 'no later purge', `The record of purges at ${mirror} ${last ? `ends with a purge of ${last}` : 'names no purge'}, and nothing beside it says whether later ones are missing. What such a purge removed would come back. Do you know that no later purge was made in the original brain?`);
+  return ownerSays(owner, 'no later purge', `The record of purges at ${mirror} ${last ? `ends with a purge of ${last}` : record.taken_back ? 'names only purges you took back' : 'names no purge'}, and nothing beside it says whether later ones are missing. What such a purge removed would come back. Do you know that no later purge was made in the original brain?`);
 }
 
 export interface ReplayPurgesReport extends PurgeReplayResult { applied: boolean; archived_at: string; from: 'purge_mirror' | 'database'; apply_argv?: string[]; notes?: string[] }

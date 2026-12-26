@@ -28,7 +28,8 @@ export interface PurgeMirrorIntent {
   /** #13276: the facts a person confirmed that a page purge kept. Absent from a purge older than that. */
   kept?: KeptFactRecord[];
 }
-export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed'; request: string; recorded_at: string };
+/** `taken_back`: the owner took the finished purge back with `gbrain pages unpurge`. An earlier version reads that line as another `committed` one. */
+export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed'; request: string; recorded_at: string; taken_back?: true };
 
 export const PURGE_MIRROR_FILE = 'purge-events.jsonl';
 export const purgeMirrorPath = (home = configDir()) => join(home, PURGE_MIRROR_FILE);
@@ -83,7 +84,7 @@ function writeMarker(marker: Omit<PurgeMarker, 'recorded_at'>, home: string): vo
 export const startPurgeRecord = (home: string): void => writeMarker({ request: null, purges: 0, digest: digestOf([]) }, home);
 /** Writes the marker for the record as it is. `known`: the purges this brain's database records; one the file lacks is named as lost. */
 function markRecord(home: string, known: readonly NamedPurge[]): void {
-  const { lines, lost, gap } = readPurgeRecord(purgeMirrorPath(home)), requests = requestsOf(lines), here = new Set(requests);
+  const { lines, lost, gap } = readWholeRecord(purgeMirrorPath(home)), requests = requestsOf(lines), here = new Set(requests);
   const last = lines.findLast((l): l is PurgeMirrorIntent => l.kind === 'intent'), missing = new Map([...lost, ...known.filter(p => !here.has(p.request))].map(p => [p.request, p]));
   writeMarker({ request: last?.request ?? null, ...(last ? { request_id: last.request_id } : {}), purges: requests.length, digest: digestOf(requests),
     ...(missing.size ? { lost: [...missing.values()] } : {}), ...(gap ? { gap: true } : {}) }, home);
@@ -124,10 +125,29 @@ export function appendPurgeCommitted(request: string, home = configDir()): boole
   try { writeMirrorLine({ kind: 'committed', request }, home); return true; } catch { return false; }
 }
 
+/**
+ * The purges of this page that `gbrain pages unpurge` takes back in the record: those whose tombstones it cleared (`cleared`), and with
+ * `page` every finished one of that name, for one an earlier version took back without noting it. Null when the record cannot be read.
+ * With `page`, call it in the transaction that holds the source: a purge that finishes later is another one.
+ */
+export function purgesToTakeBack(cleared: readonly string[], page: { source_id: string; source_incarnation: string; slug: string } | null, home = configDir()): string[] | null {
+  const { state, lines, taken_back } = readPurgeRecord(purgeMirrorPath(home));
+  if (state === 'unreadable') return null;
+  const finished = new Set(lines.filter(l => l.kind === 'committed').map(l => l.request));
+  return requestsOf(lines.filter(l => l.kind === 'intent' && !taken_back?.includes(l.request) && (cleared.includes(l.request)
+    || page !== null && l.scope === 'page' && l.source_id === page.source_id && l.source_incarnation === page.source_incarnation && l.slug === page.slug && finished.has(l.request))));
+}
+/** Notes that the owner took a purge back, after that committed. False when it could not be written: a restore from an older backup would then apply the purge. */
+export function appendPurgeTakenBack(request: string, home = configDir()): boolean {
+  try { writeMirrorLine({ kind: 'committed', request, taken_back: true }, home); return true; } catch { return false; }
+}
+
 export interface PurgeRecord {
   state: 'read' | 'empty' | 'missing' | 'unreadable';
-  /** Every whole line. */
+  /** Every whole line of a purge that still counts. */
   lines: PurgeMirrorLine[];
+  /** The purges their owner took back, which the marker counts too. Absent without one. */
+  taken_back?: string[];
   /** Lines that are not whole, with the purge each names when that part can be read. */
   damaged: Array<{ line: number; request?: string; request_id?: string }>;
   /** The last purge the marker names: null for a restored brain without one since, absent without a marker. */
@@ -159,8 +179,24 @@ function wholeLine(text: string): { line?: PurgeMirrorLine; cut?: string } {
 /** Whether a purge says where and when it was: without its source or its time, no replay would find it. */
 const isPlaced = (line: PurgeMirrorIntent): boolean => [line.source_id, line.source_incarnation].every(part => typeof part === 'string' && part !== '') && !Number.isNaN(Date.parse(line.recorded_at));
 
-/** Reads what is left of a record. Only a whole `committed` line says that its purge finished: a damaged one may name another. */
+/** The purges that were taken back, without one whose page was purged again later: the same name with a text of that purge. */
+function takenBack(lines: readonly PurgeMirrorLine[]): Set<string> {
+  const at = new Map<string, number>(), finished = new Set<string>();
+  for (const [index, line] of lines.entries()) if (line.kind === 'committed') { finished.add(line.request); if (line.taken_back) at.set(line.request, index); }
+  const intents = lines.filter((l): l is PurgeMirrorIntent => l.kind === 'intent');
+  const again = (purge: PurgeMirrorIntent, since: number) => lines.some((l, index) => index > since && l.kind === 'intent' && l.scope === 'page' && finished.has(l.request) && !at.has(l.request)
+    && l.source_id === purge.source_id && l.source_incarnation === purge.source_incarnation && l.slug === purge.slug && l.content_hashes?.some(hash => purge.content_hashes?.includes(hash)));
+  return new Set([...at].filter(([request, since]) => !intents.some(purge => purge.request === request && again(purge, since))).map(([request]) => request));
+}
+
+/** Reads what is left of a record, without the purges that were taken back. Only a whole `committed` line says that its purge finished: a damaged one may name another. */
 export function readPurgeRecord(path: string): PurgeRecord {
+  const record = readWholeRecord(path), back = takenBack(record.lines);
+  return back.size ? { ...record, lines: record.lines.filter(l => !back.has(l.request)), lost: record.lost.filter(p => !back.has(p.request)), taken_back: [...back] } : record;
+}
+
+/** `readPurgeRecord` with every purge the marker counts. */
+function readWholeRecord(path: string): PurgeRecord {
   const record: PurgeRecord = { state: 'read', lines: [], damaged: [], lost: [] };
   let marker: PurgeMarker | undefined;
   try {
@@ -207,6 +243,9 @@ export function readPurgeMirror(path: string): PurgeMirrorLine[] | null {
 /** Whether all that speaks against the record is that nothing beside it says how many purges it was given: what its owner may know. */
 export const lacksOnlyMarker = (record: PurgeRecord): boolean => record.last === undefined && record.state !== 'unreadable' && !record.damaged.length && !record.lost.length;
 
+/** Whether the record describes a purge, one that was taken back included. */
+export const namesPurge = (record: PurgeRecord): boolean => record.taken_back !== undefined || record.lines.some(l => l.kind === 'intent');
+
 /** What a restore can say about `record`: `whole` when every purge it was given is there and no line is damaged. A purge the restored database holds is not missing. */
 export interface RecordCheck { whole: boolean; unmarked: boolean; damaged: PurgeRecord['damaged']; lost: NamedPurge[]; gap: boolean }
 export async function checkRecord(tx: Pick<BrainEngine, 'executeRaw'>, record: PurgeRecord): Promise<RecordCheck> {
@@ -214,6 +253,6 @@ export async function checkRecord(tx: Pick<BrainEngine, 'executeRaw'>, record: P
   for (const purge of record.lost) if (!damaged.some(d => d.request === purge.request) && !await holdsPurge(raw, purge.request)) lost.push(purge);
   const gap = record.gap === true;
   // Without a marker nothing says whether a later purge was cut off: with purges in the record or in the database there were some.
-  const unmarked = record.last === undefined && (requestsOf(record.lines).length > 0 || await holdsPurge(raw, null));
+  const unmarked = record.last === undefined && (namesPurge(record) || await holdsPurge(raw, null));
   return { whole: !damaged.length && !lost.length && !gap && !unmarked && record.state !== 'unreadable', unmarked, damaged, lost, gap };
 }
