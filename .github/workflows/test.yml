@@ -627,7 +627,9 @@ jobs:
 
   # bun audit blocks on pushes, schedules, manual runs, and pull requests or
   # merge-queue entries that change bun.lock, admin/bun.lock, patches/ or a
-  # package.json dependency field (or carry the `dependency-audit` label).
+  # package.json dependency field (or carry the `dependency-audit` label), and
+  # on every release/* pull request, which also gets the OSV scan here because
+  # the osv-scan check isn't one the branch rules require.
   # Elsewhere a new upstream advisory is a warning, so it cannot turn every
   # open PR red at once; the push and nightly runs still fail on it (B11).
   # Named exception with its rule (docs/ci-event-parity.md#dependency-audit-rule): a
@@ -658,6 +660,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          HEAD_REF: ${{ github.head_ref }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
@@ -665,6 +668,8 @@ jobs:
           set -euo pipefail
           if [ "$EVENT" != pull_request ] && [ "$EVENT" != merge_group ]; then
             printf 'blocking=true\nreason=%s runs always block\n' "$EVENT" >> "$GITHUB_OUTPUT"
+          elif [[ "${HEAD_REF:-}" == release/* ]]; then
+            printf 'blocking=true\nreason=release pull requests always block\n' >> "$GITHUB_OUTPUT"
           elif grep -q '"dependency-audit"' <<< "$LABELS"; then
             printf 'blocking=true\nreason=the dependency-audit label is set\n' >> "$GITHUB_OUTPUT"
           else
@@ -682,6 +687,11 @@ jobs:
             printf '%s' "$files" | bash scripts/ci-manifest-diff.sh dependency-scope >> "$GITHUB_OUTPUT"
           fi
           cat "$GITHUB_OUTPUT"
+      # The scan osv-scanner.yml runs. Before the installs, so it reads only committed manifests.
+      - name: OSV scan (release pull requests)
+        if: ${{ startsWith(github.head_ref, 'release/') }}
+        timeout-minutes: 3
+        run: docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/google/osv-scanner-action@sha256:48406c58197201fe55e56615ad9d414f85063da320e204d0b0ed460fb3908dba -r ./
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4

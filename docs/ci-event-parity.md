@@ -496,7 +496,8 @@ To check a lane before /ship does, at the pushed head:
 
 `dependency-audit` blocks on pushes, schedules, manual runs and pull requests
 or merge-queue entries that change a dependency manifest or carry the
-`dependency-audit` label; on other pull requests a new upstream advisory is a
+`dependency-audit` label, and on every `release/*` pull request, where the job
+also runs the OSV scan; on other pull requests a new upstream advisory is a
 warning, so one published advisory cannot turn every open PR red at once.
 The red it produces lands on master instead, and is handled like any other:
 a push-to-master red opens the Test `master-red` issue, a scheduled red the
