@@ -10,7 +10,6 @@ import { normalizeReaders } from '../access/principals.ts';
 import type { BrainEngine } from '../engine.ts';
 import { personSlugFromContact } from '../google/google-render.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { noncanonicalPrivateRequest } from '../persistence/visibility-request.ts';
 import { PRIVACY_ALIASES } from '../search/private-visibility.ts';
@@ -194,18 +193,4 @@ export async function withStoredLabels(engine: BrainEngine, sourceId: string, ma
   };
   const labels = strictest(pages.map(page => ({ labels: taken(page), readers: rules.filter(rule => left(page, rule.prefix)).map(rule => rule.readable_by) })));
   return setLabels(markdown, frontmatter => keptLabels(frontmatter, labels));
-}
-
-/**
- * Before a connector removes pages the provider no longer has: those with labels of their owner's, or under an access
- * rule, are only marked as deleted until the purge, so an item that comes back, also under another name, gets them again.
- * Answers the pages left to remove.
- */
-export async function setAsideLabelledPages(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<string[]> {
-  const rows = await engine.executeRaw<{ slug: string; frontmatter: unknown }>('SELECT slug, frontmatter FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])', [sourceId, slugs]);
-  const [state] = await engine.executeRaw<{ unreadable: boolean }>('SELECT gbrain_access_state_unreadable() AS unreadable');
-  const rules = [...await appliedRules(engine, sourceId), ...await coverageRows(engine, sourceId)];
-  const labelled = rows.filter(row => state?.unreadable || rules.some(rule => rule.prefix === '' || ruleCovers(row.slug, rule.prefix)) || Object.keys(ownLabels(row.frontmatter)).length).map(row => row.slug);
-  if (labelled.length) await maintenanceTransaction(engine, tx => tx.softDeletePages(labelled, { sourceId }));
-  return slugs.filter(slug => !labelled.includes(slug));
 }

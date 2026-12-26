@@ -86,8 +86,16 @@ Three layers, fastest to cheapest:
 
 ### When an item is deleted on GitHub
 
-Its page leaves the brain; facts saved about it stay. The page's file goes with
-the page, unless it holds text of your own. On a brain without managed writes,
+Its page leaves the brain.
+
+The page is hidden together with what you added to it: takes, timeline entries,
+tags and the facts saved in it. For 72 hours `gbrain restore <slug>` brings it back. After that
+GBrain keeps a copy that only you can read: `gbrain pages kept` lists it,
+`gbrain pages kept restore <id>` brings it back, and `gbrain pages kept erase <id>`
+deletes it for good ([what a deletion keeps](memory-boundaries.md)). A sync that
+finds the item still gone may hide a restored page again.
+
+The page's file goes with the page, unless it holds text of your own. On a brain without managed writes,
 such a file stays on disk and the sync names it:
 
 `[github] the page of gh/acme-example/app/12.md left the brain. Its file … stays: it holds text that did not come from the sync.`
