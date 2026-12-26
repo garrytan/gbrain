@@ -59,7 +59,7 @@ async function unknownReaders(engine: BrainEngine): Promise<Check> {
            FROM (SELECT 1) one LEFT JOIN access_groups g ON g.id = substr(n.reader, 7)) END AS kind
        FROM named n)
      SELECT reader, kind, count(*)::int AS pages, jsonb_build_object('source_id', min(source_id), 'slug', min(slug)) AS sample
-       FROM classified WHERE kind IS NOT NULL GROUP BY reader, kind ORDER BY kind, reader LIMIT ${SAMPLE}`);
+       FROM classified WHERE kind IS NOT NULL GROUP BY reader, kind ORDER BY (kind = 'empty_group'), kind, reader LIMIT ${SAMPLE}`);
   const unknown = rows.filter(r => r.kind !== 'empty_group');
   const empty = rows.filter(r => r.kind === 'empty_group');
   const details = { unknown: unknown.map(r => ({ reader: r.reader, kind: r.kind, pages: r.pages, sample: ref(r.sample) })),
