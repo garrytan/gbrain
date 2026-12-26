@@ -48,6 +48,10 @@ export interface Settings {
   installation_endpoint_url?: string;
   installation_ids?: Record<string, string>;
   legacy_installation_id?: string;
+  /** Set when a new install turned anonymous on without an answer; cleared by any answer. */
+  default_on_at?: string;
+  /** With default_on_at: no send before this time, so a person can read the notice first. */
+  first_send_after?: string;
 }
 interface State { last_attempt_at?: string; last_sent_at?: string; last_status?: number | 'offline'; client_errors?: number }
 
@@ -187,9 +191,14 @@ function updateSettings(change: (s: Settings) => Settings | null, required: bool
   }
 }
 
+const switchedOn = (v: string | undefined) => !!v && !/^(0|false|no|off)$/i.test(v.trim());
+/** GBRAIN_TELEMETRY=off or DO_NOT_TRACK, whatever the setting says; CI too while nobody answered. */
 export function forcedOff(): boolean {
-  return process.env.GBRAIN_TELEMETRY?.trim().toLowerCase() === 'off';
+  if (process.env.GBRAIN_TELEMETRY?.trim().toLowerCase() === 'off' || switchedOn(process.env.DO_NOT_TRACK)) return true;
+  return switchedOn(process.env.CI) && !!readSettings().default_on_at;
 }
+/** A default nobody answered sends nothing for its first day; an unreadable time sends nothing at all. */
+const heldBack = (s: Settings, now: number) => !!s.default_on_at && !(now >= Date.parse(s.first_send_after ?? ''));
 function readInstallationIds(raw: unknown): Record<string, string> {
   if (!isPlainObject(raw)) return {};
   const out: Record<string, string> = {};
@@ -226,6 +235,8 @@ export function readSettings(): Settings {
   if (typeof s.legacy_installation_id === 'string' && UUID_RE.test(s.legacy_installation_id)) {
     out.legacy_installation_id = s.legacy_installation_id;
   }
+  if (s.default_on_at !== undefined) out.default_on_at = String(s.default_on_at);
+  if (typeof s.first_send_after === 'string') out.first_send_after = s.first_send_after;
   return out;
 }
 export function currentTier(): Tier {
@@ -319,6 +330,8 @@ export function setTier(tier: Tier): Settings {
   let resetRetryState = false;
   const next = updateSettings((s) => {
     const n: Settings = { ...s, tier, answered_at: new Date().toISOString() };
+    delete n.default_on_at;
+    delete n.first_send_after;
     const ids = installationIdsWithActive(s);
     const endpointChanged = tier !== 'off' && !!s.answered_at && s.endpoint_url !== (canon ?? undefined);
     resetRetryState = tier === 'off' || endpointChanged;
@@ -373,6 +386,24 @@ export function setTier(tier: Tier): Settings {
   })!;
   tierCache = null;
   return next;
+}
+
+const FIRST_SEND_DELAY_MS = DAY_MS;
+/**
+ * A new install's default (new-install.ts decides): anonymous, no install id,
+ * no answer recorded and no consent event. Anything saved before wins, and
+ * what was held before the notice is dropped. The first send waits a day.
+ */
+export function turnOnForNewInstall(now = Date.now()): boolean {
+  const endpoint = telemetryEndpoint();
+  const canon = endpoint ? canonicalEndpointKey(endpoint.url) : null;
+  if (!canon || forcedOff() || existsSync(file('settings.json'))) return false;
+  const saved = updateSettings(s => (existsSync(file('settings.json')) ? null : {
+    ...s, tier: 'anonymous', endpoint_url: canon, last_run_version: VERSION, epoch: now,
+    default_on_at: new Date(now).toISOString(), first_send_after: new Date(now + FIRST_SEND_DELAY_MS).toISOString(),
+  }), false, () => clearFiles([...SENDABLE_FILES, 'pending.jsonl']));
+  tierCache = null;
+  return saved !== null;
 }
 
 const oneOf = (key: string, v: unknown) => (typeof v === 'string' && ENUMS[key].includes(v) ? v : undefined);
@@ -782,7 +813,7 @@ export function shouldSpawnSync(now = Date.now()): boolean {
   try {
     const endpoint = telemetryEndpoint();
     const settings = readSettings();
-    if (forcedOff() || settings.tier === 'off' || !endpoint || !endpointMatchesForSync(endpoint, settings) || !syncDue(now)) return false;
+    if (forcedOff() || settings.tier === 'off' || !endpoint || !endpointMatchesForSync(endpoint, settings) || heldBack(settings, now) || !syncDue(now)) return false;
     const today = dayOf(now);
     return (existsSync(file('events.jsonl')) && statSync(file('events.jsonl')).size > 0) || countDays().some(d => d < today);
   } catch { // silent-read-ok: a failed check starts no send
@@ -812,7 +843,7 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
   if (!lock) return { status: 'busy' };
   try {
     const now = opts.now ?? Date.now();
-    if (!opts.force && !syncDue(now)) return { status: 'too_soon' };
+    if ((!opts.force && !syncDue(now)) || heldBack(readSettings(), now)) return { status: 'too_soon' };
     let settings = readSettings();
     if (forcedOff() || settings.tier === 'off') return { status: 'off' };
     if (!endpointMatchesForSync(endpoint, settings)) {
@@ -1179,6 +1210,8 @@ export interface TelemetryStatus {
   tier: Tier;
   forced_off_by_env: boolean;
   answered: boolean;
+  default_on: boolean;
+  first_send_after: string | null;
   installation_id: string | null;
   queued_events: number;
   held_events: number;
@@ -1205,6 +1238,8 @@ export function telemetryStatus(now = Date.now()): TelemetryStatus {
     tier,
     forced_off_by_env: forcedOff(),
     answered: !!settings.answered_at,
+    default_on: !!settings.default_on_at,
+    first_send_after: settings.first_send_after ?? null,
     installation_id: settings.installation_id ?? null,
     queued_events: tier === 'off' ? 0 : readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === epochOf(settings)).length,
     held_events: heldEvents(now).length,

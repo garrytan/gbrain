@@ -19,6 +19,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
+import { noteDatabaseWasEmpty, saveUsageCounts, showUsageCounts, usageCounts } from './usage-counts.ts';
 import { keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
@@ -32,8 +33,12 @@ export async function runInit(args: string[]) {
   const fresh = isFreshInitHome();
   await runInitBranches(args);
   await (await import('./init-first-value.ts')).finishFirstRun(args.includes('--json'));
+  const usage = usageCounts();
+  if (usage && args.includes('--json')) setInitJsonResult({ usage_counts: usage });
+  else if (usage) await showUsageCounts(usage);
   if (fresh && existsSync(configPath())) (await import('../core/funnel.ts')).recordFunnelEvent('clean_install');
   if (args.includes('--json')) await flushInitJsonResult();
+  saveUsageCounts(usage);
 }
 
 async function runInitBranches(args: string[]) {
@@ -1163,6 +1168,7 @@ export async function initPGLite(opts: {
   try {
     await engine.connect({ database_path: dbPath, engine: 'pglite' });
     await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('pglite', engine); // #13352
+    noteDatabaseWasEmpty(await engine.readFreshContentDatabase());
     const freshContentDatabase = await isNewContentDatabase(engine, opts.content?.root);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);
@@ -1450,6 +1456,7 @@ export async function initPostgresCore(opts: {
 
     await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(engine, { source: opts.urlSource ?? null });
     await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('postgres', engine); // #13352
+    noteDatabaseWasEmpty(await engine.readFreshContentDatabase());
     const freshContentDatabase = await isNewContentDatabase(engine, opts.content?.root);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);
