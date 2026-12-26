@@ -41,6 +41,9 @@
         "zod": "^4.6.6",
       },
       "devDependencies": {
+        "@noble/ciphers": "2.5.0",
+        "@noble/curves": "2.0.1",
+        "@noble/hashes": "2.0.1",
         "@playwright/test": "1.63.0",
         "@types/bun": "latest",
         "@types/cookie-parser": "^1.4.7",

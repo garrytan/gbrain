@@ -5,6 +5,7 @@ import { copyText, useBriefly } from '../components/Briefly';
 import { Dialog } from '../components/Dialog';
 import { Encryption } from '../components/Encryption';
 import { KeyFiles, type KeyFileList } from '../components/KeyFiles';
+import { Payments } from '../components/Payments';
 import { addLinkName, isLogin, newId, savedName, sharesSignInName, websiteLink, websiteName } from '../lib/saved-keys';
 
 interface Saved {
@@ -108,6 +109,7 @@ export function CredentialsPage() {
       })}</tbody>
     </table></div>}
     {files && <KeyFiles list={files} onDone={text => { setNotice(text); void load(); }} />}
+    <Payments />
     <AgentLogins />
     {list && adding !== null && <AddCredential key={`new:${adding}`} suggested={adding} list={list} onClose={closeForm} onSaved={saved} />}
     {list && editing && <EditDetails row={editing} name={nameOf(editing)} csrf={list.csrf_token} onClose={closeForm} onSaved={saved} />}
