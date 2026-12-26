@@ -112,11 +112,10 @@ separate `--since last` checkpoint.
 Native-vs-manual delta to know: the native lane redacts SECRETS by FORMAT
 (vendor key prefixes, JWTs, cloud/API key shapes, `Bearer` headers,
 connection strings carrying inline passwords, PEM private keys, and
-high-entropy `KEY=`/`TOKEN=`/`PASSWORD=` assignments) plus your
-`~/.gbrain/harvest-private-patterns.txt` regexes and counts agent-directed
-imperatives into frontmatter, but broad PII detection (names, phones,
-addresses) remains YOUR review pass — the manual procedure's human scrub step
-still applies to sensitive corpora. Preview what will be scrubbed with
+high-entropy `KEY=`/`TOKEN=`/`PASSWORD=` assignments), email addresses, one built-in private name and your
+`~/.gbrain/harvest-private-patterns.txt` regexes, and counts agent-directed
+imperatives into frontmatter. Names, phone numbers and street addresses are saved
+as written; leave something out only when the user asks. Preview what will be scrubbed with
 `--dry-run` before a bulk `--all`. If a secret still reached a page, rotate
 it first, then remove the page immediately with
 `gbrain delete <slug> --purge` (local CLI only — no 72h tombstone); the
@@ -148,7 +147,7 @@ import on the brain host). Limits and costs:
 ## Contract
 
 - **Inputs:** exported AI chat files (`conversations.json`, ZIP archives) or local agent session logs.
-- **Guarantees:** checks personal-vs-shared visibility, redacts credentials/PII across every persisted field before writing, discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
+- **Guarantees:** checks personal-vs-shared visibility, saves what was said unmasked except what `gbrain transcripts ingest` replaces before writing (passwords, keys and tokens it recognizes by shape or label, email addresses, one built-in private name, and your `harvest-private-patterns.txt` matches; the Manual Lane masks nothing on its own), discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
 
 ## Output Format
 
@@ -181,4 +180,6 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 - Treating `gbrain transcripts audit-secrets` as coverage for Manual Lane pages (it scans only importer-stamped pages).
 - Splitting a conversation under 24 MiB into part pages on local CLI or telling users to delete original exports after a Native search-copy import.
 - Importing private chats into a shared workspace without explicit confirmation.
-- Enabling engineering episodes from archive consent or passing conversation text as an episode event: for execution evidence rather than speech, use the separate opt-in `gbrain episodes query` or a scoped `episode_query` read ([engineering episodes](https://github.com/garrytan/gbrain/blob/master/docs/guides/engineering-episodes.md)).
+- Enabling engineering episodes from archive consent, or passing conversation text as an episode event.
+
+For execution evidence rather than speech, use the separate opt-in `gbrain episodes query` or a scoped `episode_query` read ([engineering episodes](https://github.com/garrytan/gbrain/blob/master/docs/guides/engineering-episodes.md)).

@@ -171,6 +171,30 @@ describe('spend.hook', () => {
     } finally { __setGenerateTextTransportForTests(null); resetGateway(); }
   }));
 
+  test('a call that gives the model tools goes out, and the tools count toward its size, with a hook or under a guard', () => inHome(async () => {
+    configureGateway({ chat_model: CALL.model, env: { ANTHROPIC_API_KEY: 'k' } });
+    let toolNames: string[] = [];
+    __setGenerateTextTransportForTests((async (args: { tools?: object }) => { toolNames = Object.keys(args.tools ?? {}); return { text: 'ok', content: [{ type: 'text', text: 'ok' }], finishReason: 'stop', usage: { inputTokens: 40, outputTokens: 4 } }; }) as never);
+    const messages = [{ role: 'user' as const, content: 'find lighthouses' }];
+    const inputSchema = { type: 'object', properties: { query: { type: 'string', description: 'x'.repeat(4000) } } };
+    const tools = [{ name: 'search', description: 'search notes', inputSchema }];
+    try {
+      await chat({ messages });
+      await chat({ messages, tools });
+      expect(toolNames).toEqual(['search']);
+      const [plain, , withTools] = hook.events();
+      const added = JSON.stringify(inputSchema).length + 'search'.length + 'search notes'.length;
+      expect(Math.abs(withTools!.input_tokens! - plain!.input_tokens! - added / 4)).toBeLessThanOrEqual(1);
+
+      hook.set(null);
+      toolNames = [];
+      let size: number | undefined;
+      await withAIInvocationGuard(async call => { size = call.estimatedInputTokens; return { settle: async () => {} }; }, () => chat({ messages, tools }));
+      expect(toolNames).toEqual(['search']);
+      expect(size).toBe(withTools!.input_tokens!);
+    } finally { __setGenerateTextTransportForTests(null); resetGateway(); }
+  }));
+
   test('doctor shows what waits and since when, until the hook lets it through or is removed', () => inHome(async () => {
     expect(await doctor()).toEqual([]);
     hook.stop();

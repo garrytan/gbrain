@@ -9,6 +9,8 @@
  */
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, moveKeepingLocalFiles } from '../core/git/fast-forward.ts';
+import { git } from '../core/git/git-run.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { cliChildStdio, setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { gbrainPath } from '../core/config.ts';
@@ -47,8 +49,8 @@ export const finishedCloneUpgrade = (repoRoot: string): void => rmSync(recordPat
 
 export interface CloneUpgrade {
   repoRoot: string;
-  /** How Git moves the clone: `merge --ff-only <sha>` or `pull --ff-only`. */
-  move: string[];
+  /** The commit the clone fast-forwards to; `@{upstream}` is fetched first. */
+  to: string;
   fromVersion: string;
   env: NodeJS.ProcessEnv;
   /** What to try by hand when Git could not move the clone. */
@@ -62,7 +64,15 @@ export function upgradeClone(o: CloneUpgrade): boolean {
   const from = headOf(o.repoRoot);
   try {
     if (from && !unfinishedCloneUpgrade(o.repoRoot)) atomicWriteTextFile(recordPath(o.repoRoot), `${JSON.stringify({ repo_root: real(o.repoRoot), from_version: o.fromVersion, from_sha: from } satisfies UnfinishedCloneUpgrade)}\n`, { freshMode: 0o600 });
-    execFileSync('git', ['-C', o.repoRoot, ...o.move], { stdio: cliChildStdio(), timeout: 120_000 });
+    if (o.to === '@{upstream}') execFileSync('git', ['-C', o.repoRoot, 'fetch'], { stdio: cliChildStdio(), timeout: 120_000 });
+    const moved = moveKeepingLocalFiles(o.repoRoot, o.to, () => git(o.repoRoot, [...FAST_FORWARD, o.to], { timeoutMs: 120_000 }));
+    if (moved.code !== 0) {
+      const blocked = blockedFiles(o.repoRoot, moved.stderr, o.to);
+      if (!blocked) throw new Error(`git merge --ff-only ${o.to}: ${moved.stderr.trim() || `exit ${moved.code}`}`);
+      console.error(`The clone at ${o.repoRoot} was not upgraded: ${blockedReason(blocked)}. ${blockedNextStep(blocked)} Then run gbrain upgrade again.`);
+      setCliExitVerdict(1);
+      return false;
+    }
   } catch (e) {
     console.error(`Upgrading the clone at ${o.repoRoot} failed (${firstLine(e)}). Try manually: ${o.byHand}`);
     setCliExitVerdict(1);
