@@ -58,7 +58,9 @@ export const v191: Migration = {
   verify: async (engine) => {
     const rows = await engine.executeRaw<{ n: number }>(
       `SELECT count(*)::int AS n FROM pg_constraint
-        WHERE conname IN ('page_aliases_source_fk', 'slug_aliases_source_fk') AND contype = 'f' AND convalidated`);
+        WHERE contype = 'f' AND convalidated
+          AND ((conrelid = to_regclass('page_aliases') AND conname = 'page_aliases_source_fk')
+            OR (conrelid = to_regclass('slug_aliases') AND conname = 'slug_aliases_source_fk'))`);
     return Number(rows[0]?.n ?? 0) === ALIAS_TABLES.length;
   },
 };
