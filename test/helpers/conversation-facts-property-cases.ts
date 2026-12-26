@@ -1,8 +1,8 @@
 /**
  * Seeded property test of the conversation facts deletion invariant on a segmented page (wave-b spec 8.2; PR 4 lane 4b
- * round 5), shared by the PGLite arms (test/large-pages/conversation-facts-property-seeds-<first>-<last>.test.ts) and
- * the Postgres arms (test/e2e/conversation-facts-property-seeds-<first>-<last>-postgres.test.ts): one file per range of
- * PROPERTY_PARTITIONS on each engine, each with its own brains, so every file fits the e2e per-file budget. A fake
+ * round 5), shared by the Postgres arms (test/e2e/conversation-facts-property-seeds-<first>-<last>-postgres.test.ts):
+ * one file per range of PROPERTY_PARTITIONS, each with its own brains, so every file fits the e2e per-file budget. PGLite
+ * runs the first range (test/large-pages/conversation-facts-property-seeds-01-02.test.ts); the code has no engine branch. A fake
  * extractor yields one to three facts per window, determined by the window's text; no model is called.
  *
  * Each of PROPERTY_SEEDS seeds runs PROPERTY_STEPS steps, each an optional change (an append on the last day or a new

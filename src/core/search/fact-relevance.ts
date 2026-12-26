@@ -42,8 +42,10 @@ import { factVisibilityCandidateSql, factVisibilitySql, withdrawalCoversFactSql 
 import { FACT_WORD_RE, NAME_BREAK_RE } from '../word-pattern.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
+import { namedKeys } from '../entities/name-key.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { projectionEligibleSql, trustFloorSql } from '../eligibility/sql.ts';
+import { pipelined } from '../page-state/transactions.ts';
 import { escapeLikePattern } from '../cjk.ts';
 import { requestSignal } from '../request-signal.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
@@ -314,8 +316,12 @@ const comparable = (model: string, dims: string | null) =>
  */
 function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[], jitOff = false): Promise<T[]> {
   return engine.transaction(async tx => {
-    await tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return tx.executeRaw<T>(sql, params, jitOff ? { jitOff: true } : undefined);
+    // #12456: sent together, in order on the transaction's connection, so the setting costs no round trip of its own.
+    const [, rows] = await pipelined(tx, [
+      () => tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan'),
+      () => tx.executeRaw<T>(sql, params, jitOff ? { jitOff: true } : undefined),
+    ]);
+    return rows as T[];
   });
 }
 
@@ -849,6 +855,10 @@ function keyCandidates(query: string): string[] {
       const key = fallbackSlugify(words.slice(i, i + n).join(' ')) ?? '';
       if (key.includes('-')) keys.add(key);
     }
+  }
+  const spoken = query.split(/\s+/).map(word => word.replace(/^[("'`\[]+|[)"'`\]?!.,;:]+$/g, '')).filter(Boolean).slice(-MAX_KEY_SCAN_WORDS);
+  for (let i = 0; i < spoken.length; i++) {
+    for (let n = 1; n <= MAX_KEY_WORDS && i + n <= spoken.length; n++) for (const key of namedKeys(spoken.slice(i, i + n).join(' '))) keys.add(key);
   }
   return [...keys];
 }

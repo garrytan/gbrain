@@ -422,7 +422,8 @@ Options:
                       unlike toggling the flag on/off around the run, a
                       crash mid-invocation can't leave it stuck. Applies to
                       patterns, synthesize, conversation_facts_backfill,
-                      enrich_thin, skillopt, drift, lint, consolidate; no-op
+                      enrich_thin, skillopt, drift, lint, consolidate,
+                      propose_takes, grade_takes, calibration_profile; no-op
                       on phases with no such gate. Requires an EXPLICIT
                       --phase <name> — a phase implied by --input or
                       --drain does not count (bare
@@ -568,6 +569,7 @@ function printHuman(report: CycleReport, databaseConnected = true) {
     const line = `  ${icon} ${p.phase.padEnd(10)}  ${p.summary}`;
     console.log(line);
     const details = p.details as Record<string, unknown> | undefined;
+    if (p.phase === 'lint' && Array.isArray(details?.changed)) for (const page of details.changed) console.log(`      changed ${page}`);
     const failures = Array.isArray(details?.failures) ? details.failures : [];
     if (failures.length > 0) {
       for (const f of failures) {

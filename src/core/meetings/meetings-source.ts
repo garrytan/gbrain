@@ -38,7 +38,7 @@ import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
+  afterConnectorPublish, afterStoppedConnectorRun, closeCoverageWindow, connectorDryRunResult, connectorOwedFacts, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
   type ConnectorPublishCtx, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { VERSION } from '../../version.ts';
@@ -168,7 +168,8 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       counts: { added: summary.added, modified: summary.modified, deleted: summary.deleted, deferred: summary.deferred, facts_retired: summary.factsRetired, failed: summary.failedFiles } } : undefined);
   };
 
-  const ctx: PublishCtx = { engine, sourceId, cfg, managed, account, summary, now, label: 'Meetings', tag: 'meetings', record: cfg.record, dir: cfg.dir };
+  const ctx: PublishCtx = { engine, sourceId, cfg, managed, account, summary, now, label: 'Meetings', tag: 'meetings', record: cfg.record, dir: cfg.dir,
+    owed: await connectorOwedFacts(engine, sourceId, managed, opts) };
   const handle = async (key: string, work: () => Promise<void>, slug: string | null): Promise<boolean> => {
     try { await work(); holds.succeed(key); return true; } catch (error) {
       if (runScoped(error)) throw error;
@@ -257,6 +258,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     if (error instanceof ConnectorRateLimitedError && error.retryAt) await recordRateLimit(engine, sourceId, error.retryAt);
     if (runScoped(error) && !(error as { name?: string }).name?.startsWith('Lock')) {
       try { state.item_holds = holds.holds.finish().state; await save(false); } catch { /* the original error is what the caller sees */ }
+      await afterStoppedConnectorRun(ctx, opts);
     }
     throw translate(sourceId, cfg, error);
   }

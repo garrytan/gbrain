@@ -10,6 +10,7 @@ import type { Check } from '../../doctor.ts';
 // isn't imported from extract-conversation-facts.ts directly (#4135).
 import { ALLOWED_TYPES, conversationFactsEligibleSql, pageTypesForAllowed, isConversationFactsEligiblePage, requireParseableConversationFlag } from '../../../core/facts/conversation-types.ts';
 import { checkError } from '../check-fix.ts';
+import { activeConversationPauses } from '../../conversation-facts-pauses.ts';
 import { PASS_FLOOR_THRESHOLD, PASS_MEAN_THRESHOLD } from '../../../core/cross-modal-eval/aggregate.ts';
 import { CHUNK_FTS_NON_MODE_CONFIG_KEYS } from '../../../core/search/chunk-fts-config.ts';
 import { VECTOR_HALFVEC_NON_MODE_CONFIG_KEYS } from '../../../core/search/vector-halfvec-index.ts';
@@ -666,8 +667,10 @@ export async function computeConversationFactsBacklogCheck(
     const noiseCfg = await resolveNoiseScrubberConfig(engine);
     const excludeCron = noiseCfg.mode === 'on' && noiseCfg.extractCronJobs.kind !== 'all';
     const allowCronJobs = noiseCfg.extractCronJobs.kind === 'allowlist' ? [...noiseCfg.extractCronJobs.jobs] : [];
+    const pauses = new Set(await activeConversationPauses(engine));
     const rows = await engine.executeRaw<{
       backlog: string | number;
+      paused: string | number;
       completed: string | number;
       non_extractable: string | number;
     }>(
@@ -675,6 +678,7 @@ export async function computeConversationFactsBacklogCheck(
          SELECT
            p.source_id,
            p.slug,
+           p.id = ANY($4::bigint[]) AS paused,
            MAX(CASE WHEN f.source = 'cli:extract-conversation-facts:terminal:v2' THEN 1 ELSE 0 END) AS completed,
            MAX(CASE WHEN f.source = 'cli:extract-conversation-facts:non-extractable:v2' THEN 1 ELSE 0 END) AS non_extractable
          FROM pages p
@@ -694,17 +698,19 @@ export async function computeConversationFactsBacklogCheck(
            AND ${cronExcludedPageSql('p', '$2', '$3')}
            AND COALESCE(BTRIM(p.frontmatter->>'raw_transcript'), '') = ''
            AND p.content_hash IS NOT NULL
-         GROUP BY p.source_id, p.slug
+         GROUP BY p.source_id, p.slug, p.id
        )
        SELECT
-         COALESCE(SUM(CASE WHEN completed = 0 AND non_extractable = 0 THEN 1 ELSE 0 END), 0) AS backlog,
-         COALESCE(SUM(completed), 0) AS completed,
-         COALESCE(SUM(CASE WHEN completed = 0 THEN non_extractable ELSE 0 END), 0) AS non_extractable
+         COALESCE(SUM(CASE WHEN completed = 0 AND non_extractable = 0 AND NOT paused THEN 1 ELSE 0 END), 0) AS backlog,
+         COUNT(*) FILTER (WHERE paused) AS paused,
+         COALESCE(SUM(completed) FILTER (WHERE NOT paused), 0) AS completed,
+         COALESCE(SUM(CASE WHEN completed = 0 AND NOT paused THEN non_extractable ELSE 0 END), 0) AS non_extractable
        FROM outcomes`,
-      [concreteTypes, excludeCron, allowCronJobs],
+      [concreteTypes, excludeCron, allowCronJobs, [...pauses]],
     );
 
     let backlog = Number(rows[0]?.backlog ?? 0);
+    let paused = Number(rows[0]?.paused ?? 0);
     let completed = Number(rows[0]?.completed ?? 0);
     let nonExtractable = Number(rows[0]?.non_extractable ?? 0);
 
@@ -752,7 +758,8 @@ export async function computeConversationFactsBacklogCheck(
             );
             for (const page of verifyInProcess) {
               const outcome = outcomes.get(page.slug);
-              if (outcome === 'complete') completed++;
+              if (pauses.has(page.id)) paused++;
+              else if (outcome === 'complete') completed++;
               else if (outcome === 'non_extractable') nonExtractable++;
               else backlog++;
             }
@@ -763,12 +770,14 @@ export async function computeConversationFactsBacklogCheck(
       }
     }
 
+    const pausedDetails = paused ? { retry_paused: paused, retry_check: 'extraction_input_truncated' } : {};
     if (backlog === 0) {
       return {
         name,
         status: 'ok',
-        message: 'all eligible pages have fresh durable extraction outcomes',
+        message: paused ? `${paused} unfinished page(s) paused; see extraction_input_truncated` : 'all eligible pages have fresh durable extraction outcomes',
         details: {
+          ...pausedDetails,
           backlog,
           completed,
           scanned_not_extractable: nonExtractable,
@@ -786,6 +795,7 @@ export async function computeConversationFactsBacklogCheck(
         status: 'warn',
         message: `${backlog} eligible pages without an extraction outcome. See which of them can be extracted (free): gbrain extract-conversation-facts --dry-run. Extract them: ${fixHint}. A page with no parseable speaker turns is skipped and stays in this count.`,
         details: {
+          ...pausedDetails,
           backlog,
           completed,
           scanned_not_extractable: nonExtractable,
@@ -801,6 +811,7 @@ export async function computeConversationFactsBacklogCheck(
       status: 'ok',
       message: `${backlog} eligible page(s) below warn threshold (>10)`,
       details: {
+        ...pausedDetails,
         backlog,
         completed,
         scanned_not_extractable: nonExtractable,

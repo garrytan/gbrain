@@ -174,7 +174,7 @@ export function openSkillBrain(opts: OpenSkillBrainOptions = {}): SkillBrainClie
             source: callOpts.source ?? (typeof params.source_id === 'string' ? params.source_id : undefined),
             timeoutMs: opts.timeoutMs ?? 60_000,
           });
-          if (delegated.handled) return delegated.result as T;
+          if (delegated.handled) { (await import('../cli/op-notices.ts')).keepHostNotices(delegated.meta?.gbrain_notices); return delegated.result as T; }
         } catch (err) {
           // If PGLite lock is held by a resident serve that refused, errored, or failed IPC transport, propagate; never race PGLite.
           if (err instanceof OperationError || err instanceof PersistenceIpcTransportError) throw err;

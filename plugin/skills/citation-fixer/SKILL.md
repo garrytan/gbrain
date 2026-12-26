@@ -21,6 +21,8 @@ mutating: true
 when_to_use: "Use when the user asks: \"fix citations\", \"fix broken citations\", \"citation audit\", \"check citations\", \"citation fixer\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Citation Fixer Skill
 
 > **Convention:** see [conventions/quality.md](../conventions/quality.md) for

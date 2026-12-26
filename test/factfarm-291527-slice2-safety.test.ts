@@ -467,7 +467,8 @@ for (const backend of testBackends()) {
       expect((await publishConv(SRC, 'conversations/drift', [row], { scope: 'full' })).duplicates_skipped).toBe(1);
       expect((await rememberFor('Clock drift was -5ms', BOB)).status).toBe('duplicate');
 
-      expect((await call('delete_page', { slug: 'conversations/drift', force: true, purge: true })).isError).toBe(false);
+      const { revision } = (await engine.readPageSnapshot('conversations/drift', { sourceId: SRC }))!;
+      expect((await call('delete_page', { slug: 'conversations/drift', force: true, purge: true, expected_revision: revision })).isError).toBe(false);
       await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
       expect((await call('get_page', { slug: BOB })).text).toContain('Clock drift was 5ms');
       expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was 5ms']);

@@ -131,6 +131,27 @@ describe('write identity', () => {
     } finally { await b.close(); }
   });
 
+  test("#11606: a lost answer to a write sent under the caller's own printable request_id names that id, not a blind resend", async () => {
+    // The forwarder reports a request_id only when it is a UUID.
+    const b = await startBridge({ forward: async () => { throw new RemoteMcpError('network', 'socket hang up', { mcp_url: SECRET_URL, kind: 'unreachable', submission_status: 'unknown' }); } });
+    try {
+      const env = body(await b.client.callTool({ name: 'put_page', arguments: { slug: 'notes/x', content: 'x', request_id: 'put-notes-x-1' } }));
+      expect(env).toMatchObject({ code: 'write_outcome_unknown', retryable: false, request_id: 'put-notes-x-1' });
+      expect(env.fix.argv).toEqual(['gbrain', 'write-request', '--', 'put-notes-x-1']);
+    } finally { await b.close(); }
+  });
+
+  test('#11606: a pending write is not retryable when the bridge, not the caller, chose its request_id', async () => {
+    const b = await startBridge({ forward: async (_c, _n, args) => ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ error: 'write_pending', code: 'write_pending', retryable: true, write_request: { request_id: args.request_id, state: 'queued' } }) }] }) });
+    try {
+      const unkeyed = body(await b.client.callTool({ name: 'put_page', arguments: { slug: 'notes/x', content: 'x' } }));
+      expect(unkeyed).toMatchObject({ code: 'write_pending', retryable: false });
+      expect(unkeyed.write_request.request_id).toMatch(/^[0-9a-f-]{36}$/);
+      const keyed = body(await b.client.callTool({ name: 'put_page', arguments: { slug: 'notes/x', content: 'x', request_id: 'put-notes-x-1' } }));
+      expect(keyed).toMatchObject({ code: 'write_pending', retryable: true });
+    } finally { await b.close(); }
+  });
+
   test('a mutation that was never sent is safe to resend', async () => {
     const b = await startBridge({ forward: async (_c, _n, args) => {
       throw new RemoteMcpError('network', 'ECONNREFUSED', { mcp_url: SECRET_URL, kind: 'unreachable', request_id: args.request_id as string, submission_status: 'not_sent' });

@@ -100,6 +100,7 @@ import {
   type ProviderRow,
   type SecretProbeOutcome,
 } from './serve-http-connections-model.ts';
+import { parseOwnerDetails } from './serve-http-owner-details.ts';
 import { UploadedClients, oauthRedirectUri } from './serve-http-connections-client-file.ts';
 import { testGoogleServices, type TestedGoogleService } from './serve-http-connections-google-test.ts';
 
@@ -131,7 +132,7 @@ const OWN_KEY_FIELDS: Readonly<Record<string, { key: string; provider?: true }>>
 };
 
 export class ConnectionsService {
-  private readonly vault: CredentialVault;
+  readonly vault: CredentialVault;
   private readonly gbrainHome?: string;
   private readonly engine?: BrainEngine;
   private readonly issuerUrl: URL;
@@ -645,6 +646,7 @@ export class ConnectionsService {
         ...(isProviderKeyId(parsed.credentialId) && body.enabled === false ? { use_declined_at: nowIso } : {}),
         ...(scopes ? { scopes } : {}),
         ...(label ? { label } : {}),
+        ...parseOwnerDetails(body, correlationId),
         ...(typeof body.mutating === 'boolean' ? { mutating: body.mutating } : {}),
         ...(typeof body.offline_capable === 'boolean' ? { offline_capable: body.offline_capable } : {}),
         verification_status: verified ? 'verified' : 'unverified',
@@ -1469,6 +1471,7 @@ export class ConnectionsService {
           grant_generation: 0,
           label: null,
           account_label: parsed.account,
+          url: null, username: null, title: null, saved_as: null,
           refreshable: false,
           mutating: false,
           offline_capable: false,

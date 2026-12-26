@@ -96,6 +96,10 @@ Only one process opens a PGLite brain at a time. While `gbrain serve` (stdio or 
 A server that is shutting down (its agent session ended, or it got a signal) writes a closing hint next to its lock, and a PGLite open waits up to 6 s for it to exit instead of refusing at once; a server that is not closing still refuses immediately. `gbrain transcripts archive run` also retries `live_serve` for up to 15 s (`GBRAIN_SERVE_TEARDOWN_WAIT_MS`, at most 60000; `0`, `--no-retry-connect` or `GBRAIN_NO_RETRY_CONNECT=1` turns the wait off), so archiving right after a session waits for that session's server to finish closing.
 
 <a id="legacy-pglite-lock"></a>
+### One PGLite brain in a container and on its host (`pglite_busy`)
+
+The kernel lock is a file beside the data directory. A container that mounts only the data directory has its own copy of that file, and the lock does not reach virtual machines or other computers on a shared folder. Each open therefore also checks the owner's record inside the data directory. If that owner reported within the last 90 seconds and gbrain cannot prove it has stopped, the open is refused with `pglite_busy`. Close the other session and retry. After a crash or power loss the brain opens again at most 90 seconds after the last report. Report times come from the file system that holds the brain, so clocks that differ do not matter. A computer that slept with the brain open for longer than that defeats this check. Use Postgres when several machines or containers need the brain at the same time.
+
 ### Legacy PGLite lock (`pglite_busy` reason `legacy_owner_unverified`)
 
 Current gbrain uses the sibling kernel lock `<data-dir>.gbrain-owner.lock`. An old `<data-dir>/.gbrain-lock/` folder is cleaned up automatically only when the recorded PID is proven dead in this namespace since boot; otherwise open refuses with `pglite_busy` (`reason: legacy_owner_unverified`, exit 3):
@@ -190,9 +194,9 @@ Two engine-free commands diagnose and fix connectivity even while the database i
 
 Reports effective vs configured engine, `db_url_source`, redacted URLs, cwd-`.env` shadow notes, and (on Postgres) pooler/prepared-statement resolution. `--probe` runs one bounded `SELECT 1` (lock-aware on PGLite: reports `locked_by_serve` instead of hanging), checks that a configured direct route reaches the same Postgres database (`direct_database_mismatch`, exit 1), and prints `brain_ref` (16-char one-way persistence digest).
 
-### `gbrain db-repair [--yes] [--apply-rewrites] [--json] [--force] [--undo-last-rewrite] [--dry-run]`
+### `gbrain db-repair [--dry-run | --yes [--apply-rewrites | --undo-last-rewrite] [--force]] [--json]`
 
-Diagnose-only by default (redirects PGLite brains to `gbrain pglite-repair`). Runs a single probe connection, keeps redacted receipts in `~/.gbrain/db-repair-receipts.jsonl` (doctor `db_repair_recurrence` flags 3+ same-reason repairs in 7 days), and stores the previous URL in 0600 `~/.gbrain/db-repair-undo.json`:
+Diagnose-only by default (`--dry-run` says so explicitly and is refused with `--yes`; PGLite brains are redirected to `gbrain pglite-repair`). Runs a single probe connection, keeps redacted receipts in `~/.gbrain/db-repair-receipts.jsonl` (doctor `db_repair_recurrence` flags 3+ same-reason repairs in 7 days), and stores the previous URL in 0600 `~/.gbrain/db-repair-undo.json`:
 
 | Tier | Actions | Applied when |
 |---|---|---|

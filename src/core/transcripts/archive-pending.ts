@@ -21,6 +21,8 @@ export interface ArchivePendingLedger {
   parts?: number;
   messages?: number;
   ids?: string[];
+  times?: string[];
+  reread?: boolean;
   source?: string;
   redaction?: string;
   /** True when at least one part of this write committed inline before a later part or stale delete returned accepted. */
@@ -43,6 +45,9 @@ export interface ArchiveLedgerEntry {
   messages?: number;
   /** Identities (archiveMessageId) of the messages the page holds; a rewrite that would drop one is kept instead. */
   ids?: string[];
+  times?: string[]; // each id's time, when the format records none (pinLedgerDays)
+  /** The page may hold turns, or know secrets, that the source alone no longer shows: it is read before it is written again unless this is false. */
+  reread?: boolean;
   /** Signature of the source's message identities for the day when it was written; backfill skips a finished day whose source still matches. */
   source?: string;
   /** Version of the redaction rules (built-in detectors and the user's patterns) the day was written under; backfill re-checks a day written under other rules. */
@@ -103,6 +108,8 @@ export function pendingSnapshot(entry: ArchiveLedgerEntry): ArchivePendingSnapsh
     parts: p.parts ?? (legacy ? entry.parts : undefined),
     messages: p.messages ?? (legacy ? entry.messages : undefined),
     ids: p.ids ?? (legacy ? entry.ids : undefined),
+    times: p.times ?? (legacy ? entry.times : undefined),
+    reread: p.reread ?? (legacy ? entry.reread : undefined),
     source: p.source ?? (legacy ? entry.source : undefined),
     redaction: p.redaction ?? (legacy ? entry.redaction : undefined),
     ...(Array.isArray(p.stale_slugs) && p.stale_slugs.length > 0
@@ -113,7 +120,7 @@ export function pendingSnapshot(entry: ArchiveLedgerEntry): ArchivePendingSnapsh
 
 export function promotePendingLedger(entry: ArchiveLedgerEntry): ArchiveLedgerEntry {
   const snap = pendingSnapshot(entry)!;
-  const { pending: _pending, held: _held, ...rest } = entry;
+  const { pending: _pending, held: _held, reread: _reread, times: _times, ...rest } = entry;
   return {
     ...rest,
     hash: snap.hash,
@@ -122,6 +129,8 @@ export function promotePendingLedger(entry: ArchiveLedgerEntry): ArchiveLedgerEn
     ...(snap.parts !== undefined ? { parts: snap.parts } : {}),
     ...(snap.messages !== undefined ? { messages: snap.messages } : {}),
     ...(snap.ids !== undefined ? { ids: snap.ids } : {}),
+    ...(snap.times !== undefined ? { times: snap.times } : {}),
+    ...(snap.reread !== undefined ? { reread: snap.reread } : {}),
     ...(snap.source !== undefined ? { source: snap.source } : {}),
     ...(snap.redaction !== undefined ? { redaction: snap.redaction } : {}),
   };
@@ -146,9 +155,13 @@ export function hasLostMessages(
     : (ref.messages ?? 0) > renderedMessages;
 }
 
-export async function classifyPendingReceipt(engine: BrainEngine, sourceId: string, pending: ArchivePendingLedger): Promise<PendingReceiptState> {
+export const classifyPendingReceipt = async (engine: BrainEngine, sourceId: string, pending: ArchivePendingLedger): Promise<PendingReceiptState> =>
+  (await readPendingReceipt(engine, sourceId, pending)).state;
+
+/** `missing`: the coordinator has no record of one of the requests, so nobody knows whether it was published. */
+async function readPendingReceipt(engine: BrainEngine, sourceId: string, pending: ArchivePendingLedger): Promise<{ state: PendingReceiptState; missing: boolean }> {
   const reqIds = pendingRequestIds(pending);
-  if (reqIds.length === 0) return pending.partial_commit ? 'partial_commit' : 'failed';
+  if (reqIds.length === 0) return { state: pending.partial_commit ? 'partial_commit' : 'failed', missing: false };
   const validIds = reqIds.filter(isWriteRequestId);
   const byId = new Map<string, string[]>();
   if (validIds.length > 0) {
@@ -172,10 +185,11 @@ export async function classifyPendingReceipt(engine: BrainEngine, sourceId: stri
     if (states.some(s => s === 'committed')) anyCommitted = true;
     else allCommitted = false;
   }
-  if (allCommitted && !anyInFlight && !pending.incomplete) return 'committed';
-  if (anyInFlight) return 'in_flight';
-  if (pending.partial_commit || anyCommitted) return 'partial_commit';
-  return 'failed';
+  const missing = reqIds.some(id => !byId.has(id.toLowerCase()));
+  if (allCommitted && !anyInFlight && !pending.incomplete) return { state: 'committed', missing };
+  if (anyInFlight) return { state: 'in_flight', missing };
+  if (pending.partial_commit || anyCommitted) return { state: 'partial_commit', missing };
+  return { state: 'failed', missing };
 }
 
 export async function resolvePendingDay(
@@ -185,15 +199,13 @@ export async function resolvePendingDay(
   pageExistsFn: (engine: BrainEngine, sourceId: string, slug: string) => Promise<boolean>,
 ): Promise<ResolvedPendingDay> {
   let pendingState: PendingReceiptState | null = null;
+  const pendingSnap = before?.pending ? pendingSnapshot(before) : null;
   if (before?.pending) {
-    pendingState = await classifyPendingReceipt(engine, sourceId, before.pending);
-    if (
-      pendingState === 'failed'
-      && !before.hash
-      && !before.pending.partial_commit
-      && before.slug
-    ) {
-      for (const slug of ledgerSlugs(before, [])) {
+    const receipt = await readPendingReceipt(engine, sourceId, before.pending);
+    pendingState = receipt.state;
+    // Its pages may be published all the same when no record is left, and a legacy row does not say what they held before.
+    if (pendingState === 'failed' && (receipt.missing || (!before.hash && before.slug))) {
+      for (const slug of ledgerSlugs(pendingSnap ?? undefined, [])) {
         if (await pageExistsFn(engine, sourceId, slug)) {
           pendingState = 'partial_commit';
           break;
@@ -201,7 +213,6 @@ export async function resolvePendingDay(
       }
     }
   }
-  const pendingSnap = before?.pending ? pendingSnapshot(before) : null;
   const confirmedBefore: ArchiveLedgerEntry | undefined = before?.hash
     ? (before.pending ? (({ pending: _p, ...rest }) => rest)(before) : before)
     : undefined;
@@ -306,6 +317,8 @@ export function buildAcceptedLedgerEntry(
     ...(ledger.parts !== undefined ? { parts: ledger.parts } : {}),
     ...(ledger.messages !== undefined ? { messages: ledger.messages } : {}),
     ...(ledger.ids !== undefined ? { ids: ledger.ids } : {}),
+    ...(ledger.times !== undefined ? { times: ledger.times } : {}),
+    ...(ledger.reread !== undefined ? { reread: ledger.reread } : {}),
     ...(ledger.source !== undefined ? { source: ledger.source } : {}),
     ...(ledger.redaction !== undefined ? { redaction: ledger.redaction } : {}),
     ...(partialCommit ? { partial_commit: true } : {}),
@@ -323,26 +336,19 @@ export function buildAcceptedLedgerEntry(
   return { ...base, pending: pendingEntry };
 }
 
-export function pendingPromotionChangedIndex(
-  pendingState: PendingReceiptState | null,
-  confirmedBefore: ArchiveLedgerEntry | undefined,
-  effectiveBefore: ArchiveLedgerEntry | undefined,
-): boolean {
-  return pendingState === 'committed'
-    && Boolean(confirmedBefore && effectiveBefore)
-    && (confirmedBefore!.slug !== effectiveBefore!.slug || confirmedBefore!.messages !== effectiveBefore!.messages);
-}
-
 export async function persistSettledLedger(
   engine: BrainEngine,
   ledger: Map<string, ArchiveLedgerEntry>,
   dayKey: string,
   entry: ArchiveLedgerEntry,
-  indexSync?: { pendingKey: string; touched: Set<string>; day: string; changed: boolean },
+  resolved: ResolvedPendingDay,
+  index: { touched: Set<string>; save: () => Promise<void> },
 ): Promise<void> {
-  if (indexSync?.changed) {
-    indexSync.touched.add(indexSync.day);
-    await engine.setConfig(indexSync.pendingKey, JSON.stringify([...indexSync.touched].sort()));
+  // The day's list page names its pages and counts their messages as the last confirmed write had them.
+  const listed = resolved.confirmedBefore;
+  if (listed && (listed.slug !== entry.slug || listed.messages !== entry.messages)) {
+    index.touched.add(entry.day);
+    await index.save();
   }
   await writeArchiveLedger(engine, entry);
   ledger.set(dayKey, entry);

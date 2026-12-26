@@ -1080,7 +1080,7 @@ for (const kind of testBackends()) {
       expect(failedIndexOnce).toBe(true);
       expect((await ledgerEntry())?.pending).toBeUndefined();
       expect((await ledgerEntry())?.messages).toBe(4);
-      expect(await engine.getConfig('transcripts.archive.index_pending.conversations')).toBe(JSON.stringify([DAY]));
+      expect(await engine.getConfig('transcripts.archive.index_pending.conversations')).toBe(JSON.stringify([DAY, 'run:' + DAY]));
 
       const reconciled = await runArchive([M1, M2, M3, M4], { channel: groupChannel });
       expect(reconciled.errors).toEqual([]);

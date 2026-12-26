@@ -94,13 +94,14 @@ const FRONTMATTER_RULE_NAMES: Record<ParseValidationCode, string> = {
 // Anchored to the start of the page body (no `g`/`m` flags): an LLM prepends
 // a preamble to its output, so a line further down that merely begins
 // "Sure! Here is..." (a quoted reply, a transcript turn) is real content.
+// #13987: a match is always a whole line that only announces the page below it,
+// followed by a blank line or a heading, and what follows "for" is plain words.
+// "Sure! Here are the door codes: front 4512." is the note's own text, and a
+// match that ended at the first period left "5 million" of "1.5 million". What
+// a line means stays a guess, so unattended runs never remove one.
 const LLM_PREAMBLES = [
-  /^Of course\.?\s*Here is (?:a |the )?(?:detailed |comprehensive |updated )?(?:brain )?page[^.\n]*\.?[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*)?/i,
-  /^Certainly\.?\s*Here is[^.\n]*\.?[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*)?/i,
-  /^Here is (?:a |the )?(?:detailed |comprehensive |updated )?(?:brain )?page[^.\n]*\.?[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*)?/i,
-  /^I've (?:created|updated|written|prepared) (?:a |the )?(?:detailed |comprehensive )?(?:brain )?page[^.\n]*\.?[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*)?/i,
-  /^Sure(?:!|,)?\s*Here (?:is|are)[^.\n]*\.?[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*)?/i,
-  /^Absolutely\.?\s*Here[^.\n]*\.?[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*)?/i,
+  /^(?:(?:Of course|Certainly|Sure|Absolutely)[.!,]?[ \t]*)?Here is (?:a |the )?(?:detailed |comprehensive |updated )?(?:brain )?page(?: for(?: \p{L}[\p{L}\p{M}]*(?:['’-]\p{L}[\p{L}\p{M}]*)*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*/iu,
+  /^I've (?:created|updated|written|prepared) (?:a |the )?(?:detailed |comprehensive )?brain page(?: for(?: \p{L}[\p{L}\p{M}]*(?:['’-]\p{L}[\p{L}\p{M}]*)*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*/iu,
 ];
 
 
@@ -109,12 +110,13 @@ const LLM_PREAMBLES = [
  * The leading LLM preamble run (stacked preamble lines) at a body start: the
  * top of the file, right after a leading frontmatter block, or right after a
  * verified whole-page Markdown wrapper fence (and any frontmatter inside it),
- * leading blank lines skipped. Returns the [start, end) span to remove, or null.
- * Detection and repair both use it.
+ * leading blank lines skipped. Returns the [start, end) span to remove, or null
+ * when no words stand below it. Detection and repair both use it; repair looks
+ * after unwrapping and never `insideWrapper`, where a fence is the note's own.
  */
-function findLeadingPreamble(content: string): { start: number; end: number } | null {
+function findLeadingPreamble(content: string, insideWrapper = true): { start: number; end: number } | null {
   const skipBlankLines = (i: number) => i + (/^(?:[ \t]*\r?\n)*/.exec(content.slice(i))?.[0].length ?? 0);
-  const wrapper = findWrappingMarkdownFence(content);
+  const wrapper = insideWrapper ? findWrappingMarkdownFence(content) : null;
   const rawAnchors: number[] = [0];
   const topStart = skipBlankLines(0);
   const topFm = LEADING_FRONTMATTER.exec(content.slice(topStart));
@@ -133,7 +135,9 @@ function findLeadingPreamble(content: string): { start: number; end: number } | 
       if (!hit) break;
       end += hit[0].length;
     }
-    if (end > start) return { start, end };
+    const below = content.slice(end, wrapper?.innerEnd).replace(/^ {0,3}(?:`{3,}|~{3,}).*$/gm, '');
+    const complete = /\n[ \t]*\r?\n$/.test(content.slice(start, end)) || /^#{1,6}[ \t]/.test(content.slice(end));
+    if (end > start && complete && /[\p{L}\p{N}]/u.test(below)) return { start, end };
   }
   return null;
 }
@@ -215,7 +219,7 @@ export function lintContent(content: string, filePath: string, opts: LintContent
   if (preamble) {
     issues.push({
       file: filePath, line: content.slice(0, preamble.start).split('\n').length, rule: 'llm-preamble',
-      message: 'LLM preamble artifact detected (e.g., "Of course! Here is...")',
+      message: `LLM preamble artifact detected: "${content.slice(preamble.start, preamble.end).trim().replace(/\s*\r?\n\s*/g, ' ')}"`,
       fixable: true,
     });
   }
@@ -445,7 +449,8 @@ interface AppliedContentFixes {
   unwrappedFence: boolean;
 }
 
-function applyContentFixes(content: string): AppliedContentFixes {
+/** `unattended` (#13987) keeps the preamble: no run removes a person's sentence by itself. */
+function applyContentFixes(content: string, unattended = false): AppliedContentFixes {
   let fixed = content;
   let strippedPreamble = false;
   let unwrappedFence = false;
@@ -456,7 +461,7 @@ function applyContentFixes(content: string): AppliedContentFixes {
     unwrappedFence = true;
   }
 
-  const preamble = findLeadingPreamble(fixed);
+  const preamble = unattended ? null : findLeadingPreamble(fixed, false);
   if (preamble) {
     fixed = fixed.slice(0, preamble.start) + fixed.slice(preamble.end);
     strippedPreamble = true;
@@ -468,7 +473,7 @@ function applyContentFixes(content: string): AppliedContentFixes {
     if (trailingWrapper) {
       fixed = fixed.slice(trailingWrapper.innerStart, trailingWrapper.innerEnd);
       unwrappedFence = true;
-      const innerPreamble = findLeadingPreamble(fixed);
+      const innerPreamble = unattended ? null : findLeadingPreamble(fixed, false);
       if (innerPreamble) {
         fixed = fixed.slice(0, innerPreamble.start) + fixed.slice(innerPreamble.end);
         strippedPreamble = true;
@@ -503,8 +508,8 @@ function applyContentFixes(content: string): AppliedContentFixes {
 }
 
 /** Auto-fix fixable issues (leading LLM preambles and whole-document Markdown wrapper fences). */
-export function fixContent(content: string): string {
-  return applyContentFixes(content).content;
+export function fixContent(content: string, unattended = false): string {
+  return applyContentFixes(content, unattended).content;
 }
 
 type ReadOnlyCheckout = Awaited<ReturnType<typeof readOnlyCheckout>>;
@@ -753,6 +758,14 @@ export interface LintOpts {
    */
   sourceId?: string;
   /**
+   * #13987: nobody asked for this run's fixes (the cycle's lint phase, the
+   * `lint`/`lint-fix` jobs). It reports an `llm-preamble` line and leaves it,
+   * and writes the name of each note it changes to stderr.
+   */
+  unattended?: boolean;
+  /** Fired right after a note was changed, so a run that fails later can still name it. */
+  onPageChanged?: (relPath: string) => void;
+  /**
    * #1972: cooperative-abort signal. lint's per-page work is synchronous, so
    * without a periodic yield the event loop can't deliver an abort and a
    * very large lint would block past the worker's 30s force-evict. The loop
@@ -809,6 +822,11 @@ export interface LintResult {
   fix_pending: number;
   /** The first MAX_PENDING_ISSUES of those issues with their code, reason and fix. */
   pending_issues: LintIssue[];
+  /** #13987: every note this run changed. */
+  changed_pages: string[];
+  /** #13987: the first MAX_PENDING_ISSUES notes whose `llm-preamble` line an unattended run left as written, and how many there are. */
+  first_lines_left: string[];
+  first_lines_left_total: number;
 }
 
 const MAX_PENDING_ISSUES = 50;
@@ -828,6 +846,15 @@ function removedDuringScanIssue(file: string, target: string): LintIssue {
     fix: renderAction({ argv: ['gbrain', 'lint', target], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Lists the tree again and lints the files present now.' }, cliRenderContext()),
     docs: docsUrl(ERROR_CATALOGUE.file_removed_during_scan.docs) };
+}
+
+/** Whether the file still holds exactly the bytes the scan read, so writing a fix drops nobody's newer text. */
+function stillAsScanned(page: string, scanned: string): boolean {
+  try { return readSourceFileSync(page).equals(Buffer.from(scanned)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return false;
+  }
 }
 
 const UNWRITABLE_CODES: ReadonlySet<string> = new Set(['EACCES', 'EPERM', 'EROFS']);
@@ -952,7 +979,7 @@ function resolveManagedPathInsideRoot(
 }
 
 async function publishLintFix(engine: BrainEngine, authority: MaintenanceAuthority, root: string, page: string,
-  activePack: ParseOpts['activePack']): Promise<LintIssue | 'published' | null> {
+  activePack: ParseOpts['activePack'], unattended = false): Promise<LintIssue | 'published' | null> {
   const resolved = resolveManagedPathInsideRoot(root, page);
   if (!resolved || !resolved.relPath) {
     const fallbackRel = relative(root, page);
@@ -968,7 +995,7 @@ async function publishLintFix(engine: BrainEngine, authority: MaintenanceAuthori
       `fix not applied: ${slug} is not an indexed page of source ${sourceId} (a managed brain only rewrites indexed pages)`);
   }
   const scanned = existsSync(page) ? readSourceFileSync(page, 'utf-8') : null;
-  const fixed = scanned === null ? null : fixContent(scanned);
+  const fixed = scanned === null ? null : fixContent(scanned, unattended);
   if (scanned === null ? !authority.binding : fixed === scanned) return null;
   const importPath = async () => scannerSourcePath(effectiveRoot, alignedPage, await scannerSlugRootMode(engine, sourceId, effectiveRoot));
   if (scanned === null ? !!authority.binding : !await fileMatchesSnapshot(engine, slug, scanned, snapshot, importPath, activePack)) {
@@ -1230,6 +1257,14 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   let pagesWithIssues = 0;
   let fixPending = 0;
   const pendingIssues: LintIssue[] = [];
+  const changedPages: string[] = [];
+  const firstLinesLeft: string[] = [];
+  let firstLinesLeftTotal = 0;
+  const pageChanged = (relPath: string) => {
+    changedPages.push(relPath);
+    opts.onPageChanged?.(relPath);
+    if (opts.unattended) process.stderr.write(`[lint] changed ${relPath}\n`);
+  };
   // The coordinator parses files with the source's active pack; the divergence check must too.
   const activePack = maintenance
     ? (await loadActivePackForEngine(opts.engine!, { remote: false, sourceId: maintenance.writer.sourceId }).catch(() => null))?.manifest
@@ -1253,7 +1288,8 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       // #5180: a managed --fix run asks the coordinator, which reports the page's missing canonical file as pending.
-      const pending = maintenance ? await publishLintFix(opts.engine!, maintenance, managedRoot, page, activePack) : null;
+      const pending = maintenance ? await publishLintFix(opts.engine!, maintenance, managedRoot, page, activePack, opts.unattended) : null;
+      if (pending === 'published') pageChanged(relPath);
       const issue = pending && pending !== 'published' ? pending : removedDuringScanIssue(relPath, opts.target);
       opts.onPageScanned?.();
       pagesWithIssues++;
@@ -1272,9 +1308,14 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     totalIssues += issues.length;
     totalFixable += issues.filter(i => i.fixable).length;
 
+    if (opts.unattended && opts.fix && issues.some(i => i.rule === 'llm-preamble')) {
+      firstLinesLeftTotal++;
+      if (firstLinesLeft.length < MAX_PENDING_ISSUES) firstLinesLeft.push(relPath);
+    }
+
     let fixCount = 0;
     if (opts.fix && !readOnly && issues.some(i => i.fixable)) {
-      const { content: fixed, strippedPreamble, unwrappedFence } = applyContentFixes(content);
+      const { content: fixed, strippedPreamble, unwrappedFence } = applyContentFixes(content, opts.unattended);
       const fixable = issues.filter(i => i.fixable && (
         (i.rule === 'llm-preamble' && strippedPreamble) ||
         (i.rule === 'code-fence-wrap' && unwrappedFence)
@@ -1285,8 +1326,9 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
         } else if (maintenance) {
           // #5180: managed brain — the coordinator rewrites the page (DB row
           // and worktree file together) or says why the repair must wait.
-          const outcome = await publishLintFix(opts.engine!, maintenance, managedRoot, page, activePack);
+          const outcome = await publishLintFix(opts.engine!, maintenance, managedRoot, page, activePack, opts.unattended);
           if (outcome === 'published') {
+            pageChanged(relPath);
             fixCount = fixable;
           } else if (outcome) {
             issues.push(outcome);
@@ -1296,13 +1338,17 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
           }
         } else {
           assertSourceFilesystemActive();
-          const unwritable = writeLintFixOrRefusal(page, relPath, fixed);
-          if (unwritable) {
+          const current = stillAsScanned(page, content);
+          const unwritable = current ? writeLintFixOrRefusal(page, relPath, fixed) : null;
+          if (!current) {
+            // Saved again, removed or not UTF-8: the fix was worked out from other bytes. The issue stays for the next run.
+          } else if (unwritable) {
             issues.push(unwritable);
             totalIssues++;
             fixPending++;
             if (pendingIssues.length < MAX_PENDING_ISSUES) pendingIssues.push(unwritable);
           } else {
+            pageChanged(relPath);
             if (commitFixes) commitWriteThroughFile(repoProbe, page, relative(repoProbe, page).replace(/\.md$/u, ''));
             fixCount = fixable;
           }
@@ -1325,6 +1371,9 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     ...(readOnly ? { read_only: readOnly } : {}),
     fix_pending: fixPending,
     pending_issues: pendingIssues,
+    changed_pages: changedPages,
+    first_lines_left: firstLinesLeft,
+    first_lines_left_total: firstLinesLeftTotal,
   };
 }
 

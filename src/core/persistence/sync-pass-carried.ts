@@ -9,6 +9,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { OPEN_AT_STAMP_CAP } from './sync-pass-row.ts';
+import { isMarkdownTombstoneRenamePath } from './sync-rename-tombstone.ts';
 
 export type CarriedCounts = { added: number; modified: number; deleted: number; renamed: number; chunks: number };
 
@@ -23,8 +24,8 @@ export async function openPassRequests(engine: Pick<BrainEngine, 'executeRaw'>, 
 /** Of the carried `ids`: the committed ones counted as the drain counts a commit (sync-run.ts `countCommitted`), and those still open. */
 export async function settleCarried(engine: Pick<BrainEngine, 'executeRaw'>, ids: readonly string[]): Promise<{ counts: CarriedCounts; open: string[] }> {
   const counts: CarriedCounts = { added: 0, modified: 0, deleted: 0, renamed: 0, chunks: 0 }, open: string[] = [];
-  const rows = await engine.executeRaw<{ id: string; slug: string; page_id: number | null; state: string; kind: string | null; renamed: boolean; status: string | null; revision: string | null; noop: boolean; chunks: number | null }>(
-    `SELECT id::text AS id, slug, page_id, state, intent->>'kind' AS kind, intent ? 'renameFrom' AS renamed, outcome->>'status' AS status,
+  const rows = await engine.executeRaw<{ id: string; slug: string; page_id: number | null; rename_page_id: number | null; source_path: string | null; state: string; kind: string | null; renamed: boolean; status: string | null; revision: string | null; noop: boolean; chunks: number | null }>(
+    `SELECT id::text AS id, slug, page_id, (intent->'renameFrom'->>'pageId')::int AS rename_page_id, intent->>'sourcePath' AS source_path, state, intent->>'kind' AS kind, intent ? 'renameFrom' AS renamed, outcome->>'status' AS status,
       outcome->>'revision' AS revision, COALESCE((outcome->>'noop')::boolean, false) AS noop, (outcome->>'chunks')::int AS chunks FROM persistence_requests WHERE id=ANY($1::uuid[]) ORDER BY sequence`, [[...ids]]);
   for (const row of rows) {
     if (['queued', 'running', 'recovering'].includes(row.state)) { open.push(row.id); continue; }
@@ -33,7 +34,8 @@ export async function settleCarried(engine: Pick<BrainEngine, 'executeRaw'>, ids
     if (row.noop) continue;
     if (row.kind === 'managed_sync_delete') counts.deleted++;
     else {
-      if (row.kind === 'managed_sync_import') recordF6SyncCommitted(row.slug, { pageId: row.page_id ?? null, revision: row.revision ?? null });
+      const f6PageId = row.rename_page_id != null && (!row.source_path || isMarkdownTombstoneRenamePath(row.source_path)) ? row.rename_page_id : row.page_id ?? null;
+      if (row.kind === 'managed_sync_import') recordF6SyncCommitted(row.slug, { pageId: f6PageId, revision: row.revision ?? null });
       if (row.renamed) counts.renamed++;
       else if (row.status === 'created') counts.added++;
       else counts.modified++;

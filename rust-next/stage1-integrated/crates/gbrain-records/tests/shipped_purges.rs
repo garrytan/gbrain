@@ -5,8 +5,7 @@ use common::*;
 use gbrain_records::access::Caller;
 use gbrain_records::engine::Engine;
 use gbrain_records::rows::*;
-use gbrain_records::store::{Way, Writer};
-use redb::Durability;
+use gbrain_records::store::Way;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,17 +58,20 @@ fn origins_of_fact(op: &Value) -> Vec<Origin> {
     origins(&op["taken"]).into_iter().chain(read).collect()
 }
 
+struct SaidOn {
+    slug: String,
+    put: Change,
+    takes: Vec<Take>,
+}
 /// The pages by number, and the facts by key.
 fn build(b: &Brain, said: &[Value]) -> (Vec<u64>, BTreeMap<u64, u64>) {
     let (mut pages, mut facts) = (Vec::new(), BTreeMap::new());
+    let mut said_on = BTreeMap::new();
     for op in said {
         let name = |k: &str| op[k].as_u64().map(slug);
         let words = || op["words"].as_str().unwrap().to_owned();
         let key = op["key"].as_u64().unwrap_or(0).to_string();
         let page = |k: &str| pages[usize::try_from(op[k].as_u64().unwrap()).unwrap()];
-        let write = |f: &dyn Fn(&mut Writer) -> gbrain_records::store::Result<()>| {
-            b.e.store.write(Durability::None, |w| f(w)).unwrap();
-        };
         match op["op"].as_str().unwrap() {
             "page" => {
                 let mut c = put(op["slug"].as_str().unwrap(), op["frontmatter"].clone());
@@ -77,7 +79,18 @@ fn build(b: &Brain, said: &[Value]) -> (Vec<u64>, BTreeMap<u64, u64>) {
                     page.kind = op["type"].as_str().unwrap().into();
                     page.taken_from = origins(&op["taken"]);
                 }
-                pages.push(b.go(c));
+                let page = b.go(c.clone());
+                pages.push(page);
+                let slug = op["slug"].as_str().unwrap().into();
+                let takes = Vec::new();
+                said_on.insert(
+                    page,
+                    SaidOn {
+                        slug,
+                        put: c,
+                        takes,
+                    },
+                );
             }
             "fact" => {
                 let f = b.go(Change::PutFact {
@@ -93,37 +106,49 @@ fn build(b: &Brain, said: &[Value]) -> (Vec<u64>, BTreeMap<u64, u64>) {
                 });
                 facts.insert(op["key"].as_u64().unwrap(), f);
             }
-            "take" => write(&|w| {
-                let take = Take {
+            // Said on a page: the page is saved again with all that was said on it so far.
+            "take" => {
+                let of = said_on.get_mut(&page("page")).unwrap();
+                of.takes.push(Take {
                     claim: words(),
-                    kind: key.clone(),
+                    kind: key,
                     holder: "world".into(),
                     active: true,
                     taken_from: origins(&op["taken"]),
                     ..Take::default()
-                };
-                w.load_take(page("page"), &take)
-            }),
-            "entry" => write(&|w| {
-                let entry = TimelineEntry {
-                    summary: words(),
-                    source: key.clone(),
-                    event: name("event").unwrap_or_default(),
-                    taken_from: origins(&op["taken"]),
-                    ..TimelineEntry::default()
-                };
-                w.load_entry(page("page"), &entry)
-            }),
-            _ => write(&|w| {
-                let link = Link {
-                    to: page("to"),
-                    kind: key.clone(),
-                    context: words(),
-                    stated_on: name("stated").unwrap_or_default(),
-                    ..Link::default()
-                };
-                w.load_link(page("from"), &link)
-            }),
+                });
+                b.go(Change::PutTakes {
+                    source: "s".into(),
+                    slug: of.slug.clone(),
+                    takes: of.takes.clone(),
+                });
+            }
+            "entry" => {
+                let of = said_on.get_mut(&page("page")).unwrap();
+                if let Change::PutPage { entries, .. } = &mut of.put {
+                    entries.push(TimelineEntry {
+                        summary: words(),
+                        source: key,
+                        event: name("event").unwrap_or_default(),
+                        taken_from: origins(&op["taken"]),
+                        ..TimelineEntry::default()
+                    });
+                }
+                b.go(of.put.clone());
+            }
+            _ => {
+                let of = said_on.get_mut(&page("from")).unwrap();
+                if let Change::PutPage { links, .. } = &mut of.put {
+                    let link = Link {
+                        kind: key,
+                        context: words(),
+                        stated_on: name("stated").unwrap_or_default(),
+                        ..Link::default()
+                    };
+                    links.push((name("to").unwrap(), link));
+                }
+                b.go(of.put.clone());
+            }
         }
     }
     (pages, facts)

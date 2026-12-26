@@ -26,11 +26,16 @@ import {
   CONNECTIONS_CONTRACT_SCHEMA_VERSION,
   ConnectionsService,
   hashSessionId,
+  parseConnectionId,
   type ConnectionStore,
   type ConnectionsServiceDeps,
 } from './serve-http-connections-service.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { getOrCreateAdminCsrfForSession } from './serve-http-admin-csrf.ts';
+import { FileVaultBackend } from '../core/creds/vault.ts';
+import { mountKeyFiles } from './serve-http-key-files.ts';
+import { logSavedKeyAction, mayShowKeys, mountShowSavedKey, type SavedKeyAction } from './serve-http-key-view.ts';
+import { editOwnerDetails } from './serve-http-owner-details.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -134,6 +139,10 @@ const PROTOCOL_SAFE_KEYS = new Set([
   'last_used_at',
   'last_verified_at',
   'fingerprint_last4',
+  'url',
+  'username',
+  'title',
+  'saved_as',
 ]);
 
 function redactJsonValue(value: unknown, secrets: readonly string[]): unknown {
@@ -243,8 +252,10 @@ function verifyMutationCsrf(
 async function readBoundedJsonBody(
   req: Request,
   correlationId: string,
-  opts: { allowEmpty?: boolean } = {},
+  opts: { allowEmpty?: boolean; maxBytes?: number } = {},
 ): Promise<{ ok: true; body: Record<string, unknown>; rawBytes: Buffer } | { ok: false; problem: ProblemDetails }> {
+  const { maxBytes = MAX_BODY_BYTES } = opts;
+  const tooLarge = `Request body exceeds the limit of ${Math.floor(maxBytes / 1024)} KiB.`;
   const mediaType = parseConnectionsMediaType(req.headers['content-type']);
   const contentLength = Number.parseInt(String(req.headers['content-length'] ?? '0'), 10);
   if (mediaType !== null && mediaType !== 'application/json') {
@@ -263,10 +274,10 @@ async function readBoundedJsonBody(
   // If upstream middleware already parsed req.body into a plain object, use it directly.
   if (req.body && typeof req.body === 'object' && !Array.isArray(req.body) && !Buffer.isBuffer(req.body)) {
     const raw = Buffer.from(JSON.stringify(req.body), 'utf8');
-    if (raw.byteLength > MAX_BODY_BYTES) {
+    if (raw.byteLength > maxBytes) {
       return {
         ok: false,
-        problem: buildProblemDetails({ code: 'PAYLOAD_TOO_LARGE', detail: 'Request body exceeds 64 KiB limit.', correlationId }),
+        problem: buildProblemDetails({ code: 'PAYLOAD_TOO_LARGE', detail: tooLarge, correlationId }),
       };
     }
     return { ok: true, body: req.body as Record<string, unknown>, rawBytes: raw };
@@ -278,10 +289,10 @@ async function readBoundedJsonBody(
     for await (const chunk of req) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.byteLength;
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         return {
           ok: false,
-          problem: buildProblemDetails({ code: 'PAYLOAD_TOO_LARGE', detail: 'Request body exceeds 64 KiB limit.', correlationId }),
+          problem: buildProblemDetails({ code: 'PAYLOAD_TOO_LARGE', detail: tooLarge, correlationId }),
         };
       }
       chunks.push(buf);
@@ -430,6 +441,9 @@ export function mountAdminConnections(
           save_unverified: true,
           oauth_completion_ticket: true,
           idempotency_key: true,
+          show_saved_key: true,
+          edit_details: true,
+          key_files: service.vault instanceof FileVaultBackend,
           cas_expected_generation: true,
           rfc9457_errors: true,
           oauth_client_file: true,
@@ -484,6 +498,8 @@ export function mountAdminConnections(
           csrf_token: csrfForSession(sessionFromReq(req)),
           connections,
           providers,
+          keys_encrypted: service.vault instanceof FileVaultBackend ? await service.vault.encrypted() : null, // null: not in the file of this computer
+          can_show_keys: mayShowKeys(req, issuerUrl, depsOverride.env ?? process.env),
         },
         correlationId,
         [],
@@ -552,13 +568,44 @@ export function mountAdminConnections(
     }
   };
 
+  /** Writes down what was done with a saved key once it is done. A log that can't be written doesn't undo it. */
+  const logged = async <T>(req: Request, id: string, action: (result: T) => SavedKeyAction | null, run: Promise<T>): Promise<T> => {
+    const result = await run;
+    const { credentialId, store } = parseConnectionId(id);
+    const done = store === 'vault' ? action(result) : null;
+    if (done) {
+      try { await logSavedKeyAction(ctx.engine, done, credentialId, sessionFromReq(req)); }
+      catch { log(`[connections] ${done} of ${credentialId} is done, but its log row could not be written`); }
+    }
+    return result;
+  };
+
+  mountShowSavedKey(app, {
+    requireAdmin, connectionsLimit, guardMutation, vault: service.vault, engine: ctx.engine, issuerUrl, env: depsOverride.env ?? process.env,
+    sessionOf: sessionFromReq, setSecurityHeaders,
+    fail: (res, err, correlationId) => {
+      if (!isConnectionProblemError(err)) log(formatSafeConnectionLog('show_failed', correlationId, err, []));
+      sendProblem(res, normalizeConnectionError(err, { correlationId, upstream: 'vault' }));
+    },
+  });
+
+  mountKeyFiles(app, {
+    requireAdmin, connectionsLimit, guardMutation, vault: service.vault, engine: ctx.engine, issuerUrl, env: depsOverride.env ?? process.env, target: depsOverride.backupTarget,
+    csrf: req => csrfForSession(sessionFromReq(req)), sessionOf: sessionFromReq, setSecurityHeaders, sendProblem, log,
+    readBody: (req, correlationId, maxBytes) => readBoundedJsonBody(req, correlationId, { allowEmpty: true, maxBytes }),
+  });
+
   app.post('/admin/api/v1/connections/:id/secret', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'secret', pathSuffix: 'secret', allowEmpty: false, requireIdempotencyKey: false },
-      ({ id, body, correlationId, secrets }) => service.saveSecret(id, body, correlationId, secrets)));
+      ({ id, body, correlationId, secrets }) => logged(req, id, result => result.prior_secret_replaced ? 'replace' : 'save', service.saveSecret(id, body, correlationId, secrets))));
 
   app.post('/admin/api/v1/connections/:id/use', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'use', pathSuffix: 'use', allowEmpty: false, requireIdempotencyKey: false },
-      ({ id, body, correlationId }) => service.setKeyUse(id, body, correlationId)));
+      ({ id, body, correlationId }) => logged(req, id, () => body.enabled ? 'switch_on' : 'switch_off', service.setKeyUse(id, body, correlationId))));
+
+  app.post('/admin/api/v1/connections/:id/details', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
+    runIdempotentMutation(req, res, { action: 'details', pathSuffix: 'details', allowEmpty: false, requireIdempotencyKey: false },
+      ({ id, body, correlationId }) => logged(req, id, () => 'edit', editOwnerDetails(service.vault, id, body, correlationId))));
 
   app.post('/admin/api/v1/connections/:id/client', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'client', pathSuffix: 'client', allowEmpty: false, requireIdempotencyKey: false },
@@ -578,7 +625,7 @@ export function mountAdminConnections(
 
   app.post('/admin/api/v1/connections/:id/revoke', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'revoke', pathSuffix: 'revoke', allowEmpty: true, requireIdempotencyKey: false },
-      ({ id, body, correlationId, secrets }) => service.revokeConnection(id, body, correlationId, secrets)));
+      ({ id, body, correlationId, secrets }) => logged(req, id, result => result.file_deleted ? 'remove' : null, service.revokeConnection(id, body, correlationId, secrets))));
 
   // Cookie-less two-step OAuth callback: validates 10-min HMAC state and issues
   // a 60-second single-use completion_ticket without reading/setting admin cookies

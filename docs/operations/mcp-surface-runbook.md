@@ -33,7 +33,7 @@ widen it:
 **Registrations.** Every stdio registration uses `registrationProfile(harness)`
 in `src/core/mcp-registration.ts`: Codex pins `core` (25 pure memory tools,
 <5K tokens); Claude Code, opencode, and others pin `starter --advertise verbs`;
-the plugins keep `full`. `gbrain config set mcp.default_surface_<claude_code|codex|hermes> core|starter|full`
+the Claude Code plugins run `full --advertise verbs` and the Codex plugin `full` (`PLUGIN_PROFILE`; `GBRAIN_SURFACE` replaces the surface and drops the plugin's `--advertise`). `gbrain config set mcp.default_surface_<claude_code|codex|hermes> core|starter|full`
 overrides one harness's default (`config unset` restores it). `bootstrap hooks`
 never narrows an existing entry; the OpenClaw bundle runs bare `serve`.
 

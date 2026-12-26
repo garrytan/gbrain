@@ -161,6 +161,7 @@
         "core",
         "correct",
         "creds",
+        "custody",
         "db-repair",
         "decide",
         "dedupe",
@@ -310,6 +311,7 @@
         "core",
         "correct",
         "creds",
+        "custody",
         "db-repair",
         "decide",
         "dedupe",
@@ -473,6 +475,7 @@
       "STARTUP_HOOK_SKIP_COMMANDS": [
         "bundled-skill",
         "check-update",
+        "custody",
         "episodes",
         "git",
         "hook",

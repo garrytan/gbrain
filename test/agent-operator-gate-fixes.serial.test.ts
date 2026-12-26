@@ -116,12 +116,15 @@ describe('provider calls: plain doctor sends none, a probe runs when asked for, 
   }, 180_000);
 
   test('explicit embedding backfills refuse unauthorized (exit 3) and spend nothing', async () => {
+    // This brain costs less than the amount above which GBrain asks; 0 asks for every paid run.
+    expect((await cli(['config', 'set', 'sync.cost_gate_min_usd', '0'])).exitCode).toBe(0);
     const before = provider.embedCalls();
     const stale = await cli(['embed', '--stale', '--catch-up', '--json']);
     expect(stale.exitCode).toBe(3);
     const payload = oneDocument(stale, 'embed refusal');
     expect(payload).toMatchObject({ code: 'confirmation_required', effects: ['paid'] });
     expect(payload.est_usd).toBeGreaterThan(0);
+    expect(payload.message).toContain('sync.cost_gate_min_usd');
     expect(payload.fix.next).toBe('ask_user');
     expect(payload.fix.argv.slice(0, 6)).toEqual(['gbrain', 'embed', '--stale', '--catch-up', '--json', '--yes']);
     expect(payload.preview.argv).toContain('--dry-run');

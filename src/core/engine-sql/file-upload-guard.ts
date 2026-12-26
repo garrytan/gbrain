@@ -34,6 +34,8 @@ export interface FileUploadTarget {
   pageSlug: string | null;
   targetPageId: number | null;
   filename: string;
+  /** SHA-256 of the bytes about to be stored: a page may store the same bytes again where a copy still needs them. Without it they count as other bytes. */
+  hash?: string;
   /** True for untrusted/remote callers: suppresses other pages' slugs and source names in errors. */
   remote: boolean;
 }
@@ -148,6 +150,14 @@ export function storagePathExistsError(storagePath: string): OperationError {
   );
 }
 
+function keptCopyFileError(target: FileUploadTarget): OperationError {
+  return target.remote ? storagePathExistsError(target.storagePath) : opError(
+    'invalid_params',
+    `${target.storagePath} is still needed by the kept copy of a deleted page (gbrain pages kept), so nothing was uploaded.`,
+    'Upload under a different filename, or bring that page back first.',
+  );
+}
+
 export function storagePathConcurrentClaimError(storagePath: string, opts?: { bytesReplaced?: boolean }): OperationError {
   const detail = opts?.bytesReplaced
     ? `${storagePath} was claimed or soft-deleted by another operation while uploading, so the database row was not updated (storage bytes may have been replaced; run \`gbrain files verify\` to inspect).`
@@ -253,9 +263,36 @@ export function classifyFileUploadOwnership(row: FileUploadOwnerRow | null, targ
     : { kind: 'conflict', row, error: fileUploadOwnerConflictError(row, target) };
 }
 
+const KEPT_ROWS_READABLE_SQL = `SELECT has_table_privilege(t, 'SELECT') AND NOT row_security_active(t) AS readable FROM to_regclass('kept_page_rows') AS t WHERE t IS NOT NULL`;
+
+/** A login that can't see the copies gets a no for a page's file: overwriting it could lose the last one. A database from before the copies has none. */
+async function keptCopyNeeds(exec: RawExec, row: FileUploadOwnerRow, storagePath: string): Promise<boolean> {
+  const [table] = await exec.executeRaw<{ readable: boolean }>(KEPT_ROWS_READABLE_SQL);
+  if (!table?.readable) return table !== undefined && row.page_slug !== null;
+  return (await exec.executeRaw(`SELECT 1 FROM kept_page_rows WHERE tbl = 'files' AND data->>'storage_path' = $1 LIMIT 1`, [storagePath])).length > 0;
+}
+
+/** A kept copy needs the bytes at this path and they are not the ones about to be stored. A copy that was brought back no longer counts, unless that stopped halfway. */
+async function copyNeedsOtherBytes(exec: RawExec, target: FileUploadTarget): Promise<boolean> {
+  const [table] = await exec.executeRaw<{ readable: boolean }>(KEPT_ROWS_READABLE_SQL);
+  if (!table?.readable) return false;
+  return (await exec.executeRaw(`SELECT 1 FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE r.tbl = 'files' AND r.data->>'storage_path' = $1
+    AND regexp_replace(COALESCE(r.data->>'content_hash', ''), '^sha256:', '') <> $2 AND (k.restored_at IS NULL
+      OR EXISTS (SELECT 1 FROM pages h WHERE h.id = k.page_id AND h.source_id = k.source_id AND h.deleted_at = k.restored_at)) LIMIT 1`,
+    [target.storagePath, normalizeFileHash(target.hash ?? '')])).length > 0;
+}
+
 export async function inspectFileUploadOwnership(exec: RawExec, target: FileUploadTarget): Promise<FileUploadOwnership> {
   const row = await readFileUploadOwner(exec, target.storagePath);
-  return classifyFileUploadOwnership(row, target);
+  const owner = classifyFileUploadOwnership(row, target);
+  // Without a write owner the row outlives its erased page, and the owner's copy of that page still needs the stored file.
+  if (row && owner.kind === 'owned' && row.page_id === null && await keptCopyNeeds(exec, row, target.storagePath)) {
+    return { kind: 'conflict', row, error: storagePathExistsError(target.storagePath) };
+  }
+  if (row && owner.kind === 'owned' && row.page_id !== null && await copyNeedsOtherBytes(exec, target)) {
+    return { kind: 'conflict', row, error: keptCopyFileError(target) };
+  }
+  return owner;
 }
 
 export async function claimUnboundFileOwner(

@@ -54,6 +54,9 @@ import { getEmbeddingModel } from '../core/ai/gateway.ts';
 import { managedRootMarkerFor } from '../core/persistence/root-registry.ts';
 import { readManagedModeTyped } from '../core/persistence/ownership.ts';
 import { requestSignal } from '../core/request-signal.ts';
+import { settledWrite } from '../core/settled-transaction.ts';
+import { lostConnectionImport } from './import-lost-connection.ts';
+import { getCode } from '../core/retry-matcher.ts';
 import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { duplicateOriginImportRefusal, importSourceRefusal, incompleteExportRefusal, ownedFolderImportRefusal } from './import-source-refusal.ts';
@@ -294,6 +297,8 @@ export async function runImport(
     heldPaths?: Pick<ReadonlySet<string>, 'has'>;
     /** #5988: each file's outcome (a throw arrives as `{ status: 'error', error }`); `'held'` = the caller held it, not a failure. */
     onFileResult?: ImportFileResultCallback;
+    /** Called for a file whose save has no known result although it may have been paid for: a job must not run it again by itself. */
+    onOutcomeUnknown?: (message: string) => void;
     /**
      * #753/#774: glob patterns to exclude from the import (same semantics as
      * `isSyncable`'s `exclude` — matched against the dir-relative path).
@@ -700,6 +705,8 @@ export async function runImport(
   let recoveredFrontmatter = 0;
   const resealed = { pages: 0, pendingChunks: 0, pendingChars: 0 };
   const importedSlugs: string[] = [];
+  const unchangedSlugs: string[] = [];
+  const throughLostConnection = lostConnectionImport();
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
   const failures: Array<{ path: string; error: string }> = [...unreadable.failures]; // Bug 9
@@ -756,12 +763,12 @@ export async function runImport(
       // multimodal is enabled. The walker (collectMarkdownFiles) only picks
       // up images when GBRAIN_EMBEDDING_MULTIMODAL=true so this branch is
       // unreachable when the gate is off; defense-in-depth check anyway.
-      if (settled?.status === 'rejected') throw settled.reason;
-      const result = settled ? settled.value : company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, ...(!singleFile ? { isDirectoryImport: true } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
+      const importOnce = async () => company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, ...(!singleFile ? { isDirectoryImport: true } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
         ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder })
         : isImageFilePath(relativePath) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId })
         : await importFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, bodyPolicy, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) }));
+      const result = await throughLostConnection(eng, settled, importOnce, noEmbed && isMarkdownFilePath(filePath));
       // An import that landed while cancellation arrived is still complete.
       // Account for it before stopping, so resume never loses a successful path.
       noteTypeWarning((result as { type_warning?: Parameters<typeof noteTypeWarning>[0] }).type_warning); fenceTally.note(importRelPath, result);
@@ -804,6 +811,7 @@ export async function runImport(
         } else {
           // 'unchanged' or no-error skip: content_hash matched a prior
           // successful import, so this file IS done for checkpoint purposes.
+          if (result.slug) unchangedSlugs.push(result.slug);
           completed.add(relativePath);
           succeededPaths.push(importRelPath); // #3839
         }
@@ -829,6 +837,7 @@ export async function runImport(
         }
         errors++;
         skipped++;
+        if (getCode(e) === 'write_outcome_unknown') opts.onOutcomeUnknown?.(msg);
         failures.push({ path: importRelPath, error: msg });
       }
     }
@@ -1033,13 +1042,13 @@ export async function runImport(
   // pre-fix this field always read 'default' regardless of where
   // resolveSourceWithTier actually routed the run).
   if (shouldLogIngest({ imported, errors, chunksCreated }, logNoop)) {
-    await engine.logIngest({
+    await settledWrite(engine, eng => eng.logIngest({
       source_type: 'directory',
       source_ref: dir,
       source_id: sourceId ?? 'default',
       pages_updated: importedSlugs,
       summary: `Imported ${imported} pages, ${skipped} skipped, ${chunksCreated} chunks`,
-    });
+    }));
   }
 
   throwIfInterrupted();
@@ -1195,7 +1204,7 @@ export async function runImport(
     }
   }
 
-  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, noExtract: opts.noExtract, company: Boolean(company), signal });
+  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, unchangedSlugs, noExtract: opts.noExtract, company: Boolean(company), signal });
   throwIfInterrupted();
   // Only a fully completed run removes resume state, including async metadata.
   if (errors === 0 && !company) clearCheckpoint(checkpointPath);

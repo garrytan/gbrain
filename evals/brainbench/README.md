@@ -95,9 +95,7 @@ teambrain-only page, and a default-only leak canary, replayed with
 
 1. Conform to `schema/fixture.schema.json` + `schema/gold.schema.json`
    (`bun test test/brainbench-fixtures.test.ts` validates the corpus).
-2. **String privacy:** placeholder/synthetic names only; dates within
-   2024–2026; `$X` instead of real amounts (`scripts/check-synthetic-corpus-privacy.sh`
-   enforces in `bun run verify`).
+2. **String privacy:** made-up names only. Made-up amounts and dates are fine.
 3. **Scenario privacy:** invent scenarios whole-cloth. Do NOT anonymize a real
    situation — no real deal shapes, amount patterns, timeline mirrors, or
    recognizable fund behavior. If someone in your network could recognize the

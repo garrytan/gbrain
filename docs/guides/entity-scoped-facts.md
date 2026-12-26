@@ -51,6 +51,23 @@ page by slug, title or alias. Add `question` to rank within the client's facts
 (`gbrain recall --entity companies/client-a-example --question "annual price"`
 returns the $5,000 row alone).
 
+## Names that look alike
+
+A fact stays with the name you save it for. `dana-example.md` is a file and
+"Dana Example, MD" is a person; `C`, `C++` and `C#` are three names. Each keeps
+its own facts, also when a page for one of them is added later.
+
+When `remember` can't tell which page a name means, it saves nothing, lists the
+pages and shows the `entity` value for each. A page outside the entity folders
+is written with a leading slash: `--entity /guide-md`.
+
+A name with a folder in front is a page address: `projects/C++` means the page
+`projects/c`.
+
+Facts saved before this rule keep the key they had. `gbrain recall "C++"` finds
+the old facts saved for `C++`, and also those saved for `C`, because both were
+stored under `c`. Save new facts and they stay apart.
+
 ## When no client is named
 
 `recall {question}` with no entity ranks every fact the caller can read. Today
@@ -138,8 +155,18 @@ notice whose step is `ask_user`: tell the user the fact is saved in the
 database only and ask whether to create a page for the entity (its
 `user_message` says this); if they agree, its fix is the `put_page` call that
 creates the page. Once the page exists,
-the next maintenance cycle (`gbrain dream`) can move the facts saved for that
-entity into the page's Facts table and its file. On a source whose pages are
+the next maintenance cycle (`gbrain dream`) writes the facts saved under its
+slug into the page's Facts table and its file. Facts saved under a bare name
+stay where they are, because the page may be about someone else of that name:
+recall still finds them, `gbrain doctor` counts them, and
+`gbrain repair facts-rehome` lists them with the page each may be about and
+moves them once the user agrees. An old slug that only one page ever had names
+that page, so a fact saved under it is filed there. If another page has had the
+slug too, the slug names the page that holds it now, if any, and a fact that may
+be about either is written to neither; the repair lists it as `old_slug_reused`
+([repair runbook](../reference/repair-runbook.md#facts-rehome)). When a bare
+name was a page's name before a rename, the notice names that page and asks
+whether the fact is about it. On a source whose pages are
 canonical in Git (`canonical: git`), the fact is not left in the database
 alone: it is committed to Git as a row of `memory/unattributed` whose `entity`
 column names the entity, before the reply returns. The reply then names

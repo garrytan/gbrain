@@ -15,10 +15,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { attendanceNameKey, parseAttendanceEntry } from '../src/core/attendance-extraction.ts';
-import { PERSON_KEYS_INDEX, PERSON_LOOKUP_INDEXED_SQL, PERSON_LOOKUP_SCAN_SQL } from '../src/core/attendance-lookup.ts';
+import { PERSON_KEYS_FUNCTION_SQL, PERSON_KEYS_INDEX, PERSON_KEYS_INDEX_SQL, PERSON_LOOKUP_INDEXED_SQL, PERSON_LOOKUP_SCAN_SQL } from '../src/core/attendance-lookup.ts';
 import { makeResolver } from '../src/core/link-extraction.ts';
+import { runMigrations } from '../src/core/migrate.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { v361 } from '../src/core/schema-migrations/v361-pages-person-keys-index.ts';
+import { v363 } from '../src/core/schema-migrations/v363-pages-person-keys-index.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -166,19 +167,34 @@ for (const kind of testBackends()) {
       expect((await resolve(engine, 'team-a', 'Alias Number 4999')).slug).toBe('shape/many');
     }, 60_000);
 
-    test('a brain whose index is missing or unfinished finds the same people by the full scan', async () => {
+    test('an existing brain links the same people, and never one of two with the same name, before, during and after the upgrade', async () => {
       const { engine } = upgrading;
-      await engine.executeRaw(`INSERT INTO pages(slug, type, title) VALUES ('people/jose', 'person', 'José Example')`);
-      if (kind === 'postgres') {
-        await engine.executeRaw(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass($1)`, [PERSON_KEYS_INDEX]);
-        expect(await resolve(engine, 'default', 'Jose Example')).toMatchObject({ slug: 'people/jose', statement: { sql: PERSON_LOOKUP_SCAN_SQL } });
-      }
+      await engine.executeRaw(`INSERT INTO pages(slug, type, title, frontmatter) VALUES ('people/jose', 'person', 'José Example', '{}'),
+        ('people/renee-1', 'person', 'Renée Example', '{"email": "renee@acme-example.com"}'), ('people/renee-2', 'person', 'RENEE  Example', '{"email": "renee@widget-co.example"}')`);
+      const findsWith = async (sql: string) => {
+        for (const [name, slug] of [['Jose Example', 'people/jose'], ['Renee Example', null], ['Renée', null], ['Renee <renee@widget-co.example>', 'people/renee-2']] as const) {
+          expect([name, await resolve(engine, 'default', name)]).toMatchObject([name, { slug, statement: { sql } }]);
+        }
+      };
+      const invalidate = () => engine.executeRaw(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass($1)`, [PERSON_KEYS_INDEX]);
+      // As the version before left it.
       await engine.executeRaw(`DROP INDEX ${PERSON_KEYS_INDEX}`);
       await engine.executeRaw('DROP FUNCTION gbrain_person_keys');
-      expect(await resolve(engine, 'default', 'Jose Example')).toMatchObject({ slug: 'people/jose', statement: { sql: PERSON_LOOKUP_SCAN_SQL } });
+      await engine.setConfig('version', String(v363.version - 1));
+      await findsWith(PERSON_LOOKUP_SCAN_SQL);
+      // The function is there and the index is not, then still building or left behind by a failed build.
+      await engine.executeRaw(PERSON_KEYS_FUNCTION_SQL);
+      await findsWith(PERSON_LOOKUP_SCAN_SQL);
+      if (kind === 'postgres') {
+        await engine.executeRaw(PERSON_KEYS_INDEX_SQL);
+        await invalidate();
+        await findsWith(PERSON_LOOKUP_SCAN_SQL);
+      }
       // The upgrade builds it, and the running process uses it from then on.
-      await v361.handler!(engine);
-      expect(await resolve(engine, 'default', 'Jose Example')).toMatchObject({ slug: 'people/jose', statement: { sql: PERSON_LOOKUP_INDEXED_SQL } });
+      await runMigrations(engine);
+      const [index] = await engine.executeRaw<{ valid: boolean }>('SELECT indisvalid AS valid FROM pg_index WHERE indexrelid = to_regclass($1)', [PERSON_KEYS_INDEX]);
+      expect(index?.valid).toBe(true);
+      await findsWith(PERSON_LOOKUP_INDEXED_SQL);
     }, 180_000);
   });
 }

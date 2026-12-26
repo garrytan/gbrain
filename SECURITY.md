@@ -1,5 +1,7 @@
 # Security
 
+What counts as a security problem in GBrain, and what never does: [docs/SECURITY.md](docs/SECURITY.md). Read it before you report.
+
 ## Reporting Vulnerabilities
 
 If you discover a security issue in GBrain, please report it privately by opening

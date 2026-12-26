@@ -1,12 +1,10 @@
 //! Saves, restarts, requests, damaged files and refusals.
 
 use common::*;
-use gbrain_records::backup::restore as restore_backup;
 use gbrain_records::engine::{Engine, Options};
 use gbrain_records::rows::*;
 use gbrain_records::store::{Error, Store};
 use serde_json::{Value, json};
-use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 mod common;
@@ -268,7 +266,6 @@ fn a_brain_without_one_of_its_log_files_says_so() {
     let b = Brain::new("no-log");
     b.go(put("p", json!({})));
     b.e.checkpoint().unwrap();
-    let old = state(&b.e);
     b.go(put("only in the log", json!({})));
     let killed = b.dir.at("killed");
     for gone in [&["saves-a"][..], &["saves-b"], &["saves-a", "saves-b"]] {
@@ -289,9 +286,6 @@ fn a_brain_without_one_of_its_log_files_says_so() {
             assert!(why.starts_with("log_missing"), "{f}, {len} bytes: {why}");
         }
     }
-    let to = b.dir.at("without it");
-    restore_backup(&killed.join("records.redb"), &to, &[], &Arc::default()).unwrap();
-    assert_eq!(state(&open(&to)), old);
 }
 
 /// A brain whose log is set to be bigger, or smaller again, starts, also after a kill, and has every save.

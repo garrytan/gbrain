@@ -241,11 +241,14 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
 export async function pageTrustForRead(ctx: Pick<OperationContext, 'engine' | 'auth'>, page: Pick<Page, 'id'> & { created_at?: Date | string }, minTrust: unknown):
   Promise<{ trust: TrustFields; eligibility: ReadEligibility } | null> {
   const eligibility = await resolveReadEligibility(ctx, { minTrust });
-  const trust = (await loadPageTrust(ctx.engine, [{ page_id: page.id, slug: '' }]).catch(() => null))?.byId.get(page.id)
-    ?? { trust_tier: 'unknown' as const, origin: 'unrecorded' };
-  if (eligibility.floor && !admitsTrust(trust.trust_tier, eligibility.floor)) return null;
-  const [hidden] = await ctx.engine.executeRaw<{ n: number }>(
+  // #12456: both reads take the page id alone, so they go out together; the trust floor still refuses first.
+  const loading = loadPageTrust(ctx.engine, [{ page_id: page.id, slug: '' }]).catch(() => null);
+  const hiding = ctx.engine.executeRaw<{ n: number }>(
     `SELECT count(*)::int AS n FROM pages p WHERE p.id = $1 AND NOT ${rederiveHiddenSql('pages', 'p')}`, [page.id]);
+  hiding.catch(() => {}); // silent-read-ok: only marks a refusal by the trust floor as handled; `await hiding` below still throws
+  const trust = (await loading)?.byId.get(page.id) ?? { trust_tier: 'unknown' as const, origin: 'unrecorded' };
+  if (eligibility.floor && !admitsTrust(trust.trust_tier, eligibility.floor)) return null;
+  const [hidden] = await hiding;
   if (Number(hidden?.n) > 0) return null;
   return { trust: trust.trust_tier === 'external_untrusted' && !trust.guest ? { ...trust, from_outside: outsidePageNote(trust.origin, page.created_at) } : trust, eligibility };
 }

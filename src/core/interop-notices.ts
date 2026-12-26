@@ -7,7 +7,7 @@
  * `ctx.emitNotice` (ops) or dispatch's notice list (MCP). Notices interpolate
  * ids and closed-vocabulary stage names only, never page text.
  */
-import { cliRenderContext, renderNotice, type Action, type Notice } from './agent-output.ts';
+import { cliRenderContext, commandOnThisBrain, renderNotice, type Action, type Notice } from './agent-output.ts';
 import { renderCliNotices } from './agent-markers.ts';
 import { isHumanTerminal } from './interaction.ts';
 import type { GBrainConfig } from './config.ts';
@@ -65,6 +65,8 @@ export const DEGRADED_STAGE_GUIDANCE: Readonly<Record<RecallStage, StageGuidance
   fact_observed_date_unavailable: { why: 'when saved facts were said could not be read, so their date headers show observed unknown; that is not evidence the date is unknown', fix: 'doctor' },
   contested_unavailable: { why: 'whether saved facts are disputed by another saved fact could not be checked, so no fact row carries a contested label; that is not evidence none is disputed', fix: 'doctor' },
   facts_history_unavailable: { why: 'the saved values or dated facts a history question asks about for the named entity could not be read, so the facts block may be missing some; that is not evidence the brain has none', fix: 'doctor' },
+  steps_failed: { why: 'following links, names and dates between notes failed, so these are plain search results and an answer spread over several notes can be missing', fix: null },
+  steps_incomplete: { why: 'following links, names and dates between notes hit a limit, so part of an answer spread over several notes can be missing', fix: null },
   deadline: { why: 'the pack hit its time limit and is partial', fix: null },
   server_budget: { why: 'the server ran out of time budget for this pack', fix: null },
   no_query_terms: { why: 'the question has no searchable words and semantic search did not run, so no saved fact could be ranked against it', fix: 'embeddings' },
@@ -78,7 +80,7 @@ export const DEGRADED_STAGE_GUIDANCE: Readonly<Record<RecallStage, StageGuidance
  * Every other recall stage is transient and rides each affected call.
  */
 const CONFIGURATION_PERSISTENT_STAGES: ReadonlySet<string> = new Set([
-  'embed_unavailable:embedding_disabled', 'embed_unavailable:no_provider', 'keyword_only_no_embedding_provider:',
+  'embed_unavailable:embedding_disabled', 'embed_unavailable:no_provider', 'embed_unavailable:paid_calls_off', 'keyword_only_no_embedding_provider:',
 ]);
 
 const NOT_ABSENCE = 'Treat a thin or empty result as "not found with a degraded search", never as "the brain has nothing on this".';
@@ -383,7 +385,7 @@ export function crossEntityDuplicateNotice(opts: {
 
 /** Local CLI remember with visibility private: recall-only, never pushed into agent sessions (#6606). */
 export function privateFactNotice(factId?: string | number): Notice {
-  const forget = factId !== undefined ? ` (then \`gbrain forget ${factId}\` drops the private copy; replaces cannot change visibility)` : '';
+  const forget = factId !== undefined ? ` (then \`${commandOnThisBrain('forget', String(factId))}\` drops the private copy; replaces cannot change visibility)` : '';
   return {
     code: 'private_fact_not_pushed',
     kind: 'info',
@@ -421,13 +423,25 @@ export function profilePrivateHiddenNotice(hidden?: number): Notice {
  * per session. GST-2492: a fact held in Git (on memory/unattributed) needs nothing, so the notice only says where it is
  * and when it moves; a fact in the database alone needs the user's word, so the step asks before creating the page.
  */
-export function entityPageMissingNotice(sourceId: string, entitySlug: string, held?: { slug: string; committed: boolean }): Notice {
+export function entityPageMissingNotice(sourceId: string, entitySlug: string, held?: { slug: string; committed: boolean }, formerly?: string | null): Notice {
   const base = { code: 'entity_page_missing', kind: 'info' as const, dedupe_key: `${sourceId}\0${entitySlug}` };
   if (held) return { ...base,
-    why: `${held.committed ? 'Saved and committed to Git' : 'Saved in the database only, as its folder keeps its pages out of Git'}; held on ${held.slug} until ${entitySlug} has a page. Say that when you report the save. Nothing needs to run: once the page exists, the next maintenance cycle (gbrain dream) moves the fact into the page's Facts table${held.committed ? ', in its file' : ''}.` };
+    why: `${held.committed ? 'Saved and committed to Git' : 'Saved in the database only, as its folder keeps its pages out of Git'}; held on ${held.slug} until ${entitySlug} has a page. Say that when you report the save. Nothing needs to run: once the page exists, the next maintenance cycle (gbrain dream) moves the fact into the page's Facts table${held.committed ? ', in its file' : ''}.${formerly ? ` ${formerly} had this name before it was renamed: ask the user whether the fact is about that page, and if so save it again with entity ${formerly}; this copy can stay.` : ''}` };
+  if (formerly) return { ...base,
+    why: `No page in source ${sourceId} is named ${entitySlug} now, so the fact is stored in the database only: recall returns it under ${entitySlug}, but it is on no page and in no file in Git. ${formerly} had this name before it was renamed. gbrain does not decide whether the fact is about that page; say that when you report the save, and ask the user.`,
+    user_message: `The fact is saved, but it is not filed on a page: no page is named ${entitySlug} now. ${formerly} had that name before it was renamed. Is the fact about ${formerly}?`,
+    fix: {
+      ask_user: true,
+      argv: ['gbrain', 'remember', '<fact>', '--entity', formerly],
+      mcp: { tool: 'remember', arguments: { fact: '<fact>', entity: formerly } },
+      inputs: [{ name: 'fact', how: 'The same fact text you just saved.' }],
+      consent: [], actor: 'agent', requires_exclusive: false,
+      why: `Saves the fact on ${formerly}. Run it only after the user says the fact is about that page. The first copy can stay: it is in no file.`,
+      verify: { argv: ['gbrain', 'get', formerly], mcp: { tool: 'get_page', arguments: { slug: formerly } } },
+    } };
   const userMessage = `The fact is saved in the database only: ${entitySlug} has no page, so it is in no file in Git. Should I create a page for ${entitySlug}?`;
   return { ...base,
-    why: `Entity ${entitySlug} has no page in source ${sourceId}, so a fact saved for it is stored in the database only: recall returns it, but it is on no page and in no file in Git. Say that when you report the save, and ask the user whether to create the page; once it exists, the next maintenance cycle (gbrain dream) can move the facts saved for ${entitySlug} into the page's Facts table, in its file.`,
+    why: `Entity ${entitySlug} has no page in source ${sourceId}, so a fact saved for it is stored in the database only: recall returns it, but it is on no page and in no file in Git. Say that when you report the save, and ask the user whether to create the page; once it exists, gbrain doctor lists the facts saved for ${entitySlug} that are not on it, and gbrain repair facts-rehome moves them there after the user agrees.`,
     user_message: userMessage,
     fix: {
       ask_user: true,

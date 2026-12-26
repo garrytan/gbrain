@@ -174,6 +174,13 @@ openclaw target writes the file only — nothing auto-loads
 `.gbrain/compiled-context.md` yet; reference it from a workspace file your
 engine already loads.
 
+With `--include-core` or `--include-rules`, every target writes only to a file
+git leaves alone; otherwise the command exits 2 and leaves the file as it is.
+The files `claude-code`, `openclaw` and `hermes` write in full are added to the
+repository's local `.git/info/exclude` when nothing ignores them yet, and the
+command says so. `codex` never hides your `AGENTS.md` from git: it adds core
+memory only if you ignore that file yourself.
+
 ### Withdrawal and purge tracking
 
 Every file written by `gbrain compile-context` (core or non-core) is recorded

@@ -84,7 +84,9 @@ const installationRegistration = new WeakMap<object, Promise<string>>();
  * stale-atom retirement) whose rows carry the maintenance principal. A managed
  * brain's guard still refuses these writes: this sets no coordinator capability.
  */
-export async function maintenanceTransaction<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T>, trust?: WriteTrust): Promise<T> {
+export async function maintenanceTransaction<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T>, trust?: WriteTrust,
+  /** How the transaction runs; a caller whose rows were paid for passes one that settles a lost connection. */
+  run: (write: (tx: BrainEngine) => Promise<T>) => Promise<T> = write => engine.transaction(write)): Promise<T> {
   const attribution = await maintenanceAttribution(engine);
-  return engine.transaction(tx => withWriteAttribution(tx, trust ? { ...attribution, trust } : attribution, () => fn(tx)));
+  return run(tx => withWriteAttribution(tx, trust ? { ...attribution, trust } : attribution, () => fn(tx)));
 }

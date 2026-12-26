@@ -1,14 +1,11 @@
 # Releasing & contributing (gbrain)
 
-The full release + contributor process. CLAUDE.md keeps the ship-critical IRON RULES
-inline (the Version-locations table, branch=workspace, post-ship `/document-release`,
-the Privacy + Responsible-disclosure rules, PR-title-version-first, never-hand-roll-ship)
-and points here for everything else. **Before any ship, read this in full. Use `/ship` —
-never hand-roll a release.**
+The full release + contributor process. [AGENTS.md](../AGENTS.md#land-a-change) says how an
+ordinary change lands. **For a release, read this in full and use `/ship` — never hand-roll a release.**
 
 ## Pre-ship requirements
 
-Before shipping (/ship) or reviewing (/review), always run the full test suite.
+Before a release (/ship) or reviewing (/review), always run the full test suite.
 Two equivalent paths:
 
 **Path A — local CI gate (recommended, v0.23.1+):**
@@ -119,7 +116,8 @@ re-check, and a "Next step for the agent" block plus a JSON block.
   (`-f dry_run=true`) or apply the issue update.
 - **Dependency advisories:** pull requests block on `bun audit` only when they change
   `bun.lock`, `admin/bun.lock`, `patches/` or a package.json dependency field, or
-  carry the `dependency-audit` label; pushes and the nightly run always block, so a
+  carry the `dependency-audit` label. A `release/*` pull request always blocks, on
+  `bun audit` and on the OSV scan. Pushes and the nightly run always block, so a
   new upstream advisory shows up as one red nightly instead of every open PR.
 
 ## Master-red issues
@@ -204,7 +202,7 @@ reader of the log should see.
 **The release PR.** The merge lane runs `gstack-release-stamp open`. On a
 fresh worktree of `origin/master` it sets VERSION to master's PATCH + 1,
 runs `bun scripts/release-restamp.ts --stamp-only <version>` (every required row
-of the CLAUDE.md "Version locations" table plus the plugin, variant and
+of the ["Version locations"](#version-locations) table plus the plugin, variant and
 template stamp lines; no fetch, no merge, no commit) and
 `bun scripts/build-behavior-changes.ts`, which dates each pending
 `behavior-changes.d` marker with the new version, in the order the fold
@@ -263,6 +261,28 @@ one array in `src/core/behavior-change-notice.ts`, which also raised that
 file's line in `scripts/module-size-limits.tsv`; those two lines were the
 second-largest source of master conflicts after the stamps. Rows in their
 own files, which the release never edits or deletes, touch neither line.
+
+## Version locations
+
+`VERSION` is the single source of truth. Only the release PR writes these; its
+title and version-bump commits read `vMAJOR.MINOR.PATCH.MICRO <type>(<scope>): <summary> (#ref)`.
+
+**Version format is mandatory: `MAJOR.MINOR.PATCH.MICRO`** (four numeric segments, no leading `v`). Historical 3-segment versions in `git log` and migration filenames (`skills/migrations/v0.21.0.md`, `src/commands/migrations/v0_21_0.ts`, migration tests) stay historical. Conflict recovery: [version-recovery.md](contributing/version-recovery.md).
+
+**Required (every release must update every row):**
+
+| File | Format / notes |
+|---|---|
+| `VERSION` | Single source of truth: bare `MAJOR.MINOR.PATCH.MICRO` (no leading `v`). |
+| `package.json` | `"version": "X.Y.Z.W"` — cross-checked against `VERSION` by CI. |
+| `CHANGELOG.md` | `## [X.Y.Z.W] - YYYY-MM-DD` header + upgrade block. |
+| `TODOS.md` | Inline `vX.Y.Z.W` refs only when filing new follow-up entries. |
+| `openclaw.plugin.json` | `"version": "X.Y.Z.W"` (`test/openclaw-plugin-manifest.test.ts`). |
+| `.codex-plugin/plugin.json` + `.claude-plugin/plugin.json` | `"version": "X.Y.Z.W"` (`test/codex-plugin-manifest.test.ts`). |
+| `BOOTSTRAP_FOR_AGENTS.md` | `<!-- gbrain-runbook-stamp: X.Y.Z.W -->` (`scripts/check-bootstrap-tag.sh`). |
+| `templates/bootstrap/template-repo/` | Regenerate via `bun run scripts/generate-template-repo.ts --out templates/bootstrap/template-repo` (`scripts/check-bootstrap-templates.sh`). |
+
+**Auto-derived (refresh with their generators):** `plugin/` + `plugin-variants/` (`scripts/check-plugin-tree.sh`), `plugins/gbrain-context-engine/` (`bun run build:openclaw-plugin`), `bun.lock` (`bun install`), and `llms.txt` / `llms-full.txt` (`bun run build:llms`).
 
 ## CHANGELOG + VERSION are branch-scoped
 
@@ -340,7 +360,7 @@ and the commit it would make, and changes nothing.
    `bun.lock`) resolve mechanically; any other conflict stops with the file
    list.
 4. Sets VERSION to master's `MAJOR.MINOR.(PATCH+1).0` and rewrites every
-   required row of the CLAUDE.md "Version locations" table: VERSION,
+   required row of the ["Version locations"](#version-locations) table: VERSION,
    `package.json`, the three plugin manifests, the BOOTSTRAP runbook stamp,
    the CHANGELOG entry (re-stamped on top of master's entries with today's
    date), branch-added TODOS lines naming the old version, and every
@@ -1072,6 +1092,25 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   the client merges is safe: older clients never read the record. A record
   that already names the current stable makes the run a no-op refusal.
   Every later promotion, manual or scheduled, writes the record itself.
+
+- **Workflow files.** The run pushes `stable` with GitHub's own token. For every
+  file in `.github/workflows/` that differs between the release and master,
+  GitHub looks something up, and it refuses the push after about 5 seconds with
+  "Unable to determine if workflow can be created or updated due to timeout".
+  Measured on December 25, 2026, with pushes like a promotion's: up to 4
+  differing files worked every time, 5 worked 2 of 8 times, and 7 or more never
+  worked. The run logs the number before it pushes, tries again up to twice
+  after exactly this refusal, and changes nothing if it stays refused. So while
+  a published release waits for stable, merge a workflow change only if at most
+  4 files differ afterwards:
+
+  ```sh
+  git fetch origin master --tags
+  git diff --name-only v<version> origin/master -- .github/workflows
+  ```
+
+  Past that, promote the next release instead. A rollback has the same limit,
+  so an old release with many differing files cannot become stable again this way.
 
 <a id="daily-stable-check"></a>
 ### Daily stable check

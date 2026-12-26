@@ -26,7 +26,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
-import { claudeUserMemoryPath, codexAgentsOverridePath, codexGlobalAgentsPath, opencodeConfigDir } from '../bootstrap/host-specs.ts';
+import { claudePluginProvidesName, claudeUserMemoryPath, claudeUserSettingsPath, codexAgentsOverridePath, codexGlobalAgentsPath, opencodeConfigDir } from '../bootstrap/host-specs.ts';
 import { configDir } from '../config.ts';
 import { probeBlock, removeBlock, spliceBlock, unreadableFileRefusal, type BlockMarkers } from '../managed-block.ts';
 import { ensureGitExcluded } from '../context/compiled-core.ts';
@@ -50,6 +50,15 @@ export function isBrainFirstHarness(v: string | undefined): v is BrainFirstHarne
 
 /** How the agent reaches the brain, which decides the tool names the block uses. */
 export type BrainFirstAccess = { kind: 'mcp'; server: string; surface?: McpSurface; serves?: 'several' } | { kind: 'cli'; launcher: string };
+
+/**
+ * The access the agent has now. Claude Code's gbrain plugin lists only the memory verbs, correct and
+ * request_tools, so a block written for a wider surface names tools the agent cannot call until it loads them.
+ */
+export function servedAccess(harness: string, access: BrainFirstAccess): BrainFirstAccess {
+  if (harness !== 'claude-code' || access.kind !== 'mcp' || access.server !== 'gbrain' || access.surface === 'verbs') return access;
+  return claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') ? { ...access, surface: 'verbs' } : access;
+}
 
 /** GST-363: on a brain that serves several people the connection is bound to the person asking, so the agent does no scoping of its own. */
 export const SERVES_SEVERAL_LINE = 'This connection reads only what the person asking may read.';
@@ -132,7 +141,7 @@ export function brainFirstTurnRule(harness: string, cwd: string = process.cwd())
   const userDeclined = entries.some((e) => !isProjectSurface(e.harness, e.path) && e.status === 'declined');
   const installed = entries.filter((e) => e.status === 'installed' && (isProjectSurface(e.harness, e.path) ? isInside(cwd, projectRootOf(e.harness, e.path)) : !userDeclined))
     .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1))[0];
-  return installed ? renderBrainFirstTurnRule(installed.access) : null;
+  return installed ? renderBrainFirstTurnRule(servedAccess(harness, installed.access)) : null;
 }
 
 /** A block written into one project (Claude Code's CLAUDE.local.md, a Cursor rule), not a user-global file. */
@@ -519,7 +528,8 @@ function otherInstalledBlocks(target: { harness: string; path: string; project?:
 }
 
 function syncBrainFirstLocked(opts: { target: BrainFirstTarget; access: BrainFirstAccess; decision: BrainFirstDecision; writer: string; dryRun: boolean }): BrainFirstOutcome {
-  const { target, access, decision } = opts;
+  const { target, decision } = opts;
+  const access = servedAccess(target.harness, opts.access);
   const body = renderBrainFirstBlock(target.harness, access);
   const before = inspectBrainFirst(target.path, body);
   const out = (action: BrainFirstOutcome['action'], detail: string): BrainFirstOutcome =>

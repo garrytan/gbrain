@@ -49,6 +49,15 @@ its source. Any other claim that disagrees with your notes is given after what
 your notes say, with its source and date, as unconfirmed. They are labels, not
 filters: your agent decides what to do with a claim.
 
+A guess never replaces what you said. When your agent saves its own conclusion
+(`inferred`) or a tool's text (`tool_output`) that says something else than a
+note of yours, both stay current and are marked as disagreeing, and the agent
+is told so in the reply. The same goes for a save that doesn't say where it
+came from, unless it names the note it replaces, and for older notes that carry
+no origin, since many of them are your words. Your own correction
+(`user_said`) replaces the old value at once, and ends any guess that stood
+beside it. Two guesses about the same thing replace each other as before.
+
 Nothing ever becomes "confirmed by you" without you typing a confirmation
 token at a terminal on the brain host. `--yes` never confirms.
 

@@ -50,7 +50,7 @@ export interface BatchItemResult {
 
 /** Runs a remember batch through the single-item handler. */
 export async function runRememberBatch(ctx: OperationContext, p: Record<string, unknown>, single: Handler,
-  verbError: (code: string, message: string, suggestion: string) => Error): Promise<Record<string, unknown>> {
+  verbError: (code: string, message: string, suggestion: string) => Error, waitLeft?: () => number): Promise<Record<string, unknown>> {
   const items = p.items;
   if (!Array.isArray(items) || items.length < 1 || items.length > REMEMBER_BATCH_MAX) {
     throw verbError('invalid_params', `items must be an array of 1 to ${REMEMBER_BATCH_MAX} facts.`,
@@ -102,7 +102,7 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
   await withRefreshFenceBudget(async () => { for (const [index, item] of normalized.entries()) {
     const child = childRequestId(rootId, index);
     try {
-      const out = await single(ctx, { ...item, request_id: child }) as Record<string, unknown>;
+      const out = await single(ctx, { ...item, request_id: child, ...(waitLeft ? { wait_ms: Math.floor(waitLeft()) } : {}) }) as Record<string, unknown>;
       // Compact per-item receipt: a batch lands in the agent's context, so it carries what the agent acts on, not the full single-fact envelope.
       if (typeof out?.hint === 'string') hints.add(out.hint);
       results.push({
@@ -131,7 +131,7 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
       failures.push({ index, error: e });
       results.push({ index, request_id: child, status: 'failed', error: { code: e.code, message: e.message, ...(e.canonical ? { canonical: e.canonical } : {}), ...(e.retryable !== undefined ? { retryable: e.retryable } : {}), ...(e.writeError ? { write_error: e.writeError } : {}), ...(e.detail ? { detail: e.detail } : {}), ...(e.suggestion ? { suggestion: e.suggestion } : {}), ...(e.withdrawn ? { withdrawn: e.withdrawn } : {}) } });
     }
-  } });
+  } }, waitLeft);
   const failed = results.filter(r => r.status === 'failed').length;
   const pending = results.filter(r => r.status === 'pending').length;
   // GST-1387: a batch that saved nothing is a refusal on every surface (CLI exit non-zero, MCP isError), never a success

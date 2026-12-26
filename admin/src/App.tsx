@@ -5,24 +5,27 @@ import { AgentsPage } from './pages/Agents';
 import { RequestLogPage } from './pages/RequestLog';
 import { CalibrationPage } from './pages/Calibration';
 import { JobsWatchPage } from './pages/JobsWatch';
+import { CredentialsPage } from './pages/Credentials';
 import { OAuthConsentPage } from './pages/OAuthConsent';
 import { pendingOAuthRequest } from './lib/oauth-request';
-import { api } from './api';
+import { api, ApiError, pageBeforeLogin } from './api';
 
-type Page = 'login' | 'dashboard' | 'agents' | 'log' | 'calibration' | 'jobs' | 'oauth-consent';
+type Page = 'login' | 'dashboard' | 'agents' | 'credentials' | 'log' | 'calibration' | 'jobs' | 'oauth-consent';
 
 const NAV: [Page, string][] = [
   ['dashboard', 'Dashboard'],
   ['agents', 'Agents'],
+  ['credentials', 'Credentials'],
   ['log', 'Request Log'],
   ['calibration', 'Calibration'],
   ['jobs', 'Jobs Watch'],
 ];
 
 function getPage(): Page {
-  const hash = window.location.hash.replace('#', '') || 'dashboard';
+  const hash = window.location.hash.replace('#', '').split('?')[0] || 'dashboard';
+  if (hash === 'keys') return 'credentials'; // the page's name in links from before
   if (pendingOAuthRequest() && hash === 'dashboard') return 'oauth-consent';
-  if (['login', 'dashboard', 'agents', 'log', 'calibration', 'jobs', 'oauth-consent'].includes(hash)) return hash as Page;
+  if (['login', 'dashboard', 'agents', 'credentials', 'log', 'calibration', 'jobs', 'oauth-consent'].includes(hash)) return hash as Page;
   return 'dashboard';
 }
 
@@ -49,8 +52,17 @@ export function App() {
   };
 
   if (page === 'login') {
-    return <LoginPage onLogin={() => navigate(pendingOAuthRequest() ? 'oauth-consent' : 'dashboard')} />;
+    return <LoginPage onLogin={() => { const back = pageBeforeLogin(); if (back) window.location.hash = back; else navigate(pendingOAuthRequest() ? 'oauth-consent' : 'dashboard'); }} />;
   }
+
+  const handleLogOut = async () => {
+    try { await api.signOut(); }
+    catch (cause) { // a sign-in the server no longer knows is over already
+      if (!(cause instanceof ApiError && cause.status === 401)) { alert('You are still signed in, because GBrain did not answer. Try again.'); return; }
+    }
+    setMenuOpen(false);
+    navigate('login');
+  };
 
   const handleSignOutEverywhere = async () => {
     if (!confirm('Sign out every active admin session, including other browsers and tabs? Each one will need to re-authenticate via a fresh magic link.')) {
@@ -85,29 +97,16 @@ export function App() {
                  }}>{label}</a>
             ))}
           </div>
-          <div style={{ marginTop: 'auto', padding: '16px 12px', borderTop: '1px solid var(--border)' }}>
-            <button
-              onClick={handleSignOutEverywhere}
-              style={{
-                background: 'transparent',
-                border: '1px solid var(--border)',
-                color: 'var(--text-secondary)',
-                padding: '6px 10px',
-                borderRadius: 6,
-                fontSize: 12,
-                cursor: 'pointer',
-                width: '100%',
-              }}
-              title="Revoke every active admin session — every browser, every tab"
-            >
-              Sign out everywhere
-            </button>
+          <div className="sidebar-foot">
+            <button type="button" className="sidebar-button" onClick={handleLogOut} title="Sign out of this browser">Log out</button>
+            <button type="button" className="sidebar-button" onClick={handleSignOutEverywhere} title="Revoke every active admin session — every browser, every tab">Sign out everywhere</button>
           </div>
         </div>
       </nav>
       <main className="main">
         {page === 'dashboard' && <DashboardPage />}
         {page === 'agents' && <AgentsPage />}
+        {page === 'credentials' && <CredentialsPage />}
         {page === 'log' && <RequestLogPage />}
         {page === 'calibration' && <CalibrationPage />}
         {page === 'jobs' && <JobsWatchPage />}

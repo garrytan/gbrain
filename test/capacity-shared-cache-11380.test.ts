@@ -35,7 +35,7 @@ import {
   invalidateSharedCapacityCache,
   isCapacityConfigKey,
 } from '../src/cli/capacity-shared-cache.ts';
-import { captureCapacityNotices, applyCliOpNotices } from '../src/cli/op-notices.ts';
+import { __resetCliOpNoticesForTests, captureCapacityNotices, applyCliOpNotices } from '../src/cli/op-notices.ts';
 import { mutedNoticeCodes, setNoticeMuted } from '../src/core/notice-ledger.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { checkPersistenceCapacity } from '../src/commands/doctor/checks/persistence-capacity.ts';
@@ -90,6 +90,7 @@ describe('#11380 cross-process shared capacity cache & mute skip', () => {
   beforeEach(() => {
     scratch = mkdtempSync(join(tmpdir(), 'gbrain-cap-shared-11380-'));
     __resetCapacityNoticesForTests();
+    __resetCliOpNoticesForTests();
     __resetCapacitySnapshotCacheForTests();
     setDefaultSharedCapacityCache(null);
   });
@@ -97,6 +98,7 @@ describe('#11380 cross-process shared capacity cache & mute skip', () => {
   afterEach(() => {
     setDefaultSharedCapacityCache(null);
     __resetCapacityNoticesForTests();
+    __resetCliOpNoticesForTests();
     __resetCapacitySnapshotCacheForTests();
     rmSync(scratch, { recursive: true, force: true });
   });
