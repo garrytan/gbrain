@@ -710,10 +710,11 @@ impl Inner {
                 ));
             }
             let mut names = self.engine.look(|all| names(all, &it.source, &f.path));
-            // An open page's own ones were looked at when they came. Asking Git takes so long that whoever saves the page would notice that it has some.
-            if let Some(b) = old.get(was).filter(|_| is_open && !is_private && !hidden) {
-                let there = self.claims(&it.source, was, b);
-                claims.retain(|c| !there.contains(c));
+            // An open page's private ones were looked at when they came. Asking Git takes so long that whoever saves the page would notice that it has some.
+            if let Some(b) = old.get(was).filter(|_| is_open && !is_private && !hidden)
+                && let Ok(Some(t)) = self.pages.read(&it.source, was, b)
+            {
+                claims.retain(|c| !t.private.contains(c));
             }
             if !claims.is_empty() && !all_go {
                 names.extend(f.from.clone());

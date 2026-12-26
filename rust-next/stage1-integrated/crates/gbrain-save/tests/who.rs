@@ -12,7 +12,11 @@ fn whoever_may_not_save_changes_no_file() {
     let alice = member("alice", "alice");
     b.write("alice", "p", "a page\n");
     b.write("alice", "gone", "text\n");
-    b.ok(&alice, "delete_page", json!({ "slug": "gone", "source_id": "alice", "force": true, "request_id": "a1" }));
+    b.ok(
+        &alice,
+        "delete_page",
+        json!({ "slug": "gone", "source_id": "alice", "force": true, "request_id": "a1" }),
+    );
     let tea = json!({ "fact": "likes tea", "provenance": "chat", "entity": "p", "source_id": "alice", "request_id": "a2" });
     let id = b.ok(&alice, "remember", tea.clone())["id"].clone();
     // Git has another version, and somebody has to merge the two.
@@ -25,16 +29,53 @@ fn whoever_may_not_save_changes_no_file() {
     let held = b.brain().held("alice")[0].id.clone();
 
     b.disable("carol");
-    let read_only = Who { read_only: true, ..alice.clone() };
-    let others = [("another member", member("bob", "team")), ("a member with her key's source", member("bob", "alice")), ("one who was disabled", member("carol", "alice")), ("a stranger", member("mallory", "alice")), ("a key that only reads", read_only), ("nobody", Who::default())];
+    let read_only = Who {
+        read_only: true,
+        ..alice.clone()
+    };
+    let others = [
+        ("another member", member("bob", "team")),
+        ("a member with her key's source", member("bob", "alice")),
+        ("one who was disabled", member("carol", "alice")),
+        ("a stranger", member("mallory", "alice")),
+        ("a key that only reads", read_only),
+        ("nobody", Who::default()),
+    ];
     let asks: [(&str, Value); 9] = [
-        ("put_page", with(&new_page("new", "x\n", "r"), json!({ "source_id": "alice" }))),
-        ("put_page", with(&new_page("p", "x\n", "r"), json!({ "source_id": "alice", "force": true }))),
-        ("edit_page", json!({ "slug": "p", "source_id": "alice", "expected_revision": b.revision("alice", "p"), "edits": [{ "old_text": "by hand", "new_text": "x" }], "request_id": "r" })),
-        ("delete_page", json!({ "slug": "p", "source_id": "alice", "force": true, "request_id": "r" })),
-        ("delete_page", json!({ "slug": "p", "source_id": "alice", "force": true, "purge": true, "request_id": "r" })),
-        ("restore_page", json!({ "slug": "gone", "source_id": "alice", "request_id": "r" })),
-        ("remember", with(&tea, json!({ "fact": "x", "request_id": "r" }))),
+        (
+            "put_page",
+            with(
+                &new_page("new", "x\n", "r"),
+                json!({ "source_id": "alice" }),
+            ),
+        ),
+        (
+            "put_page",
+            with(
+                &new_page("p", "x\n", "r"),
+                json!({ "source_id": "alice", "force": true }),
+            ),
+        ),
+        (
+            "edit_page",
+            json!({ "slug": "p", "source_id": "alice", "expected_revision": b.revision("alice", "p"), "edits": [{ "old_text": "by hand", "new_text": "x" }], "request_id": "r" }),
+        ),
+        (
+            "delete_page",
+            json!({ "slug": "p", "source_id": "alice", "force": true, "request_id": "r" }),
+        ),
+        (
+            "delete_page",
+            json!({ "slug": "p", "source_id": "alice", "force": true, "purge": true, "request_id": "r" }),
+        ),
+        (
+            "restore_page",
+            json!({ "slug": "gone", "source_id": "alice", "request_id": "r" }),
+        ),
+        (
+            "remember",
+            with(&tea, json!({ "fact": "x", "request_id": "r" })),
+        ),
         ("forget", json!({ "fact_id": id, "request_id": "r" })),
         ("cancel_write_request", json!({ "request_id": held })),
     ];
@@ -69,7 +110,10 @@ fn whoever_loses_his_access_while_he_saves_changes_no_file() {
         seen.replace(Some(b.on_disk()));
     })));
     let say = json!({ "fact": "likes tea", "provenance": "chat", "entity": "Dora", "source_id": "team", "request_id": "r" });
-    assert_eq!(b.code(&member("bob", "team"), "remember", say.clone()), "permission_denied");
+    assert_eq!(
+        b.code(&member("bob", "team"), "remember", say.clone()),
+        "permission_denied"
+    );
     assert!(after.take().is_some_and(|files| files == b.on_disk()));
     b.ok(&local(), "remember", say);
 }
