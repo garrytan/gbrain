@@ -704,6 +704,10 @@ var init_gbrain_env_file = __esm(() => {
 import { realpathSync, existsSync as existsSync2, lstatSync, readlinkSync } from "fs";
 import { realpath as realpathAsync } from "fs/promises";
 import { resolve as resolvePath, relative, isAbsolute, dirname, basename, join as join3, sep, posix } from "path";
+function resolvedPrefixContained(resolvedChild, resolvedParent, sepChar) {
+  const parentWithSep = resolvedParent.endsWith(sepChar) ? resolvedParent : resolvedParent + sepChar;
+  return resolvedChild === resolvedParent || resolvedChild.startsWith(parentWithSep);
+}
 function isTrustedDotfile(stats) {
   if (typeof process.getuid !== "function")
     return true;
@@ -17716,7 +17720,7 @@ __export(exports_source_resolver, {
   sourceGuardBlocksWrite: () => sourceGuardBlocksWrite
 });
 import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync4 } from "fs";
-import { join as join13, dirname as dirname7, isAbsolute as isAbsolute8, resolve as resolve6 } from "path";
+import { join as join13, dirname as dirname7, isAbsolute as isAbsolute8, resolve as resolve6, sep as sep6 } from "path";
 function ambientSourceEnv(opts) {
   return Object.hasOwn(opts, "env") ? opts.env : process.env.GBRAIN_SOURCE;
 }
@@ -17759,7 +17763,7 @@ async function resolveRegisteredPathMatch(registered, cwd) {
       if (registered[i].archived === true !== archivedTier)
         continue;
       const p = resolvedPaths[i];
-      if (cwdResolved === p || cwdResolved.startsWith(p + "/")) {
+      if (resolvedPrefixContained(cwdResolved, p, sep6)) {
         if (!best || p.length > best.pathLen) {
           best = { id: registered[i].id, path: p, pathLen: p.length };
         }
@@ -18050,13 +18054,13 @@ async function resolveSourceForRepoPath(engine, dir) {
     return { source_id: dotfile, tier: "dotfile", detail: `.gbrain-source under ${dir}` };
   }
   const registered = await listRegisteredLocalPathSources(engine);
-  const dirResolved = realpathOrResolve(dir);
+  const dirResolved = await realpathOrResolveAsync(dir);
   let best = null;
   for (const r of registered) {
     if (!isAbsolute8(r.local_path))
       continue;
-    const p = realpathOrResolve(r.local_path);
-    if (dirResolved === p || dirResolved.startsWith(p + "/")) {
+    const p = await realpathOrResolveAsync(r.local_path);
+    if (resolvedPrefixContained(dirResolved, p, sep6)) {
       if (!best || p.length > best.pathLen) {
         best = { id: r.id, path: p, pathLen: p.length };
       }
