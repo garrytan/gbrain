@@ -208,7 +208,23 @@ async function planProjectionKeep(tx: BrainEngine, current: PageSnapshot, contex
     return true;
   });
   const kept = [...inPlace, ...moved];
-  return { kept, moves, current: kept.filter(currentInput).map(chunk => Number(chunk.id)), provenanceModel: context.provenanceModel, column: context.column };
+  const currentIds = new Set(kept.filter(currentInput).map(chunk => Number(chunk.id)));
+  // Only in-place identity matches have the projected text AND derived symbol
+  // metadata (including doc_comment). Vector provenance alone cannot skip a write.
+  let writes = chunks;
+  if (!moves.length && chunks.every((chunk, i) => chunk.chunk_index === i)) {
+    const unchanged = new Set(inPlace.filter(row => {
+      const input = chunks[row.chunk_index];
+      return currentIds.has(Number(row.id)) && recorded.get(Number(row.id))?.movable
+        && !input.embedding && !input.embedding_image
+        && (input.token_count === undefined || input.token_count === row.token_count)
+        && (input.projected_byte_start === undefined || input.projected_byte_start === row.projected_byte_start)
+        && (input.projected_byte_end === undefined || input.projected_byte_end === row.projected_byte_end);
+    }).map(row => row.chunk_index));
+    if (unchanged.size) writes = chunks.filter(chunk => !unchanged.has(chunk.chunk_index));
+  }
+  return { kept, moves, current: [...currentIds], writes,
+    provenanceModel: context.provenanceModel, column: context.column };
 }
 
 /** #7172: a deferred chunk replacement's remaining writes, planned once from what is stored and spent in steps. */
@@ -325,12 +341,17 @@ export async function installPageProjection(engine: BrainEngine, prepared: Proje
         timeline: current!.page.timeline })) !== fenceOverlayKey(prepared.fenceOverlay) ? ['fence_overlay' as const] : []),
     ];
     if (changed.length) throw new PageProjectionConflictError(snapshot.revision, current!.revision, changed, slug, sourceId);
+    let writes = chunks;
     if (opts.seal && opts.preserveEmbeddings) {
-      const { kept, current: currentIds, provenanceModel, column } = await planProjectionKeep(tx, current!, context, stored, chunks);
-      await tx.deleteChunksExcept(slug, kept.map(chunk => chunk.id), { sourceId });
-      await tx.clearUnkeptChunkVectors(snapshot.page.id, provenanceModel, column, currentIds);
+      const plan = await planProjectionKeep(tx, current!, context, stored, chunks);
+      await tx.deleteChunksExcept(slug, plan.kept.map(chunk => chunk.id), { sourceId });
+      await tx.clearUnkeptChunkVectors(snapshot.page.id, plan.provenanceModel, plan.column, plan.current);
+      writes = plan.writes;
     } else if (opts.seal) await tx.deleteChunks(slug, { sourceId });
-    await tx.upsertChunks(slug, chunks, { sourceId, expectedRevision: snapshot.revision, embeddingColumn: context.column });
+    if (writes === chunks || writes.length) {
+      await tx.upsertChunks(slug, writes, { sourceId, expectedRevision: snapshot.revision, embeddingColumn: context.column,
+        ...(writes !== chunks && { sealChunkerVersion: MARKDOWN_CHUNKER_VERSION, pageId: snapshot.page.id, deferSeal: true }) });
+    }
     if (opts.code) await installCodeChunkEdges(tx, slug, sourceId, opts.code);
     if (opts.seal) {
       await tx.setProjectionChunkerVersion(sourceId, slug, MARKDOWN_CHUNKER_VERSION);
