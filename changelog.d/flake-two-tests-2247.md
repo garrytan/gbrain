@@ -1,0 +1,5 @@
+**Two unit tests that fail by chance no longer depend on timing: the page-purge receipt is compared for what the purge did, and the N2 append waits for its own commit.**
+
+### Fixed
+- `test/purge-with-and-without-server.test.ts`: with a server running, either the command or the server may do the queued page purge, and a receipt the server built has no claims, so its store list names the tables in inventory order and marks `source_prose` unprobed. That list is the one field now allowed to differ for the two page-purge steps, and the stores named may differ only by that unverified entry; exit code, what is left, the message and every other answer field are still compared. No assertion was removed; the product code is untouched.
+- `test/helpers/conversation-facts-invariant-cases.ts` (N2): the two setup appends to the segmented page ask for a 30 s commit wait, so a slow runner does not answer `write_pending` before the append has committed. Every check on the facts and the failure reason is unchanged.

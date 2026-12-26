@@ -201,7 +201,8 @@ export function defineConversationFactsDeletionCases(opts: { getBrain: () => App
     await brain.seed(slug, chatPage('Concurrent append', chatDays(4400, 100, 37)));
     await extract(brain.engine, slug);
     // Two new days: one or two new windows, fewer than a checkpoint, so the only publication after them is the final one.
-    expect(await brain.call('append_page', { slug, text: chatDays(4500, 2, 37), request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+    // The page is over a megabyte and segmented: each append is published by the consumer and is waited for to its own commit.
+    expect(await brain.call('append_page', { slug, text: chatDays(4500, 2, 37), request_id: randomUUID(), wait_ms: 30_000 }, { remote: true })).toMatchObject({ isError: false });
     const before = (await factsOf(brain.engine, slug)).map(f => f.id);
     let armed = false;
     let injected = 0;
@@ -211,7 +212,7 @@ export function defineConversationFactsDeletionCases(opts: { getBrain: () => App
       if (armed && this === brain.engine && (new Error().stack ?? '').includes('maintenanceTransaction')) {
         armed = false;
         injected++;
-        expect(await brain.call('append_page', { slug, text: chatDays(4502, 1, 37), request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+        expect(await brain.call('append_page', { slug, text: chatDays(4502, 1, 37), request_id: randomUUID(), wait_ms: 30_000 }, { remote: true })).toMatchObject({ isError: false });
       }
       return transaction.apply(this, args);
     }) as typeof brain.engine.transaction);
