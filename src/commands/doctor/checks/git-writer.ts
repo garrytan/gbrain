@@ -30,6 +30,7 @@ import { isManagedFilesystemPath } from '../../../core/persistence/filesystem-gu
 import { configuredSourceRoots, localCommitsOutsideRoots, pendingWriteThroughStillDirty, readQuarantine } from '../../../core/git/commit-push.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { doctorVerify } from '../check-fix.ts';
+import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { sourceRoots } from './git-convergence.ts';
 import { relativeEscapesRoot } from '../../../core/path-confine.ts';
 
@@ -49,9 +50,10 @@ const canonical = (path: string) => { try { return realpathSync(path); } catch {
 interface Checkout { top: string; source_ids: string[]; roots: string[] }
 
 /** Each unmanaged checkout toplevel with an upstream, and the toplevel-relative roots of the sources in it. */
-async function checkouts(ctx: DoctorContext): Promise<Checkout[]> {
+async function checkouts(ctx: DoctorContext): Promise<{ found: Checkout[]; omitted: number }> {
   const byTop = new Map<string, Checkout>();
-  for (const [root, ids] of [...await sourceRoots(connectedEngine(ctx))].slice(0, MAX_ROOTS)) {
+  const roots = await sourceRoots(connectedEngine(ctx));
+  for (const [root, ids] of [...roots].slice(0, MAX_ROOTS)) {
     if (isManagedFilesystemPath(root)) continue;
     const top = git(root, ['rev-parse', '--show-toplevel'])?.trim();
     if (!top || git(top, ['rev-parse', '--verify', '--quiet', '@{u}']) === null) continue;
@@ -61,7 +63,7 @@ async function checkouts(ctx: DoctorContext): Promise<Checkout[]> {
     entry.roots.push(relativeEscapesRoot(rel) ? '' : rel);
     byTop.set(top, entry);
   }
-  return [...byTop.values()];
+  return { found: [...byTop.values()], omitted: Math.max(0, roots.size - MAX_ROOTS) };
 }
 
 const list = (items: string[]) => `${items.slice(0, 5).join(', ')}${items.length > 5 ? ', ...' : ''}`;
@@ -151,8 +153,8 @@ function quarantined(found: Checkout[]): Omit<Check, 'name'> {
 async function runGitWriter(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   ctx.progress.heartbeat('checkout_lagging');
-  const found = await checkouts(ctx);
-  if (!found.length) return checks;
+  const { found, omitted } = await checkouts(ctx);
+  if (!found.length && !omitted) return checks;
   const now = Date.now();
   checks.push({ name: 'checkout_lagging', ...lagging(found, now) });
   ctx.progress.heartbeat('dirty_age');
@@ -161,7 +163,18 @@ async function runGitWriter(ctx: DoctorContext): Promise<Check[]> {
   checks.push({ name: 'commits_outside_source_root', ...outsideRoots(found) });
   ctx.progress.heartbeat('quarantined_changes');
   checks.push({ name: 'quarantined_changes', ...quarantined(found) });
-  return checks;
+  if (!omitted) return checks;
+  const note = `Skipped ${omitted} source root(s) after the first ${MAX_ROOTS}. Coverage is incomplete.`;
+  return checks.map(check => {
+    const clear = check.status === 'ok';
+    return {
+      ...check,
+      status: clear ? 'warn' : check.status,
+      message: clear ? note : `${check.message} ${note}`,
+      details: { ...check.details, ...(clear ? boundUnknownDetails('roots') : { exact: false }),
+        not_probed: omitted, limit: MAX_ROOTS },
+    };
+  });
 }
 
 export const gitWriterEntry: DoctorEntry = {
