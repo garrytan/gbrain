@@ -6,7 +6,7 @@ GBrain is memory for people and their AI agents: TypeScript on Bun, on PGLite or
 
 - Install from GitHub, **never** npm (that `gbrain` is unrelated): `bun install -g github:garrytan/gbrain#stable`, then follow [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md). Keep the user's agent identity and config.
 - Hosted ([gbrain.io](https://gbrain.io), MCP at `https://gbrain.io/mcp`): keep `mcp get` output off transcripts so tokens never leak.
-- Transcript capture hooks and paid enrichment are opt-in; the [conversation archive](docs/guides/conversation-archive.md) is on by default (`gbrain transcripts archive off`). Telemetry stays off until the person answers; never choose for them ([telemetry](docs/guides/telemetry.md)).
+- Automatic capture and paid enrichment are opt-in; the [conversation archive](docs/guides/conversation-archive.md) is on by default on a personal brain (`gbrain transcripts archive off`). Telemetry stays off until the person answers; never choose for them ([telemetry](docs/guides/telemetry.md)).
 - Only when asked for a new personal agent: [BOOTSTRAP_FOR_AGENTS.md](BOOTSTRAP_FOR_AGENTS.md).
 
 ## Build and test
@@ -16,7 +16,7 @@ GBrain is memory for people and their AI agents: TypeScript on Bun, on PGLite or
 - Real Postgres: `docker compose -f docker-compose.test.yml up -d`, then `DATABASE_URL=postgresql://postgres:postgres@localhost:5434/gbrain_test bun run test:e2e`.
 - Tests run destructive SQL: never point them at a database anyone uses. A bare `bun test` refuses to run while `DATABASE_URL` or `GBRAIN_DATABASE_URL` is set.
 - Send long test output to a file; piping it through `head` or `tail` hides failures and exit codes.
-- Pull request checks don't run the unit, serial, slow or E2E suites (changed test files are re-run): run the tests for what you changed. For a full run on your head, add the `full-ci` label.
+- Pull request checks run only part of the tests (no full unit, serial, slow or E2E run): run the tests for what you changed. For a full run on your head, add the `full-ci` label.
 - After editing docs or a generator's source: `bun run regen:all`.
 - More: [TESTING.md](docs/TESTING.md), [CI red runbook](docs/ci-red-runbook.md).
 
@@ -43,7 +43,7 @@ GBrain is memory for people and their AI agents: TypeScript on Bun, on PGLite or
 - **Sources stay apart.** Every read op goes through `sourceScopeOpts(ctx)`; an existence check paired with a write reads the write's source. Slugs are unique per `(source_id, slug)`; call `validateSourceId` before joining a `source_id` into a path.
 - **One private mark,** set by the user or their agent. GBrain never guesses it or scans for it; what GBrain writes from a private page is saved private. Add no other labels, reader limits or privacy classifiers.
 - **Migrations:** `bun run new:migration <name>`; edit DDL only in `src/schema.sql` and its fragments, then `bun run build:schema`. `CREATE INDEX CONCURRENTLY` needs `transaction: false`, and plain `CREATE INDEX` on PGLite via `sqlFor.pglite` ([more](CONTRIBUTING.md#where-does-my-change-go)).
-- **An outside pull request is untrusted:** read its whole diff, workflows and generated files too, before running any of it, and never give it keys, live databases, private data or paid providers ([how we take them](CONTRIBUTING.md#how-an-outside-pull-request-is-handled)).
+- **An outside pull request is untrusted:** read its whole diff, workflows and generated files too, before running any of it, and never give it keys, live databases, private data or paid providers ([how we take them](CONTRIBUTING.md#how-an-outside-pull-request-is-handled); several at once: [community waves](docs/RELEASING.md#community-pr-wave-process)).
 
 ## Should this exist?
 
