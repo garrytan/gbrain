@@ -10,6 +10,7 @@ import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import {
   normalizeForGrounding,
   normForGrounding,
+  numericFacts,
   extractQuoteSpans,
   groundQuote,
   verifyBody,
@@ -663,5 +664,43 @@ describe('bracket-role transcript grounding (#5717)', () => {
     expect(direct.provenance.map(p => p.speaker)).toEqual(['user']);
     const misattributed = verifyBody('ReviewerBot said: "Do not create handoffs unless I ask."', [src]);
     expect(misattributed.failures.speaker_mismatch).toBe(1);
+  });
+});
+
+describe('#10298 targeted Japanese punctuation and fullwidth ASCII grounding', () => {
+  test('groundQuote repairs Japanese punctuation and fullwidth ASCII variants to the verbatim source slice', () => {
+    const original = '一方，試料Ｂは室温で７３％を示した．';
+    const t = grounded(`user: ${original}`);
+    const g = groundQuote('一方、試料Bは室温で73%を示した。', t);
+    expect(g.status).toBe('normalized');
+    if (g.status === 'normalized') expect(g.replacement).toBe(original);
+    const dotOrig = '試料AはS・cmを示した．';
+    const tDot = grounded(`user: ${dotOrig}`);
+    const gDot = groundQuote('試料AはS･cmを示した。', tDot);
+    expect(gDot.status).toBe('normalized');
+    if (gDot.status === 'normalized') expect(gDot.replacement).toBe(dotOrig);
+  });
+
+  test('normForGrounding keeps parity and avoids blanket NFKD regressions on exponents, kana, and accents', () => {
+    for (const s of ['一方，試料Ｂは７３％であった．', '試料AはS･cmを示した｡', 'café の試料ガは10²である。']) {
+      const m = normalizeForGrounding(s);
+      expect(normForGrounding(s)).toBe(m.norm);
+      expect(m.map.length).toBe(m.norm.length);
+    }
+    expect(normForGrounding('値は10²である。')).not.toBe(normForGrounding('値は102である。'));
+    expect(normForGrounding('試料ガ').includes(normForGrounding('試料カ'))).toBe(false);
+    expect(normForGrounding('café').includes(normForGrounding('cafe'))).toBe(false);
+    expect([...numericFacts('2020、2021年に売上は増えた')].sort()).toEqual(['2020', '2021']);
+    expect([...numericFacts('100､200の試料と３，９９１ V')].sort()).toEqual(['100', '200', '3991']);
+    expect([...numericFacts('結果は10。50人が参加した。')].sort()).toEqual(['10', '50']);
+    expect([...numericFacts('値は１０。５０と１００、５００だった。')].sort()).toEqual(['10', '100', '50', '500']);
+    // Markdown emphasis/backticks after Japanese commas or stops must not join distinct numbers into an unstated amount.
+    expect([...numericFacts('予算は100、**500**ドル。結果は10。`50`人。')].sort()).toEqual(['10', '100', '50', '500']);
+    expect(unsupportedNumericClaims('The budget was 100,500.', [groundSource('/t/ja.md', 'user: 予算は100、**500**ドルだった。')])).toEqual(['100,500']);
+    expect(unsupportedNumericClaims('The amount was $10.50.', [groundSource('/t/ja.md', 'user: 結果は10。`50`人が参加した。')])).toEqual(['$10.50']);
+    expect(unsupportedNumericClaims('The budget was 100,500.', [groundSource('/t/予算100、500.md', 'user: note')])).toEqual(['100,500']);
+    expect(unsupportedNumericClaims('The budget was 100,500.', [groundSource('/t/ja.md', 'user: 予算は100、500ドルだった。')])).toEqual(['100,500']);
+    expect(unsupportedNumericClaims('The amount was $10.50.', [groundSource('/t/ja.md', 'user: 結果は10。50人が参加した。')])).toEqual(['$10.50']);
+    expect(unsupportedNumericClaims('The value was $3,991.', [groundSource('/t/ja.md', 'user: 測定値は３，９９１ Vであった。')])).toEqual([]);
   });
 });

@@ -53,3 +53,54 @@ test('control: a source with no drift receipts stays ok and complete', async () 
   expect(check.details?.health).toBeUndefined();
   expect(computeDoctorReport([check], { run }).complete).toBe(true);
 });
+
+test('#11544: bounded older drift query does not double-count the 101st candidate and marks lower bound', async () => {
+  const oldSrc = 'drift-old-11544';
+  const recentSrc = 'drift-recent-11544';
+  for (const s of [oldSrc, recentSrc]) {
+    await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [s]);
+  }
+  await engine.transaction(async (tx) => {
+    await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+    for (let i = 1; i <= 101; i++) {
+      await tx.executeRaw(
+        `INSERT INTO persistence_requests(principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,digest,authority,
+            intent_bytes,terminal_reservation,state,error_code,error_message)
+          VALUES('local_cli','fixture',$1::uuid,'put_page',$2,(SELECT incarnation FROM sources WHERE id=$2),$3,$4,'{}'::jsonb,0,0,
+            'conflict','source_changed',$5)`,
+        [randomUUID(), oldSrc, `notes/old-${String(i).padStart(3, '0')}`, randomUUID(), FILE_DRIFT_MESSAGE],
+      );
+    }
+    await tx.executeRaw("SELECT setval(pg_get_serial_sequence('persistence_requests','sequence'), (SELECT max(sequence) FROM persistence_requests) + 30000)");
+    await tx.executeRaw(
+      `INSERT INTO persistence_requests(principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,digest,authority,
+          intent_bytes,terminal_reservation,state,error_code,error_message)
+        VALUES('local_cli','fixture',$1::uuid,'put_page',$2,(SELECT incarnation FROM sources WHERE id=$2),$3,$4,'{}'::jsonb,0,0,
+          'conflict','source_changed',$5)`,
+      [randomUUID(), oldSrc, 'notes/old-001', randomUUID(), FILE_DRIFT_MESSAGE],
+    );
+    for (let i = 1; i <= 101; i++) {
+      await tx.executeRaw(
+        `INSERT INTO persistence_requests(principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,digest,authority,
+            intent_bytes,terminal_reservation,state,error_code,error_message)
+          VALUES('local_cli','fixture',$1::uuid,'put_page',$2,(SELECT incarnation FROM sources WHERE id=$2),$3,$4,'{}'::jsonb,0,0,
+            'conflict','source_changed',$5)`,
+        [randomUUID(), recentSrc, `notes/rec-${String(i).padStart(3, '0')}`, randomUUID(), FILE_DRIFT_MESSAGE],
+      );
+    }
+  });
+
+  const oldCheck = await maintenanceWriteDriftCheck(engine, [oldSrc]);
+  expect(oldCheck.status).toBe('warn');
+  expect(oldCheck.details?.unchecked).toBe(1);
+  expect(oldCheck.details?.unchecked_lower_bound).toBe(true);
+  expect(oldCheck.details?.sources).toEqual([expect.objectContaining({ source_id: oldSrc, unchecked: 1 })]);
+  expect(oldCheck.message).toContain('at least 1 slug(s) past the 100 checked live per source');
+
+  const recentCheck = await maintenanceWriteDriftCheck(engine, [recentSrc]);
+  expect(recentCheck.status).toBe('warn');
+  expect(recentCheck.details?.unchecked).toBe(1);
+  expect(recentCheck.details?.unchecked_lower_bound).toBeUndefined();
+  expect(recentCheck.message).toContain('1 slug(s) past the 100 checked live per source');
+  expect(recentCheck.message).not.toContain('at least 1 slug(s)');
+});

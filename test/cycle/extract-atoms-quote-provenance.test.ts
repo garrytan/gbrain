@@ -295,4 +295,65 @@ describe('extract_atoms persists provenance, not claims (#4706)', () => {
     expect(atom.frontmatter.quote_unverified).toBeUndefined();
     expect(atom.frontmatter.source_quote_verified).toBeUndefined();
   });
+
+  test('#10298: targeted Japanese punctuation and fullwidth ASCII folds verify quotes without blanket normalization', async () => {
+    const jpLine = '試料Aは室温で2.0×10<sup>-5</sup> S・cm<sup>-1</sup>のイオン伝導率を示した．';
+    const jpPage = [
+      jpLine,
+      '一方，試料Ｂは７３％であった．',
+      'Sample C showed 3.991 V.',
+    ].join('\n');
+
+    for (const q of [
+      '試料Aは室温で2.0×10<sup>-5</sup> S・cm<sup>-1</sup>のイオン伝導率を示した。',
+      '試料Aは室温で2.0×10<sup>-5</sup> S・cm<sup>-1</sup>のイオン伝導率を示した.',
+      '試料Aは室温で2.0×10<sup>-5</sup> S･cm<sup>-1</sup>のイオン伝導率を示した．',
+      '試料Aは室温で2.0×10<sup>－5</sup> S・cm<sup>－1</sup>のイオン伝導率を示した．',
+    ]) {
+      const loc = locateQuote(jpPage, q);
+      expect(loc).toEqual({ start: 0, end: jpLine.length });
+      expect(jpPage.slice(loc!.start, loc!.end)).toBe(jpLine);
+    }
+
+    const fwLoc = locateQuote(jpPage, '一方、試料Bは73%であった。');
+    expect(fwLoc).not.toBeNull();
+    expect(jpPage.slice(fwLoc!.start, fwLoc!.end)).toBe('一方，試料Ｂは７３％であった．');
+
+    // Rejection controls: stops vs commas, exponents, diacritics, voiced kana, dropped math/markup, and twins stay refused.
+    expect(locateQuote('測定値は3.991 V。', '測定値は3,991 V。')).toBeNull();
+    const exactSentence = locateQuote('結果は10。50人が参加した。', '結果は10。');
+    expect(exactSentence).toEqual({ start: 0, end: '結果は10。'.length });
+    expect('結果は10。50人が参加した。'.slice(exactSentence!.start, exactSentence!.end)).toBe('結果は10。');
+    expect(locateQuote('測定値は３，９９１ V．', '測定値は3.991 V。')).toBeNull();
+    expect(locateQuote('値は10²である。', '値は102である。')).toBeNull();
+    expect(locateQuote('指数は10⁻¹である。', '指数は10-1である。')).toBeNull();
+    expect(locateQuote('試料ガ', '試料カ')).toBeNull();
+    expect(locateQuote('café の試料。', 'cafe の試料。')).toBeNull();
+    expect(locateQuote(jpPage, '試料Aは室温で2.0 10-5 S･cm-1のイオン伝導率を示した。')).toBeNull();
+    expect(locateQuote('試料は改善しなかった。', '試料は改善した。')).toBeNull();
+    expect(locateQuote('試料Ａは７３％．\n試料Aは73%。', '試料Aは73%.')).toBeNull();
+
+    // Real PGLite extraction stores verbatim original source characters and stays idempotent.
+    const content = `論文の概要\n${jpLine}\n`.padEnd(600, ' .');
+    const opts = {
+      sourceId: 'default',
+      _transcripts: [{ filePath: '/synthetic/jp-paper.txt', content, contentHash: 'cd'.repeat(8) }],
+      _pages: [],
+      _chat: chatReturning([{
+        title: 'Synthetic Japanese conductivity finding',
+        atom_type: 'insight',
+        body: 'The synthetic sample exhibits measurable conductivity.',
+        source_quote: '試料Aは室温で2.0×10<sup>－5</sup> S･cm<sup>－1</sup>のイオン伝導率を示した。',
+      }]),
+    };
+    await runPhaseExtractAtoms(engine, opts);
+    const atom = await onlyAtom();
+    expect(atom.frontmatter.source_quote).toBe(jpLine);
+    expect(atom.frontmatter.source_quote_verified).toBe(true);
+    expect(atom.frontmatter.quote_unverified).toBeUndefined();
+    const [start, end] = atom.frontmatter.source_quote_offset as [number, number];
+    expect(content.slice(start, end)).toBe(jpLine);
+    await runPhaseExtractAtoms(engine, opts);
+    expect((await onlyAtom()).id).toBe(atom.id);
+  });
 });
