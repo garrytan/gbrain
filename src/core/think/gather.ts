@@ -19,6 +19,7 @@ import type { BrainEngine, TakeHit, Take } from '../engine.ts';
 import type { NamedLink } from '../trust/hidden-inputs.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { EXTERNAL_DATA_RULE, needsDataEnvelope, trustAttributes } from '../eligibility/labels.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { hybridSearch } from '../search/hybrid.ts';
 import { filterPageRefsByTemporalBounds, listWindowFloorPagesWithTemporalBounds, resolveAnchorSourceWithTemporalBounds, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../search/relational-recall.ts';
 import { normalizeStrictUtcTimestamp, parseStrictUtcMicros, resolvePartialUtcBound, resolveTighterLowerBound, resolveTighterUpperBound, type UtcDateBound } from '../link-validity.ts';
@@ -412,12 +413,16 @@ export async function runGather(
   let anchorHydrateFailed = false;
   const resolveAnchorPage = async (): Promise<Page | null> => {
     const slug = opts.anchor!;
+    let page: Page | null;
     if (!hasDateBounds) {
-      return engine.getPage(slug, pageScope);
+      page = await engine.getPage(slug, pageScope);
+    } else {
+      const winnerSource = await resolveAnchorSourceWithTemporalBounds(engine, slug, { ...pageScope, ...resolvedBounds });
+      if (!winnerSource) return null;
+      page = await engine.getPage(slug, { ...pageScope, sourceId: winnerSource, sourceIds: undefined });
     }
-    const winnerSource = await resolveAnchorSourceWithTemporalBounds(engine, slug, { ...pageScope, ...resolvedBounds });
-    if (!winnerSource) return null;
-    return engine.getPage(slug, { ...pageScope, sourceId: winnerSource, sourceIds: undefined });
+    if (!page || await isPageHiddenByRederive(engine, page)) return null;
+    return page;
   };
   const anchorPagePromise: Promise<Page | null> = opts.anchor
     ? resolveAnchorPage().catch((e) => {

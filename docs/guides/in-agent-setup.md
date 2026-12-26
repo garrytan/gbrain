@@ -211,14 +211,22 @@ row of `test.yml` runs the stale-socket test natively.
 | Full PGLite database: pages, DB-only facts, jobs, settings, authentication state, and other tables | Runtime packages, Bun, caches, Git metadata, previous backups |
 | Files under the receipt's managed data paths, subject to the exclusions below; fresh setup uses `memory/` and `instructions/` | Remote object storage contents |
 | Every other source's folder as it is on disk, also files Git has not committed, does not track or ignores; and a local attachment store | Git history, `node_modules`, caches, browser profiles, links, and a source whose folder is on another machine |
-| Config with recognized credential fields removed, source/path inventory, and install metadata | Known standalone credential files such as `credentials.json`, `auth.json`, `token.txt`, and `.env*`; `.gbrain/credential-deliveries`; known cache, browser-profile, and backup directories |
+| Config with recognized credential fields removed, source/path inventory, and install metadata; the [encrypted](credential-vault.md#encryption) `.gbrain/credentials.json`, without the key that opens it | A `.gbrain/credentials.json` that isn't encrypted. Known standalone credential files such as `credentials.json`, `auth.json`, `token.txt`, and `.env*`; `.gbrain/credential-deliveries`; known cache, browser-profile, and backup directories |
 | File hashes, package/schema versions, and explicit omitted-item inventory | Native app accounts, installed skills, routines, and platform state |
 
 A source's folder never makes a backup fail. A file that cannot be read, or that
 does not fit in the archive's 8 GiB, its 100,000 files or the free disk space, is
 left out and named in `omitted` or, past the first 20, in `source_files_left_out`.
 Markdown files go in first, then the smallest files.
-The copies take disk space next to the archive until it is written.
+The copies take disk space next to the archive until it is written, so the source
+files need their size twice for that time.
+
+Before it copies the source files, the command prints how large the backup will be,
+how much each folder adds and how much disk space is free. To leave a large folder
+out, add `--skip-source <id>` (once per source); `--no-source-files` leaves out every
+source folder and the local attachments. The backup names what was left out. If the
+disk has no room for the database either, the command fails, removes its work files
+and leaves earlier backups as they are.
 
 **The archive contains sensitive full database state and may contain secrets.**
 Excluded managed paths are listed in the inventory. Ordinary memory documents,
@@ -336,7 +344,9 @@ agents. Settings that only limit something come back, and so does every tool you
 policy tool map gates. It also leaves out `.git`
 entries, folders Git treats as a repository, `.env` files, `bunfig.toml`,
 `tsconfig.json` and `jsconfig.json`, because programs started in the folder take
-their settings from them. The output names each one, and the backup file still holds them. Set
+their settings from them. The output names each one, and the backup file still holds them. To get one out, run
+`gbrain backup extract <backup file> --file "<path as printed>" --output <new absolute path>`;
+it copies a file or a whole folder and never overwrites. Set
 again what you want here, for example your own proxy address with
 `gbrain config set provider_base_urls.openai <address>`. Standing rules and the owner
 policy come back unapproved, so approve what you want again (`gbrain rules list` and
@@ -374,7 +384,7 @@ are in the database either way.
 
 For a source called `notes`, with `GBRAIN_HOME` set to the new root:
 
-1. **If pages were purged after the backup was made,** remove their files from the
+1. **If pages or facts were purged after the backup was made,** remove their files from the
    folder first. The restore says so when it replayed a purge.
 2. **If the source was a Git checkout,** make the folder one again: run `git init` in it
    and commit all its files. To keep the history instead, clone the repository

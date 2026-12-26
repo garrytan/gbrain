@@ -22,6 +22,20 @@ fn too_common(word: &str) -> bool {
     )
 }
 
+/// A plural without its ending, or a verb without that of "she needs", so a question finds a passage that says it the other way.
+/// Names lose a final s too, both here and in the index.
+fn stem(word: &mut String) {
+    let ends = |with: &[&str]| with.iter().any(|e| word.ends_with(e));
+    if word.len() < 4 || !ends(&["s"]) || ends(&["ss", "us", "is"]) {
+    } else if ends(&["ies"]) && word.len() > 4 {
+        word.truncate(word.len() - 3);
+        word.push('y');
+    } else {
+        let two = ends(&["sses", "xes", "zes", "ches", "shes"]);
+        word.truncate(word.len() - if two { 2 } else { 1 });
+    }
+}
+
 /// The number of words in `text`, and each different word's hash with how often it occurs, in order of hash.
 /// A letter with an accent is one word however it was typed: as one character, or with the mark after it.
 /// Keeps `+`, `#` and `_` inside words, for `c++`, `f#` and `snake_case`.
@@ -41,6 +55,7 @@ pub fn count_first(text: &str, most: usize) -> (u32, Vec<(u64, u32)>) {
             continue;
         }
         if word.len() >= 2 && !too_common(&word) || !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) {
+            stem(&mut word);
             let hash = hash(&word);
             if counts.len() < most || counts.contains_key(&hash) {
                 *counts.entry(hash).or_default() += 1;
@@ -52,4 +67,10 @@ pub fn count_first(text: &str, most: usize) -> (u32, Vec<(u64, u32)>) {
     let mut counts: Vec<_> = counts.into_iter().collect();
     counts.sort_unstable();
     (total, counts)
+}
+
+/// Whether the two texts have a word in common.
+pub fn share_one(a: &str, b: &str) -> bool {
+    let (a, b) = (count(a).1, count(b).1);
+    b.iter().any(|(hash, _)| a.binary_search_by_key(hash, |(hash, _)| *hash).is_ok())
 }

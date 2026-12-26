@@ -10,6 +10,7 @@ import { catalogueError } from '../error-catalogue.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { EXPIRED_ARCHIVE_SQL, removedSourceScrubCtes } from '../source-delete.ts';
 import { parseSourceConfig } from '../sources-load.ts';
+import { privateSourceOwner } from '../access/private-source.ts';
 import { defaultCloneDir, isInsideManagedClonesDir } from '../url-clone.ts';
 import { redactSourceConfig } from '../source-config-redact.ts';
 import { discoverGitRoot } from '../sync-git.ts';
@@ -33,6 +34,7 @@ import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { rebindContentReceipts } from '../shared-skills/receipt-root.ts';
 import { sqlContentReceiptStore } from '../engine-sql/writer-admin.ts';
 import { assertLinkedWorktreeIntact } from './worktree-link.ts';
+import { dropKeptFromSource } from './kept-pages.ts';
 import { scrubCapturedPages, scrubCapturedSource } from './capture-scrub.ts';
 import { claimSourceCleanup, inspectSourceEpisodeEnrollments, releaseSourceCleanupClaim, verifyAndRenewSourceCleanupClaimInTx } from '../engine-sql/episode-removal.ts';
 import { assertSourceCleanupClaimInTx, episodeCleanupBusyError, episodeEnrolledError, episodeRemedyCommand, type ActiveCleanupClaimRef } from '../episodes/removal-guard.ts';
@@ -452,7 +454,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       }else if(input.operation==='archive') await tx.executeRaw(`UPDATE sources SET archived=true,archived_at=COALESCE(archived_at,now()),
         archive_expires_at=COALESCE(archive_expires_at,now()+interval '72 hours'),config=$2::text::jsonb WHERE id=$1`,[input.sourceId,JSON.stringify({...source?.config,federated:false})]);
       else if(input.operation==='restore') await tx.executeRaw(`UPDATE sources SET archived=false,archived_at=NULL,archive_expires_at=NULL,
-        config=$2::text::jsonb WHERE id=$1`,[input.sourceId,JSON.stringify({...source?.config,federated:input.refederate!==false&&source?.config?.qm_scope!==true})]);
+        config=$2::text::jsonb WHERE id=$1`,[input.sourceId,JSON.stringify({...source?.config,federated:input.refederate!==false&&source?.config?.qm_scope!==true&&privateSourceOwner(source?.config)===null})]);
       else if(input.operation==='rebind'&&relocated){
         // #5914 (P1.3c): the recorded root now resolves through a symlink to the new directory; the worktree keeps its id
         // and its ownership records move to the real path (reservation under the new sha256(root) name, stamp naming it).
@@ -475,6 +477,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         pagesDeleted+=Number(impact.count);
         await tx.executeRaw(`WITH gone AS (DELETE FROM sources WHERE id=$1 AND incarnation=$2::uuid RETURNING id),${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')} SELECT 1`,[input.sourceId,incarnation]);
         await tx.executeRaw(`WITH ${removedSourceScrubCtes('true')} SELECT 1`,[input.sourceId]);
+        await dropKeptFromSource(tx,input.sourceId);
         await scrubCapturedSource(tx,input.sourceId); // images of pages deleted before the purge, which no batch returned, hold their bodies too
         await tx.executeRaw('DELETE FROM persistence_source_bindings WHERE source_id=$1 AND source_incarnation=$2::uuid',[input.sourceId,incarnation]);
         await supersedeTopologyRetires(tx,input.sourceId,incarnation,principal,requestId);

@@ -13,9 +13,8 @@ import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { PgliteBusyError } from '../core/pglite-lock.ts';
 import { inspectRemoteInitState, isFreshInitHome, preserveConversionConfig, readInitConfigState, printInAgentReady } from '../core/agent-install/init-state.ts';
 import { prepareInitPglitePath, warnEnvDatabaseOverride } from './init-env-override.ts';
-import { isNewContentDatabase, setupSharedBrainContent, type SharedContentOptions } from '../core/shared-skills/setup.ts';
+import { contentSetupSourceId, isNewContentDatabase, setupSharedBrainContent, type SharedContentOptions } from '../core/shared-skills/setup.ts';
 import { ensureSoloDeclaredAudience } from '../core/facts/writeback-audience.ts';
-import { resolveSourceId } from '../core/source-resolver.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
@@ -1164,7 +1163,7 @@ export async function initPGLite(opts: {
   try {
     await engine.connect({ database_path: dbPath, engine: 'pglite' });
     await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('pglite', engine); // #13352
-    const freshContentDatabase = await isNewContentDatabase(engine);
+    const freshContentDatabase = await isNewContentDatabase(engine, opts.content?.root);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);
     if (opts.aiOpts?.implicitKeyless) console.log(kept ? keptEmbeddingNotice(kept) : deferredEmbeddingHint({ engine: 'pglite', database_path: dbPath, embedding_disabled: true }));
@@ -1275,7 +1274,7 @@ export async function initPGLite(opts: {
     warnEnvDatabaseOverride(config, { source: 'init' });
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
     if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
-    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, {
+    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await contentSetupSourceId(engine, freshContentDatabase), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, {
       ...opts.content, fresh: freshContentDatabase,
       ...(process.env.GBRAIN_IN_AGENT_SETUP === '1' && !opts.content?.root ? { root: join(dirname(configPath()), '..', 'memory') } : {}),
     });
@@ -1451,7 +1450,7 @@ export async function initPostgresCore(opts: {
 
     await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(engine, { source: opts.urlSource ?? null });
     await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('postgres', engine); // #13352
-    const freshContentDatabase = await isNewContentDatabase(engine);
+    const freshContentDatabase = await isNewContentDatabase(engine, opts.content?.root);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);
     if (opts.aiOpts?.implicitKeyless) console.log(kept ? keptEmbeddingNotice(kept) : deferredEmbeddingHint({ engine: 'postgres', database_url: databaseUrl, embedding_disabled: true }));
@@ -1589,7 +1588,7 @@ export async function initPostgresCore(opts: {
     warnEnvDatabaseOverride(config, { source: 'init' });
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
     if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
-    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, { ...opts.content, fresh: freshContentDatabase });
+    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await contentSetupSourceId(engine, freshContentDatabase), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, { ...opts.content, fresh: freshContentDatabase });
     if (!opts.jsonOutput) console.error(`[init] Content: ${contentReceipt.root ?? contentReceipt.repository_kind} (${contentReceipt.repository_kind}; ${contentReceipt.status}). ${contentReceipt.pending_actions.join(' ')}`);
     console.log('Config saved to ~/.gbrain/config.json');
     if (opts.schemaPack) {

@@ -81,6 +81,21 @@ describe('conversation_facts_backlog durable outcomes', () => {
     expect(result.details?.scanned_not_extractable).toBe(1);
   });
 
+  test('with no types setting the check covers all six conversation types', async () => {
+    const result = await computeConversationFactsBacklogCheck(engine);
+    expect(result.status).toBe('ok');
+    expect([...(result.details?.types as string[])].sort()).toEqual(['conversation', 'email', 'imessage', 'imessage-daily', 'meeting', 'slack']);
+  });
+
+  test('#10107: the warning names the free check and says which pages stay in the count', async () => {
+    for (let i = 0; i < 11; i++) await seedPage(`meetings/unparsed-${i}`, 'meeting');
+    const result = await computeConversationFactsBacklogCheck(engine);
+    expect(result.status).toBe('warn');
+    expect(result.message).toContain('11 eligible pages without an extraction outcome');
+    expect(result.message).toContain('(free): gbrain extract-conversation-facts --dry-run');
+    expect(result.message).toContain('no parseable speaker turns is skipped and stays in this count');
+  });
+
   test('a content change invalidates the prior outcome', async () => {
     await seedPage('meetings/growing', 'meeting');
     await seedOutcome('meetings/growing', TERMINAL_AUDIT_SOURCE);

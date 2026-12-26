@@ -1,4 +1,5 @@
 import { withAIAttribution } from '../ai/invocation-guard.ts';
+import { isSpendHookStop, readSpendHook, SPEND_HOOK_RETRY_MS, withSpendRun } from '../spend-hook/setting.ts';
 import { isEmbedSkipped } from '../embed-skip.ts';
 import { trueUpRequests } from './receipt-true-up.ts';
 import { randomUUID } from 'node:crypto';
@@ -24,8 +25,9 @@ import { currentEmbeddingSignature, embedBatch } from '../embedding.ts';
 import { assertEmbeddingEnabled, EmbeddingDisabledError } from '../embedding-dim-check.ts';
 import { validateEmbeddingCreds, EmbeddingCredentialError } from '../embed-preflight.ts';
 import { wrapChunkTextsForStoredMode } from '../embedding-context.ts';
-import { isEmbedRetriableError, MAX_RATE_LIMIT_RETRIES, rateLimitDelayMs, restampIfDemotedToTitleTier, transientBackoffMs } from '../embed-retry.ts';
+import { isEmbedRetriableError, isTransientNetworkEmbedError, MAX_RATE_LIMIT_RETRIES, rateLimitDelayMs, restampIfDemotedToTitleTier, transientBackoffMs } from '../embed-retry.ts';
 import { AIConfigError, normalizeAIError } from '../ai/errors.ts';
+import { keptEmbedVectors, paidEmbedInputs } from '../ai/embed-batch-plan.ts';
 import { EMBEDDING_ZERO_NORM, isEmbeddingZeroNormError, type EmbeddingZeroNormError } from '../ai/embedding-guard.ts';
 import { isAIInvocationPolicyError, withAIInvocationPreflight } from '../ai/invocation-guard.ts';
 import { quoteIdentifier } from '../search/embedding-column.ts';
@@ -46,6 +48,7 @@ import { assertSegmentedMirrorGate, resumeGatedMirrors } from './segmented-mirro
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { dispatchFactsBackstopEffect } from './effect-facts.ts';
+import { embedPageFacts } from './effect-page-facts.ts';
 import { runLinksEffect } from './effect-links.ts';
 import { isGitHeadPin, PARK_AFTER_FAILURES, sameGitHeadPin, SKIPPED_TARGET_LIMIT, WITHHELD_BY_MIRROR, type EffectRecovery, type GitCommitNote, type GitHeadPin, type PersistenceEffect, type SkippedTarget } from './effect-model.ts';
 import { readFreshGitHeadPins, stampGitEffectHeadPin } from '../facts/derived-page-purge.ts';
@@ -60,7 +63,9 @@ import { selectEffectRecoveries } from './effect-recovery-scan.ts';
 import { nativeFileTarget } from './native-file-target.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
-import { planPageEmbedding } from '../page-embedding-budget.ts';
+import { holdPaidCallsOffPage, planPageEmbedding } from '../page-embedding-budget.ts';
+import { writerPaidCallsOffNow } from '../paid-calls-off.ts';
+import { getWriteRequestById } from './journal.ts';
 import { acquirePageEmbeddingLease, pageEmbeddingLeaseUnavailable } from '../page-embedding-lease.ts';
 import { chunkGenerationFilter, chunkManifestReads } from '../search/safe-chunks.ts';
 import { classifyItemFailure, ItemRun } from '../item-failure.ts';
@@ -172,6 +177,7 @@ async function recordSkippedTarget(engine: BrainEngine, effect: PersistenceEffec
 /** Record a scan target as skipped and move past it without writing the page or its file. */
 async function skipTarget(engine: BrainEngine, effect: PersistenceEffect, snapshot: PageSnapshot, reason: SkippedTarget['reason']): Promise<void> {
   await engine.transaction(async tx => {
+    await declarePersistenceProtocol(tx);
     await recordSkippedTarget(tx, effect, { slug: snapshot.page.slug, reason });
     await finishPage(tx, effect, snapshot);
   });
@@ -670,11 +676,16 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
   if (!targetedWithdrawalEffect(effect) && !effect.data.source_scan && (snapshot.revision !== effect.revision || snapshot.page.id !== effect.data.page_id)) {
     await completeEffect(engine, effect, { embedding: 'superseded', reason: 'revision_changed' }); return;
   }
+  if (!effect.data.source_scan && await writerPaidCallsOffNow(engine, () => getWriteRequestById(engine, effect.request_id))) {
+    await holdPaidCallsOffPage(engine, [Number(snapshot.page.id)]);
+    await finishPage(engine, effect, snapshot, { embedding: 'skipped', reason: 'paid_calls_off' }); return;
+  }
   const signature = opts.embedding?.signature ?? currentEmbeddingSignature();
   if (!signature) throw opError('embedding_unconfigured', 'Configure an embedding provider before explicitly retrying.',
     `Page ${snapshot.page.slug} in source ${effect.source_id} was saved but cannot be embedded: this brain has no embedding provider. Pages and keyword search keep working; check embedding readiness and ask the user before configuring a paid provider.`,
     { fix: embeddingsFix() });
   if (isEmbedSkipped(snapshot.page.frontmatter)) { await completeEffect(engine, effect, { embedding: 'skipped', reason: 'embed_skip' }); return; }
+  if (!effect.data.source_scan) await embedSavedFacts(engine, config, effect, { id: Number(snapshot.page.id), slug: snapshot.page.slug }, signature, opts);
   const segmented = await readSegmentedEmbedPage(engine, { id: snapshot.page.id });
   if (segmented) { await embedSegmentedEffect(engine, config, effect, snapshot, segmented, signature, opts); return; }
   await faultPoint('effect:embedding:page_read', { effectId: effect.id, requestId: effect.request_id, sourceId: effect.source_id });
@@ -697,7 +708,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
   const { prepared } = projection;
   let pending = projection.pending;
   // A large page is metered as a whole under embed.max_usd_per_page (page-embedding-budget.ts).
-  const decision = pending.length ? await planPageEmbedding(engine, prepared.snapshot.page, pending, { signature }) : { kind: 'unmetered' as const };
+  const decision = pending.length ? await planPageEmbedding(engine, prepared.snapshot.page, pending, { signature, liftPaidCallsOff: !effect.data.source_scan }) : { kind: 'unmetered' as const };
   if (decision.kind === 'held') { await completeEffect(engine, effect, { embedding: 'skipped', reason: 'budget_held' }); return; }
   const grant = decision.kind === 'grant' ? decision.grant : undefined;
   if (grant) pending = pending.filter(chunk => grant.chunkIndexes.has(chunk.chunk_index));
@@ -724,6 +735,8 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
     let vectors: (Float32Array | null)[];
     // #4616: a degenerate vector refuses only its own chunk; the usable vectors still install.
     let refused: EmbeddingZeroNormError | undefined;
+    // #12110: a failure in the middle keeps the vectors already paid for; the effect then fails, and its retry buys the rest.
+    let failure: unknown;
     try {
       await renew();
       signal.throwIfAborted();
@@ -735,16 +748,24 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
       }, () => (opts.embedding?.embed ?? embedBatch)(wrapChunkTextsForStoredMode(prepared.snapshot.page, pending), { abortSignal: signal, maxRetries: 0 }));
       await grant?.settle({ ok: true });
     } catch (error) {
-      await grant?.settle({ ok: isEmbeddingZeroNormError(error) }).catch(() => {});
-      if (!isEmbeddingZeroNormError(error) || error.vectors.length !== pending.length) throw error;
-      refused = error;
-      vectors = error.vectors;
+      const paid = paidEmbedInputs(error);
+      await grant?.settle(isEmbeddingZeroNormError(error) ? { ok: true } : paid ? { ok: true, completed: paid } : { ok: false }).catch(() => {});
+      if (isEmbeddingZeroNormError(error) && error.vectors.length === pending.length) {
+        refused = error;
+        vectors = error.vectors;
+      } else {
+        // A synopsis page is rebuilt as a whole on every attempt, so a part of it would be bought again anyway.
+        const kept = prepared.snapshot.page.contextual_retrieval_mode === 'per_chunk_synopsis' ? undefined : keptEmbedVectors(error, pending.length);
+        if (!kept) throw error;
+        failure = error;
+        vectors = kept;
+      }
     } finally {
       clearInterval(interval);
       await renewing;
     }
     signal.throwIfAborted();
-    if (vectors.length !== pending.length || pending.some((_, index) => !vectors[index]?.length && !refused?.failures.some(f => f.index === index))) {
+    if (vectors.length !== pending.length || failure === undefined && pending.some((_, index) => !vectors[index]?.length && !refused?.failures.some(f => f.index === index))) {
       throw opError('embedding_unavailable', 'The provider returned an incomplete embedding batch.',
         `No vectors were installed for ${snapshot.page.slug} in source ${effect.source_id}; the effect worker tries again with backoff up to its attempt limit. If it keeps failing, check the embedding provider.`,
         { fix: embeddingsFix() });
@@ -764,7 +785,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
       // still match and settles like a superseded one: the newer revision's own effect embeds the rest.
       const installed = (await installPageEmbeddings(tx, prepared, pending.map((chunk, i) => ({ chunk_index: chunk.chunk_index,
         chunk_text: chunk.chunk_text, chunk_source: chunk.chunk_source, embedding: vectors[i] ?? undefined, model: opts.embedding?.model })),
-      refused || grant?.deferred ? undefined : signature)).complete;
+      refused || failure !== undefined || grant?.deferred ? undefined : signature)).complete;
       if (installed && refused) {
         // A refused chunk keeps no vector from an earlier convention, and the page reads as not fully embedded.
         const ids = refused.failures.map(f => pending[f.index]?.id).filter((id): id is number => id !== undefined);
@@ -772,11 +793,13 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
           embedded_text_hash=NULL,embedding_input_hash=NULL,embedding_pending_since=COALESCE(embedding_pending_since,now()) WHERE page_id=$1 AND id=ANY($2::int[])`, [prepared.snapshot.page.id, ids]);
         await tx.executeRaw('UPDATE pages SET embedding_signature=NULL WHERE id=$1', [prepared.snapshot.page.id]);
       }
-      if (installed && !refused) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, snapshot.page.slug, effect.source_id);
+      const whole = installed && !refused && failure === undefined;
+      if (whole) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, snapshot.page.slug, effect.source_id);
       signal.throwIfAborted();
-      if (installed && !refused) await finishPage(tx, effect, snapshot);
+      if (whole) await finishPage(tx, effect, snapshot);
       return installed;
     });
+    if (failure !== undefined) throw failure;
     if (installed && refused) {
       // Terminal, never retried: the same input would return the same vector. A scan moves on to its next
       // page; the page keeps no signature, so `gbrain embed --stale` finds it.
@@ -799,6 +822,41 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
 }
 
 /**
+ * Embeds the facts saved with the page, before its chunks, so the effect completes only once both are done. A provider
+ * that is busy or unreachable retries the whole effect; any other failure is logged and leaves the facts to
+ * `gbrain embed --stale --facts`, because one bad fact must not keep the page itself out of search.
+ */
+async function embedSavedFacts(engine: BrainEngine, config: GBrainConfig, effect: PersistenceEffect, page: { id: number; slug: string }, signature: string, opts: EffectWorkerOptions): Promise<void> {
+  const { slug } = page;
+  const claimLost = () => opError('write_claim_lost', 'The embedding claim changed.',
+    `Another worker took over the embedding of ${slug} in source ${effect.source_id}; this attempt stops without installing vectors and the owning claim finishes it.`,
+    { fix: effectStatusFix(effect) });
+  const renewClaim = async () => {
+    opts.signal?.throwIfAborted();
+    if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost();
+  };
+  try {
+    await embedPageFacts(engine, effect, page, { signature, signal: opts.signal, embedding: opts.embedding, whileWaiting: renewClaim,
+      beforeCall: async () => {
+        await renewClaim();
+        await assertEmbeddingEffectEnabled(engine, config);
+        if (!opts.embedding) validateEmbeddingCreds();
+      },
+      assertOwned: async tx => {
+        await guardEffectSource(tx, effect, opts.hostId);
+        const claim = await tx.lockEffectClaimRow(effect.id);
+        if (claim?.state !== 'running' || claim.execution_token !== effect.execution_token) throw claimLost();
+      } });
+  } catch (error) {
+    const lastAttempt = effect.attempts - (effect.data.embedding_retry_base ?? effect.data.embedding_attempt_base ?? 0) >= MAX_RATE_LIMIT_RETRIES;
+    if (opts.signal?.aborted || (error instanceof OperationError && (error.code === 'write_claim_lost' || error.code === 'lock_busy'))
+      || error instanceof EmbeddingDisabledError || error instanceof EmbeddingCredentialError
+      || (!lastAttempt && (isEmbedRetriableError(error) || isTransientNetworkEmbedError(error) || transientDatabaseFailure(error)))) throw error;
+    process.stderr.write(`[persistence] phase=embedding reason=page_facts_not_embedded source=${effect.source_id} slug=${slug} code=${error instanceof OperationError ? error.code : 'provider_or_store'}\n`);
+  }
+}
+
+/**
  * Wave B: a segmented page's embedding effect embeds only the rows of the
  * occurrences its write added (`data.occurrence_ids`; every stale live row
  * without them), by keyset and without reading the body. Each provider call
@@ -816,7 +874,7 @@ async function embedSegmentedEffect(engine: BrainEngine, config: GBrainConfig, e
     `Another worker took over the embedding of ${page.slug} in source ${effect.source_id}; this attempt stops without installing vectors and the owning claim finishes it.`,
     { fix: effectStatusFix(effect) });
   const embed = opts.embedding?.embed ?? embedBatch;
-  const result = await embedSegmentedPage(engine, page, { signature, signal: opts.signal, occurrenceIds: effect.data.occurrence_ids,
+  const result = await embedSegmentedPage(engine, page, { signature, liftPaidCallsOff: !effect.data.source_scan, signal: opts.signal, occurrenceIds: effect.data.occurrence_ids,
     whileWaiting: async () => { if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost(); },
     embedFn: (texts, o) => withAIInvocationPreflight(async () => {
       opts.signal?.throwIfAborted();
@@ -831,6 +889,7 @@ async function embedSegmentedEffect(engine: BrainEngine, config: GBrainConfig, e
     } });
   if (result.stopped === 'budget') { await completeEffect(engine, effect, { embedding: 'skipped', reason: 'budget_capped' }); return; }
   if (result.stopped === 'page_moved') { await completeEffect(engine, effect, { embedding: 'superseded', reason: 'revision_changed' }); return; }
+  if (result.failure !== undefined) throw result.failure;
   if (result.stopped === 'busy') throw pageEmbeddingLeaseUnavailable(page.id, false);
   const stamp = await resolveProvenanceStamp(engine, signature);
   if (stamp) await stampIfPageProvenanceComplete(engine, page.slug, page.source_id, stamp);
@@ -867,6 +926,14 @@ function embeddingStorageFailure(error: unknown): unknown {
       { fix: readFix('Checks the brain database connection and schema health, read-only.', { argv: ['gbrain', 'doctor', '--json'] }) }) : error;
 }
 
+/** The run the spending hook sees for one effect: who wrote the page it works on. */
+async function effectSpendRun(engine: BrainEngine, effect: PersistenceEffect): Promise<Parameters<typeof withSpendRun>[0]> {
+  const [writer] = readSpendHook() ? await engine.executeRaw<{ principal_kind: string; principal_id: string }>(
+    'SELECT principal_kind, principal_id FROM persistence_requests WHERE id=$1::uuid', [effect.request_id]) : [];
+  const remote = writer !== undefined && !['local_cli', 'application'].includes(writer.principal_kind);
+  return { id: `effect:${effect.id}`, source: effect.source_id, engine, remote, client: remote && writer.principal_kind !== 'local_stdio' ? writer.principal_id : null };
+}
+
 async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean): Promise<void> {
   const code = error instanceof OperationError ? error.code : isLockOpenFailure(error) ? error.code : 'effect_unavailable';
   // Source replacement is final only without recovery. Unknown physical bytes
@@ -875,6 +942,12 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
     const [current] = await engine.executeRaw<{ recovering: boolean }>('SELECT recovery IS NOT NULL AS recovering FROM persistence_effects WHERE id=$1', [effect.id]);
     const [source] = await engine.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1', [effect.source_id]);
     if (!current?.recovering && (!source || source.archived || source.incarnation !== effect.source_incarnation)) { await failEffect(engine, effect, code); return; }
+  }
+  // The user's spending hook said stop: the work waits an hour, and the wait uses up none of its attempts.
+  if (isSpendHookStop(error)) {
+    const base = effect.data.embedding_retry_base !== undefined ? 'embedding_retry_base' : 'embedding_attempt_base';
+    await requeueEffect(engine, effect, { ...effect.data, ...(effect.kind === 'embedding' ? { [base]: effect.attempts } : {}) }, 'spend_hook_stop', SPEND_HOOK_RETRY_MS);
+    return;
   }
   if (effect.kind === 'embedding') {
     if (error instanceof EmbeddingDisabledError || error instanceof EmbeddingCredentialError || code === 'embedding_unconfigured') {
@@ -910,13 +983,14 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
   if (CONTENTION_CODES.includes(code)) { await retryEffect(engine, effect, code, 250); return; }
   // A lost connection, a failed transaction or an abort is never the effect's own failure (GBRA-130); for links and
   // facts-backstop effects neither is a run-scoped refusal.
+  // An abort is this process stopping, so nothing needs to recover: whoever claims next may start at once.
   const derivedKind = DERIVED_KINDS.includes(effect.kind);
   // #13794: a stopping process interrupted it, so whoever runs next (this command's own last pass included) need not wait.
   if (signal?.aborted && (effect.kind === 'git' || effect.kind === 'withdrawal-mirror')) { await retryEffect(engine, effect, code, 0); return; }
   const classified = classifyItemFailure(error);
   const runScoped = classified.scope !== 'item' && (derivedKind || !(error instanceof OperationError));
   if (DEPENDENCY_CODES.includes(code) || signal?.aborted || runScoped || (!derivedKind && transientDatabaseFailure(error))) {
-    await retryEffect(engine, effect, code, 30_000); return;
+    await retryEffect(engine, effect, code, signal?.aborted ? 0 : 30_000); return;
   }
   if (derivedKind) {
     const failureCode = error instanceof OperationError || classified.code === 'internal' ? code : classified.code;
@@ -1175,10 +1249,10 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
       if (effect.kind === 'git' || effect.kind === 'embedding') attempt.gate = (await mirrorGates(engine, [effect.request_id])).get(effect.request_id);
       if (effect.kind === 'withdrawal-mirror') await mirrorPage(engine, effect, binding, opts, attempt);
       else if (effect.kind === 'git') await gitPage(engine, effect, binding, opts, attempt, hardened, lock);
-      else await withAIAttribution({ request_id: effect.request_id, effect: effect.kind }, () => effect.kind === 'facts-backstop'
+      else await withSpendRun(await effectSpendRun(engine, effect), () => withAIAttribution({ request_id: effect.request_id, effect: effect.kind }, () => effect.kind === 'facts-backstop'
         ? dispatchFactsBackstopEffect(engine, effect, opts.hostId)
         : effect.kind === 'links' ? runLinksEffect(engine, effect, opts.hostId)
-          : embedPage(engine, config, effect, opts, attempt));
+          : embedPage(engine, config, effect, opts, attempt)));
       if (DERIVED_KINDS.includes(effect.kind)) derived.run.succeed();
     } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived, attempt.deletedTarget); }
     finally { await lock?.release(); }

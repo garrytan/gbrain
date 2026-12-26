@@ -46,8 +46,17 @@ describe('jobs submit consent for paid job names', () => {
     expect(r.exitCode).toBe(3);
     const payload = JSON.parse(r.stdout);
     expect(payload).toMatchObject({ code: 'confirmation_required', effects: ['paid'] });
-    expect(payload.risk).toContain('$5 cap');
+    expect(payload.risk).toContain('The cost is unknown in advance');
     expect(payload.fix.argv).toContain('--yes');
+    expect(await queued()).toEqual([]);
+  }, 120_000);
+
+  test('a model without a known price is named in the question', async () => {
+    const r = await submit('subagent', '--params', '{"prompt":"x","model":"anthropic:claude-unpriced-example"}', '--queue-only', '--json');
+    expect(r.exitCode).toBe(3);
+    const payload = JSON.parse(r.stdout);
+    expect(payload.est_usd).toBeNull();
+    expect(payload.user_message).toContain("GBrain has no price for anthropic:claude-unpriced-example, so it can't say what this costs.");
     expect(await queued()).toEqual([]);
   }, 120_000);
 
@@ -62,7 +71,7 @@ describe('jobs submit consent for paid job names', () => {
     expect(r.exitCode).toBe(0);
     const rows = await queued();
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.spend_authorization).toMatchObject({ kind: 'authorized', command: 'jobs submit subagent', cap_usd: 5, cap_source: 'default', of: 1 });
+    expect(rows[0]!.spend_authorization).toMatchObject({ kind: 'authorized', command: 'jobs submit subagent', cap_usd: null, uncapped: true, of: 1 });
     expect(rows[0]!.data).not.toHaveProperty('spend_authorization');
   }, 120_000);
 });

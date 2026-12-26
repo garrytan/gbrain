@@ -14,6 +14,8 @@ public struct RouterSettings {
     public let send: SendService?
     public let writer: ContactsWriter?
     public let attachments: AttachmentReader?
+    /// The source routes other machines may read, each still only from a listed address and with a token that has that source's read scope.
+    public let tailnetReads: Set<String>
 
     public init(listener: Listener, grants: [TokenGrant], sources: [SourceModule], enabled: Set<String>, version: String, send: SendService? = nil,
                 writer: ContactsWriter? = nil) {
@@ -26,7 +28,8 @@ public struct RouterSettings {
     }
 
     public init(listener: Listener, liveGrants: @escaping () -> [TokenGrant], liveEnabled: @escaping () -> Set<String>, sources: [SourceModule],
-                version: String, send: SendService? = nil, writer: ContactsWriter? = nil, attachments: AttachmentReader? = nil) {
+                version: String, send: SendService? = nil, writer: ContactsWriter? = nil, attachments: AttachmentReader? = nil,
+                tailnetReads: Set<String> = [ContactsSource.route]) {
         self.listener = listener
         self.grants = liveGrants
         self.sources = sources
@@ -35,6 +38,7 @@ public struct RouterSettings {
         self.send = send
         self.writer = writer
         self.attachments = attachments
+        self.tailnetReads = tailnetReads
     }
 }
 
@@ -54,8 +58,6 @@ public struct Routed {
 }
 
 public final class Router {
-    static let tailnetReads: Set<String> = [ContactsSource.route]
-
     public let settings: RouterSettings
     let localAddresses: () -> Set<UInt32>
 
@@ -108,7 +110,7 @@ public final class Router {
                 return reply(writer.handle(request, grants: settings.grants()))
             }
             let attachments = AttachmentReader.routes.contains(request.path) ? settings.attachments : nil
-            guard attachments != nil || Self.tailnetReads.contains(request.path) else { return fail(.notFound) }
+            guard attachments != nil || settings.tailnetReads.contains(request.path) else { return fail(.notFound) }
             guard request.headers["origin"] == nil else { return fail(.forbiddenOrigin) }
             guard request.method == "GET" else { return fail(.methodNotAllowed) }
             guard let grant = Token.grant(authorization: request.headers["authorization"], grants: settings.grants()) else { return fail(.unauthorized) }
@@ -116,6 +118,7 @@ public final class Router {
                 guard grant.onlyFrom == peer else { return fail(.attachmentsNotAllowedFromHere) }
                 return read(request, attachments: attachments, grant: grant, route: route, requestId: requestId)
             }
+            guard grant.onlyFrom == nil || grant.onlyFrom == peer else { return fail(.unauthorized) }
             guard let source else { return fail(.notFound) }
             return read(request, from: source, grant: grant, route: route, requestId: requestId)
         }

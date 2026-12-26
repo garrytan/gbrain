@@ -41,7 +41,6 @@ import {
   effectiveScopes,
   exchangeCode,
   fetchSendAsAliases,
-  fetchUserinfoEmail,
   generatePkce,
   proveGrantIdentity,
   type FetchImpl,
@@ -101,7 +100,9 @@ import {
   type ProviderRow,
   type SecretProbeOutcome,
 } from './serve-http-connections-model.ts';
+import { parseOwnerDetails } from './serve-http-owner-details.ts';
 import { UploadedClients, oauthRedirectUri } from './serve-http-connections-client-file.ts';
+import { testGoogleServices, type TestedGoogleService } from './serve-http-connections-google-test.ts';
 
 export {
   CONNECTIONS_API_VERSION,
@@ -131,7 +132,7 @@ const OWN_KEY_FIELDS: Readonly<Record<string, { key: string; provider?: true }>>
 };
 
 export class ConnectionsService {
-  private readonly vault: CredentialVault;
+  readonly vault: CredentialVault;
   private readonly gbrainHome?: string;
   private readonly engine?: BrainEngine;
   private readonly issuerUrl: URL;
@@ -279,7 +280,8 @@ export class ConnectionsService {
 
   private async retainedSourcesForProvider(
     provider: string,
-    credId?: string,
+    credId: string,
+    account: string,
   ): Promise<{ sources: string[]; degraded: boolean }> {
     if (!this.engine) return { sources: [], degraded: false };
     try {
@@ -291,7 +293,8 @@ export class ConnectionsService {
           const kind = typeof cfg.kind === 'string' ? cfg.kind : '';
           const cfgProvider = typeof cfg.provider === 'string' ? cfg.provider : '';
           const cfgCredId = typeof cfg.credential_id === 'string' ? cfg.credential_id : '';
-          if (credId && cfgCredId === credId) return true;
+          if (cfgCredId === credId) return true;
+          if (provider === GOOGLE_PROVIDER) return kind === provider && String(cfg.g_account).toLowerCase() === account.toLowerCase();
           if (cfgProvider === provider || kind === provider) return true;
           return provider === 'fireflies' && kind === 'meetings';
         })
@@ -643,6 +646,7 @@ export class ConnectionsService {
         ...(isProviderKeyId(parsed.credentialId) && body.enabled === false ? { use_declined_at: nowIso } : {}),
         ...(scopes ? { scopes } : {}),
         ...(label ? { label } : {}),
+        ...parseOwnerDetails(body, correlationId),
         ...(typeof body.mutating === 'boolean' ? { mutating: body.mutating } : {}),
         ...(typeof body.offline_capable === 'boolean' ? { offline_capable: body.offline_capable } : {}),
         verification_status: verified ? 'verified' : 'unverified',
@@ -1085,6 +1089,8 @@ export class ConnectionsService {
     source: ConnectionSource;
     env_shadowed: boolean;
     env_var_name: string | null;
+    /** Google only: the services that really answered, of those the login covers. */
+    services_ok?: TestedGoogleService[];
     connection: ConnectionRecord;
   }> {
     const parsed = parseConnectionId(rawId, correlationId);
@@ -1202,6 +1208,7 @@ export class ConnectionsService {
       );
     }
 
+    let servicesOk: TestedGoogleService[] | undefined;
     try {
       if (this.probeConnectionHook) {
         const activeSecret = entry.secret.token ?? entry.secret.access_token ?? '';
@@ -1231,9 +1238,7 @@ export class ConnectionsService {
         const providerClient = await this.resolveGoogleClient(parsed.account, entry.meta.client_id);
         if (providerClient) secretsOut.push(providerClient.client_secret);
         const tokenProvider = new GoogleTokenProvider(this.vault, parsed.credentialId, this.fetchImpl);
-        const accessToken = await tokenProvider.getAccessToken();
-        secretsOut.push(accessToken);
-        await fetchUserinfoEmail(accessToken, this.fetchImpl);
+        servicesOk = await testGoogleServices(tokenProvider, { scopes: entry.meta.scopes, clientId: entry.meta.client_id, fetchImpl: this.fetchImpl, correlationId, secrets: secretsOut });
       } else {
         throw new ConnectionProblemError(
           buildProblemDetails({
@@ -1276,6 +1281,7 @@ export class ConnectionsService {
       source: record.source,
       env_shadowed: effectiveShadow.shadowed,
       env_var_name: effectiveShadow.envVarName,
+      ...(servicesOk ? { services_ok: servicesOk } : {}),
       connection: record,
     };
   }
@@ -1425,7 +1431,7 @@ export class ConnectionsService {
       }
     }
 
-    const retainedCheck = await this.retainedSourcesForProvider(parsed.provider, parsed.credentialId);
+    const retainedCheck = await this.retainedSourcesForProvider(parsed.provider, parsed.credentialId, parsed.account);
     const retainedSources = retainedCheck.sources;
     const envStillActive = shadow.shadowed;
     const outcome = envStillActive
@@ -1465,6 +1471,7 @@ export class ConnectionsService {
           grant_generation: 0,
           label: null,
           account_label: parsed.account,
+          url: null, username: null, title: null, saved_as: null,
           refreshable: false,
           mutating: false,
           offline_capable: false,

@@ -36,6 +36,8 @@ gbrain doctor                         # inspect diagnostics and expected empty-b
 
 Scaffolding creates editable skill files in your agent repo; it does not prove the harness loaded them, nor does it schedule entity capture, recurring jobs, or paid enrichment. Pull upstream improvements later with `gbrain skillpack reference <name>` or `gbrain skillpack reference --all --update-untouched` (`--dry-run` previews); strip legacy `skillpack install` fences once with `gbrain skillpack migrate-fence`.
 
+**GBrain doesn't install [gskills](https://github.com/garrytan/gskills)**, a separate set of agent skills for jobs like PDFs, slides and QR codes. To add them, follow the [gskills quickstart](https://github.com/garrytan/gskills#quickstart); GBrain works without them.
+
 To upgrade later, use the [memory-only upgrade path](#memory-only-upgrades) unless services and provider work were deliberately configured (non-TTY runs skip interactive prompts, not all side effects).
 
 ## Memory-only upgrades
@@ -99,7 +101,7 @@ gbrain setup claude-code   # Claude Code
 gbrain setup codex         # Codex
 ```
 
-The agent spawns `gbrain serve` behind gbrain's launcher (`<gbrain config dir>/hook-launcher/gbrain-hook`) so the session directory's `bunfig.toml` and `.env` never load (`--no-hooks` skips hooks). `gbrain setup claude-code` registers `--surface starter --advertise verbs` (37-tool starter surface plus opt-in `household`, `action-policy`, and `skills` packs via `request_tools`, advertising the 7 memory verbs plus `correct` and `request_tools`); `gbrain setup codex` registers `--surface core` (25 pure memory tools, <5K tokens) because Codex does not reload its tool list. Pass `--surface full` ([tool catalog](TOOL_CATALOG.md)) or `--surface verbs` (7 memory verbs; [MEMORY_VERBS v1](protocol/MEMORY_VERBS_v1.md)). See [MCP tool reference](mcp/TOOL_REFERENCE.md), [CLI reference](CLI_REFERENCE.md), and **[Give your coding agent a memory](tutorials/connect-coding-agent.md)**.
+The agent spawns `gbrain serve` behind gbrain's launcher (`<gbrain config dir>/hook-launcher/gbrain-hook`) so the session directory's `bunfig.toml` and `.env` never load (`--no-hooks` skips hooks). `gbrain setup claude-code` registers `--surface starter --advertise verbs` (37-tool starter surface plus opt-in `household`, `action-policy`, and `skills` packs via `request_tools`, advertising the 7 memory verbs plus `get_page`, `correct` and `request_tools`); `gbrain setup codex` registers `--surface core` (25 pure memory tools, <5K tokens) because Codex does not reload its tool list. Pass `--surface full` ([tool catalog](TOOL_CATALOG.md)) or `--surface verbs` (7 memory verbs; [MEMORY_VERBS v1](protocol/MEMORY_VERBS_v1.md)). See [MCP tool reference](mcp/TOOL_REFERENCE.md), [CLI reference](CLI_REFERENCE.md), and **[Give your coding agent a memory](tutorials/connect-coding-agent.md)**.
 
 ## 3. MCP server (any MCP client)
 

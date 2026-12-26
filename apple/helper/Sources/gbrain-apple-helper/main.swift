@@ -4,6 +4,7 @@ import Foundation
 import HelperCore
 import ServiceManagement
 
+HelperIdentity.use(appName: "GBrain Helper", bundleId: "io.gbrain.apple-helper", executable: "gbrain-apple-helper")
 let arguments = Array(CommandLine.arguments.dropFirst())
 let name = HelperIdentity.executable
 let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
@@ -83,7 +84,7 @@ let usage = """
 usage: \(name) serve | init --port <n> [--enable <source>] [--db <path>] | validate-config | check [--db <path>]
        | token add --name <name> --verifier <sha256> [--scope <scope>]... | token remove --name <name>
        | attachments-setup --token <name> [--from <Tailscale address>] | attachments-setup --off [--token <name>] | self-test
-       | send-setup [--off] | contacts-setup [--off] | send-key add --name <name> --public-key-file <path or -> | send-key remove --name <name>
+       | send-setup [--off] | contacts-setup [--off] | send-key add --name <name> --public-key-file <path or -> | send-key remove --name <name> | send-key allow
        | send-limits set <limit>=<n>... | send-audit show --redacted [--since <n>d] | register | --version
        | contacts-write on | off | status | key add --name <name> --public-key-file <path or -> | key remove --name <name>
        | contacts-write limits set new_cards=<n> deletes=<n> edits=<n> | contacts-restore --batch <id> [--apply]
@@ -284,6 +285,23 @@ case "contacts-restore":
     print(String(decoding: body, as: UTF8.self))
     if status == 200, !arguments.contains("--apply") { print("That was a dry run. To undo these changes, run the same command with --apply.") }
     exit(status == 200 ? 0 : 1)
+
+case "send-key" where arguments.dropFirst().first == "allow":
+    func readsWithoutAsking() throws -> Bool { try KeychainSendStateStore(helperPath: programPath).load() != nil }
+    do {
+        guard try readsWithoutAsking() else { exit(0) }
+        print("\(HelperIdentity.appName) can read its send keys.")
+        exit(0)
+    } catch let problem as Problem where problem == .sendKeysUnreadable {
+        print("macOS asks for your login password, so this version of \(HelperIdentity.appName) can read its send keys. Type it and click Always Allow.")
+    } catch {
+        fail("\((error as? Problem)?.detail ?? "\(error)")", code: 1)
+    }
+    _ = try? KeychainSendStateStore(helperPath: programPath, asksOwner: true).load()
+    guard (try? readsWithoutAsking()) == true else {
+        fail("\(HelperIdentity.appName) still can't read its send keys, so it can't send. Run this again at the Mac, and click Always Allow, not Allow.", code: 1)
+    }
+    print("\(HelperIdentity.appName) can read its send keys.")
 
 case "send-key":
     guard let keyName = value("--name") else { fail(usage, code: 64) }

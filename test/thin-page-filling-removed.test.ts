@@ -4,7 +4,7 @@
  *
  * 1. Protects: a brain that used it keeps every page and fact after the upgrade, also with the old settings still saved
  *    and a job still queued: that job finishes without a model call and without writing, and a dream cycle runs no such
- *    step. `gbrain enrich` is an unknown command that writes nothing.
+ *    step. `gbrain enrich` answers with one line and writes nothing.
  * 2. Fails when: the queued job waits forever, dies or writes; the step comes back; or the upgrade touches a page an
  *    older version filled.
  * 3. Existing coverage: test/learning-decide.test.ts undoes a page an older version filled.
@@ -78,12 +78,14 @@ for (const backend of testBackends()) {
   });
 }
 
-test('gbrain enrich is an unknown command', async () => {
+test('an old gbrain enrich call gets one line that says why it is gone and what to do instead, without a brain', async () => {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-enrich-removed-'));
   try {
-    const r = await runCli(['enrich', '--thin', '--yes'], { home, timeoutMs: 60_000 });
-    expect(r.exitCode).not.toBe(0);
-    expect(r.stdout + r.stderr).toContain('enrich');
-    expect(r.stdout + r.stderr).toMatch(/unknown command/i);
+    for (const args of [['enrich', '--thin', '--yes'], ['enrich', '--help']]) {
+      const r = await runCli(args, { home, timeoutMs: 60_000 });
+      expect(r.exitCode).toBe(2);
+      expect(r.stdout + r.stderr).toContain('gbrain enrich was removed because it could replace what you wrote on a page. Ask your agent to fill in thin pages from your notes; gbrain learned names them.');
+      expect(r.stdout + r.stderr).not.toMatch(/unknown command/i);
+    }
   } finally { rmSync(home, { recursive: true, force: true }); }
 }, 90_000);

@@ -11,11 +11,12 @@
  * 3. Existing coverage: test/think-pipeline.test.ts pins runThink's #1698 explicit-model error.
  * 4. Real seams: MCP dispatch with remote=true on a repo-less brain, the real gateway with a stub chat transport.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -57,6 +58,7 @@ for (const kind of testBackends()) {
       await engine.setConfig('models.think', HOST);
     }, 120_000);
 
+    beforeEach(() => { __resetMountedBrainForTests(); });
     afterEach(async () => {
       __setGenerateTextTransportForTests(null);
       resetGateway();
@@ -112,7 +114,7 @@ for (const kind of testBackends()) {
       try {
         await withEnv({ ...NO_KEYS, GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined }, async () => {
           const vault = new FileVaultBackend();
-          await vault.put({ id: 'anthropic:default', provider: 'anthropic', kind: 'api_key', client_ref: 'byo', secret: { token: 'fake-saved-anthropic-key' },
+          await vault.put({ id: 'anthropic:default', provider: 'anthropic', kind: 'api_key', client_ref: 'byo', secret: { token: 'fake-saved-key-1' },
             meta: { account: 'default', connected_at: '2026-12-22T00:00:00.000Z', use_allowed_at: '2026-12-22T00:00:00.000Z' } });
           await vault.setProviderKeyUse('anthropic:default', false);
           keyed();

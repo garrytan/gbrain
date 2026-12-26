@@ -1,7 +1,7 @@
 # Verify scheduling and the nightly E2E report
 
-How `bun run verify` schedules its checks, why `typecheck` sets its own heap
-ceiling, and how the nightly full-corpus E2E report tells a cancelled run from
+How `bun run verify` schedules its checks, which compiler
+`typecheck` runs and what it needs, and how the nightly full-corpus E2E report tells a cancelled run from
 a failed one. Test tiers and the rest of CI live in [TESTING.md](../TESTING.md).
 
 ## Verify solo checks
@@ -25,18 +25,28 @@ Every run writes `outcomes.tsv` in the log directory with each check's
 outcome and wall seconds, and the summary line names the five slowest checks,
 so an overrun shows whether the check or its neighbours grew.
 
-## Typecheck heap
+## Typecheck compiler and memory
 
-`bun run typecheck` runs `node --max-old-space-size=8192
-node_modules/typescript/bin/tsc`. tsc needs about 3.5 GB of heap on this repo
-(`--extendedDiagnostics`: about 7,350 files, 1.3 M lines). Node's default heap
-limit follows host memory, about 2 GB on an 8 GB host, so without the flag
-typecheck aborts with `JavaScript heap out of memory` on 8 GB machines such as
-a Ubicloud standard-2. The value is a ceiling, not a reservation. Peak RSS
-from a cold cache was about 3.7 GB when the flag was added and about 6.5 GB by
-v0.60.687.0, which reached the old 6,144 MB ceiling and aborted one CI run
-(SIGABRT, exit 134), so the ceiling is now 8,192 MB. If tsc reaches the ceiling, find what grew the program (the
-`Files`/`Memory used` lines of `--extendedDiagnostics`) before raising it.
+`bun run typecheck` runs TypeScript 7, the native compiler, from the
+devDependency `typescript-7` (`npm:typescript@7.1.2`). The package holds a small
+Node launcher; the compiler itself is a program in one of its optional
+`@typescript/typescript-<os>-<cpu>` packages, and neither runs anything at
+install. `typescript` stays on 5.x, because the guard scripts and tests that
+read our source use the programming interface that TypeScript 7 doesn't have.
+Update the two separately.
+
+Measured on 4 cores with memory limited to 7 GB, 2026-12-23 (about 7,350 files):
+
+| Check | TypeScript 7.1.2 | TypeScript 5.9.3 |
+|---|---|---|
+| From scratch | 24-38 s, 6.2 GB resident | 262 s, 11.0 GB resident (no limit) |
+| Nothing changed | 11 s, 3.4 GB | not measured |
+| After a change to the `BrainEngine` type | 40 s, 6.0 GB | not measured |
+
+So the whole check fits on an 8 GB machine, but with little room for another
+heavy job next to it. The native program isn't subject to Node's heap limit, so
+`--max-old-space-size` does nothing. `--checkers 1` saves only about 0.8 GB. If
+memory grows, read `--extendedDiagnostics` to find what grew the program.
 
 ## macOS typecheck cap
 
@@ -73,6 +83,7 @@ does, so a push to master does not cancel the nightly full corpus.
 
 ## Changelog
 
+- 2026-12-23: `typecheck` runs TypeScript 7.1.2; the heap ceiling is gone.
 - 2026-10-05: created (green master wave, lane C): solo verify phase,
   typecheck heap ceiling, full-corpus shard classification, macOS typecheck
   skip (#6040, #6056).

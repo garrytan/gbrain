@@ -54,6 +54,9 @@ import { getEmbeddingModel } from '../core/ai/gateway.ts';
 import { managedRootMarkerFor } from '../core/persistence/root-registry.ts';
 import { readManagedModeTyped } from '../core/persistence/ownership.ts';
 import { requestSignal } from '../core/request-signal.ts';
+import { settledWrite } from '../core/settled-transaction.ts';
+import { lostConnectionImport } from './import-lost-connection.ts';
+import { getCode } from '../core/retry-matcher.ts';
 import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { duplicateOriginImportRefusal, importSourceRefusal, incompleteExportRefusal, ownedFolderImportRefusal } from './import-source-refusal.ts';
@@ -230,6 +233,8 @@ export interface RunImportResult {
   imported: number; /** An interrupted run: the files it set out to import, so its partial can say how many remain. */ total?: number;
   skipped: number;
   errors: number;
+  /** Managed brain: files whose write was accepted but isn't saved yet. Counted in `skipped`, never as unchanged. */
+  pending?: number;
   chunksCreated: number;
   failures: Array<{ path: string; error: string }>;
   /** Files dropped by the malformed-filename gate (walker + per-file defense). */
@@ -292,6 +297,8 @@ export async function runImport(
     heldPaths?: Pick<ReadonlySet<string>, 'has'>;
     /** #5988: each file's outcome (a throw arrives as `{ status: 'error', error }`); `'held'` = the caller held it, not a failure. */
     onFileResult?: ImportFileResultCallback;
+    /** Called for a file whose save has no known result although it may have been paid for: a job must not run it again by itself. */
+    onOutcomeUnknown?: (message: string) => void;
     /**
      * #753/#774: glob patterns to exclude from the import (same semantics as
      * `isSyncable`'s `exclude` — matched against the dir-relative path).
@@ -683,6 +690,7 @@ export async function runImport(
   let imported = 0;
   // #12813: a path the walk could not read is a failed path of the run, as a file that fails to import is.
   let errors = unreadable.report(), skipped = errors;
+  let pending = 0;
   // Per-file malformed skips (defense-in-depth hits inside importFromFile);
   // the walker-level exclusions are counted separately via malformedExcluded.
   let malformedFileSkips = 0;
@@ -697,6 +705,8 @@ export async function runImport(
   let recoveredFrontmatter = 0;
   const resealed = { pages: 0, pendingChunks: 0, pendingChars: 0 };
   const importedSlugs: string[] = [];
+  const unchangedSlugs: string[] = [];
+  const throughLostConnection = lostConnectionImport();
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
   const failures: Array<{ path: string; error: string }> = [...unreadable.failures]; // Bug 9
@@ -753,12 +763,12 @@ export async function runImport(
       // multimodal is enabled. The walker (collectMarkdownFiles) only picks
       // up images when GBRAIN_EMBEDDING_MULTIMODAL=true so this branch is
       // unreachable when the gate is off; defense-in-depth check anyway.
-      if (settled?.status === 'rejected') throw settled.reason;
-      const result = settled ? settled.value : company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, ...(!singleFile ? { isDirectoryImport: true } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
+      const importOnce = async () => company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, ...(!singleFile ? { isDirectoryImport: true } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
         ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder })
         : isImageFilePath(relativePath) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId })
         : await importFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, bodyPolicy, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) }));
+      const result = await throughLostConnection(eng, settled, importOnce, noEmbed && isMarkdownFilePath(filePath));
       // An import that landed while cancellation arrived is still complete.
       // Account for it before stopping, so resume never loses a successful path.
       noteTypeWarning((result as { type_warning?: Parameters<typeof noteTypeWarning>[0] }).type_warning); fenceTally.note(importRelPath, result);
@@ -801,6 +811,7 @@ export async function runImport(
         } else {
           // 'unchanged' or no-error skip: content_hash matched a prior
           // successful import, so this file IS done for checkpoint purposes.
+          if (result.slug) unchangedSlugs.push(result.slug);
           completed.add(relativePath);
           succeededPaths.push(importRelPath); // #3839
         }
@@ -815,7 +826,7 @@ export async function runImport(
       // ledger row is written for it (the run ends with the refusal, as master's first raw statement ended it on a Rust brain).
       if (isEngineCapabilityRefusal(e)) throw e;
       // #5600: an accepted managed import still publishing is not a failure; the next run resumes its request.
-      if (acceptedPendingReceipt(e)) { skipped++; console.error(`  Pending: ${relativePath} was accepted and is still publishing; rerun to confirm it.`); }
+      if (acceptedPendingReceipt(e)) { skipped++; pending++; console.error(`  Pending: ${relativePath} was accepted and is still publishing; rerun to confirm it.`); }
       else if (await reportFileResult(opts.onFileResult, importRelPath, filePath, { status: 'error', error: e instanceof Error ? e.message : String(e) }) === 'held') { skipped++; completed.add(relativePath); } else {
         const msg = e instanceof Error ? e.message : String(e);
         const { count, sample } = recordImportFailure(errorCounts, errorSamples, msg);
@@ -826,6 +837,7 @@ export async function runImport(
         }
         errors++;
         skipped++;
+        if (getCode(e) === 'write_outcome_unknown') opts.onOutcomeUnknown?.(msg);
         failures.push({ path: importRelPath, error: msg });
       }
     }
@@ -1030,13 +1042,13 @@ export async function runImport(
   // pre-fix this field always read 'default' regardless of where
   // resolveSourceWithTier actually routed the run).
   if (shouldLogIngest({ imported, errors, chunksCreated }, logNoop)) {
-    await engine.logIngest({
+    await settledWrite(engine, eng => eng.logIngest({
       source_type: 'directory',
       source_ref: dir,
       source_id: sourceId ?? 'default',
       pages_updated: importedSlugs,
       summary: `Imported ${imported} pages, ${skipped} skipped, ${chunksCreated} chunks`,
-    });
+    }));
   }
 
   throwIfInterrupted();
@@ -1192,7 +1204,7 @@ export async function runImport(
     }
   }
 
-  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, noExtract: opts.noExtract, company: Boolean(company), signal });
+  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, unchangedSlugs, noExtract: opts.noExtract, company: Boolean(company), signal });
   throwIfInterrupted();
   // Only a fully completed run removes resume state, including async metadata.
   if (errors === 0 && !company) clearCheckpoint(checkpointPath);
@@ -1215,11 +1227,11 @@ export async function runImport(
     // importing a scratch directory has no other channel. Emit the per-file
     // list so state can be gated per file.
     await writeJsonDocument(JSON.stringify({
-      status: errors > 0 ? 'partial' : 'success', duration_s: parseFloat(totalTime),
+      status: errors > 0 || pending > 0 ? 'partial' : 'success', duration_s: parseFloat(totalTime),
       imported, skipped, errors, chunks: chunksCreated,
       ...(resealSummary ? { resealed: resealSummary } : {}), ...fenceTally.fields(),
       total_files: allFiles.length,
-      unchanged: skipped - failures.length - malformedFileSkips,
+      unchanged: skipped - failures.length - malformedFileSkips - pending, pending,
       malformed_skipped: malformedFileSkips,
       ...(reservedSkillExcluded.length > 0 ? { reserved_skill_skipped: reservedSkillExcluded.length } : {}),
       failures,
@@ -1230,7 +1242,7 @@ export async function runImport(
   } else {
     slog(`\nImport complete (${totalTime}s):`);
     slog(`  ${imported} pages imported`);
-    slog(`  ${skipped} pages skipped (${skipped - failures.length - malformedFileSkips} unchanged, ${errors} errors, ${malformedFileSkips} malformed filenames)`);
+    slog(`  ${skipped} pages skipped (${skipped - failures.length - malformedFileSkips - pending} unchanged, ${errors} errors, ${malformedFileSkips} malformed filenames${pending > 0 ? `, ${pending} accepted but not saved yet` : ''})`);
     slog(`  ${chunksCreated} chunks created`); for (const line of fenceTally.lines()) slog(line); for (const line of importLinksSummaryLines(linksSummary, sourceId)) slog(line);
     if (resealSummary) {
       slog(`  ${resealSummary.pages} unchanged page(s) re-sealed for remote search; ${resealSummary.pending_chunks} chunk(s) need embedding`
@@ -1241,7 +1253,7 @@ export async function runImport(
   if (imported > 0 && !opts.managedBookmark) await refreshProjectionStatistics(engine, imported);
   if (imported > 0) recordFunnelEvent('import');
   return {
-    imported, skipped, errors, chunksCreated, failures, ...importLinksResultFields(linksSummary),
+    imported, skipped, errors, ...(pending > 0 ? { pending } : {}), chunksCreated, failures, ...importLinksResultFields(linksSummary),
     ...(resealSummary ? { resealed: resealSummary } : {}), ...fenceTally.fields(),
     ...(totalMalformed > 0 ? { malformedSkipped: totalMalformed } : {}),
     ...(reservedSkillExcluded.length > 0 ? { reservedSkillSkipped: reservedSkillExcluded.length } : {}),

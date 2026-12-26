@@ -32,6 +32,7 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
+import { blockedFiles, blockedReason, FAST_FORWARD, moveKeepingLocalFiles, type BlockedFiles } from './fast-forward.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
 export type { SkippedPath } from './skipped-paths.ts';
 import { assertNoUnmergedPaths, buildSparseSkippedError, withoutUnmergedPaths, checkoutBehindStrayGitfile, directoryStatus, expandSparseSpecs, isTrackedPathModifiedVsHead, worktreeOfGitdir, flaggedChanges, sparseExcludedPaths, SPARSE_OUT_OF_CONE_WHY, stagedRemovals, STAGED_FOR_REMOVAL_WHY, unindexedFiles, unstagedPaths, type SkippedPath } from './skipped-paths.ts';
@@ -89,6 +90,8 @@ export interface CommitPushResult {
   confirmed?: 'push' | 'remote';
   checkout: CheckoutState;
   lagging_reason?: string;
+  /** The files that keep the checkout from advancing. */
+  blocked_files?: BlockedFiles;
   /** Opt-in quarantine (git config gbrain.quarantine): the local versions of conflicting files, parked under a ref; the remote's version was published. */
   quarantined?: QuarantineEntry;
   /** The checkout has no Git remote: the paths were committed locally (or were already committed) and nothing was pushed. */
@@ -113,6 +116,8 @@ export interface PullResult {
   merged?: boolean;
   /** Why the checkout could not advance (dirty must-change file, HEAD moved). */
   reason?: string;
+  /** The files that keep the checkout from advancing. */
+  blocked_files?: BlockedFiles;
 }
 
 export interface CommitPushOptions {
@@ -1294,8 +1299,10 @@ function assertNoSecretsInRange(ctx: Ctx, target: string, clean?: Set<string>): 
   for (const commit of listed) clean?.add(commit);
 }
 
+interface Moved { checkout: CheckoutState; reason?: string; blocked_files?: BlockedFiles }
+
 /** Advance the shared checkout (caller holds the commit lock) with a real compare-and-swap: fast-forward only, hooks off, never autostash. */
-function advanceLocked(root: string, target: string, expectedHead: string): { checkout: CheckoutState; reason?: string } {
+function advanceLocked(root: string, target: string, expectedHead: string): Moved {
   const head = git(root, ['rev-parse', 'HEAD']).stdout.trim();
   if (head === target || isAncestor(root, target, head)) return { checkout: 'unchanged' };
   if (head !== expectedHead) {
@@ -1304,15 +1311,15 @@ function advanceLocked(root: string, target: string, expectedHead: string): { ch
       : `HEAD moved to ${head.slice(0, 12)} during the push (a writer that did not take the commit lock)` };
   }
   if (!isAncestor(root, head, target)) return { checkout: 'lagging', reason: `HEAD ${head.slice(0, 12)} is not part of the published history (it was rewritten locally)` };
-  const r = withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', 'merge', '--ff-only', '--quiet', target], 'checkout advance');
+  const r = moveKeepingLocalFiles(root, target, () => withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', ...FAST_FORWARD, '--quiet', target], 'checkout advance'));
   if (r.code === 0) return { checkout: 'advanced' };
-  const dirty = [...r.stderr.matchAll(/^\t(.+)$/gm)].map(m => m[1]);
-  if (dirty.length) return { checkout: 'lagging', reason: `local edits in ${dirty.join(', ')} block the fast-forward` };
+  const blocked = blockedFiles(root, r.stderr, target);
+  if (blocked) return { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked };
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,
     `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. Nothing in the working tree changed; run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
 }
 
-function advanceWithLock(root: string, target: string, expectedHead: string, onlyWhenClean: boolean, lockWaitMs?: number): { checkout: CheckoutState; reason?: string } {
+function advanceWithLock(root: string, target: string, expectedHead: string, onlyWhenClean: boolean, lockWaitMs?: number): Moved {
   let lock: CommitLock;
   try { lock = acquireCommitLock(root, lockWaitMs); } catch (e) {
     if ((e as { code?: string }).code !== 'commit_lock_busy') throw e;
@@ -1575,7 +1582,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
   const result: CommitPushResult = {
     outcome: moved.checkout === 'lagging' ? 'pushed_checkout_lagging' : committed || opts.pushOnly ? 'pushed' : 'nothing_to_commit',
     sha: published.sha, committed, branch: ctx.branch, remote: ctx.remote, paths: rel,
-    integrated: published.integrated, confirmed: published.confirmed, checkout: moved.checkout, ...(moved.reason ? { lagging_reason: moved.reason } : {}),
+    integrated: published.integrated, confirmed: published.confirmed, checkout: moved.checkout, ...(moved.reason ? { lagging_reason: moved.reason } : {}), ...(moved.blocked_files ? { blocked_files: moved.blocked_files } : {}),
     ...(published.quarantined ? { quarantined: published.quarantined } : {}),
     ...(published.superseded ? { superseded_remote_paths: published.superseded } : {}),
     ...(redaction ? { redaction: { values: redaction.values, rebuilt: redaction.rebuilt, old_head: redaction.old_head, new_head: redaction.new_head, push_target: redaction.push_target, backup_ref: redaction.backup_ref,
@@ -1618,7 +1625,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
       merged = true;
     }
     const moved = advanceLocked(root, target, head);
-    if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason };
+    if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason, ...(moved.blocked_files ? { blocked_files: moved.blocked_files } : {}) };
     return { status: 'advanced', from: head, to: target, merged };
   } finally {
     lock.release();

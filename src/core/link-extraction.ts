@@ -16,14 +16,19 @@ import type { PageType, EffectiveDateSource } from './types.ts';
 import { ensureWellFormed } from './text-safe.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
 import { maskLinksFence } from './links-fence.ts';
+import { ENTITY_REF_RE, barePathMatches, entityRefMatches, fileLinkMatches, fileWikilinkMatches, genericWikilinkMatches,
+  labelWikilinkMatches, qualifiedWikilinkMatches, sameDirMatches, wikilinkMatches, wikilinkSpanMatches } from './link-patterns.ts';
+import { datedLines, hasExplicit, narrativeRefs } from './link-temporal-evidence.ts';
+import { statesRole } from './link-role-priors.ts';
+import { restOfLine, withScanLimit } from './text-scan.ts';
 import { crossesDelegatedClause, currentPageSlug, edgeTakesVerb, hasSentenceBreak, isDelegatedRelativeClause, isPassiveInvestmentBefore, isPostLinkObjectVerb, isThirdPartyPostLinkSubject, locateLinkSpan } from './link-target-roles.ts';
-import { inSuppressedRange, roleTriggerText, rolePriorSuppressedRanges } from './machine-sections.ts';
+import { rangeTester, roleTriggerText, rolePriorSuppressedRanges } from './machine-sections.ts';
 import { statedRelationTypes } from './line-grammar.ts';
 import { isValidSourceId } from './source-id.ts';
 import { resolveQualifiedSlug } from './qualified-link-target.ts';
 import { attachResolverBatch, bodyLookup, createLinkTargetMetadataLoader, frontmatterTargets, getResolverBatch,
   hintedSlugCandidates, preloadBodyTargets, preloadFrontmatterTargets, rethrowInterruptedLinkRead } from './link-target-metadata.ts';
-import { isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
+import { firstSpacedDash, isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_SOURCE_MAX_BYTES } from './timeline-citations.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { exactSlugCandidates, RESOLVER_EXACT_SUPERSEDES, resolveExactSupersedesTarget, type ExactSupersedesFn } from './exact-slug-candidates.ts';
@@ -62,6 +67,7 @@ export type LinkExtractionPack = Pick<SchemaPackManifest, 'link_types' | 'frontm
 export { stripCodeBlocks } from './markdown-code.ts';
 import { maskRanges } from './mask-ranges.ts';
 import { isNonNoteAssetTarget, isShellExpressionTarget } from './wanted-links-filter.ts';
+export { rolePriorPhrases } from './link-role-priors.ts';
 export { parseInlineCitationTimelineEntries, type InlineCitationTimelineCandidate } from './timeline-citations.ts';
 
 /**
@@ -199,130 +205,6 @@ export const WIKILINK_BASENAME_LINK_TYPE = 'wikilink_basename';
 export type LinkResolutionType = 'qualified' | 'unqualified';
 
 /**
- * Directory prefix whitelist. These are the canonical top-level slug dirs
- * (gbrain-base pack dirs + historical extensions). #2576 (bug 2): this list
- * is NO LONGER a drop-gate for markdown links, bare-slug prose refs, or
- * slash-shaped wikilinks — those now match ANY_DIR_SEGMENT and rely on the
- * downstream page-existence checks that every persist path already runs
- * (resolveCandidateSources in extract.ts, the allSlugs filter in put_page
- * auto-link, and addLinksBatch's INNER JOINs as the final backstop). The
- * whitelist survives only as the typed fast-path for pass-2b wikilinks;
- * non-whitelisted `[[dir/...]]` get equivalent treatment in pass 2c.
- */
-const DIR_PATTERN = '(?:people|companies|meetings|concepts|deal|civic|project|projects|source|media|yc|tech|finance|personal|openclaw|entities|reference)';
-
-/**
- * #2576 (bug 2): a plausible top-level slug directory — lowercase alnum
- * with dashes/underscores, digit-leading allowed (`90-people`). Used where
- * the hardcoded DIR_PATTERN whitelist used to silently drop every
- * user-invented directory (`ops/`, `notes/`, custom schema-pack dirs).
- * Candidates matched through this are validated for page existence
- * downstream, so a wider net creates no dead edges — only candidates.
- */
-const ANY_DIR_SEGMENT = '[a-z0-9][a-z0-9_-]*';
-
-/**
- * Match `[Name](path)` markdown links pointing at page-shaped paths.
- * Accepts both filesystem-relative format (`[Name](../people/slug.md)`)
- * AND engine-slug format (`[Name](people/slug)`).
- *
- * Captures: name, slug (dir/name, possibly deeper).
- *
- * The regex permits an optional `../` prefix (any number) and an optional
- * `.md` suffix so the same function works for both filesystem and DB content.
- *
- * #2576 (bug 2): the first segment is ANY_DIR_SEGMENT, not the DIR_PATTERN
- * whitelist — `[Pointer](../ops/services/pointer-agent.md)` must produce a
- * candidate for a brain that has an `ops/` directory. Nonexistent targets
- * are dropped by the callers' existence checks, exactly as before.
- */
-const ENTITY_REF_RE = new RegExp(
-  `\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)(${ANY_DIR_SEGMENT}\\/[^)\\s#]+?)(?:\\.md)?(?:#[^)]*)?\\)`,
-  'g',
-);
-
-/**
- * Match Obsidian-style `[[path]]` or `[[path|Display Text]]` wikilinks.
- * Captures: slug (dir/...), displayName (optional).
- *
- * Same dir whitelist as ENTITY_REF_RE. Strips trailing `.md`, strips section
- * anchors (`#heading`), skips external URLs. Wiki KBs use this format almost
- * exclusively so missing it leaves the graph empty.
- */
-const WIKILINK_RE = new RegExp(
-  `\\[\\[(${DIR_PATTERN}\\/[^|\\]#]+?)(?:#[^|\\]]*?)?(?:\\|([^\\]]+?))?\\]\\]`,
-  'g',
-);
-
-/**
- * v0.17.0: qualified wikilink `[[source-id:dir/slug]]` or
- * `[[source-id:dir/slug|Display Text]]`. The source-id segment pins the
- * target to a specific sources(id) row, overriding the local-first
- * fallback used by unqualified `[[slug]]` references.
- *
- * Captures: sourceId, slug (dir/...), displayName (optional).
- *
- * Matched BEFORE WIKILINK_RE so `[[wiki:topics/ai]]` isn't mis-parsed by
- * the unqualified regex (the source prefix would not satisfy DIR_PATTERN
- * anyway, but the two-pass approach keeps intent crystal-clear).
- */
-const QUALIFIED_WIKILINK_RE = new RegExp(
-  `\\[\\[([a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?):([^|\\]#\\n[]+?)(?:#[^|\\]]*?)?(?:\\|([^\\]]+?))?\\]\\]`,
-  'g',
-);
-
-/**
- * Issue #972: generic Obsidian-style wikilink — matches `[[anything]]`
- * with no DIR_PATTERN gate. Wiki/topic/learning pages frequently link
- * via `[[bare-name]]` (`[[Fast-Weigh]]`, `[[2026-05-07-cost-plan]]`,
- * `[[struktura]]`) where the literal text isn't a canonical slug; the
- * resolver is responsible for matching it to the real page via
- * basename uniqueness.
- *
- * Used AFTER QUALIFIED_WIKILINK_RE and WIKILINK_RE pick off their
- * cases — the masked-ranges pass in extractEntityRefs prevents
- * double-emission. Refs from this pass are tagged
- * `needsResolution: true` so callers know to run them through a
- * SlugResolver before the page-existence check.
- *
- * Regex shape is the union of the two existing wikilink regexes,
- * minus the DIR_PATTERN gate. The character class disallows pipe,
- * close-bracket, hash (anchor separator), newline, and open-bracket
- * so we never match across line breaks or capture nested `[[...]]`.
- *
- * Adapted from PR #1233 (rayers).
- */
-const WIKILINK_GENERIC_RE = /\[\[([^|\]#\n[]+?)(?:#[^|\]\n]*?)?(?:\|([^\]\n]+?))?\]\]/g;
-
-/**
- * Issue #972 (codex [P2]): a markdown link whose LABEL contains a wikilink,
- * e.g. `[see [[acme]]](companies/acme.md)`. Pass-1's ENTITY_REF_RE can't match
- * the nested `]]` so it never spans this; without masking, the generic 2c pass
- * would emit a stray basename ref for the inner `[[acme]]`. Mask the whole
- * span out of the 2c scan so a wikilink inside a markdown label is inert.
- */
-const MARKDOWN_LABEL_WIKILINK_RE = /\[[^\]\n]*\[\[[^\]\n]+\]\][^\]\n]*\]\([^)\n]+\)/g;
-
-/**
- * #3190: same-directory markdown link — `[Name](slug.md)` whose target has
- * NO directory segment and NO scheme (`/`, `:` excluded). A trailing
- * `#anchor` is stripped (#4995), as every wikilink regex here already does.
- * #4873: an explicit `./` prefix (`[Name](./slug.md)`, `[Name](./sub/x.md)`)
- * is the same page-dir-relative intent — the FS walker's join() eats it — so
- * the relative arm admits `/` in the tail. The arm takes ANY leading run of
- * `./` / `../` segments (`[Name](../slug.md)`, `[Name](./../slug.md)`): pass 1
- * only claims `../` targets that carry a directory segment, so a parent-dir
- * sibling link had no DB candidate at all while the FS walker's join() linked
- * it — the sweep reconcile then pruned the edge (same class as #4873).
- * Captures: name, dot-prefix run, relative tail, bare tail. The `.md` suffix
- * is REQUIRED (mirrors the FS extractor's mdPattern) so bare parenthetical
- * prose (`[sic](reference)`) never produces a ref. Resolution against the
- * linking page's directory happens in extractPageLinks (this module has no
- * page context here).
- */
-const SAME_DIR_MD_RE = /\[([^\]]+)\]\((?:((?:\.{1,2}\/)+)([^):#\s]+?)|([^)/:#\s]+?))\.md(?:#[^)]*)?\)/g;
-
-/**
  * A code-reference found in markdown prose. Created by extractCodeRefs and
  * consumed by importFromFile's tail to build doc↔impl edges (v0.19.0 E1).
  */
@@ -431,15 +313,13 @@ export function entityRefPasses(content: string): EntityRef[][] {
   const stripped = stripCodeBlocks(content);
   const passes: EntityRef[][] = [[], [], [], [], []];
   let refs = passes[0];
-  let match: RegExpExecArray | null;
 
   // 1. Markdown links: [Name](path)
   //    Markdown links have no source-qualification syntax — they're
   //    always unqualified. Omit sourceId so the shape stays compatible
   //    with pre-v0.17 consumers doing strict equality.
   const markdownRanges: Array<[number, number]> = [];
-  const mdPattern = new RegExp(ENTITY_REF_RE.source, ENTITY_REF_RE.flags);
-  while ((match = mdPattern.exec(stripped)) !== null) {
+  for (const match of entityRefMatches(stripped)) {
     const name = match[1];
     let fullPath = match[2];
     // Obsidian's useMarkdownLinks mode percent-encodes link targets
@@ -474,11 +354,13 @@ export function entityRefPasses(content: string): EntityRef[][] {
   //     the prefix rides on `upLevels` and extractPageLinks resolves against
   //     the page's dir. A `../dir/x.md` span pass 1 already claimed is skipped
   //     so the two passes never double-emit.
-  const sameDirPattern = new RegExp(SAME_DIR_MD_RE.source, SAME_DIR_MD_RE.flags);
   refs = passes[1];
-  while ((match = sameDirPattern.exec(stripped)) !== null) {
+  const claimed = markdownRanges.length;
+  let nearest = 0;
+  for (const match of sameDirMatches(stripped)) {
     const at = match.index;
-    if (markdownRanges.some(([s, e]) => at >= s && at < e)) continue;
+    while (nearest < claimed && markdownRanges[nearest]![1] <= at) nearest++;
+    if (nearest < claimed && markdownRanges[nearest]![0] <= at) continue;
     const name = match[1];
     let target = match[3] ?? match[4];
     if (target.includes('%')) {
@@ -496,9 +378,8 @@ export function entityRefPasses(content: string): EntityRef[][] {
   //     Must run BEFORE the unqualified pass or we'd double-emit. We also
   //     mask out the matched spans so pass 2b can't grab them.
   const qualifiedRanges: Array<[number, number]> = [];
-  const qualPattern = new RegExp(QUALIFIED_WIKILINK_RE.source, QUALIFIED_WIKILINK_RE.flags);
   refs = passes[2];
-  while ((match = qualPattern.exec(stripped)) !== null) {
+  for (const match of qualifiedWikilinkMatches(stripped)) {
     const sourceId = match[1];
     let slug = stripEscapedPipeTail(match[2].trim());
     if (!slug || slug.includes('://')) continue;
@@ -513,9 +394,8 @@ export function entityRefPasses(content: string): EntityRef[][] {
   //     Same shape rule: omit sourceId when unqualified.
   const unqualifiedRanges: Array<[number, number]> = [];
   const unmasked = maskRanges(stripped, qualifiedRanges);
-  const wikiPattern = new RegExp(WIKILINK_RE.source, WIKILINK_RE.flags);
   refs = passes[3];
-  while ((match = wikiPattern.exec(unmasked)) !== null) {
+  for (const match of wikilinkMatches(unmasked)) {
     let slug = stripEscapedPipeTail(match[1].trim());
     if (!slug || slug.includes('://')) continue;
     if (slug.endsWith('.md')) slug = slug.slice(0, -3);
@@ -536,17 +416,15 @@ export function entityRefPasses(content: string): EntityRef[][] {
   //     inside a markdown label — `[see [[acme]]](companies/acme.md)` —
   //     doesn't spawn a stray generic basename ref from inside the label.
   const labelWikilinkRanges: Array<[number, number]> = [];
-  const labelWlPattern = new RegExp(MARKDOWN_LABEL_WIKILINK_RE.source, MARKDOWN_LABEL_WIKILINK_RE.flags);
-  while ((match = labelWlPattern.exec(stripped)) !== null) {
+  for (const match of labelWikilinkMatches(stripped)) {
     labelWikilinkRanges.push([match.index, match.index + match[0].length]);
   }
   const genericMasked = maskRanges(
     stripped,
     [...markdownRanges, ...qualifiedRanges, ...unqualifiedRanges, ...labelWikilinkRanges],
   );
-  const genericPattern = new RegExp(WIKILINK_GENERIC_RE.source, WIKILINK_GENERIC_RE.flags);
   refs = passes[4];
-  while ((match = genericPattern.exec(genericMasked)) !== null) {
+  for (const match of genericWikilinkMatches(genericMasked)) {
     let slug = stripEscapedPipeTail(match[1].trim());
     if (!slug || slug.includes('://') || slug.includes(':')) continue;
     if (slug.endsWith('.md')) slug = slug.slice(0, -3);
@@ -771,7 +649,7 @@ function makeTypeFor(slug: string, content: string, pageType: PageType, opts: Ex
   // so indices line up); idx < 0 / undefined keeps the old behavior.
   const isRetiredOrigin = isRetiredPageFrontmatter(opts.frontmatter);
   const isAttendancePage = isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter });
-  const suppressedRanges = rolePriorSuppressedRanges(stripCodeBlocks(content));
+  const inMachineSection = rangeTester(rolePriorSuppressedRanges(stripCodeBlocks(content)));
   const roleText = opts.roleText ?? roleTriggerText(content);
   const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(content) : [];
   const statedType = statedRelationTypes(content, { ...opts.lineGrammar, declaredVerbs: pack?.link_types.map(lt => lt.name) });
@@ -808,7 +686,7 @@ function makeTypeFor(slug: string, content: string, pageType: PageType, opts: Ex
         return decide('mentions', { rule: 'page.meeting' });
       }
     }
-    const suppressPrior = idx !== undefined && idx >= 0 && inSuppressedRange(suppressedRanges, idx);
+    const suppressPrior = idx !== undefined && idx >= 0 && inMachineSection(idx);
     const trace = traceLinkTypeImpl(pageType, ctx, suppressPrior ? undefined : roleText, targetSlug,
       opts.targetType ? targetType ?? null : undefined, bodyReference && idx !== undefined && idx >= 0 ? excerptAnchor(content, idx, 240) : undefined, roleText, !!explain, slug);
     const { type, ...why } = trace;
@@ -846,6 +724,9 @@ export interface PageLinksResult {
  *
  * Within-page dedup: multiple mentions of the same (fromSlug, targetSlug,
  * linkType) tuple collapse to one candidate. First occurrence wins.
+ *
+ * Throws TextScanLimitError when the text takes too long to read: the page's links are then unfinished,
+ * and the caller publishes none of them and leaves the page unmarked.
  */
 export async function extractPageLinks(
   slug: string,
@@ -859,10 +740,15 @@ export async function extractPageLinks(
   const body = opts.skipBodyLinks
     ? { links: [], attendanceComplete: true }
     : await extractBodyLinks(slug, content, pageType, resolver, bodyOpts);
+  // Publication reads these inside its transaction (link-temporal-apply.ts), so a page it could not read stops here.
+  withScanLimit(() => { for (const line of datedLines(content)) hasExplicit(line.text); narrativeRefs(content); });
   const fm = await frontmatterLinks(slug, frontmatter, pageType, resolver, opts);
   return { candidates: dedupeCandidates([...body.links.map(link => link.candidate), ...fm.candidates]), unresolved: fm.unresolved,
     attendanceComplete: body.attendanceComplete && fm.attendanceComplete };
 }
+
+/** How long the reading of one page runs before other work gets a turn. */
+const PAUSE_AFTER_MS = 100;
 
 /** A body reference's candidate, with its extraction pass (entityRefPasses' five, then 5 for bare paths) and its offset in the page. */
 export interface BodyLinkCandidate { pass: number; index: number; candidate: LinkCandidate }
@@ -874,8 +760,14 @@ export interface BodyLinkCandidate { pass: number; index: number; candidate: Lin
  */
 export async function extractBodyLinks(slug: string, content: string, pageType: PageType, resolver: SlugResolver,
   opts: ExtractPageLinksOptions = {}): Promise<{ links: BodyLinkCandidate[]; attendanceComplete: boolean }> {
+  let resumedAt = performance.now();
+  const pause = async () => {
+    if (performance.now() - resumedAt < PAUSE_AFTER_MS) return;
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    resumedAt = performance.now();
+  };
   // The links fence is projected as its own edges (links-fence-projection.ts); its cells are not body references.
-  content = maskLinksFence(content);
+  content = withScanLimit(() => maskLinksFence(content));
   const links: BodyLinkCandidate[] = [];
   const shift = opts.window?.offset ?? 0;
   const inWindow = (idx: number) => !opts.window || (idx >= opts.window.start && idx < opts.window.end);
@@ -886,10 +778,13 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   const attendancePending = new Set<number>();
   const attendanceResolved = new Set<number>();
   const attendanceAmbiguous = new Set<number>();
-  const typeFor = makeTypeFor(slug, content, pageType, opts, attendancePending, attendanceResolved);
+  await pause();
+  const typeFor = withScanLimit(() => makeTypeFor(slug, content, pageType, opts, attendancePending, attendanceResolved));
+  await pause();
 
   // 1. Markdown entity refs.
-  const passRefs = entityRefPasses(content);
+  const passRefs = withScanLimit(() => entityRefPasses(content));
+  await pause();
   const batch = getResolverBatch(resolver);
   const lookupFor = (ref: EntityRef, refPass: number) => {
     if (!resolver.resolveBasenameMatches) return;
@@ -900,6 +795,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   for (const [refPass, refs] of passRefs.entries()) for (const ref of refs) {
     pass = refPass;
     if (!inWindow(ref.index!)) continue;
+    await pause();
     // #3190: same-directory markdown link — resolve against THIS page's
     // directory (the FS path's resolveSlug does exactly this via
     // join(fileDir, target)). Slugified through the sync grammar so
@@ -1065,16 +961,15 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   // `[[llm-wiki/entities/AI 3.0]]` leaves its lowercase prefix
   // `llm-wiki/entities` as a bare-path match — a spurious edge to the parent
   // page whenever that page exists.
-  const strippedContent = stripCodeBlocks(content)
-    .replace(/\[\[[^\]]*\]\]/g, (s) => ' '.repeat(s.length));
-  const bareRe = new RegExp(
-    `\\b(${ANY_DIR_SEGMENT}\\/[a-z0-9][a-z0-9/-]*[a-z0-9])\\b`,
-    'g',
-  );
-  let m: RegExpExecArray | null;
+  const strippedContent = withScanLimit(() => {
+    const codeFree = stripCodeBlocks(content);
+    return maskRanges(codeFree, Array.from(wikilinkSpanMatches(codeFree), m => [m.index, m.index + m[0].length]));
+  });
+  await pause();
   pass = 5;
-  while ((m = bareRe.exec(strippedContent)) !== null) {
+  for (const m of withScanLimit(() => [...barePathMatches(strippedContent)])) {
     if (!inWindow(m.index)) continue;
+    await pause();
     // Skip matches that are part of a markdown link (already handled above).
     const charBefore = m.index > 0 ? strippedContent[m.index - 1] : '';
     if (charBefore === '/' || charBefore === '(') continue;
@@ -1092,7 +987,8 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   if (isAttendancePage && resolver.resolveAttendance && !ownsAttendanceInference(opts.pack ?? null)) {
     pass = 6;
     const isTranscriptLike = isTranscriptLikeOrigin({ type: pageType, slug, frontmatter: opts.frontmatter });
-    for (const item of extractPlainTextBodyAttendees(content, { isTranscriptLike, plainColonMinSpeakers: opts.plainColonMinSpeakers })) {
+    await pause();
+    for (const item of withScanLimit(() => extractPlainTextBodyAttendees(content, { isTranscriptLike, plainColonMinSpeakers: opts.plainColonMinSpeakers }))) {
       if (!inWindow(item.index)) continue;
       const target = await resolver.resolveAttendance(item.raw, 'people');
       if (!target || target === slug) continue;
@@ -1183,9 +1079,7 @@ export function orientCanonicalAttendance<T extends LinkBatchInput>(row: T): T {
 export function extractMarkdownLinks(content: string, positions = false): { name: string; relTarget: string; index?: number }[] {
   const results: { name: string; relTarget: string; index?: number }[] = [];
 
-  const mdPattern = /\[([^\]]+)\]\(([^)#]+\.md)(?:#[^)]*)?\)/g;
-  let match;
-  while ((match = mdPattern.exec(content)) !== null) {
+  for (const match of fileLinkMatches(content)) {
     let target = match[2];
     if (target.includes('://')) continue;
     // Obsidian's useMarkdownLinks mode percent-encodes link targets
@@ -1197,8 +1091,7 @@ export function extractMarkdownLinks(content: string, positions = false): { name
     results.push({ name: match[1], relTarget: target, ...(positions ? { index: match.index } : {}) });
   }
 
-  const wikiPattern = /\[\[([^|\]]+?)(?:\|[^\]]*?)?\]\]/g;
-  while ((match = wikiPattern.exec(content)) !== null) {
+  for (const match of fileWikilinkMatches(content)) {
     const rawPath = match[1].trim();
     if (rawPath.includes('://')) continue;
     const hashIdx = rawPath.indexOf('#');
@@ -1325,34 +1218,6 @@ const ZH_ADVISES_RE = /(?:顾问|咨询|指导)(?:了|的)?/;
 const ZH_WORKS_AT_RE = /(?:任职|就职|担任|供职|在.{0,10}(?:工作|上班|负责))(?:于|在|的)?/;
 const ZH_CITED_RE = /(?:引用|援引|提到|提及|转述|摘录)(?:了|的|自)?/;
 
-// Page-role detection: if the source page describes a partner/investor at
-// page level, that's a strong prior for outbound company refs being
-// invested_in even when per-edge context lacks explicit investment verbs.
-const PARTNER_ROLE_RE = /\b(?:partner at|partner of|venture partner|VC partner|invested early|investor at|investor in|portfolio|venture capital|early-stage investor|seed investor|fund [A-Z]|invests across|backs companies)\b/i;
-
-// Advisor role prior: fires when the page-level description indicates the
-// person IS an advisor (not just mentions advising). Broadened in v0.10.5
-// from "full-time/professional/advises multiple" to catch any page that
-// self-identifies the subject as an advisor.
-const ADVISOR_ROLE_RE = /\b(?:full-time advisor|professional advisor|advises (?:multiple|several|various)|is an? (?:advisor|security advisor|technical advisor|strategic advisor|industry advisor|product advisor|senior advisor)|took on advisory roles|(?:her|his|their) advisory (?:work|role|engagement|portfolio)|serves as (?:an )?advisor)\b/i;
-
-// Employee role prior (new in v0.10.5): fires when the page-level description
-// indicates the person IS an employee (senior/staff/lead engineer, director,
-// head, etc.) at some company. Biases outbound company refs on that page
-// toward works_at when per-edge verbs are absent (e.g. possessive phrasings
-// "her work on Delta's pipeline..." where the verb "works" doesn't appear
-// near the slug).
-//
-// Scope: only fires for person-page → company-page links. Companies' own
-// pages mentioning their employees use the page-role layer differently.
-/** The first match of each page-role prior in `text`: joined with newlines, they decide every prior exactly as the whole text does (no prior crosses a line). */
-export function rolePriorPhrases(text: string): Array<string | null> {
-  return [PARTNER_ROLE_RE, ADVISOR_ROLE_RE, EMPLOYEE_ROLE_RE].map(re => re.exec(text)?.[0] ?? null);
-}
-
-const EMPLOYEE_ROLE_RE = /\b(?:is an? (?:senior|staff|principal|lead|backend|frontend|full-?stack|ML|data|security|DevOps|platform)? ?engineer at|is an? (?:senior|staff|principal|lead)? ?(?:developer|designer|product manager|engineering manager|director|VP) (?:at|of)|holds? the (?:CTO|CEO|CFO|COO|CMO|CRO|VP) (?:role|position|seat|title) at|is the (?:CTO|CEO|CFO|COO|CMO|CRO) of|employee at|on the team at|works on .{0,30} at)\b/i;
-
-
 /** A per-edge verb rule. `id` is stable: tests, explainLinkType and development reports name rules by it. */
 interface VerbRule { id: string; re: RegExp; verb: string; unit?: TypingUnit }
 const CORE_VERB_RULES: ReadonlyArray<VerbRule> = [
@@ -1478,7 +1343,7 @@ function traceLinkTypeImpl(pageType: PageType, context: string, globalContext?: 
   // Per-edge verb rules, precedence founded > invested_in > advises > works_at
   // (then the Chinese rules), over the verbs that belong to this link: in
   // "works at [A] and also advises [B]", A is works_at and B advises.
-  const investorPrior = () => pageType === 'person' && PARTNER_ROLE_RE.test(pageText ?? globalContext ?? '');
+  const investorPrior = () => pageType === 'person' && statesRole('investor', pageText ?? globalContext ?? '');
   const attached = attachedVerb(context, targetSlug, anchor, explain, investorPrior, targetType, pageType, pageSlug ?? currentPageSlug());
   if (attached?.rule) return out(attached.rule.verb, attached.rule.id, 'attached', attached.suppressed);
   const suppressed = attached?.suppressed ?? [];
@@ -1504,9 +1369,9 @@ function traceLinkTypeImpl(pageType: PageType, context: string, globalContext?: 
   // employee/advisor match would mis-classify; keep investor first so those
   // phrasings resolve correctly.
   if (pageType === 'person' && globalContext && !attached?.otherSubject && targetSlug?.startsWith('companies/') && edgeTakesVerb(pageType, 'works_at', targetSlug, targetType)) {
-    if (PARTNER_ROLE_RE.test(globalContext)) return out('invested_in', 'prior.investor', attachment, suppressed, 'prior.investor');
-    if (ADVISOR_ROLE_RE.test(globalContext)) return out('advises', 'prior.advisor', attachment, suppressed, 'prior.advisor');
-    if (EMPLOYEE_ROLE_RE.test(globalContext)) return out('works_at', 'prior.employee', attachment, suppressed, 'prior.employee');
+    if (statesRole('investor', globalContext)) return out('invested_in', 'prior.investor', attachment, suppressed, 'prior.investor');
+    if (statesRole('advisor', globalContext)) return out('advises', 'prior.advisor', attachment, suppressed, 'prior.advisor');
+    if (statesRole('employee', globalContext)) return out('works_at', 'prior.employee', attachment, suppressed, 'prior.employee');
   }
   return out('mentions', null, attachment, suppressed);
 }
@@ -2177,32 +2042,12 @@ export interface TimelineCandidate {
 }
 
 /**
- * #3957 (moved from timeline-extract.ts so BOTH parsers share it): index of
- * the first dash (—, –, -) that can serve as the `Source — Summary`
- * delimiter: it must have whitespace on both sides and sit outside every
- * markdown-link span. Hyphens inside link targets
- * (`../people/alice-example.md`) and dashes inside link labels
- * (`[Deals — Q1 Review](...)`) are content, not delimiters — splitting on
- * them shatters one entry into two fragments whose halves re-insert on
- * every sync (the (page_id, date, summary, source) uniqueness sees each
- * fragment shape as a new row). Returns -1 when the line has no delimiter.
+ * #3957: index of the dash that separates `Source — Summary` in a pipe bullet's text (firstSpacedDash), shared by both
+ * timeline parsers. -1 without one, or with more text before it than a source can hold (#13877).
  */
 export function findTimelineSourceDelimiter(text: string): number {
-  let depth = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '[' || c === '(') depth++;
-    else if (c === ']' || c === ')') { if (depth > 0) depth--; }
-    else if (
-      depth === 0 &&
-      (c === '—' || c === '–' || c === '-') &&
-      i > 0 && /\s/.test(text[i - 1]) &&
-      i + 1 < text.length && /\s/.test(text[i + 1])
-    ) {
-      return i;
-    }
-  }
-  return -1;
+  const at = firstSpacedDash(text);
+  return at >= 0 && Buffer.byteLength(text.slice(0, at).trim(), 'utf-8') > TIMELINE_SOURCE_MAX_BYTES ? -1 : at;
 }
 
 // Match: `- **YYYY-MM-DD** | summary` or `- **YYYY-MM-DD** -- summary`
@@ -2217,7 +2062,7 @@ export function findTimelineSourceDelimiter(text: string): number {
 // pass skips the lines they read.
 
 // `### YYYY-MM-DD — summary` headings, as the FS extractor (timeline-extract.ts Format 2) accepts.
-export const TIMELINE_HEADING_RE = /^\s*###\s+(\d{4}-\d{2}-\d{2})\s*[\-–—]+\s*(.+?)\s*$/;
+export const TIMELINE_HEADING_RE = restOfLine(/^\s*###\s+(\d{4}-\d{2}-\d{2})\s*[\-–—]+\s*(.+?)\s*$/);
 
 /**
  * Parse timeline entries from content. Looks at:

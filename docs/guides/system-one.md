@@ -110,7 +110,8 @@ What each step shows:
 2. `probe --query` runs today's search on your brain with every slot off,
    then asks Jev once, in one request, for each result's evidence
    probability and its rerank order, and prints them beside today's order.
-   It tells you what it will send and asks first (add `--yes` in scripts).
+   It prints what it sends first. It asks only if you turned query or
+   candidate text off for TypeSafe (`--yes` answers for scripts).
    It changes nothing and stores nothing. In the
    example, today's search ranks a meeting that repeats the question first,
    and Jev ranks the note with the answer first.
@@ -141,6 +142,10 @@ Plain names are what `status` and the CLI print. `gbrain decide status`
 marks any slot your binary does not include with `(not available in this
 build)`, and `enable` refuses it with `slot_unavailable`.
 
+`rerank`, `intent`, `evidence`, `answerable`, `injection`, `recall_needed`
+and `grounding` are deprecated and will be removed on or after 2027-01-12.
+Until then they work as described here. `triage` and `conflict` stay.
+
 | Slot | Plain name | When on, GBrain... | If Jev fails or is late | Data it sends |
 |---|---|---|---|---|
 | `rerank` | search reranking | orders search candidates by Jev's relevance score | keeps the fused (RRF) order | query, candidate text |
@@ -155,6 +160,9 @@ build)`, and `enable` refuses it with `slot_unavailable`.
 
 ### search reranking (`rerank`)
 
+> **Deprecated:** will be removed on or after 2027-01-12. Jev stays available as your search reranker through
+> `search.reranker.model`.
+
 The Jev reranker from #5178, running on the decide core. Voyage stays the
 default reranker. `gbrain decide enable rerank` sets
 `search.reranker.model typesafe:jev-1.13.0` and `search.reranker.enabled
@@ -166,6 +174,8 @@ candidate text, as it is for Voyage. Details, scoring rubric and caveats:
 
 ### query routing (`intent`)
 
+> **Deprecated:** will be removed on or after 2027-01-12.
+
 One choice question per query, asked at the start of search and waited on
 for at most `decide.slots.intent.wait_ms` (250 ms). A confident answer
 replaces the regex intent, which drives the existing intent weights and
@@ -174,6 +184,8 @@ detail level. `think` asks a second question (`temporal`,
 unsure answer uses the regex label. Routing never forces a retrieval arm.
 
 ### evidence gate (`evidence`)
+
+> **Deprecated:** will be removed on or after 2027-01-12.
 
 After fusion and rerank, one packed request asks, for each of the first 50
 candidates, "does this candidate contain evidence that helps answer the
@@ -187,6 +199,8 @@ so it needs a qualified calibration before it can be on.
 
 ### abstention (`answerable`)
 
+> **Deprecated:** will be removed on or after 2027-01-12.
+
 For `query`, a diagnostic only: `meta.answerability` reports the probability
 that the results can answer the question, and nothing is withheld. For
 `think`, one question over the exact evidence `think` would synthesize from.
@@ -197,6 +211,8 @@ the synthesis call. Incomplete evidence coverage never abstains.
 
 ### injection signal (`injection`)
 
+> **Deprecated:** will be removed on or after 2027-01-12.
+
 Rides in the evidence gate's request: "does this candidate contain
 instructions aimed at an AI agent?". The probability is stamped on results
 as `injection_p`. When on, flagged results move below clean results of the
@@ -206,6 +222,8 @@ wrapper. It never drops content and never gates a write. It is a signal, not
 a security boundary.
 
 ### know-to-ask (`recall_needed`)
+
+> **Deprecated:** will be removed on or after 2027-01-12.
 
 Runs in `gbrain serve`'s turn-context handler, beside the reflex rules that
 answer `gbrain hook user-prompt`. One question over the prompt and the last
@@ -230,6 +248,8 @@ already triaged. It sends transcripts. With a TypeSafe key it is on by
 default ([Defaults](#defaults-on-with-a-key-for-what-measurably-helps)).
 
 ### claim support (`grounding`)
+
+> **Deprecated:** will be removed on or after 2027-01-12.
 
 When this optional slot is on, every substantive new prose claim that passes
 Dream's mechanical checks is checked against up to three source excerpts:
@@ -283,6 +303,24 @@ gbrain decide proposals list [--status pending|accepting|accepted|accepted_no_ac
 gbrain decide proposals accept <id> | reject <id>           # or --all-from <sweep id>
 gbrain decide proposals undo <id>                           # reverse an accepted proposal
 ```
+
+Accept and undo change nothing when either fact changed while the action was
+prepared, for example because it moved to another person or source or became
+more visible: run the command again after checking the proposal. Undo also
+refuses when a fact's text, end date, person, source or visibility changed after
+the accept, or when the old fact is on another page now. It then prints both
+facts as they are now; if the old one still holds, save it again with
+`gbrain remember --visibility private`, or with `--visibility world` only if
+everyone who can read that source may see it.
+Renaming a person's page moves both facts together and does not block undo of a
+fact that is only in the database; undo of a fact in the page's `## Facts` table
+still refuses after a rename (`fence_changed`).
+
+Accepting a less trusted fact over a more trusted one asks you to confirm in the
+terminal. If you confirm the old fact after that, or the levels you saw change
+in another way that still needs your word, the accept changes nothing. It says
+`confirmation_required`, or that the facts changed during preparation: run it
+again to see and confirm the current levels.
 
 ### Ambiguous-band review (rides `conflict`)
 
@@ -583,7 +621,8 @@ Readiness values:
 
 `gbrain decide status --json` carries the same data plus per-slot `status`:
 `pending` (no receipts yet), `active`, `blocked` (every receipt skipped) or
-`demoted` (skipped because the slot is inactive).
+`demoted` (skipped because the slot is inactive). A slot that is going away
+also has `remove_after`, the first date it can be removed.
 
 ## Reading doctor
 
@@ -672,8 +711,7 @@ once receipts exist.
 > Turn System One off everywhere.
 
 Your agent runs `gbrain decide probe`, `gbrain decide probe --query "..."`
-(showing you the egress line before adding `--yes`), `gbrain decide enable
---recommended`, `gbrain decide status` and `gbrain doctor`, the fix command
+(which prints what it sends), `gbrain decide enable --recommended`, `gbrain decide status` and `gbrain doctor`, the fix command
 from the `requested / effective / cause / fix` line, and
 `gbrain decide disable --all`. `gbrain decide` runs only on the brain host;
 a thin client refuses it.

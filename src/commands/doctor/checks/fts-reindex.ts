@@ -6,7 +6,9 @@
  * clears it only after both backfills return. While the marker is set, rows
  * written after the flip and rows not yet backfilled are tokenized under
  * different text-search configurations, so keyword search silently matches
- * only part of the corpus — a data-correctness fault, hence `fail`. Healthy
+ * only part of the corpus — a data-correctness fault, hence `fail`. A schema
+ * replay under another GBRAIN_FTS_LANGUAGE leaves the same split and stamps the
+ * same marker (core/fts-replay-marker.ts). Healthy
  * brains return null (the caller pushes nothing).
  *
  * Lives in the doctor module dir per the peeled-façade rule.
@@ -22,8 +24,8 @@ export async function ftsReindexIncompleteCheck(engine: BrainEngine): Promise<Ch
     name: 'fts_reindex_incomplete',
     status: 'fail',
     message:
-      `FTS reindex to language='${lang}' started but did not finish; keyword search is split ` +
+      `The keyword index is not fully rebuilt in language='${lang}'; keyword search is split ` +
       `across two tokenizers. Fix: GBRAIN_FTS_LANGUAGE=${lang} gbrain reindex-search-vector --yes ` +
-      `(resumes from the saved checkpoint).`,
+      `(resumes from the saved checkpoint, if any).`,
   };
 }

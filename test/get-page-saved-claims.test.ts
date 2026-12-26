@@ -4,8 +4,9 @@
  *
  * Protects: a row saved as tool_output, as user_said and without an origin is named by who said it, while the owner's
  * own rows are not; the body and the round-trip `content` are unchanged and write back without the note; a page with
- * no such row carries no field; two rows with the same words keep their own source; a private fact a remote reader cannot see is not named. Runs on PGLite and, with
- * DATABASE_URL, on Postgres.
+ * no such row carries no field; two rows with the same words keep their own source; a private fact a remote reader cannot see is not named;
+ * a whole page that came from outside says so before its text, on every kind of read, and is not called curated, nor is
+ * an outside claim in a curated source. Runs on PGLite and, with DATABASE_URL, on Postgres.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -118,7 +119,7 @@ for (const name of testBackends()) {
       await call(b.remote, 'remember', { fact: 'The chief executive of Fir Example is nadia-example since today.', entity: slug, provenance: 'chat', content_origin: 'user_said' });
       const { saved_claims: claims } = await call(b.remote, 'get_page', { slug });
       expect(claims.rows.map((r: { from: string }) => r.from)).toEqual(['the user told an agent this']);
-      expect(claims.note).toContain('the user\'s own word');
+      expect(claims.note).toContain('the user\'s own word: where it changes something on the page, it is the current value');
       expect(claims.note).not.toContain('unconfirmed');
     }), 60_000);
 
@@ -154,6 +155,42 @@ for (const name of testBackends()) {
       const { saved_claims: named } = await call(b.remote, 'get_page', { slug });
       expect(named.rows.map((r: { from: string; rows: number[] }) => [r.from, r.rows])).toEqual([
         ['text from outside, not confirmed', [1]], ['the user told an agent this', [2]]]);
+    }), 60_000);
+
+    test('a page that came from outside says so before its text, whole or in part', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      const b = backend();
+      const slug = 'meetings/standup-example';
+      await setPersistence(b.engine, false);
+      try {
+        await importFromContent(b.engine, slug, '---\ntype: meeting\ntitle: Standup\n---\nSpeaker 1: The new chief executive of Yew Example is trudy-example.\n',
+          { noEmbed: true, writeGate: { tier: 'external_untrusted', origin: { channel: 'connector:meetings' } } } as never);
+      } finally { await setPersistence(b.engine, true); }
+      const read = await call(b.remote, 'get_page', { slug });
+      expect(read).toMatchObject({ trust_tier: 'external_untrusted', precedence: 'external' });
+      expect(read.from_outside).toMatch(/^This page is not part of the user's own notes\. It came from outside \(connector:meetings, first saved on \d{4}-\d\d-\d\d\)/);
+      expect(Object.keys(read).indexOf('from_outside')).toBeLessThan(Object.keys(read).indexOf('compiled_truth'));
+      expect(read.compiled_truth).not.toContain('nobody has confirmed');
+      expect((await call(b.remote, 'get_page', { slug, body: 'outline' })).from_outside).toBe(read.from_outside);
+      expect((await call(b.remote, 'fetch', { id: slug })).metadata.from_outside).toBe(read.from_outside);
+      expect(await call(b.remote, 'get_page', { slug, include_content: true, content_only: true })).not.toHaveProperty('from_outside');
+
+      await ownerPage(b, 'companies/yew-example', 'Yew Example');
+      const own = await call(b.remote, 'get_page', { slug: 'companies/yew-example' });
+      expect(own).toMatchObject({ precedence: 'curated' });
+      expect(own).not.toHaveProperty('from_outside');
+    }), 60_000);
+
+    test('a claim from outside is not called curated in recall or search, the user\'s own word is', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      const b = backend();
+      const slug = 'companies/rowan-example';
+      await ownerPage(b, slug, 'Rowan Example');
+      await call(b.remote, 'remember', { fact: 'Rowan Example is paid to account 98-1111-222.', entity: slug, provenance: 'email', content_origin: 'tool_output' });
+      await call(b.remote, 'remember', { fact: 'Rowan Example delivers on Mondays.', entity: slug, provenance: 'chat', content_origin: 'user_said' });
+      const { facts } = await call(b.remote, 'recall', { entity: slug });
+      expect(Object.fromEntries(facts.map((f: Record<string, string>) => [f.trust_tier, f.precedence]))).toEqual({ external_untrusted: 'external', agent_written: 'curated' });
+      const hits = await call(b.remote, 'search', { query: '98-1111-222' }) as unknown as Array<Record<string, string>>;
+      const hit = hits.find(h => h.trust_tier === 'external_untrusted')!;
+      expect(hit.precedence).toBe('external');
     }), 60_000);
 
     test('a private fact a remote reader cannot see is not named to it', async () => withEnv({ GBRAIN_HOME: home }, async () => {

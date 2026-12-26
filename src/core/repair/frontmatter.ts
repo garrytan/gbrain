@@ -8,18 +8,18 @@
  * names one. Per file it proposes one minimal line-level change, in two
  * classes:
  *
- *   - safe: quoting a value ingestion already reads (`recoverFrontmatter`
- *     `quote`), stripping NUL bytes, swapping the outer quotes of a nested
- *     quoted value. Every parsed value stays exactly what ingestion read.
- *   - interpretive: folding unquoted continuation lines into a value,
+ *   - safe: changes no line of the file and no header value of its page. It
+ *     stamps a missing `slug:`, or imports a held file as it is.
+ *   - interpretive: changes a line a person wrote, so it needs their
+ *     agreement: quoting a value, stripping NUL bytes, folding unquoted continuation lines into a value,
  *     resolving a duplicated key to the later line, quoting an unclosed
  *     `[`/`{`, quoting a `#`-leading title, inserting a missing closing
  *     fence, removing a frontmatter `slug:` that names another page,
  *     re-importing a page from its canonical file, and re-binding a held
  *     rename to the old page's current revision.
  *
- * The default set is safe only; `--include-ambiguous` adds interpretive
- * changes and changes the preview hash. `--only <path>` / `--skip <path>`
+ * Every preview prints each changed line. The default set is safe only;
+ * `--include-ambiguous` adds interpretive changes and changes the preview hash. `--only <path>` / `--skip <path>`
  * select files and are bound into the hash too. Every change must leave a
  * file that strict-parses with no hold, and its publication result (the
  * exact bytes plus the page fields an import would store, bound to the page
@@ -42,13 +42,16 @@
 import { execFileSync } from '../spawn.ts';
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { purgedSlug } from '../page-state/rename-alias.ts';
+import { hasExactPageAccessRestriction, isTombstoneRenameTarget, tombstoneAccessRuleMessage } from '../persistence/sync-rename-tombstone.ts';
 import { join } from 'node:path';
 import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
-import { autoFixFrontmatter, createFrontmatterBackup, makeFrontmatterBackupRunId, repairRecoverableFrontmatter } from '../brain-writer.ts';
-import { classifyImportHold, HOLD_CODES, parseMarkdown, type ContentHold, type ParsedMarkdown } from '../markdown.ts';
+import { SERVER_STAMPED_KEYS } from '../ledger/action.ts';
+import { autoFixFrontmatter, createFrontmatterBackup, lineDiff, makeFrontmatterBackupRunId, printable, repairRecoverableFrontmatter } from '../brain-writer.ts';
+import { classifyImportHold, comparableFrontmatter, HOLD_CODES, parseMarkdown, type ContentHold, type ParsedMarkdown } from '../markdown.ts';
 import { dataFrontmatter as matter } from '../data-frontmatter.ts';
 import { MAX_FILE_SIZE, type ContentRefusal } from '../import-screen.ts';
 import { importFromFile } from '../import-file.ts';
@@ -61,6 +64,7 @@ import { readOriginDeletedMarker } from '../persistence/sync-markers.ts';
 import { loadRepairBusySet, repairBusy, repairBusyMessage, type RepairBusySet } from '../persistence/repair-busy.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
 import type { SyncRename } from '../persistence/sync-discovery.ts';
+import { withoutSafetyAssessments } from '../persistence/reconcile-safety.ts';
 import { canonicalRepairFields, confinedRepairTarget, managedRepairRoot, prepareRepairPublication, repairScreenConfig, submitManagedFileRepair } from '../persistence/file-repair.ts';
 import { loadApprovedSet, previewChangedError, previewHash, retireAfterLastItem, saveApprovedSet } from '../persistence/preview-approval.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -127,19 +131,7 @@ function previewArgv(scope: RepairScope, selection: Pick<Selection, 'only' | 'sk
     ...selection.only.flatMap(path => ['--only', path]), ...selection.skip.flatMap(path => ['--skip', path]), ...(includeAmbiguous ? ['--include-ambiguous'] : [])];
 }
 
-/** Single-hunk unified diff of the changed line range. */
-export function lineDiff(path: string, before: string, after: string): string {
-  const a = before.split('\n'), b = after.split('\n');
-  let head = 0;
-  while (head < a.length && head < b.length && a[head] === b[head]) head++;
-  let tail = 0;
-  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
-  const removed = a.slice(head, a.length - tail), added = b.slice(head, b.length - tail);
-  return [`--- a/${path}`, `+++ b/${path}`, `@@ -${head + 1},${removed.length} +${head + 1},${added.length} @@`,
-    ...removed.map(line => `-${line}`), ...added.map(line => `+${line}`)].join('\n');
-}
-
-/** What ingestion reads from the file: the values a safe change must keep (NUL bytes aside). */
+/** What ingestion reads from the file: the values a slug stamp must keep (NUL bytes aside). */
 function reading(content: string, path: string): string {
   const parsed = parseMarkdown(content.replace(/\x00/g, ''), path, { validate: true });
   return JSON.stringify([parsed.frontmatter, parsed.title, parsed.type, parsed.tags]);
@@ -161,36 +153,22 @@ function clean(content: string, path: string, ctx: SlugContext): boolean {
   return found.errors.length === 0 && found.hold === null;
 }
 
-interface Candidates { safe: { content: string; fixes: string[] } | null; interpretive: { content: string; fixes: string[] } | null }
-
-/** The safe and the interpretive rewrite of one file, each kept only when it passes the gate. */
-export function frontmatterCandidates(content: string, path: string, ctx: SlugContext): Candidates {
+/** The rewrite of one file, kept only when it passes the gate. It changes lines a person wrote, so it is never the safe class. */
+export function frontmatterRewrite(content: string, path: string, ctx: SlugContext): { content: string; fixes: string[] } | null {
   const found = inspect(content, path, ctx, Buffer.byteLength(content));
   const has = (code: string) => found.errors.includes(code);
-  let safe = content;
-  const safeFixes: string[] = [];
-  if (has('NULL_BYTES')) { safe = safe.replace(/\x00/g, ''); safeFixes.push('Stripped null bytes'); }
-  if (has('NESTED_QUOTES') && !has('MISSING_CLOSE')) {
-    const swapped = autoFixFrontmatter(safe);
-    if (swapped.fixes.every(fix => fix.code === 'NESTED_QUOTES')) { safe = swapped.content; safeFixes.push(...swapped.fixes.map(fix => fix.description)); }
-  }
-  const quoted = repairRecoverableFrontmatter(safe);
-  safe = quoted.content;
-  safeFixes.push(...quoted.fixes.map(fix => fix.description));
-  const safeOk = safe !== content && clean(safe, path, ctx) && reading(safe, path) === reading(content, path);
-  let interpretive = content.replace(/\x00/g, '');
-  const interpretiveFixes = has('NULL_BYTES') ? ['Stripped null bytes'] : [];
+  let rewritten = content.replace(/\x00/g, '');
+  const fixes = has('NULL_BYTES') ? ['Stripped null bytes'] : [];
   const slugConflict = found.hold?.code === 'frontmatter_slug_conflict';
   if (has('NESTED_QUOTES') || has('MISSING_CLOSE') || slugConflict) {
-    const fixed = autoFixFrontmatter(interpretive, slugConflict ? { filePath: path } : undefined);
-    interpretive = fixed.content;
-    interpretiveFixes.push(...fixed.fixes.map(fix => fix.description));
+    const fixed = autoFixFrontmatter(rewritten, slugConflict ? { filePath: path } : undefined);
+    rewritten = fixed.content;
+    fixes.push(...fixed.fixes.map(fix => fix.description));
   }
-  const rescued = repairRecoverableFrontmatter(interpretive, { includeAmbiguous: true });
-  interpretive = rescued.content;
-  interpretiveFixes.push(...rescued.fixes.map(fix => fix.description));
-  const interpretiveOk = interpretive !== content && interpretive !== (safeOk ? safe : content) && clean(interpretive, path, ctx);
-  return { safe: safeOk ? { content: safe, fixes: safeFixes } : null, interpretive: interpretiveOk ? { content: interpretive, fixes: interpretiveFixes } : null };
+  const rescued = repairRecoverableFrontmatter(rewritten, { includeAmbiguous: true });
+  rewritten = rescued.content;
+  fixes.push(...rescued.fixes.map(fix => fix.description));
+  return rewritten !== content && clean(rewritten, path, ctx) ? { content: rewritten, fixes } : null;
 }
 
 /** The exact manual fix for a file no rule repairs. */
@@ -326,7 +304,7 @@ function slugStampCandidate(content: string, path: string, sourcePath: string, p
 
 interface Analysis {
   proposal?: { content: string; fixes: string[]; class: RepairClass; rename_from?: SyncRename; reimport?: string };
-  pending?: { content: string; fixes: string[] };
+  pending?: { content: string; fixes: string[]; rename_from?: SyncRename };
   review?: NeedsReview;
 }
 
@@ -359,7 +337,39 @@ function spellingTwins(files: string[], pages: FileContext['pages']): Map<string
   return twins;
 }
 
-/** One file's proposal, pending interpretation, or manual fix; null when it needs nothing. */
+/**
+ * One file's proposal, pending interpretation, or manual fix; null when it needs nothing. A header value of the page that
+ * the import would change is named, since the file's own diff can't show it, and such a change is never safe.
+ */
+async function analyzeWithPage(ctx: FileContext, path: string, hold: GitHoldRecord | undefined): Promise<Analysis | null> {
+  const found = await analyzeFile(ctx, path, hold);
+  const change = found?.proposal ?? found?.pending;
+  if (!found || !change) return found;
+  const target = await importTarget(ctx, path, hold, change.rename_from);
+  const written = [target.base, target.snapshot];
+  // A legacy import may write the page the file's own `slug:` names instead (revivesDeletedPage).
+  for (const slug of declaredImportSlug(change.content, path)) written.push(await ctx.engine.readPageSnapshot(slug, { sourceId: ctx.src.sourceId }));
+  const now = parseMarkdown(change.content, path).frontmatter;
+  const show = (value: unknown) => value === undefined ? 'nothing' : JSON.stringify(value);
+  const lost = written.flatMap(entry => entry && !entry.page.deleted_at ? Object.entries(comparableFrontmatter(withoutSafetyAssessments(entry.page.frontmatter))) : [])
+    .filter(([key, value]) => !SERVER_STAMPED_KEYS.includes(key) && digest(value ?? null) !== digest(JSON.parse(JSON.stringify(now[key] ?? null))));
+  if (!lost.length) return found;
+  const fixes = [...change.fixes, ...new Set(lost.map(([key, value]) => printable(`This changes the page's ${JSON.stringify(key)} from ${show(value)} to ${show(now[key])}, as the file says`)))];
+  if (!found.proposal || !ctx.includeAmbiguous) return { ...found, proposal: undefined, pending: { ...change, fixes } };
+  return { ...found, proposal: { ...found.proposal, fixes, class: 'interpretive' } };
+}
+
+/** The page an import of the file writes (`snapshot`, also when deleted), and the page its content replaces (`base`: a renamed file's old page). */
+async function importTarget(ctx: FileContext, path: string, hold: GitHoldRecord | undefined, rename: SyncRename | undefined) {
+  const sourcePath = hold?.source_path ?? path;
+  const page = ctx.pages.get(sourcePath);
+  const slug = page && !('ambiguous' in page) ? page.slug : rename ? resolveSlugForPath(sourcePath) : hold?.slug ?? resolveSlugForPath(sourcePath);
+  const read = (of: string) => ctx.engine.readPageSnapshot(of, { sourceId: ctx.src.sourceId, includeDeleted: true });
+  const snapshot = await read(slug);
+  const base: PageSnapshot | null = rename ? await read(rename.slug) : snapshot;
+  return { slug, snapshot, base };
+}
+
 async function analyzeFile(ctx: FileContext, path: string, hold: GitHoldRecord | undefined): Promise<Analysis | null> {
   const { src, includeAmbiguous } = ctx;
   const abs = join(src.root, path);
@@ -400,18 +410,16 @@ async function analyzeFile(ctx: FileContext, path: string, hold: GitHoldRecord |
     const reimport = { content, fixes: [`Re-import ${path}: ${damage}`], class: 'interpretive' as const, reimport: damage };
     return includeAmbiguous ? { proposal: reimport } : { pending: reimport };
   }
-  const candidates = frontmatterCandidates(content, path, slugCtx);
+  const rewrite = frontmatterRewrite(content, path, slugCtx);
   const unchanged = found.hold === null && !found.errors.length ? { content, fixes: [] as string[] } : null;
   if (rebind) {
-    const base = candidates.interpretive ?? candidates.safe ?? unchanged;
+    const base = rewrite ?? unchanged;
     if (!base) return review(found.hold?.code ?? hold!.code, resolution(found.hold, path, src.sourceId));
     const proposal = { content: base.content, fixes: [...base.fixes, `Re-bind the rename of ${path} to page ${renameFrom!.slug} at its current revision`], class: 'interpretive' as const, rename_from: renameFrom };
     return includeAmbiguous ? { proposal } : { pending: proposal };
   }
   const withRename = renameFrom ? { rename_from: renameFrom } : {};
-  if (includeAmbiguous && candidates.interpretive) return { proposal: { ...candidates.interpretive, class: 'interpretive', ...withRename } };
-  if (candidates.safe) return { proposal: { ...candidates.safe, class: 'safe', ...withRename }, ...(candidates.interpretive ? { pending: candidates.interpretive } : {}) };
-  if (candidates.interpretive) return { pending: candidates.interpretive };
+  if (rewrite) return includeAmbiguous ? { proposal: { ...rewrite, class: 'interpretive', ...withRename } } : { pending: { ...rewrite, ...withRename } };
   if (hold && unchanged) return { proposal: { content, fixes: [`Import ${path} as it is now`], class: 'safe', ...withRename } };
   if (!found.hold && !hold && !found.errors.length) return null;
   const blocking = found.hold ?? (hold ? { code: hold.code as ContentRefusal['code'], reason: hold.meta.reason as ContentRefusal['reason'], key: hold.meta.key, line: hold.meta.line,
@@ -434,16 +442,14 @@ async function bindProposal(ctx: FileContext, path: string, hold: GitHoldRecord 
       + `which frontmatter repair never does. Keep one spelling, rename or remove the others and commit, then run gbrain sync --source ${src.sourceId} --no-pull.` };
   }
   if (page && 'ambiguous' in page) return { source_id: src.sourceId, path, code: 'origin_conflict', resolution: originConflictMessage(src.sourceId, sourcePath, page.ambiguous) };
-  const slug = page?.slug ?? (proposal.rename_from ? resolveSlugForPath(sourcePath) : hold?.slug ?? resolveSlugForPath(sourcePath));
-  const snapshot = await engine.readPageSnapshot(slug, { sourceId: src.sourceId, includeDeleted: true });
-  const revives = await revivesDeletedPage(ctx, { path, sourcePath, slug, snapshot, content: proposal.content, bound: !!page });
+  const { slug, snapshot, base } = await importTarget(ctx, path, hold, proposal.rename_from);
+  const revives = await revivesDeletedPage(ctx, { path, sourcePath, slug, snapshot, content: proposal.content, bound: !!page, renameFrom: proposal.rename_from });
   if (revives) return revives;
   // Wave B decision #1: the re-import compares the stored body whole, which a page stored in segments allows up to 24 MiB.
   if (proposal.reimport && snapshot && segmentedOverCeiling(snapshot.page)) {
     const refusal = pageBodyOverCeilingError(snapshot.page, `gbrain repair frontmatter (re-import of ${path})`);
     return { source_id: src.sourceId, path, code: refusal.code, resolution: `${refusal.message} ${refusal.suggestion}` };
   }
-  const base: PageSnapshot | null = proposal.rename_from ? await engine.readPageSnapshot(proposal.rename_from.slug, { sourceId: src.sourceId, includeDeleted: true }) : snapshot;
   const publication = await prepareRepairPublication(engine, { sourceId: src.sourceId, slug, sourcePath, path, root: src.root, content: proposal.content,
     snapshot, base, ...screenConfig });
   if (publication.status === 'refused') return { source_id: src.sourceId, path, code: publication.refusal.code, ...(publication.refusal.reason ? { reason: publication.refusal.reason } : {}),
@@ -466,7 +472,7 @@ async function bindProposal(ctx: FileContext, path: string, hold: GitHoldRecord 
  * the user's decision, made through the file-drift consent step (or `gbrain restore`), never by a frontmatter repair.
  */
 async function revivesDeletedPage(ctx: FileContext,
-  target: { path: string; sourcePath: string; slug: string; snapshot: PageSnapshot | null; content: string; bound: boolean }): Promise<NeedsReview | null> {
+  target: { path: string; sourcePath: string; slug: string; snapshot: PageSnapshot | null; content: string; bound: boolean; renameFrom?: SyncRename }): Promise<NeedsReview | null> {
   const { engine, src } = ctx;
   const { path, sourcePath, slug, snapshot } = target;
   const managed = src.mode === 'managed';
@@ -483,6 +489,13 @@ async function revivesDeletedPage(ctx: FileContext,
   for (const candidate of slugs) {
     const found = candidate === slug ? snapshot : await engine.readPageSnapshot(candidate, { sourceId: src.sourceId, includeDeleted: true });
     if (!found?.page.deleted_at) continue;
+    if (managed && candidate === slug && isTombstoneRenameTarget(target.renameFrom, slug, found)) {
+      if (await hasExactPageAccessRestriction(engine, src.sourceId, slug, purgedSlug(slug, found.page.id))) {
+        return { source_id: src.sourceId, path, code: 'page_identity_changed', reason: 'tombstone_access_rule',
+          resolution: tombstoneAccessRuleMessage(src.sourceId, path, slug) };
+      }
+      continue;
+    }
     return { source_id: src.sourceId, path, code: 'page_deleted', resolution: `Page ${candidate} is deleted, so importing ${path} would restore it, and that is the user's decision, which frontmatter repair never makes. `
       + `${managed ? `${drift('tombstone_edited')} ` : ''}If the user wants the page back, restore it with gbrain restore ${candidate} --source-id ${src.sourceId} --force, then preview again; to keep the deletion, remove ${path}.` };
   }
@@ -517,7 +530,7 @@ async function scan(engine: BrainEngine, scope: RepairScope, selection: Selectio
     for (const path of paths) {
       seen.add(path);
       const hold = holds.get(path);
-      const analysis = await analyzeFile(ctx, path, hold);
+      const analysis = await analyzeWithPage(ctx, path, hold);
       if (!analysis) continue;
       if (analysis.review) out.review.push(analysis.review);
       if (analysis.pending) {
@@ -610,7 +623,7 @@ export const frontmatterRepair: RepairHandler = {
       user_message: `Repair the frontmatter of ${approvedItems.length} file(s) exactly as the preview showed? Each file is rewritten on disk (only the lines shown change) and imported again.`,
       verify: { argv: ['gbrain', 'sources', 'status', ...(scope.source_ids.length === 1 ? [scope.source_ids[0]!] : []), '--json'] } });
     if (!selection.include_ambiguous && counts.interpretive_pending) next_actions.push({ argv: previewArgv(scope, selection, true), consent: [], actor: 'agent', requires_exclusive: false,
-      why: `${counts.interpretive_pending} file(s) need an interpretation (folded lines, duplicate keys, a #-leading title, a slug line, a re-import or a rename re-bind); this preview shows each exact proposal for approval and writes nothing.` });
+      why: `${counts.interpretive_pending} file(s) need the user's agreement: the repair would change lines they wrote, re-import a page or re-bind a rename. Show the user each diff; this preview selects them for approval and writes nothing.` });
     const details: FrontmatterPreviewDetails = { counts, samples: Object.fromEntries((['safe', 'interpretive'] as const).flatMap(cls => {
       const sample = diffs.find(entry => entry.class === cls && (entry.selected || cls === 'interpretive'));
       return sample ? [[cls, sample]] : [];
@@ -622,12 +635,10 @@ export const frontmatterRepair: RepairHandler = {
     const { repair, selection, hash, last } = entry as FrontmatterItem;
     return retireAfterLastItem(ctx.engine, 'frontmatter', hash, last, () => applyRepair(ctx, repair, selection, opts?.embed === true));
   },
-  render(details, opts) {
+  render(details) {
     const d = details as unknown as FrontmatterPreviewDetails;
-    const lines = [`  classes: safe=${d.counts.safe}, interpretive=${d.counts.interpretive}, interpretive (needs --include-ambiguous)=${d.counts.interpretive_pending}, needs_review=${d.counts.needs_review}`];
-    const shown = opts.diff ? d.diffs : Object.values(d.samples);
-    for (const diff of shown) lines.push(`  ${diff.selected ? diff.class : 'interpretive, not selected'}: ${diff.source_id}:${diff.path}`, ...diff.diff.split('\n').map(line => `    ${line}`));
-    if (!opts.diff && d.diffs.length > shown.length) lines.push(`  (one sample diff per class; --diff or --json shows all ${d.diffs.length})`);
+    const lines = [`  classes: safe=${d.counts.safe}, interpretive=${d.counts.interpretive}, interpretive (left alone; changes your lines, needs --include-ambiguous)=${d.counts.interpretive_pending}, needs_review=${d.counts.needs_review}`];
+    for (const diff of d.diffs) lines.push(`  ${diff.selected ? diff.class : 'interpretive, not selected'}: ${diff.source_id}:${diff.path}`, ...diff.diff.split('\n').map(line => `    ${line}`));
     for (const review of d.needs_review) lines.push(`  needs_review ${review.source_id}:${review.path} [${review.code}${review.reason ? `/${review.reason}` : ''}${review.line !== undefined ? ` line ${review.line}` : ''}]${review.flag ? ` (${review.flag})` : ''}: ${review.resolution}`);
     for (const action of d.next_actions) lines.push(`  next: ${shellQuote(action.argv!)}${action.consent.length ? ' (asks the user first: destructive)' : ''}`);
     return lines;
@@ -651,7 +662,7 @@ async function applyRepair(ctx: OperationContext, repair: ApprovedRepair, select
   const holds = (await readGitSourceHolds(ctx.engine, { sourceIds: [repair.source_id] }))[0]?.holds ?? [];
   const hold = holds.find(entry => entry.path === repair.path);
   const fileCtx = await fileContext(ctx.engine, src, selection.include_ambiguous);
-  const analysis = await analyzeFile(fileCtx, repair.path, hold);
+  const analysis = await analyzeWithPage(fileCtx, repair.path, hold);
   if (!analysis?.proposal) return changed('the file no longer needs this change');
   const bound = await bindProposal(fileCtx, repair.path, hold, analysis.proposal, await repairScreenConfig(ctx.engine, repair.source_id));
   if (!('approved' in bound)) return { applied: false, outcome: 'needs_review', reason: bound.resolution, detail: { path: repair.path, code: bound.code } };

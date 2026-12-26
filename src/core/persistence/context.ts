@@ -108,6 +108,10 @@ export function withWriteAttribution<T>(engine: SettingsEngine, attribution: Wri
   return withTransactionSettings(engine, [...ATTRIBUTION_SETTINGS, ...TRUST_SETTINGS],
     outer => [...attributionValues(outer.slice(0, 3), attribution), ...nestedTrustValues(outer.slice(3), attribution.trust)], fn);
 }
+/** Rows inserted inside `fn` keep the writer they carry, instead of getting this transaction's: an erased page comes back (kept-pages.ts). */
+export function withStoredAttribution<T>(engine: SettingsEngine, fn: () => Promise<T>): Promise<T> {
+  return withTransactionSettings(engine, ATTRIBUTION_SETTINGS, () => ATTRIBUTION_SETTINGS.map(() => ''), fn);
+}
 /**
  * Declares the tier and origin of the rows written inside `fn`, within an
  * enclosing transaction (a coordinated write, an attributed maintenance

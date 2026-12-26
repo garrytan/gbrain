@@ -19,8 +19,14 @@ export const v029: Migration = {
         DO $$
         DECLARE
           has_bypass BOOLEAN;
+          has_data_api BOOLEAN;
         BEGIN
           SELECT EXISTS (SELECT 1 FROM pg_roles pr WHERE pg_has_role(current_user, pr.oid, 'USAGE') AND (pr.rolbypassrls OR pr.rolsuper)) INTO has_bypass; -- #1385: superuser + inherited-role BYPASSRLS, not just the role's own rolbypassrls
+          SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'authenticator', 'service_role')) INTO has_data_api;
+          IF NOT has_bypass AND NOT has_data_api THEN
+            RAISE WARNING 'v29: this server has no Data API role, so row-level security stays off for role %', current_user;
+            RETURN;
+          END IF;
           IF NOT has_bypass THEN
             RAISE EXCEPTION 'v29 cathedral_ii_code_edges_rls: role % does not have BYPASSRLS privilege — cannot enable RLS safely. Grant it (as postgres or a managed-Postgres master user): ALTER ROLE % BYPASSRLS; then re-run. The migration will retry automatically on the next initSchema call.', current_user, current_user;
           END IF;

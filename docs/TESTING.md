@@ -43,22 +43,23 @@ and prints it. In CI, each red job's step summary lists the failing tests with a
 ## CI runner capacity
 
 High-concurrency validation suites use ephemeral Ubicloud runners pinned to
-Ubuntu 24.04. Jobs with secrets or write access, releases and forks use
-GitHub-hosted `ubuntu-latest`; the repository variable
-`LINUX_JOBS_ON_GITHUB=true` returns the other small jobs there. The Ubicloud
+Ubuntu 24.04. Releases, forks and jobs with secrets or write access use
+GitHub-hosted `ubuntu-latest`, except own-branch `keyless` and Fix-wave
+closeout. `LINUX_JOBS_ON_GITHUB=true` returns the small jobs there (cancel and
+re-run one that already waits). The Ubicloud
 Managed Runners GitHub App needs access to this repository and active billing;
 runner labels alone do not grant access. No job gets an
 Ubicloud API token.
 
 | Workload | Runner | Capacity |
 | --- | --- | --- |
-| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports; upgrade cells, TLA+, convergence, `rust-next`, `linux-addon` | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
+| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports; TLA+, convergence, `rust-next`, `linux-addon` | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
 | Coverage serial pool, `verify`, E2E graduation, PGLite crash robot, scale tier, trusted Rust `checks`, `addon` Linux + `shadow-follow`/`-pg` | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
 | E2E Tier 1 (its CLI `init` spawns exceed their timeouts on 4 vCPUs), production soak cells (the 601k-page Postgres search speed gate needs 16 vCPUs to stay under 3 s p95), label-gated and nightly heavy-tests jobs | `ubicloud-standard-16-ubuntu-2404` | 16 vCPU, 64 GB RAM |
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
-| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan; actionlint, README, short Rust jobs | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
-| Jobs with secrets or write access, watchers, soak plan, forks | `ubuntu-latest` | GitHub-hosted |
+| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan, `contributor-gate`, `keyless`, closeout; actionlint, README, short Rust jobs | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
+| Other jobs with secrets or write access, watchers, soak plan, forks | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
 publishing also stay unchanged. The pinned upstream OSV reusable workflow does
@@ -357,14 +358,15 @@ imports it (`registerPostgresTests`), a `tests/heavy/` script that names it,
 or a row in `scripts/e2e-backend-matrix.txt`. Unit-lane files with no other
 Postgres owner are listed in `test/postgres-unit-arms.txt`, read by
 `persistence-validation.yml`'s `unit-postgres-arms` job, the
-[race hunt](#race-hunt) and the lane guard. That job repeats a file's PGLite
+[race hunt](#race-hunt) and the lane guard. In that job each file gets its own
+copy of a migrated database, so no file sees what another left. The job repeats a file's PGLite
 side only if a test could compare engines (`scripts/postgres-side-files.ts`).
 `bun run check:postgres-lanes` (in `verify`) fails on an arm with no lane or a
 bad row; its `ALLOWLIST` names each arm left out on purpose, with a reason
 and TODO.
 ### Stress gate
 
-`stress-changed-tests` (in `test-status`) runs each touched test file 10x on fresh databases; local twin `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
+`stress-changed-tests` (in `test-status`) runs each touched test file once per pull-request push on fresh databases. The [READY check](../scripts/stress/README.md#ready-check) runs them 10x, plus 60 minutes of related tests, before a merge. Local twin: `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
 
 ### Race hunt
 
@@ -523,7 +525,7 @@ array in `scripts/run-verify-parallel.sh` is the single execution list
 `check:no-legacy-getconnection`). The guard REGISTRY is `scripts/guards-manifest.tsv` (see "Guard registry and
 self-test" below).
 
-`bun run typecheck` ([heap ceiling](operations/verify-and-nightly-e2e.md#typecheck-heap)) uses TypeScript's native incremental analysis in
+`bun run typecheck` ([compiler and memory](operations/verify-and-nightly-e2e.md#typecheck-compiler-and-memory)) uses TypeScript 7's incremental analysis in
 `node_modules/.cache/gbrain-typecheck.tsbuildinfo`. Every invocation still runs
 the compiler; source, root-file, configuration and dependency changes invalidate
 the affected analysis, and cached diagnostics remain failures. CI's `typecheck`
@@ -1441,11 +1443,11 @@ consumer suites:
   Bun's `--timeout` in `run-unit-shard.sh`.
 - `brain-template.ts` — disk-backed PGLite brains cloned from one initialized
   template per process and embedding shape (about 1s instead of about 3s of
-  migration replay). The template is captured right after `initSchema` with no
-  source, writer or physical-root reservation, nothing outside the data
-  directory is copied, and each clone regenerates its brain identity. Use it
-  for fixtures that need any initialized disk brain; tests of `gbrain init` or
-  migrations keep a real `initSchema` on an empty directory.
+  migration replay). Only the data directory is copied, right after
+  `initSchema`, and each clone gets its own brain identity. Tests of
+  `gbrain init` or migrations keep a real `initSchema` on an empty directory.
+- `postgres-template.ts` — the migrated PostgreSQL database that `isolatedPersistencePostgres`
+  copies per test. A test of the migrations uses `encodedPostgres` and `initSchema`.
 - `git-fixture.ts` — `makeGitFixture(dir)`: build-once git repo +
   `reset()`/`commitAll()` between tests, replacing per-test `git init` chains.
 - `fs-perms.ts` — `permsEnforced()` / `crontabAvailable()` probes: some hosts

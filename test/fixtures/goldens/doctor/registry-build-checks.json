@@ -223,7 +223,15 @@
       },
       {
         "category": "ops",
+        "name": "custody"
+      },
+      {
+        "category": "ops",
         "name": "mount_path_boundary"
+      },
+      {
+        "category": "ops",
+        "name": "spend_hook"
       },
       {
         "category": "ops",

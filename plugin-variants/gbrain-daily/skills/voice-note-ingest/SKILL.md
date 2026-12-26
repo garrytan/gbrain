@@ -1,7 +1,7 @@
 ---
 name: voice-note-ingest
 version: 0.1.0
-description: Ingest a voice note with exact-phrasing preservation (never paraphrased). Routes content to originals/, concepts/, people/, companies/, ideas/, personal/, or voice-notes/ based on a decision tree. The user's exact words are the signal.
+description: Ingest a voice note with exact-phrasing preservation (never paraphrased), for when the user recorded themself saying or talking through something and wants their exact words and actual phrasing kept. Routes content to originals/, concepts/, people/, companies/, ideas/, personal/, or voice-notes/ based on a decision tree. The user's exact words are the signal.
 triggers:
   - "voice note"
   - "ingest this voice memo"
@@ -21,6 +21,8 @@ writes_to:
   - personal/
 when_to_use: "Use when the user asks: \"voice note\", \"ingest this voice memo\", \"transcribe and file\", \"voice note ingest\", \"save this audio note\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # voice-note-ingest — Exact-Phrasing Voice Capture
 
@@ -194,7 +196,7 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 
 ## Anti-Patterns
 
-- Uploading raw audio to a cloud transcriber or calling `gbrain files upload-raw` before the target page exists (orphans audio in `unsorted/`).
+- Uploading raw audio to a transcriber the user hasn't set up, or calling `gbrain files upload-raw` before the target page exists (orphans audio in `unsorted/`).
 - Hashing the transcript instead of raw input bytes for `source_id`.
 - Filing private reflections under `personal/` on a shared workspace without explicit confirmation.
 - Calling local-only `file_upload` on Hosted MCP or leaving temporary transcript files on disk.

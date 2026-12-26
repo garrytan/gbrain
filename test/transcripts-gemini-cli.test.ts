@@ -111,6 +111,7 @@ describe('GST-5928: Gemini CLI transcript adapter & discovery', () => {
       JSON.stringify({ id: 'm5', timestamp: '2026-12-08T10:00:10.000Z', type: 'user', content: '', displayContent: 'Second turn via displayContent.' }),
       JSON.stringify({ id: 'm6', timestamp: '2026-12-08T10:00:12.000Z', type: 'user', content: 'Will be rewound.' }),
       JSON.stringify({ $rewindTo: 'm6' }),
+      JSON.stringify({ $patch: { removeIds: ['m3'] } }),
       JSON.stringify({ $set: { lastUpdated: '2026-12-08T10:01:00.000Z' } }),
       '{"id":"m7","truncated":',
     ];

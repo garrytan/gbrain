@@ -79,6 +79,17 @@ export function currentTextProjectionFilter(alias: string): string {
 export const ACTIVATION_SERVED_REVISION = '00000000-0000-0000-0000-000000000153';
 
 /**
+ * #13556: the same marker on a page whose rebuild was queued at its current revision (queuePageProjectionJob): search
+ * keeps answering from its index, every strict read treats it as not current, and its job stays queued until the rebuild.
+ */
+export const REBUILD_DUE_REVISION = ACTIVATION_SERVED_REVISION;
+
+/** Whether the page is served from the index it has while its queued rebuild is due. */
+export function rebuildDue(page: { text_projection_revision?: string | null }): boolean {
+  return page.text_projection_revision === REBUILD_DUE_REVISION;
+}
+
+/**
  * What search serves: the current projection, or the pre-activation index of a page unchanged since (#9192). The
  * current-projection term stays its own disjunct so the planner keeps reading pages_text_projection_current_stats.
  */

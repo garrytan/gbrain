@@ -11,11 +11,10 @@ import { describe, test, expect } from 'bun:test';
 describe('reindex / onboard off-switch dispatch (regression guards)', () => {
   test('reindex-code: --max-cost off proceeds past the confirmation gate', async () => {
     const src = await Bun.file(new URL('../src/commands/reindex-code.ts', import.meta.url)).text();
-    // off sets maxCostOff and proceeds without asking; tokenmax authorizes
-    // through requireConsent and stays uncapped (C2: tokenmaxUncappedEnv).
+    // off sets maxCostOff and proceeds without asking; a yes and tokenmax
+    // authorize through requireConsent, which adds no cap.
     expect(src).toMatch(/maxCostOff\s*=\s*true/);
     expect(src).toMatch(/if \(maxCostOff\) \{/);
-    expect(src).toMatch(/tokenmaxUncappedEnv\(engine/);
   });
 
   test('onboard: --max-usd off lifts the --auto missing-cap refusal', async () => {

@@ -22,7 +22,7 @@
 import { loadConfig, toEngineConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { assertAllowedScopes } from '../core/scope.ts';
+import { assertAllowedScopes, hasAnyWorkScope, parseScopeString, storedScopesForCli } from '../core/scope.ts';
 import { isTrustTier, TRUST_TIERS, type TrustTier } from '../core/trust/tier.ts';
 import { setMinTrust } from '../core/trust/min-trust.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
@@ -30,7 +30,7 @@ import { describeTokenLimits, readStoredToken, TOKEN_ID_RE } from '../core/token
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../core/sql-query.ts';
 import type { OAuthTransaction } from '../core/oauth-grants.ts';
-import { readClientGrant, readGrantSourceState, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
+import { heldMemoryLimits, readClientGrant, readGrantSourceState, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
 import { formatInactiveGrantSources, parseClientRescopeArgs, parseRescopeGrantArgs, splitRescopeTarget, type RescopeGrantArgs } from '../core/grants/cli.ts';
 import { GRANT_PROFILES, GrantError, TOKEN_TTL_MAX_SECONDS, TOKEN_TTL_MIN_SECONDS, grantFromClient, privatePagesFromColumn, readSharedFromColumns, type ClientGrant, type PrincipalGrant, type PrivatePagesGrant } from '../core/grants/model.ts';
 import { PRIVATE_FACTS_HELP, privateFactsRescopeLines, privateFactsWarning, renderPrivateFacts } from './auth-private-facts.ts';
@@ -42,6 +42,7 @@ import { assertActiveSourceIds, clientReadsChange, parseCreateSourceFlags, readS
 import { migrateLegacyTokens, parseRescopeTokenArgs, renderLegacyGrantAxis, rescopeLegacyToken, resolveRescopeTarget, type MigrateLegacyResult, type RescopeTokenResult } from '../core/grants/legacy-token.ts';
 import { bindCredential, type BindingPatch, type BindingResult } from '../core/access/members.ts';
 import { bindingLine, checkBindingTarget, takeBindingFlags } from './auth-binding.ts';
+import { paidCallsOffLine } from './config/paid-calls-off-value.ts';
 import { mintToken } from './auth-mint.ts';
 import { assertCredentialScoped, logReadsUnscopedChange } from '../core/access/requester-scope.ts';
 import { exitCliError } from '../cli/cli-error.ts';
@@ -93,6 +94,7 @@ async function create(name: string, opts: { takesHolders?: string[]; scopes?: st
     try {
       if (opts.scopes.length === 0) throw new Error('at least one scope is required');
       assertAllowedScopes(opts.scopes);
+      opts = { ...opts, scopes: storedScopesForCli(opts.scopes), ...(hasAnyWorkScope(opts.scopes) ? { sources: undefined, readShared: undefined } : {}) };
     } catch (e: any) {
       console.error(`Invalid --scopes: ${e.message}`);
       process.exit(1);
@@ -730,8 +732,7 @@ export async function registerScopedClient(
     scopes,
     authMethod: tokenEndpointAuthMethod || 'client_secret_post',
     redirectUris,
-    sourceId,
-    federatedRead: federatedRead && federatedRead.length > 0 ? federatedRead : [sourceId],
+    ...(hasAnyWorkScope(parseScopeString(scopes)) ? { sourceId: 'none', federatedRead: ['none'] } : { sourceId, federatedRead: federatedRead && federatedRead.length > 0 ? federatedRead : [sourceId] }),
     ...(tokenTtl !== undefined ? { tokenTtl } : {}),
     ...(surfaceApplied !== undefined ? { surface: surfaceApplied } : {}),
     ...(surfaceOld !== undefined ? { surfaceOld } : {}),
@@ -806,6 +807,7 @@ async function registerClient(name: string, args: string[]) {
     await withConfiguredSql(async (sql, engine) => {
       await checkBindingTarget(engine, binding.patch);
       await assertCredentialScoped(engine, binding.patch, 'client', name);
+      parsed.scopes = storedScopesForCli(parseScopeString(parsed.scopes)).join(' ');
       const columns = parsed.tokenTtlSeconds !== undefined
         ? await preflightOauthClientColumns(sql)
         : undefined;
@@ -884,7 +886,7 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
         }
         const parsedToken = parseRescopeTokenArgs(command.kind === 'bare' ? [command.name, ...command.args] : command.args);
         const shown = await rescopeLegacyToken(engine, parsedToken);
-        printTokenRescope(shown, parsedToken.json);
+        await printTokenRescope(engine, shown, parsedToken.json);
         return shown.changed || parsedToken.json ? undefined : console.log(`  All limits: ${describeTokenLimits((await readStoredToken(engine, { id: shown.id }))!)}`);
       }
       // GBRA-218: the binding is validated before any grant changes and applied after them; it is not a grant axis.
@@ -904,7 +906,7 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
       const result = await rescopeLegacyToken(engine, parsed);
       const bound = await bindCredential(engine, { kind: 'token', id: result.id }, binding.patch, { dryRun });
       auditReadsUnscoped(bound, `token ${result.name}`, dryRun);
-      printTokenRescope(result, parsed.json, bound);
+      await printTokenRescope(engine, result, parsed.json, bound);
     });
   } catch (error) {
     if (error instanceof OperationError) exitCliError(error, 'auth');
@@ -942,13 +944,14 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
     console.log(`OAuth client grants: ${existing.clientName} (${clientId})`);
     console.log(`  Revision: ${existing.revision}`);
     printClientGrantAxes(existing);
+    for (const line of await paidCallsOffLine(engine, clientId)) console.log(line);
     if (inactive) console.log(`  ${formatInactiveGrantSources(inactive)}`);
     if (bound) { console.log(bindingLine(bound, parsed.dryRun)); return; }
     console.log(`No change made. To change a grant, pass a grant flag, for example: gbrain auth rescope --client ${clientId} --sources default --dry-run`);
     return;
   }
   const profile = parsed.profile ? resolveGrantProfile({
-    profile: parsed.profile, existing, sourceId: parsed.patch.sourceId ?? existing.sourceId ?? 'default',
+    profile: parsed.profile, existing, heldLimits: await heldMemoryLimits(engine, existing), sourceId: parsed.patch.sourceId,
     boundTools: parsed.patch.boundTools ?? undefined,
     federatedRead: parsed.patch.federatedRead,
     boundSlugPrefixes: parsed.patch.boundSlugPrefixes,
@@ -980,7 +983,7 @@ function printClientGrantAxes(grant: ClientGrant, before?: ClientGrant) {
   if (before) for (const line of privateFactsWarning(before.privateFacts, grant.privateFacts)) console.log(line);
 }
 
-function printTokenRescope(result: RescopeTokenResult, json: boolean, bound?: BindingResult) {
+async function printTokenRescope(engine: BrainEngine, result: RescopeTokenResult, json: boolean, bound?: BindingResult) {
   if (json) { console.log(JSON.stringify(bound ? { ...result, binding: bound } : result, null, 2)); return; }
   const verb = !result.changed ? 'grants' : result.dryRun ? 'grant preview' : 'rescoped';
   console.log(`Legacy token ${verb}: ${result.name} (${result.id})`);
@@ -995,6 +998,7 @@ function printTokenRescope(result: RescopeTokenResult, json: boolean, bound?: Bi
     console.log(`  Private pages: ${ppBefore === ppAfter ? ppAfter : `${ppBefore} -> ${ppAfter}`}`);
   }
   for (const line of privateFactsRescopeLines(result.before.privateFacts, result.after.privateFacts)) console.log(line);
+  for (const line of await paidCallsOffLine(engine, result.id)) console.log(line);
   console.log(`  Grant revision: ${result.revision.before === result.revision.after ? result.revision.after : `${result.revision.before} -> ${result.revision.after}`}`);
   for (const line of readsChangeLines(result.reads, !!result.before.readShared, !!result.after.readShared, `--token ${result.name}`)) console.log(line);
   if (bound) console.log(bindingLine(bound, result.dryRun));

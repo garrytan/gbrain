@@ -19,9 +19,11 @@
  * `test/gbrain-home-isolation.test.ts` asserts the unset-fallback behavior
  * directly.
  *
- * Each `scripts/run-unit-shard.sh` shard is its own `bun test` process, so each
- * gets its own scratch dir — no cross-shard collision, no cleanup needed (the
- * OS reaps tmp, the same tradeoff `test/helpers/with-env.ts` documents).
+ * Each `bun test` process gets its own scratch dir — no cross-shard collision, no
+ * cleanup needed (the OS reaps tmp, the same tradeoff `test/helpers/with-env.ts`
+ * documents). Inside it each test file gets its own folder, set as Bun resolves
+ * the file (as in `default-timeout-preload.ts`), so a file that counts open
+ * failures never sees the ones an earlier file recorded.
  *
  * Only sets the var if it isn't already set, so a developer who exports it to
  * inspect ledger output after a local run keeps their override. Tests that
@@ -29,13 +31,27 @@
  *
  * Imported by `bunfig.toml` via `preload`.
  */
-import { mkdtempSync } from 'node:fs';
+import { plugin } from 'bun';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 if (!process.env.GBRAIN_SYNC_FAILURES_DIR) {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-test-syncfail-'));
   process.env.GBRAIN_SYNC_FAILURES_DIR = dir;
+  let files = 0;
+  plugin({
+    name: 'gbrain-sync-failures-per-file',
+    setup(build) {
+      build.onResolve({ filter: /(?:^|[/\\._])(?:test|spec)\.[cm]?[jt]sx?$/ }, (args) => {
+        if (!args.importer) {
+          process.env.GBRAIN_SYNC_FAILURES_DIR = join(dir, String(++files));
+          mkdirSync(process.env.GBRAIN_SYNC_FAILURES_DIR);
+        }
+        return undefined;
+      });
+    },
+  });
   if (process.env.GBRAIN_DEBUG_PRELOAD === '1') {
     console.error(`[sync-failures-preload] GBRAIN_SYNC_FAILURES_DIR=${dir}`);
   }

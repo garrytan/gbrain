@@ -120,7 +120,9 @@ Carried from #5178 by [dsandrade](https://github.com/dsandrade), who designed
 the native Jev reranker adapter, its context-aware packing and its cost
 accounting. GBrain now runs that adapter on the shared decide core.
 
-The one-step way, which records what it changed so `disable` can restore it:
+The one-step way, which records what it changed so `disable` can restore it.
+It is deprecated and will be removed on or after 2027-01-12; the settings it
+wrote under `search.reranker` stay. Use the manual way below for new setups.
 
 ```bash
 gbrain decide enable rerank          # shows what leaves the machine, asks, then writes

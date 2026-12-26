@@ -457,6 +457,9 @@ exit 0
     "engine-dynamic-import", "file-url-pathname", "newlines", "module-size", "function-size", "item-allowlist-catches",
     "windows-hide", "engine-sql-ratchet", "engine-raw-sql-ratchet", "engine-kind-branches", "core-world-reads",
     "retired-phrases", "behavior-since", "changelog-headings", "readme-append", "structural-manifest", "regen-all",
+    // Mixed checks: their scripts decide per run (test/scripts/check-shown-mixed.test.ts).
+    "public-surface", "rust-engine-status", "agent-contract", "test-env-opt-ins", "install-ref", "skill-refs", "layering",
+    "bootstrap-templates", "compile-autoload", "guard-self-test",
   ].map((n) => `check:${n}`);
 
   /** Runs the real dispatcher with `hook` sourced inside each stubbed check (`$name` is the check). */
@@ -517,7 +520,7 @@ exit 0
     expect(r.status).toBe(1);
     expect(withOutcome(outcomes, "shown")).toEqual([]);
     expect(withOutcome(outcomes, "pass")).toEqual([...SHOWN].sort());
-    for (const c of ["check:privacy", "check:source-id-projection", "check:search-path", "check:vendor-postgres", "typecheck", "check:guard-self-test"]) expect(outcomes.get(c), c).toBe("fail");
+    for (const c of ["check:privacy", "check:source-id-projection", "check:search-path", "check:vendor-postgres", "typecheck", "check:silent-read-catches"]) expect(outcomes.get(c), c).toBe("fail");
   }, 60_000);
 
   it("a shown check that crashes (exit 1 with no marker) stops the run", () => {

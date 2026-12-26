@@ -4,7 +4,8 @@ import { traceSqlOptions } from './sql-trace.ts';
 import { CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL, seedChunkFtsReadinessFromPool } from './postgres-engine/chunk-fts-readiness.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { beginReadWrite } from './postgres-engine/read-write-transactions.ts';
-import { assertSameAddress, rememberedAddress } from './postgres-engine/remembered-address.ts';
+import { keepAddress, type Place } from './pg-address.ts';
+import { assertSameAddress, rememberedAddress, routeOf } from './postgres-engine/remembered-address.ts';
 import { warnPoolerPrepareOffOnce } from './pooler-notice.ts';
 import { GBrainError, type EngineConfig } from './types.ts';
 import { SCHEMA_SQL } from './schema-embedded.generated.ts';
@@ -21,6 +22,8 @@ import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type 
 
 let sql: ReturnType<typeof postgres> | null = null;
 let connectedUrl: string | null = null;
+/** The creator's open while it runs; borrowers wait for it. */
+let opening: Promise<void> | null = null;
 
 export { POOL_END_TIMEOUT_SECONDS };
 
@@ -546,6 +549,9 @@ export async function setSessionDefaults(_sql: ReturnType<typeof postgres>): Pro
   // No-op: timeouts are now applied as startup parameters in resolveSessionTimeouts().
 }
 
+/** Where the singleton leads; null without one. */
+export const singletonRoute = (): string | null => sql && routeOf(sql);
+
 export function getConnection(): ReturnType<typeof postgres> {
   if (!sql) {
     throw new GBrainError(
@@ -574,8 +580,11 @@ function redactMismatchUrl(url: string): string {
  * while the singleton already exists) get `false` and must NOT disconnect it.
  *
  * Back-compat: callers that ignore the return value are unaffected.
+ * A borrower waits until the creator's pool is open, and fails with it: a pool that never opened led nowhere (#13736).
+ * `wanted` gets the creator's pool once it's open and says whether the creator still wants it; if not, it is closed.
+ * `directPlaces` is where the brain's direct addresses lead now; they stay there with the main one.
  */
-export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {}): Promise<boolean> {
+export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {}, directPlaces?: Map<string, Place>, wanted: (pool: ReturnType<typeof postgres>) => boolean = () => true): Promise<boolean> {
   if (sql) {
     if (config.database_url && connectedUrl && config.database_url !== connectedUrl) {
       throw new GBrainError(
@@ -586,10 +595,20 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
         'database_url_mismatch',
       );
     }
-    assertSameAddress(config, sql);
+    const joined = assertSameAddress(config, sql);
+    await opening;
+    if (sql !== joined) throw Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' });
     return false; // joined an existing singleton — caller is a borrower
   }
 
+  const work = openSingleton(config, hooks, directPlaces, wanted);
+  opening = work;
+  try { await work; } finally { if (opening === work) opening = null; }
+  return true; // we created the singleton — caller is the owner
+}
+
+/** Creates the singleton. Runs up to `sql = created` without an await, so `connect` stays atomic. */
+async function openSingleton(config: EngineConfig, hooks: PoolHealthHooks, directPlaces: Map<string, Place> | undefined, wanted: (pool: ReturnType<typeof postgres>) => boolean): Promise<void> {
   const url = config.database_url;
   if (!url) {
     throw new GBrainError(
@@ -646,7 +665,8 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     }
 
     await setSessionDefaults(created);
-    return true; // we created the singleton — caller is the owner
+    if (sql !== created || !wanted(created)) throw Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' });
+    keepAddress(url, created, directPlaces);
   } catch (e: unknown) {
     if (created && sql === created) {
       sql = null;
@@ -679,7 +699,8 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
   }
 }
 
-export async function disconnect(): Promise<void> {
+/** `only`: close the singleton only if it's still this pool. */
+export async function disconnect(only?: ReturnType<typeof postgres>): Promise<void> {
   // v0.41.25.0 (#1570) — instrument every disconnect call site so v0.41.26
   // can identify the caller that's nulling the module singleton mid-cycle.
   // Best-effort: audit failure must never block the actual disconnect.
@@ -696,6 +717,7 @@ export async function disconnect(): Promise<void> {
   // join a pool that's already closing. Mirrors the v0.41.8.0 PGLite-disconnect
   // snapshot+early-null pattern.
   const s = sql;
+  if (only && s !== only) return;
   sql = null;
   connectedUrl = null;
   if (s) await endPoolBounded(s);

@@ -73,7 +73,9 @@ import { readFix } from '../ops/op-fix.ts';
 import { authorizeStoredRequest, authorizeWrite } from '../persistence/authority.ts';
 import { digest, jsonBytes } from '../persistence/digest.ts';
 import { receiptReservation } from '../persistence/receipt-bytes.ts';
-import { getWriteRequestById, intentDigest } from '../persistence/journal.ts';
+import { getWriteRequest, getWriteRequestById, intentDigest } from '../persistence/journal.ts';
+import { isRetry, type RetryGate, type RetryReceipt } from './conversation-retry.ts';
+import { setExtractionReceiptChecked } from '../extraction-watermark.ts';
 import { journalLimitKey, oneYearCapacity, readJournalLimits } from '../persistence/limits.ts';
 import { principalKey } from '../persistence/model.ts';
 import { PERSISTENCE_IPC_MAX_BYTES } from '../persistence/ipc.ts';
@@ -406,18 +408,25 @@ export async function assertConversationAdmissionHeadroom(engine: BrainEngine, a
  * fact pages, BATCH_CAPS.factPages per request.
  */
 async function plannedAdmissions(engine: BrainEngine, sourceId: string,
-  opts: { slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; excludeCron?: boolean; allowedCronJobs?: readonly string[] }): Promise<number> {
+  opts: AdmissionOptions): Promise<number> {
   const requests = (pages: number) => Math.max(1, Math.ceil(pages / batchCaps.factPages));
-  if (opts.slugs) return requests(opts.slugs.length);
+  if (opts.slugs && (!opts.isPaused || opts.force)) return requests(opts.slugs.length);
   if (opts.slug) return 1;
   const allowJobs = opts.allowedCronJobs ? [...opts.allowedCronJobs] : [];
-  const [row] = await engine.executeRaw<{ n: number | string }>(`SELECT count(*)::int AS n FROM pages p
-    WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
+  const [row] = await engine.executeRaw<{ n: number | string; paused: string[] | null }>(
+    `SELECT count(*)::int AS n, array_agg(p.slug) FILTER (WHERE s.input_truncated->>'kind'='extraction_retry_paused') AS paused
+    FROM pages p LEFT JOIN page_extraction_state s ON s.page_id=p.id AND s.pipeline='conversation_facts'
+    WHERE p.source_id=$1 AND p.deleted_at IS NULL AND
+      (CASE WHEN $8::text[] IS NOT NULL THEN p.slug=ANY($8::text[]) ELSE p.type=ANY($2::text[])
       AND ${cronExcludedPageSql('p', '$6', '$7')}
       AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
-        AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`,
-  [sourceId, pageTypesForAllowed(opts.types ?? ALLOWED_TYPES), opts.force === true, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, opts.excludeCron === true, allowJobs]);
-  const backlog = Number(row?.n ?? 0);
+        AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source IN ($4,$5) AND f.expired_at IS NULL)) END)`,
+  [sourceId, pageTypesForAllowed(opts.types ?? ALLOWED_TYPES), opts.force === true, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, opts.excludeCron === true, allowJobs, opts.slugs ?? null]);
+  let active = 0;
+  if (!opts.force && opts.isPaused) {
+    for (const slug of row?.paused ?? []) if (await opts.isPaused(slug)) active++;
+  }
+  const backlog = opts.retryPaused ? active : Number(row?.n ?? 0) - active;
   return requests(opts.limit ? Math.min(opts.limit, backlog) : backlog);
 }
 
@@ -733,12 +742,25 @@ export async function narrowStagedPrivateFacts(
   if (narrowed.length) await tx.narrowConversationExpiredCopies(sourceId, slug, narrowed);
 }
 
+export class ConversationPageGoneError extends Error {}
+
+/** Hold a page for the rest of the transaction and confirm it is still the one the run read (#11579). */
+export async function holdConversationPage(tx: BrainEngine, sourceId: string, page: { id: number; slug: string }): Promise<void> {
+  await tx.lockPageKeys([{ sourceId, slug: page.slug }]);
+  if ((await tx.getPage(page.slug, { sourceId }))?.id !== page.id) throw new ConversationPageGoneError(`${page.slug} was deleted while its conversation was being read; nothing was stored`);
+}
+
 export async function publishConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[],
   opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; withdrawn_skipped?: number; gate_blocked?: boolean }> {
   // GST-5200: resolve carried free relinks/promotes ONCE under the page lock BEFORE write-gate and capture dedup,
   // scoped strictly to rows being retired so an append never copies an active relink from another window and the
   // exact entity resolved here is what gets inserted (no second contradictory pass inside insertConversationFacts).
   const segments = opts.segments;
+  // #11579: sections are extracted long before they are published, so the page's privacy is read again here, under its lock.
+  const current = await tx.getPage(slug, { sourceId });
+  if (current && await tightenToStoredPage(tx, sourceId, 'world', current) === 'private') {
+    rows = rows.map(r => (OUTCOME_SOURCES.has(r.source) ? r : { ...r, visibility: 'private' as const }));
+  }
   const activeScope: RelinkCarryActiveScope = segments
     ? segments.relink_carry_all
       ? { kind: 'all' }
@@ -1167,6 +1189,7 @@ export async function prepareConversationFactsPublication(engine: BrainEngine, r
 
 /** A managed extraction run's publication context; null on an unmanaged brain or a dry run. */
 export interface ManagedConversationPublisher {
+  retryReceipts: WeakMap<ConversationPageEntry, RetryReceipt>;
   engine: BrainEngine;
   config: GBrainConfig;
   /** Resolves the run's publication context once, for the first page with managed work (`readyPublisher`). */
@@ -1181,6 +1204,7 @@ export interface ManagedConversationPublisher {
 
 interface ManagedPublisherRun {
   authority: MaintenanceAuthority;
+  checkHeadroom: () => Promise<void>;
   /** The facts embedding signature frozen entries carry (null: no vectors). */
   embedding: FactEmbeddingSignature | null;
   /** The writer's unsettled and failed batches by member generation, read once per run. */
@@ -1203,6 +1227,7 @@ export interface ManagedRunCounters {
 }
 
 interface ManagedRunState {
+  gate?: RetryGate;
   managed: ManagedConversationPublisher | null;
   sourceId: string;
   segmentLimit: number;
@@ -1228,16 +1253,29 @@ const log = (line: string) => process.stderr.write(`[extract-conversation-facts]
  * a failure there stops the run. A run with nothing to publish preflights
  * nothing, so a source whose owner is on another host is not reported failed.
  */
+interface AdmissionOptions {
+  dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[];
+  deadlineAtMs?: number; noEmbed?: boolean; excludeCron?: boolean; allowedCronJobs?: readonly string[];
+  retryPaused?: boolean; isPaused?: (slug: string) => Promise<boolean>;
+}
+
 export async function managedConversationPublisher(engine: BrainEngine, sourceId: string,
-  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; deadlineAtMs?: number; noEmbed?: boolean; excludeCron?: boolean; allowedCronJobs?: readonly string[] }): Promise<ManagedConversationPublisher | null> {
+  opts: AdmissionOptions): Promise<ManagedConversationPublisher | null> {
   if (!await maintenanceCallerPreflight(engine, sourceId) || opts.dryRun) return null;
   const config = loadConfig() ?? { engine: engine.kind };
   const prepare = async (): Promise<ManagedPublisherRun> => {
     const authority = (await maintenancePreflight(engine, sourceId, undefined, { deadlineAtMs: opts.deadlineAtMs }))!;
-    await assertConversationAdmissionHeadroom(engine, authority, await plannedAdmissions(engine, sourceId, opts));
-    return { authority, embedding: opts.noEmbed ? null : await resolveManagedFactsEmbedding(engine, config), index: await loadGenerationIndex(engine, authority) };
+    const index = await loadGenerationIndex(engine, authority);
+    let first: Promise<void> | undefined;
+    const checkHeadroom = () => first ??= plannedAdmissions(engine, sourceId, opts)
+      .then(n => assertConversationAdmissionHeadroom(engine, authority, n))
+      .catch(error => {
+        if (error instanceof Error) RUN_STOPPING.add(error);
+        throw error;
+      });
+    return { authority, checkHeadroom, embedding: opts.noEmbed ? null : await resolveManagedFactsEmbedding(engine, config), index };
   };
-  return { engine, config, prepare, run: null, settled: new Map(), batch: [], bytes: 0 };
+  return { engine, config, prepare, run: null, settled: new Map(), retryReceipts: new WeakMap(), batch: [], bytes: 0 };
 }
 
 /** The run's publication context, resolved by its first page with managed work, so a run with nothing to publish never preflights. */
@@ -1248,10 +1286,11 @@ function readyPublisher(m: ManagedConversationPublisher): Promise<ManagedPublish
   });
 }
 
-async function settledRequest(m: ManagedConversationPublisher, r: ManagedPublisherRun, id: string): Promise<WriteRequest> {
+async function settledRequest(m: ManagedConversationPublisher, r: ManagedPublisherRun, id: string): Promise<WriteRequest | null> {
   const cached = m.settled.get(id);
   if (cached) return cached;
-  const prior = (await getWriteRequestById(m.engine, id))!;
+  const prior = await getWriteRequestById(m.engine, id);
+  if (!prior) return null;
   await authorizeStoredRequest(m.engine, prior);
   const wait = r.authority.wait!;
   const row = wait.observe(await waitForWrite(m.engine, prior, m.config, wait.ms()));
@@ -1266,6 +1305,56 @@ async function settledRequest(m: ManagedConversationPublisher, r: ManagedPublish
  * entry cannot fit one request. Returns the generation to extract into
  * otherwise.
  */
+export async function managedPendingId(m: ManagedConversationPublisher, gate: RetryGate): Promise<string | undefined> {
+  if (isRetry(gate.observed) && gate.observed.version_token === gate.version && gate.observed.pending_request_id) return gate.observed.pending_request_id;
+  const r = await readyPublisher(m);
+  if (!r.index.size) return;
+  const generation = await conversationGeneration(m.engine, r.authority, {
+    slug: gate.page.slug, page: gate.page, versionToken: gate.version, since: null, segmentLimit: 0,
+  });
+  return r.index.get(generation.key)?.pending?.id;
+}
+
+async function reconcileRetry(engine: BrainEngine, entry: ConversationPageEntry, current: RetryReceipt | null | undefined,
+  status: ConversationPageResult['status'] | 'pending' | 'failed', id?: string) {
+  if (!current || current.version_token !== entry.version_token) return;
+  if (!entry.complete || entry.selectors.since !== null || entry.selectors.segment_limit !== 0) return;
+  try {
+    const next = status === 'committed' || status === 'blocked' ? current.preserved_tail_receipt ?? null
+      : { ...current, pending_request_id: id, revision: current.revision + 1 };
+    await setExtractionReceiptChecked(engine, entry.page_id, 'conversation_facts', next, current);
+  } catch {
+    log(`${entry.slug}: could not reconcile retry status after ${status}; check gbrain doctor --json`);
+  }
+}
+
+export async function confirmManagedRetry(state: ManagedRunState, gate: RetryGate): Promise<boolean> {
+  const m = state.managed!;
+  const id = await managedPendingId(m, gate);
+  if (!id) return false;
+  const r = await readyPublisher(m);
+  const row = await settledRequest(m, r, id);
+  if (row && !isTerminal(row)) {
+    state.result.pages_pending = (state.result.pages_pending ?? 0) + 1;
+    log(`${gate.page.slug}: its batch request ${row.request_id} is still pending; rerun to confirm (no model call)`);
+    return true;
+  }
+  const entry = (row?.intent as ConversationFactsIntent | null)?.pages?.find(p => p.page_id === gate.page.id && p.version_token === gate.version);
+  if (!entry && isRetry(gate.observed) && gate.observed.pending_request_id === id) {
+    // The request finished without this page's outcome and was compacted, so nothing is left to confirm.
+    const settled: RetryReceipt = { ...gate.observed, pending_request_id: undefined, revision: gate.observed.revision + 1 };
+    if (!await setExtractionReceiptChecked(m.engine, gate.page.id, 'conversation_facts', settled, gate.observed)) throw new Error('Extraction receipt changed');
+    if (gate.prior) gate.prior = settled;
+    gate.observed = settled;
+    return false;
+  }
+  const result = (row?.outcome?.pages as ConversationPageResult[] | undefined)?.find(p => p.generation === entry?.generation);
+  if (entry && isRetry(gate.observed)) await reconcileRetry(m.engine, entry, gate.observed, result?.status ?? 'failed');
+  if (result) bookPage(state, result);
+  else state.result.pages_failed++;
+  return true;
+}
+
 export async function startManagedPage(state: ManagedRunState, snapshot: PageSnapshot, sinceIso: string | undefined, segments: number,
   opts?: { clampToSegmentLimit?: boolean },
 ): Promise<{ done: { newEndIso: null } } | { start: ManagedPageStart }> {
@@ -1278,7 +1367,7 @@ export async function startManagedPage(state: ManagedRunState, snapshot: PageSna
   });
   const history = r.index.get(generation.key) ?? { pending: null, failed: [] };
   if (history.pending) {
-    const row = await settledRequest(m, r, history.pending.id);
+    const row = (await settledRequest(m, r, history.pending.id))!;
     if (!isTerminal(row)) {
       state.result.pages_pending = (state.result.pages_pending ?? 0) + 1;
       log(`${page.slug}: its batch request ${row.request_id} is accepted and still pending; rerun to confirm (no model call)`);
@@ -1288,6 +1377,8 @@ export async function startManagedPage(state: ManagedRunState, snapshot: PageSna
     if (result) {
       log(`${page.slug}: replaying its committed batch request ${row.request_id}; no model call`);
       bookPage(state, result);
+      const entry = (row.intent as ConversationFactsIntent | null)?.pages?.find(p => p.generation === generation.key);
+      if (entry) await reconcileRetry(m.engine, entry, state.gate?.prior, result.status);
       return done;
     }
     if (row.state !== 'committed') history.failed.push({ id: row.id, requestId: row.request_id, code: row.error_code ?? row.state, attempt: history.pending.attempt,
@@ -1304,6 +1395,7 @@ export async function startManagedPage(state: ManagedRunState, snapshot: PageSna
   const attempt = history.failed.length ? Math.max(...history.failed.map(f => f.attempt)) + 1 : 0;
   const last = history.failed.at(-1);
   const stored = last && !REEXTRACT_CODES.has(last.code) ? await storedEntry(m.engine, last.id, generation.key) : null;
+  await r.checkHeadroom();
   if (!m.batch.length) await assertConversationAdmissionHeadroom(m.engine, r.authority);
   if (stored) {
     log(`${page.slug}: resubmitting its stored entry from failed batch request ${last!.requestId} (attempt ${attempt + 1}); no model call`);
@@ -1332,6 +1424,7 @@ export async function enqueueManagedPage(state: ManagedRunState, snapshot: PageS
 
 async function enqueueEntry(state: ManagedRunState, entry: ConversationPageEntry): Promise<void> {
   const m = state.managed!;
+  if (state.gate?.prior) m.retryReceipts.set(entry, state.gate.prior);
   // De-dup before the byte-cap flush (#6500): the envelope validator refuses a
   // batch naming a page twice. The same generation is the same frozen rows, so
   // the newcomer is dropped; a different generation means the page moved
@@ -1418,12 +1511,20 @@ export async function flushManagedBatch(state: ManagedRunState, opts: { afterErr
 async function publishBatch(state: ManagedRunState, m: ManagedConversationPublisher, pages: ConversationPageEntry[]): Promise<void> {
   try {
     const receipt = await submitConversationPages(m.engine, (await readyPublisher(m)).authority, pages);
-    for (const result of receipt.pages as ConversationPageResult[]) bookPage(state, result);
+    for (const result of receipt.pages as ConversationPageResult[]) {
+      bookPage(state, result);
+      const entry = pages.find(p => p.generation === result.generation);
+      if (entry) await reconcileRetry(m.engine, entry, m.retryReceipts.get(entry), result.status);
+    }
     log(`published ${pages.length} page(s) in batch request ${String(receipt.request_id)} (${Number(receipt.committed ?? 0)} committed, ${Number(receipt.skipped ?? 0)} skipped, ${Number(receipt.blocked ?? 0)} blocked)`);
   } catch (error) {
     if (!(error instanceof OperationError) || stopsRun(error)) throw error;
     const requestId = error.writeRequest?.request_id;
     if (error.code === 'write_pending') {
+      if (requestId && pages.some(entry => m.retryReceipts.has(entry))) {
+        const row = await getWriteRequest(m.engine, (await readyPublisher(m)).authority.writer.principal, requestId);
+        if (row) for (const entry of pages) await reconcileRetry(m.engine, entry, m.retryReceipts.get(entry), 'pending', row.id);
+      }
       state.result.pages_pending = (state.result.pages_pending ?? 0) + pages.length;
       log(`batch request ${requestId ?? ''} with ${pages.length} page(s) is accepted and still pending; rerun to confirm (the rerun replays it, no model call)`);
       return;

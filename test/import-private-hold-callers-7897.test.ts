@@ -1,6 +1,6 @@
 /**
  * #7897 class guard: every call that imports page content (`importFromContent`, `importFromFile` / `importFile`,
- * `screenImportContent`) either holds a private request page privacy does not read, or is audited here as held some
+ * `screenImportContent`, `rewriteStoredPage`) either holds a private request page privacy does not read, or is audited here as held some
  * other way or as a derived or eval-only write. External bytes stored without the hold were the #7841 / #7848 / #7880 /
  * #7897 bug class: `Visibility: private` landing as a world-readable page.
  *
@@ -11,23 +11,24 @@ import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-type Entry = 'importFromContent' | 'screenImportContent';
+type Entry = 'importFromContent' | 'screenImportContent' | 'rewriteStoredPage';
 type Audit = { calls: Partial<Record<Entry, number>>; disposition: 'held' | 'derived' | 'eval'; why: string };
 
 const AUDITED: Record<string, Audit> = {
   'src/commands/eval-longmemeval.ts': { calls: { importFromContent: 1 }, disposition: 'eval', why: 'benchmark haystack pages into a throwaway in-memory brain' },
-  'src/commands/quarantine.ts': { calls: { importFromContent: 2 }, disposition: 'derived', why: 're-imports the stored page\'s own markdown' },
-  'src/commands/reindex.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 're-serializes the stored page to re-chunk it' },
+  'src/commands/quarantine.ts': { calls: { rewriteStoredPage: 2 }, disposition: 'derived', why: 're-imports the stored page\'s own markdown' },
+  'src/commands/reindex.ts': { calls: { rewriteStoredPage: 1 }, disposition: 'derived', why: 're-serializes the stored page to re-chunk it' },
   'src/core/company-brain/demo.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 'the bundled fictional sample, into a throwaway in-memory brain' },
   'src/core/cycle/concept-writes.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 'a concept page gbrain serializes; derived writers never refuse (#7848)' },
-  'src/core/cycle/pattern-claim-sources.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 're-serializes the stored page' },
-  'src/core/cycle/patterns.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 're-serializes the stored page' },
-  'src/core/cycle/synthesize-verify.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 'the verified rewrite of a page gbrain synthesized' },
+  'src/core/cycle/pattern-claim-sources.ts': { calls: { rewriteStoredPage: 1 }, disposition: 'derived', why: 're-serializes the stored page' },
+  'src/core/cycle/patterns.ts': { calls: { rewriteStoredPage: 1 }, disposition: 'derived', why: 're-serializes the stored page' },
+  'src/core/cycle/synthesize-verify.ts': { calls: { rewriteStoredPage: 1 }, disposition: 'derived', why: 'the verified rewrite of a page gbrain synthesized' },
   'src/core/enrichment-service.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 'a stub whose frontmatter gbrain builds (serializeMarkdown)' },
   'src/core/generations/adapters/page.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 'a stored preimage or a producer page gbrain serializes' },
   'src/core/import-file.ts': { calls: { importFromContent: 2 }, disposition: 'held', why: 'the identity-move retry passes the caller\'s options; importFromFile holds before it imports' },
   'src/core/minions/handlers/ingest-capture.ts': { calls: { importFromContent: 1 }, disposition: 'held', why: 'the shared import options set holdNoncanonicalPrivate (#7880)' },
   'src/core/repair/label-write.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 'the label-only repair write (repair visibility, repair private-labels): the stored page, or its own checkout file, with only the previewed privacy labels changed' },
+  'src/core/page-rewrite.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 'rewriteStoredPage: every caller hands it the stored page\'s own markdown and is audited here itself' },
   'src/core/oversized-backfill.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 're-serializes the stored page' },
   'src/core/persistence/connector-sync.ts': { calls: { importFromContent: 1 }, disposition: 'derived',
     why: 'GitHub and Google renders: fixed keys, provider text only as quoted values, visibility: private only in lowercase; the rest is the stored page' },
@@ -56,7 +57,7 @@ const walk = (dir: string): string[] => readdirSync(dir).flatMap(name => {
 function importCalls(): Array<{ file: string; line: number; fn: string; held: boolean }> {
   return walk('src').sort().flatMap(file => {
     const text = readFileSync(file, 'utf8');
-    return [...text.matchAll(/\b(importFromContent|importFromFile|importFile|screenImportContent)\(/g)].flatMap(match => {
+    return [...text.matchAll(/\b(importFromContent|importFromFile|importFile|screenImportContent|rewriteStoredPage)\(/g)].flatMap(match => {
       const lineStart = text.lastIndexOf('\n', match.index) + 1;
       const lead = text.slice(lineStart, match.index);
       if (/^\s*(\*|\/\/|\/\*)/.test(lead) || /function\s+$/.test(lead)) return [];
@@ -69,7 +70,7 @@ function importCalls(): Array<{ file: string; line: number; fn: string; held: bo
 
 describe('import entry points hold a non-canonical private request (#7897)', () => {
   test('every unflagged importFromContent / screenImportContent call is audited, and every audited call still exists', () => {
-    const unflagged = importCalls().filter(call => !call.held && (call.fn === 'importFromContent' || call.fn === 'screenImportContent'));
+    const unflagged = importCalls().filter(call => !call.held && (call.fn === 'importFromContent' || call.fn === 'screenImportContent' || call.fn === 'rewriteStoredPage'));
     const counted: Record<string, Partial<Record<Entry, number>>> = {};
     for (const call of unflagged) (counted[call.file] ??= {})[call.fn as Entry] = (counted[call.file]![call.fn as Entry] ?? 0) + 1;
     const unaudited = unflagged.filter(call => (counted[call.file]![call.fn as Entry] ?? 0) > (AUDITED[call.file]?.calls[call.fn as Entry] ?? 0)).map(call => `${call.file}:${call.line} ${call.fn}`);

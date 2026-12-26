@@ -54,6 +54,7 @@ import { embeddingEffectsRepair } from './embedding-effects.ts';
 import { googleFileModesRepair } from './google-file-modes.ts';
 import { staleAtomsRepair } from './stale-atoms.ts';
 import { atomsRestoreRepair } from './atoms-restore.ts';
+import { hiddenDerivedPagesRepair } from './hidden-derived-pages.ts';
 import { atomFenceRowsRepair } from './atom-fence-rows.ts';
 import { extractorFactsRepair } from './extractor-facts.ts';
 import { unwithdrawnFactsRepair } from './unwithdrawn-facts.ts';
@@ -239,6 +240,13 @@ const SPECS: Record<RepairKind, Omit<RepairKindSpec, 'kind'>> = {
       + 'that writes the canonical file back, its request id in the outcome); an atom that changed since reports changed_since_preview and stays deleted. '
       + 'The purge holds these atoms for 30 days after deletion. Runs only when named; never on upgrade.',
   },
+  'hidden-derived-pages': {
+    handler: hiddenDerivedPagesRepair, embeds: 'effect', checks: [], explicit_only: true, preview_bound: true,
+    summary: 'Restore standalone derived pages (dream patterns, entity pages, saved answers, notes) wrongly hidden by an input-purge cascade, '
+      + 'and clear stale needs_rederive marks left on restored pages (#13501). Preview prints exact restorable and held counts with a preview hash; '
+      + '--apply --expect <hash> restores exactly the previewed set and their own non-purged facts/takes, while keeping synthesized concepts, '
+      + 'restatements (atoms/events), and any page referencing explicit page_purges or fact_purges tombstones hidden. Runs only when named; never on upgrade.',
+  },
   'atom-fence-rows': {
     handler: atomFenceRowsRepair, embeds: 'effect', checks: ['atom_fence_rows'], explicit_only: true, preview_bound: true,
     summary: 'Narrow what gbrain wrote for other readers (world atoms, timeline events, open loops, syntheses, brainstorm pages and drift reports) when its text or saved versions carry '
@@ -407,7 +415,7 @@ const SPECS: Record<RepairKind, Omit<RepairKindSpec, 'kind'>> = {
   frontmatter: {
     handler: frontmatterRepair, embeds: 'effect', checks: ['git_held_files', 'frontmatter_repairable'], explicit_only: true, consent: 'destructive',
     summary: 'Fix files whose YAML frontmatter gbrain holds or reads only by guessing (#5988), and pages an older import stored wrong: per file the minimal '
-      + 'line change (safe: quoting a value as gbrain already reads it, NUL bytes, nested quotes; interpretive with --include-ambiguous: folded lines, '
+      + 'line change, shown before anything is written (safe: changes none of your lines; interpretive with --include-ambiguous: quoted values, NUL bytes, folded lines, '
       + 'duplicate keys, #-leading titles, a missing closing fence, a conflicting slug line, re-imports and rename re-binds). --only/--skip <path> '
       + 'select files. Preview-bound: --apply --expect <hash> --yes writes exactly the previewed bytes, imports them and clears the hold (managed '
       + 'sources commit through the Git effect; legacy sources back up first and print the commit step). Files no rule fixes are listed with the exact manual fix.',

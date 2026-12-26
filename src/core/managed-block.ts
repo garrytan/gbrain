@@ -6,9 +6,8 @@
  * block): exact-line marker match at column 0; no markers → append a fresh
  * block at EOF; exactly one in-order pair → replace the interior; anything
  * else (duplicates, an orphan, out of order) → THROW, because those are
- * hand-edits we must not guess through. Marker-equal lines inside the body
- * are neutralized with a leading space so a body can never self-wedge the
- * next splice. Text outside the markers is never touched.
+ * hand-edits we must not guess through. Markers inside the body are escaped
+ * (`&lt;`) so a body can never self-wedge the next splice. Text outside the markers is never touched.
  */
 
 import { readFileSync } from 'node:fs';
@@ -22,11 +21,11 @@ export interface BlockMarkers {
   rerun: string;
 }
 
-function damagedMarkersError(m: BlockMarkers, begins: number, ends: number): Error {
+function damagedMarkersError(m: BlockMarkers, begins: number, ends: number, inexact: boolean): Error {
   return new Error(
     `the gbrain ${m.label} markers in this file are damaged ` +
       `(${begins} begin / ${ends} end` +
-      `${begins === 1 && ends === 1 ? ', out of order' : ''}) — ` +
+      `${inexact ? ', and one with spaces or text beside it' : begins === 1 && ends === 1 ? ', out of order' : ''}) — ` +
       `the managed block was hand-edited. Fix the markers (or delete the whole block, ` +
       `markers included) and re-run \`${m.rerun}\`.`,
   );
@@ -37,17 +36,29 @@ function bare(line: string, i: number): string {
   return (i === 0 ? line.replace(/^\uFEFF/, '') : line).replace(/\r$/, '');
 }
 
-function scanMarkers(m: BlockMarkers, lines: string[]): { begin: number; end: number } | 'absent' {
+/**
+ * The one in-order marker pair in `lines`, 'absent' without markers; anything else throws. A line is a marker only when it is
+ * exactly one, so a marker with spaces around it, or one with text beside it inside the block, throws too: passing over a
+ * damaged marker would pair its partner with a later one, over the user's own text.
+ */
+export function scanMarkers(m: BlockMarkers, lines: string[]): { begin: number; end: number } | 'absent' {
   const begins: number[] = [];
   const ends: number[] = [];
+  let inexact = false;
   lines.forEach((line, i) => {
     if (bare(line, i) === m.begin) begins.push(i);
-    if (bare(line, i) === m.end) ends.push(i);
+    else if (bare(line, i) === m.end) ends.push(i);
+    else if (line.trim() === m.begin || line.trim() === m.end) inexact = true;
   });
-  if (begins.length === 0 && ends.length === 0) return 'absent';
-  if (begins.length !== 1 || ends.length !== 1 || begins[0] > ends[0]) throw damagedMarkersError(m, begins.length, ends.length);
+  if (!inexact && begins.length === 0 && ends.length === 0) return 'absent';
+  inexact ||= lines.slice(begins[0]! + 1, ends[0]).some((line) => line.includes(m.begin) || line.includes(m.end));
+  if (inexact || begins.length !== 1 || ends.length !== 1 || begins[0] > ends[0]) throw damagedMarkersError(m, begins.length, ends.length, inexact);
   return { begin: begins[0], end: ends[0] };
 }
+
+/** `body` with every marker in it escaped, so no later read can take one for the block's own. */
+const withoutMarkers = (m: BlockMarkers, body: string): string =>
+  [m.begin, m.end].reduce((text, marker) => text.replaceAll(marker, marker.replace(/^</, '&lt;')), body);
 
 /** Non-throwing probe: absent, present (with its interior) or damaged. */
 export function probeBlock(m: BlockMarkers, text: string): { state: 'absent' | 'present' | 'damaged'; interior?: string } {
@@ -65,10 +76,7 @@ export function probeBlock(m: BlockMarkers, text: string): { state: 'absent' | '
 export function spliceBlock(m: BlockMarkers, existing: string, body: string): string {
   const lines = existing.length > 0 ? existing.split('\n') : [];
   const scan = scanMarkers(m, lines);
-  const neutralized = body
-    .split('\n')
-    .map((l) => (l === m.begin || l === m.end ? ` ${l}` : l))
-    .join('\n');
+  const neutralized = withoutMarkers(m, body);
   const interior = neutralized.endsWith('\n') ? neutralized.slice(0, -1) : neutralized;
   if (scan === 'absent') {
     const head = existing.length === 0 ? '' : existing.endsWith('\n') ? existing : `${existing}\n`;

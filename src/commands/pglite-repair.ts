@@ -33,7 +33,6 @@ import {
   inspectPgliteDataDir,
   readRepairFailedMarker,
   listRepairBackups,
-  readRepairSidecar,
   recordRepairAttempt,
   repairPgliteWal,
   validateWalRepairTarget,
@@ -321,18 +320,9 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
     }
 
     process.stderr.write(`Repairing WAL of ${dataDir} in place…\n`);
-    const sidecar = readRepairSidecar(dataDir);
-    // F4: only reuse a FRESH (<24h) episode backup — a stale pin may predate
-    // real data (same bound as the auto seam's episodeFresh).
-    const episodeFresh =
-      sidecar.episodeStartedAt !== null &&
-      Date.now() - sidecar.episodeStartedAt >= 0 &&
-      Date.now() - sidecar.episodeStartedAt < 24 * 3600 * 1000;
     let receipt;
     try {
-      receipt = await repairPgliteWal(dataDir, {
-        reuseBackupPath: episodeFresh ? sidecar.episodeBackupPath ?? undefined : undefined,
-      });
+      receipt = await repairPgliteWal(dataDir);
     } catch (err) {
       if (err instanceof WalRepairError) {
         // Reset failed after the backup was taken — report the restore's REAL
@@ -347,7 +337,7 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
         );
         return 1;
       }
-      recordRepairAttempt(dataDir, 'failed', sidecar.episodeBackupPath);
+      recordRepairAttempt(dataDir, 'failed', null);
       emitError(opts.jsonOutput, 'repair_failed', String((err as Error)?.message ?? err));
       return 1;
     }
@@ -355,8 +345,8 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
     // Record a FAILED attempt (not repaired-with-closeEpisode:false, which
     // leaves the episode null when none was open — codex): this opens/keeps an
     // episode pinned to this backup so a later healthy connect closes it and
-    // prunes, and repeated manual runs during one incident reuse the pinned
-    // backup instead of deleting the pre-damage forensic copy.
+    // prunes, and repeated manual runs during one incident keep the pinned
+    // pre-damage forensic copy.
     recordRepairAttempt(dataDir, 'failed', receipt.backupPath);
     // The user approved and the reset completed: commands may open the brain again (the next open proves it).
     clearRepairFailedMarker(dataDir);
@@ -380,7 +370,7 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
     } else {
       console.log('WAL reset complete.');
       console.log(`  Data dir:      ${receipt.dataDir}`);
-      console.log(`  Backup:        ${receipt.backupPath}${receipt.reusedEpisodeBackup ? ' (reused this episode’s existing backup)' : ''}`);
+      console.log(`  Backup:        ${receipt.backupPath}`);
       console.log(`  Reset segment: ${receipt.resetSegment} (timeline ${receipt.timelineId}, ${receipt.walSegSize / (1024 * 1024)}MB segments)`);
       console.log('  Un-checkpointed transactions may be lost, and indexes are not rebuilt.');
       console.log(`  Undo (with gbrain stopped): ${restoreCommand(receipt.dataDir, receipt.backupPath)}`);

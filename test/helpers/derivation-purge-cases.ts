@@ -31,6 +31,8 @@ import { conversationBody } from './conversation-page.ts';
 import { openAppendBrain, type AppendBrain } from './append-brain.ts';
 
 const SOURCE = 'default';
+/** Nothing of the sweep, an effect or a store is left to do; a fact purge still never says its text is gone everywhere. */
+const sweepSettled = (status: Record<string, any>) => status.completion !== 'incomplete' || status.incomplete_reason === 'text_removal_not_supported';
 const prose = (bytes: number, seed: number) => conversationBody(bytes, { seed }).replace(/^## Day \\d+$/gm, 'Next day.');
 
 /**
@@ -191,13 +193,13 @@ function derivationPurgeHarness(kind: 'pglite' | 'postgres') {
 
   /**
    * A purge of page `purged` whose derivation sweep --continue finished (`status`, continueToEnd): no store of its receipt is incomplete but the
-   * sweep's own (the derivations and the sweep's record, while it was pending), the sweep ended with the purge's completion not incomplete, and no
+   * sweep's own (the derivations and the sweep's record, while it was pending), the sweep ended with the purge settled (sweepSettled), and no
    * derivation row the sweep covers holds `claim`.
    */
   const completeAfterSweep = async (receipt: Record<string, any>, status: Record<string, any>, claim: string, purged: string) => {
     expect((receipt.stores as Array<{ store: string; status: string }>).filter(s => s.status === 'incomplete'
       && !['page_segment_derivations', 'page_segment_derivation_purges'].includes(s.store))).toEqual([]);
-    expect({ sweep: status.derivation_sweep, completion: status.completion === 'incomplete' ? 'incomplete' : 'settled', holders: await sweptHolders(claim, purged) })
+    expect({ sweep: status.derivation_sweep, completion: sweepSettled(status) ? 'settled' : 'incomplete', holders: await sweptHolders(claim, purged) })
       .toEqual({ sweep: undefined, completion: 'settled', holders: 0 });
   };
 
@@ -604,8 +606,11 @@ export function registerDerivationPurgeBatchingCases(kind: 'pglite' | 'postgres'
         __setDerivationSweepLimitsForTests(null);
         const replay = await h.brain.call('purge_fact', a);
         expect({ replayed: replay.body.replayed, sweep: replay.body.derivation_sweep, recorded: await sweepsRecorded() })
-          .toEqual({ replayed: true, sweep: undefined, recorded: 0 });
+          .toEqual({ replayed: true, sweep: undefined, recorded: 1 });
         expect(await exactHolders(h.brain.engine, rows, claimA)).toEqual([]);
+        // A repeated request finishes its own sweep only; the other purge's repeat finishes that one's.
+        await h.brain.call('purge_fact', { status: true, continue: true, request_id: b.request_id });
+        expect(await sweepsRecorded()).toBe(0);
       } finally {
         __setDerivationSweepLimitsForTests(null);
         __setDerivationSweepWorkForTests(false);
@@ -1029,14 +1034,14 @@ export function registerDerivationPurgeStallsCases(kind: 'pglite' | 'postgres'):
           .toEqual({ state: 'committed', completion: 'incomplete', exit: 75, sweep: 'stalled', unread: 1 });
         expect((first.body.next as string[]).some(n => n.includes(`gbrain forget --purge --status --request-id ${a.request_id} --continue`))).toBe(true);
         const b = await purge(idB);
-        expect({ completion: b.completion, sweep: b.derivation_sweep }).toEqual({ completion: b.completion === 'complete' ? 'complete' : 'committed', sweep: undefined });
+        expect({ settled: sweepSettled(b), sweep: b.derivation_sweep }).toEqual({ settled: true, sweep: undefined });
         complete(b);
         const still = await h.brain.call('purge_fact', { status: true, request_id: a.request_id });
         expect({ sweep: still.body.derivation_sweep, completion: still.body.completion }).toEqual({ sweep: 'stalled', completion: 'incomplete' });
         expect((await exactHolders(h.brain.engine, rowsA, claimA)).length).toBeGreaterThan(0);
         blocked = false;
         const resumed = await h.brain.call('purge_fact', { status: true, request_id: a.request_id, continue: true });
-        expect({ sweep: resumed.body.derivation_sweep, completion: resumed.body.completion === 'incomplete' ? 'incomplete' : 'done' }).toEqual({ sweep: undefined, completion: 'done' });
+        expect({ sweep: resumed.body.derivation_sweep, completion: sweepSettled(resumed.body) ? 'done' : 'incomplete' }).toEqual({ sweep: undefined, completion: 'done' });
       } finally { installFaultHook(undefined); }
       expect({ rows: await exactHolders(h.brain.engine, rowsA, claimA), recorded: await sweepsRecorded() }).toEqual({ rows: [], recorded: 0 });
     }, 600_000);

@@ -61,6 +61,7 @@ describe('get_job_stats op', () => {
 
   test('missing minions schema → actionable unavailable, not a raw relation error', async () => {
     const bare = {
+      getConfig: async () => null,
       executeRaw: async (sql: string) => {
         if (sql.includes('minion_jobs')) throw new Error('relation "minion_jobs" does not exist');
         return [];

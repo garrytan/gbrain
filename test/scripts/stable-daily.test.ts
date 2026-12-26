@@ -932,6 +932,14 @@ describe('stable moves forward at most once per UTC day, at least 23 hours apart
     expect(retry.pushes).toEqual([]);
   });
 
+  test('a release that waits for the limit names the workflow files that differ from master', async () => {
+    const w = world(base({ stable: { version: '1.0.3', commit: 3, message: stableMessage('1.0.3', NOW.toISOString()) }, importantPrs: [{ number: 40, merge: 4 }], runs: [soak(10, 4)] }));
+    const git = w.deps.git;
+    w.deps.git = async (args, input) => (args[0] === 'diff' ? { code: 0, stdout: '.github/workflows/e2e.yml\n', stderr: '' } : git(args, input));
+    expect(await daily(w.deps)).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    expect(w.logs).toContain('1 workflow file of v1.0.4 differs from master (e2e.yml); GitHub moves stable with up to 4.');
+  });
+
   test('a retry after a failed push promotes once; a retry after the push landed waits', async () => {
     const failed = busy();
     const git = failed.w.deps.git;

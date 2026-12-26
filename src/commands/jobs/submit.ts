@@ -1,5 +1,6 @@
 /** `gbrain jobs submit` (dispatched by runJobs in src/commands/jobs.ts). */
 import { hasFlag, parseFlag, parseMaxWaitingFlag, type JobsCommandContext } from './shared.ts';
+import { isPausedBySpendHook, isTerminalJobStatus } from '../../core/minions/wait-for-completion.ts';
 import { isProtectedJobName } from '../../core/minions/protected-names.ts';
 import { assertEmbedBackfillQueueAdmission } from '../../core/minions/embed-backfill-admission.ts';
 import { clampLockDurationMs } from '../../core/minions/handler-timeouts.ts';
@@ -97,18 +98,27 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
   // A4 + T8: queued paid work needs the user's authorization; it is stored on the row and the worker enforces its cap.
   let spendAuthorization: SpendAuthorization | undefined;
   // An explicit embedding backfill submitted from the CLI is paid work (the worker-side handlers keep running unattended).
-  const { EMBED_BACKFILL_JOB_NAMES, requireEmbedBackfillConsent } = await import('../../core/embed-consent.ts');
+  const { EMBED_BACKFILL_JOB_NAMES, planEmbedBackfill, requireEmbedBackfillConsent } = await import('../../core/embed-consent.ts');
   if (EMBED_BACKFILL_JOB_NAMES.has(name)) {
     const { isConsentRefusal, printConsentRefusal } = await import('../../core/consent.ts');
     const { setCliExitVerdict } = await import('../../core/cli-force-exit.ts');
     const { jobSpendAuthorization } = await import('../../core/minions/spend-authorization.ts');
     const argv = ['gbrain', 'jobs', ...args.filter(a => a !== '--yes')];
+    if (name === 'embed' && (data.startOver !== undefined || data.continueRun !== undefined || data.allAskedAt !== undefined)) {
+      console.error('Error: startOver, continueRun and allAskedAt are set by gbrain embed, not by jobs submit, so nothing was queued. To embed every page again as a job, run gbrain embed --all --start-over --background.');
+      process.exit(1);
+    }
     try {
+      const scope = { all: name === 'embed' && !!data.all, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs) || typeof data.slug === 'string', noImages: true, includeNullSignature: !!data.includeNullSignature };
+      const plan = await planEmbedBackfill(engine, scope);
+      if (scope.all && plan.asked_at) data.allAskedAt = plan.asked_at;
+      // The job and the approved command name the run they continue, so neither can start another one (#13396).
+      if (plan.continue_run !== null) { data.continueRun = plan.continue_run; data.all = false; data.stale = false; }
+      const approved = plan.continue_run === null ? argv : ['gbrain', 'embed', '--continue-run', plan.continue_run, '--all', '--background', ...(scope.sourceId ? ['--source', scope.sourceId] : [])];
       const auth = await requireEmbedBackfillConsent(engine, {
-        command: 'jobs submit', argv, preview_argv: [...argv, '--dry-run'], args,
-        scope: { all: data.all === true, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs), noImages: true },
+        command: 'jobs submit', preview_argv: [...argv, '--dry-run'], args, queued: true, scope, plan, argv: approved,
       });
-      if (auth?.cap_source === 'user' && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv });
+      if (auth?.cap_source === 'user' && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv: approved });
     } catch (e) {
       if (!isConsentRefusal(e)) throw e;
       setCliExitVerdict(printConsentRefusal(e, { json: hasFlag(args, '--json') }));
@@ -135,7 +145,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     }
   }
   if (PAID_SUBMIT_NAMES.has(name)) {
-    const authorized = await authorizePaidSubmit(engine, name, args);
+    const authorized = await authorizePaidSubmit(engine, name, data, args);
     if (!authorized) return;
     spendAuthorization = authorized;
   }
@@ -254,7 +264,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     // Poll until this job completes
     const pollInterval = setInterval(async () => {
       const updated = await queue.getJob(job.id);
-      if (updated && ['completed', 'failed', 'dead', 'cancelled'].includes(updated.status)) {
+      if (updated && (isTerminalJobStatus(updated.status) || isPausedBySpendHook(updated))) {
         worker.stop();
         clearInterval(pollInterval);
       }
@@ -281,12 +291,11 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
 const PAID_SUBMIT_NAMES = new Set(['subagent']);
 
 /**
- * The same consent gate the producing commands run: `--yes` (derived or
- * default cap), `--max-usd <usd>`, a preapproval or tokenmax authorize it,
+ * The same consent gate the producing commands run: `--yes`, `--max-usd <usd>`, a preapproval or tokenmax authorize it,
  * `--max-usd off` is the explicit uncapped choice; otherwise exit 3 with the
  * consent payload and nothing queued. Returns the record to store, or null.
  */
-async function authorizePaidSubmit(engine: JobsCommandContext['engine'], name: string, args: string[]): Promise<SpendAuthorization | null> {
+async function authorizePaidSubmit(engine: JobsCommandContext['engine'], name: string, data: Record<string, unknown>, args: string[]): Promise<SpendAuthorization | null> {
   const { consentGate, engineConsentEnv } = await import('../../core/consent-cli.ts');
   const { jobSpendAuthorization } = await import('../../core/minions/spend-authorization.ts');
   const argv = ['gbrain', 'jobs', ...args.filter(a => a !== '--yes')];
@@ -294,12 +303,15 @@ async function authorizePaidSubmit(engine: JobsCommandContext['engine'], name: s
   if (maxUsd !== undefined && ['off', 'unlimited', 'none'].includes(maxUsd.trim().toLowerCase())) {
     return jobSpendAuthorization({ uncapped: true, via: 'max_usd' }, { command: `jobs submit ${name}`, of: 1, argv });
   }
+  const { unpricedChat } = await import('../../core/unpriced-work.ts');
+  const model = typeof data.model === 'string' ? data.model : undefined;
+  const unpriced = model ? await unpricedChat(engine, model) : null;
   const auth = await consentGate({
     command: `jobs submit ${name}`, effects: ['paid'], actor: 'agent',
     what: `Queue a paid ${name} job`,
     why: 'A subagent job runs a model tool loop and pays the model provider for every turn.',
-    risk: 'Spends with the model provider once a worker runs it; with no estimate the default $5 cap applies unless --max-usd sets one. Without --max-usd, a model with no known price runs unmetered under the derived or default cap.',
-    user_message: 'Queue a subagent job that spends up to $5 unless you set another cap?',
+    risk: `Spends with the model provider once a worker runs it. ${unpriced ?? 'The cost is unknown in advance.'} Set a limit with --max-usd.`,
+    user_message: `Queue a subagent job? ${unpriced ?? 'Its cost is unknown in advance.'}`,
     argv, preview_argv: [...argv, '--dry-run'], est_usd: null, args,
   }, { json: hasFlag(args, '--json'), env: engineConsentEnv(engine) });
   return auth ? jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv }) : null;

@@ -322,7 +322,8 @@ export async function performFullSync(
   if (!opts.noEmbed) {
     try {
       const { runEmbedCore } = await import('../embed.ts');
-      await runEmbedCore(engine, { stale: true });
+      // This source only: what other sources still wait for was put off on purpose, and no estimate counted it.
+      await runEmbedCore(engine, { stale: true, sourceId: fullSourceId });
       embedded = result.imported;
     } catch (e: unknown) {
       const { EmbeddingDimMismatchError } = await import('../embed.ts');
@@ -451,7 +452,7 @@ async function reportBlockedFullSync(
       serr(
         `\nFull sync blocked: ${fileFailCount} file(s) failed:\n` +
         `${codeBreakdown}\n${formatFailedFileList(result.failures)}\n\n` +
-        `Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), ` +
+        `Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix shows the repair), ` +
         `fix the YAML and re-run, or use '--skip-failed'. A file ` +
         `that keeps failing auto-skips after ${resolveAutoSkipThreshold()} consecutive syncs.`,
       );

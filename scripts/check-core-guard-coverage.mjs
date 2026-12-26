@@ -23,6 +23,7 @@ const ROOT = process.argv[2] ?? process.env.GBRAIN_GUARD_ROOT ?? fileURLToPath(n
 
 /** Reviewed: preparers that publish without the core guard, and why that is safe. */
 const EXEMPT = {
+  'src/core/persistence/kept-restore.ts': 'puts a kept copy back as a deleted page for the trusted local owner; restore_page then opens it through preparePageMutation',
   'src/core/persistence/sync-prepare.ts': 'owner git edits (managed sync) pass by design; doctor core_memory reports any overage',
   'src/core/persistence/fast-import-head.ts': 'owner git edits (single-page inline fast-import of committed HEAD, matching sync-prepare.ts); doctor core_memory reports any overage',
   'src/core/persistence/group-publish.ts': 'bulk managed sync of owner git edits; groupable() excludes core-locked members',
@@ -36,6 +37,7 @@ const EXEMPT = {
   'src/core/persistence/sync-image.ts': 'owner git edits (managed sync image branch, prepared through importImageFile as import-prepare.ts is); doctor core_memory reports any overage',
   'src/core/persistence/connector-sync.ts': 'connector-owned pages; core marking is owner-written frontmatter the connector never sets',
   'src/core/persistence/connector-google-receipts.ts': 'connector receipt rows, not page text',
+  'src/core/persistence/page-move.ts': 'gbrain pages move, run by the owner on the command line: the page row changes its source with its text and core marking as they are, and the core budget counts the whole brain, so nothing it guards changes',
   'src/core/people/moves.ts': 'moves fact rows between entity keys for an owner-approved people promote or undo; no page text (the page itself goes through put_page)',
   'src/core/persistence/projection-reindex.ts': 'rebuilds derived projections; page text is unchanged',
   'src/core/persistence/change-reason.ts': 'wraps the PreparedMutation preparePageMutation returned (service.ts) in place: the core guard, exclusiveSources and every other field are the guarded object\'s own',

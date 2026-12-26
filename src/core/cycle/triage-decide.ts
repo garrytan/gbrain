@@ -59,6 +59,7 @@ import { parseSpeakerTurns } from './synthesize-verify.ts';
 import { DECIDE_VERDICT_PREFIX } from './triage-rescue.ts';
 import { resolveCycleDecideSlot, type CycleDecideSlot } from './decide-slot.ts';
 import { backoffUntil, markerAttempt } from './triage-backoff.ts';
+import { earlierTurnsBlock } from './repeated-turns.ts';
 import type { DiscoveredTranscript } from './transcript-discovery.ts';
 
 /** Target window size in characters (whole turns; a longer single turn is its own window). */
@@ -291,12 +292,16 @@ interface Decided {
   reason?: string;
 }
 
+function windowQuestions(t: DiscoveredTranscript, windows: readonly TurnWindow[]): DecideQuestion[] {
+  return windows.map((w) => triageQuestion(w.index, w.index === 0 ? earlierTurnsBlock(t) + w.text : w.text, t.filePath));
+}
+
 async function decideTranscript(slot: CycleDecideSlot, t: DiscoveredTranscript, deadlineAt: number, signal?: AbortSignal): Promise<Decided> {
   const { engine, cfg, policy } = slot;
-  const windows = splitTurnWindows(t.content);
+  const windows = splitTurnWindows(t.unread ?? t.content);
   if (windows.length === 0) return { outcome: null, score: null, windows, values: [], reason: 'no_candidates' };
   if (windows.length > TRIAGE_MAX_WINDOWS) return { outcome: null, score: null, windows, values: [], reason: 'payload_too_large' };
-  const questions = windows.map((w) => triageQuestion(w.index, w.text, t.filePath));
+  const questions = windowQuestions(t, windows);
   const result = await runDecideUnpacked(
     { slot: 'triage', callSite: policy.callSite, state: EMPTY_STATE, questions, provider: policy.provider, lane: 'background', ...(signal ? { signal } : {}) },
     { engine, config: cfg },
@@ -317,7 +322,7 @@ async function decideTranscript(slot: CycleDecideSlot, t: DiscoveredTranscript, 
 }
 
 function receiptFor(slot: CycleDecideSlot, t: DiscoveredTranscript, d: Decided, mode: 'on' | 'shadow'): Promise<void> {
-  const questions = d.windows.map((w) => triageQuestion(w.index, w.text, t.filePath));
+  const questions = windowQuestions(t, d.windows);
   const qs = questions.length > 0 ? questions : [triageQuestion(0, '', t.filePath)];
   const outcomes: Record<string, string> = {};
   const reasons: Record<string, string> = {};
@@ -420,7 +425,7 @@ export async function resolveTriageDecide(engine: BrainEngine, opts: { decisionM
         }
         return { reason: 'decide triage margin_hold; today\'s triage decides' };
       }
-      const map = decideSegmentMap(t.content, d.windows, d.values);
+      const map = decideSegmentMap(t.unread ?? t.content, d.windows, d.values);
       const content_type = d.outcome === 'pass' ? await contentType(slot, t, d, deadlineAt) : null;
       const model = decideVerdictIdentity(policy.provider, d.result!.model_resolved || policy.model, policy.fingerprint);
       const reasons = [`decide ${policy.provider} (${d.result!.model_resolved}): max window probability ${d.score!.toFixed(3)} over ${d.windows.length} windows`, `S7 ${d.outcome} at threshold ${policy.threshold!.toFixed(3)}`];

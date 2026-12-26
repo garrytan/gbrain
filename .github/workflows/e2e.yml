@@ -327,6 +327,27 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      # Like coverage-full-e2e: pin the shared database to the suite's 1536-d
+      # schema before any file runs. A child process without the bunfig test
+      # preload (e.g. the packed-distribution smoke fixture) otherwise creates
+      # the empty database at the production 1024-d default, and every
+      # 1536-d fixture after it fails with "expected 1024 dimensions, not 1536".
+      - name: Bootstrap isolated E2E schema
+        shell: bash
+        run: |
+          bootstrap_home=$(mktemp -d "$RUNNER_TEMP/e2e-bootstrap.XXXXXX")
+          trap 'rm -rf "$bootstrap_home"' EXIT
+          unset GBRAIN_DATABASE_URL GBRAIN_E2E_ALLOW_DB
+          HOME="$bootstrap_home" GBRAIN_HOME="$bootstrap_home" \
+            GBRAIN_TEST_KEEP_AMBIENT_ENV=0 GBRAIN_TEST_KEEP_PROVIDER_KEYS=0 \
+            bun --no-env-file \
+              --preload ./test/helpers/operator-env-preload.ts \
+              --preload ./test/helpers/provider-keys-preload.ts \
+              -e 'import { setupLegacyEmbeddingDB, teardownDB } from "./test/e2e/helpers.ts"; try { await setupLegacyEmbeddingDB(); } finally { await teardownDB(); }'
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1'
+          GBRAIN_MODEL_DISCOVERY: 'off'
       - name: Run frozen E2E partition
         shell: bash
         env:

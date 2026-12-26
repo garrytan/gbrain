@@ -11,12 +11,13 @@
  *   - a deletion that stands is unchanged: the delete's own removal not committed yet, a delete that left the file
  *     (`sync.write_through=false`), and an owner purge (its content tombstone refuses the bytes for good) settle
  *     `deleted_same` with no hold.
+ *   - the same when gbrain's post-commit hook committed the removal and a later commit brings the file back, so HEAD moved.
  * Real PGLite (and Postgres when DATABASE_URL is set), real managed syncs and real Git.
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -107,6 +108,35 @@ for (const backend of testBackends()) describe(`[${backend}] LC-1: a file restor
       expect(await pageState(engine, 'notes/jon-example')).toBe('live');
     }, { databaseUrl, setup }), 240_000);
   }
+
+  test('the removal was committed and a later commit restores the file: held tombstone_edited, purged_differs after the retention purge, back only through repair file-drift --prefer file', () => managedBrain(async ({ engine, ctx, root }) => {
+    const slug = 'notes/ivy-example', path = `${slug}.md`;
+    expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+    await remove(engine, ctx, slug, false);
+    expect(git(root, 'status', '--porcelain')).toBe('');
+    expect(git(root, 'ls-files', '--', path)).toBe('');
+    git(root, 'checkout', 'HEAD~1', '--', path);
+    git(root, 'commit', '-qm', 'restore ivy');
+    await performManagedSync(engine, OPTS);
+    expect(await holds(engine)).toEqual({ [path]: ['file_drift', 'deleted', 'tombstone_edited', true] });
+    expect(await pageState(engine, slug)).toBe('deleted');
+    expect((await purgeDeletedPagesCoordinated(engine, 0)).slugs).toEqual([slug]);
+    await performManagedSync(engine, OPTS);
+    expect(await holds(engine)).toEqual({ [path]: ['file_drift', 'deleted', 'purged_differs', true] });
+    expect(await pageState(engine, slug)).toBe('none');
+    const preview = await fileDrift(engine, 'purged_differs');
+    expect((preview.details?.pages ?? []) as Planned[]).toEqual([expect.objectContaining({ slug, action: 'import_file', verb: 'import as a new page' })]);
+    await fileDrift(engine, 'purged_differs', preview.preview_hash!);
+    await performManagedSync(engine, OPTS);
+    expect(await holds(engine)).toEqual({});
+    expect(await pageState(engine, slug)).toBe('live');
+    expect(await pageState(engine, 'notes/jon-example')).toBe('live');
+  }, { databaseUrl, setup: ({ root }) => {
+    setup({ root });
+    git(root, 'config', 'user.name', 'Example'); git(root, 'config', 'user.email', 'example@example.invalid');
+    const hook = join(root, '.git', 'hooks', 'post-commit');
+    writeFileSync(hook, '#!/bin/sh\n# gbrain brain-durability post-commit hook (v0.42.44+)\n'); chmodSync(hook, 0o755);
+  } }), 240_000);
 
   test('a later delete that left the file is not a restore: the removal evidence is the newest delete\'s, not one a consented repair already undid', () => managedBrain(async ({ engine, ctx, root }) => {
     const slug = 'notes/ivy-example';

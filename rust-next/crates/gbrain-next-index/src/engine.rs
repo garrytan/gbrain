@@ -111,7 +111,7 @@ pub struct TierStatus {
 pub struct IndexStatusError {
     /// Canonical `snake_case` error code.
     pub code: String,
-    /// Redacted diagnostic message.
+    /// Diagnostic message.
     pub message: String,
     /// False for non-retryable errors (`ENOSPC`, `EACCES`, `rust_next_index_corrupt`, etc.).
     pub retryable: bool,

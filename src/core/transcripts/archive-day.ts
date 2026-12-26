@@ -17,9 +17,14 @@
 
 import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
-import type { TranscriptFormat, TranscriptMessage } from './types.ts';
-import { transcriptFullId, transcriptSlugId } from './types.ts';
+import type { BrainEngine } from '../engine.ts';
+import { archiveMessageId, daySignature } from './archive-message-id.ts';
+import { isShrunkAgainstLedger, ledgerSlugs, type ArchiveLedgerEntry, type ResolvedPendingDay } from './archive-pending.ts';
+import type { ParsedSession, TranscriptFormat, TranscriptMessage } from './types.ts';
+import { fileHasTimes, transcriptFullId, transcriptSlugId } from './types.ts';
 import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
+import type { KnownRedaction } from './known-secrets.ts';
+import { holdsContextMarks, keepSavedTurns, readSavedTurns, sameWords, turnsOfBoth, type SavedTurns } from './saved-turns.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -160,6 +165,9 @@ export interface ArchiveDayInput {
 
 export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
 
+const dayLabel = (input: ArchiveDayInput) => conversationLabel(input.harness, input.scopeKey ?? input.conversationKey, input.channel, input.redactionPatterns, input.redacted.echoValues);
+const daySlug = (input: ArchiveDayInput) => archiveDayBaseSlug(input.harness, input.day, dayLabel(input), input.conversationKey);
+
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   const { harness, conversationKey, day, slice, redacted } = input;
   const flags = redacted.imperativeFlags;
@@ -171,8 +179,8 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   };
   const rendered = renderSessionParts(sub, { sourcePath: '', layout: 'single', partTargetBytes: input.partTargetBytes, ...(input.owner ? { owner: input.owner } : {}) });
   const safeCronJob = input.channel?.cronJob ? redactCronJob(input.channel.cronJob, input.redactionPatterns, redacted.echoValues) : undefined;
-  const label = conversationLabel(harness, input.scopeKey ?? conversationKey, input.channel, input.redactionPatterns, redacted.echoValues);
-  const baseSlug = archiveDayBaseSlug(harness, day, label, conversationKey);
+  const label = dayLabel(input);
+  const baseSlug = daySlug(input);
   const timestamps = slice.messages.map(m => m.timestamp).filter(Boolean);
   const single = rendered.parts.length === 1;
   const archive = {
@@ -209,10 +217,134 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   return { baseSlug, parts, messages: slice.messages.length };
 }
 
+export const archiveDayHash = (rendered: ArchiveDayRender): string => createHash('sha256').update(rendered.parts.map(p => p.content).join('\u0000')).digest('hex');
+
+/** Keep pre-upgrade archive hash when only speaker_owner or cron_job frontmatter stamps changed (GST-3216 / GST-5464). */
+export function maybeKeepPlainArchiveDay(
+  beforeHash: string | undefined,
+  dayInput: ArchiveDayInput,
+  rendered: ArchiveDayRender,
+  contentHash: string,
+): { rendered: ArchiveDayRender; contentHash: string } {
+  const hasOwner = rendered.parts.some(p => p.frontmatter[SPEAKER_OWNER_KEY]);
+  const hasCron = Boolean(dayInput.channel?.verified && dayInput.channel?.cronJob);
+  if (!beforeHash || beforeHash === contentHash || (!hasOwner && !hasCron)) return { rendered, contentHash };
+  const variants = [
+    ...(hasCron ? [{ omitCronJobStamp: true as const }] : []),
+    ...(hasOwner ? [{ owner: undefined }] : []),
+    ...(hasCron && hasOwner ? [{ owner: undefined, omitCronJobStamp: true as const }] : []),
+  ];
+  for (const v of variants) {
+    const plain = renderArchiveDay({ ...dayInput, ...v });
+    const plainHash = archiveDayHash(plain);
+    if (plainHash === beforeHash) { Object.assign(dayInput, v); return { rendered: plain, contentHash: plainHash }; }
+  }
+  return { rendered, contentHash };
+}
+
+export interface SavedDay {
+  input: ArchiveDayInput;
+  /** The messages the day holds once it is written, and their times when the chat format records none (pinLedgerDays). */
+  ids: string[];
+  times?: string[];
+  /** The ledger's `reread` for the day once it is written. */
+  reread: boolean;
+  /** The names the day's pages have or had, the one to write last: none of them is overwritten or deleted unread. */
+  names: string[];
+  /** The part pages that were read. */
+  onPage: string[];
+  /** What the ledger says of a kept day from now on, when that is news. */
+  row?: ArchiveLedgerEntry;
+  /** 'kept': the chat has nothing its page lacks, no page of the day is live, or a write that is not published yet holds more than the chat. */
+  state: 'write' | 'kept';
+}
+
+/** Whether the file is a shortened copy of a session whose log is gone (gemini-cli.ts). */
+export const isOlderCopy = (session: ParsedSession): boolean => (session.meta.raw as { partial_copy?: unknown } | undefined)?.partial_copy === true;
+
+/** Stands in a day's `ids` for turns only its page has when no id of theirs is known. */
+const ONLY_ON_PAGE = 'only-on-page';
+
+/**
+ * The day to write: the chat's messages (`own` their ids), with the turns of the day's page that the chat no longer holds
+ * (saved-turns.ts). The page is read unless the ledger shows that the chat alone gives the same day: it names every message
+ * (`ids`), the chat has them all, and the page knows nothing more (`reread` is false; a row from an older version does not say).
+ * `resolved` tells what became of a write the coordinator accepted (archive-pending.ts). While it waits nothing is read,
+ * because the page is not the newest. After one that failed or was published only in part, the pages can hold either version.
+ */
+export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry | undefined, resolved: ResolvedPendingDay, input: ArchiveDayInput, session: ParsedSession, own: string[],
+  redact: (session: ParsedSession) => RedactedSession, explains: KnownRedaction['explains']): Promise<SavedDay> {
+  const { messages } = input.slice;
+  const times = session.messages[0]?.position === undefined ? undefined : messages.map(m => m.timestamp);
+  const write: SavedDay = { input, ids: own, ...(times ? { times } : {}), reread: holdsContextMarks(messages), names: [], onPage: [], state: 'write' };
+  if (!before) return write;
+  const { pendingState, pendingSnap, effectiveBefore } = resolved;
+  const partial = pendingState === 'partial_commit';
+  // A write that failed can have followed one that was published only in part, so its snapshot counts too.
+  const unsure = partial || pendingState === 'failed';
+  const filtered = new Set(session.filteredMessageIds);
+  const shrunk = isShrunkAgainstLedger(resolved, own, messages.length, filtered, false);
+  if (pendingState === 'in_flight') return { ...write, state: shrunk ? 'kept' : 'write' };
+  const rows = [effectiveBefore, unsure || !effectiveBefore ? pendingSnap ?? before : undefined].filter(row => row !== undefined);
+  // Earlier names whose pages such a write was still to delete can be the only ones with a turn or a note.
+  const left = unsure ? pendingSnap?.stale_slugs?.map(slug => slug.replace(/-p\d+$/, '')) ?? [] : [];
+  const target = daySlug(input);
+  const names = [...new Set([...left, ...rows.flatMap(row => row.slug ?? []), target])];
+  const gone = [...new Set(rows.flatMap(row => row.ids ?? []))].filter(id => !own.includes(id) && !filtered.has(id));
+  const fewer = rows.some(row => (row.messages ?? 0) > messages.length);
+  if (rows.every(row => row.hash && row.ids && row.reread === false && row.slug === target) && !gone.length && !fewer) return { ...write, names };
+  // An older copy of a session can hold a turn that was taken back since: it adds nothing to a page that is there.
+  const olderCopy = isOlderCopy(session);
+  if (olderCopy && effectiveBefore?.hash && !unsure) return { ...write, names, state: 'kept' };
+  const idPrefix = archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1);
+  // A Grok day from before ids went by place (pinLedgerDays) names its messages by the chat's times then.
+  const dated = times && rows.every(row => row.ids && !row.times) ? rows.flatMap(row => row.ids!) : undefined;
+  const raw = dated ? session.messages : input.slice.indexes.map(i => session.messages[i]!);
+  const pages: Array<{ name: string; saved: SavedTurns }> = [];
+  for (const name of names) {
+    const saved = await readSavedTurns(engine, before.source_id, name, idPrefix, messages, raw, { undated: !fileHasTimes(session), ids: dated });
+    if (saved) pages.push({ name, saved });
+  }
+  const found: SavedDay = { ...write, names, onPage: pages.flatMap(({ name, saved }) => ledgerSlugs({ slug: name, parts: saved.parts }, [])) };
+  if (!pages.length) return { ...found, state: shrunk ? 'kept' : 'write' };
+  const saved = pages.map(page => page.saved).reduce(turnsOfBoth);
+  // The row of a page that stays as it is. 'unknown': no write of it is known to have gone through.
+  const { source_id, harness, conversation_key_hash, day } = before;
+  const confirmed = !partial && effectiveBefore?.hash ? effectiveBefore : undefined;
+  const keptRow: ArchiveLedgerEntry = confirmed
+    ?? { source_id, harness, conversation_key_hash, day, hash: 'unknown', slug: pages[0]!.name, parts: Math.max(saved.parts, ...rows.map(row => row.parts ?? 1)), messages: saved.turns.length, ids: [...new Set(rows.flatMap(row => row.ids ?? []))] };
+  // A page under another name than the ledger's, or one of two, is read again, and so is one of which old parts are still to be deleted.
+  const settles = pages.length === 1 && pages[0]!.name === keptRow.slug && !(unsure && pendingSnap?.stale_slugs?.length);
+  if (olderCopy) return { ...found, state: 'kept', ...(settles && !confirmed ? { row: keptRow } : {}) };
+  // After a write that was refused or published in part the ledger can name messages the page does not have.
+  const sure = !unsure && effectiveBefore?.hash && effectiveBefore.hash !== 'unknown' ? effectiveBefore.ids : undefined;
+  const named = new Set(sure);
+  // Such a row dates the chat's last message by its last activity then, the page's last time.
+  const lastTime = fileHasTimes(session) ? undefined : saved.lastTime;
+  const known = sure && ((m: TranscriptMessage) => named.has(archiveMessageId(m)) || (m.position !== undefined && named.has(archiveMessageId({ ...m, position: undefined })))
+    || (lastTime !== undefined && named.has(archiveMessageId({ ...m, position: undefined, timestamp: lastTime }))));
+  const merged = keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, known, explains });
+  if (!merged) return found;
+  const { messages: all } = merged.redacted.session;
+  const reread = merged.kept > 0 || holdsContextMarks(all);
+  const timeOf = (id: string) => rows.map(row => row.times?.[row.ids?.indexOf(id) ?? -1]).find(time => time !== undefined) ?? times![0]!;
+  const beside = (ids: string[]) => ({ ids: [...ids, ...own.filter(id => !ids.includes(id))], ...(times ? { times: [...ids.map(timeOf), ...times.filter((_, i) => !ids.includes(own[i]!))] } : {}) });
+  const next: SavedDay = { ...found, reread, input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages: all, indexes: all.map((_, i) => i) } } };
+  const readers = (list?: string[]) => JSON.stringify([...(list ?? [])].sort());
+  // A write published in part is finished as soon as the chat allows it.
+  if (pages.length === 1 && (!partial || shrunk) && !merged.added && !merged.removed && sameWords(saved, all) && readers(saved.readableBy) === readers(input.readableBy)) {
+    if (!settles || (confirmed && own.every(id => confirmed.ids?.includes(id)))) return { ...next, state: 'kept' };
+    // The ledger does not name every message of the page for certain, so a log that holds others than `source` is read again (daysMissingTurns).
+    return { ...next, state: 'kept', row: { ...keptRow, ...beside(keptRow.ids ?? []), reread, source: daySignature(own) } };
+  }
+  // An id the chat does not have tells an older gbrain, which does not know `reread`, to leave the page as it is.
+  return { ...next, ...beside(!merged.kept ? [] : sure && gone.length ? gone : [ONLY_ON_PAGE]) };
+}
+
 export interface DayIndexEntry { slug: string; harness: string; messages: number }
 
 /** conversations/days/<day>: the day's conversation pages with message counts, so a dated question has one place to land. */
-export function renderDayIndex(day: string, timezone: string, entries: readonly DayIndexEntry[], readableBy?: string[]): RenderedPart {
+export function renderDayIndex(day: string, timezone: string, entries: readonly DayIndexEntry[], readableBy?: string[], embeddingHold?: string): RenderedPart {
   const sorted = [...entries].sort((a, b) => a.harness.localeCompare(b.harness) || a.slug.localeCompare(b.slug));
   const frontmatter: Record<string, unknown> = {
     type: 'conversation',
@@ -220,7 +352,7 @@ export function renderDayIndex(day: string, timezone: string, entries: readonly 
     date: day,
     id: 'archive-day-index-d' + day.replace(/-/g, ''),
     ...(readableBy ? { readable_by: readableBy } : {}),
-    transcript_archive_index: { day, timezone, conversations: sorted.length },
+    transcript_archive_index: { day, timezone, conversations: sorted.length, ...(embeddingHold ? { embedding_hold: embeddingHold } : {}) },
   };
   const lines = sorted.map(e => '- [[' + e.slug + ']] (' + e.harness + ', ' + e.messages + ' message' + (e.messages === 1 ? '' : 's') + ')');
   const body = ['# Conversations on ' + day, '', ...lines].join('\n');

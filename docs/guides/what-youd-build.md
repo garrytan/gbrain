@@ -35,11 +35,15 @@ better with an embedding key. Guide: [retrieval](../architecture/RETRIEVAL.md), 
 
 **The simpler alternative.** Postgres full-text search plus pgvector, fused by rank, which a developer can build in an
 afternoon. On LongMemEval-S (`v0.60.806.0`; checked by a model panel, not people), gbrain beat that plain hybrid search
-by 4.2 to 4.6 percentage points across all four tested models (for example, 470 of 500 against 447 on Opus 5.5). On very
+by 4.2 to 4.6 percentage points across all four tested models (for example, 470 of 500 against 447 on Opus 5.5).
+Both had the same paid embeddings; gbrain also used a reranker, and the plain setup didn't. On very
 long chat histories (BEAM-10M; checked by a model panel, not people), passive single-shot retrieval on `v0.60.748.0`
 trailed a `grep` file agent, while a 40-turn interactive gbrain agent on `v0.60.793.0` matched it (68.14% vs 66.78%,
 non-inferior at 2.81x lower query cost per correct answer before one-time brain-build cost, though still trailing on
-event ordering and summarization)—so try `grep` on your own workload before you build anything.
+event ordering and summarization; measured with paid
+embeddings, a reranker, opt-in fact extraction and `query`, `search`, `get_page` and `recall` listed; an install with
+`gbrain setup claude-code` starts without the first three and lists only `get_page` (after `v0.60.885.0`) and `recall`)—so try `grep` on your own workload
+before you build anything.
 
 ## Facts with provenance
 
@@ -63,9 +67,11 @@ history are readable by anyone who can clone the repository, so keep repository 
 
 **The simpler alternative.** Separate folders or separate brains per audience, or filtering results after search.
 Separate brains work when audiences never overlap. In our permission test (Cat 40 Family C on `v0.60.806.0`, 120 runs
-per arm), setups without per-page permissions exposed restricted finance text into the agent's context 120 of 120 times
+per arm), setups without private pages exposed finance text into the agent's context 120 of 120 times
 on both plain Postgres and plain files (with 5 and 4 output leaks, all on `particle-1`); gbrain put it into context 0
-times and answers 0 times.
+times and answers 0 times. The finance pages were marked `visibility: private` beforehand, which hides
+them from any agent that wasn't given access to private pages. `readable_by` wasn't part of that test. gbrain's `starter` tools were all listed, and
+it had paid embeddings and a reranker.
 
 ## Entity resolution and duplicate classes
 

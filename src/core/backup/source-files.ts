@@ -11,6 +11,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync,
 import { dirname, join, resolve, sep } from 'node:path';
 import { AgentInstallError, checkedRelativePath, privateWrite } from '../agent-install/state.ts';
 import type { GBrainConfig } from '../config.ts';
+import { opError } from '../ops/contract.ts';
 import { isPhysicalRootMetadata } from '../persistence/root-metadata.ts';
 import { BACKUP_ARCHIVE_MAX_BYTES, BACKUP_ARCHIVE_MAX_FILES, BACKUP_ARCHIVE_MAX_MANIFEST, isBackupArchiveFile, type ArchiveInput } from './archive.ts';
 import { relativeBackupPath } from './quarantine.ts';
@@ -27,9 +28,16 @@ const NAMED_MAX = 20;
 const LEFT_OUT_ROOM = 16 * 1024 * 1024, MANIFEST_ROOM = 24 * 1024 * 1024;
 /** Disk space left free beside the archive, and what the archived configuration may grow by. */
 const DISK_ROOM = 64 * 1024 * 1024, CONFIG_ROOM = 4096;
+/** The longest path and name an archive gets for a source file: a restore adds its own folder in front, and some systems stop at 1,024 bytes. */
+const PATH_MAX = 700, NAME_MAX = 255;
 const CONNECT_DOCS = 'docs/guides/in-agent-setup.md#connect-the-restored-files';
 
 export interface ArchivedSource { id: string; local_path: string | null; managed_relative_path: string | null; archived_files?: string }
+/** Files the owner leaves out: the folders of these sources, or `'all'` for every source folder and the attachment store. */
+export type SkippedSources = 'all' | readonly string[];
+/** What a backup will hold, known before any source file is copied. */
+export interface BackupSize { database: number; folders: Array<{ name: string; bytes: number }>; total: number; free: number; fits: boolean }
+export interface SourceFileOptions { skipSources?: SkippedSources; onSize?: (size: BackupSize) => void }
 export interface OutsideFiles {
   /** Managed paths to add to the archive's inventory. */
   managed: string[]; files: ArchiveInput[]; omitted: string[];
@@ -50,8 +58,9 @@ const under = (path: string, folder: string): boolean => path === folder || path
 /** The files of `sources` and of the attachment store. `used` is what the archive holds without them, the configuration aside. */
 export function collectOutsideFiles(options: {
   root: string; work: string; sources: readonly ArchivedSource[]; managedPaths: readonly string[]; config: GBrainConfig; used: ReadonlyArray<{ path: string; size: number }>;
+  skip?: SkippedSources; onSize?: (size: BackupSize) => void;
 }): OutsideFiles {
-  const { root, work, sources, managedPaths, config } = options;
+  const { root, work, sources, managedPaths, config, skip = [] } = options;
   const result: OutsideFiles = { managed: [], files: [], omitted: [], leftOut: {}, names: {}, sources: {}, config };
   const taken = [...managedPaths, ...sources.flatMap(s => (s.local_path && relativeBackupPath(root, s.local_path)) || [])].map(p => p.toLowerCase());
   /**
@@ -66,7 +75,7 @@ export function collectOutsideFiles(options: {
   };
 
   const visited = new Map(managedPaths.map(path => [join(root, path), path]));
-  const found: Found[] = [], folders: Folder[] = [];
+  const found: Found[] = [], folders: Folder[] = [], skipped = new Set<string>();
   /** Returns where the folder's files are in the archive, or null when it cannot be read. `onlyTheRest` skips the folders in it that are archived already. */
   const add = (label: string, path: string, first: string, name?: string, onlyTheRest = false): string | null => {
     let real: string;
@@ -83,7 +92,7 @@ export function collectOutsideFiles(options: {
     const folder: Folder = { label, real, to: freePath(first, name), left: new Map() };
     const before = found.length;
     folders.push(folder);
-    walk(folder, real, '', { found, visited, onlyTheRest, home: join(root, '.gbrain'), work });
+    walk(folder, real, '', { found, visited, skipped, onlyTheRest, home: join(root, '.gbrain'), work });
     if (!onlyTheRest || found.length > before) result.managed.push(folder.to);
     return folder.to;
   };
@@ -93,15 +102,37 @@ export function collectOutsideFiles(options: {
   const wanted = sources.filter(s => !s.managed_relative_path)
     .flatMap(s => { const path = s.local_path ?? (Object.hasOwn(unconnected, s.id) ? join(root, unconnected[s.id]!) : null); return path === null ? [] : [{ id: s.id, path }]; })
     .sort((a, b) => a.path.length - b.path.length);
+  const configSize = Buffer.byteLength(JSON.stringify(config, null, 2)) + CONFIG_ROOM;
+  const report = (): void => {
+    const database = options.used.reduce((sum, f) => sum + f.size, configSize), { bavail, bsize } = statfsSync(work), free = bavail * bsize;
+    const bytes = new Map(folders.map(folder => [folder, 0]));
+    for (const { folder, size } of found) bytes.set(folder, bytes.get(folder)! + size);
+    const sizes = [...bytes].map(([folder, size]) => ({ name: folder.label, bytes: size })), files = sizes.reduce((sum, f) => sum + f.bytes, 0), total = database + files;
+    options.onSize?.({ database, folders: sizes.sort((a, b) => b.bytes - a.bytes), total, free, fits: total <= BACKUP_ARCHIVE_MAX_BYTES && database + 2 * files + DISK_ROOM <= free });
+  };
+  if (skip === 'all') {
+    report();
+    return withoutFiles(config, 'No source files and no local attachments from outside the managed folders are in this backup, because it was made with --no-source-files.');
+  }
+  const unknown = skip.filter(id => !wanted.some(s => s.id === id));
+  if (unknown.length) {
+    throw opError('invalid_params', `No source with a folder of its own is called ${unknown.join(', ')}, so --skip-source cannot leave it out. Nothing was written.`,
+      wanted.length ? `Sources it can leave out: ${wanted.map(s => s.id).join(', ')}.` : 'This brain has no source with a folder outside its own data.');
+  }
+  const left = wanted.filter(s => skip.includes(s.id)).map(s => ({ ...s, real: existsSync(s.path) ? realpathSync(s.path) : s.path }));
+  const storage = config.storage as { backend?: string; localPath?: string } | undefined;
+  const storagePath = storage?.backend === 'local' ? storage.localPath || '/tmp/gbrain-storage' : null;
+  const store = storagePath && existsSync(storagePath) ? realpathSync(storagePath) : null;
+  // A folder in the attachment store stays in: pages of other sources can have their files there.
+  for (const { real } of left) if (!store || (real !== store && !real.startsWith(store + sep))) skipped.add(real);
   for (const { id, path } of wanted) {
+    if (skip.includes(id)) continue;
     const rel = relativeBackupPath(root, path);
     const managed = rel && managedPaths.some(p => under(rel, p)) ? rel : null;
     const to = managed ?? add(`External source ${id}`, path, RESTORED_SOURCES, folderName(id));
     if (to) result.sources[id] = to;
   }
-  const storage = config.storage as { backend?: string; localPath?: string } | undefined;
-  const storagePath = storage?.backend === 'local' ? storage.localPath || '/tmp/gbrain-storage' : null;
-  if (storagePath && existsSync(storagePath)) {
+  if (storagePath && store) {
     const rel = relativeBackupPath(root, storagePath);
     const to = rel && managedPaths.some(p => under(rel, p)) ? null : add('Local attachment storage', storagePath, RESTORED_ATTACHMENTS);
     if (to) result.config = { ...config, storage: { ...storage, localPath: join(root, to) } } as GBrainConfig;
@@ -109,15 +140,30 @@ export function collectOutsideFiles(options: {
   // Whatever else an earlier restore put here stays in the next backup, whether or not anything still points at it.
   for (const name of readdirSync(root).sort()) {
     const first = /^(restored-(?:sources|attachments|names))(?:-\d+)?$/.exec(name)?.[1];
-    if (first && !visited.has(join(root, name)) && lstatSync(join(root, name)).isDirectory()) add(`Restored folder ${name}`, join(root, name), first, undefined, true);
+    if (first && !visited.has(join(root, name)) && !skipped.has(join(root, name)) && lstatSync(join(root, name)).isDirectory()) add(`Restored folder ${name}`, join(root, name), first, undefined, true);
   }
 
+  for (const { id, path, real } of left) {
+    const inside = visited.get(real);
+    if (inside !== undefined || !skipped.has(real)) {
+      if (inside !== undefined) result.sources[id] = inside;
+      result.omitted.push(`--skip-source ${id}: ${path} is also the folder of another source or part of the local attachment storage. This option does not skip files when that other source or the attachment storage is backed up.`);
+    } else result.omitted.push(`External source ${id}: ${path} (its files are not in this backup, because it was made with --skip-source ${id}).`);
+  }
+  report();
+
   const namesFolder = freePath(RESTORED_NAMES);
-  copy(found, [...options.used, { path: 'config.json', size: Buffer.byteLength(JSON.stringify(config, null, 2)) + CONFIG_ROOM }], work, namesFolder, result);
+  copy(found, [...options.used, { path: 'config.json', size: configSize }], work, namesFolder, result);
+  const filled = new Set<string>();
+  for (const path of result.files.map(f => f.path.slice(6))) {
+    for (let at = dirname(result.names[path] ?? path); at !== '.' && !filled.has(at); at = dirname(at)) filled.add(at);
+  }
+  // A folder of which nothing fits is not in the archive.
+  for (const [id, to] of Object.entries(result.sources)) if (result.managed.some(p => under(to, p)) && !filled.has(to)) delete result.sources[id];
   const renamed = Object.keys(result.names).length;
   if (renamed) {
     result.managed.push(namesFolder);
-    result.omitted.push(`${renamed} file(s) have a name that some systems refuse. This version of gbrain gives the names back; an older one leaves the files in ${namesFolder}, and source_names in the backup file has their names.`);
+    result.omitted.push(`${renamed} file(s) have a name that some systems refuse, or a very long path. This version of gbrain gives the names back; an older one leaves the files in ${namesFolder}, and source_names in the backup file has their names.`);
   }
   let room = LEFT_OUT_ROOM;
   for (const { label, real, left } of folders) {
@@ -137,7 +183,7 @@ function leave(folder: Folder, why: string, rel: string): void {
   if (names) names.push(rel); else folder.left.set(why, [rel]);
 }
 
-function walk(folder: Folder, dir: string, rel: string, state: { found: Found[]; visited: Map<string, string>; onlyTheRest: boolean; home: string; work: string }): void {
+function walk(folder: Folder, dir: string, rel: string, state: { found: Found[]; visited: Map<string, string>; skipped: ReadonlySet<string>; onlyTheRest: boolean; home: string; work: string }): void {
   const unreadable = (at: string, error: unknown): void => leave(folder, 'unreadable', `${at} (${(error as NodeJS.ErrnoException).code ?? 'error'})`);
   let names: string[];
   try { names = readdirSync(dir).sort(); } catch (error) { unreadable(rel, error); return; }
@@ -147,7 +193,7 @@ function walk(folder: Folder, dir: string, rel: string, state: { found: Found[];
   for (const name of names) {
     const file = join(dir, name), at = rel ? `${rel}/${name}` : name;
     // The brain itself and this backup's own work folder.
-    if (file === state.home || file === state.work || isPhysicalRootMetadata(name) || (state.onlyTheRest && state.visited.has(file))) continue;
+    if (file === state.home || file === state.work || state.skipped.has(file) || isPhysicalRootMetadata(name) || (state.onlyTheRest && state.visited.has(file))) continue;
     try {
       const stat = lstatSync(file), lower = name.toLowerCase();
       if (UNNAMED.has(lower)) continue;
@@ -203,12 +249,14 @@ export async function publishWithOutside<T>(outside: OutsideFiles, work: string,
     const code = (error as NodeJS.ErrnoException).code ?? '';
     if (!outside.files.length || !['EFBIG', 'ENOSPC', 'EDQUOT'].includes(code)) throw error;
     rmSync(join(work, 'source-files'), { recursive: true, force: true });
-    return publish({ managed: [], files: [], leftOut: {}, names: {}, sources: {}, config,
-      omitted: [`No source files and no local attachments are in this backup: the disk refused the archive with them (${code}). Back up again to a disk with more room: ${outside.managed.join(', ')}.`] });
+    return publish(withoutFiles(config, `No source files and no local attachments from outside the managed folders are in this backup: the disk refused the archive with them (${code}). Back up again to a disk with more room, or leave large folders out with --skip-source <id>: ${outside.managed.join(', ')}.`));
   }
 }
 
+const withoutFiles = (config: GBrainConfig, why: string): OutsideFiles => ({ managed: [], files: [], omitted: [why], leftOut: {}, names: {}, sources: {}, config });
+
 function isArchivePath(path: string): boolean {
+  if (Buffer.byteLength(path) > PATH_MAX || path.split('/').some(part => Buffer.byteLength(part) > NAME_MAX)) return false;
   try { checkedRelativePath(path); return true; } catch { return false; }
 }
 

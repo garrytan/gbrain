@@ -407,6 +407,9 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
       };
     };
     await engine.transaction(async tx => {
+      // Every table's lock before GRANT touches its pg_class row: autovacuum holds the lock and then wants the row, so the other order can deadlock.
+      const [{ tables }] = await tx.executeRaw<{ tables: string }>(`SELECT string_agg(quote_ident(relname), ', ') AS tables FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'`) as [{ tables: string }];
+      await tx.executeRaw(`LOCK TABLE ${tables} IN ACCESS EXCLUSIVE MODE`);
       await tx.executeRaw(`CREATE ROLE ${role} NOLOGIN NOBYPASSRLS`);
       await tx.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
       await tx.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${role}`);
