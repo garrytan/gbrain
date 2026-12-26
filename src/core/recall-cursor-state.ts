@@ -1,9 +1,10 @@
 /**
  * v0.32 — Per-source last-run cursor for `gbrain recall --since-last-run`.
  *
- * Two cursor variants per source (Codex round 2 #8):
+ * Fact cursors per source (Codex round 2 #8):
  *   'briefing' → $GBRAIN_HOME/.gbrain/recall-cursors/<source>[.<conn>].json (via configDir())
  *   'watch'    → $GBRAIN_HOME/.gbrain/recall-cursors/<source>[.<conn>].watch.json (via configDir())
+ * Each mode also keeps a separate cursor for the supersession log.
  *
  * Local brains omit `<conn>` (`<source>.json`). Remote thin-client brains include
  * a 16-hex SHA-256 fingerprint of `mcp_url|oauth_client_id` so principal/host
@@ -35,7 +36,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { gbrainPath } from './config.ts';
 import { assertNoSymlinks } from './agent-install/state.ts';
 
-export type CursorVariant = 'briefing' | 'watch';
+export type CursorMode = 'briefing' | 'watch';
+export type CursorVariant = CursorMode | `${CursorMode}.supersessions`;
 
 interface CursorRecord {
   schema_version: 1;
@@ -99,7 +101,7 @@ function activeConnectionReplacedAtMs(): number | null {
 function cursorPath(sourceId: string, variant: CursorVariant, connKey?: string | null): string {
   const key = connKey === undefined ? activeRemoteConnectionKey() : connKey;
   const stem = key ? `${sourceId}.${key}` : sourceId;
-  const basename = variant === 'watch' ? `${stem}.watch.json` : `${stem}.json`;
+  const basename = variant === 'briefing' ? `${stem}.json` : `${stem}.${variant}.json`;
   return gbrainPath(CURSOR_DIR_SEGMENT, basename);
 }
 
