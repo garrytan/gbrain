@@ -50,7 +50,9 @@ export interface CjkKeywordSql {
  * (#6043): a chunk matching any term qualifies and ranks by how many terms it
  * matches, then by the usual term-frequency score, so all-term chunks always
  * outrank partial ones. `candidateIds` restricts scoring to a candidate set
- * from `buildCJKCandidateSql` (the capped retry, #5989).
+ * from `buildCJKCandidateSql` (the capped retry, #5989). When questionWords
+ * is set, the retry requires co-occurrence for longer questions and reserves
+ * the top tier for a literal match of the entire question (#13824).
  */
 export interface CjkKeywordVariant {
   match?: 'all' | 'any';
@@ -214,7 +216,11 @@ function literalMatch(term: string, index: number): string {
 /** Require co-occurrence on longer questions so a common word alone cannot exhaust the cap (#9852). */
 function questionClauses(words: string[], indices: number[]) {
   const matches = words.map((word, i) => `(${literalMatch(word, indices[i]!)})::int`).join(' + ');
-  return { whereLikeClause: `(${matches}) >= ${words.length >= 3 ? 2 : 1}`, matchedExpr: () => matches };
+  const minimum = words.length >= 3 ? 2 : 1;
+  // Spell out the upper bound too. On a 570k-chunk Postgres 16 fixture, a
+  // one-sided estimate picked a serial index scan for rare matches. The same
+  // predicate as a closed range let the planner choose a parallel scan.
+  return { whereLikeClause: `(${matches}) BETWEEN ${minimum} AND ${words.length}`, matchedExpr: () => matches };
 }
 
 /**
