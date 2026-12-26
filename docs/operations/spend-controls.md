@@ -5,7 +5,7 @@ whether it blocks or just informs, how to widen or disable it, and how the
 `spend.posture` switch governs all of them.
 
 The orienting idea: **GBrain itself is rounding error; the spend that matters is
-downstream embedding.** These gates exist so a routine sync or enrich can't run up
+downstream embedding.** These gates exist so a routine sync can't run up
 an unexpected embedding bill, while never wedging an unattended cron.
 
 **Keyless mode:** if you run with zero provider keys (`gbrain init --no-embedding`,
@@ -80,9 +80,8 @@ worker enforces it:
 | Producer | Jobs | Basis stored | Budget the worker enforces |
 |---|---|---|---|
 | `book-mirror` | one `subagent` per chapter | `authorized`, one group | the approved total, shared by the chapters |
-| `enrich --background` (Postgres) | one `enrich` per source | `authorized`, one group | the approved total, shared by the sources |
-| `jobs submit enrich\|subagent\|embed\|embed-backfill\|embed-catch-up` | one | `authorized` | the approved cap (embedding jobs record it only when you set the cap yourself, and stop at the first refusal; a backfill also keeps its own `embed.backfill_max_usd` cap, and the lower one stops it) |
-| jobs of those commands queued before submit-time authorization | as above | `legacy_default`, one group per job | `enrich`: the job's `--max-usd`, else $5; `subagent`: $5 |
+| `jobs submit subagent\|embed\|embed-backfill\|embed-catch-up` | one | `authorized` | the approved cap (embedding jobs record it only when you set the cap yourself, and stop at the first refusal; a backfill also keeps its own `embed.backfill_max_usd` cap, and the lower one stops it) |
+| jobs of those commands queued before submit-time authorization | as above | `legacy_default`, one group per job | `subagent`: $5 |
 | everything else (`agent run`, MCP `submit_agent`/`submit_job`, `doctor --remediate`, autopilot and dream phases, `skillopt`, `import`, `reindex`, `sync`, automatically queued embedding backfills) | various | none (`unrecorded`) | the producer's own budget: client daily budget, cycle budget, embedding caps, write-path embedding as configured, `--max-usd` for remediation |
 
 Each provider attempt reserves its maximum cost against the group in the
@@ -289,7 +288,7 @@ The USD-limit knobs accept `off`, `unlimited`, or `none` (case-insensitive) to m
 "no limit", so no sentinel value like `100000` is needed.
 
 On the command line, `--max-usd off` is the canonical way to run uncapped.
-`brainstorm`, `lsd`, `skillopt`, `enrich`, `onboard` and `eval longmemeval`
+`brainstorm`, `lsd`, `skillopt`, `onboard` and `eval longmemeval`
 parse their cap flag through one parser (`src/core/budget/cap-flag.ts`), so
 the rules match everywhere:
 
@@ -297,7 +296,6 @@ the rules match everywhere:
 |---|---|---|
 | `brainstorm`, `lsd` | `--max-usd N\|off` | `--max-cost N\|off` |
 | `skillopt` | `--max-usd N\|off` | `--max-cost-usd N` (`0` = uncapped, deprecated), `--no-max-cost` |
-| `enrich` | `--max-usd N\|off` | `--max-cost-usd N\|off` |
 | `onboard`, `eval longmemeval` | `--max-usd N\|off` | none |
 
 A malformed value, a bare `0` (ambiguous: free or uncapped?) and two cap flags
@@ -350,9 +348,6 @@ message that names the setting. `gbrain sync` saves the pages and leaves the emb
 | `reindex-code` cost gate | — (preview before re-embed) | — | TTY prompt / non-TTY refuse + exit 3 (`confirmation_required`) | `--max-cost off` | runs uncapped (still ledgered) |
 | `reindex --markdown` consent gate | — | — | TTY prompt / non-TTY exit 3; a queued job needs the approval stored at submit | `--dry-run`, `--no-embed` | no cap |
 | `migrate embeddings` consent gate | — (plan + estimate before provider migration) | — | TTY y/N prompt / non-TTY refuse + exit 3 (`confirmation_required`) | `--yes` | estimate marked informational, but **still prompts** (guards a destructive schema rebuild, not just spend). A yes is enough: without `--max-cost-usd` it authorizes the printed worst case |
-| `enrich` | `--max-usd` (per-call) | — | non-TTY without `--yes`/`--max-usd`: refuse + exit 3 (`confirmation_required`); `--yes` runs without a cap | `--max-usd off` | runs uncapped (still ledgered) |
-| Dream `enrich_thin` per-run caps | `cycle.enrich_thin.max_total_cost_usd` / `cycle.enrich_thin.max_cost_usd` / `cycle.enrich_thin.max_pages_per_tick` | `0.50` per run / `1.00` per source / `3` pages per source (about $0.01 a page). The phase runs only after `gbrain config set cycle.enrich_thin.enabled true` | stops the run at the cap | `gbrain config set cycle.enrich_thin.enabled false` | **not** consulted |
-| Dream `enrich_thin` daily caps | `cycle.enrich_thin.max_daily_cost_usd` / `cycle.enrich_thin.max_daily_pages` | unset (no daily cap) | stops the phase for the rest of the owner's day (`brain.timezone`, UTC when unset), counted across every run that day, on top of the per-tick caps (`max_cost_usd`, `max_total_cost_usd`, `max_pages_per_tick`) | `gbrain config set cycle.enrich_thin.enabled false` (`0` on a cap = no enrich that day; a value that is not a number skips the phase with `daily_cap_invalid` until fixed) | **not** consulted |
 | `onboard --auto` | `--max-usd` (per-call) | — | refuses without `--yes` or `--max-usd` (exit 2); `--yes` runs without a cap; manual-only steps (pack upgrade, takes bootstrap) never run, their commands are printed | `--max-usd off` | runs uncapped (still ledgered) |
 | Image-OCR per-run ceiling | `embedding_image_ocr_max_images` / `embedding_image_ocr_max_usd` | `200` images / `$1.00` (estimated) | skips OCR over-cap (import continues; skips counted in `ocr_skipped_budget`, surfaced by doctor `ocr_health`) | `0` disables that cap | **not** bypassed (per-run cap, not a tracker gate) |
 | Dream `extract_atoms` phase budget | `cycle.extract_atoms.budget_usd` | `0.30` | caps the phase's budget tracker (one tracker per drain attempt, across all its batches) | `gbrain config set cycle.extract_atoms.enabled false` (`0` = spend nothing) | **not** consulted (phase budget enforces regardless) |
@@ -744,8 +739,7 @@ Semantics:
   registered in `KNOWN_CONFIG_KEYS`, and it is loaded automatically by `gbrain
   embed`, `gbrain reindex`, `gbrain reindex-code` (which also accepts the
   canonical `--max-usd` flag alongside `--max-cost` and `--max-cost-usd`),
-  `gbrain doctor --remediate`, `facts` backstop extraction, `enrich` and the
-  cycle's `enrich_thin` phase, the `embed-backfill` job handler, and every
+  `gbrain doctor --remediate`, `facts` backstop extraction, the `embed-backfill` job handler, and every
   conversation-facts entry point (`gbrain extract-conversation-facts`, the
   cycle's `conversation_facts_backfill` phase, transcript facts ingest) — an
   override declared once in config reaches previews, preflight caps, and
@@ -883,8 +877,8 @@ gbrain config set sync.cost_gate_min_usd off
 # Lift the backfill 24h spend cap:
 gbrain config set embed.backfill_max_usd_per_source_24h off
 
-# Run enrich uncapped non-interactively:
-gbrain enrich --max-usd off        # or: gbrain config set spend.posture tokenmax
+# Run a brainstorm uncapped non-interactively:
+gbrain brainstorm "<question>" --max-usd off        # or: gbrain config set spend.posture tokenmax
 ```
 
 ## CRAG knobs (both default OFF)

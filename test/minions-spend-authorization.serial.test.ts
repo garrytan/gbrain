@@ -5,26 +5,14 @@
  * Protects: a group's jobs share one approved total (live holds of a sibling
  * delay a job instead of killing it); a job that finds the group spent dies
  * with the exhaustion code, the group amounts and the resume command; an
- * unpriced model runs under a derived cap and stops under a user cap; an
- * enrich job whose in-process budget runs out dies instead of completing,
- * and a rerun with a higher cap inserts a fresh group.
- *
- * Serial: mock.module replaces the enrich core for the enrich-handler case.
+ * unpriced model runs under a derived cap and stops under a user cap.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
-
-mock.module('../src/commands/enrich.ts', () => ({
-  runEnrichCore: async () => ({
-    candidates_considered: 3, pages_enriched: 1, pages_skipped_insufficient: 0, pages_skipped_lock: 0,
-    pages_skipped_disappeared: 0, pages_failed: 0, budget_exhausted: true, budget_exhausted_reason: 'cost', spent_usd: 0.75,
-  }),
-}));
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
 import { invokeAI } from '../src/core/ai/invocation-guard.ts';
-import { makeEnrichHandler } from '../src/core/minions/handlers/enrich.ts';
 import { readGroupSpend } from '../src/core/minions/budget-meter.ts';
 import {
   __setGroupPressureRetryMsForTests, jobSpendAuthorization, type SpendAuthorization,
@@ -177,21 +165,3 @@ describe('operator pricing under a user cap', () => {
 
 });
 
-describe('enrich under a spend authorization', () => {
-  test('an exhausted enrich job dies instead of completing, and a rerun with a higher cap inserts a fresh group', async () => {
-    const spend = jobSpendAuthorization(auth(0.75, 'derived'), { command: 'enrich', of: 1, argv: ['gbrain', 'enrich', '--background', '--source', 'default'] });
-    const key = 'cli:enrich:feedbeef';
-    const added = await queue.add('enrich', { sourceId: 'default' }, { idempotency_key: key }, { spendAuthorization: spend });
-    const worker = new MinionWorker(engine, { pollInterval: 30, healthCheckInterval: 0 });
-    worker.register('enrich', makeEnrichHandler(engine));
-    const running = worker.start();
-    let job: MinionJob;
-    try { [job] = await settled([added.id]) as [MinionJob]; } finally { worker.stop(); await running; }
-    expect(job.status).toBe('dead');
-    expect(job.error_text).toStartWith('derived_cap_exhausted:');
-    const higher = jobSpendAuthorization(auth(3, 'user'), { command: 'enrich', of: 1 });
-    const rerun = await queue.add('enrich', { sourceId: 'default' }, { idempotency_key: key }, { spendAuthorization: higher });
-    expect(rerun.id).not.toBe(added.id);
-    expect(rerun.spend_authorization?.group_id).toBe(higher.group_id);
-  });
-});
