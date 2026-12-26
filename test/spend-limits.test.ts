@@ -306,13 +306,13 @@ for (const kind of testBackends()) {
     });
 
     test('amounts GBrain reads leniently are copied, and one it can\'t read or the program can\'t count is named', async () => {
-      await engine.setConfig('cycle.enrich_thin.max_cost_usd', '2 usd');
+      await engine.setConfig('cycle.synthesize_people.max_daily_cost_usd', '2 usd');
       await engine.setConfig('dream.drift.budget', '1,50');
       const notice = await move();
-      expect(limits().map(l => [l.from, l.usd])).toEqual([['cycle.enrich_thin.max_cost_usd', 2]]);
+      expect(limits().map(l => [l.from, l.usd])).toEqual([['cycle.synthesize_people.max_daily_cost_usd', 2]]);
       expect(notice).toContain("Not copied, because it isn't an amount: dream.drift.budget = '1,50'");
       await newBrain();
-      await engine.unsetConfig('cycle.enrich_thin.max_cost_usd');
+      await engine.unsetConfig('cycle.synthesize_people.max_daily_cost_usd');
       await engine.unsetConfig('dream.drift.budget');
       await engine.setConfig('embed.max_usd_per_page', '2');
       expect(await move()).toContain('embed.max_usd_per_page can\'t be copied. After that release, the paid work it limits stops until you run: gbrain config unset <setting>.');

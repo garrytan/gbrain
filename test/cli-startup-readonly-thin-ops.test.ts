@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { AUDITED_ONESHOT_READ_NON_READ_SCOPE_OPS, isOneShotReadOperation } from '../src/cli/one-shot-read.ts';
+import { resetGateway } from '../src/core/ai/gateway.ts';
 import { operations } from '../src/core/operations.ts';
 import { statsOperations, diagnosticScope } from '../src/core/ops/stats.ts';
 import { listPagesOperations } from '../src/core/ops/list-pages.ts';
@@ -60,6 +61,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await sharedEngine.disconnect();
+  resetGateway();
 });
 
 beforeEach(async () => {
