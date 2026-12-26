@@ -37,6 +37,7 @@ import { randomUUIDv7 } from 'bun';
 import { spawn, spawnSync } from '../../spawn.ts';
 import { abortableSleep } from '../../retry.ts';
 import { mkdirSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import {
   claudeCliConfigDir,
   claudeCliCwdDir,
@@ -613,8 +614,10 @@ function runClaude(
     let settled = false;
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', chunk => { stdout += String(chunk); });
-    child.stderr.on('data', chunk => { stderr += String(chunk); });
+    const outDecoder = new StringDecoder('utf8');
+    const errDecoder = new StringDecoder('utf8');
+    child.stdout.on('data', chunk => { stdout += typeof chunk === 'string' ? chunk : outDecoder.write(chunk); });
+    child.stderr.on('data', chunk => { stderr += typeof chunk === 'string' ? chunk : errDecoder.write(chunk); });
 
     const onAbort = () => {
       if (settled) return;
@@ -651,6 +654,8 @@ function runClaude(
 
     child.on('close', code => {
       if (settled) return;
+      stdout += outDecoder.end();
+      stderr += errDecoder.end();
       if (code !== 0) {
         // Even on a non-zero exit the CLI writes a formatted result envelope
         // to stdout (e.g. an API 429 arrives as {is_error:true,

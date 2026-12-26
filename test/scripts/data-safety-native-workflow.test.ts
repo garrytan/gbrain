@@ -17,13 +17,19 @@ type Step = {
 };
 const workflow = load(readFileSync(join(import.meta.dir, '../../.github/workflows/native-locks.yml'), 'utf8')) as {
   jobs: {
-    native: { steps: Step[]; strategy: { matrix: { target: string[]; bun: string[] } } };
-    'windows-backup-console': { steps: Step[]; 'runs-on': string; 'timeout-minutes': number;
-      strategy: { 'fail-fast': boolean; matrix: { runner: string[]; bun: string[]; exclude: string } } };
-    'windows-backup-dotnet': { steps: Step[]; 'runs-on': string; 'timeout-minutes': number;
-      strategy: { 'fail-fast': boolean; matrix: { runner: string[]; bun: string[]; exclude: string } } };
+    native: { steps: Step[]; 'runs-on': string; 'timeout-minutes': string; strategy: { 'fail-fast': boolean; matrix: { target: string[]; bun: string[] } } };
   };
 };
+const [, windowsMinutes, otherMinutes] = /^\$\{\{ startsWith\(matrix\.target, 'win32-'\) && (\d+) \|\| (\d+) \}\}$/.exec(workflow.jobs.native['timeout-minutes'])!.map(Number);
+const CONSOLE_PROBE = 'Compare native hidden-window launch behavior';
+const DOTNET_PROBE = 'Compare cmdlet and direct dotnet ACL programs';
+/** Runs on both Windows cells, also after an earlier test failed; never without installed dependencies. */
+const WINDOWS_PROBE_IF = "${{ !cancelled() && steps.install.outcome == 'success' && startsWith(matrix.target, 'win32-')";
+function windowsProbe(name: string): Step {
+  const found = workflow.jobs.native.steps.filter(step => step.name === name);
+  expect(found).toHaveLength(1);
+  return found[0]!;
+}
 const suites = [
   'test/persistence-publication-native.serial.test.ts',
   'test/persistence-git-publication.test.ts',
@@ -76,16 +82,22 @@ describe('data-safety native CI coverage', () => {
     for (const other of finalize.steps.slice(0, -1)) expect(JSON.stringify(other)).not.toContain('github.token');
   });
 
-  test('the opt-in console diagnostic has an isolated Windows matrix without filtering the acceptance suites', () => {
-    const job = workflow.jobs['windows-backup-console'];
-    expect(job['runs-on']).toBe('${{ matrix.runner }}');
+  test('each Windows runner type runs the contracts and both probes in one job, and no other job uses a Windows runner', () => {
+    const job = workflow.jobs.native;
+    const runners = JSON.parse(/fromJSON\('(\{.*\})'\)\[matrix\.target\]/.exec(job['runs-on'])![1]!) as Record<string, string>;
+    expect(Object.entries(runners).filter(([, runner]) => runner.startsWith('windows'))).toEqual([['win32-x64', 'windows-2022'], ['win32-arm64', 'windows-11-arm']]);
     expect(job.strategy['fail-fast']).toBe(false);
-    expect(job.strategy.matrix.runner).toEqual(['windows-2022', 'windows-11-arm']);
-    expect(job.strategy.matrix.bun).toEqual(['1.4.4']);
-    expect(job.steps.some(entry => entry.run === 'bun scripts/native/verify.ts')).toBe(true);
-    const step = job.steps.find(entry => entry.name === 'Compare native hidden-window launch behavior');
-    expect(step).toBeDefined();
-    expect(step!.if).toBeUndefined();
+    expect(job.strategy.matrix.target).toEqual(expect.arrayContaining(['win32-x64', 'win32-arm64']));
+    const order = ['install', 'Verify native data-safety contracts', CONSOLE_PROBE, DOTNET_PROBE].map(key => job.steps.findIndex(step => (step as Step & { id?: string }).id === key || step.name === key));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    for (const [name, other] of Object.entries(workflow.jobs)) if (name !== 'native') expect([name, JSON.stringify(other)]).toEqual([name, expect.not.stringContaining('windows')]);
+  });
+
+  test('the opt-in console diagnostic runs on both Windows cells of the nightly without filtering the acceptance suites', () => {
+    const job = workflow.jobs.native;
+    const step = windowsProbe(CONSOLE_PROBE);
+    expect(step.if).toBe(`${WINDOWS_PROBE_IF} && github.event_name == 'schedule' }}`);
     expect(step!['continue-on-error']).toBeUndefined();
     expect(step!.shell).toBe('bash');
     expect(step!.env).toEqual({ GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1', GBRAIN_TEST_BACKUP_CONSOLE_PROBE: '1' });
@@ -95,13 +107,13 @@ describe('data-safety native CI coverage', () => {
     ]);
     const fixture = readFileSync(join(import.meta.dir, '../backup-portability-native.serial.test.ts'), 'utf8');
     expect(fixture).toContain("test.skipIf(process.platform !== 'win32' || process.env.GBRAIN_TEST_BACKUP_CONSOLE_PROBE !== '1')('private ACL setup compares hidden and visible PowerShell windows'");
-    expect(workflow.jobs.native.steps.some(entry => entry.env?.GBRAIN_TEST_BACKUP_CONSOLE_PROBE !== undefined)).toBe(false);
+    expect(job.steps.filter(entry => entry.env?.GBRAIN_TEST_BACKUP_CONSOLE_PROBE !== undefined)).toEqual([step]);
   });
 
   for (const [exitCode, observation] of [[0, true], [1, true], [0, false]] as const) test(`console probe refuses failed or unexecuted diagnostics (${exitCode}, ${observation})`, () => {
     const temporary = mkdtempSync(join(tmpdir(), 'gbrain-console-workflow-'));
     try {
-      const step = workflow.jobs['windows-backup-console'].steps.find(entry => entry.name === 'Compare native hidden-window launch behavior')!;
+      const step = windowsProbe(CONSOLE_PROBE);
       const result = Bun.spawnSync(['bash', '-e', '-o', 'pipefail', '-c', `
         bun() { if [[ "$GBRAIN_TEST_OBSERVATION" == 1 ]]; then printf '%s\\n' 'Windows backup console controls: synthetic'; fi; return "$GBRAIN_TEST_EXIT"; }
         ${step.run}
@@ -110,16 +122,10 @@ describe('data-safety native CI coverage', () => {
     } finally { rmSync(temporary, { recursive: true, force: true }); }
   });
 
-  test('the direct dotnet program comparison has its own two-cell opt-in Windows job', () => {
-    const job = workflow.jobs['windows-backup-dotnet'];
-    expect(job['runs-on']).toBe('${{ matrix.runner }}');
-    expect(job.strategy['fail-fast']).toBe(false);
-    expect(job.strategy.matrix.runner).toEqual(['windows-2022', 'windows-11-arm']);
-    expect(job.strategy.matrix.bun).toEqual(['1.4.4']);
-    expect(job.steps.some(entry => entry.run === 'bun scripts/native/verify.ts')).toBe(true);
-    const step = job.steps.find(entry => entry.name === 'Compare cmdlet and direct dotnet ACL programs');
-    expect(step).toBeDefined();
-    expect(step!.if).toBeUndefined();
+  test('the direct dotnet program comparison runs on both Windows cells in its own opt-in step unless the diff cannot change native behavior', () => {
+    const job = workflow.jobs.native;
+    const step = windowsProbe(DOTNET_PROBE);
+    expect(step.if).toBe(`${WINDOWS_PROBE_IF} && inputs.windows != 'skip' && github.event_name != 'pull_request' }}`);
     expect(step!['continue-on-error']).toBeUndefined();
     expect(step!.shell).toBe('bash');
     expect(step!.env).toEqual({ GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1', GBRAIN_TEST_BACKUP_DOTNET_PROBE: '1' });
@@ -130,22 +136,21 @@ describe('data-safety native CI coverage', () => {
     ]);
     const fixture = readFileSync(join(import.meta.dir, '../backup-portability-native.serial.test.ts'), 'utf8');
     expect(fixture).toContain("for (const kind of ['directory', 'file'] as const) test.skipIf(process.platform !== 'win32' || process.env.GBRAIN_TEST_BACKUP_DOTNET_PROBE !== '1')(`private ${kind} ACL setup compares cmdlet and direct dotnet calls`");
-    expect(workflow.jobs.native.steps.some(entry => entry.env?.GBRAIN_TEST_BACKUP_DOTNET_PROBE !== undefined)).toBe(false);
-    expect(workflow.jobs['windows-backup-console'].steps.some(entry => entry.env?.GBRAIN_TEST_BACKUP_DOTNET_PROBE !== undefined)).toBe(false);
+    expect(job.steps.filter(entry => entry.env?.GBRAIN_TEST_BACKUP_DOTNET_PROBE !== undefined)).toEqual([step]);
   });
 
   // GitHub counts "Set up job" against timeout-minutes: one windows-11-arm job spent 218 s there and the old 5-minute
-  // limit cancelled its passed probe. A stalled step must fail at its own bound, never as a job cancel after it passed.
-  for (const [name, probe, tests] of [['windows-backup-console', 'Compare native hidden-window launch behavior', 1],
-    ['windows-backup-dotnet', 'Compare cmdlet and direct dotnet ACL programs', 2]] as const) test(`${name}: every step is bounded, and the job limit is the step bounds plus 5 minutes of runner setup`, () => {
-    const job = workflow.jobs[name];
-    for (const step of job.steps) expect([step.name ?? step.uses ?? step.run, step['timeout-minutes']]).toEqual([step.name ?? step.uses ?? step.run, expect.any(Number)]);
-    const bounds = job.steps.map(step => step['timeout-minutes']!);
-    expect(job['timeout-minutes']).toBe(5 + bounds.reduce((sum, minutes) => sum + minutes, 0));
-    // The probe step outlasts bun's own per-test timeout for each of its tests, so a stuck test is reported by bun first.
-    const step = job.steps.find(entry => entry.name === probe)!;
-    const perTest = Number(/--timeout=(\d+)/.exec(step.run!)![1]) / 1000;
-    expect(step['timeout-minutes']! * 60).toBeGreaterThan(perTest * tests);
+  // limit cancelled its passed probe. A stalled probe must fail at its own bound, never as a job cancel after it passed.
+  test('the Windows job limit leaves both probes their full bounds after the contracts used theirs, plus runner setup', () => {
+    const probes = [[CONSOLE_PROBE, 1], [DOTNET_PROBE, 2]] as const;
+    const bounds = probes.map(([name, tests]) => {
+      const step = windowsProbe(name);
+      // The probe step outlasts bun's own per-test timeout for each of its tests, so a stuck test is reported by bun first.
+      const perTest = Number(/--timeout=(\d+)/.exec(step.run!)![1]) / 1000;
+      expect(step['timeout-minutes']! * 60).toBeGreaterThan(perTest * tests);
+      return step['timeout-minutes']!;
+    });
+    expect(windowsMinutes!).toBeGreaterThanOrEqual(otherMinutes! + bounds.reduce((sum, minutes) => sum + minutes, 0) + 4);
   });
 
   test('the cmdlet arm retains the exact original encoded protection program', () => {
@@ -157,7 +162,7 @@ describe('data-safety native CI coverage', () => {
   for (const [exitCode, observation] of [[0, true], [1, true], [0, false]] as const) test(`dotnet probe refuses failed or unexecuted diagnostics (${exitCode}, ${observation})`, () => {
     const temporary = mkdtempSync(join(tmpdir(), 'gbrain-dotnet-workflow-'));
     try {
-      const step = workflow.jobs['windows-backup-dotnet'].steps.find(entry => entry.name === 'Compare cmdlet and direct dotnet ACL programs')!;
+      const step = windowsProbe(DOTNET_PROBE);
       const result = Bun.spawnSync(['bash', '-e', '-o', 'pipefail', '-c', `
         bun() { if [[ "$GBRAIN_TEST_OBSERVATION" == 1 ]]; then printf '%s\\n' 'Windows backup dotnet controls: {"kind":"directory",' 'Windows backup dotnet controls: {"kind":"file",'; fi; return "$GBRAIN_TEST_EXIT"; }
         ${step.run}
@@ -169,7 +174,7 @@ describe('data-safety native CI coverage', () => {
   for (const kind of ['directory', 'file']) for (const copies of [1, 2]) test(`dotnet probe refuses execution of only ${kind}${copies === 2 ? ' twice' : ''}`, () => {
     const temporary = mkdtempSync(join(tmpdir(), 'gbrain-dotnet-partial-'));
     try {
-      const step = workflow.jobs['windows-backup-dotnet'].steps.find(entry => entry.name === 'Compare cmdlet and direct dotnet ACL programs')!;
+      const step = windowsProbe(DOTNET_PROBE);
       const result = Bun.spawnSync(['bash', '-e', '-o', 'pipefail', '-c', `
         bun() { printf '%s\\n' ${Array(copies).fill(`'Windows backup dotnet controls: {"kind":"${kind}",'`).join(' ')}; }
         ${step.run}
@@ -202,7 +207,7 @@ describe('data-safety native CI coverage', () => {
   });
 
   test('every native target has its own suite bound, above that target\'s slowest measured suite and inside the job timeout', () => {
-    const job = workflow.jobs.native as unknown as { steps: Step[]; strategy: { matrix: { target: string[] } }; 'timeout-minutes': number };
+    const job = workflow.jobs.native;
     const step = job.steps.find(entry => entry.name === 'Verify native data-safety contracts')!;
     const mapping = /fromJSON\('(\{.*\})'\)\[matrix\.target\]/.exec(step.env!.GBRAIN_NATIVE_SUITE_BOUND_S!)![1]!;
     const bounds = JSON.parse(mapping) as Record<string, string>;
@@ -211,7 +216,7 @@ describe('data-safety native CI coverage', () => {
     const measuredMax: Record<string, number> = { 'linux-x64-glibc': 94, 'linux-arm64-glibc': 75, 'darwin-arm64': 36, 'darwin-x64': 105, 'win32-arm64': 304, 'win32-x64': 463 };
     for (const [target, bound] of Object.entries(bounds)) {
       expect(Number(bound)).toBeGreaterThanOrEqual(measuredMax[target]! + 60);
-      expect(Number(bound)).toBeLessThan(job['timeout-minutes'] * 60 - 300);
+      expect(Number(bound)).toBeLessThan(otherMinutes! * 60 - 300);
     }
   });
 
@@ -273,10 +278,10 @@ describe('data-safety native CI coverage', () => {
   }, 100_000);
 
   test('the native job records its deadline from its own timeout before any other step', () => {
-    const job = workflow.jobs.native as unknown as { steps: Step[]; 'timeout-minutes': number };
+    const job = workflow.jobs.native;
     expect(job.steps[0]!.name).toBe('Record the job deadline');
     expect(job.steps[0]!.shell).toBe('bash');
-    expect(job.steps[0]!.run!.trim()).toBe(`echo "GBRAIN_JOB_DEADLINE=$(( $(date +%s) + ${job['timeout-minutes']} * 60 ))" >> "$GITHUB_ENV"`);
+    expect(job.steps[0]!.run!.trim()).toBe(`echo "GBRAIN_JOB_DEADLINE=$(( $(date +%s) + ${otherMinutes} * 60 ))" >> "$GITHUB_ENV"`);
   });
 
   for (const failed of ['', ...suites]) test(`every native safety suite runs and failures remain fatal (${failed || 'all pass'})`, () => {

@@ -15,6 +15,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"personalized version of this book\", \"mirror this book\", \"two-column book analysis\", \"apply this book to my life\", \"how does this book apply to me\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # book-mirror — Personalized Chapter-by-Chapter Book Analysis
 
 > **Convention:** see [_brain-filing-rules.md](../_brain-filing-rules.md) for the

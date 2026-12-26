@@ -11,6 +11,7 @@ import { canonicalFilesystemPath } from './root-registry.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots, withFilesystemPublication } from './filesystem-guard.ts';
 import { hostIdFor } from './identity.ts';
 import { compactStoredManifest, worktreeManifest } from './ownership.ts';
+import { workOnlyInCheckout, type RemoteTips } from './checkout-local-work.ts';
 import { advanceTopology, lockTopologyPrincipal, settleTopologyRequests, topologyCanonicalStamp, withTopologyLocks } from './topology-locks.ts';
 import { withCoordinatedWrite } from './context.ts';
 import { principalAttribution } from './attribution.ts';
@@ -43,7 +44,7 @@ function matchesCloneStage(target:string,stage:string):boolean{
   return name.startsWith(prefix)&&/^[a-f0-9-]{36}$/.test(name.slice(prefix.length));
 }
 function validateRecord(engine:object,record:TopologyCloneRecovery):void{
-  if(record.version!==1||record.kind!=='clone'||record.ownerHostId!==hostIdFor(engine)
+  if(record.version!==1&&record.version!==2||record.kind!=='clone'||record.ownerHostId!==hostIdFor(engine)
     ||dirname(record.stage)!==dirname(record.target)||dirname(record.aside)!==dirname(record.target)
     ||!matchesCloneStage(record.target,record.stage)
     ||!record.aside.startsWith(`${record.target}.gbrain-old-`)||!/[a-f0-9-]{36}$/.test(record.aside)
@@ -75,7 +76,19 @@ function assertStagingOwned(record:TopologyCloneRecovery):void{
     assertRetainedRoot(record,record.stage);
   }
 }
-function removeOwnedStage(record:TopologyCloneRecovery):void{
+const localWork=(record:TopologyCloneRecovery,path:string,remoteTips?:RemoteTips):string[]=>{
+  try{return workOnlyInCheckout(path,record.sourceRemoteUrl??record.input.remoteUrl??null,remoteTips);}
+  catch(error){if(error instanceof OperationError&&error.code==='writer_manifest_unsafe')return ['something Git could not list'];throw error;}
+};
+/** #13737: the tree hash covers only what Git tracks, so a folder about to be deleted is asked for the rest first. */
+function assertNothingOnlyIn(record:TopologyCloneRecovery,path:string,remoteTips?:RemoteTips):void{
+  const only=localWork(record,path,remoteTips);
+  if(only.length)throw retainedClone('A checkout that would be deleted holds work found nowhere else.',record,
+    `Only ${path} has: ${only.slice(0,10).join(', ')}${only.length>10?` and ${only.length-10} more`:''}. Once that is moved elsewhere, the next recovery pass goes on.`);
+}
+function removeOwnedStage(record:TopologyCloneRecovery,remoteTips?:RemoteTips):void{
+  // A finished clone may have been the checkout for a moment, so somebody may have saved into it.
+  if(existsSync(record.stage)&&record.afterHash!==null)assertNothingOnlyIn(record,record.stage,remoteTips);
   assertStagingOwned(record);
   if(existsSync(record.stage))rmSync(record.stage,{recursive:true,force:true});
 }
@@ -98,7 +111,7 @@ async function releaseReservation(tx:BrainEngine,row:TopologyChange,record:Topol
   if(state==='failed'&&record.operation==='add')await tx.executeRaw('DELETE FROM persistence_source_bindings WHERE source_id=$1 AND source_incarnation=$2::uuid',[record.sourceId,record.incarnation]);
   await tx.executeRaw("UPDATE persistence_worktrees SET state='active' WHERE id=$1::uuid",[record.worktreeId]);
 }
-async function abortClone(engine:BrainEngine,row:TopologyChange,record:TopologyCloneRecovery,code:string):Promise<TopologyChange>{
+async function abortClone(engine:BrainEngine,row:TopologyChange,record:TopologyCloneRecovery,code:string,remoteTips?:RemoteTips):Promise<TopologyChange>{
   if(record.phase!=='aborting'){
     record={...record,phase:'aborting',failureCode:/^[a-z0-9_]{1,64}$/.test(code)?code:'storage_error'};
     await topologyTransaction(engine,async tx=>{
@@ -117,16 +130,17 @@ async function abortClone(engine:BrainEngine,row:TopologyChange,record:TopologyC
       assertRetainedRoot(record,record.aside);
       if(aside!==record.beforeHash||target!==null&&target!==record.afterHash)throw retainedClone('Unexpected clone recovery bytes; nothing was overwritten.',record,
         'The retained original or the checkout holds bytes this clone did not record, so restoring the original was not attempted.');
-      removeOwnedStage(record);
+      if(target!==null)assertNothingOnlyIn(record,record.target,remoteTips);
+      removeOwnedStage(record,remoteTips);
       if(target!==null){renameSync(record.target,record.stage);flushTopologyDirectory(dirname(record.target));}
       renameSync(record.aside,record.target);flushTopologyDirectory(dirname(record.target));
     }else if(record.beforeHash===null){
       if(target!==null&&target!==record.afterHash)throw retainedClone('Unexpected bytes occupy the interrupted clone destination.',record,
         `${record.target} holds content this clone did not write.`);
-      if(target!==null){removeOwnedStage(record);renameSync(record.target,record.stage);flushTopologyDirectory(dirname(record.target));}
+      if(target!==null){assertNothingOnlyIn(record,record.target,remoteTips);removeOwnedStage(record,remoteTips);renameSync(record.target,record.stage);flushTopologyDirectory(dirname(record.target));}
     }else if(target!==record.beforeHash)throw retainedClone('The original checkout cannot be proven intact.',record,
       `${record.target} no longer matches the original checkout recorded before the clone.`);
-    removeOwnedStage(record);
+    removeOwnedStage(record,remoteTips);
     if(record.beforeHash!==null)assertPhysicalRoot(record.target,{worktreeId:record.worktreeId});
     if(existsSync(dirname(record.target)))flushTopologyDirectory(dirname(record.target));
     await releaseReservation(tx,row,record,'failed');
@@ -140,7 +154,7 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
   const record=row.recovery as unknown as TopologyCloneRecovery;validateRecord(engine,record);
   return withFilesystemPublication([record.target,record.stage,record.aside],async()=>{
     if(row.state!=='committed'&&(record.phase==='reserved'||record.phase==='aborting'))
-      return abortClone(engine,row,record,(failure as {code?:string}|undefined)?.code??record.failureCode??'clone_interrupted');
+      return abortClone(engine,row,record,(failure as {code?:string}|undefined)?.code??record.failureCode??'clone_interrupted',hooks.remoteTips);
     if(row.state!=='committed'){
       try{
         await topologyTransaction(engine,async tx=>{
@@ -171,6 +185,10 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
             if(target!==null){
               if(target!==record.beforeHash||aside!==null)throw retainedClone('The active checkout changed during clone preparation.',record,
                 `${record.target} was edited after the clone recorded it, so it was not swapped out.`);
+              const added=localWork(record,record.target,hooks.remoteTips);
+              if(added.length)throw opError('source_changed','Work was added to the checkout while it was being cloned.',
+                `The clone is rolled back and ${record.target} kept, because only it has: ${added.slice(0,10).join(', ')}. Run gbrain sources reclone ${record.sourceId} again under a new request id once that is pushed or moved elsewhere.`,
+                {fix:cloneStatusFix(record.sourceId)});
               renameSync(record.target,record.aside);flushTopologyDirectory(dirname(record.target));await hooks.boundary?.('old_moved');
             }else if(record.beforeHash!==null&&aside!==record.beforeHash)throw retainedClone('The old checkout is missing from both recorded paths.',record,
               'The original checkout is at neither the checkout path nor the retained path.');
@@ -198,7 +216,7 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
         row=await readChange(engine,id);
         if(row.state!=='committed'){
           const code=(error as {code?:string}).code;
-          if(['permission_denied','source_changed','recovery_required','owner_marker_missing','unmanaged_path'].includes(code??''))return abortClone(engine,row,record,code!);
+          if(['permission_denied','source_changed','recovery_required','owner_marker_missing','unmanaged_path'].includes(code??''))return abortClone(engine,row,record,code!,hooks.remoteTips);
           throw error;
         }
       }
@@ -206,12 +224,17 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
     assertPhysicalRoot(record.target,{worktreeId:record.worktreeId});
     if(treeHash(record.target,record.hashScope??'tree')!==record.afterHash)throw retainedClone('The committed clone changed before recovery cleanup.',record,
       `The clone is committed, but ${record.target} changed before its cleanup ran.`);
-    const aside=treeHash(record.aside,record.hashScope??'tree');
-    if(aside!==null&&aside!==record.beforeHash)throw retainedClone('The retained old checkout changed; cleanup requires inspection.',record,
-      `The clone is committed, but the retained original at ${record.aside} changed, so it was not removed.`);
     if(existsSync(record.stage))throw retainedClone('Unexpected staging bytes remain after clone commitment.',record,
       `The clone is committed, but ${record.stage} still exists.`);
-    if(aside!==null){assertRetainedRoot(record,record.aside);if(!isInsideManagedClonesDir(record.aside)||isSymlinkLeaf(record.aside))throw retainedClone('Retained old checkout failed managed-clones containment check.',record,`Refusing to delete ${record.aside}: path is outside GBrain's managed clones directory or traverses a symlink.`);rmSync(record.aside,{recursive:true,force:true});}
+    if(existsSync(record.aside)){
+      // The remote may answer slowly, so the bytes are compared after that, right before the deletion.
+      assertNothingOnlyIn(record,record.aside,hooks.remoteTips);
+      if(treeHash(record.aside,record.hashScope??'tree')!==record.beforeHash)throw retainedClone('The retained old checkout changed; cleanup requires inspection.',record,
+        `The clone is committed, but the retained original at ${record.aside} changed, so it was not removed.`);
+      assertRetainedRoot(record,record.aside);
+      if(!isInsideManagedClonesDir(record.aside)||isSymlinkLeaf(record.aside))throw retainedClone('Retained old checkout failed managed-clones containment check.',record,`Refusing to delete ${record.aside}: path is outside GBrain's managed clones directory or traverses a symlink.`);
+      rmSync(record.aside,{recursive:true,force:true});
+    }
     flushTopologyDirectory(dirname(record.target));
     await topologyTransaction(engine,async tx=>{await guard(tx,row,record);await releaseReservation(tx,row,record,'committed');});
     return readChange(engine,id);

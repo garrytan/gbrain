@@ -12,6 +12,8 @@ mutating: false
 when_to_use: "Use when the user asks: \"share this page\", \"publish page\", \"create shareable link\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Publish Skill
 
 Share brain pages as beautiful, self-contained HTML documents. Optionally

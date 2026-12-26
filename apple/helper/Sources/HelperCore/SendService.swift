@@ -50,7 +50,7 @@ public final class SendService {
     let confirmWindow: TimeInterval
     let pollInterval: TimeInterval
     let nonces = NonceCache()
-    let queue = DispatchQueue(label: "io.gbrain.apple-helper.send")
+    let queue = DispatchQueue(label: HelperIdentity.bundleId + ".send")
     let lock = NSLock()
     let stateLock: NSRecursiveLock
     var adminSaves = 0

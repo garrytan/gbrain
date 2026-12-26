@@ -15,6 +15,7 @@
  * neither does who made the commit.
  */
 import type { BrainEngine } from '../engine.ts';
+import { renderFactsFences } from '../facts/withdrawal-overlay.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { digest, gitBlobOid } from './digest.ts';
@@ -58,14 +59,16 @@ export function discardedFilePaths(file: unknown, database: unknown, decisions: 
 
 /**
  * Whether a Git effect of one of the page's own writes put exactly these bytes in its file for a revision the page has
- * held: its live revision, or (unless `revisionOnly` is passed) one its version history keeps.
+ * held: its live revision, or (unless `revisionOnly` is passed) one its version history keeps. With `mirrorsOf` (the
+ * source's incarnation), bytes a forget or purge left in the file count too. Those can carry a person's frontmatter the
+ * database lacks, like `fileIsLastWrite`, so compare the content too.
  */
 export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<ReconcileState['pins'], 'source_id' | 'slug' | 'raw_file_hash' | 'page_id'>,
-  opts: { revisionOnly?: string; committedOnly?: boolean; sourcePath?: string } = {}): Promise<boolean> {
+  opts: { revisionOnly?: string; committedOnly?: boolean; sourcePath?: string; mirrorsOf?: string } = {}): Promise<boolean> {
   if (opts.revisionOnly) {
     const rows = await engine.executeRaw<{ found: number }>(`SELECT 1 AS found FROM persistence_requests r
       JOIN persistence_effects e ON e.request_id=r.id AND e.kind='git' AND e.revision=$5
-      WHERE r.source_id=$1 AND r.slug=$2 AND e.data->>'expected_hash'=$3 AND (r.page_id IS NULL OR r.page_id=$4)
+      WHERE r.source_id=$1 AND r.slug=$2 AND e.data->>'expected_hash'=$3 AND (r.page_id IS NULL OR r.page_id=$4 OR (r.intent->'renameFrom'->>'pageId')::int=$4)
         AND ($6::boolean = false OR (e.state='committed' AND e.recovery IS NULL))
         AND ($7::text IS NULL OR e.data->>'relative_path'=$7 OR right(COALESCE(e.data->>'relative_path',''), length($7)+1)='/'||$7)
       LIMIT 1`, [pins.source_id, pins.slug, pins.raw_file_hash, Number(pins.page_id), opts.revisionOnly, opts.committedOnly === true, opts.sourcePath ?? null]);
@@ -76,18 +79,76 @@ export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<Recon
     JOIN pages p ON p.id=$4 AND p.source_id=r.source_id
     WHERE r.source_id=$1 AND r.slug=$2 AND e.data->>'expected_hash'=$3
       AND (e.revision=p.knowledge_revision OR EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id=p.id AND v.knowledge_revision=e.revision))
-    LIMIT 1`, [pins.source_id, pins.slug, pins.raw_file_hash, Number(pins.page_id)]);
+    UNION ALL
+    SELECT 1 FROM persistence_effects m WHERE $5::uuid IS NOT NULL AND m.source_id=$1 AND m.source_incarnation=$5::uuid AND m.kind='withdrawal-mirror'
+      AND m.data#>>ARRAY['published_files',$2::text,'hash']=$3
+    LIMIT 1`, [pins.source_id, pins.slug, pins.raw_file_hash, Number(pins.page_id), opts.mirrorsOf ?? null]);
   return rows.length > 0;
+}
+
+type PagePins = Pick<ReconcileState['pins'], 'source_id' | 'slug' | 'raw_file_hash' | 'page_id'>;
+
+/**
+ * The file hash gbrain's last write of the page recorded, when nothing but purges changed the page since; undefined
+ * otherwise. Null for a forget that wrote several pages by a version before #13031, which recorded none.
+ */
+async function lastWriteHash(engine: BrainEngine, pins: PagePins): Promise<string | null | undefined> {
+  const [row] = await engine.executeRaw<{ hash: string | null; current: boolean | null }>(`WITH writes AS (
+      SELECT e.id, e.revision::text AS revision, e.data->>'expected_hash' AS hash FROM persistence_requests r
+        JOIN persistence_effects e ON e.request_id=r.id AND e.kind='git' AND e.data->>'expected_hash' IS NOT NULL
+        WHERE r.source_id=$1 AND r.slug=$2 AND e.data->>'page_id'=$3::text
+      UNION ALL
+      SELECT e.id, t.value->>'revision', NULL FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id AND r.operation IN ('forget','forget_fact')
+        CROSS JOIN LATERAL jsonb_array_elements(e.data->'targets') t
+        WHERE e.source_id=$1 AND e.kind='git' AND NOT (e.data ? 'facts_in_place') AND NOT EXISTS (SELECT 1 FROM persistence_effects m WHERE m.request_id=e.request_id AND m.kind='withdrawal-mirror') AND e.data->'targets' @> jsonb_build_array(jsonb_build_object('page_id',$3::text::bigint))
+          AND t.value->>'page_id'=$3::text),
+    last AS (SELECT * FROM writes ORDER BY id DESC LIMIT 1),
+    replaced AS (SELECT max(v.id) AS id FROM page_versions v JOIN last ON v.knowledge_revision::text=last.revision WHERE v.page_id=$3::text::bigint)
+    SELECT last.hash, (p.knowledge_revision::text=last.revision OR (replaced.id IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM (SELECT p.knowledge_revision::text AS revision UNION ALL
+        SELECT v.knowledge_revision::text FROM page_versions v WHERE v.page_id=p.id AND v.id>replaced.id) later
+      WHERE NOT EXISTS (SELECT 1 FROM persistence_effects w WHERE w.source_id=$1 AND w.kind='withdrawal-mirror' AND w.data->>'mode'='purge'
+        AND w.data->'targets' @> jsonb_build_array(jsonb_build_object('page_id',p.id,'revision',later.revision)))))) AS current
+    FROM last, replaced, pages p WHERE p.id=$3::text::bigint`, [pins.source_id, pins.slug, String(pins.page_id)]);
+  return row?.current === true ? row.hash : undefined;
+}
+
+/**
+ * Whether these are the bytes gbrain last wrote to the page's file, and nothing but purges changed the page since. gbrain's
+ * own bytes can carry a person's frontmatter the database lacks (`frontmatterDriftWrite`), so this alone never makes a
+ * file replaceable; compare its content too.
+ */
+export async function fileIsLastWrite(engine: BrainEngine, pins: PagePins): Promise<boolean> {
+  return await lastWriteHash(engine, pins) === pins.raw_file_hash;
+}
+
+/**
+ * #13031: versions that struck a forgotten row by re-rendering its facts table left files that differ from the page by what
+ * that lost. Whether `text`, the file's content, is one of those: gbrain's last write, and itself a plain rendering, so it
+ * holds nothing that comparing it with the page's tables rendered (`fileMatchesSnapshot`, `renderFacts`) would overlook. An
+ * older forget that wrote several pages recorded no hash, so there the rendering and that comparison alone decide.
+ */
+export async function fileIsOldRendering(engine: BrainEngine, pins: PagePins, text: string): Promise<boolean> {
+  if (renderFactsFences(text) !== text) return false;
+  const hash = await lastWriteHash(engine, pins);
+  return hash === null || hash === pins.raw_file_hash;
+}
+
+/** Whether gbrain imported or wrote exactly these bytes of the page's file (see the module comment), so they hold no edit it never saw. */
+export async function knownFileBytes(engine: BrainEngine, pins: PagePins & Pick<ReconcileState['pins'], 'source_incarnation'>, raw: Buffer, opts: { mirrors?: boolean } = {}) {
+  const record = await readSyncImportProvenance(engine, pins.source_id, pins.source_incarnation, Number(pins.page_id));
+  const known = !!record && (record.raw_sha256 === pins.raw_file_hash || record.disk_sha256 === pins.raw_file_hash
+    || [record.blob_oid, record.disk_blob_oid].some(oid => oid && gitBlobOid(raw, oid.length === 64 ? 'sha256' : 'sha1') === oid))
+    || await gbrainWroteHeldBytes(engine, pins, opts.mirrors ? { mirrorsOf: pins.source_incarnation } : {});
+  return { known, record };
 }
 
 /** The canonical file of a reconcile state when its bytes are not ones gbrain imported or wrote; null when they are, or when the file is absent. */
 export async function unimportedFile(engine: BrainEngine, state: Pick<ReconcileState, 'root' | 'path' | 'raw' | 'pins'>): Promise<UnimportedFile | null> {
   const { pins } = state;
   if (pins.raw_file_hash === ABSENT_FILE_HASH) return null;
-  const record = await readSyncImportProvenance(engine, pins.source_id, pins.source_incarnation, Number(pins.page_id));
-  if (record && (record.raw_sha256 === pins.raw_file_hash || record.disk_sha256 === pins.raw_file_hash)) return null;
-  if (record && [record.blob_oid, record.disk_blob_oid].some(oid => oid && gitBlobOid(state.raw, oid.length === 64 ? 'sha256' : 'sha1') === oid)) return null;
-  if (await gbrainWroteHeldBytes(engine, pins)) return null;
+  const { known, record } = await knownFileBytes(engine, pins, state.raw);
+  if (known) return null;
   const path = pins.relative_path.split('\\').join('/');
   const head = await headBlob(state.root, state.path);
   const committed = head !== null && gitBlobOid(state.raw, head.length === 64 ? 'sha256' : 'sha1') === head;

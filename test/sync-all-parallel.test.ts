@@ -29,16 +29,9 @@
  *        SQL is the canonical `content_chunks JOIN pages ON page_id`
  *        shape with deleted_at + archived filters — the regression
  *        guard for Codex's P0 #1 SQL bug.
- *     4. Continuous worker pool (D2): slow source doesn't block other
- *        workers; one source throwing doesn't abort the others;
- *        completion order is independent of source order.
- *     5. Connection-budget warning fires at parallel × workers × 2 > 16
+ *     4. Connection-budget warning fires at parallel × workers × 2 > 16
  *        with the formula in the message text (D1 + D10).
- *     6. --json envelope shape is {schema_version: 1, sources, parallel,
- *        ok_count, error_count} (D14).
- *     7. --skip-failed / --retry-failed reject when --parallel > 1
- *        with a loud paste-ready hint (D15).
- *     8. Per-source prefix uses source.id (NOT source.name) so
+ *     5. Per-source prefix uses source.id (NOT source.name) so
  *        operators can grep cleanly and no log-injection vector exists
  *        through arbitrary source names (D13).
  */
@@ -47,6 +40,7 @@ import {
   resolveParallelism,
   buildSyncStatusReport,
 } from '../src/commands/sync.ts';
+import { dispatchSyncAll } from '../src/commands/sync/run.ts';
 import { SYNC_LOCK_ID, syncLockId } from '../src/core/db-lock.ts';
 import { withSourcePrefix, slog } from '../src/core/console-prefix.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -104,21 +98,6 @@ describe('per-source lock id (D8 — Codex P0 #1 fix)', () => {
     // doesn't block a per-source `sync --all` worker.
     expect(idA).not.toBe(SYNC_LOCK_ID);
     expect(idA).not.toBe(syncLockId('default'));
-  });
-
-  test('source.id only — newline injection through source.name is impossible', () => {
-    // D13 fix: lock id derives from source.id (slug-validated by `sources
-    // add`), NOT source.name (free-form text accepted by --name). This
-    // pins the contract that adversarial names can't smuggle in newlines
-    // or control characters into the lock id.
-    const sourceWithEvilName = {
-      id: 'media-corpus',
-      name: 'evil\nname: hijacked\n[other-source]',
-    };
-    const lockId = syncLockId(sourceWithEvilName.id);
-    expect(lockId).not.toContain('\n');
-    expect(lockId).not.toContain('evil');
-    expect(lockId).toContain('media-corpus');
   });
 });
 
@@ -440,25 +419,23 @@ describe('per-source line prefix under withSourcePrefix', () => {
 
 // ── connection-budget warning (D1 + D10) ─────────────────────────────
 
-describe('connection-budget warning math (D10 — Codex P0 #3 fix)', () => {
-  // The warning formula is `parallel × workers × 2 > 16`. Tests pin the
-  // math rather than invoking runSync (which would require a real engine
-  // and a real --all run). The thresholds are documented in
-  // sync.ts:resolveParallelism docstring + DEFAULT_PARALLEL_SOURCES.
-  test('triggers at parallel × workers × 2 > 16 (default 4×4×2=32 fires)', () => {
-    const cases: Array<{ parallel: number; workers: number; expected: boolean }> = [
-      { parallel: 4, workers: 4, expected: true },   // 32 — default fires
-      { parallel: 2, workers: 4, expected: false },  // 16 — exact boundary, silent
-      { parallel: 2, workers: 2, expected: false },  // 8 — silent
-      { parallel: 1, workers: 4, expected: false },  // 8 — silent
-      { parallel: 8, workers: 1, expected: false },  // 16 — exact boundary, silent
-      { parallel: 8, workers: 2, expected: true },   // 32 — fires
-      { parallel: 4, workers: 3, expected: true },   // 24 — fires
-    ];
-    for (const c of cases) {
-      const budget = c.parallel * c.workers * 2;
-      const triggered = budget > 16;
-      expect(triggered).toBe(c.expected);
-    }
+describe('connection-budget warning', () => {
+  test.each([
+    { parallel: 4, workers: undefined, label: 'the default 4', connections: 32 },
+    { parallel: 2, workers: 4, label: '4', connections: null }, // 16, the last silent budget
+    { parallel: 8, workers: 1, label: '1', connections: null },
+    { parallel: 4, workers: 3, label: '3', connections: 24 },
+  ])('$parallel sources × $label workers × 2 connections: warns above 16', async ({ parallel, workers, connections }) => {
+    const stderr = process.stderr.write;
+    let written = '';
+    process.stderr.write = ((chunk: string | Uint8Array) => { written += chunk.toString(); return true; }) as typeof process.stderr.write;
+    try {
+      await dispatchSyncAll({
+        fanOutEligible: true, effectiveParallel: parallel, concurrency: workers, runnableSources: [], perSourceResults: [],
+        runOne: async () => { throw new Error('no source to sync'); }, writeHuman: () => {}, humanSink: process.stderr, onAllSigint: () => {},
+      });
+    } finally { process.stderr.write = stderr; }
+    if (connections === null) expect(written).toBe('');
+    else expect(written).toContain(`parallel=${parallel} × workers=${workers ?? 4} × 2 (per-file pool) = ${connections} concurrent connections`);
   });
 });

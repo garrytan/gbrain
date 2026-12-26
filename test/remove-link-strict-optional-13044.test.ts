@@ -833,6 +833,7 @@ for (const backend of testBackends()) {
 
     describe('managed brain + real CLI gbrain call remove_link / gbrain unlink and household_replace null guards', () => {
       let home = '';
+      let priorHome: string | undefined;
       let pgIsolated: Awaited<ReturnType<typeof isolatedPersistencePostgres>> | undefined;
       let activePglite: PGLiteEngine | undefined;
       let createLocalPglite: () => PGLiteEngine;
@@ -875,6 +876,11 @@ for (const backend of testBackends()) {
 
       beforeAll(async () => {
         home = mkdtempSync(join(tmpdir(), `gbrain-13044-cli-${backend}-`));
+        priorHome = process.env.GBRAIN_HOME;
+        // Hold GBRAIN_HOME at this brain's home for the whole test: a write the CLI child admits is queued in the
+        // brain's shared queue, and this process may prepare it (host id comes from the process's current
+        // GBRAIN_HOME), so the test process must never prepare it under another home.
+        process.env.GBRAIN_HOME = home;
         createLocalPglite = () => new PGLiteEngine();
         if (backend === 'postgres') {
           pgIsolated = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
@@ -891,6 +897,10 @@ for (const backend of testBackends()) {
         if (activePglite) await activePglite.disconnect();
         await pgIsolated?.close();
         if (home) rmSync(home, { recursive: true, force: true });
+        if (home) {
+          if (priorHome === undefined) delete process.env.GBRAIN_HOME;
+          else process.env.GBRAIN_HOME = priorHome;
+        }
       });
 
       test('preserves independent link_type and link_source selectors across managed fence, CLI, and household_replace', async () => {

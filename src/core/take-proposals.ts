@@ -326,11 +326,12 @@ export async function acceptProposal(
       throw e;
     }
   }
-  await engine.executeRaw(
-    `UPDATE take_proposals SET promoted_row_num = $2 WHERE id = $1`,
+  // A rename that moved the take meanwhile already recorded where it is now (engine-sql/page-move.ts); this number is the old one then.
+  const [now] = await engine.executeRaw<{ page_slug: string; promoted_row_num: number | null }>(
+    `UPDATE take_proposals SET promoted_row_num = COALESCE(promoted_row_num, CASE WHEN status = 'accepted' THEN $2::int END) WHERE id = $1 RETURNING page_slug, promoted_row_num`,
     [id, rowNum],
   );
-  return { proposal, rowNum };
+  return { proposal: { ...proposal, page_slug: now?.page_slug ?? proposal.page_slug }, rowNum: now?.promoted_row_num ?? rowNum };
 }
 
 /** Mark a pending proposal rejected. No markdown write. #4480: rowcount is

@@ -25,6 +25,8 @@ export async function run(engine: BrainEngine, args: string[]): Promise<void> {
     }
     if (importResult.errors > 0) {
       setCliExitVerdict(1);
+    } else if (importResult.pending) {
+      setCliExitVerdict(10);
     }
   } catch (e) {
     // W0 (Tier-1 #5): runImport throws typed aborts instead of

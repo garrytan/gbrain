@@ -43,8 +43,12 @@ function gitShim(script: (realGit: string) => string): string {
 /** A pid that is gone or a zombie (an orphaned grandchild waits to be reaped by whatever adopted it). */
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); } catch { return false; }
-  const stat = `/proc/${pid}/stat`;
-  return !existsSync(stat) || !/^\d+ \(.*\) Z /.test(readFileSync(stat, 'utf8'));
+  if (process.platform !== 'linux') return true;
+  // It can end between the signal and the read: then its stat file is missing, or the read says ESRCH.
+  try { return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch (e) {
+    if (['ENOENT', 'ESRCH'].includes((e as { code?: string }).code ?? '')) return false;
+    throw e;
+  }
 }
 
 describe('#7436 pending-import Git check during page preparation', () => {

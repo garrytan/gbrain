@@ -87,6 +87,17 @@ export interface ParityCaseOpts {
 
 export type ParityScenario<T> = (engine: BrainEngine, backend: ParityBackend, ctx: ParityContext) => Promise<T>;
 
+/**
+ * Stats cross-arm comparison: the old Rust engine has no archived_page_count
+ * (#14127 isn't fixed there), so only that field is left out on TS arms.
+ */
+export function comparableStats<T extends { archived_page_count: number }>(stats: T, backend: ParityBackend): Record<string, unknown> {
+  if (backend === 'rust') return stats as unknown as Record<string, unknown>;
+  expect(stats.archived_page_count).toBe(0);
+  const { archived_page_count: _archived, ...rest } = stats;
+  return rest as Record<string, unknown>;
+}
+
 function assertNever(value: never): never {
   throw new Error(`engine-parity: unhandled test backend ${String(value)}`);
 }

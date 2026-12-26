@@ -35,7 +35,8 @@ import { retainToolWriteRequestId, awaitCommittedToolWrite, assertToolWriteCommi
 import { pageBatchChildRequestId } from '../../persistence/page-batch-id.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
-import type { MinionJobContext, SubagentHandlerData, SubagentResult, ToolDef, ContentBlock, OneshotFallbackReason } from '../types.ts';
+import type { SubagentJobContext } from './subagent-refresh-hold.ts';
+import type { SubagentHandlerData, SubagentResult, ToolDef, ContentBlock, OneshotFallbackReason } from '../types.ts';
 import { chat as gatewayChat, type ChatMessage, type ChatResult } from '../../ai/gateway.ts';
 import { parseLlmJson } from '../../llm-json.ts';
 import { PAGE_SLUG_SEG } from '../../cjk.ts';
@@ -205,7 +206,7 @@ export function extractWikilinkTargets(body: string): string[] {
 
 export interface OneshotArgs {
   engine: BrainEngine;
-  ctx: MinionJobContext;
+  ctx: SubagentJobContext;
   data: SubagentHandlerData;
   model: string;
   maxOutputTokens: number;
@@ -281,7 +282,7 @@ async function planOneshotWrites(engine: BrainEngine, jobId: number, dreamOutput
  * batch (resent under the same request id while any page is still pending, which admits nothing new); each page then
  * settles from its own entry, so a refused page fails alone and a committed one carries its state and revision.
  */
-function batchPageWriter(ctx: MinionJobContext, engine: BrainEngine, tool: ToolDef, batchId: string, pages: Array<{ slug: string; content: string }>) {
+function batchPageWriter(ctx: SubagentJobContext, engine: BrainEngine, tool: ToolDef, batchId: string, pages: Array<{ slug: string; content: string }>) {
   let sent: Promise<Array<Record<string, unknown>>> | undefined;
   return async (index: number): Promise<unknown> => {
     const all = sent ??= awaitCommittedToolWrite(ctx, 'brain_put_page', async (): Promise<Array<Record<string, unknown>>> => {
@@ -304,7 +305,7 @@ function batchPageWriter(ctx: MinionJobContext, engine: BrainEngine, tool: ToolD
  * GBRA-60: recovery's writer for each batch among a ledger's pending rows: the whole batch replayed under its request
  * id (nothing is written twice), its pages taken from every row of the batch in page order.
  */
-function ledgerBatchWriters(ctx: MinionJobContext, engine: BrainEngine, tool: ToolDef | undefined, ledger: LedgerRow[]) {
+function ledgerBatchWriters(ctx: SubagentJobContext, engine: BrainEngine, tool: ToolDef | undefined, ledger: LedgerRow[]) {
   const writers = new Map<string, ReturnType<typeof batchPageWriter>>();
   return (id: string) => writers.get(id) ?? writers.set(id, batchPageWriter(ctx, engine, tool!, id, ledger.filter(row => row.batch_id === id)
     .sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0)).map(row => ({ slug: row.slug ?? '', content: row.content ?? '' })))).get(id)!;
@@ -482,6 +483,7 @@ export async function runSubagentOneshot(args: OneshotArgs): Promise<OneshotOutc
   const tokens = { in: 0, out: 0, cache_read: 0, cache_create: 0 };
   const t0 = Date.now();
   let chatResult!: ChatResult;
+  await ctx.deferWhileRefreshing?.();
   for (let turn = 0; ; turn++) {
     // Lease TTL must OUTLIVE the call it guards: the sub-budget hard-bounds
     // the call (AbortSignal.timeout below), so ttl = budget + slack. With the

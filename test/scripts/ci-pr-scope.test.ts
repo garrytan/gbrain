@@ -30,13 +30,20 @@ const native = load('native-locks.yml').jobs;
 /** The primary (pinned) Bun and the oldest supported one: matrices run every supported version (one cell today: the floor is the primary). */
 const PRIMARY_BUN = '1.4.4';
 const SUPPORTED_BUN = [...new Set([MINIMUM_BUN_VERSION, PRIMARY_BUN])];
+/** The native cells whose job runs this Windows probe step. */
+const probeCells = (name: string, nativeTargets: string[]) => {
+  const step = (native.native as unknown as { steps: Array<{ name?: string; if?: string }> }).steps.find(entry => entry.name === name)!;
+  expect(step.if).toContain("startsWith(matrix.target, 'win32-')");
+  return nativeTargets.filter(cell => cell.includes('win32-'));
+};
 const nativeCells = (scope: string, event_name = 'push') => {
-  const context = { github: { event_name }, inputs: { scope } };
+  const context = { github: { event_name }, inputs: { scope, darwin: event_name === 'schedule' ? 'run' : 'skip', windows: 'run' } };
+  const targets = cells(native.native, context);
   return {
-    native: cells(native.native, context),
+    native: targets,
     musl: cells(native.musl, context),
-    console: cells(native['windows-backup-console'], context),
-    dotnet: cells(native['windows-backup-dotnet'], context),
+    console: probeCells('Compare native hidden-window launch behavior', targets),
+    dotnet: probeCells('Compare cmdlet and direct dotnet ACL programs', targets),
     openclaw: evaluate(native.openclaw.if!, context),
   };
 };
@@ -48,10 +55,11 @@ function classify(files: string): string {
 }
 
 describe('pull-request CI scope', () => {
-  test('pushes, schedules and manual runs keep every Bun version on every native target', () => {
+  // macOS cells run nightly (docs/ci-event-parity.md#macos-runners); test/scripts/macos-runner-events.test.ts checks what else starts them.
+  test('pushes, schedules and manual runs keep every Bun version on every native target, macOS nightly', () => {
     for (const event_name of ['push', 'schedule', 'workflow_dispatch', 'merge_group']) {
       const full = nativeCells('full', event_name);
-      expect(full.native).toHaveLength(6 * SUPPORTED_BUN.length);
+      expect(full.native).toHaveLength((event_name === 'schedule' ? 6 : 4) * SUPPORTED_BUN.length);
       expect(full.musl).toHaveLength(2 * SUPPORTED_BUN.length);
       expect(full.console).toHaveLength(2 * SUPPORTED_BUN.length);
       expect(full.dotnet).toHaveLength(2 * SUPPORTED_BUN.length);
@@ -59,13 +67,12 @@ describe('pull-request CI scope', () => {
     }
   });
 
-  // macOS cells run in the full run, not on a pull request (docs/ci-event-parity.md#macos-runners).
   test('a pull request touching native paths runs every non-macOS target on the primary Bun version', () => {
     const primary = nativeCells('primary', 'pull_request');
     expect(primary.native.sort()).toEqual(['linux-arm64-glibc', 'linux-x64-glibc', 'win32-arm64', 'win32-x64'].map(target => `1.4.4/${target}`));
     expect(primary.musl).toEqual(['1.4.4/linux-x64-musl', '1.4.4/linux-arm64-musl']);
-    expect(primary.console).toEqual(['windows-2022/1.4.4', 'windows-11-arm/1.4.4']);
-    expect(primary.dotnet).toEqual(['windows-2022/1.4.4', 'windows-11-arm/1.4.4']);
+    expect(primary.console).toEqual(['1.4.4/win32-x64', '1.4.4/win32-arm64']);
+    expect(primary.dotnet).toEqual(['1.4.4/win32-x64', '1.4.4/win32-arm64']);
     expect(primary.openclaw).toBe(true);
   });
 
@@ -165,9 +172,9 @@ esac
   // of the persistence lanes only the crash robot and convergence; the rest run
   // in the full-ci dispatch, on every push, in the merge queue and nightly.
   test('security and persistence matrices run every supported Bun version on every event that runs them; pull requests run only the crash robot and convergence', () => {
-    // The changes job's macos output: never 'run' on a pull request; 'run' on every full event whose changes select macOS.
-    const on = (event_name: string, macos = event_name === 'pull_request' ? 'skip' : 'run') =>
-      ({ github: { event_name }, inputs: {}, needs: { 'dynamic-ci': { outputs: {} }, changes: { result: 'success', outputs: { macos: event_name === 'workflow_dispatch' ? 'run' : macos } },
+    // The macOS decision: 'run' on the nightly, and on a dispatch only when macos-scope says so.
+    const on = (event_name: string, macos = event_name === 'schedule' ? 'run' : 'skip') =>
+      ({ github: { event_name }, inputs: {}, needs: { 'dynamic-ci': { outputs: {} }, changes: { result: 'success', outputs: { macos: event_name === 'schedule' ? 'run' : 'skip' } },
         'macos-scope': { result: event_name === 'workflow_dispatch' ? 'success' : 'skipped', outputs: { macos: event_name === 'workflow_dispatch' ? macos : '' } } } });
     const security = load('test.yml').jobs['security-regressions'];
     const persistence = load('persistence-validation.yml').jobs;
@@ -177,16 +184,15 @@ esac
       if (job !== security) expect(job.strategy!.matrix.exclude).toBeUndefined();
       const push = cells(job, on('push'));
       expect(push.length).toBeGreaterThan(0);
-      for (const event_name of ['merge_group', 'schedule', 'workflow_dispatch']) {
-        expect(cells(job, on(event_name))).toEqual(push);
-      }
-      const prCells = job === security ? push.filter(cell => !cell.startsWith('macos-26/')) : push;
-      expect(cells(job, on('pull_request'))).toEqual(cheap.includes(job) ? prCells : []);
-      expect(cells(job, on('pull_request', 'run'))).toEqual(cheap.includes(job) ? prCells : []);
-      expect(cells(job, on('workflow_dispatch', 'skip'))).toEqual(prCells);
+      for (const event_name of ['merge_group', 'workflow_dispatch']) expect(cells(job, on(event_name))).toEqual(push);
+      const nightly = cells(job, on('schedule'));
+      expect(nightly.filter(cell => !cell.startsWith('macos-26/'))).toEqual(push);
+      expect(nightly.length - push.length).toBe(job === security ? SUPPORTED_BUN.length : 0);
+      expect(cells(job, on('workflow_dispatch', 'run'))).toEqual(nightly);
+      expect(cells(job, on('pull_request'))).toEqual(cheap.includes(job) ? push : []);
       for (const bun of SUPPORTED_BUN) expect(push.filter(cell => cell.split('/').includes(bun)).length).toBe(push.length / SUPPORTED_BUN.length);
     }
-    expect(cells(security, on('push'))).toHaveLength(3 * SUPPORTED_BUN.length);
+    expect(cells(security, on('schedule'))).toHaveLength(3 * SUPPORTED_BUN.length);
     expect(cells(security, on('pull_request'))).toHaveLength(2 * SUPPORTED_BUN.length);
   });
 
@@ -343,7 +349,7 @@ esac
       .map(job => job.strategy?.matrix.bun).filter(Boolean);
     expect(matrices).toHaveLength(8);
     for (const bun of matrices) expect(bun).toEqual(SUPPORTED_BUN);
-    for (const job of ['native', 'musl', 'windows-backup-console', 'windows-backup-dotnet']) {
+    for (const job of ['native', 'musl']) {
       expect(native[job].strategy!.matrix.bun).toEqual(SUPPORTED_BUN);
     }
   });

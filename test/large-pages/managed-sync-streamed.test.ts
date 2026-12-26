@@ -25,10 +25,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { retryHeld } from '../../src/commands/sources-retry-held.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { parseMarkdown } from '../../src/core/markdown.ts';
 import { PAGE_MAX_BYTES } from '../../src/core/page-size-policy.ts';
+import { prepareRemoteJob, withSubmissionAuthority } from '../../src/core/minions/submission-authority.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 import { performManagedSync } from '../../src/core/persistence/sync-run.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
@@ -64,7 +66,7 @@ afterAll(async () => {
 });
 
 /** A managed source over a Git repository; `scope` puts the source at a subdirectory of it, pinned to git-root slugs (origins include the scope). */
-async function fixture(engine: BrainEngine, files: Record<string, string>, scope = '') {
+async function fixture(engine: BrainEngine, files: Record<string, string>, scope = '', config: Record<string, string> = {}) {
   await disposePersistenceConsumer(engine);
   const sourceId = `streamed-sync-${randomUUID().slice(0, 8)}`;
   const repo = join(home, sourceId), root = join(repo, scope);
@@ -73,14 +75,14 @@ async function fixture(engine: BrainEngine, files: Record<string, string>, scope
   for (const [path, body] of Object.entries(files)) writeFileSync(join(root, path), body);
   commit(repo);
   await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-  await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [sourceId, root, JSON.stringify(scope ? { slug_root_mode: 'git-root' } : {})]);
+  await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [sourceId, root, JSON.stringify({ ...config, ...(scope ? { slug_root_mode: 'git-root' } : {}) })]);
   await claimWorktree(engine, sourceId, root);
   await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
   return { sourceId, repo, root };
 }
 
 /** One managed sync to a settled result: a streamed page outlasts a pass's bounded wait (`partial` / `writer_pending`), as the drain's next pass picks it up. */
-async function sync(engine: BrainEngine, opts: { sourceId: string; full?: boolean; workingTree?: boolean }) {
+async function sync(engine: BrainEngine, opts: { sourceId: string; full?: boolean; workingTree?: boolean; repoPath?: string; noExtract?: boolean }) {
   for (let pass = 0; ; pass++) {
     const result = await performManagedSync(engine, { ...opts, noPull: true, noEmbed: true });
     if (result.status !== 'partial' || result.reason !== 'writer_pending' || pass === 30) return result;
@@ -218,6 +220,33 @@ describe('managed sync over the single-string ceiling', () => {
       await disposePersistenceConsumer(engine);
     }
   }), 600_000);
+
+  test('a sync a connected client starts does not replace private or unreadable facts with a file this large; a sync on the brain host does', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      await engine.setConfig('pages.segmented_storage', 'on');
+      const facts = (confidence: string) => `---\ntitle: Note\ntype: note\n---\nA note.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Private example fact | fact | ${confidence} | private | high | | | test | |\n<!--- gbrain:facts:end -->\n`;
+      const f = await fixture(engine, { 'notes/private.md': facts('1.0'), 'notes/plain.md': '---\ntitle: Plain\ntype: note\n---\nA note.\n' }, '', { canonical: 'git' });
+      expect(await sync(engine, { sourceId: f.sourceId })).toMatchObject({ status: 'first_sync', filesImported: 2 });
+      for (const path of ['notes/private.md', 'notes/plain.md']) writeFileSync(join(f.root, path), huge);
+      commit(f.repo);
+      const client = `client-${f.sourceId}`;
+      await engine.executeRaw("INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, scope, source_id) VALUES ($1, 'test-only', 'example-client', 'admin', $2)", [client, f.sourceId]);
+      const { authority } = await prepareRemoteJob({ engine, config: { engine: engine.kind }, remote: true, dryRun: false, sourceId: f.sourceId, logger: { info() {}, warn() {}, error() {} },
+        auth: { token: 't', clientId: client, clientName: 'example-client', scopes: ['admin'], sourceId: f.sourceId, principal: { kind: 'oauth_client', id: client } } } as never, 'sync', { noPull: true });
+      await withSubmissionAuthority(authority, () => sync(engine, { sourceId: f.sourceId, repoPath: authority.grant.canonicalRoot, noExtract: true }));
+      const holds = (await readGitSourceHolds(engine, { sourceIds: [f.sourceId] }))[0]?.holds ?? [];
+      expect(holds.map(hold => [hold.path, hold.code])).toEqual([['notes/private.md', 'file_too_large']]);
+      expect(holds[0]!.message).toContain(`gbrain sources retry-held ${f.sourceId}, then gbrain sync, on the brain host`);
+      expect((await engine.getPage('notes/private', { sourceId: f.sourceId }))!.compiled_truth).toContain('Private example fact');
+      expect((await engine.getPage('notes/plain', { sourceId: f.sourceId }))!.body_storage).toBe('segmented');
+
+      await retryHeld(engine, f.sourceId);
+      await sync(engine, { sourceId: f.sourceId });
+      expect((await readGitSourceHolds(engine, { sourceIds: [f.sourceId] }))[0]?.holds ?? []).toEqual([]);
+      expect((await engine.getPage('notes/private', { sourceId: f.sourceId }))!.body_storage).toBe('segmented');
+      await disposePersistenceConsumer(engine);
+    }
+  }), 900_000);
 
   test('switch off: the file is held by its size, as before', async () => withEnv(env, async () => {
     for (const engine of engines) {

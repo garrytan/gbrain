@@ -1,8 +1,8 @@
 /**
  * GST-4183 PR 3b: one enforced spend, send and delete policy.
  *
- * 1. Protects: one decision table answers requires_approval for every mode (no policy asks first before a send,
- *    publish, delete or money action, except in host mode); only the owner turns enforcement on, and an unproven mode
+ * 1. Protects: one decision table answers requires_approval for every mode (no policy asks
+ *    for nothing unless the owner turned enforcement on); only the owner turns enforcement on, and an unproven mode
  *    reads advisory; in enforced mode a purge an agent runs is refused (policy_denied on a deny, policy_approval_required
  *    otherwise) until the owner approves that one call, and the approval is single-use, bound to the exact call and
  *    valid 10 minutes; advisory and host modes and the owner's own terminal are never refused; a remote purge stays
@@ -101,7 +101,7 @@ describe('the decision table', () => {
       expect(requiresApproval({ decision: 'allow', verb, mode })).toBe(money);
       expect(requiresApproval({ decision: 'allow', verb, mode, rule: { approval: 'none' } })).toBe(false);
       expect(requiresApproval({ decision: 'deny', verb, mode })).toBe(money);
-      expect(requiresApproval({ decision: 'none', verb, mode })).toBe(mode === 'host' ? money : NO_POLICY_ASK_VERBS.includes(verb));
+      expect(requiresApproval({ decision: 'none', verb, mode })).toBe(mode === 'enforced' && NO_POLICY_ASK_VERBS.includes(verb));
     }
     expect(NO_POLICY_ASK_VERBS).toEqual(expect.arrayContaining(['send', 'publish', 'delete', 'spend']));
   });
@@ -184,22 +184,39 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
   }, 120_000);
   afterAll(async () => { await close?.(); }, 60_000);
 
-  test('no policy: a remote policy_check asks first before a send, publish or delete; host mode leaves that to the host', async () => {
+  test('no policy: a remote policy_check asks for nothing; with enforcement on it asks before a send, publish, delete or spend', async () => {
     for (const verb of ['send', 'publish', 'delete', 'spend']) {
       const answer = body(await dispatchToolCall(engine, 'policy_check', { verb }, REMOTE));
       expect(answer.decision).toBe('none');
-      expect(answer.requires_approval).toBe(true);
+      expect(answer.requires_approval).toBe(false);
       expect(answer.enforcement).toBe('advisory');
       expect(answer.authority).toBe('harness');
     }
-    expect(body(await dispatchToolCall(engine, 'policy_check', { verb: 'remind' }, REMOTE)).requires_approval).toBe(false);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try {
+      for (const [verb, asks] of [['send', true], ['publish', true], ['delete', true], ['spend', true], ['remind', false]]) {
+        expect(body(await dispatchToolCall(engine, 'policy_check', { verb }, REMOTE))).toMatchObject({ decision: 'none', requires_approval: asks });
+      }
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
     await setEnforcement(engine, 'host', { probe: owner });
     try {
       const send = body(await dispatchToolCall(engine, 'policy_check', { verb: 'send' }, REMOTE));
       expect(send.requires_approval).toBe(false);
       expect(send.authority).toBe('host');
-      expect(body(await dispatchToolCall(engine, 'policy_check', { verb: 'spend' }, REMOTE)).requires_approval).toBe(true);
+      expect(body(await dispatchToolCall(engine, 'policy_check', { verb: 'spend' }, REMOTE)).requires_approval).toBe(false);
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
+  });
+
+  test('no policy: agent_policy says to ask only with enforcement on, and a reserve retry gives the first answer', async () => {
+    const note = async () => body(await dispatchToolCall(engine, 'agent_policy', {}, REMOTE)).note as string;
+    const params = { verb: 'spend', amount: 3, currency: 'USD', summary: 'Stamps', request_id: randomUUID() };
+    expect(await note()).not.toContain('ask the user');
+    const first = body(await dispatchToolCall(engine, 'policy_reserve', params, REMOTE));
+    expect(first).toMatchObject({ decision: 'none', requires_approval: false });
+    expect(body(await dispatchToolCall(engine, 'policy_reserve', params, REMOTE)))
+      .toMatchObject({ decision: 'none', requires_approval: false, replayed: true, reservation: { action_id: first.reservation.action_id } });
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try { expect(await note()).toContain('ask the user'); } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
   });
 
   test('only the owner sets the mode; an agent and a plain config write leave it advisory, and a forged value fails closed as unverified', async () => {

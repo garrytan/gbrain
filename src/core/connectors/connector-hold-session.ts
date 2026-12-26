@@ -17,7 +17,7 @@ import { LockStolenError } from '../db-lock.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { clearHoldRetryKeys, readHoldRetryKeys, writeHeldRetryPointer } from './item-holds-store.ts';
-import { holdsExhaustedError, ItemHoldsRun, type ClassifiedConnectorError, type ItemHoldMeta, type ItemHoldsFinish, type ItemHoldsState } from './item-holds.ts';
+import { holdsExhaustedError, isHeldInState, ItemHoldsRun, type ClassifiedConnectorError, type ItemHoldMeta, type ItemHoldsFinish, type ItemHoldsState } from './item-holds.ts';
 
 /**
  * Errors a managed connector must not absorb (the run aborts). Refusals raised before submission are counted instead:
@@ -83,7 +83,7 @@ export class ConnectorHoldSession {
    */
   dueHeldKeys(): string[] { return this.holds.heldKeys().filter(key => !this.attempted.has(key) && this.holds.shouldAttempt(key)); }
 
-  isHeld(key: string): boolean { return this.holds.isHeld(key); }
+  isHeld(key: string): boolean { return this.finished ? isHeldInState(this.finished.state, key) : this.holds.isHeld(key); }
 
   succeed(key: string): void { this.holds.succeed(key); }
 

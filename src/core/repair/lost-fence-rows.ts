@@ -24,13 +24,13 @@
  * history), lowered to the trust tier the expired row had; a restored take's earlier tier is in no record.
  */
 import type { BrainEngine } from '../engine.ts';
-import { factsFenceSection, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
+import { factsFenceSection, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { heldFenceFactRows } from '../facts/unfenced-facts.ts';
 import { isFactWithdrawn } from '../facts/withdrawal.ts';
 import { readFenceBlocks } from '../generations/fence.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { OperationError, opError } from '../ops/contract.ts';
+import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
@@ -41,13 +41,14 @@ import { parseTakesFence, upsertTakeRow, type ParsedTake } from '../takes-fence.
 import { takesPreparation } from '../takes-write.ts';
 import { setRowTier } from '../trust/page-handlers.ts';
 import { compareTrust, isTrustTier, storedTrustTier, type TrustTier } from '../trust/tier.ts';
-import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairScope } from './core.ts';
+import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairKind, type RepairListing, type RepairScope } from './core.ts';
 
 const DOCS = 'docs/guides/repair.md#lost-fence-rows';
 const COMMAND = 'gbrain repair lost-fence-rows';
+export const LOST_ROW_TIERS = 'A restored fact comes back as a new facts row; the expired row stays as history. A restored row never gets more trust than it had: a take, or a fact with no recorded tier, comes back at the lowest tier.';
 
 /** One retired row the records prove was lost to a re-created section, with the cell to restore. */
-interface LostRow { kind: 'fact' | 'take'; id: number; row_num: number; claim: string; version_id: number; retired_at: string; fact?: ParsedFact; take?: ParsedTake; trust_tier?: string | null }
+export interface LostRow { kind: 'fact' | 'take'; id: number; row_num: number; claim: string; version_id: number | null; retired_at: string; fact?: ParsedFact; take?: ParsedTake; trust_tier?: string | null }
 /** One page to republish: its revision at the preview and the rows it gets back, at the numbers they take. */
 export interface LostRowsPage { source_id: string; slug: string; page_id: number; revision: string; rows: LostRow[] }
 interface LostRowsItem extends RepairItem { page: LostRowsPage; hash: string; last: boolean }
@@ -141,7 +142,7 @@ export async function scanLostFenceRows(engine: BrainEngine, sourceIds: readonly
   }
   const pages: LostRowsPage[] = [];
   for (const entry of byPage.values()) {
-    const planned = await plannedPage(engine, entry);
+    const planned = await plannedLostRows(engine, entry);
     if (typeof planned === 'string') { residuals[planned]++; continue; }
     pages.push(planned.page);
   }
@@ -149,7 +150,7 @@ export async function scanLostFenceRows(engine: BrainEngine, sourceIds: readonly
 }
 
 /** The page as it is now with the lost rows at the numbers they take, and the content that republishes it. */
-async function plannedPage(engine: BrainEngine, entry: { source_id: string; slug: string; rows: LostRow[] }): Promise<{ page: LostRowsPage; content: string } | Residual> {
+export async function plannedLostRows(engine: BrainEngine, entry: { source_id: string; slug: string; rows: LostRow[] }): Promise<{ page: LostRowsPage; content: string } | Residual> {
   const raw = await engine.readPageSnapshot(entry.slug, { sourceId: entry.source_id });
   if (!raw || raw.page.deleted_at) return 'page_missing';
   if (segmentedOverCeiling(raw.page as never)) return 'fence_unreadable';
@@ -160,7 +161,7 @@ async function plannedPage(engine: BrainEngine, entry: { source_id: string; slug
   const facts = entry.rows.filter(row => row.kind === 'fact');
   if (facts.length) {
     const section = factsFenceSection(halves);
-    const parsed = parseFactsFence(halves[section]);
+    const parsed = parseFactsFenceFor(halves[section], { slug: entry.slug });
     if (fenceRewriteWarnings(parsed).length) return 'fence_unreadable';
     const current = hasFence(halves, 'facts') ? parsed.facts : await heldFenceFactRows(engine, entry.source_id, entry.slug);
     const stored = (await engine.executeRaw<{ n: number }>('SELECT row_num AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL', [entry.source_id, entry.slug])).map(r => Number(r.n));
@@ -203,7 +204,7 @@ const restoreTier = (row: LostRow): TrustTier => row.kind === 'fact' && isTrustT
  * Lowers each restored row of `page` (live at its planned number with its claim) to `restoreTier`. With `onlyIfAll`, does
  * nothing and returns false unless every row is already live: the rerun of an apply whose page write was left pending.
  */
-async function lowerRestoredTiers(engine: BrainEngine, page: LostRowsPage, onlyIfAll: boolean): Promise<boolean> {
+async function lowerRestoredTiers(engine: BrainEngine, page: LostRowsPage, repair: RepairKind, onlyIfAll: boolean): Promise<boolean> {
   const live = await Promise.all(page.rows.map(async row => (row.kind === 'fact'
     ? await engine.executeRaw<{ id: number; trust_tier: string | null }>(`SELECT id::int AS id, trust_tier FROM facts
         WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num=$3 AND fact=$4 AND expired_at IS NULL`, [page.source_id, page.slug, row.row_num, row.claim])
@@ -215,10 +216,33 @@ async function lowerRestoredTiers(engine: BrainEngine, page: LostRowsPage, onlyI
     const tier = restoreTier(row);
     if (restored && compareTrust(storedTrustTier(restored.trust_tier), tier) > 0) {
       await setRowTier(engine, { table: row.kind === 'fact' ? 'facts' : 'takes', id: Number(restored.id), sourceId: page.source_id, tier,
-        note: { repair: 'lost-fence-rows', [row.kind]: row.id } });
+        note: { repair, [row.kind]: row.id } });
     }
   }
   return true;
+}
+
+/**
+ * Republishes `page` with its lost rows at their planned numbers, one revision-bound `put_page`, then lowers their tiers.
+ * `recheck` says whether the page and its lost rows are still what the preview showed; false changes nothing.
+ */
+export async function republishLostRows(ctx: OperationContext, page: LostRowsPage, opts: { repair: RepairKind; requestId: () => Promise<string>; recheck: () => Promise<boolean> }): Promise<'restored' | 'changed'> {
+  // A rerun after this repair's own page write was left pending finds the rows live at their numbers: it only lowers their tiers.
+  if (await lowerRestoredTiers(ctx.engine, page, opts.repair, true)) return 'restored';
+  if (!await opts.recheck()) return 'changed';
+  const planned = await plannedLostRows(ctx.engine, page);
+  if (typeof planned === 'string') return 'changed';
+  try {
+    await submitPageMutation(ctx, { operation: 'put_page', params: { slug: page.slug, source_id: page.source_id, content: planned.content, expected_revision: page.revision,
+      request_id: await opts.requestId() } });
+  } catch (error) {
+    // Without its receipt a pending write stops the run here, before the cursor passes this page: the runner would otherwise settle
+    // the write on its own later and never come back to lower the restored tiers. The rerun replays the same request, then lowers them.
+    if (error instanceof OperationError && error.code === 'write_pending') error.writeRequest = undefined;
+    throw error;
+  }
+  await lowerRestoredTiers(ctx.engine, page, opts.repair, false);
+  return 'restored';
 }
 
 export const lostFenceRowsRepair: RepairHandler = {
@@ -231,7 +255,7 @@ export const lostFenceRowsRepair: RepairHandler = {
       const listing: RepairListing[] = scan.pages.map(page => ({ item: `${page.source_id}:${page.slug} (revision ${page.revision})`, class: 'restore',
         detail: page.rows.map(describeRow).join('; ') }));
       return { items: scan.pages.map((page, index) => item(page, hash, index === scan.pages.length - 1)), preview_hash: hash, residuals: scan.residuals, listing,
-        ...(scan.pages.length ? { warnings: ['A restored fact comes back as a new facts row; the expired row stays as history. A restored row never gets more trust than it had: a take, or a fact with no recorded tier, comes back at the lowest tier.'] } : {}),
+        ...(scan.pages.length ? { warnings: [LOST_ROW_TIERS] } : {}),
         details: { docs: DOCS } };
     }
     if (!opts.expect) {
@@ -252,23 +276,11 @@ export const lostFenceRowsRepair: RepairHandler = {
       if (last) await clearApprovedSet(ctx.engine, { command: 'lost-fence-rows', hash });
       return outcome;
     };
-    // A rerun after this repair's own page write was left pending finds the rows live at their numbers: it only lowers their tiers.
-    if (await lowerRestoredTiers(ctx.engine, page, true)) return done({ applied: true, outcome: 'restored', detail });
-    const changed = (reason: string) => done({ applied: false, outcome: 'changed_since_preview', reason: `${page.slug}: ${reason}; run ${COMMAND} again for a new preview.` });
-    const [now] = (await scanLostFenceRows(ctx.engine, [page.source_id], page)).pages;
-    if (!now || now.revision !== page.revision || stableJson(now.rows) !== stableJson(page.rows)) return changed('the page or its lost rows changed since the preview');
-    const planned = await plannedPage(ctx.engine, page);
-    if (typeof planned === 'string') return changed(planned);
-    try {
-      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: page.slug, source_id: page.source_id, content: planned.content, expected_revision: page.revision,
-        request_id: await repairRequestId(ctx, 'lost-fence-rows', entry, page.revision) } });
-    } catch (error) {
-      // Without its receipt a pending write stops the run here, before the cursor passes this page: the runner would otherwise settle
-      // the write on its own later and never come back to lower the restored tiers. The rerun replays the same request, then lowers them.
-      if (error instanceof OperationError && error.code === 'write_pending') error.writeRequest = undefined;
-      throw error;
-    }
-    await lowerRestoredTiers(ctx.engine, page, false);
+    const outcome = await republishLostRows(ctx, page, { repair: 'lost-fence-rows', requestId: () => repairRequestId(ctx, 'lost-fence-rows', entry, page.revision), recheck: async () => {
+      const [now] = (await scanLostFenceRows(ctx.engine, [page.source_id], page)).pages;
+      return now?.revision === page.revision && stableJson(now.rows) === stableJson(page.rows);
+    } });
+    if (outcome === 'changed') return done({ applied: false, outcome: 'changed_since_preview', reason: `${page.slug}: the page or its lost rows changed since the preview; run ${COMMAND} again for a new preview.` });
     return done({ applied: true, outcome: 'restored', detail });
   },
   render(details) {

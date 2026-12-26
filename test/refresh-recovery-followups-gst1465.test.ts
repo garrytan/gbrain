@@ -93,7 +93,7 @@ test('GST-1465 #1: a member a sliced sync carried partly into the target, still 
   git(f.root, 'reset', '-q', '--hard', old);
   const resume = await refused(refreshWorktree(f.engine, f.alpha, { resume: true }), 'refresh_recovery_required');
   expect(resume.suggestion).not.toContain('--abandon');
-  expect(resume.fix).toMatchObject({ ask_user: true, argv: ['git', '-C', f.root, 'merge', '--ff-only', target] });
+  expect(resume.fix).toMatchObject({ ask_user: true, argv: ['git', '-C', f.root, 'merge', '--ff-only', '--no-overwrite-ignore', target] });
   expect((await writerStatusRow(f)).fix.argv).not.toContain('--abandon');
   const abandon = await refused(refreshWorktree(f.engine, f.alpha, { abandon: true }), 'refresh_recovery_required');
   expect(abandon.message).toContain(f.alpha);
@@ -193,7 +193,7 @@ test('GST-1472 #2: members synced to diverged lines refuse with the divergence n
   const resume = await refused(refreshWorktree(f.engine, f.alpha, { resume: true }), 'refresh_recovery_required');
   for (const text of [resume.message!, resume.suggestion!]) { expect(text).toContain(alphaLine); expect(text).toContain(betaLine); }
   expect(resume.fix).toMatchObject({ ask_user: true, then: { argv: ['gbrain', 'sources', 'refresh', f.alpha, '--resume'] } });
-  expect(resume.fix!.argv).not.toEqual(['git', '-C', f.root, 'merge', '--ff-only', target]);
+  expect(resume.fix!.argv).not.toEqual(['git', '-C', f.root, 'merge', '--ff-only', '--no-overwrite-ignore', target]);
   expect(resume.fix!.user_message).toContain(alphaLine);
   const status = await writerStatusRow(f);
   expect(status.fix.why).toContain(betaLine);
@@ -231,7 +231,7 @@ test('GST-1472 #3: a member commit git cannot place refuses with that reason, ne
   }
   git(f.root, ...['fetch', '--all', '--no-tags', '--quiet']);
   const named = await refused(refreshWorktree(f.engine, f.alpha, { resume: true }), 'refresh_recovery_required');
-  expect(named.fix).toMatchObject({ argv: ['git', '-C', f.root, 'merge', '--ff-only', elsewhere] });
+  expect(named.fix).toMatchObject({ argv: ['git', '-C', f.root, 'merge', '--ff-only', '--no-overwrite-ignore', elsewhere] });
   git(f.root, 'merge', '-q', '--ff-only', elsewhere);
   expect(await refreshWorktree(f.engine, f.alpha, { resume: true })).toMatchObject({ refresh_id: orphan.id, status: 'completed' });
 }), 180_000);
@@ -274,7 +274,7 @@ test('GST-1477 #2: an operator who reset to the start commit on purpose is named
   for (const refusal of [resume, abandon]) {
     expect(refusal.suggestion).toContain(`git -C ${f.root} revert`);
     expect(refusal.fix!.user_message).toContain('git revert');
-    expect(refusal.fix!.argv).toEqual(['git', '-C', f.root, 'merge', '--ff-only', target]);
+    expect(refusal.fix!.argv).toEqual(['git', '-C', f.root, 'merge', '--ff-only', '--no-overwrite-ignore', target]);
   }
   git(f.root, 'merge', '-q', '--ff-only', target);
   git(f.root, 'revert', '--no-edit', target);

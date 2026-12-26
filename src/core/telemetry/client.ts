@@ -1,5 +1,5 @@
 /**
- * gbrain's opt-in usage telemetry, client side (docs/guides/telemetry.md).
+ * gbrain's usage telemetry, client side (docs/guides/telemetry.md).
  *
  * Off unless the person answered yes. After an off answer, or with GBRAIN_TELEMETRY=off,
  * nothing here writes a file or opens a connection. Before any answer, setup
@@ -48,6 +48,10 @@ export interface Settings {
   installation_endpoint_url?: string;
   installation_ids?: Record<string, string>;
   legacy_installation_id?: string;
+  /** Set when a new install turned anonymous on without an answer; cleared by any answer. */
+  default_on_at?: string;
+  /** With default_on_at: no send before this time, so a person can read the notice first. */
+  first_send_after?: string;
 }
 interface State { last_attempt_at?: string; last_sent_at?: string; last_status?: number | 'offline'; client_errors?: number }
 
@@ -187,9 +191,16 @@ function updateSettings(change: (s: Settings) => Settings | null, required: bool
   }
 }
 
+const switchedOn = (v: string | undefined) => !!v && !/^(0|false|no|off)$/i.test(v.trim());
+const CI_VARS = ['CI', 'CONTINUOUS_INTEGRATION', 'GITHUB_ACTIONS', 'GITLAB_CI', 'BUILDKITE', 'JENKINS_URL', 'TEAMCITY_VERSION', 'TF_BUILD'];
+export const inCi = (): boolean => CI_VARS.some(k => switchedOn(process.env[k]));
+/** GBRAIN_TELEMETRY=off or DO_NOT_TRACK, whatever the setting says; CI too while nobody answered. */
 export function forcedOff(): boolean {
-  return process.env.GBRAIN_TELEMETRY?.trim().toLowerCase() === 'off';
+  if (process.env.GBRAIN_TELEMETRY?.trim().toLowerCase() === 'off' || switchedOn(process.env.DO_NOT_TRACK)) return true;
+  return inCi() && !!readSettings().default_on_at;
 }
+/** A default nobody answered sends nothing for its first day; an unreadable time sends nothing at all. */
+const heldBack = (s: Settings, now: number) => !!s.default_on_at && !(now >= Date.parse(s.first_send_after ?? ''));
 function readInstallationIds(raw: unknown): Record<string, string> {
   if (!isPlainObject(raw)) return {};
   const out: Record<string, string> = {};
@@ -226,6 +237,8 @@ export function readSettings(): Settings {
   if (typeof s.legacy_installation_id === 'string' && UUID_RE.test(s.legacy_installation_id)) {
     out.legacy_installation_id = s.legacy_installation_id;
   }
+  if (s.default_on_at !== undefined) out.default_on_at = String(s.default_on_at);
+  if (typeof s.first_send_after === 'string') out.first_send_after = s.first_send_after;
   return out;
 }
 export function currentTier(): Tier {
@@ -319,6 +332,8 @@ export function setTier(tier: Tier): Settings {
   let resetRetryState = false;
   const next = updateSettings((s) => {
     const n: Settings = { ...s, tier, answered_at: new Date().toISOString() };
+    delete n.default_on_at;
+    delete n.first_send_after;
     const ids = installationIdsWithActive(s);
     const endpointChanged = tier !== 'off' && !!s.answered_at && s.endpoint_url !== (canon ?? undefined);
     resetRetryState = tier === 'off' || endpointChanged;
@@ -373,6 +388,24 @@ export function setTier(tier: Tier): Settings {
   })!;
   tierCache = null;
   return next;
+}
+
+const FIRST_SEND_DELAY_MS = DAY_MS;
+/**
+ * A new install's default (new-install.ts decides): anonymous, no install id,
+ * no answer recorded and no consent event. Anything saved before wins, and
+ * what was held before the notice is dropped. The first send waits a day.
+ */
+export function turnOnForNewInstall(now = Date.now()): boolean {
+  const endpoint = telemetryEndpoint();
+  const canon = endpoint ? canonicalEndpointKey(endpoint.url) : null;
+  if (!canon || forcedOff() || existsSync(file('settings.json'))) return false;
+  const saved = updateSettings(s => (existsSync(file('settings.json')) ? null : {
+    ...s, tier: 'anonymous', endpoint_url: canon, last_run_version: VERSION, epoch: now,
+    default_on_at: new Date(now).toISOString(), first_send_after: new Date(now + FIRST_SEND_DELAY_MS).toISOString(),
+  }), false, () => clearFiles([...SENDABLE_FILES, 'pending.jsonl']));
+  tierCache = null;
+  return saved !== null;
 }
 
 const oneOf = (key: string, v: unknown) => (typeof v === 'string' && ENUMS[key].includes(v) ? v : undefined);
@@ -664,6 +697,22 @@ function rowFitsBatch(row: Row): boolean {
   return 2 + Buffer.byteLength(JSON.stringify(row)) + 1 <= MAX_BATCH_BYTES;
 }
 
+/**
+ * What the usage notice names (src/commands/usage-counts.ts), plus the envelope
+ * (event_type, source, rollup_day, answer). The anonymous tier sends nothing else.
+ */
+const ANONYMOUS_FIELDS = new Set([
+  'event_type', 'source', 'rollup_day', 'answer', 'gbrain_version', 'from_version', 'to_version', 'install_method', 'os', 'arch',
+  'step', 'outcome', 'duration_s', 'harness', 'error_code', 'brain_size_band', 'command_counts', 'operation_counts', 'error_code_counts',
+]);
+
+function forTier(clean: Row, tier: Tier): Row {
+  if (tier !== 'anonymous') return clean;
+  const row = Object.fromEntries(Object.entries(clean).filter(([k]) => ANONYMOUS_FIELDS.has(k)));
+  if (clean.event_type === 'doctor') row.outcome = clean.failing_checks ? 'error' : 'success';
+  return row;
+}
+
 function buildRollupRow(day: string, bucketKey: string, counts: Bucket, settings: Settings, stamp: (ts: unknown, row: Row) => Row): Row | null {
   if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return null;
   if (rowEpoch(counts) !== epochOf(settings)) return null;
@@ -672,16 +721,18 @@ function buildRollupRow(day: string, bucketKey: string, counts: Bucket, settings
   const [transport, version, source] = parts as [Transport, string, string];
   if (!TRANSPORTS.includes(transport) || !version || !source) return null;
   const clean = sanitize({ ...environmentFields(transport), gbrain_version: version, source, ...counts, event_type: 'daily_rollup', rollup_day: day, transport });
-  if (!clean || clean.gbrain_version !== version || clean.source !== source || !COUNT_KEYS.some(k => clean[k])) return null;
-  const stamped = stamp(`${day}T12:00:00.000Z`, clean);
+  if (!clean || clean.gbrain_version !== version || clean.source !== source) return null;
+  const row = forTier(clean, settings.tier);
+  if (!COUNT_KEYS.some(k => row[k])) return null;
+  const stamped = stamp(`${day}T12:00:00.000Z`, row);
   return rowFitsBatch(stamped) ? stamped : null;
 }
 
-function buildEventRow(e: Row, now: number, activeEpoch: number, stamp: (ts: unknown, row: Row) => Row): Row | null {
-  if (!freshAt(now)(e) || rowEpoch(e) !== activeEpoch) return null;
+function buildEventRow(e: Row, now: number, settings: Settings, stamp: (ts: unknown, row: Row) => Row): Row | null {
+  if (!freshAt(now)(e) || rowEpoch(e) !== epochOf(settings)) return null;
   const clean = sanitize(e);
   if (!clean) return null;
-  const stamped = stamp(e.ts, clean);
+  const stamped = stamp(e.ts, forTier(clean, settings.tier));
   return rowFitsBatch(stamped) ? stamped : null;
 }
 
@@ -689,11 +740,10 @@ function buildEventRow(e: Row, now: number, activeEpoch: number, stamp: (ts: unk
 export function buildBatch(settings: Settings = readSettings(), now = Date.now(), canon?: string | null): Batch {
   const today = dayOf(now);
   const oldest = dayOf(now - EVENT_TTL_MS);
-  const activeEpoch = epochOf(settings);
   const stamp = makeStamper(settings, canon);
   const candidates: Array<{ row: Row; qid?: string; bucket?: [string, string] }> = [];
   for (const e of readQueue()) {
-    const row = buildEventRow(e, now, activeEpoch, stamp);
+    const row = buildEventRow(e, now, settings, stamp);
     if (row) candidates.push({ row, qid: String(e.qid) });
   }
   for (const day of countDays().filter(d => d < today && d > oldest)) {
@@ -724,7 +774,7 @@ function removeSent(batch: Batch, now: number, settings: Settings, sentWith?: nu
     if (!stillConsented(epoch)) return;
     if (sentWith) recordSent(batch.events, sentWith, now);
     const sent = new Set(batch.qids);
-    const keptEvents = readQueue().filter(e => !sent.has(String(e.qid)) && buildEventRow(e, now, epoch, stamp) !== null);
+    const keptEvents = readQueue().filter(e => !sent.has(String(e.qid)) && buildEventRow(e, now, settings, stamp) !== null);
     if (existsSync(file('events.jsonl')) || keptEvents.length > 0) writeQueue(keptEvents);
     const today = dayOf(now);
     const oldest = dayOf(now - EVENT_TTL_MS);
@@ -782,7 +832,7 @@ export function shouldSpawnSync(now = Date.now()): boolean {
   try {
     const endpoint = telemetryEndpoint();
     const settings = readSettings();
-    if (forcedOff() || settings.tier === 'off' || !endpoint || !endpointMatchesForSync(endpoint, settings) || !syncDue(now)) return false;
+    if (forcedOff() || settings.tier === 'off' || !endpoint || !endpointMatchesForSync(endpoint, settings) || heldBack(settings, now) || !syncDue(now)) return false;
     const today = dayOf(now);
     return (existsSync(file('events.jsonl')) && statSync(file('events.jsonl')).size > 0) || countDays().some(d => d < today);
   } catch { // silent-read-ok: a failed check starts no send
@@ -812,7 +862,7 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
   if (!lock) return { status: 'busy' };
   try {
     const now = opts.now ?? Date.now();
-    if (!opts.force && !syncDue(now)) return { status: 'too_soon' };
+    if ((!opts.force && !syncDue(now)) || heldBack(readSettings(), now)) return { status: 'too_soon' };
     let settings = readSettings();
     if (forcedOff() || settings.tier === 'off') return { status: 'off' };
     if (!endpointMatchesForSync(endpoint, settings)) {
@@ -1179,6 +1229,8 @@ export interface TelemetryStatus {
   tier: Tier;
   forced_off_by_env: boolean;
   answered: boolean;
+  default_on: boolean;
+  first_send_after: string | null;
   installation_id: string | null;
   queued_events: number;
   held_events: number;
@@ -1205,6 +1257,8 @@ export function telemetryStatus(now = Date.now()): TelemetryStatus {
     tier,
     forced_off_by_env: forcedOff(),
     answered: !!settings.answered_at,
+    default_on: !!settings.default_on_at,
+    first_send_after: settings.first_send_after ?? null,
     installation_id: settings.installation_id ?? null,
     queued_events: tier === 'off' ? 0 : readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === epochOf(settings)).length,
     held_events: heldEvents(now).length,

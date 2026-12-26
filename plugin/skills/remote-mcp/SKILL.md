@@ -30,6 +30,8 @@ brain_first: exempt
 when_to_use: "Use when the user asks: \"use my brain over mcp\", \"serve my brain over mcp\", \"expose my brain over mcp\", \"gbrain mcp server\", \"remote mcp access to my brain\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Remote MCP — use your brain from anywhere
 
 > The brain already runs on the user's computer. This skill makes it reachable

@@ -154,7 +154,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         await publish(engine, { a: 'Alpha claim, revised.', b: 'Beta claim.', c: 'Gamma claim.', e: 'Epsilon claim.' }, 'pin-2');
         const selection: GenerationsSelection = { kind: 'synthetic', mode: 'restore', key: OWNER };
         const preview = await repair(engine, selection);
-        expect(preview.listing).toEqual([{ item: `default:${OWNER}`, class: 'restore', detail: 'generation 2 back to 1: revive 2, retire 1' }]);
+        expect(preview.listing).toEqual([{ item: `default:${OWNER}`, class: 'restore', detail: `generation 2 back to 1: revive 2, retire 1; brings back: "a (${slug('a')})", "d (${slug('d')})"; ends: "e (${slug('e')})"` }]);
         expect(preview.apply_command).toContain(`--expect ${preview.preview_hash}`);
         const applied = await repair(engine, selection, preview.preview_hash);
         expect(applied.outcomes).toEqual({ restored: 1 });
@@ -165,6 +165,21 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         const [live] = await engine.executeRaw<{ generation: number; restore_of: number | null }>("SELECT generation, restore_of FROM derived_generations WHERE state='live'");
         expect(Number(live!.generation)).toBe(3);
         expect(live!.restore_of).not.toBeNull();
+      });
+    }, 120_000);
+
+    test('--since lists only keys that retired something, and not one a restore already answered', async () => {
+      await withBrain(databaseUrl, async engine => {
+        const selection: GenerationsSelection = { kind: 'synthetic', mode: 'restore', since: new Date(Date.now() - 3_600_000).toISOString() };
+        await publish(engine, FOUR, 'pin-1');
+        await publish(engine, { ...FOUR, e: 'Epsilon claim.' }, 'pin-2');
+        expect((await repair(engine, selection)).listing).toEqual([]);
+        await publish(engine, FOUR, 'pin-3');
+        const preview = await repair(engine, selection);
+        expect(preview.listing?.map(row => row.detail)).toEqual([`generation 3 back to 2: revive 1, retire 0; brings back: "e (${slug('e')})"; ends: nothing`]);
+        expect((await repair(engine, selection, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
+        expect((await repair(engine, selection)).listing).toEqual([]);
+        expect((await generationRetirementsCheck(engine, ['default'])).details).toMatchObject({ items: 0, keys: 0 });
       });
     }, 120_000);
 

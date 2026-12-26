@@ -3668,7 +3668,7 @@ for (const backend of testBackends()) {
         const normForgottenId = Number(normForgotten.id);
         await engine.executeRaw(`UPDATE facts SET expired_at = now() WHERE id = $1`, [normForgottenId]);
         await engine.insertFactWithdrawal(sourceId, 'world', 'P45_NORMALLY_FORGOTTEN_WORLD', 'people/pub-cons-p40', null);
-        const egressFactsCfg = { ...cfg, consent: { ...cfg.consent, facts: true } };
+        const egressFactsCfg = { ...cfg, egressPrivate: 'deny' as const, consent: { ...cfg.consent, facts: true } };
         const egressDenied = await checkEgress(
           engine,
           egressFactsCfg,

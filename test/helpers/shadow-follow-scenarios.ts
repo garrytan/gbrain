@@ -92,7 +92,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         await tick();
         // Every relation a rename names except the withdrawals (facts and the old slug's page versions are relation-level: no read runs before
         // the write, and after it the old slug names no page): still not covered.
-        expect((await r.reconciler.run('dirty', ['slug_aliases', 'slug_rename_history', 'page_aliases', 'owner_only_marks', 'facts', 'page_versions'])).error).toBeUndefined();
+        expect((await r.reconciler.run('dirty', ['slug_aliases', 'slug_rename_history', 'page_aliases', 'owner_only_marks', 'facts', 'page_versions', 'chronicle_page_state', 'derived_generations'])).error).toBeUndefined();
         expect(status(r).follower.coverage_watermark.valid).toBe(false);
         expect((await r.reconciler.run('dirty', ['fact_withdrawals'])).error).toBeUndefined();
         expect(status(r).follower.state).toBe('following');

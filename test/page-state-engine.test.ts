@@ -1,16 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { materializePageSnapshot } from '../src/core/page-state/materialize.ts';
 import { assertPageRevision, PageRevisionConflictError } from '../src/core/page-state/types.ts';
 import { parseFactsFence } from '../src/core/facts-fence.ts';
-import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const sourceId = 'page-state-concurrency-test';
 const input = (body: string) => ({ type: 'note', title: 'Example', compiled_truth: body, timeline: 'Timeline', frontmatter: {} });
 const engines: BrainEngine[] = [];
+let closePostgres = async () => {};
 
 beforeAll(async () => {
   const pglite = new PGLiteEngine();
@@ -18,11 +18,9 @@ beforeAll(async () => {
   await pglite.initSchema();
   engines.push(pglite);
   if (process.env.DATABASE_URL) {
-    assertSafeE2eDatabaseUrl(process.env.DATABASE_URL);
-    const pg = new PostgresEngine();
-    await pg.connect({ database_url: process.env.DATABASE_URL, poolSize: 4 });
-    await pg.initSchema();
-    engines.push(pg);
+    const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL);
+    engines.push(pg.engine);
+    closePostgres = pg.close;
   }
   for (const engine of engines) {
     await engine.executeRaw('DELETE FROM sources WHERE id=$1', [sourceId]);
@@ -35,6 +33,7 @@ afterAll(async () => {
     await engine.executeRaw('DELETE FROM sources WHERE id=$1', [sourceId]);
     await engine.disconnect();
   }
+  await closePostgres();
 });
 
 describe('canonical page state, both engines', () => {

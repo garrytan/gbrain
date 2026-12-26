@@ -12,8 +12,9 @@
  * names the source and the retry with --source-id. A put that names its source
  * (--source-id, --source, GBRAIN_SOURCE or a .gbrain-source pin) is never
  * refused here, nor is one run from inside a source's checkout (the local_path
- * tier counts as naming that source; not for an upload commit, which writes to the source fixed at its begin), and remote callers never reach it (it would be a cross-source
- * existence oracle outside their grant). A local writer registered for fewer
+ * tier counts as naming that source; not for an upload commit, which writes to the source fixed at its begin). A remote
+ * caller gets the narrower refusal of `privateForkSource`: only for a private page it can read itself, so it learns of no
+ * page outside its grant. A local writer registered for fewer
  * sources only hears about holders in sources its grant covers, and a real put
  * is checked after the write authority and after a stored request_id replay, so
  * a refused or replayed request keeps the answer it had. Reads go through typed
@@ -24,7 +25,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import type { LocalGrant } from '../engine-sql/persistence-state.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { validateSlug } from '../utils.ts';
+import { normalizeSlug, validateSlug } from '../utils.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { formatSoleNonDefaultFlip, isAuxiliaryNonKnowledgeSourceConfig, resolveRegisteredLocalPathSource } from '../source-resolver.ts';
 import { hasCapability } from '../engine-capabilities.ts';
@@ -39,6 +40,11 @@ export function isUnsourcedLocalPut(ctx: Pick<OperationContext, 'remote' | 'loca
   uploadCommit = false): boolean {
   // A put run from inside a source's checkout (the local_path tier) names that source, as a flag, env or dotfile does.
   return ctx.remote === false && ctx.localSourceImplicit === true && (uploadCommit || ctx.localSourceFromCheckout !== true) && p.source_id === undefined;
+}
+
+/** True when a put, batch or upload names no source: the trusted local case above, or a remote call without `source_id`. */
+export function isUnsourcedPut(ctx: Pick<OperationContext, 'remote' | 'localSourceImplicit' | 'localSourceFromCheckout'>, p: Record<string, unknown>): boolean {
+  return ctx.remote === false ? isUnsourcedLocalPut(ctx, p) : p.source_id === undefined;
 }
 
 export type UnsourcedWriteOp = 'put_page' | 'capture' | 'edit_page' | 'append_page';
@@ -128,6 +134,14 @@ function unsourcedAmbiguousSourceRefusal(slug: string, holders: string[], target
     });
 }
 
+function privateForkRefusal(slug: string, holder: string, target: string) {
+  const why = `Without source_id this call writes to source ${target}. It would make a second page there, readable by everyone who reads ${target} unless it is marked private too, and leave the private page in ${holder} unchanged.`;
+  return opError('invalid_params', `The private page ${slug} lives in source ${holder}, and this call names no source, so nothing was written.`,
+    `To change that page, send the same call with source_id ${holder} and its current revision as expected_revision; if this connection may not write there, use one that may. For a separate page in ${target}, pass source_id ${target}.`,
+    { detail: 'slug_in_other_source', why, fix: readFix(`Reads page ${slug} in source ${holder}, with its revision.`,
+      { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } }) });
+}
+
 /** The CLI writer's grant; null when this installation has no registration yet (a first-use dry run: nothing to restrict it). */
 async function localGrant(engine: BrainEngine): Promise<LocalGrant | null> {
   try {
@@ -164,12 +178,21 @@ export async function stdioWriterAllowedSourceIds(engine: BrainEngine): Promise<
 }
 
 /**
- * Refuses an unsourced local put that would fork a page living in exactly one other source.
+ * Refuses an unsourced put that would fork a page living in exactly one other source (local), or a private page the
+ * caller can read there (remote, `privateForkSource`).
  * `admitted` comes from the durable write path, after the write authority and the replay check, with whether the
- * target already has a row; without it (a dry run, which has no admission) a slug-restricted writer is left alone.
+ * target already has a row (for a remote caller: a live page); without it (a dry run, which has no admission) a slug-restricted writer is left alone.
  */
 export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, target: string, p: Record<string, unknown>,
   admitted?: { targetHasRow?: boolean; uploadCommit?: true; operation?: UnsourcedWriteOp }): Promise<void> {
+  if (ctx.remote !== false) {
+    // An upload names its source when it begins, where this ran; an edit or append of a missing page is refused by itself.
+    const creates = admitted?.operation === undefined || admitted.operation === 'put_page' || admitted.operation === 'capture';
+    if (!creates || admitted?.uploadCommit || !isUnsourcedPut(ctx, p) || typeof p.slug !== 'string') return;
+    const slug = normalizeSlug(p.slug), holder = await (await import('./private-fork.ts')).privateForkSource(ctx, target, slug, admitted?.targetHasRow);
+    if (holder) throw privateForkRefusal(holder.slug, holder.source, target);
+    return;
+  }
   if (!isUnsourcedLocalPut(ctx, p, admitted?.uploadCommit === true) || typeof p.slug !== 'string') return;
   let slug: string;
   try { slug = validateSlug(p.slug); } catch { return; } // the write path refuses a bad slug with its own message
@@ -190,9 +213,11 @@ export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, targe
 /**
  * The check a write makes before admission: a dry run and an engine with no persistence journal have no admission to
  * hold it, so they refuse here (and a put dry run previews the routing-flip notice, which a real put prints once it landed).
+ * A remote dry run stays free of database reads: it writes nothing, and the real call is checked at admission.
  */
 export async function guardUnsourcedPutEarly(ctx: OperationContext, target: string, p: Record<string, unknown>, operation: UnsourcedWriteOp = 'put_page'): Promise<void> {
   if (!ctx.dryRun && hasCapability(ctx.engine, 'persistence_journal')) return;
+  if (ctx.dryRun && ctx.remote !== false) return;
   await assertUnsourcedPutKeepsSource(ctx, target, p, { operation });
   if (ctx.dryRun && (operation === 'put_page' || operation === 'capture')) await noteSuppressedSourceFlip(ctx, target, p);
 }

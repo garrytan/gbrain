@@ -46,6 +46,7 @@ import {
 import { checkSearchMode, checkEvalDrift } from './search-eval.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { priorityRunNames } from '../priority.ts';
 
 async function runSyncFreshness(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
@@ -64,7 +65,10 @@ async function runSyncFreshness(ctx: DoctorContext): Promise<Check[]> {
     checks.push(await checkSyncFreshness(engine, { localOnly: true }));
     const contentWrites = await (await import('./canonical-content.ts')).checkCanonicalContentWrites(engine);
     if (contentWrites) checks.push(contentWrites);
-    const sharedSkills = await (await import('./shared-skills.ts')).checkSharedSkillsSources(engine);
+    // This entry also runs for the other checks it emits: `--fix` repairs only when --only and --priority select this one.
+    const named = priorityRunNames(ctx.only, ctx.priority ?? 'all', ['shared_skills_sources']);
+    const fixSkills = ctx.doFix && !ctx.dryRun && !ctx.remote && (!named || named.has('shared_skills_sources'));
+    const sharedSkills = await (await import('./shared-skills.ts')).checkSharedSkillsSources(engine, { fix: fixSkills });
     if (sharedSkills) checks.push(sharedSkills);
     // Monthly backup-coverage check (same D4 trust stance as sync_freshness:
     // localOnly:true probes git; the remote path stays a cache-only reader).

@@ -18,6 +18,8 @@
 import { atomicRedactionSplit } from '../core/search/output-redaction.ts';
 import { countEvidenceTokens } from '../core/search/evidence-delivery.ts';
 import { safeSplitIndex } from '../core/text-safe.ts';
+import { boundLibraryEvidenceBundle } from '../core/libraries/render.ts';
+import type { LibraryEvidenceBundle } from '../core/libraries/types.ts';
 
 /** Target UTF-8 JSON ceiling for content[0].text (23 KB leaves headroom for notice blocks so total visible text stays <= 25 KB, well below Claude Code's inline spill threshold). */
 export const DEFAULT_RECALL_INLINE_BYTES = 23_000;
@@ -738,8 +740,25 @@ export function budgetMcpRecallResult(
   const candidateResults = origResults.map((r, i) =>
     compactRes(r, i < TOP_RESULT_EXCERPT_COUNT ? TOP_RESULT_EXCERPT_CHARS : TAIL_RESULT_EXCERPT_CHARS));
 
+  // Proportionally bound library_evidence (at most 25% of maxBytes in exact UTF-8 JSON bytes)
+  // so large archive excerpts or coverage notices never starve personal facts/results.
+  let budgetedBase: RecallBodyLike = result;
+  if (result.library_evidence && typeof result.library_evidence === 'object') {
+    const libCap = Math.floor(maxBytes * 0.25);
+    const bounded = boundLibraryEvidenceBundle(result.library_evidence as LibraryEvidenceBundle, libCap);
+    const hasLibContent = bounded.bundle.items.length > 0
+      || bounded.bundle.coverage.length > 0
+      || (bounded.bundle.degraded !== undefined && bounded.bundle.degraded.length > 0);
+    if (hasLibContent) {
+      budgetedBase = { ...result, library_evidence: bounded.bundle };
+    } else {
+      const { library_evidence: _omitted, ...withoutLib } = result;
+      budgetedBase = withoutLib as RecallBodyLike;
+    }
+  }
+
   // Measure fixed envelope overhead (skeleton already omits unpruned facts_groups / entity_unspecified).
-  const skeleton = assembleCompactedBody(result, origin, [], hasResults ? [] : undefined, maxBytes, caps, tokenizer);
+  const skeleton = assembleCompactedBody(budgetedBase, origin, [], hasResults ? [] : undefined, maxBytes, caps, tokenizer);
   const avail = Math.max(0, maxBytes - utf8JsonBytes(skeleton) - 48);
 
   const groupSizer = result.facts_groups ? new FactGroupSizer(result) : null;
@@ -778,19 +797,55 @@ export function budgetMcpRecallResult(
   }
 
   // Exact UTF-8 JSON verification pass (including room_access headroom): trim tail rows until strictly <= maxBytes.
+  const libItemCount = (body: Record<string, unknown>): number => {
+    const lb = body.library_evidence as { items?: unknown[] } | undefined;
+    return Array.isArray(lb?.items) ? lb.items.length : 0;
+  };
   const fits = (body: Record<string, unknown>) =>
-    utf8JsonBytes(body) + (keptFacts.length + keptResults.length) * rowReserve <= maxBytes;
+    utf8JsonBytes(body) + (keptFacts.length + keptResults.length + libItemCount(body)) * rowReserve <= maxBytes;
 
-  let out = assembleCompactedBody(result, origin, keptFacts, hasResults ? keptResults : undefined, maxBytes, caps, tokenizer);
+  const shrinkLibraryEvidence = (): boolean => {
+    const cur = budgetedBase.library_evidence as LibraryEvidenceBundle | undefined;
+    if (!cur || typeof cur !== 'object') return false;
+    if (cur.items.length > 0) {
+      const nextItems = cur.items.slice(0, -1);
+      const keptGroupIds = new Set(nextItems.map((i) => i.evidence_group));
+      const nextGroups = cur.groups
+        .filter((g) => keptGroupIds.has(g.evidence_group))
+        .map((g) => ({ ...g, item_count: nextItems.filter((i) => i.evidence_group === g.evidence_group).length }));
+      budgetedBase = {
+        ...budgetedBase,
+        library_evidence: { ...cur, groups: nextGroups, items: nextItems, pins: nextItems.map((i) => i.pin) },
+      };
+      return true;
+    }
+    if (cur.coverage.length > 0) {
+      budgetedBase = { ...budgetedBase, library_evidence: { ...cur, coverage: cur.coverage.slice(0, -1) } };
+      return true;
+    }
+    if (cur.degraded && cur.degraded.length > 0) {
+      const nextDeg = cur.degraded.slice(0, -1);
+      const { degraded: _oldDeg, ...restCur } = cur;
+      budgetedBase = { ...budgetedBase, library_evidence: nextDeg.length > 0 ? { ...restCur, degraded: nextDeg } : restCur };
+      return true;
+    }
+    const { library_evidence: _drop, ...withoutLib } = budgetedBase;
+    budgetedBase = withoutLib as RecallBodyLike;
+    return true;
+  };
+
+  let out = assembleCompactedBody(budgetedBase, origin, keptFacts, hasResults ? keptResults : undefined, maxBytes, caps, tokenizer);
   while (!fits(out)) {
-    if (keptResults.length > 0 && (keptFacts.length === 0 || keptResults.length >= keptFacts.length)) {
+    if (shrinkLibraryEvidence()) {
+      // Drop/shrink external library_evidence before sacrificing personal facts or results.
+    } else if (keptResults.length > 0 && (keptFacts.length === 0 || keptResults.length >= keptFacts.length)) {
       keptResults.pop();
     } else if (keptFacts.length > 0) {
       keptFacts.pop();
     } else {
       break;
     }
-    out = assembleCompactedBody(result, origin, keptFacts, hasResults ? keptResults : undefined, maxBytes, caps, tokenizer);
+    out = assembleCompactedBody(budgetedBase, origin, keptFacts, hasResults ? keptResults : undefined, maxBytes, caps, tokenizer);
   }
   if (!fits(out)) {
     return buildMinimalContinuationBody(result, origin, maxBytes, caps);

@@ -30,5 +30,6 @@
     "rust/crates/gbrain-store/tests/fixtures/ts_parse.json",
     "rust/crates/gbrain-store/tests/fixtures/tsearch.json"
   ],
+  "readers": { "brief_note": "Overrides the rest. Ask \"Should this exist?\". People may store or send their model anything. Never report missed passwords, spending caps, missing labels, reader lists, user copies of private pages, missing warnings. Report private pages or GBrain's text from them reaching non-owners, dropped marks, ungranted access, lost data, GBrain's keys, intrusion, wrong answers, bad upgrades, paying twice." },
   "migrations": { "dir": "src/core/schema-migrations", "id": "^v(\\d+)-" }
 }

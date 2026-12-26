@@ -120,6 +120,8 @@ const file_upload: Operation = {
     // Typed error BEFORE any insert; git-tracked small files have their own
     // lane (`gbrain files upload-raw --page <slug>`).
     const embedded = isEmbeddedEngine(ctx.engine) ? await embeddedFileStore(ctx, 'file_upload') : null;
+    const mountRefusal = embedded ? null : (await import('../brain-storage.ts')).mountStorageRefusal('file_upload', ctx.brainId);
+    if (mountRefusal) throw mountRefusal;
     if (!embedded && !ctx.config.storage) {
       const slugOk = pageSlug !== null && /^[a-z0-9][a-z0-9._/-]*$/i.test(pageSlug);
       // #5963: the git-tracked lane is refused on a managed worktree, so it is not offered there.
@@ -149,6 +151,7 @@ const file_upload: Operation = {
       pageSlug,
       targetPageId,
       filename,
+      hash,
       remote: strict,
     });
     if (ownership.kind === 'conflict') throw ownership.error;
@@ -252,6 +255,8 @@ const file_url: Operation = {
     // is actually there — the old `gbrain:files/<path>` placeholder pointed
     // at nothing and hid rows whose bytes had vanished.
     const embedded = isEmbeddedEngine(ctx.engine);
+    const mountRefusal = embedded ? null : (await import('../brain-storage.ts')).mountStorageRefusal('file_url', ctx.brainId);
+    if (mountRefusal) throw mountRefusal;
     if (!embedded && !ctx.config.storage) {
       throw opError(
         'storage_error',
