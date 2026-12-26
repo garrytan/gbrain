@@ -10,7 +10,7 @@
  */
 import { afterAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
@@ -129,6 +129,31 @@ test('pglite: gbrain backup restore leaves a page whose purge was taken back, wi
     await withoutOriginal(fb.home, () => restore('without'));
   });
   expect(out).toEqual(['with', 'without'].map(name => ({ name, pages: [PLAN], state: 'complete', record: undefined, closed: undefined })));
+}, 300_000);
+
+test('pglite: a record that lost a purge stays incomplete beside an older copy of the original database, also when its other purges were taken back', async () => {
+  const SOURCE = 'notes', GONE = 'notes/gone', LAST = 'notes/last';
+  let out: unknown;
+  await withFileBeliefBrain(SOURCE, async fb => {
+    await fb.open(async b => { for (const slug of [PLAN, GONE, LAST]) await b.put(slug, `---\ntype: note\ntitle: ${slug}\n---\nText of ${slug}.\n`); });
+    const archive = join(fb.home, 'a.gbrain-backup'), database = join(fb.home, '.gbrain', 'brain.pglite'), older = join(fb.home, 'older.pglite');
+    await createPgliteBackup({ root: fb.home, output: archive });
+    cpSync(database, older, { recursive: true });
+    await fb.open(async b => {
+      const op = (name: string, params: Record<string, unknown>) => operations.find(o => o.name === name)!.handler(b.ctx, params) as Promise<Outcome>;
+      for (const slug of [PLAN, GONE, LAST]) {
+        await op('delete_page', { slug, purge: true, expected_revision: (await op('get_page', { slug })).revision, request_id: randomUUID() });
+        if (slug !== GONE) await op('unpurge_page', { slug, source_id: SOURCE });
+      }
+    });
+    const path = join(fb.home, '.gbrain', 'purge-events.jsonl'), lines = readFileSync(path, 'utf8').trimEnd().split('\n'), lost = lines.map(l => JSON.parse(l)).find(l => l.slug === GONE).request;
+    writeFileSync(path, `${lines.filter(l => !l.includes(lost)).join('\n')}\n`);
+    rmSync(database, { recursive: true });
+    cpSync(older, database, { recursive: true });
+    const { purge_replay: replay } = await restorePgliteBackup({ archive, into: join(fb.home, 'restored') });
+    out = { record: replay.record?.state, gap: replay.record?.gap, closed: replay.closed_sources?.includes(SOURCE) };
+  });
+  expect(out).toEqual({ record: 'incomplete', gap: true, closed: true });
 }, 300_000);
 
 test('a taken-back purge: the marker still counts it, a Rust restore no longer refuses over it', async () => {
