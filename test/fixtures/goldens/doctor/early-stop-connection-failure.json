@@ -192,6 +192,14 @@
           "session_end": "extract",
           "writeback": "retire"
         },
+        "corpus_backlog": {
+          "held": 0,
+          "oldest_pending_days": null,
+          "past_retention": 0,
+          "pending": 0,
+          "retention_days": 30,
+          "source_missing": 0
+        },
         "corpus_source_holds": {
           "legacy_unstamped": 0,
           "sessions": 0,

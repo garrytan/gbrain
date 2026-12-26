@@ -35,11 +35,16 @@ export async function edgeValidityStats(engine: BrainEngine, sourceIds?: readonl
   if (!t?.lr) return null;
   const scope = sourceIds?.length ? [...sourceIds] : null;
   const byStatus = await engine.executeRaw<{ status: string; n: number }>(
-    `SELECT CASE WHEN semantics = 'event' THEN 'event' WHEN disputed THEN 'disputed' ELSE status_now END AS status, COUNT(*)::int AS n
-       FROM link_relationships WHERE scope = 'all' AND ($1::text[] IS NULL OR source_id = ANY($1::text[])) GROUP BY 1`, [scope]);
+    `SELECT CASE WHEN lr.semantics = 'event' THEN 'event' WHEN lr.disputed THEN 'disputed' ELSE lr.status_now END AS status, COUNT(*)::int AS n
+       FROM link_relationships lr
+       JOIN pages f ON f.id = lr.from_page_id AND f.deleted_at IS NULL
+       JOIN pages t ON t.id = lr.to_page_id AND t.deleted_at IS NULL
+      WHERE lr.scope = 'all' AND ($1::text[] IS NULL OR lr.source_id = ANY($1::text[])) GROUP BY 1`, [scope]);
   const stale = await engine.executeRaw<{ slug: string; target: string; link_type: string; ended: string | null }>(
     `SELECT f.slug, t.slug AS target, lr.link_type, lr.last_end::text AS ended
-       FROM link_relationships lr JOIN pages f ON f.id = lr.from_page_id JOIN pages t ON t.id = lr.to_page_id
+       FROM link_relationships lr
+       JOIN pages f ON f.id = lr.from_page_id AND f.deleted_at IS NULL
+       JOIN pages t ON t.id = lr.to_page_id AND t.deleted_at IS NULL
       WHERE lr.scope = 'all' AND lr.semantics = 'state' AND lr.last_end IS NOT NULL AND lr.undated_present > 0
         AND NOT (lr.valid_ranges @> (now() AT TIME ZONE 'UTC')::date)
         AND ($1::text[] IS NULL OR lr.source_id = ANY($1::text[]))

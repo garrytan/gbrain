@@ -156,7 +156,7 @@ const COPIED: { module: string; start: string; origin: string }[] = [
   { module: 'takes', start: 'SELECT k.row_num FROM takes k', origin: 'persistence/canonical-projections.ts' },
   { module: 'takes', start: 'DELETE FROM takes WHERE page_id=$1 AND row_num=ANY', origin: 'persistence/canonical-projections.ts' },
   { module: 'timeline', start: 'DELETE FROM timeline_entries t USING jsonb_to_recordset', origin: 'persistence/canonical-projections.ts' },
-  { module: 'timeline', start: 'UPDATE timeline_entries t SET detail=r.next', origin: 'persistence/canonical-projections.ts' },
+  { module: 'timeline', start: 'UPDATE timeline_entries t SET detail=r.next', origin: 'engine-sql/timeline.ts' },
 ];
 
 /** The literal (template or quoted string) in `src` that begins right after a quote at `start`, or null. */

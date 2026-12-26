@@ -25,6 +25,7 @@
  * row that no longer reads back refuse at preparation the same way.
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
@@ -36,6 +37,7 @@ import { withTrustPromotion } from '../persistence/context.ts';
 import { digest } from '../persistence/digest.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { prepareFenceFactAppend } from '../facts/fence-fact-append.ts';
+import { CONNECTOR_PAGE_FACT_NOTE } from '../facts/connector-pages.ts';
 import { assertFactNotWithdrawn } from '../facts/single-prepare.ts';
 import { FENCE_SOURCE_DEFAULT } from '../facts/extract-from-fence.ts';
 import { isHoldingSlug, parseFactsFenceFor, UNATTRIBUTED_MEMORY_SLUG, type ParsedFact } from '../facts-fence.ts';
@@ -169,7 +171,8 @@ export async function submitTrustRelease(engine: BrainEngine, holdId: number, by
     throw opError('page_not_found', `The page h${hold.id} would be released into (${ref}) is deleted; nothing was changed and the fact stays held.`,
       `Restore the page first (gbrain restore ${target.slug}), or drop the hold with gbrain trust drop h${hold.id}.`);
   }
-  if (snapshot && !(await engine.readPageSnapshot(target.slug, { sourceId: hold.source_id, excludePrivate: true }))) {
+  const { slug } = target;
+  if (snapshot && !(await withEngineScope(engine, () => engine.readPageSnapshot(slug, { sourceId: hold.source_id, excludePrivate: true })))) {
     throw opError('page_not_found', `The page h${hold.id} would be released into (${ref}) is private; nothing was changed and the fact stays held.`,
       `Drop the hold with gbrain trust drop h${hold.id} and remember the fact on the page yourself if it belongs there.`);
   }
@@ -267,14 +270,15 @@ export async function prepareTrustReleaseMutation(engine: BrainEngine, row: Writ
   };
   const page = append.prepared;
   return {
-    ...(page ?? {}), observedRevision: snapshot?.revision ?? null,
+    ...(page ?? {}), observedRevision: snapshot?.revision ?? null, ...(append.rowNum === null ? { databaseOnlyReason: 'connector_page' as const } : {}),
     trust: { tier: 'user_confirmed', origin: { channel: 'trust_release', ...(hold.request_id ? { request_id: hold.request_id } : {}),
       ...(indexed ? { fields_previewed: true as const } : {}) } },
     validate: async tx => { await lockHold(tx); await assertFactNotWithdrawn(tx, row.source_id, claim); await page?.validate?.(tx); },
     apply: tx => withTrustPromotion(tx, 'user_confirmed', async () => {
       if (!(await releaseWriteGateHold(tx, intent.hold_id, intent.by))) throw decidedMeanwhile(intent.hold_id);
       const { id, pageReceipt } = await append.apply(tx);
-      return { ...pageReceipt, ...append.fencesNormalized, status: 'released', hold_ref: `h${intent.hold_id}`, fact_id: id, row_num: append.rowNum, slug: row.slug };
+      return { ...pageReceipt, ...append.fencesNormalized, status: 'released', hold_ref: `h${intent.hold_id}`, fact_id: id, row_num: append.rowNum, slug: row.slug,
+        ...(append.rowNum === null ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : {}) };
     }),
   } as PreparedMutation;
 }

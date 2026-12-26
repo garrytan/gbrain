@@ -13,6 +13,7 @@ import { contentChunkDate } from '../search/chunk-header.ts';
 import { fenceTranscriptText, quoteFacts, quoteSearchRows } from '../search/transcript-quote.ts';
 import { randomUUID } from 'node:crypto';
 import { readHolders } from './context.ts';
+import { parseJsonStringArray } from '../op-flag-tokens.ts';
 import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 /**
  * Hot-memory (facts) operation cluster — pure move from operations.ts
@@ -64,10 +65,11 @@ import { withDecideContested, type ContestedLookup } from '../facts/contested-cl
 import type { TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { parseSinceParam } from '../facts/since-parse.ts';
+import type { DateBounds } from '../search/date-bounds.ts';
 import { callerSessionKey } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
-import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
+import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, recallPeriod, requirePagesForUntil, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
 
 // ============================================================
 // v0.31 — Hot memory ops: extract_facts / recall / forget_fact
@@ -310,16 +312,17 @@ const recall: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: { retrieval: { localVerbatim: ['facts'] } },
-  description: 'Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.',
+  description: 'Facts by entity, since or session_id; `query` also searches pages; for a period: since + until. Remote: world facts only. Card: entity; reasoning: synthesize.',
   params: {
     entity: { type: 'string', description: 'Entity slug.' },
-    question: { type: 'string', description: 'Rank facts and search pages (prose).' },
+    question: { type: 'string', description: 'As query, in prose.' },
     query: { type: 'string', description: 'Search pages and rank facts.' },
     budget_tokens: { type: 'number', description: 'Token budget (facts first).' },
     budget_policy: { type: 'string', enum: ['facts_first', 'query_first'], description: 'Default facts_first.', fullSurfaceOnly: true },
     source_id: { type: 'string', description: 'One source.' },
     source_ids: { ...SOURCE_IDS_PARAM, fullSurfaceOnly: true },
-    since: { type: 'string', description: 'ISO 8601 or "8 hours ago".' },
+    since: { type: 'string', description: 'ISO 8601 or 8 hours ago.' },
+    until: { type: 'string', description: 'Period end; its pages come first.' },
     include_undated: { type: 'boolean', description: 'With since: also facts with no event date saved inside the window.', fullSurfaceOnly: true },
     session_id: { type: 'string', description: "This session's facts." },
     include_expired: { type: 'boolean', description: 'Also expired; question ranks them.', fullSurfaceOnly: true },
@@ -421,14 +424,15 @@ const recall: Operation = {
     // rejected instead of silently widening the window: a caller that asked
     // for "facts since T" must never receive every fact (or none) because
     // T was malformed.
-    const since = p.since !== undefined ? parseSinceParam(p.since) : null;
-    if (p.since !== undefined && !since) {
+    const sinceDate = p.since !== undefined ? parseSinceParam(p.since) : null;
+    if (p.since !== undefined && !sinceDate) {
       throw verbError(
         'invalid_params',
         `since is not a parseable timestamp or duration: "${String(p.since).slice(0, 60)}"`,
         'Pass an ISO 8601 datetime (e.g. "2026-08-11T00:00:00Z"), Unix epoch millis, a duration such as "8 hours ago" / "2d", or a relative phrase such as "6 weeks ago" / "last month".',
       );
     }
+    const { since, pageDates } = recallPeriod(sinceDate, p.until);
     const entityParam = typeof p.entity === 'string' && p.entity.length > 0 ? (p.entity as string) : null;
     const sessionParam = typeof p.session_id === 'string' && p.session_id.length > 0 ? (p.session_id as string) : null;
     const queryText = typeof p.query === 'string' && p.query.trim().length > 0 ? p.query.trim() : null;
@@ -442,6 +446,7 @@ const recall: Operation = {
     const question = explicitQuestion ?? (queryOps && !entityParam && !sessionParam && !since && p.supersessions !== true && !lacksRawSql(ctx.engine)
       ? queryOps.cleanQuery.slice(0, QUESTION_MAX_CHARS) : null);
     const pageQuery = queryText ?? (explicitQuestion && noFactSelector ? explicitQuestion : null);
+    requirePagesForUntil(p, pageQuery !== null);
     let ranking: QuestionRecall | null = null;
     // Shared per-source opts for the fact-list arms (visibility, grep and the
     // audit exclusion all filter at the ENGINE level, before each source's
@@ -476,9 +481,9 @@ const recall: Operation = {
       // exactly like the since-only arm: "what happened to this entity (or
       // in this session) since T" is a question about when the underlying
       // events occurred, not about when a batch extraction wrote the rows.
-      const { resolveEntitySlug } = await import('../entities/resolve.ts');
+      const { resolveEntityForCaller } = await import('../entities/resolve.ts');
       const resolvedLists = await Promise.all(factSources.map(async (src) => {
-        const entitySlug = entityParam ? ((await resolveEntitySlug(ctx.engine, src, entityParam, { excludePrivate })) ?? entityParam) : undefined;
+        const entitySlug = entityParam ? ((await resolveEntityForCaller(ctx.engine, src, entityParam, { excludePrivate }))?.slug ?? entityParam) : undefined;
         const rows = await readEntityFacts(ctx, src, entitySlug, entityParam, MAX_SEARCH_LIMIT,
           s => ctx.engine.listFactsSince(src, since, { ...listOpts, eventTime: true, includeUndated: p.include_undated === true, entitySlug: s, sessionId: sessionParam ?? undefined }));
         return { slug: entitySlug, rows };
@@ -486,9 +491,9 @@ const recall: Operation = {
       ({ ambiguousEntity, mergedSources } = await namesakesOrMerge(ctx, entityParam ? await unlinkedNamesakes(ctx.engine, resolvedLists.map(l => l.rows.map(r => ({ ...r, entity_slug: l.slug ?? r.entity_slug })))) : null));
       rows = ambiguousEntity ? [] : mergeNewest(resolvedLists.map(l => l.rows), byEventTime);
     } else if (entityParam) {
-      const { resolveEntitySlug } = await import('../entities/resolve.ts');
+      const { resolveEntityForCaller } = await import('../entities/resolve.ts');
       const resolvedLists = await Promise.all(factSources.map(async (src) => {
-        const slug = (await resolveEntitySlug(ctx.engine, src, entityParam, { excludePrivate })) ?? entityParam;
+        const slug = (await resolveEntityForCaller(ctx.engine, src, entityParam, { excludePrivate }))?.slug ?? entityParam;
         return { slug, rows: await readEntityFacts(ctx, src, slug, entityParam, MAX_SEARCH_LIMIT, s => ctx.engine.listFactsByEntity(src, s!, { ...listOpts, sessionId: sessionParam ?? undefined })) };
       }));
       ({ ambiguousEntity, mergedSources } = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, resolvedLists.map(l => l.rows.map(r => ({ ...r, entity_slug: l.slug }))))));
@@ -564,7 +569,7 @@ const recall: Operation = {
       // #3242 parity (#4707): widen unqualified callers across federated sources; #4352: enforce private visibility.
       const searchScope = { ...scope, ...(eligibility.floor ? { minTrust: eligibility.floor } : {}), ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) };
       const pageCleanQuery = queryOps?.cleanQuery ?? pageQuery;
-      ({ rows: searchResults, keywordOnly: searchDegraded, searched: pageSearchCounted } = await recallPageRows(ctx, pageQuery, limit, excludePrivate, searchScope, rankCutOpts, queryOps));
+      ({ rows: searchResults, keywordOnly: searchDegraded, searched: pageSearchCounted } = await recallPageRows(ctx, pageQuery, limit, excludePrivate, searchScope, rankCutOpts, pageDates, queryOps));
       bumpLastRetrievedAt(ctx.engine, searchResults.map(r => r.page_id));
       const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, queryText, budgetTokens, rows);
       if (applied) {
@@ -708,10 +713,9 @@ const AMBIGUOUS_ENTITY_SUGGESTION = 'These are different entities in different s
 
 const ENTITIES_ANY_OF: ParamDef[] = [{ type: 'array', items: { type: 'string' } }, { type: 'string' }];
 function parseEntityList(v: unknown, op = 'context_pack'): string[] {
-  if (v === undefined || v === null) return [];
-  if (typeof v === 'string') return v.split(',').map((s) => s.trim()).filter(Boolean);
-  if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return v.map((x) => x.trim()).filter(Boolean);
-  throw verbError('invalid_params', `${op}: entities must be an array of strings or a comma-separated string.`, 'Pass entities as a string array or comma-separated string.');
+  const list = typeof v === 'string' ? parseJsonStringArray(v) ?? v.split(',') : v ?? [];
+  if (Array.isArray(list) && list.every((x) => typeof x === 'string')) return list.map((x) => x.trim()).filter(Boolean);
+  throw verbError('invalid_params', `${op}: entities must be an array of strings or a comma-separated string.`, 'Pass entities as a string array, e.g. ["people/alice-example", "companies/acme-example"], or as "people/alice-example, companies/acme-example".');
 }
 
 // #4761: price the RENDERED line (+ newline), never raw fields; packToBudget treats <= 0 as uncapped, so drop explicitly.
@@ -1481,23 +1485,25 @@ async function recallKeywordOnlyReason(ctx: OperationContext): Promise<string | 
 async function recallPageRows(
   ctx: OperationContext, queryText: string, limit: number, excludePrivate: boolean,
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean }, rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'>,
-  operators?: ParsedQueryOperators,
+  dates: DateBounds, operators?: ParsedQueryOperators,
 ): Promise<{ rows: SearchResult[]; keywordOnly?: string; searched: boolean }> {
   const keywordOnly = await recallKeywordOnlyReason(ctx);
   const stages: DegradedStageEntry[] = [];
   const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
   const takesHoldersAllowList = readHolders(ctx);
-  let rows = searched
+  const search = async (bounds: DateBounds) => searched
     ? await hybridSearchCached(ctx.engine, queryText, {
       ...(operators ? {} : LITERAL_QUERY_OPERATORS),
       limit, expansion: false, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
-      takesHoldersAllowList, ...searchScope, ...rankCutOpts,
+      takesHoldersAllowList, ...searchScope, ...bounds, ...rankCutOpts,
       onMeta: m => { stages.push(...(m.degraded ?? [])); if (m.cache?.status === 'hit') markSearchOutcomeCacheHit(); },
     })
-    : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
+    : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, { ...searchScope, ...bounds }, stages, operators, takesHoldersAllowList);
+  let rows = await search({});
   if (searched && rows.some(r => r.superseded && r.superseded_by)) {
     rows = await (await import('./recall-collapse.ts')).promoteRecallSuperseders(ctx, rows, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
   }
+  if (dates.beforeDate) rows = (await import('./recall-collapse.ts')).periodFirst(await search(dates), rows, limit);
   const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
   if (stages.length) recordSearchOutcomeRetrievalMeta({ degraded: stages }); if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
   return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };

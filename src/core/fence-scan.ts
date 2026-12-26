@@ -302,6 +302,13 @@ export function stepCodeFence(line: string, open: string | null): { open: string
 }
 
 function pushInlineCodeRanges(s: string, start: number, end: number, out: Array<[number, number]>): void {
+  /** Start of the last run of each length on the line. */
+  const lastRun = new Map<number, number>();
+  for (let at = s.indexOf('`', start); at !== -1 && at < end; at = s.indexOf('`', at)) {
+    const from = at;
+    while (at < end && s[at] === '`') at++;
+    lastRun.set(at - from, from);
+  }
   let k = start;
   while (k < end) {
     k = s.indexOf('`', k);
@@ -311,7 +318,7 @@ function pushInlineCodeRanges(s: string, start: number, end: number, out: Array<
     const len = run - k;
     let escaped = 0;
     for (let b = k - 1; b >= start && s[b] === '\\'; b--) escaped++;
-    if (escaped % 2 === 1) { k = run; continue; }
+    if (escaped % 2 === 1 || lastRun.get(len)! < run) { k = run; continue; }
     let close = -1;
     for (let c = run; c < end;) {
       c = s.indexOf('`', c);

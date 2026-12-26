@@ -214,7 +214,7 @@ export type FactsBackstopResult =
       mode: 'queue';
       enqueued: boolean;
       queueDepth: number;
-      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | `eligibility_failed:${string}`;
+      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | 'superseded' | `eligibility_failed:${string}`;
     }
   | {
       mode: 'inline';
@@ -499,6 +499,8 @@ export async function runFactsBackstop(
           const { isSegmentedPage } = await import('../page-body/page-shape.ts');
           const seg = isSegmentedPage(pageRow.page);
           const liveCompiledTruth = seg ? null : pageRow.page.compiled_truth;
+          // #13122: a sync read this text from the stored page. Whoever stored another since decides whether that one is read.
+          if (ctx.durable && liveCompiledTruth !== null && computeExtractableContentHash(liveCompiledTruth) !== computeExtractableContentHash(parsedPage.compiled_truth)) return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'superseded' };
           if (liveCompiledTruth !== null) liveBodyForHash = liveCompiledTruth;
           offered = offeredText(liveCompiledTruth === null ? { bodyGeneration: pageRow.bodyGeneration } : { extractableHash: computeExtractableContentHash(liveCompiledTruth) });
           const marked = await markFactsPending(ctx.engine, {
@@ -603,6 +605,7 @@ export async function runFactsBackstop(
       remote: ctx.remote === true,
       sessionId: ctx.sessionId ?? null,
       policyHash: queuePolicyHash,
+      storedText: ctx.durable ? queuedExtractableHash : null,
     });
     if (pendingRes.skipReason) {
       return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: pendingRes.skipReason };
@@ -619,6 +622,8 @@ export async function runFactsBackstop(
     // The extraction outlives the sync that queued it, so it must not inherit that sync's checkout lock.
     const enqueued = outsideSourceFilesystem(() => queue.enqueue(async (signal) => {
       try {
+        // It can wait behind other work: the switch, and who may read the page, are read again when it starts.
+        if (!await isFactsExtractionEnabled(ctx.engine)) return;
         await runInProcessQueuedExtractionWithCoverage(ctx.engine, {
           unmanaged: pendingRes.unmanaged,
           slug: parsedPage.slug,
@@ -631,7 +636,8 @@ export async function runFactsBackstop(
           matchesSnapshot: (snap) => queuedExtractableHash === null
             ? isSegmentedPage(snap.page)
             : (!isSegmentedPage(snap.page) && computeExtractableContentHash(snap.page.compiled_truth) === queuedExtractableHash),
-          execute: (hooks) => runPipeline(parsedPage, { ...ctx, ...hooks }, signal),
+          execute: async (hooks, live) => runPipeline(live ? { ...parsedPage, frontmatter: live.frontmatter ?? {} } : parsedPage, { ...ctx, ...hooks,
+            ...(live && await tightenToStoredPage(ctx.engine, ctx.sourceId, 'world', live) === 'private' ? { visibility: 'private' as const } : {}) }, signal),
         });
       } catch (err) {
         const { writeFactsAbsorbFailure } = await import('./absorb-log.ts');
@@ -1133,6 +1139,9 @@ function resolveNotabilityAdmission(filter: FactsBackstopCtx['notabilityFilter']
   return undefined;
 }
 
+/** The page exists and only its text was left alone, so a fact saved in the database only keeps naming it. */
+const keepsPageName = ({ databaseOnlyReason }: { databaseOnlyReason?: string }) => databaseOnlyReason === 'file_database_drift' || databaseOnlyReason === 'connector_page';
+
 async function runPipelineBodyInner(
   input: PipelineInput,
   ctx: FactsBackstopCtx,
@@ -1465,7 +1474,7 @@ async function runPipelineBodyInner(
         const newFact: NewFact = {
           fact: f.fact,
           kind: f.kind,
-          entity_slug: f.entity_inferred && result.databaseOnlyReason !== 'file_database_drift' ? null : slug,
+          entity_slug: f.entity_inferred && !keepsPageName(result) ? null : slug,
           visibility,
           notability: f.notability,
           source: f.source,
@@ -1475,7 +1484,7 @@ async function runPipelineBodyInner(
           embedding_model: f.embedding_model ?? null, attributed_to: f.attributed_to ?? null,
           // #4206: caller event-time fallback + provenance context.
           valid_from: factEventTime(f, ctx),
-          context: withSpeakerNote(ctx.speaker, result.databaseOnlyReason === 'file_database_drift' ? annotateUnverifiedResolution(ctx.sourceSlug ?? input.pageSlug ?? null, groupResolutionSource, f.entity_inferred) : ctx.sourceSlug ?? input.pageSlug ?? null),
+          context: withSpeakerNote(ctx.speaker, keepsPageName(result) ? annotateUnverifiedResolution(ctx.sourceSlug ?? input.pageSlug ?? null, groupResolutionSource, f.entity_inferred) : ctx.sourceSlug ?? input.pageSlug ?? null),
         };
         await insertDerivedFact(newFact, binding.originalSubjects.get(f)); // DB-only fallback when the fence lane declined the write (write_through opt-out race / localPath echo)
       }

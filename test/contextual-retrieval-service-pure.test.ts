@@ -568,6 +568,8 @@ function makeServiceEngine(chunks: ChunkInput[]) {
       throw new Error('Embedding must not replace canonical chunks');
     },
     async updatePageContextualRetrievalState() {},
+    async readSegmentDerivations() { return []; },
+    async retireSegmentDerivations() { return 0; },
   });
   return { engine, embeddedChunks };
 }

@@ -10,6 +10,7 @@
  */
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { rowToSearchResult } from '../utils.ts';
+import { buildTitlePrefixProbe, titlePrefixes } from '../search/keyword-title-prefix.ts';
 import { buildKeywordCountStatement, buildKeywordHandlePagesStatement, buildKeywordPagesStatement, type KeywordChunkFtsDialect, type KeywordPageWindow } from '../search/keyword-statement.ts';
 import type { ScopedRead } from './brands.ts';
 import type { ScopedReadRunner } from './cjk-search.ts';
@@ -20,6 +21,9 @@ import type { ScopedReadRunner } from './cjk-search.ts';
  * its sort spilled to disk); PGLite has neither.
  * `chunkFts` probes Postgres `chunk_fts` readiness inside the bounded transaction (matching `titles.ts`
  * `chunkManifest` so no statement ever runs before `statement_timeout` is bound); PGLite leaves it unset.
+ * `titleProbe` (PGLite, #7338): first ask whether any title starts with the query. Planning the title arm's second
+ * copy of the page filters takes longer than the search, and every other statement waits for it on PGLite's one
+ * connection. Postgres leaves it unset: there the extra round trip can cost more than it saves.
  */
 export interface KeywordPagesDialect {
   statementTimeout?: string;
@@ -27,6 +31,17 @@ export interface KeywordPagesDialect {
   preferIndex?: boolean;
   chunkFts?: (exec: ScopedRead) => Promise<KeywordChunkFtsDialect | undefined>;
   peekChunkFts?: KeywordChunkFtsDialect;
+  titleProbe?: boolean;
+}
+
+/** `opts` without the title arm when no page title starts with `query`: that arm would add no row. */
+async function withoutIdleTitleArm(scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, dialect: KeywordPagesDialect): Promise<SearchOpts | undefined> {
+  if (!dialect.titleProbe || !opts?.titlePrefix) return opts;
+  const prefixes = titlePrefixes(query);
+  if (!prefixes) return opts;
+  const probe = buildTitlePrefixProbe(prefixes);
+  const { rows } = await scoped(exec => exec.unsafe<{ hit: boolean }>(probe.sql, probe.params));
+  return rows[0]?.hit ? opts : { ...opts, titlePrefix: false };
 }
 
 function parseTimeoutMs(raw: string): number {
@@ -57,6 +72,7 @@ async function runWithSeqscanAdjustment<T>(
 export async function countKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, dialect: KeywordPagesDialect & { timeoutMs?: number },
 ): Promise<number> {
+  opts = await withoutIdleTitleArm(scoped, query, opts, dialect);
   const initial = buildKeywordCountStatement(query, opts, dialect.peekChunkFts);
   if (!initial) return 0;
   // A caller's bound (the wait left for a count) only shortens the configured keyword statement timeout, never lengthens it.
@@ -85,7 +101,8 @@ export async function countKeywordPages(
 export async function searchKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, page: KeywordPageWindow, dialect: KeywordPagesDialect,
 ): Promise<SearchResult[]> {
-  return readPages(scoped, cf => buildKeywordPagesStatement(query, opts, page, cf), dialect);
+  const read = await withoutIdleTitleArm(scoped, query, opts, dialect);
+  return readPages(scoped, cf => buildKeywordPagesStatement(query, read, page, cf), dialect);
 }
 
 /** GBRA-108: the pages the query's slug handles name (search/keyword-handles.ts), best chunk each; the keyword arm's rows for them. */

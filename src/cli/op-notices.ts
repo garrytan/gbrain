@@ -12,10 +12,11 @@
  * until the count worsens or a new source or kind appears.
  */
 import { createHash } from 'node:crypto';
-import { cliRenderContext, renderAction, renderNotice, type Action, type Notice, type RenderedAction, type RenderedNotice } from '../core/agent-output.ts';
+import { writeSync } from 'node:fs';
+import { cliRenderContext, inertText, MAX_USER_MESSAGE, relayMessage, renderAction, renderNotice, type Action, type Notice, type RenderedAction, type RenderedNotice } from '../core/agent-output.ts';
 import { renderCliNotices } from '../core/agent-markers.ts';
 import { isHumanStderr } from '../core/interaction.ts';
-import { admitAcrossCliCalls, processNoticeLedger, mutedNoticeCodes } from '../core/notice-ledger.ts';
+import { admitAcrossCliCalls, processNoticeLedger, mutedNoticeCodes, noticeMuted } from '../core/notice-ledger.ts';
 import { takeChatFallbackHopNotices } from '../core/ai/fallback-hop-queue.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { loadConfig } from '../core/config.ts';
@@ -23,6 +24,11 @@ import { isPendingProjectionCappedZero, type RetrievalCoverage } from '../core/s
 import { degradedStampFor, degradedStampLine, type DegradedStamp } from '../core/degraded-stamp.ts';
 
 let pending: Notice[] = [];
+
+/** Test isolation: module-level pending notices outlive a test file otherwise. */
+export function __resetCliOpNoticesForTests(): void {
+  pending = [];
+}
 
 export function captureOpNotice(n: Notice): void {
   pending.push(n);
@@ -92,7 +98,9 @@ export function withDelegatedMeta(op: string, result: unknown, meta: Record<stri
 function shellFix(fix: RenderedAction): RenderedAction {
   const { mcp, ...rest } = fix;
   const verify = rest.verify?.argv?.length ? { argv: rest.verify.argv } : rest.verify;
-  return { ...rest, ...(mcp && !fix.argv?.length ? { mcp } : {}), ...(verify ? { verify } : {}), ...(fix.then ? { then: shellFix(fix.then) } : {}) };
+  const relay = mcp && !fix.argv?.length
+    ? { mcp, user_message: fix.user_message ?? relayMessage(mcp), ...(fix.actor === 'agent' ? { actor: 'user' as const } : {}), ...(fix.next === 'run' ? { next: 'tell_user_to_run' as const } : {}) } : {};
+  return { ...rest, ...relay, ...(verify ? { verify } : {}), ...(fix.then ? { then: shellFix(fix.then) } : {}) };
 }
 
 /** Adds notices the live serve already rendered to what this process renders: in a `--json` object's `notices`, else on stderr. */
@@ -107,12 +115,79 @@ export function withRenderedNotices(own: { result: unknown; stderr?: string }, n
   return stderr ? { result: own.result, stderr } : { result: own.result };
 }
 
+/** What a command has not printed yet is bounded. */
+const HOST_NOTICES_MAX = 100;
+let hostNotices: RenderedNotice[] = [];
+const seenHostNotices = new Set<string>();
+let exitFlushArmed = false;
+
+/** A notice another server rendered, for this shell; one this version cannot read keeps its code and reason, never failing the answer. */
+function hostNotice(raw: Record<string, unknown>): RenderedNotice | null {
+  if (typeof raw.code !== 'string') return null;
+  const { fix, next, ...rest } = raw;
+  // A host whose `_meta` was dropped sends text blocks, where the fix is one line of text.
+  const why = [typeof raw.why === 'string' ? raw.why : '', typeof fix === 'string' ? `Fix${typeof next === 'string' ? ` (${next})` : ''}: ${fix}` : ''].filter(Boolean).join(' ');
+  const plain = { code: inertText(raw.code, 80), kind: typeof raw.kind === 'string' ? raw.kind : 'info', why: inertText(why), contract_version: 1,
+    ...(typeof raw.user_message === 'string' ? { user_message: inertText(raw.user_message, MAX_USER_MESSAGE) } : {}) } as RenderedNotice;
+  try {
+    const full = { ...rest, ...plain, ...(fix && typeof fix === 'object' ? { fix: shellFix(fix as RenderedAction) } : {}) } as RenderedNotice;
+    for (const tty of [true, false]) renderCliNotices([full], { json: false, tty });
+    return full;
+  } catch {
+    return plain;
+  }
+}
+
+/**
+ * #13245: keeps the notices a server sent with a result until the command prints them (`takeHostNotices`), else until the
+ * process exits, when they go to stderr. The host already deduped them; this machine's mute list and exact repeats apply here.
+ */
+export function keepHostNotices(notices: unknown): void {
+  if (!Array.isArray(notices) || notices.length === 0) return;
+  const muted = mutedNoticeCodes();
+  for (const raw of notices) {
+    const notice = raw && typeof raw === 'object' ? hostNotice(raw as Record<string, unknown>) : null;
+    if (!notice || noticeMuted(notice, muted) || hostNotices.length >= HOST_NOTICES_MAX) continue;
+    const key = JSON.stringify(notice);
+    if (seenHostNotices.has(key)) continue;
+    seenHostNotices.add(key);
+    hostNotices.push(notice);
+  }
+  if (exitFlushArmed) return;
+  exitFlushArmed = true;
+  process.on('exit', printHostNotices);
+}
+
+/** Prints the kept notices on stderr now: at exit, and after each turn of a command that keeps running (`recall --watch`). */
+export function printHostNotices(): void {
+  const { stderr } = withRenderedNotices({ result: null }, takeHostNotices(), false);
+  try { if (stderr) writeSync(2, stderr); } catch { /* stderr is gone */ }
+}
+
+/** `emitNotice` for a command that runs the operation here and prints its own document: kept like a server's, so both routes say the same. */
+export function keepOpNotice(n: Notice): void {
+  keepHostNotices([renderNotice(n, cliRenderContext())]);
+}
+
+/** The notices `keepHostNotices` holds; the caller prints them. */
+export function takeHostNotices(): RenderedNotice[] {
+  const taken = hostNotices;
+  hostNotices = [];
+  return taken;
+}
+
+/** #13245: what a thin client prints for its host's answer: the degraded stamp, then every notice the host sent. */
+export function withRoutedNotices(op: string, result: unknown, meta: Record<string, unknown> | undefined, json: boolean): { result: unknown; stderr?: string } {
+  return withRenderedNotices(withRoutedDegradedStamp(op, result, meta, json), takeHostNotices(), json);
+}
+
 /**
  * #12387: a command that prints its own receipt (capture, append, takes, forget, call) puts the call's notices where the
- * shared op path does: from the live serve's answer (`meta`), else what `captureOpNotice` collected in this process.
+ * shared op path does: from the live serve's answer (`meta`), else what `captureOpNotice` collected in this process and
+ * what a thin client's host sent.
  */
 export function withCommandNotices(op: string, doc: unknown, json: boolean, meta?: Record<string, unknown>): { result: unknown; stderr?: string } {
-  return meta ? withDelegatedMeta(op, doc, meta, json) : applyCliOpNotices(doc, json, { op, retrieval: null });
+  return meta ? withDelegatedMeta(op, doc, meta, json) : withRenderedNotices(applyCliOpNotices(doc, json, { op, retrieval: null }), takeHostNotices(), json);
 }
 
 /**

@@ -26,6 +26,7 @@
  */
 
 import { BaseCyclePhase, effectivePhaseDeadlineMs, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { resolveOwnerHolders } from '../owner-holder.ts';
 import { isMissingSchemaObject } from '../utils.ts';
@@ -37,6 +38,7 @@ import { patternStatementTemplate, type PatternStatementSlots } from '../calibra
 // extras scorecards stored in calibration_profiles.domain_scorecards JSONB.
 import { aggregateDomainScorecards, type DomainScorecards } from '../calibration/domain-aggregators.ts';
 import { GBrainError } from '../types.ts';
+import { CALIBRATION_PROFILE_SWITCH } from '../paid-step-switch.ts';
 import type { OperationContext } from '../operations.ts';
 import type { BrainEngine, TakesScorecard } from '../engine.ts';
 import type { PhaseStatus, CyclePhase } from '../cycle.ts';
@@ -339,6 +341,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
   readonly name = 'calibration_profile' as CyclePhase;
   protected readonly budgetUsdKey = 'cycle.calibration_profile.budget_usd';
   protected readonly budgetUsdDefault = 0.5;
+  protected override readonly enabledKey = CALIBRATION_PROFILE_SWITCH;
 
   protected override mapErrorCode(err: unknown): string {
     if (err instanceof GBrainError) return err.problem;
@@ -489,6 +492,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
     try {
       result.active_bias_tags = await biasTagsGenerator(result.pattern_statements);
     } catch (err) {
+      if (isSpendHookStop(err)) throw err;
       result.warnings.push(`bias_tags_generator failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 

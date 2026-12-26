@@ -32,6 +32,7 @@
 
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd, type SubmitEstimate, type BudgetCheckResult } from './budget-meter.ts';
 import { sourceScopeOpts, type OperationContext } from '../operations.ts';
+import { paidStepOff } from '../paid-step-switch.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { CyclePhase, PhaseResult, PhaseStatus, PhaseError } from '../cycle.ts';
 import type { ProgressReporter } from '../progress.ts';
@@ -56,6 +57,8 @@ export interface BasePhaseOpts {
    * has no dry-run path of its own (#4823). `ctx.dryRun` is honored too.
    */
   dryRun?: boolean;
+  /** `gbrain dream --phase <name> --once`: run although the phase's `enabledKey` switch is off. */
+  once?: boolean;
   /** Optional explicit budget override in USD. Otherwise base reads config. */
   budgetUsd?: number;
   /** Optional injected BudgetMeter (tests). When set, replaces the default constructed one. */
@@ -108,6 +111,9 @@ export abstract class BaseCyclePhase {
 
   /** Default budget cap in USD if no config override is present. */
   protected abstract readonly budgetUsdDefault: number;
+
+  /** Config key of the phase's off switch: an explicit value that is not true/1/yes/on skips the phase before any paid call. */
+  protected readonly enabledKey?: string;
 
   /**
    * The phase's actual work. Subclass implements this; base wraps it with
@@ -191,7 +197,7 @@ export abstract class BaseCyclePhase {
    * the plane every other paid dream phase reads), then the default. The cycle
    * hands these phases file-only config, so without the stored read an
    * operator's cap, a 0 included, never bound. An unreadable stored value keeps
-   * the default.
+   * the default. The 0 that turning the phase's switch off saved doesn't bind a `--once` run, which passes that switch.
    */
   private async resolveBudgetUsd(ctx: OperationContext, opts: BasePhaseOpts): Promise<number> {
     if (typeof opts.budgetUsd === 'number') return opts.budgetUsd;
@@ -199,7 +205,8 @@ export abstract class BaseCyclePhase {
     const raw = config[this.budgetUsdKey] ?? (config.cycle as Record<string, unknown> | undefined)?.[this.budgetUsdKey.replace(/^cycle\./, '')];
     if (typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '')) return parseBudgetUsd(raw, this.budgetUsdDefault);
     const stored = await Promise.resolve(ctx.engine.getConfig?.(this.budgetUsdKey)).catch(() => null);
-    return parseBudgetUsd(stored, this.budgetUsdDefault);
+    const cap = parseBudgetUsd(stored, this.budgetUsdDefault);
+    return cap === 0 && opts.once && this.enabledKey && await paidStepOff(ctx.engine, this.enabledKey) ? this.budgetUsdDefault : cap;
   }
 
   /**
@@ -225,6 +232,16 @@ export abstract class BaseCyclePhase {
         duration_ms: Date.now() - t0,
         summary: `dry-run: ${this.name} skipped (LLM calls + DB writes)`,
         details: { dryRun: true, reason: 'no_dry_run_support' },
+      };
+    }
+
+    if (this.enabledKey && !opts.once && await paidStepOff(ctx.engine, this.enabledKey)) {
+      return {
+        phase: this.name,
+        status: 'skipped',
+        duration_ms: Date.now() - t0,
+        summary: `${this.name} skipped: ${this.enabledKey} is off`,
+        details: { reason: 'disabled', enable_hint: `gbrain config set ${this.enabledKey} true` },
       };
     }
 

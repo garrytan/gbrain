@@ -76,8 +76,9 @@ Flags:
   --dry-run               Plan + cost estimate only; change nothing.
   --yes                   The user's approval (paid + destructive); without it a
                           non-interactive run changes nothing and exits 3.
-  --max-cost-usd <USD>    Total durable authorization; must cover the printed worst case (or the run
-                          refuses before any change). Requests settle to reported usage; raise to renew.
+  --max-cost-usd <USD>    Total durable authorization (default: the printed worst case you approve). It
+                          must cover that worst case, or the run refuses before any change. Requests
+                          settle to reported usage; raise to renew.
   --json                  Machine-readable envelope on stdout.
   --no-embed              Apply schema + config + invalidation, but skip the
                           re-embed pass. Inspect --status, then rerun this migration
@@ -120,7 +121,7 @@ function renderPlan(ctx: MigrationPlanContext): string {
   lines.push(`  From: ${plan.from_model} (${plan.from_dims}d${plan.column_dims !== null && plan.column_dims !== plan.from_dims ? `; column is actually ${plan.column_dims}d` : ''})`);
   lines.push(`  To:   ${plan.to_model} (${plan.to_dims}d)`);
   lines.push(`  Work: ${plan.chunks_to_embed} chunks to embed, ${plan.chunks_to_restamp} to restamp, ${plan.facts_to_embed ?? 0} active facts, ${plan.takes_to_embed ?? 0} active takes; ${plan.blocked_projection_pages ?? 0} projection-blocked pages.`);
-  lines.push('  Paid authorization: --max-cost-usd is a durable total cap; each attempt reserves its maximum input size and settles to reported usage; unknown prices refuse.');
+  lines.push('  Paid authorization: --max-cost-usd is a durable total cap (approving without it authorizes the worst case below); each attempt reserves its maximum input size and settles to reported usage; unknown prices refuse.');
   // DB-reality census: what pages say they were embedded with (env can lie
   // about From; the census cannot).
   if (plan.signature_census.length > 0) {
@@ -415,6 +416,8 @@ export async function persistEmbeddingFileConfig(
 
 export interface MigrationFlowOpts {
   maxCostUsd?: number;
+  /** The user said yes to this plan: without `maxCostUsd` a new migration may spend up to its worst case. */
+  approved?: boolean;
   to: string;
   dim?: number;
   ignoreEnvOverride?: boolean;
@@ -694,10 +697,11 @@ export async function executeMigrationFlow(
     await withMigrationLeaseTransaction(engine, assertOwned,
       tx => assertRetainedEmbeddingRebuildability(tx, plan.to_dims, plan.to_model, plan), { deadlockRetries: 3 });
     const rerankerModel = ctx.rerankerPlan.action.kind === 'switch' ? ctx.rerankerPlan.action.to : undefined;
+    const approvedUsd = opts.approved ? approvedWorstCaseUsd(ctx.plan) : undefined;
     let debit: Awaited<ReturnType<typeof authorizeMigrationBudget>>;
     try {
       debit = await authorizeMigrationBudget(engine, plan, opts.maxCostUsd, heldLocks, rerankerModel,
-        await planMigrationWorstCase(engine, plan, { rerankerModel }));
+        await planMigrationWorstCase(engine, plan, { rerankerModel }), approvedUsd);
     } catch (error) {
       if (error instanceof MigrationBudgetRefusal) return { status: 'refused_budget', refusal: error.details };
       throw error;
@@ -779,7 +783,7 @@ export async function executeMigrationFlow(
       if (!active) continue;
       await assertOwned();
       const facts = await embedStaleFacts(engine, { sourceId, yes: true,
-        maxCostUsd: opts.maxCostUsd ?? marker.state?.budget?.max_cost_usd ?? 0,
+        maxCostUsd: opts.maxCostUsd ?? marker.state?.budget?.max_cost_usd ?? approvedUsd ?? 0,
         migrationDrain: { signal: controller.signal, assertOwned } });
       embeddedFacts += facts.embedded;
       if (facts.failures) break;
@@ -910,13 +914,17 @@ export interface RunMigrateEmbeddingsOpts {
   exit?: (code: number) => never;
 }
 
+/** The total a yes to the printed plan authorizes, in whole cents; null when the embedding model has no price. */
+const approvedWorstCaseUsd = (plan: MigrationPlan) =>
+  plan.worst_case_authorization.usd === null ? null : ceilCents(plan.worst_case_authorization.usd);
+
 /**
  * Consent gate (A4): effects paid + destructive. `spend.posture=tokenmax`
  * covers only the paid part; the schema rebuild (existing vectors are
  * dropped, retrieval is degraded until the re-embed finishes) still needs
  * `--yes`. Spend stays bounded by the migration's own durable authorization
- * (`--max-cost-usd` must cover the printed worst case), so the consent cap is
- * not threaded into the run. No plan hash: the brain-wide target is fully
+ * (`--max-cost-usd`, or the printed worst case this approves), so the consent
+ * cap is not threaded into the run. No plan hash: the brain-wide target is fully
  * named by the argv, and a resume re-runs the same command. Resolves false
  * after a printed refusal.
  */
@@ -938,9 +946,10 @@ async function migrateConsent(engine: BrainEngine, args: string[], flags: Return
     why: `Re-embeds ${plan.chunks_to_embed} chunk(s), ${plan.facts_to_embed ?? 0} fact(s) and ${plan.takes_to_embed ?? 0} take(s) with ${flags.to} (${priceNote}) so search runs in the new model's vector space; pages and facts are kept.`,
     risk: 'Rebuilds the embedding column in place: existing vectors are dropped and vector search is degraded until the re-embed finishes '
       + `(a killed run resumes with the same command; status: ${EMBEDDING_MIGRATION_RECOVERY.status_command}). `
-      + `Spends up to the --max-cost-usd authorization${worstCase !== null ? ` (worst case $${worstCase.toFixed(2)})` : ''} with the target provider.`,
+      + `Spends up to ${flags.maxCostUsd !== undefined ? `the --max-cost-usd authorization${worstCase !== null ? ` (worst case $${ceilCents(worstCase).toFixed(2)})` : ''}`
+        : worstCase !== null ? `the worst case, $${ceilCents(worstCase).toFixed(2)},` : 'an amount that has no price yet, so it refuses until priced,'} with the target provider.`,
     user_message: `Switch your brain's embeddings to ${flags.to}? It re-embeds ${plan.chunks_to_embed} chunk(s) for ${priceNote}`
-      + `${worstCase !== null ? ` (at most $${worstCase.toFixed(2)})` : ''}; search is degraded until it finishes. Your pages and facts are kept.`,
+      + `${worstCase !== null ? ` (at most $${ceilCents(worstCase).toFixed(2)})` : ''}; search is degraded until it finishes. Your pages and facts are kept.`,
     argv: ['gbrain', 'migrate', 'embeddings', ...args.filter(a => a !== '--yes')],
     preview_argv: ['gbrain', 'migrate', 'embeddings', ...args.filter(a => a !== '--yes' && a !== '--json'), '--dry-run', '--json'],
     est_usd: plan.price_known ? plan.est_cost_usd : null,
@@ -1130,7 +1139,7 @@ export async function runMigrateEmbeddings(
     retarget: flags.retarget,
     ...(flags.reranker !== undefined && { reranker: flags.reranker }),
     noEmbed: flags.noEmbed,
-    maxCostUsd: flags.maxCostUsd,
+    maxCostUsd: flags.maxCostUsd, approved: true,
     quiet: flags.json,
     ...(flags.batchSize !== undefined && { batchSize: flags.batchSize }),
     ...(flags.pace && { pace: flags.pace }),

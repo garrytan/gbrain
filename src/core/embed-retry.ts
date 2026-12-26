@@ -16,7 +16,7 @@ import { embedBatch } from './embedding.ts';
 import { isSingleInputOverLengthError } from './embed-overlength-classify.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
 import { BudgetExhausted } from './budget/budget-tracker.ts';
-import { readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
+import { AnsweredInputs, keptEmbedVectors, readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { serr } from './console-prefix.ts';
 import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { noteEmbedApiResponse } from './embed-stall.ts';
@@ -437,21 +437,25 @@ export async function embedBatchWithBackoff(
   opts: EmbedBatchWithBackoffOpts = {},
 ): Promise<Float32Array[]> {
   const signal = opts.abortSignal;
+  // #12110: a retry never resends an input the provider already answered.
+  const answered = new AnsweredInputs(texts.length);
   for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
     if (signal?.aborted) throw new Error('embed budget aborted');
+    let out: Float32Array[];
     try {
       // D4a + D8: maxRetries:0 disables the SDK's stacked retries (so this
       // wrapper is the single source of truth) and abortSignal threads
       // through to the gateway so an in-flight HTTP request cancels mid-fetch.
-      const out = await embedBatch(texts, { maxRetries: 0, ...(signal && { abortSignal: signal }) });
+      out = await embedBatch(answered.pending.map(i => texts[i]!), { maxRetries: 0, ...(signal && { abortSignal: signal }) });
       // #4599: every SETTLED embed attempt ticks the stall watchdog's
       // liveness clock (T6 — API-response grain, successes here, errors in
       // the catch). Liveness is diagnostic; the stall TRIGGER stays keyed on
       // successful chunk progress in the caller.
       noteEmbedApiResponse();
-      return out;
     } catch (e: unknown) {
       noteEmbedApiResponse();
+      if (isEmbeddingZeroNormError(e)) return answered.finish(e);
+      answered.keep(e);
       // A spend refusal is final: its id may carry 429 or 5xx digits, but it must never wait out the retry ladder.
       if (isAIInvocationPolicyError(e)) throw e;
       // If the budget fired we may have been aborted mid-fetch; bubble out.
@@ -473,29 +477,30 @@ export async function embedBatchWithBackoff(
       // One label for every retriable class — 429, gateway and network blips share the loop.
       serr(`  [embed-retry] attempt ${attempt + 1}/${MAX_RATE_LIMIT_RETRIES}, waiting ${delayMs}ms...`);
       await abortableSleep(delayMs, signal);
+      continue;
     }
+    // Outside the catch: finish throws when an earlier answer refused an input, and that is no failed request.
+    return answered.finish(out);
   }
   // Unreachable, but TypeScript needs it.
   return embedBatch(texts);
 }
 
 /**
- * #4616: embedBatchWithBackoff that keeps a partially refused batch. Usable
- * vectors come back aligned with `texts` (null where the gateway refused an
- * item) together with the refusal; a batch with nothing usable still throws.
+ * embedBatchWithBackoff that hands back what was paid for when part of the batch has no vector: vectors aligned with
+ * `texts`, null where one is missing, together with the refusal of degenerate items (#4616), the spend cap that stopped
+ * the batch (`partial`) or the error that failed the rest of it (`failure`, #12110). A batch with nothing usable throws.
  */
-export async function embedBatchKeepingUsable(texts: string[], opts: EmbedBatchWithBackoffOpts = {}):
-  Promise<{ vectors: (Float32Array | null)[]; refused?: EmbeddingZeroNormError; partial?: PartialEmbedProgress & { error: BudgetExhausted } }> {
+export async function embedBatchKeepingUsable(texts: string[], opts: EmbedBatchWithBackoffOpts = {}): Promise<{
+  vectors: (Float32Array | null)[]; refused?: EmbeddingZeroNormError; partial?: PartialEmbedProgress & { error: BudgetExhausted }; failure?: unknown }> {
   try {
     return { vectors: await embedBatchWithBackoff(texts, opts) };
   } catch (e) {
-    if (e instanceof BudgetExhausted) {
-      const partial = readPartialEmbedProgress(e);
-      if (partial && partial.completed > 0 && partial.vectors.length === texts.length) return { vectors: partial.vectors, ...(partial.refused ? { refused: partial.refused } : {}), partial: { ...partial, error: e } };
-      throw e;
-    }
-    if (!isEmbeddingZeroNormError(e) || e.failures.length === texts.length) throw e;
-    return { vectors: e.vectors, refused: e };
+    const vectors = keptEmbedVectors(e, texts.length);
+    if (!vectors) throw e;
+    if (isEmbeddingZeroNormError(e)) return { vectors, refused: e };
+    const progress = readPartialEmbedProgress(e)!;
+    return { vectors, ...(progress.refused ? { refused: progress.refused } : {}), ...(e instanceof BudgetExhausted ? { partial: { ...progress, error: e } } : { failure: e }) };
   }
 }
 

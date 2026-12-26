@@ -232,6 +232,60 @@ for (const kind of testBackends()) {
       expect(receipt.verify_search.status).toBe('pass');
     });
 
+    test('a yes without an amount authorizes the printed worst case, on the command and on the operation', async () => {
+      const rate = 1_000;
+      await engine.setConfig('pricing.overrides', JSON.stringify({ [model]: rate }));
+      const { operations } = await import('../src/core/operations.ts');
+      const op = operations.find(o => o.name === 'migrate_embeddings')!;
+      for (const surface of ['command', 'operation'] as const) {
+        await engine.executeRaw('DELETE FROM pages');
+        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'embedding_migration.%'");
+        await seedPages(3);
+        const [fact] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM facts');
+        if (!fact.n) await engine.executeRaw("INSERT INTO facts (source_id, entity_slug, fact, kind, source, valid_from) VALUES ('default', 'settle-0', 'Synthetic fact', 'fact', 'test', now())");
+        const printed = /Worst-case authorization: \$(\d+(?:\.\d+)?)/.exec((await cli(['--dry-run'])).text)![1];
+        stubTransport(value => Buffer.byteLength(value, 'utf8'));
+        if (surface === 'command') {
+          const run = await cli(['--json']);
+          expect(run.text).toContain('"status": "completed"');
+          expect(run.code).toBe(0);
+        } else {
+          const home = mkdtempSync(join(tmpdir(), 'migration-settle-op-'));
+          mkdirSync(join(home, '.gbrain'));
+          writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: kind, embedding_model: model, embedding_dimensions: dimensions, openai_api_key: 'synthetic-only' }));
+          try {
+            const result = await withEnv({ GBRAIN_HOME: home, GBRAIN_EMBEDDING_MODEL: undefined, GBRAIN_EMBEDDING_DIMENSIONS: undefined }, () =>
+              op.handler({ engine, config: {}, logger: console, dryRun: false, remote: false } as never, { to: model, dim: dimensions, reranker: 'off', yes: true }));
+            expect(result).toMatchObject({ status: 'completed' });
+          } finally { rmSync(home, { recursive: true, force: true }); }
+        }
+        expect((await vectors()).every(row => row.embedding !== null)).toBe(true);
+        expect((await engine.executeRaw('SELECT 1 FROM facts WHERE embedding IS NULL')).length).toBe(0);
+        const receipt = JSON.parse((await engine.getConfig('embedding_migration.completed'))!);
+        expect(receipt.budget.max_cost_usd).toBe(Number(printed));
+        expect(receipt.budget.debited_usd).toBeCloseTo(usd(reportedTokens, rate), 9);
+      }
+    });
+
+    test('a yes without an amount keeps an earlier authorized total and refuses a model with no price', async () => {
+      await seedPages(3);
+      const before = await vectors();
+      await authorizeMigrationBudget(engine, await plan(), 0.001);
+      const kept = await cli([]);
+      expect(kept.code).toBe(1);
+      expect(kept.text).toContain('cap is $0.001');
+      expect((await budget()).max_cost_usd).toBe(0.001);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE 'embedding_migration.%'");
+      const unpriced = { to: 'nvidia:nvidia/synthetic-unpriced-model', dim: dimensions };
+      configureGateway({ embedding_model: model, embedding_dimensions: dimensions, env: { OPENAI_API_KEY: 'synthetic-only', NVIDIA_API_KEY: 'synthetic-only' } });
+      const refused = await cli([], unpriced);
+      expect(refused.code).toBe(1);
+      expect(refused.text).toContain(`Migration cannot price ${unpriced.to}; no request dispatched and nothing changed.`);
+      expect((await readMigrationState(engine)).state).toBeNull();
+      expect(transportCalls).toBe(0);
+      expect(await vectors()).toEqual(before);
+    });
+
     test('chunks created by projection recovery count toward the printed worst case', async () => {
       const rate = 1_000;
       await engine.setConfig('pricing.overrides', JSON.stringify({ [model]: rate }));

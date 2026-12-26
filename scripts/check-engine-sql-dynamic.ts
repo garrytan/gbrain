@@ -40,6 +40,7 @@ const ANCHOR = 'docs/ci-guards.md#engine-sql-dynamic-sql';
 const EXEMPT_FILES: Record<string, string> = {
   'fragment.ts': 'the renderer itself: it writes the $n placeholders and splices trustedSql text by design',
   'retention-purge.ts': 'static statement table intentionally preserves the positional SQL sent by purge callers; no dynamic request text is spliced',
+  'page-move.ts': 'one statement table (table names, columns, keys and predicates, all constants of that file) run by a few generic positional statements; every id, slug and row value is bound, no request text is spliced',
   'stale-origin-release.ts': 'static statement intentionally preserves the positional SQL sent by the origin-park caller; no dynamic request text is spliced',
 };
 
@@ -66,6 +67,8 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
 };
 
 const VETTED_BUILDERS: Record<string, string> = {
+  factVisibilityCandidateSql: 'src/core/access/member-facts.ts: own-column visibility predicate over a caller alias; the member id (ACCESS_ID_RE) and source ids (isValidSourceId) carry no quote',
+  trustFloorSql: 'src/core/eligibility/sql.ts: trust_tier IN list over a caller alias, built from the code-constant TRUST_TIERS; the floor is checked by isTrustTier, which throws on anything else',
   callerAccessAllowedSql: 'src/core/search/private-visibility.ts: mandatory member-access predicate used by privatePagesFilterForCaller; identities and rules follow the same validated and escaped construction',
   privacyLabelKeySql: 'src/core/search/ignored-privacy-labels.ts: constant has-a-privacy-label-key predicate (code-constant PRIVACY_LABEL_KEYS) over a caller alias; no values',
   ignoredPrivacyLabelSql: 'src/core/search/ignored-privacy-labels.ts: constant ignored-privacy-label predicate (code-constant keys and type names) over a caller alias; no values',
@@ -77,7 +80,8 @@ const VETTED_BUILDERS: Record<string, string> = {
   privatePagesFilterForCaller: 'src/core/search/private-visibility.ts: privatePagesFilterFragment ORed with the private-readable source ids, each checked by isValidSourceId (alphabet [a-z0-9-], no quote) before it is quoted in',
   privateLinkOriginFilterForCaller: 'src/core/search/private-visibility.ts: constant link-origin predicate ORed with isValidSourceId-checked private-readable source ids',
   privateTimelineEventFilterForCaller: 'src/core/search/private-visibility.ts: constant timeline-event predicate ORed with isValidSourceId-checked private-readable source ids',
-  ownerOnlyTakeAllowedSql: 'src/core/search/private-visibility.ts: empty for the owner, else NOT the owner-only lineage test (access/owner-only.ts) on a code-provided take alias: constant function names and table literal, no values',
+  madeFromClosedSourceSql: 'src/core/access/closed-lineage.ts: constant text over a code-provided table literal and alias, no values',
+  ownerOnlyTakeAllowedSql: 'src/core/search/private-visibility.ts: empty for the owner, else NOT the owner-only lineage test (access/owner-only.ts) on a code-provided take alias: constant function names and table literal, no values; while a whole source reads as nobody also NOT madeFromClosedSourceSql (access/closed-lineage.ts), constant text over the same alias',
   orPrivateReadableSource: 'src/core/search/private-visibility.ts: wraps a caller predicate with isValidSourceId-checked private-readable source ids quoted as literals',
   replacedBecauseSql: 'src/core/engine-sql/pages.ts: constant GBRA-217 reason projection over a caller alias, with callerReadersAllowedSql on the successor (identities checked by validIdentity before they are quoted in); the boolean picks one of two constant texts',
   validDateSql: 'src/core/valid-time.ts: constant GBRA-217 date normaliser over a caller column expression; engine-sql passes only constant pv.frontmatter keys',
@@ -94,12 +98,16 @@ const VETTED_BUILDERS: Record<string, string> = {
   quoteIdentifier: 'src/core/search/embedding-column.ts: double-quoted identifier (embedded quotes doubled); callers pass registry-resolved or COLUMN_NAME_REGEX-checked embedding column names',
   vectorCastSuffix: 'src/core/search/embedding-column.ts: constant ::vector / ::halfvec cast suffix from the resolved column type',
   safeChunksFilter: 'src/core/search/safe-chunks.ts: constant safe-chunk predicate over a caller alias',
+  pageBodyBytesSql: 'src/core/page-size-policy.ts: constant body size expression over a caller page alias; no values',
   pageBudgetLimitedFilter: 'src/core/page-size-policy.ts: constant held-or-capped budget predicate over a caller page alias; no values',
   movableChunkSql: 'src/core/search/safe-chunks.ts: constant vector-matches-its-text predicate over a caller-quoted embedding column; no values',
   bodyWriteChunkVersion: 'src/core/search/safe-chunks.ts: constant chunker-version CASE over caller column expressions (or master\'s literal $1/$2 bind reuse); no values',
   privateLinkOriginFilterFragment: 'src/core/search/private-visibility.ts: constant link-origin visibility predicate over a caller alias',
   privateTimelineEventFilterFragment: 'src/core/search/private-visibility.ts: constant timeline-event visibility predicate over a caller alias',
   privateSnapshotFilterFragment: 'src/core/search/private-visibility.ts: constant snapshot visibility predicate over a caller alias',
+  notPurgedMirrorSql: 'src/core/engine-sql/timeline.ts: constant NOT EXISTS predicate over config, on caller column expressions of the inserted timeline row; no values',
+  ownedMemoryPageRowSql: 'src/core/facts/withdrawal-schema.ts: constant owned-memory page predicate over a caller alias; no values',
+  mirrorDetailSql: 'src/core/engine-sql/timeline.ts: constant blank-trimming expression over a caller column expression; no values',
   rederiveHiddenSql: 'src/core/eligibility/sql.ts: constant needs_rederive NOT EXISTS predicate over a literal table name and caller alias; no values',
   derivedHiddenCutoffSql: 'src/core/belief/history.ts: constant historical cutoff predicate over a caller alias and boolean options; no values',
   pageHasMarkedTakeSql: 'src/core/eligibility/sql.ts: constant takes/needs_rederive EXISTS predicate over a caller page alias; no values',
@@ -136,7 +144,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   temporalLinkJoinSql: 'src/core/link-validity.ts: constant LEFT JOIN onto link_relationships over a caller alias; scope is one of two literals',
   projectionEligibleSql: 'src/core/eligibility/sql.ts: read-eligibility predicate over a caller alias; splices only closed tier and reason-family vocabularies (no values)',
   pageEligibleSql: 'src/core/eligibility/sql.ts: page trust-floor and activation predicate over a caller alias; closed vocabularies only',
-  relationshipFilterSql: 'src/core/link-validity.ts: relationship-state probe over a caller alias; dates pass isCalendarDate and inline as DATE literals, status/scope are literals',
+  relationshipFilterSql: 'src/core/link-validity.ts: relationship-state probe over a caller alias; dates pass isCalendarDate and are bound to the params the caller hands on, status/scope are literals',
   tokenGrantSelectList: 'src/core/engine-sql/persistence-journal.ts: the constant TOKEN_GRANT_ROW_COLUMNS names (grants/model.ts) this brain\'s access_tokens has, joined by commas; no values',
   projectionClassSql: 'src/core/page-state/projection-class.ts: constant projection class CASE over caller page/source aliases (module constants only, no values)',
   remoteReadFloorSql: 'src/core/search/private-visibility.ts: privatePagesFilterFragment, plus the constant labelledOnlySql conjunct for a labelled-only caller, over a caller page alias; no values',
@@ -156,6 +164,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   heldWorldEligibleClaimSql: 'src/core/eligibility/fence-overlay.ts: world-eligible fence-claim sibling check over constant key column aliases, composed from projectionEligibleSql and factOriginAllowedInSourceSql; no values',
   embeddingCandidateWhere: 'src/core/engine-sql/persistence-effect-scans.ts: the constant stale-embedding-effect predicate; its error codes pass assertCandidateCodes (each code must match /^[a-z0-9_]+$/) before they are spliced into the text[] literal; no caller values',
   outcomeMarkerSql: 'src/core/facts/audit-sources.ts: constant checkpoint-row predicate over a caller facts alias; the source and fact lists are module constants',
+  notAuditRowSql: 'src/core/facts/audit-sources.ts: constant audit-row filter over the facts table; the source list is a module constant, and no value is spliced',
   unbackedEntitySql: 'src/core/facts/withdrawal-schema.ts: constant unbacked-name-key predicate over a caller facts alias; the callers pass constant aliases',
   remoteProvenanceFloorSql: 'src/core/search/private-visibility.ts: constant remote provenance floor (private-provenance filter plus labelled-only) over a caller facts alias',
   remoteEntityFloorSql: 'src/core/access/member-facts.ts: callerless strict entity-page floor (readPolicyFragment with empty identity, hidePrivate=true, restricted=true) over a caller facts alias; no values',

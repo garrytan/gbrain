@@ -47,7 +47,7 @@ export interface InputTruncated {
    * extracted or collected, until it changes or the operator chooses its format. `grammar_chosen`, the operator's format
    * (`gbrain extract-conversation-facts --grammar`) for page version `version_token`; not a truncation.
    */
-  kind: 'head' | 'tail_window' | 'skipped_too_large' | 'no_messages' | 'detection_ambiguous' | 'grammar_chosen';
+  kind: 'head' | 'tail_window' | 'skipped_too_large' | 'no_messages' | 'detection_ambiguous' | 'grammar_chosen' | 'extraction_retry_pending' | 'extraction_retry_paused';
   pipeline: ExtractionPipeline;
   /** Characters the extractor read (0 for a skipped page). */
   processed_chars: number;
@@ -102,15 +102,18 @@ function newestWindow(text: string, cap: number): string {
  * Decide what one extraction reads. `emptyTail` says what a matching
  * watermark with nothing appended means: `skip` (nothing new to extract) or
  * `head` (the caller re-reads on purpose, e.g. after the cap rose).
+ * `shorten` is applied to text over the cap before it is cut to the cap.
  */
 export function planExtraction(body: string, stored: StoredWatermark | null,
-  opts: { cap: number; pipeline: ExtractionPipeline; emptyTail: 'skip' | 'head' }): ExtractionPlan {
-  const { cap, pipeline } = opts;
+  opts: { cap: number; pipeline: ExtractionPipeline; emptyTail: 'skip' | 'head'; shorten?: (text: string) => string }): ExtractionPlan {
+  const { cap, pipeline, shorten = (text: string) => text } = opts;
   const buf = Buffer.from(body, 'utf8');
   const next = { bytes: buf.length, sha256: sha256(buf) };
   if (body.length <= cap) return { pipeline, mode: 'full', text: body, truncated: null, next };
-  const head = (reason: HeadFallbackReason): ExtractionPlan => ({ pipeline, mode: 'head', text: truncateUtf8(body, cap), next,
-    truncated: { kind: 'head', pipeline, processed_chars: Math.min(cap, body.length), total_chars: body.length, reason } });
+  const head = (reason: HeadFallbackReason): ExtractionPlan => {
+    const text = truncateUtf8(shorten(body), cap);
+    return { pipeline, mode: 'head', text, next, truncated: { kind: 'head', pipeline, processed_chars: Math.min(cap, text.length), total_chars: body.length, reason } };
+  };
   if (!stored) return head('no_watermark');
   if (stored.pipelineVersion !== EXTRACTION_PIPELINE_VERSION[pipeline]) return head('version_changed');
   const offset = stored.bytes;
@@ -119,7 +122,8 @@ export function planExtraction(body: string, stored: StoredWatermark | null,
   const tail = buf.subarray(offset).toString('utf8');
   if (!tail.trim()) return opts.emptyTail === 'skip' ? { pipeline, mode: 'tail', text: '', truncated: null, next } : head('no_new_text');
   if (tail.length <= cap) return { pipeline, mode: 'tail', text: tail, truncated: null, next };
-  const window = newestWindow(tail, cap);
+  const short = shorten(tail);
+  const window = short.length <= cap ? short : newestWindow(short, cap);
   return { pipeline, mode: 'tail', text: window, next,
     truncated: { kind: 'tail_window', pipeline, processed_chars: window.length, total_chars: tail.length } };
 }
@@ -261,14 +265,50 @@ export async function commitExtractionPlan(
 /** PR 4 (Wave B incremental derivation, transcripts): the page's receipt for `pipeline`, or null (none, or unreadable). */
 export async function readExtractionReceipt(engine: BrainEngine, pageId: number, pipeline: ExtractionPipeline): Promise<InputTruncated | null> {
   try {
-    const [row] = await engine.executeRaw<{ receipt: InputTruncated | string | null }>(
-      'SELECT input_truncated AS receipt FROM page_extraction_state WHERE page_id = $1 AND pipeline = $2', [pageId, pipeline]);
-    const receipt = row?.receipt ?? null;
-    return typeof receipt === 'string' ? JSON.parse(receipt) as InputTruncated : receipt;
+    return (await readExtractionReceiptsChecked(engine, [pageId], pipeline)).get(pageId) ?? null;
   } catch (error) {
     warnStorageOnce('read the extraction receipt', error);
     return null;
   }
+}
+
+export async function readExtractionReceiptsChecked(engine: BrainEngine, ids: number[], pipeline: ExtractionPipeline) {
+  const receipts = new Map<number, InputTruncated>();
+  if (!ids.length) return receipts;
+  const rows = await receiptRows(engine, ids, pipeline);
+  for (const row of rows) receipts.set(Number(row.page_id), JSON.parse(row.receipt));
+  return receipts;
+}
+
+function receiptRows(engine: BrainEngine, ids: number[] | null, pipeline: ExtractionPipeline) {
+  return engine.executeRaw<{ page_id: number; receipt: string; source_id: string; slug: string }>(
+    `SELECT s.page_id, s.input_truncated::text AS receipt, p.source_id, p.slug
+       FROM page_extraction_state s JOIN pages p ON p.id = s.page_id
+      WHERE s.pipeline = $2 AND s.input_truncated IS NOT NULL
+        AND (s.page_id = ANY($1::bigint[]) OR ($1 IS NULL AND p.deleted_at IS NULL
+          AND s.input_truncated->>'kind' = 'extraction_retry_paused'))`, [ids, pipeline]);
+}
+
+export function pausedConversationReceipts(engine: BrainEngine) {
+  return receiptRows(engine, null, 'conversation_facts');
+}
+
+/**
+ * Store `receipt` (null clears it) only while the stored one still equals `expected`; `undefined` skips that check.
+ * The row itself stays, because it also holds the page's watermark and coverage columns. False: another run changed it.
+ */
+export async function setExtractionReceiptChecked(engine: BrainEngine, pageId: number, pipeline: ExtractionPipeline,
+  receipt: InputTruncated | null, expected?: InputTruncated | null): Promise<boolean> {
+  const rows = await engine.executeRaw(
+    `INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, input_truncated, updated_at)
+     SELECT $1, $2, $3, $4::text::jsonb, now()
+     WHERE $5::boolean OR $6::text::jsonb IS NULL OR EXISTS (
+       SELECT 1 FROM page_extraction_state WHERE page_id = $1 AND pipeline = $2 AND input_truncated = $6::text::jsonb FOR UPDATE)
+     ON CONFLICT (page_id, pipeline) DO UPDATE SET input_truncated = EXCLUDED.input_truncated, updated_at = now()
+     WHERE $5::boolean OR page_extraction_state.input_truncated IS NOT DISTINCT FROM $6::text::jsonb
+     RETURNING page_id`, [pageId, pipeline, EXTRACTION_PIPELINE_VERSION[pipeline], receipt && JSON.stringify(receipt), expected === undefined,
+      expected == null ? null : JSON.stringify(expected)]);
+  return rows.length === 1;
 }
 
 export async function setExtractionReceipt(engine: BrainEngine, pageId: number, pipeline: ExtractionPipeline,
@@ -293,11 +333,7 @@ export async function setExtractionReceipt(engine: BrainEngine, pageId: number, 
       }
       return;
     }
-    await engine.executeRaw(
-      `INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, input_truncated, updated_at)
-       VALUES ($1, $2, $3, $4::text::jsonb, now())
-       ON CONFLICT (page_id, pipeline) DO UPDATE SET input_truncated = EXCLUDED.input_truncated, updated_at = now()`,
-      [pageId, pipeline, EXTRACTION_PIPELINE_VERSION[pipeline], JSON.stringify(receipt)]);
+    await setExtractionReceiptChecked(engine, pageId, pipeline, receipt);
   } catch (error) {
     warnStorageOnce('store the extraction receipt', error);
   }

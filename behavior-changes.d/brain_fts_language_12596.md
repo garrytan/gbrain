@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+A brain built with GBRAIN_FTS_LANGUAGE is now searched in its own language by every process, also one that does not set the variable, such as an MCP server, autopilot or a cron job. Those processes used English and missed words that were on the page. A variable that is set still wins. If such a process wrote to a brain in another language before this upgrade, titles and timelines may still be indexed in English, and the brain may be recorded as English. Rebuild it once with the variable set, for example GBRAIN_FTS_LANGUAGE=portuguese gbrain reindex-search-vector --yes. That command without the variable now rebuilds the index in the brain's current language instead of English; to switch a brain to English, run it with GBRAIN_FTS_LANGUAGE=english. A running gbrain serve reads the language when it starts, so restart it after changing the language.

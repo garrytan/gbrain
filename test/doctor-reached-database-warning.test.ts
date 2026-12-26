@@ -56,6 +56,27 @@ test('an unverified direct address leaves the brain scored and the alert clear; 
   });
 });
 
+test('a database name a pooler made up is only a warning; two names on one server still fail', async () => {
+  const cases: Array<[main: string, direct: string, status: 'warn' | 'fail']> = [
+    ['pooler.example.test:6432/brain', 'pooler.example.test:5432/brain_prod', 'warn'],
+    ['pooler.example.test:6432/brain', 'direct.example.test:5432/brain_prod', 'warn'],
+    ['localhost:6432/brain', '127.0.0.1:5432/brain_prod', 'warn'],
+    ['direct.example.test:5432/brain', 'direct.example.test:5432/brain_old', 'fail'],
+    ['localhost:5432/brain', '127.0.0.1:5432/brain_old', 'fail'],
+    ['aws-0-us-east-1.pooler.supabase.com:6543/postgres', 'aws-0-us-east-1.pooler.supabase.com:5432/other', 'fail'],
+  ];
+  await withEnv({ GBRAIN_HOME: home, ...NO_URLS }, async () => {
+    for (const [main, direct, status] of cases) {
+      saveDirectAddress(`postgresql://brain_app@${direct}`);
+      const engine = { kind: 'postgres', connectedDatabaseUrl: `postgresql://brain_app@${main}`, executeRaw: async () => [{ ok: 1 }] };
+      const checks = await connectionEntry.run({ engine, args: [], fastMode: false, tier: 'ops', progress: { start() {}, heartbeat() {}, finish() {} } } as never) as Check[];
+      expect([main, direct, checks.find((c) => c.name === 'connection')?.status]).toEqual([main, direct, status]);
+      const { alert } = computeDoctorReport(checks, { alertRan: alertRanChecks(checks, 'standard') });
+      expect(alert!.level === 'none').toBe(status === 'warn');
+    }
+  });
+});
+
 describe.skipIf(!process.env.DATABASE_URL)('gbrain doctor on a healthy Postgres brain whose direct address is only in ~/.gbrain/env', () => {
   test('--alert --tier standard exits 0 and doctor scores the brain; an unreachable database still pages', async () => {
     const brain = await isolatedPersistencePostgres(requirePostgresTestDatabase());

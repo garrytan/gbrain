@@ -15,6 +15,7 @@ bin/
 *.bun-build
 .gstack/*
 !.gstack/generated.json
+!.gstack/land-check.json
 !.gstack/pregate.json
 !.gstack/ship-policy.json
 !.gstack/ubicloud.json

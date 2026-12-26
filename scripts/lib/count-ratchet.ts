@@ -17,6 +17,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { shownLine } from './check-shown.ts';
 
 export interface CountRatchet {
   /** Guard name used in output, e.g. `check-engine-raw-sql-ratchet`. */
@@ -30,6 +31,10 @@ export interface CountRatchet {
   why: string;
   /** What to do instead of adding a new site. */
   riseFix: string;
+  /** The fix printed after findings that are all undoable, so `bun run verify` shows them without stopping. A malformed row always stops it. */
+  shownFix?: string;
+  /** Files whose new or added sites still stop `bun run verify`. */
+  riseBlocks?(path: string): boolean;
   scan(root: string): Map<string, number>;
 }
 
@@ -97,6 +102,7 @@ export function runCountRatchet(guard: CountRatchet, root: string, argv: string[
   const violations: string[] = [];
   const rewrite = new Map<number, string | null>();
   const seen = new Set<string>();
+  let blocks = rows.some((r) => r.malformed !== null);
   const pruneHint = '(or: bun ' + guard.script + ' --prune)';
 
   for (const row of rows) {
@@ -114,6 +120,7 @@ export function runCountRatchet(guard: CountRatchet, root: string, argv: string[
     seen.add(row.key);
     const now = actual.get(row.key) ?? 0;
     if (now > row.count) {
+      if (guard.riseBlocks?.(path)) blocks = true;
       violations.push('FAIL: ' + path + ' ' + metric + ': baseline ' + row.count + ', actual ' + now + '\n      Fix:  ' + guard.riseFix + RAISE_HINT);
     } else if (now < row.count) {
       rewrite.set(row.lineNo, now === 0 ? null : [path, metric, String(now), ...(row.note === undefined ? [] : [row.note])].join('\t'));
@@ -124,6 +131,7 @@ export function runCountRatchet(guard: CountRatchet, root: string, argv: string[
   for (const [key, now] of actual) {
     if (seen.has(key)) continue;
     const [path, metric] = key.split('\t');
+    if (guard.riseBlocks?.(path)) blocks = true;
     violations.push('FAIL: ' + path + ' ' + metric + ': baseline 0, actual ' + now + '\n      Fix:  ' + guard.riseFix + RAISE_HINT);
   }
 
@@ -142,6 +150,7 @@ export function runCountRatchet(guard: CountRatchet, root: string, argv: string[
     console.error('Why:  ' + guard.why);
     console.error('See:  ' + guard.anchor);
     console.error(guard.name + ': ' + violations.length + ' violation(s)');
+    if (guard.shownFix && !blocks) console.error(shownLine(guard.shownFix));
     process.exit(1);
   }
   const t = totals(actual, guard.metrics);

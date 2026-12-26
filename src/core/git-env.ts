@@ -52,18 +52,28 @@ export function envSafeDirectories(source: NodeJS.ProcessEnv = process.env): str
   return values;
 }
 
+const configEnv = (entries: ReadonlyArray<readonly [key: string, value: string]>): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(entries.length) };
+  entries.forEach(([key, value], i) => { env[`GIT_CONFIG_KEY_${i}`] = key; env[`GIT_CONFIG_VALUE_${i}`] = value; });
+  return env;
+};
+
 /** `safe.directory` values as command-scope config in the environment, in order (an empty value resets the list, as in Git). */
 export function safeDirectoryEnv(values: readonly string[]): NodeJS.ProcessEnv {
-  if (!values.length) return {};
-  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(values.length) };
-  values.forEach((value, i) => { env[`GIT_CONFIG_KEY_${i}`] = 'safe.directory'; env[`GIT_CONFIG_VALUE_${i}`] = value; });
-  return env;
+  return values.length ? configEnv(values.map(value => ['safe.directory', value])) : {};
 }
+
+/**
+ * Git flushes neither a commit's loose objects nor the branch that names it unless told to, so a power cut right after a
+ * commit can leave the branch on missing or empty objects. Every Git step gbrain runs flushes what it writes. A Git older
+ * than 2.36 does not know the setting and ignores it.
+ */
+const DURABLE_WRITES = ['core.fsync', 'all'] as const;
 
 export function gitChildEnv(extra: NodeJS.ProcessEnv = {}, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
     if (!DROPPED.has(key) && !/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key)) env[key] = value;
   }
-  return { ...env, ...safeDirectoryEnv(envSafeDirectories(source)), ...extra };
+  return { ...env, ...configEnv([...envSafeDirectories(source).map(value => ['safe.directory', value] as const), DURABLE_WRITES]), ...extra };
 }

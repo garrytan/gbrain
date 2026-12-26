@@ -22,10 +22,13 @@
  * Kept on the twin (they go with it when it is purged and come back if it is restored): its import-owned tags, chunks,
  * embeddings, page versions and the projections of its own body. A page version of the twin is written first.
  */
+import { carryContextFacts } from './context-facts.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
+import { renewSlugAlias } from '../engine-sql/links-fence-targets.ts';
+import { markMovedOn } from './moved-on.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
@@ -129,12 +132,15 @@ export async function mergeTwinInto(tx: BrainEngine, input: { sourceId: string; 
   await dropRekeyDuplicates(tx, sourceId, { where: 'f.entity_slug = $2 AND f.source_markdown_slug IS DISTINCT FROM $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [twin.slug, survivor.slug] });
   const factIds = (await tx.executeRaw<{ id: number }>(`UPDATE facts SET entity_slug=$3 WHERE source_id=$1 AND entity_slug=$2
     AND source_markdown_slug IS DISTINCT FROM $2 RETURNING id`, [sourceId, twin.slug, survivor.slug])).map(row => Number(row.id));
+  await carryContextFacts(tx, sourceId, twin.slug, survivor.slug);
+  await renewSlugAlias(tx, sourceId, twin.slug);
   await recordRenameAlias(tx, sourceId, twin.slug, survivor.slug);
   const after = [...await relationshipKeys(tx, 'links', [survivor.page_id]), ...await relationshipKeys(tx, 'link_transitions', [survivor.page_id])];
   await refreshRelationships(tx, [...before, ...after]);
   noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'links', ids: movedLinks });
   noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'facts', ids: factIds });
   await tx.softDeletePage(twin.slug, { sourceId });
+  await markMovedOn(tx, twin.page_id, survivor.page_id);
   await tx.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [SYNC_IMPORT_PROVENANCE_OP, `${sourceId}:${input.incarnation}:${twin.page_id}`]);
   return { links_moved: movedLinks, facts_moved: factIds, transitions_moved: movedTransitions.length, tags_moved: tagsMoved, deduplicated: linkLosers.length + transitionLosers.length };
 }

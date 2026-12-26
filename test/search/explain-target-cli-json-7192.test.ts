@@ -43,7 +43,7 @@ describe('#7192 explain_target in CLI --json', () => {
     const out = JSON.parse(formatResult('search', [], { json: true, explain_target: 'notes/x' }));
     expect(out.results).toEqual([]);
     expect(out.explain_target.fix).toMatchObject({ next: 'ask_user', argv: ['gbrain', 'query', 'q', '--expand'] });
-    expect(diag.fix?.consent).toEqual(['paid', 'egress']);
+    expect(diag.fix?.consent).toEqual(['paid']);
   });
 
   test('the retry argv carries array and object arguments, so it repeats the diagnosed call', () => {

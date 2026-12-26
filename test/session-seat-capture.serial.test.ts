@@ -177,6 +177,7 @@ describe('seat sidecar on session capture (#4618)', () => {
     for (const name of ['old.txt', 'old.seat.json', 'oldseg.seg-0123456789abcdef01234567.txt', 'oldseg.seat.json']) {
       writeFileSync(join(corpus(), name), name.endsWith('.json') ? '{"version":1,"seat":"alice-desk"}\n' : 'old corpus\n');
       utimesSync(join(corpus(), name), old, old);
+      if (name.endsWith('.txt')) writeFileSync(join(corpus(), name + '.ingested'), '{}\n');
     }
     writeFileSync(join(corpus(), 'live.txt'), 'live corpus\n');
     writeFileSync(join(corpus(), 'live.seat.json'), '{"version":1,"seat":"alice-desk"}\n');

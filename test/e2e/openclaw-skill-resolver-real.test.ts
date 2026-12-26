@@ -410,7 +410,7 @@ describe.skipIf(!BIN)('listing off with a skill outside the workspace in a real 
     expect(suggested({ request: t.requests[0]!, message: invoice })).toEqual(['invoice-example']);
     const prompt = promptText(t.requests[0]!, invoice);
     expect(prompt).toContain(JSON.stringify(invoicePath));
-    expect(prompt).toContain('Load: read(path); else skills_read({name})');
+    expect(prompt).toContain('To use: read(path)/skills_read({name})/dispatch_action');
     expect(JSON.stringify(t.requests.at(-1)!.body.messages)).toContain('# invoice-example');
     const deadline = Date.now() + 10_000;
     while (reads().length <= before && Date.now() < deadline) await Bun.sleep(100);
@@ -459,7 +459,7 @@ describe.skipIf(!BIN)('listing off with a skill outside the workspace in a real 
     const deploy = 'Please deploy the web service to production with a rolling restart';
     const inside = await expectTurn(oc, 'ws-2', deploy);
     expect(suggested(inside)).toEqual(['deploy-example']);
-    expect(promptText(inside.request, deploy)).toContain('Load: read(path); else skills_read({name})');
+    expect(promptText(inside.request, deploy)).toContain('To use: read(path)/skills_read({name})/dispatch_action');
   }, 300_000);
 });
 

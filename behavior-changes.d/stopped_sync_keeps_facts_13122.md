@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+On a brain in classic mode, a sync or connector run that stops early no longer loses the facts of the pages it saved. A Slack or meetings run stopped by a rate limit, a refused login or --timeout, and a gbrain sync that a failing file keeps from finishing, now queue fact extraction for those pages before they end. After a kill the next sync of that source does it, even when no file changed, at most 50 pages a run. Each page is extracted once. gbrain sync --no-extract, gbrain import and a run that changes more than 50 pages still queue nothing. Pages whose facts an earlier version already lost are not looked for; their facts come back when the page's text next changes. In a process that extracts facts itself because no job worker runs, a page that waits its turn now follows a switch to facts.extraction_enabled false and a page made private in the meantime.

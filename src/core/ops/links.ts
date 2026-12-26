@@ -2,10 +2,11 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { refuseGuestSourceWrite } from '../guests/admission.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { resolveLinksFenceTargets } from '../engine-sql/links-fence-targets.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
-import { backlinkTypeFilter, parseBacklinkType, readBacklinkPage, withLinkPageStatus } from './backlinks-paged.ts';
+import { backlinkTypeFilter, parseBacklinkType, readBacklinkPage, readLinkPageStatus, withLinkPageStatus } from './backlinks-paged.ts';
 import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage } from './link-paging.ts';
 /**
  * Links + graph operation cluster — pure move from operations.ts (v0.46.x
@@ -237,8 +238,18 @@ const remove_link: Operation = {
     if (ctx.dryRun) return { dry_run: true, action: 'remove_link', from: p.from, to: p.to };
     const writeSource = ctx.sourceId || 'default';
     await refuseGuestSourceWrite(ctx.engine, writeSource, () => requestPrincipalForContext(ctx), 'remove_link');
-    if (await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, p.from as string)
-      || await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, p.to as string)) return { status: 'ok', removed: 0 };
+    if (ctx.remote !== false) {
+      const rawFrom = String(p.from), rawTo = String(p.to);
+      const normFrom = normalizeSlug(rawFrom), normTo = normalizeSlug(rawTo);
+      const resolvedEndpoints = await resolveLinksFenceTargets(ctx.engine, writeSource, [normFrom, normTo]);
+      const checkSlugs = [...new Set([
+        rawFrom, normFrom, resolvedEndpoints.get(normFrom)?.slug,
+        rawTo, normTo, resolvedEndpoints.get(normTo)?.slug,
+      ].filter((s): s is string => Boolean(s)))];
+      for (const checkSlug of checkSlugs) {
+        if (await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, checkSlug)) return { status: 'ok', removed: 0 };
+      }
+    }
     await primeRelationSemantics(ctx.engine);
     const linkOpts = ctx.sourceId
       ? { fromSourceId: ctx.sourceId, toSourceId: ctx.sourceId }
@@ -338,7 +349,7 @@ async function readLinkEdges(
   p: Record<string, unknown>,
   opName: 'get_links' | 'get_backlinks',
   direction: 'out' | 'in',
-): Promise<{ links: Link[]; nextCursor?: string }> {
+): Promise<{ links: Link[]; pageStatus?: Map<string, string>; nextCursor?: string }> {
   requireNonemptySelector(ctx, opName, 'link_type', p.link_type);
   const slug = p.slug as string;
   const { requested, policy } = await resolveLinkReadScope(ctx, p, opName);
@@ -399,8 +410,9 @@ async function readLinkEdges(
   } while ((listing.all || kept.length === 0) && nextId !== undefined);
   reportTemporal(ctx, opName, p, temporal, hidden);
   if (kept.length === 0 && hidden === 0 && listing.afterId === undefined && !fromType) await hintScopedLinkMiss(ctx, p, requested, policy, direction);
-  const links = await worldLinkContexts(ctx.engine, ctx.remote, kept, storedEdge);
-  return { links, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: kept.length, nextId }) };
+  // #12456: each reads the kept rows alone, so the two go out together.
+  const [links, pageStatus] = await Promise.all([worldLinkContexts(ctx.engine, ctx.remote, kept, storedEdge), direction === 'in' ? readLinkPageStatus(ctx, policy, kept) : undefined]);
+  return { links, pageStatus, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: kept.length, nextId }) };
 }
 
 /**
@@ -492,9 +504,8 @@ const get_backlinks: Operation = {
   handler: async (ctx, p) => {
     parseBacklinkType(ctx, p.type);
     if (p.group !== undefined) return readBacklinkPage(ctx, p, (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy);
-    const { links, nextCursor } = await readLinkEdges(ctx, p, 'get_backlinks', 'in');
-    const policy = async () => (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy;
-    return finishLinkPage(await withLinkPageStatus(ctx, policy, links), nextCursor);
+    const { links, pageStatus, nextCursor } = await readLinkEdges(ctx, p, 'get_backlinks', 'in');
+    return finishLinkPage(withLinkPageStatus(pageStatus!, links), nextCursor);
   },
   scope: 'read',
   cliHints: { name: 'backlinks', positional: ['slug'] },

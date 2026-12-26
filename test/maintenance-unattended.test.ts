@@ -31,6 +31,9 @@ import { checkCycleFreshness } from '../src/commands/doctor/checks/consolidation
 import { runMaintain } from '../src/commands/maintain.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { observeAIInvocations } from '../src/core/ai/invocation-guard.ts';
+import { makeAutopilotGlobalMaintenanceHandler } from '../src/core/minions/handlers/autopilot-global-maintenance.ts';
+import { inspectChunkFtsStatus } from '../src/core/postgres-engine/chunk-fts-builder.ts';
+import { CHUNK_FTS_STATE_KEY } from '../src/core/search/chunk-fts-config.ts';
 import { tryAcquireDbLock } from '../src/core/db-lock.ts';
 import { DEGRADED_STATE } from '../src/core/degraded-marker.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -325,6 +328,60 @@ for (const kind of testBackends()) {
         expect(held.record!.consecutive_failures).toEqual([]);
         expect(await checkUnattendedMaintenance(engine, { nowMs: at })).toMatchObject({ status: 'ok', details: { state: 'ok' } });
       });
+    });
+
+    describe('a brain autopilot maintains (free upkeep stands aside)', () => {
+      const phase = (async (_e: BrainEngine, o: { phases?: string[] }) => ({ schema_version: '1', timestamp: new Date().toISOString(), duration_ms: 1, status: 'ok',
+        phases: [{ phase: o.phases![0]!, status: 'ok', duration_ms: 1, summary: 'ok', details: {} }], totals: {} })) as unknown as typeof runCycle;
+      const autopilotPass = () => withEnv({ GBRAIN_HOME: home }, () => makeAutopilotGlobalMaintenanceHandler(engine, { runCycle: phase })(
+        { id: 1, attempts_made: 0, signal: new AbortController().signal, deadlineAtMs: Date.now() + 10 * 60_000, data: { phases: ['orphans'] } } as never)) as Promise<{ search_upkeep?: unknown[] }>;
+      const savedFact = (fact: string) => engine.executeRaw(
+        "INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, source, confidence) VALUES ('default', 'people/alice-example', $1, 'fact', 'world', 'medium', 'chat', 1)", [fact]);
+      const missing = async () => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM facts WHERE embedding IS NULL'))[0]!.n);
+
+      test('its pass embeds saved facts, past 100 per source, and records the spend', async () => {
+        await keyed();
+        for (let i = 0; i < 130; i++) await savedFact(`Alice leads search team ${i}`);
+        const result = await autopilotPass();
+        expect((await upkeep(engine, { runner: 'test', providers: KEYED })).code).toBe('maintenance_owned_by_autopilot');
+        expect(await missing()).toBe(0);
+        expect(result.search_upkeep).toContainEqual({ name: 'embed_facts', scope: 'global', status: 'ok' });
+        expect(new Set(calls)).toEqual(new Set(['embedding']));
+        expect(await engine.getConfig(MAINTENANCE_EMBED_SPEND_KEY)).not.toBeNull();
+      });
+
+      test('the daily cap, a spent day and maintenance.auto false all stop it before a provider call', async () => {
+        await keyed();
+        await savedFact('Alice leads the search team');
+        await engine.setConfig('maintenance.embed_daily_usd', '0');
+        expect((await autopilotPass()).search_upkeep).toContainEqual({ name: 'embed_facts', scope: 'global', status: 'skipped', reason: 'embed_cap_off' });
+        await engine.setConfig('maintenance.embed_daily_usd', '1');
+        await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day: new Date().toISOString().slice(0, 10), usd: 1 }));
+        expect((await autopilotPass()).search_upkeep).toContainEqual({ name: 'embed_facts', scope: 'global', status: 'skipped', reason: 'daily_cap_reached' });
+        await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, '{}');
+        await engine.setConfig('maintenance.auto', 'false');
+        expect((await autopilotPass()).search_upkeep).toContainEqual({ name: 'embed_facts', scope: 'global', status: 'skipped', reason: 'maintenance_disabled' });
+        expect(await missing()).toBe(1);
+        expect(calls).toEqual([]);
+      });
+
+      test.skipIf(kind !== 'postgres')('its pass finishes a small keyword projection and leaves a large one for repair', async () => {
+        await engine.putPage('notes/keyword', { type: 'concept', title: 'Keyword', compiled_truth: 'A page about beekeeping.' });
+        const [page] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'notes/keyword'");
+        await engine.executeRaw("INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source) VALUES ($1, 5000, 'beekeeping', 'compiled_truth')", [page!.id]);
+        await engine.setConfig(CHUNK_FTS_STATE_KEY, 'pending');
+        await engine.executeRaw('DELETE FROM chunk_fts');
+        expect((await autopilotPass()).search_upkeep).toEqual([{ name: 'chunk_fts', scope: 'global', status: 'ok' }]);
+        expect(await inspectChunkFtsStatus(engine)).toMatchObject({ state: 'ready', indexValid: true });
+
+        await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+          SELECT $1, 10000 + n, 'beekeeping ' || n, 'compiled_truth' FROM generate_series(1, 25001) n`, [page!.id]);
+        await engine.executeRaw('DELETE FROM chunk_fts');
+        await engine.setConfig(CHUNK_FTS_STATE_KEY, 'pending');
+        expect((await autopilotPass()).search_upkeep).toEqual([{ name: 'chunk_fts', scope: 'global', status: 'skipped', reason: 'index_requires_repair' }]);
+        expect(await engine.executeRaw('SELECT 1 FROM chunk_fts LIMIT 1')).toEqual([]);
+        expect(await engine.getConfig(CHUNK_FTS_STATE_KEY)).toBe('pending');
+      }, 120_000);
     });
 
     describe('decision D: the embedding cap', () => {

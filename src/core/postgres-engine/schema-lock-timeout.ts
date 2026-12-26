@@ -149,22 +149,36 @@ export async function withSchemaLockTimeout<T>(conn: Queryable, run: () => Promi
 }
 
 
-/** #6143: attempts of the schema replay when Postgres aborts it as a deadlock victim. */
-const SCHEMA_REPLAY_DEADLOCK_ATTEMPTS = 3;
+/** #6143: attempts of the schema replay when Postgres aborts it because of another session. */
+const SCHEMA_REPLAY_ATTEMPTS = 3;
+
+/**
+ * Why the replay lost to another session, or null for any other error. #12511: an init that is killed during its replay
+ * leaves a backend that finishes and commits it, so the next init's IF NOT EXISTS statements can meet objects that were
+ * not visible when they looked: a unique violation in pg_catalog, or `tuple concurrently updated`.
+ */
+function lostReplayReason(error: unknown): string | null {
+  const { code, schema_name: schema, message } = error as { code?: unknown; schema_name?: unknown; message?: unknown };
+  if (code === '40P01') return 'deadlocked with a concurrent query (40P01)';
+  if (code === '23505' && schema === 'pg_catalog') return 'ran beside another schema setup (23505)';
+  if (code === 'XX000' && String(message).startsWith('tuple concurrently')) return 'ran beside another schema setup (XX000)';
+  return null;
+}
 
 /**
  * #6143: the base-schema replay is one implicit transaction that takes ACCESS EXCLUSIVE locks as it goes (pages'
  * triggers long before sources' managed_writer_guard), while live readers (the resident consumer's probe, serve queries)
  * lock tables in their own order, so a reader holding sources that then reads pages deadlocks with it. Postgres aborts
- * the replay, which waited first, and rolls all of it back, so running it again is safe.
+ * the replay, which waited first, and rolls all of it back, so running it again is safe. The same holds for a lost race.
  */
-export async function retrySchemaReplayOnDeadlock<T>(run: () => Promise<T>, attempt = 1): Promise<T> {
+export async function retrySchemaReplay<T>(run: () => Promise<T>, attempt = 1): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if ((error as { code?: unknown }).code !== '40P01' || attempt >= SCHEMA_REPLAY_DEADLOCK_ATTEMPTS) throw error;
-    process.stderr.write(`  Schema replay deadlocked with a concurrent query (40P01); nothing was applied, retrying (${attempt + 1}/${SCHEMA_REPLAY_DEADLOCK_ATTEMPTS})\n`);
+    const reason = lostReplayReason(error);
+    if (reason === null || attempt >= SCHEMA_REPLAY_ATTEMPTS) throw error;
+    process.stderr.write(`  Schema replay ${reason}; nothing was applied, retrying (${attempt + 1}/${SCHEMA_REPLAY_ATTEMPTS})\n`);
     await new Promise(resolve => setTimeout(resolve, 250 * attempt));
-    return retrySchemaReplayOnDeadlock(run, attempt + 1);
+    return retrySchemaReplay(run, attempt + 1);
   }
 }

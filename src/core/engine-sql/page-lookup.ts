@@ -23,6 +23,7 @@
 import type { FindPagesQuery, FoundPage, FoundPages, UntrustedReadPolicy } from '../page-find.ts';
 import type { PageCountQuery, PageCounts, TypeGrouper } from '../page-counts.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { utcInstant } from '../search/date-bounds.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { buildHardExcludeClause } from '../search/sql-ranking.ts';
 import type { ScopedRead } from './brands.ts';
@@ -72,7 +73,7 @@ const normalizeDistinct = compileRowNormalizer<{ grp: string | null; is_total: b
 
 export async function countPagesBy(exec: ScopedRead, query: PageCountQuery, groupTypes?: TypeGrouper): Promise<PageCounts> {
   const since = query.since
-    ? sqlFragment`AND COALESCE(p.effective_date, p.updated_at, p.created_at) >= ${query.since}::text::timestamptz`
+    ? sqlFragment`AND COALESCE(p.effective_date, p.updated_at, p.created_at) >= ${utcInstant(query.since)}::text::timestamptz`
     : sqlFragment``;
   const where = sqlFragment`${visiblePages(query)} ${since}`;
   const bySourceType = (await exec.run(sqlFragment`

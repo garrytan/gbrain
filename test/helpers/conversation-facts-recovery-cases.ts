@@ -32,7 +32,9 @@ import { extractionInputTruncatedEntry } from '../../src/commands/doctor/checks/
 import type { DoctorContext } from '../../src/commands/doctor/context.ts';
 import type { Check } from '../../src/commands/doctor.ts';
 import { __setChatTransportForTests } from '../../src/core/ai/gateway.ts';
-import { chatDays, chatPage, derivations, extract, factsOf, PAID_MODEL, paidTransport, turns } from './conversation-facts-incremental-cases.ts';
+import { runExtractConversationFactsCore } from '../../src/commands/extract-conversation-facts.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { chatDays, chatPage, derivations, extract, factsOf, PAID_MODEL, paidTransport, SOURCE, turns } from './conversation-facts-incremental-cases.ts';
 
 const WORDS = ['launch', 'pricing', 'budget', 'roadmap', 'hiring', 'review', 'contract', 'latency', 'onboarding', 'forecast'];
 const prose = (seed: number, words: number) => Array.from({ length: words }, (_, i) => WORDS[(seed * 7 + i * 3) % WORDS.length]).join(' ');
@@ -237,6 +239,20 @@ export function defineConversationFactsRecoveryCases(opts: { getBrain: () => App
 
 /** A page that changes shape: oversized turns under a new title, another chat format, prose, and a private transcript. */
 export function defineConversationFactsPageChangeCases(opts: { getBrain: () => AppendBrain }): void {
+  for (const purge of [true, false]) test(`a run ends cleanly when its page was removed meanwhile (purge: ${purge})`, async () => {
+    const brain = opts.getBrain();
+    const slug = `notes/gone-${randomUUID().slice(0, 8)}`;
+    await caps(brain.engine, 'off');
+    await brain.seed(slug, chatPage('Gone', chatDays(3600, 100, purge ? 25 : 26)));
+    let calls = 0;
+    const result = await runExtractConversationFactsCore(brain.engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, extractor: async input => {
+      if (++calls === 2) expect((await dispatchToolCall(brain.engine, 'delete_page', { slug, ...(purge ? { purge: true, expected_revision: (await brain.engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision } : { force: true }) }, { remote: false })).isError).toBeFalsy();
+      return [{ fact: `Alice Example noted window ${sha(input.turnText).slice(0, 12)}`, kind: 'fact', entity_slug: null, source: SOURCE }];
+    } });
+    expect(await brain.engine.executeRaw('SELECT count(*)::int AS n FROM facts WHERE source_markdown_slug = $1', [slug])).toEqual([{ n: 0 }]);
+    if (!purge) expect({ failed: result.failed_pages, disappeared: result.pages_skipped_disappeared }).toEqual({ failed: [], disappeared: 1 });
+  }, 600_000);
+
   test('a one-window run on a page of oversized turns after a title of another length deletes nothing (piece numbers move with the title)', async () => {
     const brain = opts.getBrain();
     const slug = `notes/oversized-turns-${randomUUID().slice(0, 8)}`;

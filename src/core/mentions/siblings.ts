@@ -19,6 +19,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
+import { readOldSlugs } from '../engine-sql/old-slug-facts.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { canonicalTypeOf, linkableTypesFor, loadSourcePack, readMentionPolicy, type MentionPolicy, type PackTypes } from './policy.ts';
@@ -136,7 +137,8 @@ export async function siblingCanonical(engine: BrainEngine, sourceId: string, sl
  * by name got before its siblings resolved) and its bare basename
  * (`companies/acme-example` -> `acme-example`, what a fact saved before the
  * page existed got, #4828) when no other page claims that basename, plus the
- * page's own file name (`acme-example.md`, GST-7207) and, with `named`, what
+ * page's own file name (`acme-example.md`, GST-7207), the page's old slugs no
+ * other page ever had (#13121; none for a page the caller may not read) and, with `named`, what
  * a save of the name the reader was asked for picks (entities/name-key.ts savedNameSlugs). The
  * entity card and recall read all of them, so a saved fact shows up whichever
  * sibling a reader asks for.
@@ -170,7 +172,8 @@ export async function factEntitySlugs(engine: BrainEngine, sourceId: string, slu
   // GST-7207: only a page the caller can read adds the keys of its title and of its own file.
   const titleKeys = !page.readable ? [] : namedKeys(titleName(page.title ?? '')).flatMap(key => dir ? [key, dir + key] : [key]);
   const basename = await unclaimedBasename(engine, sourceId, slug, cutoff);
-  return [...new Set([slug, ...siblings.pages.map(p => p.slug), ...(subject && subject !== slug ? [subject] : []), ...(basename ? [basename, ...(page.readable ? fileKeys(basename, nameKey) : [])] : []), ...(folded ? [folded] : []), ...titleKeys, ...named])];
+  const oldSlugs = lacksRawSql(engine) ? [] : await readOldSlugs(engine, sourceId, slug, opts.excludePrivate ?? true);
+  return [...new Set([slug, ...siblings.pages.map(p => p.slug), ...(subject && subject !== slug ? [subject] : []), ...(basename ? [basename, ...(page.readable ? fileKeys(basename, nameKey) : [])] : []), ...(folded ? [folded] : []), ...oldSlugs, ...titleKeys, ...named])];
 }
 
 /**

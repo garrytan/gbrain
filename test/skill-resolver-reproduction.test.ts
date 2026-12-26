@@ -12,7 +12,8 @@
  * 3. Fixture: test/fixtures/skill-resolver/step1-golden-gbrain.json.gz holds
  *    gbrain's own skills as the eval pinned them (this repository's text,
  *    MIT) and the Step 1 test-split turns (placeholders only), with the v1
- *    prototype's top-5 per turn. No third-party skill text is vendored (F6).
+ *    prototype's top-5 per turn, except four variant T turns (t161, t167, t180, t211)
+ *    where that pick was wrong: they hold the top-5 of @gskills/core 1.3.2. No third-party skill text is vendored (F6).
  */
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -67,7 +68,7 @@ describe('the v2 product ranker stays deterministic and preserves Step 1 gbrain 
         let retained = 0;
         for (const t of G.turns) {
           const refTop1 = G.golden[variant][t.id]?.[0];
-          if (refTop1 && first[t.id]!.includes(refTop1)) retained++;
+          if (refTop1 ? first[t.id]!.includes(refTop1) : first[t.id]!.length === 0) retained++;
         }
         expect(retained / G.turns.length).toBeGreaterThanOrEqual(0.9);
       } finally {

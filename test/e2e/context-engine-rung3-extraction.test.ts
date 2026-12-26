@@ -13,7 +13,7 @@
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { hasDatabase, setupDB, teardownDB, getEngine } from './helpers.ts';
 import { __setChatTransportForTests, type ChatResult } from '../../src/core/ai/gateway.ts';
@@ -24,7 +24,8 @@ import { disposeReflex } from '../../src/core/context/reflex.ts';
 import { upsertFactRow } from '../../src/core/facts-fence.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { withEnv } from '../helpers/with-env.ts';
-import { readCorpusFailure } from '../../src/core/context/corpus-segments.ts';
+import { gcCorpusTurnFiles, readCorpusFailure } from '../../src/core/context/corpus-segments.ts';
+import { runMaintenanceSweep } from '../../src/core/sweep.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 
 const skip = !hasDatabase();
@@ -211,5 +212,75 @@ describeE2E('context engine compact() rung 3 — DB-plane extraction model (#573
     } finally {
       await getEngine().executeRaw(`UPDATE sources SET local_path = NULL WHERE id = 'default'`);
     }
+  }, 60_000);
+
+  test('#13619: a part longer than one window is not marked as read until a sweep has read the rest', async () => {
+    const f = rung3Fixture('oc-rung3-long');
+    const marks = Array.from({ length: 12 }, (_, i) => `T${String(i).padStart(2, '0')}`);
+    writeFileSync(f.sessionFile, [
+      { type: 'session', id: 'oc-rung3-long', cwd: '/w', timestamp: '2026-08-01T10:00:00Z' },
+      { type: 'compaction', timestamp: '2026-08-01T10:00:01Z' },
+      ...marks.map((mark, i) => ({ type: 'message', timestamp: '2026-08-01T10:00:02Z',
+        message: { role: i % 2 ? 'assistant' : 'user', content: [{ type: 'text', text: `${mark} ${'synthetic project detail '.repeat(60)}` }] } })),
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+    await getEngine().setConfig('facts.extraction_model', 'ollama:qwen2.5-coder:14b');
+    const read: string[][] = [];
+    __setChatTransportForTests(async (request): Promise<ChatResult> => {
+      const seen = [...new Set(String(request.messages[0]!.content).match(/\bT\d\d\b/g) ?? [])];
+      read.push(seen);
+      return { text: JSON.stringify({ facts: seen.map((mark) => ({ fact: `Decision ${mark} was taken for the synthetic project`, kind: 'decision', entity: null, confidence: 1, notability: 'high' })) }),
+        blocks: [], stopReason: 'end', usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'ollama:qwen2.5-coder:14b', providerId: 'ollama' };
+    });
+    const saved = async () => (await getEngine().executeRaw<{ fact: string }>(`SELECT fact FROM facts WHERE fact LIKE 'Decision T%'`)).map((row) => row.fact.slice(9, 12)).sort();
+
+    expect(await compactOnce(f, 'oc-rung3-long')).toMatchObject({ status: 'harvested', reason: 'windows_pending' });
+    const [segment, ...others] = segmentFiles(f.home);
+    expect(others).toEqual([]);
+    expect(readFileSync(segment!, 'utf8').length).toBeGreaterThan(8000);
+    expect(existsSync(segment + '.ingested')).toBe(false);
+    expect(read).toHaveLength(1);
+    expect(await saved()).toEqual(read[0]!);
+    expect(read[0]).not.toContain('T11');
+
+    // The same compaction again pays for nothing, and the cleanup keeps the text nobody has read.
+    expect(await compactOnce(f, 'oc-rung3-long')).toMatchObject({ status: 'banked', reason: 'windows_pending' });
+    expect(read).toHaveLength(1);
+    const day = 86_400_000;
+    gcCorpusTurnFiles(dirname(segment!), 30 * day, Date.now() + 365 * day);
+    expect(existsSync(segment!)).toBe(true);
+
+    await getEngine().setConfig('dream.synthesize.session_corpus_dir', dirname(dirname(segment!)));
+    try {
+      await withEnv({ ...noProviderKeys, GBRAIN_HOME: f.home }, () => runMaintenanceSweep(getEngine(), { sourceId: 'default', budgetMs: 60_000, batchLimit: 20,
+        capabilities: { embeddings: { available: false }, extraction: { available: true, provider: 'ollama' }, search: 'keyword-only', mode: 'keyed' } }));
+    } finally {
+      await getEngine().unsetConfig('dream.synthesize.session_corpus_dir');
+    }
+    expect(await saved()).toEqual(marks);
+    // Every turn was sent once: nothing is paid for twice.
+    expect(read.flat().sort()).toEqual(marks);
+    expect(existsSync(segment + '.ingested')).toBe(true);
+    gcCorpusTurnFiles(dirname(segment!), 30 * day, Date.now() + 31 * day);
+    expect(existsSync(segment!)).toBe(false);
+  }, 60_000);
+
+  test('#13619: a part saved before its source was known is not copied and paid for again once the source is known', async () => {
+    const f = rung3Fixture('oc-rung3-late-source');
+    await getEngine().setConfig('facts.extraction_model', 'ollama:qwen2.5-coder:14b');
+    let calls = 0;
+    __setChatTransportForTests(async (): Promise<ChatResult> => {
+      calls++;
+      return { text: '{"facts":[]}', blocks: [], stopReason: 'end', usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        model: 'ollama:qwen2.5-coder:14b', providerId: 'ollama' };
+    });
+    await getEngine().executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [f.workspace]);
+    try {
+      expect(await compactOnce(f, 'oc-rung3-late-source')).toMatchObject({ status: 'harvested' });
+      expect(await compactOnce(f, 'oc-rung3-late-source')).toMatchObject({ status: 'banked', reason: 'already_ingested' });
+    } finally {
+      await getEngine().executeRaw(`UPDATE sources SET local_path = NULL WHERE id = 'default'`);
+    }
+    expect(calls).toBe(1);
+    expect(segmentFiles(f.home)).toHaveLength(1);
   }, 60_000);
 });
