@@ -25,7 +25,7 @@ const FNV1A_64_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// `KernelResponse`, `WireAccessScope`, `WireCallerAccess`, `KernelError`,
 /// `AbiInfo`, `VectorSpace`, `CompletenessReport`, or `PredicateState`
 /// changes this digest and fails both the golden schema test and runtime handshakes.
-pub const EXPECTED_SCHEMA_FINGERPRINT_FNV1A: &str = "b2072920647301d3";
+pub const EXPECTED_SCHEMA_FINGERPRINT_FNV1A: &str = "8c1b932886f69af4";
 
 /// Root composite type anchoring every wire-visible schema definition.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

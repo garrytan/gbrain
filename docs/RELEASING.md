@@ -1,14 +1,11 @@
 # Releasing & contributing (gbrain)
 
-The full release + contributor process. CLAUDE.md keeps the ship-critical IRON RULES
-inline (the Version-locations table, branch=workspace, post-ship `/document-release`,
-the Privacy + Responsible-disclosure rules, PR-title-version-first, never-hand-roll-ship)
-and points here for everything else. **Before any ship, read this in full. Use `/ship` —
-never hand-roll a release.**
+The full release + contributor process. [AGENTS.md](../AGENTS.md#land-a-change) says how an
+ordinary change lands. **For a release, read this in full and use `/ship` — never hand-roll a release.**
 
 ## Pre-ship requirements
 
-Before shipping (/ship) or reviewing (/review), always run the full test suite.
+Before a release (/ship) or reviewing (/review), always run the full test suite.
 Two equivalent paths:
 
 **Path A — local CI gate (recommended, v0.23.1+):**
@@ -71,6 +68,30 @@ the same fix; stale docs are [shown, not blocking](ci-guards.md#shown-checks). C
 text) are behavior pins, so `regen:all` leaves them alone unless you pass
 `--goldens`, and each changed golden needs a reason in the PR body. Goldens
 that need Postgres are named in its output with their own command.
+
+### Merge master
+
+`bun run merge:master --head <pull request commit>` brings `origin/master` into a
+pull request when only files that nobody writes by hand conflict. It works in a
+temporary checkout, prints the merge commit (first parent the pull request,
+second parent `master`) and pushes nothing. It settles three kinds of conflict:
+
+- **Generated files:** it takes `master`'s and runs `regen:all`.
+- **Count and file lists** (`scripts/*-baseline.tsv`, `scripts/module-size-limits.tsv`,
+  `test/postgres-unit-arms.txt`): row by row. Each row comes unchanged from one side,
+  so a merge never raises a count that nobody raised in a pull request.
+- **Stored results** (the export surface, `cli/tools-json.json` and the skills lock
+  history): value by value, by the same rule. The size and hash in
+  `cli/tools-json.json` come from running the merged program.
+
+The first and third kind are listed in [`scripts/rebuilt-files.txt`](../scripts/rebuilt-files.txt). A file
+belongs there only if nothing in it is written by hand and a required check compares it
+with what it comes from. The merge lane's landing check reads that list from `master`,
+never from the pull request.
+
+It stops, changes nothing and names the files when both sides changed the same row
+or value, when anything else conflicts, or when the two changes together fail a
+list's own check. A person settles those.
 
 ## Nightly-red issues
 
@@ -180,7 +201,7 @@ reader of the log should see.
 **The release PR.** The merge lane runs `gstack-release-stamp open`. On a
 fresh worktree of `origin/master` it sets VERSION to master's PATCH + 1,
 runs `bun scripts/release-restamp.ts --stamp-only <version>` (every required row
-of the CLAUDE.md "Version locations" table plus the plugin, variant and
+of the ["Version locations"](#version-locations) table plus the plugin, variant and
 template stamp lines; no fetch, no merge, no commit) and
 `bun scripts/build-behavior-changes.ts`, which dates each pending
 `behavior-changes.d` marker with the new version, in the order the fold
@@ -239,6 +260,28 @@ one array in `src/core/behavior-change-notice.ts`, which also raised that
 file's line in `scripts/module-size-limits.tsv`; those two lines were the
 second-largest source of master conflicts after the stamps. Rows in their
 own files, which the release never edits or deletes, touch neither line.
+
+## Version locations
+
+`VERSION` is the single source of truth. Only the release PR writes these; its
+title and version-bump commits read `vMAJOR.MINOR.PATCH.MICRO <type>(<scope>): <summary> (#ref)`.
+
+**Version format is mandatory: `MAJOR.MINOR.PATCH.MICRO`** (four numeric segments, no leading `v`). Historical 3-segment versions in `git log` and migration filenames (`skills/migrations/v0.21.0.md`, `src/commands/migrations/v0_21_0.ts`, migration tests) stay historical. Conflict recovery: [version-recovery.md](contributing/version-recovery.md).
+
+**Required (every release must update every row):**
+
+| File | Format / notes |
+|---|---|
+| `VERSION` | Single source of truth: bare `MAJOR.MINOR.PATCH.MICRO` (no leading `v`). |
+| `package.json` | `"version": "X.Y.Z.W"` — cross-checked against `VERSION` by CI. |
+| `CHANGELOG.md` | `## [X.Y.Z.W] - YYYY-MM-DD` header + upgrade block. |
+| `TODOS.md` | Inline `vX.Y.Z.W` refs only when filing new follow-up entries. |
+| `openclaw.plugin.json` | `"version": "X.Y.Z.W"` (`test/openclaw-plugin-manifest.test.ts`). |
+| `.codex-plugin/plugin.json` + `.claude-plugin/plugin.json` | `"version": "X.Y.Z.W"` (`test/codex-plugin-manifest.test.ts`). |
+| `BOOTSTRAP_FOR_AGENTS.md` | `<!-- gbrain-runbook-stamp: X.Y.Z.W -->` (`scripts/check-bootstrap-tag.sh`). |
+| `templates/bootstrap/template-repo/` | Regenerate via `bun run scripts/generate-template-repo.ts --out templates/bootstrap/template-repo` (`scripts/check-bootstrap-templates.sh`). |
+
+**Auto-derived (refresh with their generators):** `plugin/` + `plugin-variants/` (`scripts/check-plugin-tree.sh`), `plugins/gbrain-context-engine/` (`bun run build:openclaw-plugin`), `bun.lock` (`bun install`), and `llms.txt` / `llms-full.txt` (`bun run build:llms`).
 
 ## CHANGELOG + VERSION are branch-scoped
 
@@ -316,7 +359,7 @@ and the commit it would make, and changes nothing.
    `bun.lock`) resolve mechanically; any other conflict stops with the file
    list.
 4. Sets VERSION to master's `MAJOR.MINOR.(PATCH+1).0` and rewrites every
-   required row of the CLAUDE.md "Version locations" table: VERSION,
+   required row of the ["Version locations"](#version-locations) table: VERSION,
    `package.json`, the three plugin manifests, the BOOTSTRAP runbook stamp,
    the CHANGELOG entry (re-stamped on top of master's entries with today's
    date), branch-added TODOS lines naming the old version, and every
@@ -1049,6 +1092,25 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   that already names the current stable makes the run a no-op refusal.
   Every later promotion, manual or scheduled, writes the record itself.
 
+- **Workflow files.** The run pushes `stable` with GitHub's own token. For every
+  file in `.github/workflows/` that differs between the release and master,
+  GitHub looks something up, and it refuses the push after about 5 seconds with
+  "Unable to determine if workflow can be created or updated due to timeout".
+  Measured on December 25, 2026, with pushes like a promotion's: up to 4
+  differing files worked every time, 5 worked 2 of 8 times, and 7 or more never
+  worked. The run logs the number before it pushes, tries again up to twice
+  after exactly this refusal, and changes nothing if it stays refused. So while
+  a published release waits for stable, merge a workflow change only if at most
+  4 files differ afterwards:
+
+  ```sh
+  git fetch origin master --tags
+  git diff --name-only v<version> origin/master -- .github/workflows
+  ```
+
+  Past that, promote the next release instead. A rollback has the same limit,
+  so an old release with many differing files cannot become stable again this way.
+
 <a id="daily-stable-check"></a>
 ### Daily stable check
 
@@ -1532,23 +1594,28 @@ flipping the repo-wide "send secrets to fork PRs" toggle, both broaden
 secret distribution to every fork PR from that account or any fork. Moving
 the branch keeps secret scope tight to just the one PR being shipped.
 
-## ClawHub bundle plugin publish (manual)
+## OpenClaw plugin on ClawHub (manual, not released yet)
 
-`openclaw.plugin.json` makes this repository a ClawHub bundle plugin (see
-[docs/mcp/OPENCLAW.md](mcp/OPENCLAW.md)). Publishing a new version to ClawHub is
-a manual step outside `release.yml`, run from a clean checkout of the release
-tag by an owner with an authenticated `clawhub` CLI:
+[`packages/openclaw-plugin`](../packages/openclaw-plugin/README.md) is the
+plugin OpenClaw users install from ClawHub as `@gbrain/gbrain`. `release.yml`
+does not publish it. The first release and every later one need the owner's
+explicit go. Publish only once the stable release contains the plugin's own commit:
+the plugin installs stable, and an older `gbrain call` still refuses `query`,
+`search` and `recall` beside a program with other provider keys. From a clean
+checkout of the release tag:
 
 ```bash
-bun run prepublish:clawhub   # bun run build:all: bin/gbrain-darwin-arm64 + bin/gbrain-linux-x64
-bun run publish:clawhub      # clawhub package publish . --family bundle-plugin
+bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin   # writes /tmp/gbrain-plugin/package and a .tgz; publishes nothing
+clawhub package validate /tmp/gbrain-plugin/package
+clawhub package publish <that .tgz>                      # only with the go; validate leaves reports in the folder
 ```
 
-`build:all` compiles only those two targets; the full binary matrix ships
-through the GitHub release job above. `gbrain upgrade` never runs
-`clawhub update gbrain` (#8464): that command updates a ClawHub *skill* named
-gbrain from any publisher, and we publish none, so it would install someone
-else's package.
+ClawHub takes three-part versions, so GBrain `A.B.C.D` is published as
+`A.B.(1000*C+D)`: 0.60.885.2 becomes 0.60.885002.
+
+`gbrain upgrade` never runs `clawhub update gbrain` (#8464): that command updates
+a ClawHub *skill* named gbrain from any publisher, and we publish none, so it
+would install someone else's package.
 
 ## Plugin dist tree (codex/claude lanes)
 

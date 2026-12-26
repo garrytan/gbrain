@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runLintCore, type LintIssue } from '../src/commands/lint.ts';
+import { importFile } from '../src/core/import-file.ts';
 import { runPhaseLint } from '../src/core/cycle.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -30,6 +31,11 @@ const PAGE = `---\ntitle: Jane Doe\ntype: person\n---\n${PREAMBLE}${BODY}`;
 // as temporal provenance (no `missing-created`, nothing to promote), so lint
 // sees ONE fixable issue on it: the LLM preamble. Same as a hand-written file.
 const FIXABLE_ON_INDEXED_PAGE = 1;
+
+// What the cycle repairs by itself since #13987: the whole page in a fence. Its scan before the repair also reports
+// no-frontmatter, because the frontmatter is inside the fence.
+const WRAPPED = `\`\`\`markdown\n---\ntitle: Jane Doe\ntype: person\ncreated: 2026-04-11\n---\n\n${BODY}\`\`\`\n`;
+const ISSUES_ON_WRAPPED_PAGE = 2;
 
 const engines: BrainEngine[] = [];
 const dataDir = mkdtempSync(join(tmpdir(), 'gbrain-managed-lint-db-'));
@@ -75,6 +81,13 @@ async function seed(engine: BrainEngine, sourceId: string, slug = 'people/jane-d
   const current = await engine.readPageSnapshot(slug, { sourceId });
   await submitPageMutation(ctx, { operation: 'put_page', params: { slug, content, request_id: randomUUID(),
     ...(current ? { expected_revision: current.revision } : {}) } });
+}
+
+/** An indexed page whose file is wrapped; put_page always writes frontmatter first, so it comes from disk like a synced file. */
+async function seedWrapped(engine: BrainEngine, sourceId: string, root: string) {
+  mkdirSync(join(root, 'people'), { recursive: true });
+  writeFileSync(join(root, 'people/jane-doe.md'), WRAPPED);
+  await importFile(engine, join(root, 'people/jane-doe.md'), 'people/jane-doe.md', { noEmbed: true, sourceId });
 }
 
 async function requests(engine: BrainEngine, sourceId: string): Promise<number> {
@@ -145,12 +158,14 @@ test('managed lint leaves a file with no indexed page pending instead of writing
 
 test('the cycle lint phase reports the coordinator write path and stays ok on a healthy managed brain', async () => {
   await fixture(async (engine, sourceId, root) => {
-    await seed(engine, sourceId);
+    await seedWrapped(engine, sourceId, root);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     const result = await runPhaseLint(root, false, engine, undefined, sourceId);
-    expect(result.status).toBe('ok');
-    expect(result.details).toMatchObject({ issues: FIXABLE_ON_INDEXED_PAGE, fixed: FIXABLE_ON_INDEXED_PAGE, write_path: 'coordinator', fix_pending: 0 });
-    expect(readFileSync(join(root, 'people/jane-doe.md'), 'utf8')).not.toContain('Of course');
+    expect(result.details).toMatchObject({ issues: ISSUES_ON_WRAPPED_PAGE, fixed: 1, write_path: 'coordinator', fix_pending: 0 });
+    expect(readFileSync(join(root, 'people/jane-doe.md'), 'utf8')).not.toContain('```');
+    const healthy = await runPhaseLint(root, false, engine, undefined, sourceId);
+    expect(healthy.status).toBe('ok');
+    expect(healthy.details).toMatchObject({ issues: 0, fixed: 0, write_path: 'coordinator', fix_pending: 0 });
   });
 }, 30_000);
 
@@ -443,9 +458,9 @@ test('fixable formatting differences are repaired, not mistaken for divergence',
 
 test('a cycle with a fresh hand edit ends its lint phase at warn with one pending issue instead of failing', async () => {
   await fixture(async (engine, sourceId, root) => {
-    await seed(engine, sourceId);
+    await seedWrapped(engine, sourceId, root);
     const file = join(root, `${JANE}.md`);
-    writeFileSync(file, `${readFileSync(file, 'utf8')}\nFresh hand edit.\n`);
+    writeFileSync(file, readFileSync(file, 'utf8').replace('Content that stays.', 'Content that stays.\n\nFresh hand edit.'));
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     const phase = await runPhaseLint(root, false, engine, undefined, sourceId);
     expect(phase.status).toBe('warn');
@@ -457,7 +472,7 @@ test('a cycle with a fresh hand edit ends its lint phase at warn with one pendin
 
 test('cycle.lint_fix=false makes the cycle lint phase report-only; true (the default) repairs', async () => {
   await fixture(async (engine, sourceId, root) => {
-    await seed(engine, sourceId);
+    await seedWrapped(engine, sourceId, root);
     const file = join(root, `${JANE}.md`);
     const bytes = readFileSync(file, 'utf8');
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
@@ -467,15 +482,15 @@ test('cycle.lint_fix=false makes the cycle lint phase report-only; true (the def
       const off = await runPhaseLint(root, false, engine, undefined, sourceId);
       expect(off.status).toBe('warn');
       expect(off.summary).toContain('cycle.lint_fix=false');
-      expect(off.details).toMatchObject({ issues: FIXABLE_ON_INDEXED_PAGE, fixed: 0, lint_fix: false, write_path: 'none', fix_pending: 0 });
+      expect(off.details).toMatchObject({ issues: ISSUES_ON_WRAPPED_PAGE, fixed: 0, lint_fix: false, write_path: 'none', fix_pending: 0 });
       expect(readFileSync(file, 'utf8')).toBe(bytes);
       expect(await requests(engine, sourceId)).toBe(before);
 
       await engine.setConfig('cycle.lint_fix', 'true');
       const on = await runPhaseLint(root, false, engine, undefined, sourceId);
-      expect(on.status).toBe('ok');
-      expect(on.details).toMatchObject({ fixed: FIXABLE_ON_INDEXED_PAGE, lint_fix: true, write_path: 'coordinator' });
-      expect(readFileSync(file, 'utf8')).not.toContain('Of course');
+      expect(on.details).toMatchObject({ fixed: 1, lint_fix: true, write_path: 'coordinator' });
+      expect(readFileSync(file, 'utf8')).not.toContain('```');
+      expect((await runPhaseLint(root, false, engine, undefined, sourceId)).status).toBe('ok');
     } finally {
       await engine.unsetConfig('cycle.lint_fix');
     }

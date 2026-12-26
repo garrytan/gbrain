@@ -240,7 +240,7 @@ export async function pitchableFeatures(engine: BrainEngine): Promise<FeatureRec
 
 // --- Auto-fix ---
 
-async function executeAutoFix(rec: FeatureRecommendation, engine: BrainEngine): Promise<{ success: boolean; output: string }> {
+async function executeAutoFix(rec: FeatureRecommendation, engine: BrainEngine, startOnlyIf?: () => Promise<boolean>): Promise<{ success: boolean; output: string }> {
   try {
     switch (rec.id) {
       case 'missing-embeddings':
@@ -252,8 +252,9 @@ async function executeAutoFix(rec: FeatureRecommendation, engine: BrainEngine): 
         // this function's catch reports as { success: false }.
         const { runEmbedCore } = await import('./embed.ts');
         const { assertEmbedNotStalled } = await import('../core/embed-stall.ts');
-        const result = await runEmbedCore(engine, { stale: true, singleFlight: true });
+        const result = await runEmbedCore(engine, { stale: true, singleFlight: true, ...(startOnlyIf && { startOnlyIf }) });
         assertEmbedNotStalled(result);
+        if (result.reason === 'ask_first') return { success: false, output: 'More text needs embedding than first counted, so nothing was embedded. Run gbrain embed --stale; it asks first.' };
         return { success: true, output: 'Stale embeddings refreshed' };
       }
       case 'zero-links': {
@@ -302,12 +303,14 @@ export async function runFeatures(engine: BrainEngine, args: string[]) {
   // F7: the auto-fix suggestion is a coaching notice on every surface (it was
   // printed only on a terminal); --json carries it under `notices`.
   const autoFixNotice = autoFix ? null : featuresAutoFixNotice(pitchable);
+  let startOnlyIf: (() => Promise<boolean>) | undefined;
   if (autoFix && pitchable.some(r => r.auto_fixable && PAID_AUTO_FIX_IDS.has(r.id))) {
-    const { requireEmbedBackfillConsent } = await import('../core/embed-consent.ts');
+    const { requireEmbedBackfillConsent, stillBelowAskAmount } = await import('../core/embed-consent.ts');
     const { isConsentRefusal, printConsentRefusal } = await import('../core/consent.ts');
     const { setCliExitVerdict } = await import('../core/cli-force-exit.ts');
     try {
-      await requireEmbedBackfillConsent(engine, { command: 'features', argv: ['gbrain', 'features', ...args.filter(a => a !== '--yes')], args, scope: {} });
+      const auth = await requireEmbedBackfillConsent(engine, { command: 'features', argv: ['gbrain', 'features', ...args.filter(a => a !== '--yes')], args, scope: {} });
+      if (auth?.via === 'below_ask_amount') startOnlyIf = () => stillBelowAskAmount(engine, {});
     } catch (e) {
       if (!isConsentRefusal(e)) throw e;
       setCliExitVerdict(printConsentRefusal(e, { json: jsonMode }));
@@ -319,7 +322,7 @@ export async function runFeatures(engine: BrainEngine, args: string[]) {
     if (autoFix) {
       const fixedIds = new Set<string>();
       for (const rec of pitchable.filter(r => r.auto_fixable)) {
-        fixResults[rec.id] = await executeAutoFix(rec, engine);
+        fixResults[rec.id] = await executeAutoFix(rec, engine, startOnlyIf);
         if (fixResults[rec.id]!.success) fixedIds.add(rec.id);
         offers.accepted[rec.id] = { at: new Date().toISOString().slice(0, 10), version: scan.version };
       }
@@ -361,7 +364,7 @@ export async function runFeatures(engine: BrainEngine, args: string[]) {
     console.log('Running auto-fix...');
     const fixedIds = new Set<string>();
     for (const rec of pitchable.filter(r => r.auto_fixable)) {
-      const result = await executeAutoFix(rec, engine);
+      const result = await executeAutoFix(rec, engine, startOnlyIf);
       console.log(`  ${result.success ? 'OK' : 'FAIL'}: ${rec.title} — ${result.output}`);
       if (result.success) fixedIds.add(rec.id);
       offers.accepted[rec.id] = { at: new Date().toISOString().slice(0, 10), version: scan.version };

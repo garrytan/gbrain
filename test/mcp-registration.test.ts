@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { CORE_PROFILE, defaultSurfaceKey, FULL_PROFILE, PLUGIN_SURFACE, profileFlags, registeredAdvertise, registeredSurface, registrationAdvertise, registrationProfile, sameProfile, STARTER_PROFILE, stdioServeArgv } from '../src/core/mcp-registration.ts';
+import { CORE_PROFILE, defaultSurfaceKey, FULL_PROFILE, PLUGIN_PROFILE, PLUGIN_SURFACE, profileFlags, registeredAdvertise, registeredSurface, registrationAdvertise, registrationProfile, sameProfile, STARTER_PROFILE, stdioServeArgv } from '../src/core/mcp-registration.ts';
 import { harnessWiringEntry } from '../src/core/readiness.ts';
 import { hookLauncherPath } from '../src/core/setup/hook-launcher.ts';
 import { registerClaudeMcp, registerCodexMcp } from '../src/core/bootstrap/hooks.ts';
@@ -32,6 +32,8 @@ describe('registrationProfile and stdioServeArgv', () => {
     expect(STARTER_PROFILE).toEqual({ surface: 'starter', advertise: 'verbs' });
     expect(FULL_PROFILE).toEqual({ surface: 'full', advertise: null });
     expect(PLUGIN_SURFACE).toBe('full');
+    expect(PLUGIN_PROFILE).toEqual({ 'claude-code': { surface: 'full', advertise: 'verbs' }, codex: { surface: 'full', advertise: null } });
+    expect(PLUGIN_PROFILE['claude-code'].advertise).toBe(STARTER_PROFILE.advertise);
     expect(stdioServeArgv(BIN, 'core')).toEqual([BIN, 'serve', '--surface', 'core']);
     expect(stdioServeArgv(BIN, 'starter')).toEqual([BIN, 'serve', '--surface', 'starter']);
     expect(stdioServeArgv(BIN, 'full')).toEqual([BIN, 'serve', '--surface', 'full']);
@@ -151,6 +153,16 @@ describe('every stdio registration path builds from registrationProfile', () => 
       });
       expect(bad.status).toBe(1);
       expect(bad.stderr).toContain(`.codex-plugin/mcp.json pins --surface starter; plugin lanes serve the plugin surface '${PLUGIN_SURFACE}'`);
+
+      writeFileSync(join(root, '.codex-plugin', 'mcp.json'), JSON.stringify({ mcpServers: { gbrain: { command: 'x', args: ['serve', '--surface', 'full', '--advertise', 'verbs'] } } }));
+      mkdirSync(join(root, '.claude-plugin'), { recursive: true });
+      writeFileSync(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ mcpServers: { gbrain: { command: 'x', args: ['serve', '--surface', 'full'] } } }));
+      const lists = spawnSync('bun', ['run', join(ROOT, 'scripts/generate-plugin-tree.ts'), '--out', join(root, 'out')], {
+        encoding: 'utf8', timeout: 60_000, env: { ...process.env, GBRAIN_PLUGIN_TREE_ROOT: root },
+      });
+      expect(lists.status).toBe(1);
+      expect(lists.stderr).toContain(".codex-plugin/mcp.json pins --advertise verbs; the codex plugin lists 'the whole surface'");
+      expect(lists.stderr).toContain(".claude-plugin/plugin.json pins --advertise (none); the claude-code plugin lists 'verbs'");
     } finally {
       rmSync(out, { recursive: true, force: true });
     }

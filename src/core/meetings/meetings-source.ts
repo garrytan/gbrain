@@ -38,7 +38,7 @@ import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
+  afterConnectorPublish, afterStoppedConnectorRun, closeCoverageWindow, connectorDryRunResult, connectorOwedFacts, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
   type ConnectorPublishCtx, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { VERSION } from '../../version.ts';
@@ -168,12 +168,14 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       counts: { added: summary.added, modified: summary.modified, deleted: summary.deleted, deferred: summary.deferred, facts_retired: summary.factsRetired, failed: summary.failedFiles } } : undefined);
   };
 
-  const ctx: PublishCtx = { engine, sourceId, cfg, managed, account, summary, now, label: 'Meetings', tag: 'meetings', record: cfg.record, dir: cfg.dir };
+  const ctx: PublishCtx = { engine, sourceId, cfg, managed, account, summary, now, label: 'Meetings', tag: 'meetings', record: cfg.record, dir: cfg.dir,
+    owed: await connectorOwedFacts(engine, sourceId, managed, opts) };
   const handle = async (key: string, work: () => Promise<void>, slug: string | null): Promise<boolean> => {
     try { await work(); holds.succeed(key); return true; } catch (error) {
       if (runScoped(error)) throw error;
       summary.failedFiles++;
       await holds.fail(key, error, { slug });
+      process.stderr.write(`[meetings] ${sourceId}: item ${key} failed: ${error instanceof Error ? error.message : String(error)}\n`);
       return false;
     }
   };
@@ -199,7 +201,8 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     const ordered = [...listed.stubs.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
     let sinceSave = 0;
     for (const stub of ordered) {
-      if (done.has(stub.id) || state.pending[stub.id]) continue;
+      if (state.pending[stub.id]) continue;
+      if (done.has(stub.id)) { holds.succeed(stub.id); continue; }
       if (!holds.shouldAttempt(stub.id)) continue;
       const ok = await handle(stub.id, async () => {
         const record = await provider!.fetchMeeting(stub.id, { transcript: cfg.transcript === 'full', signal });
@@ -232,6 +235,9 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
           holds.drop(id);
         }, null);
       }
+    }
+    state.item_holds = holds.finish();
+    if (listed.stable) {
       const unfinished = ordered.some(stub => !done.has(stub.id) && !state.pending[stub.id] && !holds.isHeld(stub.id));
       if (!unfinished) {
         const horizon = closeCoverageWindow(state, cfg.lookbackDays);
@@ -242,7 +248,6 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       process.stderr.write(`[meetings] ${sourceId}: the meeting list kept changing across ${MAX_LISTING_PASSES} passes; the window stays open and is re-read next run\n`);
     }
     if (summary.failedFiles > 0) summary.status = 'partial';
-    state.item_holds = holds.finish();
     await save(true);
     await holds.complete();
     // A finished run, partial included, sets the schedule's clock; held items wait for their own retry time, not the next tick.
@@ -253,6 +258,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     if (error instanceof ConnectorRateLimitedError && error.retryAt) await recordRateLimit(engine, sourceId, error.retryAt);
     if (runScoped(error) && !(error as { name?: string }).name?.startsWith('Lock')) {
       try { state.item_holds = holds.holds.finish().state; await save(false); } catch { /* the original error is what the caller sees */ }
+      await afterStoppedConnectorRun(ctx, opts);
     }
     throw translate(sourceId, cfg, error);
   }

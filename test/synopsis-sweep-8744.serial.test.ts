@@ -39,7 +39,9 @@ import { lookupEmbeddingPrice } from '../src/core/embedding-pricing.ts';
 import { buildModesReport, redactReadinessForRemote } from '../src/core/search/modes-report.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { installSpendHook } from './helpers/spend-hook.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const DIMS = 1536;
 const EMBED_MODEL = 'openai:text-embedding-3-large';
@@ -243,6 +245,21 @@ for (const kind of testBackends()) describe(`#8744 synopsis sweep (${kind})`, ()
     expect(result.run).toMatchObject({ synopsis: 1, failed: 0 });
     expect(JSON.parse(out.join('')).run).toMatchObject({ synopsis: 1, failed: 0 });
   });
+
+  test('a "stop" of the spending hook ends the run instead of waiting for the job, and the job goes on later', async () => {
+    await importFromContent(engine, 'notes/hook-example', body('Hook example', 2), { sourceId: 'default' });
+    const hook = installSpendHook();
+    try {
+      hook.stop();
+      const result = await withEnv({ GBRAIN_HOME: hook.home }, () => quiet(() => runReindexSynopsis(engine, ['--synopsis', '--yes', '--max-usd', '5'], { pollMs: 100 })));
+      expect(result.run).toMatchObject({ synopsis: 0, failed: 1 });
+      expect(chatCalls).toBe(0);
+      const [job] = await engine.executeRaw<{ id: number; status: string }>('SELECT id, status FROM minion_jobs WHERE id = $1', [result.run!.job_ids.at(-1)]);
+      expect(job!.status).toBe('delayed');
+      await engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [job!.id]);
+      expect(currentExitCode()).toBe(1);
+    } finally { hook.dispose(); _resetCliExitVerdictForTests(); process.exitCode = 0; }
+  }, 30_000);
 
   test('a failed status poll stops the in-process worker and the run fails with that error instead of hanging', async () => {
     await importFromContent(engine, 'notes/delta-example', body('Delta example', 2), { sourceId: 'default' });

@@ -27,6 +27,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"chatgpt export\", \"claude export\", \"perplexity export\", \"conversation history\", \"import my conversations\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # conversation-archive — AI-Chat Exports + Session Transcripts as Brain Pages
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md)
@@ -170,6 +172,11 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 
 - **`write_pending` (exit 10):** poll `gbrain write-request <request_id>` before advancing to the next wave.
 - **Canary receipt shows unapproved `chronicle_backstop` / `facts_backstop`:** stop immediately before bulk waves and confirm config settings.
+- **`extraction_retry_paused`:** the page is unfinished, not empty: three full
+  runs failed on the same section. Keep prior facts and report the gap. On the
+  host, preview with `gbrain extract-conversation-facts --source-id <id> --slug
+  <slug> --retry-paused --dry-run --json`. Ask before removing `--dry-run` for a
+  paid retry. Do not schedule probes or use `--force` across the archive.
 
 ## Anti-Patterns
 

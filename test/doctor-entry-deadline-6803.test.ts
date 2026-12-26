@@ -222,6 +222,26 @@ for (const kind of testBackends()) {
       expect(byName(checks, 'persistence_capacity')?.details?.health).not.toBe('unknown');
     }, 30_000);
 
+    test('#14435: an ordinary entry before the connection lane is bounded by the per-entry budget, not only by the pre-lane reserve', async () => {
+      // Held back until the runner gives up on it, so the cutoff never depends on machine speed.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const heldBack: DoctorEntry = {
+        name: 'held_back_example', emits: ['held_back_example'],
+        run: async () => { await held; return [{ name: 'held_back_example', status: 'ok', message: 'ok' }]; },
+      };
+      try {
+        await withEntryBudget(300, async () => {
+          const checks = await runDoctorRegistry(ctxFor(engine, ['--json', '--scope=brain', '--budget-ms', '8000']), [heldBack, connectionGateEntry, persistenceCapacityEntry]);
+          const check = byName(checks, 'held_back_example')!;
+          expect(check.details, JSON.stringify(check)).toMatchObject({ health: 'unknown', reason: 'budget', limit: 'entry', budget_ms: 300 });
+          expect(check.elapsed_ms!).toBeLessThan(2_000);
+        });
+      } finally {
+        release();
+      }
+    }, 30_000);
+
     test('--only X --budget-ms N gives X the whole N; the budget fix names a larger --budget-ms and running it completes the check', async () => {
       const slow = instrumented(engine, { slow: { match: /FROM persistence_counters/, ms: 600 } });
       await withEntryBudget(200, async () => {
@@ -257,6 +277,7 @@ for (const kind of testBackends()) {
           expect(fm.details, JSON.stringify(fm)).toMatchObject({ partial: true, exact: false, health: 'unknown', reason: 'bound', bound: 'time' });
           expect(fm.message).toMatch(/partial|NOT SCANNED/i);
           expect(fm.message).toContain('fm-example: NOT SCANNED');
+          expect(fm.message).toContain('PARTIAL SCAN');
           expect(Date.now() - started).toBeLessThan(600 + 400);
         });
       } finally {

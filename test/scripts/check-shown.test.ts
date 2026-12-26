@@ -307,7 +307,7 @@ describe('generated docs', () => {
     { name: 'check:tool-catalog', argv: ['sh', '-c', PKG.scripts['check:tool-catalog']!], file: 'docs/TOOL_CATALOG.md' },
     { name: 'check:eval-glossary', argv: ['sh', '-c', PKG.scripts['check:eval-glossary']!], file: 'internal/docs/eval/METRIC_GLOSSARY.md' },
     { name: 'check:structural-manifest', argv: ['sh', '-c', PKG.scripts['check:structural-manifest']!], file: 'scripts/structural-suites.tsv' },
-    { name: 'lookup table copies', argv: ['bun', 'scripts/build-lookup-table.ts', '--check'], file: 'AGENTS.md', edit: (t) => t.replace(/(<!-- BEGIN GENERATED lookup-table[^>]*-->\n)/, '$1stale\n') },
+    { name: 'lookup table copies', argv: ['bun', 'scripts/build-lookup-table.ts', '--check'], file: 'INSTALL_FOR_AGENTS.md', edit: (t) => t.replace(/(<!-- BEGIN GENERATED lookup-table[^>]*-->\n)/, '$1stale\n') },
     { name: 'llms.txt', argv: ['bun', 'scripts/build-llms.ts', '--check'], file: 'llms.txt' },
   ];
   for (const { name, argv, file, edit = (t: string) => `${t}stale\n` } of DOCS) {
@@ -382,7 +382,7 @@ describe('generated docs', () => {
 
   test('lookup table: a copy with no region stops', () => {
     const root = checkout();
-    const path = join(root, 'AGENTS.md');
+    const path = join(root, 'INSTALL_FOR_AGENTS.md');
     const committed = readFileSync(path, 'utf8');
     writeFileSync(path, committed.replaceAll('GENERATED lookup-table', 'GENERATED gone'));
     try { expectStops(runCheck(['bun', 'scripts/build-lookup-table.ts', '--check'], { cwd: root })); } finally { writeFileSync(path, committed); }
@@ -418,7 +418,7 @@ describe('regen:all --check', () => {
     expect(ARTIFACTS.filter((a) => a.mayShow).map((a) => a.name)).toEqual([
       'error-code registry docs', 'lookup table copies', 'harness adapter reference',
       'CLI reference (docs/CLI_REFERENCE.md)', 'MCP tool catalog', 'MCP tool reference (docs/mcp/TOOL_REFERENCE.md)',
-      'eval metric glossary', 'structural suites manifest', 'llms.txt + llms-full.txt',
+      'eval metric glossary', 'structural suites manifest', 'Rust engine status page (internal/docs/designs/rust-engine/status.md)', 'llms.txt + llms-full.txt',
     ]);
   });
 

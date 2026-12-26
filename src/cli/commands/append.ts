@@ -53,7 +53,7 @@ export interface PageWriteCaller {
   thin: boolean;
   call: UploadToolCall;
   transient(error: unknown): boolean;
-  /** Puts the last call's notices on the receipt this command prints (withCommandNotices); a thin client's stay as its host sent them. */
+  /** Puts the last call's notices on the receipt this command prints (withCommandNotices). */
   withNotices(tool: string, doc: unknown, json: boolean): { result: unknown; stderr?: string };
   close(): Promise<void>;
 }
@@ -74,7 +74,7 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
   if (isThinClient(cfg)) {
     return {
       thin: true,
-      withNotices: (_tool, doc) => ({ result: doc }),
+      withNotices: (tool, doc, json) => withCommandNotices(tool, doc, json),
       call: async (tool, args) => {
         const raw = await callRemoteTool(cfg!, tool, { ...args, ...(source ? { source_id: source } : {}) }, { timeoutMs: cli.timeoutMs ?? 120_000, writeWaitMs });
         return unpackToolResult<Record<string, unknown>>(raw);

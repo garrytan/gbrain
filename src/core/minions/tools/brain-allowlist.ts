@@ -40,7 +40,7 @@ import { remoteCallerAccess } from '../../access/caller.ts';
 import { credentialScopeFor, requesterScopeGate, requiresRequesterScope, withServesReread } from '../../access/requester-scope.ts';
 import { attestedCallerAccess, attestRightOf, storedActorIdentity } from '../../access/actor.ts';
 import { attestedReadMode, scopeReadAccess, withReadMode } from '../../access/scope-read.ts';
-import { attestedReadScope } from '../../access/member-sources.ts';
+import { attestedReadScope, readSourcesOf } from '../../access/member-sources.ts';
 import type { AudiencePrincipal } from '../../access/audience.ts';
 import { currentSubmissionAuthority } from '../submission-authority.ts';
 import { allowedOpNames } from '../../../mcp/surface.ts';
@@ -154,6 +154,8 @@ export interface BuildBrainToolsOpts {
    * writes only; the standing embed machinery backfills). Server-side flag.
    */
   deferEmbeds?: boolean;
+  /** #13989: a dream synthesis child's writes are refused, not deferred, while a refresh holds the checkout (OperationContext). */
+  refuseDuringRefresh?: boolean;
   /** Optional filter: only include names in this set. */
   allowedNames?: ReadonlySet<string>;
   /**
@@ -215,6 +217,7 @@ interface OpContextDeps {
   allowedSlugPrefixes?: readonly string[];
   sourceId?: string;
   deferEmbeds?: boolean;
+  refuseDuringRefresh?: boolean;
   delegatedAuth?: BuildBrainToolsOpts['delegatedAuth'];
 }
 
@@ -247,6 +250,7 @@ function buildOpContext(deps: OpContextDeps): OperationContext {
     // #4216: server-side-only — the oneshot runner defers chunk embeddings on
     // its programmatic writes; never hydrated from any wire payload.
     ...(deps.deferEmbeds ? { deferEmbeds: true } : {}),
+    ...(deps.refuseDuringRefresh ? { refuseDuringRefresh: true } : {}),
   };
 }
 
@@ -335,6 +339,7 @@ function brainTool(op: Operation, opts: BuildBrainToolsOpts): ToolDef {
         allowedSlugPrefixes: opts.allowedSlugPrefixes,
         sourceId: opts.sourceId,
         deferEmbeds: opts.deferEmbeds,
+        refuseDuringRefresh: opts.refuseDuringRefresh,
         delegatedAuth: opts.delegatedAuth,
       });
       const raw = (input && typeof input === 'object') ? input as Record<string, unknown> : {};
@@ -377,10 +382,11 @@ function brainTool(op: Operation, opts: BuildBrainToolsOpts): ToolDef {
           const identity = await storedActorIdentity(ctx.engine, agent.principal, actor, op.name);
           const readMode = attestedReadMode(op.name, params, (await attestRightOf(ctx.engine, { principal: agent.principal }))?.read);
           const access = readMode === 'scope' ? await scopeReadAccess(ctx.engine) : await attestedCallerAccess(ctx.engine, actor, identity);
-          return withCallerAccess(access, () => withReadMode(readMode, async () => run(await attestedReadScope(ctx.engine, opCtx, actor.member, readMode === 'scope'))));
+          const scoped = await attestedReadScope(ctx.engine, opCtx, actor.member, readMode === 'scope');
+          return withCallerAccess({ ...access, ...readSourcesOf(scoped) }, () => withReadMode(readMode, async () => run(scoped)));
         })()
         : opCtx.auth
-        ? await withCallerAccess(await scopedJobAccess(ctx.engine, op, opCtx.auth, actingFor), run)
+        ? await withCallerAccess({ ...await scopedJobAccess(ctx.engine, op, opCtx.auth, actingFor), ...readSourcesOf(opCtx) }, run)
         : await run();
       const rejection = op.name === 'put_page' ? putPageRejection(output) : null;
       if (rejection) throw new Error(rejection);

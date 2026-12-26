@@ -6,6 +6,8 @@ export type Principal = { kind: 'oauth_client' | 'legacy_token' | 'local_cli' | 
 /** `deferred` (PR B, docs/designs/REFRESH_WRITE_BARRIER.md): admitted during a worktree refresh, unclaimable until it is released. */
 export type RequestState = 'queued' | 'deferred' | 'running' | 'recovering' | 'committed' | 'conflict' | 'failed' | 'cancelled';
 export interface WriteAuthority {
+  /** The writer's paid model calls were off when the write was accepted (paid-calls-off.ts): its publication queues none. */
+  paidCallsOff?: true;
   /** The caller's self-declared agent label (X-Gbrain-Agent-Label). Unverified text: nothing authorizes on it. */
   agentLabel?: string;
   version: 1;
@@ -28,6 +30,12 @@ export interface WriteAuthority {
    * publication re-resolve it live (a member that is not enabled is refused); absent, they read config mcp.stdio_member.
    */
   stdioMember?: string;
+  /**
+   * The member a local add_link or remove_link sent under GBRAIN_ENFORCED_MEMBER was checked for, null for a local one
+   * sent without it. Both operations follow a renamed page's old name, so preparation and publication check again that
+   * the member reads both ends. A local one queued by an older version has neither, and follows no old name.
+   */
+  enforcedMember?: string | null;
   /** GST-359 D: the attested operation this write serves when it differs from the stored one (memory_write as remember). */
   attestedOp?: string;
   /** GST-1113: the scope source an attested memory_write named instead of the principal's own; publication re-checks attest_sources. */
@@ -50,7 +58,7 @@ export interface WriteAuthority {
   ownerWidened?: boolean;
   /** GST-3058: true when ownerWidened held and the caller had no takesHoldersAllowList restriction at admission. */
   ownerTakesKept?: boolean;
-  databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'entity_page_missing' | 'foreign_checkout';
+  databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'connector_page' | 'entity_page_missing' | 'foreign_checkout';
   autoLinkTrusted?: boolean;
   restrictedNamespace?: boolean;
   sourceId: string;

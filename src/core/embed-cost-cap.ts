@@ -11,7 +11,7 @@
 import { formatUsdAmount } from './budget/format-usd.ts';
 import type { CapSource } from './consent.ts';
 import { BudgetExhausted, BudgetTracker, type PricingOverrides } from './budget/budget-tracker.ts';
-import { withBudgetTracker } from './ai/gateway.ts';
+import { getCurrentBudgetTracker, withBudgetTracker } from './ai/gateway.ts';
 import { shellQuote } from './shell-quote.ts';
 
 /** Abort reason set by `embedCostCap` on exhaustion so install paths distinguish a cost-cap stop from operator/watchdog cancellation. */
@@ -43,6 +43,12 @@ export interface EmbedCostStopFields {
   resume_command?: string;
 }
 
+/** An approved run without a cap shows what it has cost so far. */
+export const embedSpendShown = (): boolean => getCurrentBudgetTracker() !== null;
+export function showEmbedSpend<T>(pricingOverrides: PricingOverrides | undefined, run: () => Promise<T>): Promise<T> {
+  return withBudgetTracker(new BudgetTracker({ label: 'embed', showSpend: true, pricingOverrides }), run);
+}
+
 /**
  * Null when the authorization carries no finite positive cap (nothing to meter).
  * `pricingOverrides` is the brain's `pricing.overrides` (loadPricingOverrides),
@@ -50,7 +56,7 @@ export interface EmbedCostStopFields {
  */
 export function embedCostCap(capUsd: number | null | undefined, capSource: CapSource | null | undefined, pricingOverrides?: PricingOverrides): EmbedCostCap | null {
   if (typeof capUsd !== 'number' || !Number.isFinite(capUsd) || capUsd <= 0) return null;
-  const tracker = new BudgetTracker({ maxCostUsd: capUsd, label: 'embed', ...(capSource ? { capSource } : {}), ...(pricingOverrides ? { pricingOverrides } : {}) });
+  const tracker = new BudgetTracker({ maxCostUsd: capUsd, label: 'embed', showSpend: true, ...(capSource ? { capSource } : {}), ...(pricingOverrides ? { pricingOverrides } : {}) });
   const controller = new AbortController();
   let refusal: BudgetExhausted | null = null;
   // The refusal itself (cost, or a model with no price under a user cap) is kept for the verdict.
@@ -72,12 +78,13 @@ export function embedCostCap(capUsd: number | null | undefined, capSource: CapSo
 /**
  * Record the stop on `result`. The resume command is the run itself without
  * its approval flags, so the user approves the rest again: a slug run skips
- * chunks that already have vectors, a stale run picks up where this one stopped.
+ * chunks that already have vectors, a stale run picks up where this one stopped,
+ * and an `--all` run goes on without `--start-over`, which would pay for every page again.
  */
 export function noteEmbedCostStop(result: EmbedCostStopFields, refusal: BudgetExhausted, args: readonly string[]): void {
   const resume: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--yes' || args[i] === '--json') continue;
+    if (args[i] === '--yes' || args[i] === '--json' || args[i] === '--start-over') continue;
     if (args[i] === '--max-usd' || args[i] === '--max-cost') { i++; continue; }
     if (/^--max-(?:usd|cost)=/.test(args[i]!)) continue;
     resume.push(args[i]!);

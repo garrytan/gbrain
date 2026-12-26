@@ -20,7 +20,7 @@ The helper runs on macOS 13 or newer. Building it needs the Xcode Command Line T
 apple/helper/scripts/install.sh
 ```
 
-It builds the helper, signs it with a certificate made on this Mac, installs `~/Applications/GBrain Helper.app` and registers its background agent. It shows no dialog. The first run makes the signing keychain `~/Library/Keychains/gbrain-helper-signing.keychain-db`, with its random password in a 0600 file in `~/Library/Application Support/GBrain Helper/`. Every later run signs with that same certificate, so macOS keeps the helper's Full Disk Access, Automation and keychain access across rebuilds. If the app is installed but its signing keychain is gone, the script stops and changes nothing, because a new certificate would make macOS treat the helper as a different app. An interrupted run leaves the installed app in place, and one install runs at a time. `install.sh --repair` re-signs the installed app with the same certificate and registers it again, without rebuilding.
+It builds the helper, signs it with a certificate made on this Mac, installs `~/Applications/GBrain Helper.app` and registers its background agent. The first run shows no dialog. It makes the signing keychain `~/Library/Keychains/gbrain-helper-signing.keychain-db`, with its random password in a 0600 file in `~/Library/Application Support/GBrain Helper/`. Every later run signs with that same certificate, so macOS keeps the helper's Full Disk Access and Automation access across rebuilds. If you saved send keys, macOS asks for your login password after each update ([why](#send-keys-and-the-keychain)). If the app is installed but its signing keychain is gone, the script stops and changes nothing, because a new certificate would make macOS treat the helper as a different app. An interrupted run leaves the installed app in place, and one install runs at a time. `install.sh --repair` re-signs the installed app with the same certificate and registers it again, without rebuilding.
 
 A reinstall refreshes the app's LaunchServices record and registers the background agent again, so the new build is the one that runs. When a valid config exists and the agent is on, the script waits up to about 10 seconds for the helper to answer on `127.0.0.1:<port>/health` and fails if it doesn't. When the agent is waiting for you to switch it on in System Settings, the script says so and doesn't wait. It ends by printing what stays on the Mac and the steps to remove it, including `gbrain-apple-helper unregister`, which removes the background agent.
 
@@ -39,7 +39,9 @@ Any program already running as you can read the signing keychain's password, or 
 - `Bundle/`: `Info.plist`, the background agent's property list and the entitlements for `GBrain Helper.app`.
 - `scripts/attachment-e2e.sh`: CI check that reads made-up attachments through the installed app, before and after an update. It refuses to run on a real Mac.
 - `scripts/install.sh`: builds, signs, installs and registers the app (above).
+- `scripts/second-app-e2e.sh`: CI check that a second app can include `HelperCore` beside GBrain Helper. It refuses to run on a real Mac.
 - `scripts/signing-probe.sh`: CI probe that asks whether a self-signed certificate made on the machine signs the app with no dialog, or first needs a one-time Always Trust step. Its answer goes to the job summary.
+- `Tests/SecondApp/`: the small app that check builds.
 - `Tests/HelperCoreTests/`: tests against a synthetic Messages database and an in-memory Contacts store.
 
 ## Routes
@@ -50,6 +52,7 @@ Any program already running as you can read the signing keychain's password, or 
 | `GET /v1/sources` | any token | each source: on or off, the permission it needs, its state, scope and routes; no messages |
 | `GET /v1/imessage/threads` | `read:imessage` | recent threads with `limit` (1 to 200, default 30) and `include_last_message` (default true). With `active_since` (ISO-8601), keyset-pages through threads with a non-reaction message at or after that time by stable key, without previews, using `limit` (default 200) and `after_key`. `meta.active_since` confirms the bound, `meta.has_more` and `meta.next_cursor` page forward, and each thread includes `first_active_rowid`, its lowest qualifying message rowid. |
 | `GET /v1/imessage/thread` | `read:imessage` | one thread's messages; one of `thread_id`, `chat_rowid` or `chat_guid`, plus `limit` (1 to 500, default 50), `since_rowid`, `since_iso`, `include_reactions` (default false) |
+| `GET /v1/imessage/search` | `read:imessage` | messages whose text contains `query`, newest first; see [Search](#search) |
 | `POST /v1/imessage/send` | a send key (`GBrain-Sign`), never a token | sends one iMessage; tailnet listener only, see [Sending](#sending) |
 | `POST /v1/admin/send` | none; this Mac only | the `send-setup`, `send-key` and `send-limits` commands use it; widening asks for Touch ID |
 | `GET /v1/contacts/changes` | `read:contacts` | contacts that changed since `cursor`, or every contact without one; `limit` (1 to 500, default 200); loopback and tailnet listeners, see [Contacts](#contacts) |
@@ -60,6 +63,15 @@ Any program already running as you can read the signing keychain's password, or 
 | `GET /v1/imessage/attachment-text` | the same | the text of one image or PDF, page by page; the same machines |
 
 Without a cursor a thread page holds the newest messages, oldest first. With `since_rowid` it holds the messages after that row, in row order; `meta.next_since_rowid` is the cursor for the next page.
+
+### Search
+
+`GET /v1/imessage/search?query=dinner` looks at the text a message shows now, so an edited message matches its new words. Upper and lower case are the same, phone punctuation (curly quotes, long dashes, special spaces) matches the plain kind, and `%` and `_` are ordinary characters. Reactions and retracted messages are left out.
+
+- `thread_id` or `contact` (a phone number or email address) narrows it; give at most one. With `contact` you get everything in that person's one-to-one threads, your own messages included, and in groups only what they wrote. A thread or contact that isn't in Messages answers `not_found`. Write a number with its country code, such as `+447700900123`; ten digits alone count as a US number.
+- `since_iso` defaults to 90 days back. `limit` is 1 to 50, default 20.
+- Each hit has the fields of a message from `/v1/imessage/thread`, plus `thread_id`, `chat_rowid`, `chat_guid` and `is_group`.
+- `meta.has_more` and `meta.next_cursor` lead to the next page: send the same request with `cursor`, and `meta.since` as `since_iso`. A page stops after about 5 seconds of searching, so it can hold few hits or none and still have more. `meta.undecodable` counts messages whose text couldn't be read, so they couldn't match.
 
 ## Safety
 
@@ -113,6 +125,7 @@ gbrain-apple-helper attachments-setup --off [--token <name>]
 gbrain-apple-helper self-test
 gbrain-apple-helper send-key add --name <name> --public-key-file <path or ->
 gbrain-apple-helper send-key remove --name <name>
+gbrain-apple-helper send-key allow
 gbrain-apple-helper send-limits set <limit>=<n>...
 gbrain-apple-helper send-audit show --redacted [--since <n>d]
 gbrain-apple-helper unregister
@@ -263,7 +276,9 @@ Every answer carries `outcome`, `code`, `retryable`, `side_effects` and `replaye
 
 ### Send keys and the keychain
 
-The Mac stores only public keys, with the on switch and the limits, in one keychain item (service `io.gbrain.apple-helper`, account `send-keys`). The helper reads that exact item and refuses it (`send_keys_tampered`) when its access list lets any program other than GBrain Helper read or change it. The paths it accepts are the helper's own program file and, when that file sits at `<name>.app/Contents/MacOS/<program>`, that one `.app` folder, because macOS may record either. Reinstall the helper with the same signing identity, or macOS stops letting it read the item (`send_keys_unreadable`).
+The Mac stores only public keys, with the on switch and the limits, in one keychain item (service `io.gbrain.apple-helper`, account `send-keys`). The helper reads that exact item and refuses it (`send_keys_tampered`) when its access list lets any program other than GBrain Helper read or change it. The paths it accepts are the helper's own program file and, when that file sits at `<name>.app/Contents/MacOS/<program>`, that one `.app` folder, because macOS may record either.
+
+macOS ties the item to the exact build that saved it, because the helper is signed without an Apple developer account. So the first time you install a changed build, `install.sh` runs `send-key allow` and macOS asks for your login password: type it and click **Always Allow**. The script doesn't wait for you, and the question stays open. Until you answer it, sending is refused with `send_keys_unreadable` and everything else works. No send key is lost. If you missed it or updated over SSH, run `gbrain-apple-helper send-key allow` at the Mac later. If you updated twice and two questions are open, answer both, then run it once more.
 
 What this does not stop: a program running as the owner that builds a look-alike item trusted only by the helper before the helper makes its own. The banner on every send and the limits are the backstop. Another local program can also take the tailnet port while the helper is down (KeepAlive restarts it within about 10 seconds); it learns no secret it can replay, but it would see one recipient and text.
 
@@ -485,7 +500,7 @@ No send key has that name. Add its public half at the Mac with `send-key add`.
 
 ### send_keys_unreadable
 
-macOS wouldn't let the helper read its keychain item, usually after a re-sign with a new identity. Reinstall with the original signing identity, then run `send-setup`.
+macOS doesn't let the helper read its keychain item, usually because the helper was updated. Nothing was sent, and the keys are still there. At the Mac, run `gbrain-apple-helper send-key allow`, type your login password and click **Always Allow**.
 
 ### send_keys_tampered
 
@@ -494,6 +509,22 @@ The keychain item can be read or changed by programs other than GBrain Helper, o
 ### owner_presence_unavailable
 
 A change that widens sending needs Touch ID or the login password, and nobody confirmed it at the Mac.
+
+## Use it in your own app
+
+Another Mac app can include the helper's code instead of installing GBrain Helper. Take a checkout of this repository, add `apple/helper` as a local Swift package, and depend on its `HelperCore` library. GBrain Helper itself is built from the same code.
+
+1. **Name your app first,** before anything else in `HelperCore`, in every process your app starts:
+
+   ```swift
+   HelperIdentity.use(appName: "Your App", bundleId: "com.example.your-app", executable: "your-app")
+   ```
+
+   The config folder, log, attachment folder, keychain item and texts follow from these names, so your app and GBrain Helper can run on one Mac and never share keys or files. A program that forgets this, or does it too late, stops with a message.
+2. **Serve the attachment reader.** It is your own program, started again with `extract-worker` or `check-worker-sandbox` as its first argument. Handle both as [main.swift](Sources/gbrain-apple-helper/main.swift) does, and put a copy of your program at `Contents/Helpers/gbrain-attachment-reader`, signed without your app's entitlements.
+3. **Choose what other machines may read.** `RouterSettings(tailnetReads:)` lists the source routes the tailnet listener answers. Without it, that is `/v1/contacts/changes` only, as in GBrain Helper. A route you add, such as `/v1/imessage/threads`, still answers only the addresses in `allowed`, only a token with that source's read scope, and only while the source is on. For a `SourceModule` of your own, pass the tokens and the enabled sources to `RouterSettings` yourself: the config file accepts only GBrain's own sources.
+
+macOS ties its permissions to one app, so yours asks for Full Disk Access, Contacts and control of Messages itself. Send keys don't move over either: add them again in your app. `KeychainSendStateStore` never waits for macOS to ask for a password, and turns that question off for its whole process. Pass `asksOwner: true` only in a separate command the owner runs at the Mac, as `send-key allow` does, or give `SendService` a `SendStateStore` of your own. To change send settings from your own window, call `admin` on the same `SendService` your server uses, and not on the main thread: it can wait two minutes for Touch ID. Reading Messages needs an app outside the App Store sandbox. [Tests/SecondApp](Tests/SecondApp/Sources/second-app/main.swift) is a small working example.
 
 ## Testing on macOS 27
 

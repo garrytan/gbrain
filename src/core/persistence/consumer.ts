@@ -1,5 +1,6 @@
 import type { BrainEngine, ReservedConnection } from '../engine.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
+import { withoutPaidCallsOff } from '../paid-calls-off.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
 import { claimableWriteSql, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
@@ -18,6 +19,7 @@ import { ownerExceptionLogText } from './publication-failure.ts';
 import { refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { PROJECTION_RETRY_READY_SQL, rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { advanceProjectionCursor, residentProjectionCursor, residentWindowCtes } from '../page-state/projection-window.ts';
+import { queueLostRebuilds } from '../page-state/lost-rebuilds.ts';
 import { rebuildPendingSegmentedProjections } from '../page-body/projection.ts';
 import { publicationConcurrency } from './pool-capacity.ts';
 import { claimedHeadOrder } from './sync-window.ts';
@@ -111,6 +113,8 @@ function previousToken(stamp: unknown): string | null {
 export const RESIDENT_PROJECTION_PAGES = 100;
 export const RESIDENT_PROJECTION_BUDGET_MS = 250;
 export const WRITE_WAITING_PROJECTION_PAGES = 2;
+/** #13556: how long one maintenance pass scans for pages that lost a queued rebuild; the next pass continues there. */
+const LOST_REBUILD_BUDGET_MS = 2000;
 /** #7106: projection builds a consumer runs after replying (new pages over SEGMENTED_CREATE_SEAL_MAX_BYTES) at once; more wait in order. */
 export const DETACHED_PROJECTION_BUILDS = 1;
 
@@ -355,12 +359,12 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     this.timerDueAt = Date.now() + ms;
     // GBRA-218: a wake from inside a request must not run publication, effects or scans under that caller's access record.
     // Whoever wakes it, the tick runs for this consumer's engine (engine-scope.ts).
-    this.timer = withoutCallerAccess(() => withEngineScope(this.engine, () => setTimeout(() => {
+    this.timer = withoutPaidCallsOff(() => withoutCallerAccess(() => withEngineScope(this.engine, () => setTimeout(() => {
       this.timer = undefined;
       const afterProgress = this.progressWake;
       this.progressWake = false;
       void this.tick(afterProgress).finally(() => { const next = this.nextDelayMs ?? this.pollMs; this.nextDelayMs = undefined; this.schedule(next); });
-    }, ms)));
+    }, ms))));
     this.timer.unref?.();
   }
   /**
@@ -688,6 +692,9 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     });
     return this.tickPromise;
   }
+  private async queueLostRebuilds(): Promise<void> {
+    await queueLostRebuilds(this.engine, { budgetMs: LOST_REBUILD_BUDGET_MS, stop: () => this.stopping }).catch(error => this.report(error));
+  }
   private async doTick(afterProgress: boolean): Promise<void> {
     if (this.stopping) return;
     if (!this.housekeepingOnly) this.housekeepingTurn = false;
@@ -719,6 +726,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
           // F4b: idle maintenance also refreshes stale PGLite planner statistics (a no-op on Postgres).
           if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
             .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+            .then(yieldToEventLoop).then(() => this.queueLostRebuilds())
             .catch(error => this.report(error)).finally(() => { this.maintenanceWorker = undefined; });
         }
         return;
@@ -758,6 +766,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })
         .then(yieldToEventLoop).then(() => sweepSegmentStorage(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+        .then(yieldToEventLoop).then(() => this.queueLostRebuilds())
         .then(yieldToEventLoop).then(() => vacuumPersistenceQueues(this.engine))
         .then(rows => { this.maintenanceVolume = 50 + Math.ceil(rows * 0.2); }).catch(error => this.report(error))
         .finally(() => { this.maintenanceWorker = undefined; });

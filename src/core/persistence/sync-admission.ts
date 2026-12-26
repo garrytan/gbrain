@@ -44,8 +44,8 @@ export function admissionAllows(admission: SyncAdmission, kind: 'import' | 'dest
 /** The `op_checkpoints` row that dates the stored value (see the module comment). */
 export const SYNC_ADMISSION_SET_OP = 'sync-admission';
 const SET_FINGERPRINT = 'brain';
-/** The destructive request kinds (design §8): a managed delete, and the DB-wins reconcile keep_db admits. */
-export const SYNC_ADMISSION_DESTRUCTIVE_KINDS = ['managed_sync_delete', 'canonical_reconcile'] as const;
+/** The destructive request kinds (design §8): a managed delete, the DB-wins reconcile keep_db admits, and the merge of a duplicate page (repair/origin-twins.ts), which deletes it. */
+export const SYNC_ADMISSION_DESTRUCTIVE_KINDS = ['managed_sync_delete', 'canonical_reconcile', 'managed_maintenance_resolve_origin_twin'] as const;
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 const iso = (value: Date | string | null | undefined) => value == null ? null : new Date(value).toISOString();

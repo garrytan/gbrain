@@ -261,6 +261,7 @@ describe('Astra W1 — J2: mode-aware image/OCR consent, --no-images, and prefli
   }
 
   test('free local text + paid Voyage multimodal + 1 stale image: plain embed --stale requires consent (exit 3) with 0 provider calls', async () => {
+    await engine.setConfig('sync.cost_gate_min_usd', '0'); // one image costs less than the amount above which GBrain asks
     await withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'true', GBRAIN_EMBEDDING_IMAGE_OCR: undefined, GBRAIN_NON_INTERACTIVE: '1' }, async () => {
       const { exitCode, stdout, stderr } = await runEmbedCaptured(['--stale', '--source', 'img-w1', '--json']);
       expect(exitCode).toBe(3);
@@ -943,6 +944,7 @@ describe('Astra W1 — J4: pricing.overrides + --max-usd + micro-cap formatting 
       });
       await engine.setConfig('embedding_multimodal', 'true');
       await engine.setConfig('embedding_image_ocr', 'true');
+      await engine.setConfig('sync.cost_gate_min_usd', '0'); // one image costs less than the amount above which GBrain asks
       await engine.setConfig('embedding_image_ocr_model', 'anthropic:claude-haiku-5-5');
       await withEnv(
         {

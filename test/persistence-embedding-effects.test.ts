@@ -16,6 +16,7 @@ import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { installPageEmbeddings, installPageProjection, readProjectionSnapshot } from '../src/core/page-state/projections.ts';
 import { MAX_RATE_LIMIT_RETRIES } from '../src/core/embed-retry.ts';
 import { AIConfigError } from '../src/core/ai/errors.ts';
+import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { invokeAI, isAIInvocationPolicyError, withAIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -154,6 +155,34 @@ for (const kind of testBackends()) {
       expect(chunks[0].embedding?.[0]).toBeCloseTo(0.1);
       expect(chunks[1].embedding?.[0]).toBe(0.75);
       expect((await engine.executeRaw<{ embedded_at: string }>('SELECT embedded_at::text FROM content_chunks WHERE page_id=$1 AND chunk_index=0', [f.snapshot.page.id]))[0].embedded_at).toBe(before.embedded_at);
+    });
+
+    check('#12110: an attempt that fails after a hundred paid chunks keeps them, and its retry sends only the rest', async () => {
+      const f = await fixture();
+      const prepared = (await readProjectionSnapshot(engine, 'page', f.sourceId))!;
+      const texts = Array.from({ length: 130 }, (_, i) => `Part ${i}`);
+      await installPageProjection(engine, prepared, texts.map((chunk_text, chunk_index) => ({ chunk_index, chunk_source: 'compiled_truth' as const, chunk_text })), { seal: true });
+      const answered: string[] = [];
+      let requests = 0;
+      configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-test-fake' } });
+      __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+        if (++requests === 2) throw Object.assign(new Error('Service unavailable'), { statusCode: 503 });
+        answered.push(...values);
+        return { embeddings: values.map(() => Array.from({ length: 1536 }, () => 0.5)), usage: { tokens: values.length } };
+      }) as never);
+      const embedded = async () => (await engine.executeRaw<{ n: number }>('SELECT count(embedding)::int AS n FROM content_chunks WHERE page_id=$1', [f.snapshot.page.id]))[0]!.n;
+      const attempt = () => runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 1 });
+      try {
+        await attempt();
+        expect(await embedded()).toBe(100);
+        expect((await state(f.effectId)).state).not.toBe('committed');
+        expect((await engine.executeRaw<{ s: string | null }>('SELECT embedding_signature AS s FROM pages WHERE id=$1', [f.snapshot.page.id]))[0]!.s).toBeNull();
+        await due(f.effectId);
+        await attempt();
+      } finally { __setEmbedTransportForTests(null); resetGateway(); }
+      expect((await state(f.effectId)).state).toBe('committed');
+      expect(await embedded()).toBe(130);
+      expect(answered.sort()).toEqual([...texts].sort());
     });
 
     check('a partial synopsis projection rebuilds every chunk before demoting the page to title context', async () => {

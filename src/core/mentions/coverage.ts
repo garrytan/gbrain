@@ -52,8 +52,9 @@ const countedSince = (v: unknown): string | null => (typeof v === 'string' && MI
 /** Coverage over `sourceIds` (the caller's permitted sources). */
 export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, sourceIds: string[]): Promise<MentionCoverage> {
   const policy = await readMentionPolicy(engine);
-  const rows = await engine.executeRaw<{ source_id: string; state: string; pending: number; counted_at: unknown; last_pass_at: unknown; policy_fingerprint: string | null }>(
-    `SELECT source_id, state, pending, ${COUNTED_AT_MICROS} AS counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`, [sourceIds]);
+  const rows = await engine.executeRaw<{ source_id: string; archived: boolean | null; state: string | null; pending: number | null; counted_at: unknown; last_pass_at: unknown; policy_fingerprint: string | null }>(
+    `SELECT s.id AS source_id, s.archived, m.state, m.pending, ${COUNTED_AT_MICROS} AS counted_at, m.last_pass_at, m.policy_fingerprint
+       FROM mention_index_status m RIGHT JOIN sources s ON s.id = m.source_id WHERE s.id = ANY($1::text[])`, [sourceIds]);
   const bySource = new Map(rows.map(r => [r.source_id, r]));
   let pending = 0;
   const degradedSources: string[] = [];
@@ -62,10 +63,12 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
   let last: string | null = null;
   for (const sourceId of sourceIds) {
     const row = bySource.get(sourceId);
+    // #11441: no pass scans an archived source, so it is never waiting for one.
+    if (row?.archived) continue;
     const lastPass = toIso(row?.last_pass_at);
     if (lastPass && (!last || lastPass > last)) last = lastPass;
     if (!policy.enabled) continue;
-    if (!row || row.state === 'disabled') {
+    if (!row?.state || row.state === 'disabled') {
       const [n] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL', [sourceId]);
       const sourcePending = Number(n?.n ?? 0);
       pending += sourcePending;

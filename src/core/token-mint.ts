@@ -18,7 +18,7 @@
 
 import type { BrainEngine } from './engine.ts';
 import { MemberBindingRefused, verifiedMember } from './access/members.ts';
-import { ALLOWED_SCOPES_LIST, assertAllowedScopes, hasScope } from './scope.ts';
+import { ALLOWED_SCOPES_LIST, assertAllowedScopes, hasAnyWorkScope, hasScope, workIsolatedScopes } from './scope.ts';
 import { sqlQueryForEngine, type SqlQuery } from './sql-query.ts';
 import { forgetWakePrincipal } from './wakeshift/forget.ts';
 import { opError } from './ops/contract.ts';
@@ -104,7 +104,7 @@ export async function mintLegacyToken(
   });
   const id = rows[0]?.id;
   if (!id) throw new Error('token insert returned no id');
-  return { token, id, name: opts.name, scopes: [...opts.scopes] };
+  return { token, id, name: opts.name, scopes: workIsolatedScopes(opts.scopes) };
 }
 
 /**
@@ -124,6 +124,8 @@ export async function insertUnifiedToken(engine: BrainEngine, opts: {
   readShared?: boolean;
   limits?: TokenLimitColumns;
 }): Promise<Array<{ id: string }>> {
+  // As storedClientGrant (grants/model.ts): a work token is stored with no memory scope and no source.
+  if (hasAnyWorkScope(opts.scopes)) opts = { ...opts, scopes: workIsolatedScopes(opts.scopes!), grant: { ...opts.grant, sources: { kind: 'none' } }, readShared: false };
   if (opts.readShared && (opts.grant.sources.kind === 'none' || opts.grant.sources.kind === 'default')) {
     throw new GrantError('invalid_grant', 'The read-shared switch needs a write source (a key with no source list already reads every shared source, and a --sources none key reads nothing). '
       + 'Ask the user which source the key writes to, then mint it with --sources <write-source> --read-shared on.', ['read_shared_needs_source']);

@@ -49,6 +49,7 @@ import { utcDate } from './cycle-date.ts';
 import { resolveOwnerContactAnchor, type OwnerContactAnchor } from '../enrich/owner-contact.ts';
 import { DEFAULT_THIN_THRESHOLD } from '../enrich/thin.ts';
 import { isAvailable } from '../ai/gateway.ts';
+import { withAIAttribution } from '../ai/invocation-guard.ts';
 import { listSources } from '../sources-ops.ts';
 import {
   runEnrichCore,
@@ -384,7 +385,7 @@ export async function runPhaseEnrichThin(
       await writeDailySpend(engine, daily);
     }
     try {
-      const r = await (opts.enrichCore ?? runEnrichCore)(engine, {
+      const r = await withAIAttribution({ source_id: src.id }, () => (opts.enrichCore ?? runEnrichCore)(engine, {
         sourceId: src.id,
         types: cfg.types,
         order,
@@ -394,7 +395,7 @@ export async function runPhaseEnrichThin(
         model: cfg.model,
         dryRun: opts.dryRun,
         maxCostUsd: perSourceCap,
-      }, opts.signal);
+      }, opts.signal));
       perSourceResults[src.id] = r;
       totalSpent += r.spent_usd ?? 0;
       if (!opts.dryRun) {

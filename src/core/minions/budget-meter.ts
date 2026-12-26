@@ -323,15 +323,24 @@ export async function settle(
     }
     const row = updated[0];
     // Mirror into mcp_spend_log so getTodaySpendCents/reserve sees it.
-    await sql`
-      INSERT INTO mcp_spend_log
-        (client_id, budget_key, token_name, operation, spend_cents, provider, model)
-      VALUES
-        (${row.client_id == null ? null : String(row.client_id)}, ${row.budget_key == null ? null : String(row.budget_key)},
-         ${tokenName}, ${operation}, ${actualCents},
-         ${String(row.provider)}, ${String(row.model)})
-    `;
+    await insertSpend(tx, { clientId: row.client_id == null ? null : String(row.client_id), budgetKey: row.budget_key == null ? null : String(row.budget_key),
+      tokenName, operation, cents: actualCents, provider: String(row.provider), model: String(row.model) });
   });
+}
+
+/** Adds what one finished call cost to its group's total. Nothing was reserved for it. */
+export async function logGroupSpend(engine: BrainEngine, row: { budgetKey: string; cents: number; operation: string; model: string }): Promise<void> {
+  assertNonEmpty('budgetKey', row.budgetKey);
+  assertFiniteNonNegative('cents', row.cents);
+  await insertSpend(engine, { ...row, clientId: null, tokenName: null, provider: row.model.split(':')[0] || 'unknown' });
+}
+
+async function insertSpend(engine: BrainEngine, row: { clientId: string | null; budgetKey: string | null; tokenName: string | null; operation: string; cents: number; provider: string; model: string }): Promise<void> {
+  const sql = sqlQueryForEngine(engine);
+  await sql`
+    INSERT INTO mcp_spend_log (client_id, budget_key, token_name, operation, spend_cents, provider, model)
+    VALUES (${row.clientId}, ${row.budgetKey}, ${row.tokenName}, ${row.operation}, ${row.cents}, ${row.provider}, ${row.model})
+  `;
 }
 
 /**

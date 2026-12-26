@@ -5,16 +5,19 @@ import { join, resolve } from 'node:path';
 import postgres from '#postgres'
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { makeGitFixture } from '../helpers/git-fixture.ts';
-import { setupDB, teardownDB } from './helpers.ts';
+import { getEngine, setupDB, teardownDB } from './helpers.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
 const cli = resolve(import.meta.dir, '../../src/cli.ts');
 
 describe.skipIf(!databaseUrl)('sync lock overlap on Postgres', () => {
   // The CLI `init` below must meet an existing, classic (unmanaged) brain:
-  // on a fresh database it activates managed persistence, whose sync refuses
+  // on a fresh database, or one that holds no page yet (#13995), it activates managed persistence, whose sync refuses
   // a Git pull and publishes through the coordinator instead of this lock.
-  beforeAll(async () => { await setupDB(); });
+  beforeAll(async () => {
+    await setupDB();
+    await getEngine().putPage('notes/existing', { type: 'note', title: 'Existing', compiled_truth: 'Saved before init.', timeline: '' }, { sourceId: 'default' });
+  });
   afterAll(async () => { await teardownDB(); });
   test('held owner excludes every contender, releases, and permits a later sync', async () => {
     assertSafeE2eDatabaseUrl(databaseUrl!);

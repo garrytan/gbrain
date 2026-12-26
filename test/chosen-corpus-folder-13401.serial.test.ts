@@ -360,12 +360,12 @@ test('a sweep replaces no file that only has the name of its marks', async () =>
   } finally { await engine.disconnect(); }
 }, 120_000);
 
-test('with fact extraction turned off a sweep deletes no transcript it began to read in a chosen folder', async () => {
+test('with fact extraction turned off a sweep deletes no transcript it began to read, in a chosen folder or in its own (#13603)', async () => {
   const { runMaintenanceSweep } = await import('../src/core/sweep.ts');
   const { __setChatTransportForTests, configureGateway, resetGateway } = await import('../src/core/ai/gateway.ts');
   const own = join(tmp, '.gbrain', 'transcripts', 'corpus');
   const long = Array.from({ length: 24 }, (_, i) => `[user]\n${`part ${i} of the long talk `.repeat(400)}\n`).join('');
-  for (const [folder, stays] of [[chosen, true], [own, false]] as const) {
+  for (const [folder, theirs] of [[chosen, true], [own, false]] as const) {
     writeConfig(folder);
     const engine = new PGLiteEngine();
     await engine.connect({});
@@ -384,11 +384,11 @@ test('with fact extraction turned off a sweep deletes no transcript it began to 
       expect(first!.windows_done).toBeGreaterThan(0);
       expect(first!.windows_remaining).toBeGreaterThan(0);
       const kept = (await buildMemoryWritebackCheck(engine)).details?.transcripts_kept;
-      if (stays) expect(kept).toBeUndefined(); // nothing is due there, so doctor offers no command that deletes it
+      if (theirs) expect(kept).toBeUndefined(); // nothing is due there, so doctor offers no command that deletes it
       else expect(kept).toHaveLength(1);
       await engine.setConfig('facts.extraction_enabled', 'false');
       await sweep();
-      expect(existsSync(interview)).toBe(stays);
+      expect(existsSync(interview)).toBe(true);
     } finally {
       __setChatTransportForTests(null);
       resetGateway();
@@ -446,8 +446,8 @@ test('doctor says that nothing in a chosen folder is deleted, and when old sessi
     const own = join(tmp, '.gbrain', 'transcripts', 'corpus');
     aged(join(own, 'planning.txt'), 40);
     const ours = await buildMemoryWritebackCheck(engine);
-    expect(ours.message).toContain('they are deleted at 90d');
-    expect(ours.details?.corpus_backlog).toMatchObject({ past_retention: 1, deleted_after_days: 90 });
+    expect(ours.message).toContain('until they are read'); // #13603
+    expect(ours.details?.corpus_backlog).toMatchObject({ past_retention: 1 });
     expect(ours.details?.corpus_backlog).not.toHaveProperty('kept_past_retention');
   } finally { await engine.disconnect(); }
 }, 120_000);

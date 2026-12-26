@@ -26,16 +26,18 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { atomicWriteTextFile, realLocation } from '../bootstrap/atomic-write.ts';
 import { readBrainRef } from '../brain-ref.ts';
 import type { BrainEngine } from '../engine.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
 import { gitChildEnv } from '../git-env.ts';
+import { scanMarkers } from '../managed-block.ts';
 import { execFileSync } from '../spawn.ts';
 
 export const COMPILED_BLOCK_BEGIN = '<!-- gbrain:compiled-context:begin -->';
 export const COMPILED_BLOCK_END = '<!-- gbrain:compiled-context:end -->';
+export const COMPILED_BLOCK = { begin: COMPILED_BLOCK_BEGIN, end: COMPILED_BLOCK_END, label: 'compiled-context', rerun: 'gbrain compile-context' };
 
 const SPLICE_COMPILE_TARGETS = new Set(['codex', 'codex-global']);
 const COMPILED_FILE_MAX_BYTES = 4 * 1024 * 1024;
@@ -91,23 +93,51 @@ export function gitRoot(cwd: string): string | null {
   return git(cwd, ['rev-parse', '--show-toplevel']);
 }
 
-/** True when `filePath` is tracked in its enclosing git repo's index (so writing core to it would be committed). */
+/** True when `filePath` is tracked in its git repo's index (so writing core to it would be committed), in any case: on a Mac `agents.md` is AGENTS.md. */
 export function isGitTracked(filePath: string): boolean {
-  const dir = dirname(resolve(filePath));
-  if (!existsSync(dir)) return false;
-  return git(dir, ['ls-files', '--error-unmatch', '--', resolve(filePath)]) !== null;
+  const { dir, file } = realLocation(filePath);
+  return !!trackedAs(dir, file);
+}
+
+/** The names under which the repo at `dir` tracks `file`: '' for none, null when git cannot say. */
+const trackedAs = (dir: string, file: string) => git(dir, ['ls-files', '--', `:(icase,literal)${file}`]);
+
+/**
+ * Makes sure git leaves `filePath` alone; throws when it would still share the file or cannot say. With `mayExclude`, a file nothing
+ * ignores yet goes into the local exclude file (then true). Never for a file the user writes in too: git replaces an ignored file on pull.
+ */
+export function keepOutOfGit(filePath: string, mayExclude: boolean): boolean {
+  const { dir, file } = realLocation(filePath);
+  const repos: string[] = [];
+  for (let at = dir; ; at = dirname(at)) {
+    if (existsSync(join(at, '.git'))) repos.push(at);
+    if (dirname(at) === at) break;
+  }
+  if (!repos.length) return false;
+  // -v names the rule, because an older git also reports a file that a `!` rule brings back.
+  const ignored = () => { const rule = git(dir, ['check-ignore', '-v', '--', file]); return !!rule && !/:\d+:!/.test(rule); };
+  const tracked = repos.map(repo => trackedAs(repo, file));
+  if (tracked.every(names => names === '')) {
+    if (ignored()) return false;
+    if (mayExclude) ensureGitExcluded(file);
+    if (mayExclude && ignored()) return true;
+  }
+  throw new Error(`git ${tracked.some(Boolean) ? 'tracks' : tracked.includes(null) ? 'could not be asked about' : 'does not ignore'} ${file}, so core memory and standing rules `
+    + `were not written into it (they could be committed and shared). Pass --out <a path outside the repository>${mayExclude ? '' : ', or use --target claude-code or hermes'}.`);
 }
 
 /** Adds the path to the repository's local exclude file (never .gitignore, which is shared). */
 export function ensureGitExcluded(filePath: string): void {
-  const root = gitRoot(dirname(resolve(filePath)));
+  const { dir, file } = realLocation(filePath);
+  const root = gitRoot(dir);
   if (!root) return;
   const excludeRel = git(root, ['rev-parse', '--git-path', 'info/exclude']);
   if (!excludeRel) return;
   const exclude = isAbsolute(excludeRel) ? excludeRel : join(root, excludeRel);
-  const entry = `/${relative(root, resolve(filePath)).split('\\').join('/')}`;
+  const entry = `/${relative(root, file).split(sep).join('/').replace(/[\\*?[\]]/g, '\\$&')}`;
+  if (/[\r\n]|\s$/.test(entry)) return; // it would become another rule
   const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
-  if (current.split('\n').some(line => line.trim() === entry)) return;
+  if (current.split('\n').some(line => line.trimEnd() === entry)) return;
   mkdirSync(dirname(exclude), { recursive: true });
   appendFileSync(exclude, `${current && !current.endsWith('\n') ? '\n' : ''}${entry}\n`);
 }
@@ -296,21 +326,11 @@ export function updateCompiledCoreRecord(
 /** Extract the interior of a managed splice block; distinguishes cleanly missing vs damaged markers. */
 export function extractManagedBlock(content: string): { ok: true; block: string } | { ok: false; missing: boolean; reason: string } {
   const lines = content.split('\n');
-  const begins: number[] = [];
-  const ends: number[] = [];
-  lines.forEach((line, i) => {
-    const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-    if (clean === COMPILED_BLOCK_BEGIN) begins.push(i);
-    if (clean === COMPILED_BLOCK_END) ends.push(i);
-  });
-  if (begins.length === 0 && ends.length === 0) {
-    return { ok: false, missing: true, reason: 'managed compiled-context block is missing' };
-  }
-  if (begins.length !== 1 || ends.length !== 1 || begins[0]! > ends[0]!) {
-    return { ok: false, missing: false, reason: `managed compiled-context markers are damaged (${begins.length} begin / ${ends.length} end)` };
-  }
+  let block;
+  try { block = scanMarkers(COMPILED_BLOCK, lines); } catch (e) { return { ok: false, missing: false, reason: (e as Error).message }; }
+  if (block === 'absent') return { ok: false, missing: true, reason: 'managed compiled-context block is missing' };
   const interior = lines
-    .slice(begins[0]! + 1, ends[0]!)
+    .slice(block.begin + 1, block.end)
     .map(l => (l.endsWith('\r') ? l.slice(0, -1) : l))
     .join('\n');
   return { ok: true, block: interior.endsWith('\n') ? interior : `${interior}\n` };

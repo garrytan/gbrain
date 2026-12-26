@@ -783,7 +783,7 @@ async function assembleCard(
        FROM open_loops
        WHERE status = 'open' AND counterparty_slug = $1
          AND COALESCE(counterparty_source_id, source_id) = $2
-       ORDER BY last_activity_at DESC
+       ORDER BY last_activity_at DESC, id DESC
        LIMIT ${OPEN_THREADS_CAP}`,
       [pageSlug, sourceId],
     );

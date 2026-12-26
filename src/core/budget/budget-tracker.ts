@@ -59,7 +59,7 @@ export { priceChatUsage, normalizeChatSdkUsage } from './chat-pricing.ts';
 export { isModelPriceable } from './reservation-cost.ts';
 export type { BudgetKind, PricingOverrides, NoPricingGuidance };
 
-export type BudgetReason = 'cost' | 'runtime' | 'no_pricing';
+export type BudgetReason = 'cost' | 'runtime' | 'no_pricing' | 'hook';
 
 export interface BudgetEstimate {
   cacheWriteTtl?: CacheWriteTtl;
@@ -155,6 +155,8 @@ export interface BudgetTrackerOpts {
    * model; `derived` (estimate x1.5 under `--yes`) and `default` warn and run.
    */
   capSource?: CapSource;
+  /** Print what the run has cost so far on stderr, after the first answer and then at most every `SHOW_SPEND_EVERY_MS`. */
+  showSpend?: boolean;
   /** Caller's transport, for the no_pricing fix's actor (default `cli`). */
   transport?: Transport;
 }
@@ -297,6 +299,13 @@ export async function createBudgetTracker(
   return new BudgetTracker({ ...opts, pricingOverrides: opts.pricingOverrides ?? (engine ? await loadPricingOverrides(engine) : undefined) });
 }
 
+export const SHOW_SPEND_EVERY_MS = 10_000;
+
+/** `$1.23 so far`, naming the calls whose price GBrain does not know. */
+export function spentSoFar(usd: number, unpricedCalls: number): string {
+  return `${formatUsdAmount(usd)} so far${unpricedCalls ? `, without ${unpricedCalls} call(s) that have no known price` : ''}`;
+}
+
 export class BudgetTracker {
   private cumulativeUsd = 0;
   /**
@@ -314,6 +323,8 @@ export class BudgetTracker {
   private settlementWaiters: Array<() => void> = [];
   private nextReservation = 0;
   private callsRecorded = 0;
+  private unpricedCalls = 0;
+  private spendShownAt = -Infinity;
   private readonly ledger = new ModelLedger();
   private readonly startedAt: number;
   private readonly auditPath: string;
@@ -613,6 +624,8 @@ export class BudgetTracker {
         unknown_usage: actual.unknownUsage,
         charged_reservation_usd: held ?? null,
       });
+      if (++this.unpricedCalls === 1) this.spendShownAt = -Infinity; // the first one is news
+      this.tellSpend();
       return;
     }
 
@@ -637,6 +650,7 @@ export class BudgetTracker {
       max_cost_usd: this.opts.maxCostUsd ?? null,
     });
 
+    this.tellSpend();
     if (this.opts.maxCostUsd !== undefined && this.cumulativeUsd > this.opts.maxCostUsd) {
       // TX1: hard-throw — a single under-estimated call exceeded the cap.
       throw this.costExhausted(
@@ -644,6 +658,12 @@ export class BudgetTracker {
         this.opts.maxCostUsd, actual.modelId,
       );
     }
+  }
+
+  private tellSpend(): void {
+    if (!this.opts.showSpend || Date.now() - this.spendShownAt < SHOW_SPEND_EVERY_MS) return;
+    this.spendShownAt = Date.now();
+    process.stderr.write(`[spend] ${this.opts.label}: ${spentSoFar(this.cumulativeUsd, this.unpricedCalls)}. Ctrl-C stops the run.\n`);
   }
 
   snapshot(): BudgetSnapshot {

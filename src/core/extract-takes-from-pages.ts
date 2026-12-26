@@ -14,6 +14,7 @@
 // blocked until eval coverage catches up.
 
 import { existsSync, readFileSync } from 'node:fs';
+import { isSpendHookStop } from './spend-hook/setting.ts';
 import { loadConfig } from './config.ts';
 import type { BrainEngine } from './engine.ts';
 import type { TakeKind } from './engine.ts';
@@ -208,6 +209,7 @@ async function classifyPageClaims(opts: {
   signal?: AbortSignal;
 }): Promise<
   | { status: 'aborted' }
+  | { status: 'stopped' }
   | { status: 'error'; reason: string }
   | { status: 'ok'; claims: Array<{ claim: string; kind: TakeKind; weight: number }> }
 > {
@@ -228,6 +230,7 @@ async function classifyPageClaims(opts: {
     });
   } catch (err) {
     if (opts.signal?.aborted) return { status: 'aborted' };
+    if (isSpendHookStop(err)) return { status: 'stopped' };
     const code = (err as { code?: unknown; status?: unknown } | null)?.code
       ?? (err as { status?: unknown } | null)?.status
       ?? (err instanceof Error ? err.name : 'unknown');
@@ -419,6 +422,7 @@ export async function extractTakesFromPages(
       stoppedMidPage = true;
       break;
     }
+    if (classified.status === 'stopped') { budgetExhausted = true; break; }
     if (classified.status === 'error') {
       skipPage(page.slug, classified.reason);
       continue;

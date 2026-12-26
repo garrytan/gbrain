@@ -15,10 +15,13 @@ import { isValidSourceId } from '../source-id.ts';
 import { parseStoredActor } from '../access/actor-model.ts';
 import { discoverGitRoot } from '../sync-git.ts';
 import { isMcpSurface } from '../mcp-surface-names.ts';
+import { PAID_CALLS_CLIENT_FIELD, paidCallsOffError, paidCallsOffFor } from '../paid-calls-off.ts';
 import type { MinionJob } from './types.ts';
 
 export const REMOTE_JOB_NAMES = ['sync', 'import', 'lint', 'lint-fix'] as const;
 export type RemoteJobName = typeof REMOTE_JOB_NAMES[number];
+/** The jobs a remote client can submit that call a paid model: an agent job, and a sync or import that embeds. */
+const PAID_REMOTE_JOB_NAMES: ReadonlySet<string> = new Set(['subagent', 'sync', 'import']);
 export type SubmissionAuthority = { version: 1; kind: 'application' } | RemoteJobAuthority | RemoteAgentAuthority;
 export interface RemoteAgentAuthority {
   version: 1;
@@ -304,7 +307,12 @@ export async function authorizeJobExecution(engine: BrainEngine, job: Pick<Minio
   const a = parseSubmissionAuthority(job.submission_authority);
   if (!a) deny('missing or unsupported submission authority; review locally with jobs authorize-legacy',
     'This queued job has no readable submission authority, so it does not run until reviewed. On the brain host, gbrain jobs authorize-legacy lists it for the user to approve or cancel.');
-  if (a.kind === 'application') return a;
+  if (a.kind === 'application') {
+    const client = record(job.data)?.[PAID_CALLS_CLIENT_FIELD];
+    if (typeof client === 'string' && await paidCallsOffFor(engine, client)) throw paidCallsOffError(`This ${job.name} job, queued by run_onboard,`);
+    return a;
+  }
+  if (PAID_REMOTE_JOB_NAMES.has(job.name) && await paidCallsOffFor(engine, a.principal.id)) throw paidCallsOffError(`A ${job.name === 'subagent' ? 'agent' : job.name} job`);
   if (a.kind === 'remote_agent') {
     if (job.name !== 'subagent' || authorityDigest(job.data) !== a.payloadHash) deny('agent payload differs from its accepted grant',
       'This agent job\'s data changed after it was accepted, so it does not run. Submit a new agent job.');

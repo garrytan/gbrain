@@ -45,7 +45,7 @@ export async function exerciseManagedFacts(engine: BrainEngine, scenario: Case):
       await engine.putPage(secondSlug, { type: 'company', title: 'Acme-example', compiled_truth: 'A registered company.' }, { sourceId });
       const oldVector = new Float32Array(1536); oldVector[1] = 1;
       const old = await engine.insertFacts([{ fact: 'An older retained fact.', kind: 'fact', visibility: 'private', source: 'fixture',
-        entity_slug: firstSlug, row_num: 1, source_markdown_slug: firstSlug, embedding: oldVector }], { source_id: sourceId });
+        entity_slug: firstSlug, row_num: 1, source_markdown_slug: firstSlug, embedding: oldVector, embedding_model: 'openai:text-embedding-3-large' }], { source_id: sourceId });
       const [beforeVector] = await engine.executeRaw<{ vector: string }>('SELECT embedding::text AS vector FROM facts WHERE id=$1', [old.ids[0]]);
       const root = join(home, 'repo');
       for (const slug of [firstSlug, secondSlug]) {

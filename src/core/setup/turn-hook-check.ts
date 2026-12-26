@@ -25,7 +25,7 @@ import { CLAUDE_SETTINGS_FILE_RELPATH, GBRAIN_HOOK_MARKER_KEY, GBRAIN_SETUP_MARK
 import { gitBashPath, hookLauncherInCommand, hookLauncherState, type HookLauncherState } from './hook-launcher.ts';
 import type { LauncherLane } from './launcher-lanes.ts';
 import { enabledPluginLanes } from '../bootstrap/plugin-lanes.ts';
-import { brainFirstTarget, openclawConfigPath, parseJson5ish, readBrainFirstLedger } from './brain-first.ts';
+import { brainFirstTarget, openclawConfigPath, parseJson5ish, readBrainFirstLedger, sameLedgerPath, SERVES_SEVERAL_LINE, type BrainFirstAccess } from './brain-first.ts';
 import { checkHermesTurnHook, inspectHermesTurnHook, type HermesStart } from './hermes-turn-hook.ts';
 import { OPENCLAW_TURN_PLUGIN_ID, openclawTurnPluginDir } from './openclaw-turn-plugin.ts';
 import { isSkillResolverEntry } from './skill-resolver-lane.ts';
@@ -47,8 +47,10 @@ export interface TurnHookState {
   detail: string;
   /** The hook command gbrain can run to prove it (Claude Code and Codex, not plugin lanes). */
   command?: string;
-  /** The file the command came from. */
+  /** The file the command came from; for Hermes, the config.yaml that was read. */
   source?: string;
+  /** Hermes: the access the hook's rule names, so a repair of a hook with no record keeps it. */
+  access?: BrainFirstAccess;
   native_inspect?: string;
 }
 
@@ -67,8 +69,15 @@ function claudeEntries(path: string): Array<Record<string, unknown>> {
 const isGbrainPromptEntry = (e: Record<string, unknown>) =>
   !isSkillResolverEntry(e) && (isTurnRuleEntry(e) || typeof e[GBRAIN_HOOK_MARKER_KEY] === 'string' || !!classifyHarnessHook(e, 'UserPromptSubmit', 'any'));
 
-/** Files only, except that an approved Hermes command is run once (checkHermesTurnHook). `projectDir`: a project-scope Claude Code install's directory; `managedDir`: Claude Code's managed-settings directory (default: the system one). */
-export function inspectTurnHook(harness: string, opts: { projectDir?: string; managedDir?: string } = {}): TurnHookState {
+/** The MCP access a per-turn rule was rendered for, read back from its text (renderBrainFirstTurnRule); undefined when it names no server. */
+function accessInRule(text: string): BrainFirstAccess | undefined {
+  const server = /on the `([^`]+)` MCP server/.exec(text)?.[1];
+  const surface = text.includes('(`recall` or `entity` on the') ? 'verbs' as const : text.includes('__get_page`') ? 'full' as const : undefined;
+  return server ? { kind: 'mcp', server, ...(surface ? { surface } : {}), ...(text.includes(SERVES_SEVERAL_LINE) ? { serves: 'several' as const } : {}) } : undefined;
+}
+
+/** Files only, except that an approved Hermes command is run once (checkHermesTurnHook). `projectDir`: a project-scope Claude Code install's directory; `managedDir`: Claude Code's managed-settings directory (default: the system one). `hermesHome`: the Hermes home to read (default: the current one). */
+export function inspectTurnHook(harness: string, opts: { projectDir?: string; managedDir?: string; hermesHome?: string } = {}): TurnHookState {
   const native_inspect = TURN_HOOK_NATIVE_INSPECT[harness];
   const plugin = enabledPluginLanes('gbrain').find((l) => l.harness === harness);
   if (harness === 'claude-code') {
@@ -112,15 +121,18 @@ export function inspectTurnHook(harness: string, opts: { projectDir?: string; ma
   }
   if (harness === 'hermes') {
     const target = brainFirstTarget('hermes');
-    const soul = 'error' in target ? '' : target.path;
-    const recorded = readBrainFirstLedger().find((e) => e.harness === harness && e.path === soul && e.status === 'installed');
-    const h = inspectHermesTurnHook(soul ? dirname(soul) : '', recorded?.access);
-    if (h.state === 'absent') return { harness, state: 'missing', detail: `no gbrain pre_llm_call hook in ${h.path}`, native_inspect };
-    if (h.state === 'unapproved') return { harness, state: 'untrusted', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} is not in Hermes's shell-hooks-allowlist.json, so Hermes does not run it`, native_inspect };
+    const home = opts.hermesHome ?? ('error' in target ? '' : dirname(target.path));
+    const records = readBrainFirstLedger().filter((e) => e.harness === harness && e.status === 'installed');
+    const recorded = records.find((e) => dirname(e.path) === home) ?? records.find((e) => sameLedgerPath(dirname(e.path), home));
+    const h = inspectHermesTurnHook(home, recorded?.access);
+    const access = accessInRule(h.command ?? '');
+    const at = { harness, source: h.path, ...(access ? { access } : {}), native_inspect };
+    if (h.state === 'absent') return { ...at, state: 'missing', detail: `no gbrain pre_llm_call hook in ${h.path}` };
+    if (h.state === 'unapproved') return { ...at, state: 'untrusted', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} is not in Hermes's shell-hooks-allowlist.json, so Hermes does not run it` };
     const problem = checkHermesTurnHook(h.command!, hermesServiceStart);
-    if (problem === 'unverified') return { harness, state: 'unverified', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved; not run here, because it was edited after gbrain wrote it`, native_inspect };
-    if (problem) return { harness, state: problem.state, via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} ${problem.why}`, native_inspect };
-    return { harness, state: 'wired', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved`, native_inspect };
+    if (problem === 'unverified') return { ...at, state: 'unverified', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved; not run here, because it was edited after gbrain wrote it` };
+    if (problem) return { ...at, state: problem.state, via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} ${problem.why}` };
+    return { ...at, state: 'wired', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved` };
   }
   return { harness, state: 'not_supported', detail: `${harness} has no per-turn hook gbrain can install; the rule reaches it only through its instruction file` };
 }

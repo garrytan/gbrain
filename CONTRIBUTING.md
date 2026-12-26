@@ -424,9 +424,19 @@ The full recipe for this and the other change kinds is in
 
 Parity tests (`test/parity.test.ts`) verify CLI/MCP/tools-json stay in sync.
 
+## Should this exist?
+
+Ask this before "is it correct?", when you write a change and when you review one.
+
+- **Let the agent decide what words mean.** Code that decides it (word lists, patterns, classifiers) needs a concrete reason: speed on every search, working without a model, or harm that can't be undone. "Predictable" and "easier to test" don't count.
+- **Such code must beat an agent that uses plain search,** on naturally worded questions its author hasn't seen. If it doesn't, delete it.
+- **There is one private mark, and the user or their agent sets it.** GBrain never guesses it or scans for it, but what GBrain itself writes from a private page has to be saved private too. Without the mark, anyone the owner added to the brain or source can read the page. Add no other labels, reader limits or privacy classifiers.
+
+**Feature docs speak to the user.** Every public feature doc gives 1–3 natural-language prompts (`**Say to your agent:** *"<outcome>"*`) backed by real skill triggers or named CLI commands, with generic placeholders.
+
 ## Where does my change go?
 
-First ask whether it should exist at all: [the three rules](CLAUDE.md#should-this-exist).
+First ask whether it should exist at all: [the three rules](#should-this-exist).
 
 An op added to a domain module under `src/core/ops/` keeps its automatic path:
 it appears in the CLI, the MCP server and `--tools-json` with no other edit
@@ -458,8 +468,10 @@ column lists the guards and goldens to run next to it.
 | A bundled skill (`skills/<name>/SKILL.md`), or a command, flag or operation a skill names | The skill text, in the same PR as the code it describes; follow [Changing a skill](#changing-a-skill) | `skills/skill-budgets.tsv` only for a skill over 16 KB (a ceiling goes up only in a reviewer-visible edit); `scripts/skill-drift-baseline.txt` only shrinks | `bun run scripts/generate-skills-manifest.ts` (the skills lock) | `bash scripts/skills-commit-gate.sh` (it runs `bun run check:skill-health` and prints the `Skill-size:` lines for your commit message) |
 
 The PR stress gate (`stress-changed-tests`) runs every test file the PR adds or
-changes 10 times with that same `bun run test:stress` command; a touched file
-that fails an iteration is root-caused in the same PR, never retried green.
+changes once per push, and the [READY check](scripts/stress/README.md#ready-check)
+runs it 10 times before the PR lands, both with that same `bun run test:stress`
+command. A touched file that fails an iteration is root-caused in the same PR,
+never retried green.
 
 A golden regenerated on purpose is a reviewer-visible diff: say in the PR body
 why the output changed. Regenerate generated files instead of merging them
@@ -975,7 +987,7 @@ before writing code; if we accept it, we implement and verify it on current
   storage-engine changes.
 - **Auth and trust boundaries**: OAuth and tokens, remote MCP callers, and
   anything that changes who can read or write what. We take
-  [no page labels or reader limits beyond the one private mark](CLAUDE.md#should-this-exist).
+  [no page labels or reader limits beyond the one private mark](#should-this-exist).
 - **Schema migrations** and anything that rewrites stored data on upgrade.
 - **CI, release, and install**: `.github/`, `.gstack/`, release and install
   scripts, dependencies, and lockfiles.

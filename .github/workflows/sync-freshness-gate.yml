@@ -4,9 +4,9 @@ name: Sync freshness gate
 # (GBRA-133 PR 2b.6; procedure and baseline in the header of scripts/bench/sync-freshness-gate.ts).
 # Cells: gbrain serve with sync.on_commit=true, watch detection, a single-file commit,
 # 10k synthetic pages, on Postgres managed, PGLite managed and Postgres classic. The gate
-# value is the p50 of 10 reps after one discarded warm-up; a cell fails above the committed
-# baseline (scripts/bench/sync-freshness-baseline.json) + 25%. The baseline is valid only
-# on this runner class (Ubicloud standard-4). Then the untimed level-reuse oracle (--oracle):
+# value is the p50 of 10 reps after one discarded warm-up. The older commit named in
+# scripts/bench/sync-freshness-baseline.json is measured in turn with this one on the same
+# runner, and a cell fails when this commit is more than 25% slower. Then the untimed level-reuse oracle (--oracle):
 # the managed cells with GBRAIN_SYNC_LEVEL_REUSE_VERIFY=1. Nightly and on dispatch; never in the PR tier.
 
 on:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       runs:
-        description: 'Gate runs on this runner (5 dispatches x 5 runs is the re-baseline sample; each run is uploaded)'
+        description: 'Gate runs on this runner; each run is uploaded'
         default: '1'
 
 permissions:
@@ -28,9 +28,9 @@ concurrency:
 
 jobs:
   gate:
-    name: Sync freshness gate (10k, watch, p50 of 10 vs baseline +25%)
+    name: Sync freshness gate (10k, watch, p50 of 10 vs an older commit +25%)
     runs-on: ubicloud-standard-4-ubuntu-2404
-    timeout-minutes: ${{ inputs.runs && inputs.runs != '1' && 240 || 60 }}
+    timeout-minutes: ${{ inputs.runs && inputs.runs != '1' && 240 || 120 }}
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -46,8 +46,16 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Run the gate (builds 10k-page brains, then 11 reps per cell)
-        timeout-minutes: ${{ inputs.runs && inputs.runs != '1' && 200 || 45 }}
+      - name: Check out the baseline commit and install its dependencies
+        timeout-minutes: 10
+        run: |
+          commit=$(jq -r .commit scripts/bench/sync-freshness-baseline.json)
+          git fetch --no-tags --depth=1 origin "$commit"
+          git worktree add --detach "$RUNNER_TEMP/baseline" "$commit"
+          cd "$RUNNER_TEMP/baseline"
+          bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Run the gate (builds two 10k-page brains per engine, then 3 x 11 reps per cell and commit)
+        timeout-minutes: ${{ inputs.runs && inputs.runs != '1' && 200 || 90 }}
         env:
           RUNS: ${{ inputs.runs || '1' }}
         run: |
@@ -58,7 +66,7 @@ jobs:
           for i in $(seq 1 "$RUNS"); do
             out=.context/bench/sync-freshness-gate/run.json
             [ "$RUNS" = 1 ] || out=.context/bench/sync-freshness-gate/run-$i.json
-            bun scripts/bench/sync-freshness-gate.ts --work-dir .context/bench/sync-freshness-gate --out "$out" \
+            bun scripts/bench/sync-freshness-gate.ts --baseline-dir "$RUNNER_TEMP/baseline" --work-dir .context/bench/sync-freshness-gate --out "$out" \
               | tee -a "$GITHUB_STEP_SUMMARY" || failed=1
           done
           exit $failed

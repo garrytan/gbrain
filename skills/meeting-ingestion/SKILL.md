@@ -124,10 +124,9 @@ evidence for every quote and claim check downstream. Put
 extraction would otherwise mine the raw transcript, garbles and banter
 included, beside the verified meeting page (Phase 5).
 
-**Keep the transcript as it was said.** GBrain saves what it's given, so don't
-mask names, numbers or keys on your own; leave out only what the user asks to
-leave out. For a user who wants credentials hidden, `gbrain config set
-secrets.on_write redact` does that while saving.
+**Keep the transcript as it was said.** Don't mask names, numbers or keys on
+your own. If the user asks to leave something out, keys included, leave it out
+of the text you save.
 
 ## Hardening notes
 

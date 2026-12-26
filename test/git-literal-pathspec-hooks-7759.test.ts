@@ -78,8 +78,9 @@ exit 0
 
 test('gitChildEnv drops Git\'s global pathspec switches; a caller may still set one explicitly', () => {
   const source = { ...Object.fromEntries(GIT_PATHSPEC_ENV_VARS.map(key => [key, '1'])), PATH: '/usr/bin' };
-  expect(gitChildEnv({}, source)).toEqual({ PATH: '/usr/bin' });
-  expect(gitChildEnv({ GIT_LITERAL_PATHSPECS: '1' }, source)).toEqual({ PATH: '/usr/bin', GIT_LITERAL_PATHSPECS: '1' });
+  const flushed = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.fsync', GIT_CONFIG_VALUE_0: 'all' };
+  expect(gitChildEnv({}, source)).toEqual({ PATH: '/usr/bin', ...flushed });
+  expect(gitChildEnv({ GIT_LITERAL_PATHSPECS: '1' }, source)).toEqual({ PATH: '/usr/bin', GIT_LITERAL_PATHSPECS: '1', ...flushed });
 });
 
 describe('a glob-pathspec pre-commit guard holds for gbrain git commit-push', () => {

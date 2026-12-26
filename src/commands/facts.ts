@@ -4,6 +4,7 @@
  * src/core/facts/relink.ts and src/core/facts/relink-publish.ts.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { LIMIT_STOPPED_KEY, limitStoppedLine, readLimitStoppedFactsPages, releaseLimitStoppedFactsPages } from '../core/facts/limit-stopped.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import { RELINK_DEFAULT_LIMIT, RELINK_DEFAULT_MAX_USD, runFactsRelink, type RelinkOptions, type RelinkReport } from '../core/facts/relink.ts';
 import { NON_NAME_TOKENS_ENV_VAR, parseNonNameTokens } from '../core/facts/subject-infer.ts';
@@ -76,7 +77,9 @@ gbrain facts retry-dead --clear <key>|--all [--json]
   ${FACTS_ABSORB_RETRY_MAX_KEY} times per job (default ${DEFAULT_MAX_RESUBMITS}; 0 disables) and at most
   once an hour. --list shows the set: pending, exhausted (at the limit),
   cleared and not retryable (a deterministic failure). --reset lets the next
-  pass re-submit a key again (naming a not-retryable job's key, after its
+  pass re-submit a key again (${LIMIT_STOPPED_KEY}: every page given up after
+  five stops by a spending limit, --list shows how many and what they cost;
+  naming a not-retryable job's key, after its
   cause is fixed, adds it); --clear stops re-submitting a key. Keys are the
   jobs' idempotency keys (facts-absorb:write:<request id>). Each re-submitted
   job is one paid extraction call when it runs.`;
@@ -415,14 +418,21 @@ async function runRetryDead(engine: BrainEngine, args: string[]): Promise<number
   const action = mode === 'reset' ? 'reset' : mode === 'clear' ? 'clear' : null;
   if (!action) {
     const status = await readDeadFactsAbsorbRetry(engine);
-    if (json) { console.log(JSON.stringify(status, null, 2)); return 0; }
+    const limitStopped = await readLimitStoppedFactsPages(engine);
+    if (json) { console.log(JSON.stringify(limitStopped ? { ...status, limit_stopped: limitStopped } : status, null, 2)); return 0; }
     console.log(`Dead facts-absorb retry set (limit ${status.max_resubmits} re-submit(s) per job${status.max_resubmits === 0 ? ', disabled' : ''}):`);
     console.log(`  pending ${status.pending}, exhausted ${status.exhausted.length}, cleared ${status.cleared}, not retryable ${status.not_retryable.length}${status.waiting_on ? ` (waiting on ${status.waiting_on})` : ''}`);
     for (const e of status.exhausted) console.log(`  exhausted  job ${e.job_id} ${e.slug ?? ''} after ${e.resubmits} re-submit(s); reset: ${factsRetryDeadCommand('--reset', e.key)}`);
     for (const e of status.not_retryable.slice(0, 20)) console.log(`  not retryable  job ${e.job_id} ${e.slug ?? ''}: fix the cause in its error (gbrain jobs get ${e.job_id}), then gbrain jobs retry ${e.job_id}`);
+    if (limitStopped) console.log(`  ${limitStoppedLine(limitStopped)}`);
     return 0;
   }
   if (!all && (!target || target.startsWith('--'))) { console.error(`gbrain facts retry-dead --${action} needs a key (facts-absorb:write:<request id>) or --all; gbrain facts retry-dead --list shows them.`); return 1; }
+  if (action === 'reset' && !all && target === LIMIT_STOPPED_KEY) {
+    const pages = await releaseLimitStoppedFactsPages(engine);
+    console.log(json ? JSON.stringify({ status: action, pages }, null, 2) : `${pages} page(s) wait for fact extraction again; the next maintenance passes queue them.`);
+    return 0;
+  }
   const changed = await updateDeadFactsAbsorbKeys(engine, action, all ? 'all' : [target!]);
   if (json) console.log(JSON.stringify({ status: action, keys: changed }, null, 2));
   else if (changed.length === 0) console.log(`No dead facts-absorb job matches ${all ? '--all' : target}; gbrain facts retry-dead --list shows the set.`);

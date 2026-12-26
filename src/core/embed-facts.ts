@@ -15,12 +15,15 @@ import { readFix } from './ops/op-fix.ts';
 import { validateEmbedFactsOptions, type EmbedFactsOptions } from './embed-facts-options.ts';
 import { resolveMaxChunkTokens } from './embedding-input-limit.ts';
 import { estimateTokens } from './chunkers/token-estimate.ts';
-import { eligibleFactEmbedding, eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX , AUDIT_ROW_SOURCES } from './facts/embedding-identity.ts';
+import { eligibleFactEmbedding, eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX, factsTheBackfillLeaves, lockFactsForInstall, AUDIT_ROW_SOURCES } from './facts/embedding-identity.ts';
+import { acquireFactBackfillLease } from './page-embedding-lease.ts';
 import { factFingerprintsLateralSql } from './facts/withdrawal-join-sql.ts';
 
 export interface EmbedFactsOpts extends EmbedFactsOptions {
   signal?: AbortSignal;
   assertOwned?: (tx: BrainEngine) => Promise<void>;
+  /** Internal upkeep run that nobody asked for: leaves the facts of `embed_skip` pages alone, as page embedding does. */
+  unattended?: boolean;
   /** Internal full migration: drain the finite census under the migration's lease and signal, with no wall-clock budget. */
   migrationDrain?: { signal: AbortSignal; assertOwned: (tx: BrainEngine) => Promise<void> };
 }
@@ -62,7 +65,7 @@ export function refusedFactsLine(result: Pick<EmbedFactsResult, 'refused_oversiz
 }
 
 export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts, selectedConfig: GBrainConfig | null = null): Promise<EmbedFactsResult> {
-  const { signal: externalSignal, assertOwned, migrationDrain, ...wireOptions } = opts;
+  const { signal: externalSignal, assertOwned, migrationDrain, unattended, ...wireOptions } = opts;
   opts = { ...validateEmbedFactsOptions(wireOptions), signal: migrationDrain?.signal ?? externalSignal,
     assertOwned: migrationDrain?.assertOwned ?? assertOwned };
   const batchSize = opts.batchSize ?? 100;
@@ -145,15 +148,26 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
   const signal = AbortSignal.any([...(budgetTimer ? [budgetTimer] : []), ...(opts.signal ? [opts.signal] : [])]);
   const budgetStop = (error?: unknown) => opts.signal?.aborted !== true
     && (budgetTimer?.aborted === true || error instanceof BudgetExhausted && error.reason === 'runtime');
+  const startedAt = Date.now();
   let afterId = '0';
   while (result.attempted < maxFacts) {
     if (budgetStop()) { result.stopped = 'time_budget'; break; }
     if (signal.aborted) { result.stopped = 'aborted'; result.failures++; break; }
+    // The migration drain runs under the migration's own lease, and page effects embed no facts while the models differ.
+    await using lease = migrationDrain ? null
+      : await acquireFactBackfillLease(engine, opts.sourceId, { signal, ...(budgetMs === undefined ? {} : { deadline: startedAt + budgetMs }) })
+        .catch(error => { if (signal.aborted) return { busy: true as const, [Symbol.asyncDispose]: async () => {} }; throw error; });
+    if (lease?.busy) {
+      if (signal.aborted) continue;
+      result.stopped = 'limit';
+      break;
+    }
     const batch = await engine.listStaleFactEmbeddingBatch({ sourceId: opts.sourceId, model, dims,
       afterId, lastId: initial.lastId, limit: Math.min(batchSize, maxFacts - result.attempted) });
     if (!batch.length) break;
     const lastId = batch[batch.length - 1].id;
-    const fitting = batch.filter(row => row.not_withdrawn && estimateTokens(row.fact) <= maxTokens);
+    const left = migrationDrain ? new Set<string>() : await factsTheBackfillLeaves(engine, opts.sourceId, batch.map(row => row.id), unattended === true);
+    const fitting = batch.filter(row => row.not_withdrawn && !left.has(row.id) && estimateTokens(row.fact) <= maxTokens);
     if (!fitting.length) { afterId = lastId; continue; }
     result.attempted += fitting.length;
     try {
@@ -186,9 +200,11 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
       const columnType = shape.columnType;
       const installed = await engine.transaction(async tx => {
         await opts.assertOwned?.(tx);
+        if (lease && !lease.busy) await lease.assertHeld(tx);
         const current = await tx.executeRaw('SELECT id FROM sources WHERE id=$1 AND incarnation=$2::uuid AND archived=false FOR SHARE',
           [opts.sourceId, source.incarnation]);
         if (!current.length) throw new Error('Source identity changed during fact backfill; rerun the scoped preview');
+        const ready = await lockFactsForInstall(tx, opts.sourceId, fitting.map((row, i) => ({ id: row.id, fact: row.fact, embedding: `[${Array.from(vectors[i]).join(',')}]` })));
         await authorize(tx, true);
         await tx.executeRaw("SELECT key FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE");
         await assertEnabled(tx);
@@ -199,7 +215,7 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
         // One install call per batch: its config and source re-checks run once, and the rows install whole.
         const { installed } = await tx.installFactEmbeddings({ sourceId: opts.sourceId, incarnation: source.incarnation,
           model, dims, columnType, expect: { model: dbModel ?? '', dims: dbDims ?? '' }, signal,
-          rows: fitting.map((row, i) => ({ id: row.id, version: row.version, embedding: `[${Array.from(vectors[i]).join(',')}]` })) });
+          rows: ready.map(({ id, version, embedding }) => ({ id, version, embedding })) });
         signal.throwIfAborted();
         return installed;
       });
