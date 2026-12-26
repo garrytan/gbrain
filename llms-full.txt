@@ -21,7 +21,7 @@ GBrain is memory for people and their AI agents: TypeScript on Bun, on PGLite or
 
 - Install from GitHub, **never** npm (that `gbrain` is unrelated): `bun install -g github:garrytan/gbrain#stable`, then follow [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md). Keep the user's agent identity and config.
 - Hosted ([gbrain.io](https://gbrain.io), MCP at `https://gbrain.io/mcp`): keep `mcp get` output off transcripts so tokens never leak.
-- Automatic capture and paid enrichment are opt-in; the [conversation archive](docs/guides/conversation-archive.md) is on by default on a personal brain (`gbrain transcripts archive off`). Telemetry stays off until the person answers; never choose for them ([telemetry](docs/guides/telemetry.md)).
+- Automatic capture and paid enrichment are opt-in; the [conversation archive](docs/guides/conversation-archive.md) is on by default on a personal brain (`gbrain transcripts archive off`). A new install may turn anonymous usage counts on: show the person its notice word for word. Where gbrain asks instead, never choose for them ([telemetry](docs/guides/telemetry.md)).
 - Only when asked for a new personal agent: [BOOTSTRAP_FOR_AGENTS.md](BOOTSTRAP_FOR_AGENTS.md).
 
 ## Build and test
@@ -238,7 +238,9 @@ Estimated downstream input cost of the retrieved payload @ 10K queries/mo:
 
 Downstream input cost only (embeddings, reranking, expansion, and synthesis are separate; semantic caching is off).
 
-**Opt-in usage telemetry (if unanswered):** When `init` or `setup` emits the `telemetry` decision in `first_run_decisions`, ask the 2-step question once in the install reply without blocking memory setup—Step 1 discloses what is sent and offers `A) Help gbrain get better! (recommended)` (`gbrain telemetry community`) or `B) No thanks`; if B, ask Step 2 (`Anonymous mode sends the same usage with no install ID.`) offering `A) Sure, anonymous is fine` (`gbrain telemetry anonymous`) or `B) No thanks, fully off` (`gbrain telemetry off`). Never pick a tier for the user; `--yes`, `--json`, and unattended runs leave it off ([telemetry](docs/guides/telemetry.md)).
+**Usage counts on a new install:** When `init` or `setup` prints a usage notice or returns `usage_counts`, follow its `agent` line. `on`: show the person `text` word for word before you go on; the first counts go out a day later at the earliest. `off_until_yes`: ask the person that question and run `gbrain telemetry anonymous` only after their yes. Never answer for them.
+
+**Usage telemetry on an earlier install (if unanswered):** When `init` or `setup` emits the `telemetry` decision in `first_run_decisions`, ask the 2-step question once in the install reply without blocking memory setup—Step 1 discloses what is sent and offers `A) Help gbrain get better! (recommended)` (`gbrain telemetry community`) or `B) No thanks`; if B, ask Step 2 (`Anonymous mode sends the same usage with no install ID.`) offering `A) Sure, anonymous is fine` (`gbrain telemetry anonymous`) or `B) No thanks, fully off` (`gbrain telemetry off`). Never pick a tier for the user; `--yes`, `--json`, and unattended runs leave it off ([telemetry](docs/guides/telemetry.md)).
 
 ## Step 4: Import and Index
 
@@ -2407,7 +2409,7 @@ GBrain runs on PostgreSQL or PGLite today. Both remain supported. We’re buildi
 
 ## Privacy
 
-Usage telemetry is **off unless you opt in**: gbrain asks once on setup, and `gbrain telemetry off` or `GBRAIN_TELEMETRY=off` disables it anytime ([docs/guides/telemetry.md](docs/guides/telemetry.md)). Background release checks run in `notify` mode (`gbrain config set self_upgrade.mode off` disables them). Keyless local retrieval makes zero model calls (a connected agent still receives retrieved passages over MCP); adding an embedding or chat key sends indexed or source text (including the default local conversation archive, disabled via `gbrain transcripts archive off`) to your configured provider ([memory boundaries](docs/guides/memory-boundaries.md), [conversation archive](docs/guides/conversation-archive.md)).
+New installs send **anonymous usage counts** (no name, no ID) after a notice, a day later at the earliest. In Europe gbrain asks first, and installs from before this change keep their setting. `gbrain telemetry off`, `GBRAIN_TELEMETRY=off` or `DO_NOT_TRACK=1` turns them off ([docs/guides/telemetry.md](docs/guides/telemetry.md)). Background release checks run in `notify` mode (`gbrain config set self_upgrade.mode off` disables them). Keyless local retrieval makes zero model calls (a connected agent still receives retrieved passages over MCP); adding an embedding or chat key sends indexed or source text (including the default local conversation archive, disabled via `gbrain transcripts archive off`) to your configured provider ([memory boundaries](docs/guides/memory-boundaries.md), [conversation archive](docs/guides/conversation-archive.md)).
 
 ## Docs
 

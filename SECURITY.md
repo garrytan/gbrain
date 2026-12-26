@@ -203,7 +203,7 @@ every `AZURE_*` name except the key, and two named groups:
   `GBRAIN_HOME`, `GBRAIN_MOUNTS_PATH`; the brain connection string
   `GBRAIN_DATABASE_URL` (a cwd `.env` would retarget every hook, query and
   write at a database it names — the `DATABASE_URL` value guard covers only
-  the bare name), the OAuth relay `GBRAIN_OAUTH_RELAY_URL`, and the opt-in
+  the bare name), the OAuth relay `GBRAIN_OAUTH_RELAY_URL`, and the
   telemetry endpoint `GBRAIN_TELEMETRY_URL` with its key `GBRAIN_TELEMETRY_KEY`
   (a planted endpoint would receive the install id, forge the public pulse and
   fake a `forget` confirmation); posture-widening

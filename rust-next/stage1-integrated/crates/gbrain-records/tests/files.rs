@@ -11,7 +11,7 @@ use gbrain_records::rebuild::Rebuild;
 use gbrain_records::rows::*;
 use gbrain_records::store::{Error, Result};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -190,7 +190,7 @@ fn open(dir: &Path, git: &Git, o: &Options) -> Result<Engine> {
             let mut h = git.since(None);
             let files = std::mem::take(&mut h.files);
             for some in files.chunks(2) {
-                r.put("s", some.to_vec(), common::AT)?;
+                r.put("s", some.to_vec(), common::AT, &BTreeSet::new())?;
             }
             r.follow(&mut h)?;
         }
@@ -246,6 +246,7 @@ fn saving(id: &str, files: &[(&str, Option<&str>)]) -> Saving {
         undone: false,
         moved_from: None,
         after: String::new(),
+        frees: Vec::new(),
         answer: Value::Null,
     }
 }
@@ -425,6 +426,21 @@ fn a_check_sees_the_store_as_the_write_finds_it() {
 }
 
 /// The save is the newest there is until it's clear that it doesn't fit.
+/// A commit that has an older save of ours comes after newer ones that made the page private and gave it another name.
+#[test]
+fn an_older_save_of_a_page_that_is_private_by_now_makes_no_second_page() {
+    let (_dir, e, mut git) = brain("files-older-save");
+    save(&e, &saving("s1", &[("pay.md", Some("one\ntwo\nthree"))])).unwrap();
+    git.land(&e);
+    save(&e, &saving("s2", &[("pay.md", Some("four\nfive\nsix"))])).unwrap();
+    let mut moved = saving("s3", &[("new.md", Some("private\nseven"))]);
+    moved.save.files[0].from = Some("pay.md".into());
+    moved.opens = Vec::new();
+    save(&e, &moved).unwrap();
+    git.follow(&e).unwrap();
+    assert_eq!(text(&e, "pay"), None);
+    assert!(text(&e, "new").is_some() && !sees(&e, "bob", "new"));
+}
 #[test]
 fn a_commit_from_outside_waits_for_the_save_to_be_merged() {
     let (dir, e, mut git) = brain("outside");

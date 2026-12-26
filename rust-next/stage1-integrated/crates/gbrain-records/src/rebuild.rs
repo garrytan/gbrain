@@ -7,7 +7,7 @@ use crate::beside::{AllWaiting, Beside, NAME, can_land, opens, took};
 use crate::engine::{Logged, Options, apply_again};
 use crate::files::{self, Head, OnDisk, Pages};
 use crate::log::{self, Log};
-use crate::rows::{Change, Saving};
+use crate::rows::{Change, PrivateTexts, Saving};
 use crate::store::{New, Result, Store, Writer, random, refuse, rows_in};
 use gbrain_git::InGit;
 use redb::Durability;
@@ -23,8 +23,10 @@ pub struct Rebuild {
     /// What came after that, but for the saves that wait.
     later: Vec<Logged>,
     waiting: AllWaiting,
-    /// Files whose names pages have that wait. Git had them later, so they are read last.
+    /// Files whose names pages have that wait, or had. Git had them later, so they are read last.
     later_files: Vec<(String, Vec<OnDisk>, String)>,
+    /// What was private before Git was read under the names that saves have opened: their files are private until it's known that Git has the save.
+    opened: Vec<PrivateTexts>,
     /// Whether there was a brain.
     pub was_there: bool,
 }
@@ -108,6 +110,7 @@ impl Rebuild {
         }
         let mut store = Store::rebuild(dir, o.cache_bytes, o.io.clone(), &new)?;
         store.pages = Some(pages.clone());
+        let mut opened = Vec::new();
         store.write(Durability::Immediate, |w| {
             w.apply(&Change::PutSettings(beside.settings.clone()), applied, 0)?;
             // First, so that nobody is in before it's known whose a source is.
@@ -119,6 +122,7 @@ impl Rebuild {
             }
             w.refuse_again(&beside.refused)?;
             w.names_again(&beside.names)?;
+            w.private_texts_again(&beside.private_texts)?;
             // Git may have a file under the name before or after a save that waits.
             let moves = waiting.values().flat_map(|v| {
                 let s = &v.saving;
@@ -137,13 +141,36 @@ impl Rebuild {
             }
             for (_, _, c) in &later {
                 let Change::Save(s) = c else { continue };
-                for slug in s.private.iter().filter_map(|p| pages.slug(p)) {
-                    w.stays_private(&s.source, &slug)?;
+                let said = files::read(&*pages, &s.source, &files::on_disk(s));
+                let said = said.iter().filter_map(|r| match &r.now {
+                    Some(Ok(t)) => Some((&r.path, &t.content)),
+                    _ => None,
+                });
+                for (path, now) in said.clone().filter(|_| !s.undone) {
+                    if let Some(slug) = pages.slug(path).filter(|_| s.private.contains(path)) {
+                        w.said_in_private(&s.source, &slug, &now.page, &now.body)?;
+                        let from = s.moved_from.as_ref();
+                        if let Some((source, was)) =
+                            from.and_then(|(s, p)| Some((s, pages.slug(p)?)))
+                        {
+                            w.private_texts_go((source, &was), (&s.source, &slug))?;
+                        }
+                    }
                 }
                 // What was opened or purged since isn't kept private any more. A page that went to another source leaves its name as it was.
                 let opens = s.opens.iter().filter(|_| s.after.is_empty());
                 for slug in opens.chain(&s.purges).filter_map(|p| pages.slug(p)) {
                     w.may_open(&s.source, &slug)?;
+                }
+                for (path, now) in said.filter(|(p, _)| s.after.is_empty() && s.opens.contains(p)) {
+                    if let Some(slug) = pages.slug(path) {
+                        w.opened_text(&s.source, &slug, &now.page, &now.body)?;
+                    }
+                }
+            }
+            for source in waiting.values().map(|w| &w.saving.source) {
+                for slug in opens(&waiting, source).iter().filter_map(|p| pages.slug(p)) {
+                    opened.push(w.private_texts_now(source, &slug)?);
                 }
             }
             // Git's text is private until it has the save that opens it.
@@ -181,6 +208,7 @@ impl Rebuild {
             later,
             waiting,
             later_files: Vec::new(),
+            opened,
             was_there,
         }))
     }
@@ -212,8 +240,30 @@ impl Rebuild {
         all.into_iter().cloned().collect()
     }
 
-    /// Some of the files of a source, in the order of their paths, before `follow` with a head that has none of its own.
-    pub fn put(&mut self, source: &str, mut files: Vec<OnDisk>, at: &str) -> Result<()> {
+    /// The saves that wait.
+    pub fn waiting(&self) -> &AllWaiting {
+        &self.waiting
+    }
+    /// Whether this file is private, or says what a private page of its name has said.
+    pub fn is_private(&self, source: &str, path: &str, text: &[u8]) -> Result<bool> {
+        let (slug, read) = (self.pages.slug(path), self.pages.read(source, path, text));
+        let (Some(slug), Ok(Some(t))) = (slug, read) else {
+            return Ok(false);
+        };
+        let (page, body) = (&t.content.page, &t.content.body);
+        let v = self.store.snapshot()?;
+        let was = v.unchecked().was_private_text(source, &slug, page, body)?;
+        Ok(was || page.is_private())
+    }
+    /// Some of the files of a source, in the order of their paths, before `follow` with a head that has none of its own. `later`: those that are read once
+    /// the saves that wait are there.
+    pub fn put(
+        &mut self,
+        source: &str,
+        mut files: Vec<OnDisk>,
+        at: &str,
+        later: &BTreeSet<String>,
+    ) -> Result<()> {
         let ours =
             (self.waiting.values()).filter(|w| w.held.is_none() && w.saving.source == source);
         let ours = ours.flat_map(|w| &w.saving.save.files);
@@ -223,7 +273,8 @@ impl Rebuild {
             .collect();
         let has_other = |f: &mut OnDisk| {
             let slug = self.pages.slug(&f.path);
-            slug.is_some_and(|s| names.get(&s).is_some_and(|p| **p != f.path))
+            later.contains(&f.path)
+                || slug.is_some_and(|s| names.get(&s).is_some_and(|p| **p != f.path))
         };
         let last: Vec<OnDisk> = files.extract_if(.., has_other).collect();
         if !last.is_empty() {
@@ -271,12 +322,20 @@ impl Rebuild {
                 change => apply(&self.store, &(request, at, change))?,
             }
         }
+        // The old file of a page that went to another source is gone from Git, unless the save that takes it away waits. One that is there is another page.
+        let all = self.waiting.values().filter(|w| w.held.is_none());
+        let takes: BTreeSet<_> = all.map(|w| w.saving.after.clone()).collect();
+        for w in self.waiting.values_mut() {
+            if w.saving.moved_from.is_some() && !takes.contains(&w.saving.save.id) {
+                Arc::make_mut(&mut w.saving).moved_from = None;
+            }
+        }
         let mut waiting = AllWaiting::new();
         for w in std::mem::take(&mut self.waiting).into_values() {
             let id = w.saving.save.id.clone();
             if self.store.snapshot()?.unchecked().was_answered(&id)? {
                 // Git has it.
-                let again = |x: &mut Writer| x.opens_again(&w.saving, &*self.pages);
+                let again = |x: &mut Writer| x.opens_again(&w.saving, &*self.pages, &self.opened);
                 self.store.write(Durability::None, again)?;
                 continue;
             }

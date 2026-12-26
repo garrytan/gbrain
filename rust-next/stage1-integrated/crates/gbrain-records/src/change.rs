@@ -368,10 +368,10 @@ impl Writer<'_> {
             ..new.clone()
         };
         let mut text = old.is_none();
-        // Saved again after it was deleted, or under a name it had, it's a new page, but no more open than that one. So is one that gets the name.
+        // What a private page of this name has said is private, also on a page that is open or new.
         let is_named = (old.as_ref()).is_some_and(|o| o.slug == new.slug && o.deleted_at.is_none());
         if old.as_ref().is_some_and(Page::is_private)
-            || !is_named && self.r.was_private(&new.source, &new.slug)?
+            || !new.is_private() && (self.r).was_private_text(&new.source, &new.slug, &new, body)?
         {
             stay_private(&mut new);
         }
@@ -388,6 +388,12 @@ impl Writer<'_> {
             }
             let was = self.r.get::<Body>(page, 0)?.unwrap_or_default();
             text = was != *body;
+            if !o.is_private() && new.is_private() {
+                for slug in names_of(o) {
+                    self.said_in_private(&o.source, slug, o, &was)?;
+                }
+                self.only_here()?;
+            }
             if !was.says(body) {
                 let v = Version {
                     revision: o.revision.clone(),
@@ -603,6 +609,8 @@ impl Writer<'_> {
         if new.is_private() {
             // For a new page, `names_are_back` looks at the others once all pages are there.
             let all = if old.is_some() { usize::MAX } else { 1 };
+            let was = old.filter(|o| o.is_private() && had.keys().eq(has.keys()));
+            let is_new = new.deleted_at.is_none() && was.is_none_or(|o| o.text_lsn != new.text_lsn);
             for slug in names_of(new).take(all) {
                 // Another page has it by now, and that one is as open as it is.
                 let has = self.r.page_at(&new.source, slug)?.filter(|p| *p != id);
@@ -614,11 +622,24 @@ impl Writer<'_> {
                 }
                 let at = self.r.private_name(&new.source, slug);
                 self.note_once(&at, new.updated_lsn.max(1))?;
+                if is_new {
+                    if let Some(o) = old.filter(|o| o.is_private() && o.slug != *slug) {
+                        self.private_texts_go((&o.source, &o.slug), (&new.source, slug))?;
+                    }
+                    let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
+                    self.said_in_private(&new.source, slug, new, &body)?;
+                }
+            }
+            // One made again can have had all of its names before it's called this.
+            if is_new || new.deleted_at.is_none() && old.is_some_and(|o| o.slug != new.slug) {
+                self.has_come(&new.source, &new.slug)?;
             }
         } else if let Some(old) = old.filter(|o| o.is_private()) {
             // Whoever owns it has opened it.
+            let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
             for slug in names_of(old).chain(names_of(new)) {
                 self.not_private(&new.source, slug, id)?;
+                self.opened_text(&new.source, slug, new, &body)?;
             }
         }
         let has_names = key(HAS_NAMES, &[&id.to_be_bytes()]);
@@ -690,8 +711,35 @@ impl Writer<'_> {
             return Ok(Vec::new());
         };
         self.note_purged(id, &old, lsn)?;
+        self.forget_private(id, &old)?;
         self.take_out(id, &old, false)?;
         self.purge_made_from(id, lsn, at)
+    }
+    /// The words that never come back are noted in another way. Whoever says others under this name opens nothing with that.
+    fn forget_private(&mut self, id: u64, page: &Page) -> Result<()> {
+        if !page.is_private() {
+            return Ok(());
+        }
+        let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
+        let mut all = vec![(page.clone(), body)];
+        for (_, v) in self.r.children::<Version>(id)? {
+            let body = Body {
+                truth: v.truth,
+                timeline: v.timeline,
+                open: None,
+            };
+            let was = Page {
+                frontmatter: v.frontmatter,
+                ..page.clone()
+            };
+            all.push((was, body));
+        }
+        for slug in names_of(page) {
+            for (was, body) in &all {
+                self.purged_text_of(&page.source, slug, was, body)?;
+            }
+        }
+        Ok(())
     }
     /// Its names, its text and what is on it. A link to it goes to the page that has its name now. If there is none, it stays as a name, or goes too.
     pub(crate) fn take_out(&mut self, id: u64, old: &Page, links_stay: bool) -> Result<()> {
