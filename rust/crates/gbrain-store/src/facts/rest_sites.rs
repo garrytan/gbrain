@@ -277,8 +277,9 @@ fn expired_with_pages(
         new.dim_status = None;
         return Ok(Some(new));
     }
-    // 3. Extracted from a gone page and filed on none.
+    // 3. Extracted from a gone page, filed on none and confirmed by nobody.
     let extracted = row.source_markdown_slug.is_none()
+        && !row.owner_held()
         && PAGE_EXTRACTION_SOURCES.contains(&row.source.as_str())
         && row.context.as_deref().is_some_and(|c| {
             let head = context_head(c);

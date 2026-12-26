@@ -1,6 +1,6 @@
 /**
  * A page-extraction fact filed on no page names its page only in the head of its `context` (facts/gone-page-facts.ts
- * extractedFromPageSql) and in the `put_page:` or `sync:` session that wrote it. A rename leaves both alone and readers
+ * readFromPageAloneSql) and in the `put_page:` or `sync:` session that wrote it. A rename leaves both alone and readers
  * follow it through `slug_aliases` and `slug_rename_history`. That ends when the page steps aside for another one or is
  * erased, so the facts take the page's present name first. They take it only then, because the records of the new name say
  * nothing about a fact from before the page had it.
@@ -12,7 +12,7 @@
  * records show that another page had the name when the fact was written.
  */
 import type { BrainEngine } from '../engine.ts';
-import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
+import { readFromPageAloneSql } from '../facts/gone-page-facts.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
@@ -31,7 +31,7 @@ const hadTwice = (name: string) => record(`e.old_slug = ${name} AND e.new_slug =
 const arrived = (name: string) => `e.new_slug = ${name} AND e.old_slug <> ${name}`;
 /** The page now at `now` is the only one known to have had `name`, which leads to `led`, when fact `f` was written. */
 const only = (name: string, now: string, led: string) => `${older(now)} AND NOT ${hadTwice(name)} AND NOT ${record(`e.old_slug = ${name} AND e.new_slug <> ${led}`)}`;
-const fromName = () => `f.source_id = r.source_id AND ${extractedFromPageSql('f', 'r.old_slug')} AND r.old_slug <> r.new_slug`;
+const fromName = () => `f.source_id = r.source_id AND ${readFromPageAloneSql('f', 'r.old_slug')} AND r.old_slug <> r.new_slug`;
 
 // Built when asked for: two modules this one takes SQL from can still be loading when it loads.
 const claimSql = () => `${carry('r.old_slug', 'COALESCE($3::text, r.new_slug)')}
@@ -81,7 +81,7 @@ export async function returnContextFacts(tx: FactTx, claimed: readonly ClaimedFa
  * written under that name go along. Runs before the move is on record; the page is at `at` now.
  */
 async function leaveName(tx: FactTx, sourceId: string, slug: string, to: string, at: string): Promise<void> {
-  const params = [sourceId, slug, to, at], here = `f.source_id = $1 AND ${extractedFromPageSql('f', '$2::text')} AND $3::text = $3::text`;
+  const params = [sourceId, slug, to, at], here = `f.source_id = $1 AND ${readFromPageAloneSql('f', '$2::text')} AND $3::text = $3::text`;
   await carryFacts(tx, `${carry('$2::text', '$3::text')} WHERE ${here} AND ${only('$2::text', '$4::text', '$2::text')}`, params);
   await carryFacts(tx, `${CLOSE} FROM pages p WHERE p.source_id = $1 AND p.slug = $4::text AND ${mayClose()} AND ${here}
     AND NOT ${heldByEarlier('$2::text', '$2::text', `COALESCE((SELECT min(b.at) FROM ${RENAMES} b WHERE b.source_id = f.source_id AND b.old_slug = $2::text AND b.new_slug = $2::text), 'infinity')`)}`, params);
@@ -116,6 +116,6 @@ export async function closeFactsOfClosedPages(tx: FactTx, ids: readonly number[]
   const closed = `FROM pages p WHERE p.id = ANY($1::int[]) AND p.source_id = f.source_id AND ${mayClose()}
     AND ${notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), keyMatch: 'equal' })}`;
   await carryFacts(tx, `UPDATE facts f SET visibility = 'private' ${closed} AND f.source_markdown_slug = p.slug`, [[...ids]]);
-  await carryFacts(tx, `UPDATE facts f SET visibility = 'private' ${closed} AND ${extractedFromPageSql('f', 'p.slug')}`, [[...ids]]);
+  await carryFacts(tx, `UPDATE facts f SET visibility = 'private' ${closed} AND ${readFromPageAloneSql('f', 'p.slug')}`, [[...ids]]);
   await closeDoubtfulFacts(tx, ids);
 }

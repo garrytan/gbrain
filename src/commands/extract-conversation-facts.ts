@@ -1564,6 +1564,7 @@ Options:
   --limit <N>            Cap pages processed (default: all).
   --since <iso>          Only consider messages newer than this ISO timestamp.
   --force                Re-process the target page (clears its resume entry).
+                         Facts you confirmed stay.
   --retry-paused         Retry only pages paused after three failed runs. Preview with --dry-run.
   --sleep <ms>           Delay between extractor calls (default ${DEFAULT_INTER_CALL_SLEEP_MS}).
   --segment-limit <N>    Max segments per page (0 = unlimited).

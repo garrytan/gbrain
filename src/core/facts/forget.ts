@@ -33,6 +33,7 @@ import { markBeliefCommits } from '../belief/append.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { withdrawnFact } from './withdrawal-overlay.ts';
 import { endFactRow } from './fence-in-place.ts';
+import { keptFactSql, type KeepFacts } from '../trust/tier.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
 
 export interface ForgetFactResult {
@@ -192,6 +193,8 @@ export async function forgetFactInFence(
      * re-extraction of the current source may assert the claim again.
      */
     retired?: string;
+    /** With `retired`: the facts a person confirmed by now that stay (#13276). */
+    keep?: KeepFacts;
   } = {},
 ): Promise<ForgetFactResult> {
   const reason = opts.reason ?? 'forgotten';
@@ -234,6 +237,7 @@ export async function forgetFactInFence(
     const expire = (tx: BrainEngine, validUntil: string | null) => tx.executeRaw<{ valid_until: Date | string; token: string }>(
       `UPDATE facts SET valid_until = COALESCE($2::timestamptz, GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now()))), expired_at = now()
         WHERE id = $1 AND source_id = $3 AND ($4::boolean = false OR visibility = 'world') AND expired_at IS NULL
+          ${opts.keep ? `AND NOT ${keptFactSql(opts.keep, 'facts')}` : ''}
         RETURNING valid_until, ${EXPIRY_TOKEN_SQL('facts')} AS token`,
       [factId, validUntil, opts.sourceId ?? row.source_id, opts.worldOnly === true]);
     const claim = { until: null as string | null, token: '' };
