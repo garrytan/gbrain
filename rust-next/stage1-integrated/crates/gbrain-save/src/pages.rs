@@ -1,7 +1,7 @@
 //! Reading, writing, deleting and restoring whole pages.
 
 use crate::commands::{Ask, Plan, Shown, expect, name_taken, notice};
-use crate::facts::{as_shown, has_all_of, timeline, with_facts_of};
+use crate::facts::{as_shown, as_the_store, has_all_of, timeline, with_facts_of};
 use crate::page::{
     Mark, body, edited, is_open, mark, revision, with_mark, with_section, with_trust_of,
 };
@@ -166,7 +166,8 @@ impl Ask<'_> {
         let last = self
             .host
             .last(source, &path)?
-            .and_then(|b| String::from_utf8(b).ok());
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(|t| as_the_store(&t).into_owned());
         // Somebody may have taken the mark out of its file by hand.
         let now = self.host.store().snapshot()?;
         let page = now
@@ -466,7 +467,7 @@ impl Ask<'_> {
     /// The held version of a page as he may read it, with the one that counts, and the one the save was made from if it's still there.
     pub fn held_text(&self, source: &str, file: &File) -> Result<Option<Value>> {
         let slug = gbrain_pages::slug(&file.path);
-        let text = |b: &Bytes| String::from_utf8_lossy(&b.0).into_owned();
+        let text = |b: &Bytes| as_the_store(&String::from_utf8_lossy(&b.0)).into_owned();
         let held = file.bytes.as_ref().map(text);
         let before = if let Base::Bytes(b) = &file.base {
             Some(text(b))
