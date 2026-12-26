@@ -279,7 +279,7 @@ Every non-localOnly operation on the MCP surface: 207 tools across 36 areas. **S
 
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
-| `purchase_status` | Where a purchase asked for with request_purchase stands: waiting, paid, refused, at the bank, or not sure. | read |  |  |
+| `purchase_status` | Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. | read |  |  |
 | `request_purchase` | Ask the owner to pay for one thing with the card saved in GBrain. | write |  |  |
 
 ## questions

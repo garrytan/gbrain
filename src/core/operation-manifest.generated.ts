@@ -4658,6 +4658,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "mutating": true,
+    "idempotent": false,
     "destructive": false,
     "writeInference": "non_content",
     "scope": "write",
@@ -4670,11 +4671,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
   },
   {
     "name": "purchase_status",
-    "description": "Where a purchase asked for with request_purchase stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, the last ones you asked for. A purchase that is not sure must never be repeated before the owner has checked.",
+    "description": "Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, your last ones. A purchase that is not sure must never be repeated before the owner has checked.",
     "params": {
       "purchase_id": {
         "type": "string",
-        "description": "The purchase_id from request_purchase."
+        "description": "The purchase_id you got when you asked."
       }
     },
     "scope": "read",

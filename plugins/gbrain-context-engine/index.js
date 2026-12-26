@@ -25510,6 +25510,7 @@ var init_write_promise_ops = __esm(() => {
     "memory_conversation_mode",
     "set_memory_writeback",
     "accept_wakeshift_terms",
+    "request_purchase",
     "request_tools",
     "cancel_write_request",
     "extraction_review",

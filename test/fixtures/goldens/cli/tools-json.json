@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 373524,
-    "stdoutSha256": "5ba21a8fa0aa295947346ed10fd2c9aa17fc236f7f22485f09538d9798ce8706",
+    "stdoutBytes": 373494,
+    "stdoutSha256": "1cc261608c739852504a15bded84739282bee0d725c25b65c946b26b79757b51",
     "toolNames": [
       "remember",
       "entity",
@@ -5176,7 +5176,7 @@
         "scope": "write"
       },
       {
-        "description": "Where a purchase asked for with request_purchase stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, the last ones you asked for. A purchase that is not sure must never be repeated before the owner has checked.",
+        "description": "Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, your last ones. A purchase that is not sure must never be repeated before the owner has checked.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -5188,7 +5188,7 @@
         "schema": {
           "properties": {
             "purchase_id": {
-              "description": "The purchase_id from request_purchase.",
+              "description": "The purchase_id you got when you asked.",
               "type": "string"
             }
           },

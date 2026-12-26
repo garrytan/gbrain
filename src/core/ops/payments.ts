@@ -29,6 +29,7 @@ const request_purchase: Operation = {
     pay_button: { type: 'string', required: true, description: 'Text on the button that pays, such as Pay now.' },
   },
   mutating: true,
+  idempotent: false,
   destructive: false,
   writeInference: 'non_content',
   scope: 'write',
@@ -59,8 +60,8 @@ const request_purchase: Operation = {
 
 const purchase_status: Operation = {
   name: 'purchase_status',
-  description: 'Where a purchase asked for with request_purchase stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, the last ones you asked for. A purchase that is not sure must never be repeated before the owner has checked.',
-  params: { purchase_id: { type: 'string', description: 'The purchase_id from request_purchase.' } },
+  description: 'Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, your last ones. A purchase that is not sure must never be repeated before the owner has checked.',
+  params: { purchase_id: { type: 'string', description: 'The purchase_id you got when you asked.' } },
   scope: 'read',
   mutating: false,
   idempotent: true,
