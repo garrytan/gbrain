@@ -29,6 +29,7 @@ type Coverage =
 
 const RECEIPT_COVERAGE: Record<string, Coverage> = {
   'src/core/persistence/coordinator.ts': { sites: 2, receipted: 'the publication of an admitted request: every maintenance intent and forget/forget_fact (one door commit across every page carrying the fact; conversation facts, fence reconcile, deleted-page expiry, takes reextract, take reprojection) applies here; a writeback import\'s folded pass stamp (afterEffects, #6712 PR 4b) runs inside that same receipted publication' },
+  'src/core/persistence/page-move.ts': { sites: 1, receipted: 'the publication of an admitted page move request, over both sources: the page, its facts, takes and timeline go to the target source in the transaction that records the receipt' },
   'src/core/persistence/kept-orders.ts': { sites: 1, receipted: 'an admitted delete_page purge whose page a cleanup erased first: hiding what was made from that page commits ahead of the request\'s terminal receipt under the same request_id, and a rerun resumes it' },
   'src/core/persistence/group-publish.ts': { sites: 1, receipted: 'the grouped publication of admitted requests; each member is the attributed actor' },
   'src/core/repair/segmented-mirror.ts': { sites: 1, receipted: 'repair segmented-mirror: admitWriteInTransaction admits each page\'s repair request and completeWrite records its terminal receipt in the same transaction' },

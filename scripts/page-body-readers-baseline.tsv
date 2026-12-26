@@ -639,6 +639,8 @@ src/core/persistence/page-edit.ts	pageSegments	field	SEGW
 src/core/persistence/page-edit.ts	prepareSegmentedEditMutation	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body; the body streams from the segments
 src/core/persistence/page-input.ts	normalizeSubagentPageInput	call:serializeMarkdown	SEGW	
 src/core/persistence/page-input.ts	normalizeSubagentPageInput	field	SEGW	
+src/core/persistence/page-move.ts	targetFile	call:serializePageToMarkdown	INLINE	#295631: writes the moved page's file; planPage refused a segmented page and the publication pins the planned revision
+src/core/persistence/page-move.ts	textOf	field	INLINE	#295631: hashes the text a preview showed; planPage refuses a segmented page (page_too_large) before it
 src/core/persistence/page-mutations.ts	unquotedPutContent	field	SEGW	counts the stored inline body's literal tool-call summaries through readStoredBody; a segmented page reads NULL, so a summarized remote round trip is refused and nothing is written
 src/core/persistence/page-prepare.ts	canonical	field	SEGW	lane 1d file; segmented page: getter throws page_body_segmented
 src/core/persistence/page-prepare.ts	fileSnapshotDifference	field	SEGW	lane 1d file; segmented page: getter throws page_body_segmented

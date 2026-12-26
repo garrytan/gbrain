@@ -841,6 +841,7 @@ src/core/persistence/origin-guard.ts	fs_import	1	W5: repo-less persistence for h
 src/core/persistence/origin-twins.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/ownership.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/ownership.ts	process_env	2	W6: settings plane out of the core
+src/core/persistence/page-move.ts	fs_import	1	W7: filesystem boundary moves to the local app; #295631 reads the moving page's file, whose bytes go to the other checkout unchanged
 src/core/persistence/page-mutations.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/page-prepare.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/page-purge.ts	module_collection	3	W6: per-engine state, or mark as a constant table

@@ -3,7 +3,7 @@ import type { BrainEngine, LinkBatchInput } from './engine.ts';
 import { extractPageLinks, extractMarkdownLinks, stripCodeBlocks, buildBasenameIndex, queryBasenameIndex,
   unwrapWikilink, resolvedLinkCandidate, WIKILINK_BASENAME_LINK_TYPE,
   isCrossSourceLinksEnabled, type LinkCandidate, type LinkExtractionPack, type PageLinksResult, type SlugResolver } from './link-extraction.ts';
-import { fetchSource, isSourceFederated, parseSourceConfig } from './sources-load.ts';
+import { fetchSource, linksToDefaultSource, parseSourceConfig } from './sources-load.ts';
 import { parseMarkdownHead } from './markdown.ts';
 import { isValidSourceId } from './source-id.ts';
 import { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES } from './exact-slug-candidates.ts';
@@ -512,7 +512,7 @@ export async function loadLinkSourcePolicy(engine: BrainEngine, sourceId: string
   ]);
   const kind = source ? parseSourceConfig(source.config).kind : undefined;
   return {
-    allowCrossSource: source !== null && !source.archived && isSourceFederated(source.config),
+    allowCrossSource: source !== null && !source.archived && linksToDefaultSource(source.config),
     crossSource,
     defaultSourceId,
     ...(kind === 'published-works' ? { skipBodyLinks: true } : {}),

@@ -116,7 +116,8 @@ re-check, and a "Next step for the agent" block plus a JSON block.
   (`-f dry_run=true`) or apply the issue update.
 - **Dependency advisories:** pull requests block on `bun audit` only when they change
   `bun.lock`, `admin/bun.lock`, `patches/` or a package.json dependency field, or
-  carry the `dependency-audit` label; pushes and the nightly run always block, so a
+  carry the `dependency-audit` label. A `release/*` pull request always blocks, on
+  `bun audit` and on the OSV scan. Pushes and the nightly run always block, so a
   new upstream advisory shows up as one red nightly instead of every open PR.
 
 ## Master-red issues

@@ -28,6 +28,9 @@ export const OTHER_PAGES: Readonly<Record<string, readonly string[]>> = {
 export const keptOfPagesSql = (k: string, slugs: string, ids: string) => `(${k}.slug = ANY(${slugs}) OR ${k}.page_id = ANY(${ids})
   OR ${k}.id IN (SELECT n.kept_id FROM kept_page_rows n WHERE n.tbl = 'now_at' AND ((n.data->>'page' IS NULL AND n.data->>'slug' = ANY(${slugs})) OR (n.data->>'page')::bigint = ANY(${ids}))))`;
 
+/** SQL: the same copies for pages of one source. A page that went to another source (page-move.ts) left copies in the old one, which only its number finds. */
+export const keptAnywhereSql = (k: string, source: string, slugs: string, ids: string) => `((${k}.source_id = ${source} AND ${keptOfPagesSql(k, slugs, ids)}) OR ${keptOfPagesSql(k, "'{}'::text[]", ids)})`;
+
 /**
  * GBrain has moved the records of page `from` to page `to` and soft-deleted `from` in this transaction. Older copies of
  * `from`, and rows from it in other copies, belong to `to` as well from here on, and the copy the nightly cleanup makes of

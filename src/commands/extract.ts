@@ -109,7 +109,7 @@ import { isQuarantined, quarantinedSlugs } from '../core/quarantine.ts';
 import { runSlidingPool } from '../core/worker-pool.ts';
 import { isAborted } from '../core/abort-check.ts';
 import { parseWorkers, resolveWorkersWithClamp } from '../core/sync-concurrency.ts';
-import { isSourceFederated, loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
+import { linksToDefaultSource, loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
 import { plannerStatsForLinkDrain } from '../core/planner-stats.ts';
 import { isSegmentedPage, withoutBody } from '../core/page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from '../core/page-body/segment-links.ts';
@@ -1939,7 +1939,7 @@ async function extractLinksFromDB(
   // feature — an isolated source must not regrow cross-source edges on every
   // sweep. Sources absent from the table (or archived) fail closed to isolated.
   const allSourcesForExtract = await loadAllSources(engine);
-  const federatedSourceIds = new Set(allSourcesForExtract.filter(s => isSourceFederated(s.config)).map(s => s.id));
+  const federatedSourceIds = new Set(allSourcesForExtract.filter(s => linksToDefaultSource(s.config)).map(s => s.id));
   const publishedWorksSourceIds = new Set(allSourcesForExtract.filter(s => parseSourceConfig(s.config).kind === 'published-works').map(s => s.id));
   const targetMetadata = new Map((await loadLinkPageMetadata(engine)).map(p => [`${p.source_id}\0${p.slug}`, p]));
   const followFor = slugAliasFollower(engine, targetMetadata);
@@ -2242,7 +2242,7 @@ export async function extractStaleFromDB(
   // #3478: mirrors extractLinksFromDB — only federated sources keep the
   // cross-source 'default' fallback; absent/archived rows fail closed.
   const allSourcesStale = await loadAllSources(engine);
-  const federatedSourceIds = new Set(allSourcesStale.filter(s => isSourceFederated(s.config)).map(s => s.id));
+  const federatedSourceIds = new Set(allSourcesStale.filter(s => linksToDefaultSource(s.config)).map(s => s.id));
   const publishedWorksSourceIdsStale = new Set(allSourcesStale.filter(s => parseSourceConfig(s.config).kind === 'published-works').map(s => s.id));
   const targetMetadata = new Map((hasWork ? await loadLinkPageMetadata(engine) : []).map(p => [`${p.source_id}\0${p.slug}`, p]));
   const followFor = slugAliasFollower(engine, targetMetadata);

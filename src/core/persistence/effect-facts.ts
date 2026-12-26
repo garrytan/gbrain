@@ -12,7 +12,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { readManagedMode } from './managed-mode.ts';
 import { isConnectorIntentKind } from './connector-identity.ts';
 import { connectorFactsSession } from '../facts/retire.ts';
-import { authorizeStoredRequest, authorizeWrite } from './authority.ts';
+import { authorizeStdioMember, authorizeStoredRequest, authorizeWrite } from './authority.ts';
 import { completeEffect } from './effect-journal.ts';
 import { guardEffectSource } from './effect-recovery.ts';
 import { derivedExtractionSkip } from './derived-extraction-gate.ts';
@@ -33,6 +33,8 @@ export async function authorizeFactsBackstop(engine: BrainEngine, row: WriteRequ
   }
   await authorizeStoredRequest(engine, row, lock);
   await authorizeWrite(engine, row.authority, 'extract_facts', row.slug, lock);
+  // Extraction runs after the write it follows, so the member is checked here with or without the lock.
+  await authorizeStdioMember(engine, row.authority);
   // A grant may have become confined while the page itself remains in scope.
   if (row.principal_kind === 'oauth_client') {
     const [current] = await engine.executeRaw<{ bound_slug_prefixes: unknown }>('SELECT bound_slug_prefixes FROM oauth_clients WHERE client_id=$1', [row.principal_id]);
@@ -160,7 +162,7 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       || snapshot.revision !== data.revision) return { skipped: 'superseded' } as const;
     try { await authorizeFactsBackstop(engine, row); }
     catch (error) {
-      if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
+      if (error instanceof OperationError && ['permission_denied', 'access_member_disabled', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
       throw error;
     }
     if (await writerPaidCallsOffNow(engine, async () => row)) return { skipped: 'paid_calls_off' } as const;
@@ -180,7 +182,7 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
     if (row && !skipped) {
       try { await authorizeFactsBackstop(tx, row, true); }
       catch (error) {
-        if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) skipped = error.code;
+        if (error instanceof OperationError && ['permission_denied', 'access_member_disabled', 'source_changed', 'page_not_found'].includes(error.code)) skipped = error.code;
         else throw error;
       }
     }

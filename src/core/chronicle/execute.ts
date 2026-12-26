@@ -39,7 +39,7 @@ import { bodyBlocks, truthLead } from '../page-body/segment-blocks.ts';
 import { DAY_HEADER_RE } from '../conversation-parser/parse.ts';
 import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow } from './contract.ts';
 import type { ChronicleReasonCode } from './reasons.ts';
-import type { ChronicleSettings } from './config.ts';
+import { chronicleSettings, chronicleTz, type ChronicleSettings } from './config.ts';
 import { rethrowIfAborted } from '../abort-check.ts';
 import { chroniclePageDate, isChronicleEligible } from './eligibility.ts';
 import {
@@ -200,6 +200,23 @@ async function judgedOnSameInput(engine: BrainEngine, row: ChronicleLedgerRow, i
       ORDER BY c.decided_at DESC, c.updated_at DESC LIMIT 1`,
     [row.source_id, Number(row.page_id), CHRONICLE_EXTRACTOR_VERSION, row.content_hash, [...RETIRE_REASONS], CHRONICLE_RETIRED_BY]);
   return latest?.state === 'extracted' && latest.judge_input_hash != null && inputHashes.includes(latest.judge_input_hash) && !latest.retired;
+}
+
+/**
+ * A page that moved to another source (persistence/page-move.ts) took its ledger along, but what its judge read is
+ * recorded together with the source it was in. Input that still is the page's own is recorded again for the new source,
+ * so nobody pays to have it judged a second time.
+ */
+export async function rebindJudgedInput(tx: BrainEngine, page: { id: number; slug: string }, sourceId: string, fromIncarnation: string): Promise<void> {
+  if (!(await tx.executeRaw('SELECT 1 FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2 AND judge_input_hash IS NOT NULL LIMIT 1', [sourceId, page.id])).length) return;
+  const snapshot = await tx.readPageSnapshot(page.slug, { sourceId });
+  if (!snapshot || Number(snapshot.page.id) !== page.id || isSegmentedPage(snapshot.page)) return;
+  const pin = await pinDepth(tx, snapshot), tz = await chronicleTz(tx), { maxEventsPerPage: maxEvents } = await chronicleSettings(tx);
+  const context = chronicleJudgeContext(snapshot.page);
+  const [was, is] = [fromIncarnation, pin.incarnation].map(incarnation => chronicleJudgedInput(context.input, { visibility: pin.visibility, incarnation, tz, maxEvents }).inputHash) as [string, string];
+  const cutoff = chronicleEventCutoff(context, tz, new Date());
+  await tx.executeRaw(`UPDATE chronicle_page_state SET judge_input_hash = CASE judge_input_hash WHEN $3 THEN $4 ELSE $6 END
+    WHERE source_id=$1 AND page_id=$2 AND judge_input_hash IN ($3, $5)`, [sourceId, page.id, was, is, cutoffInputHash(was, cutoff), cutoffInputHash(is, cutoff)]);
 }
 
 /**

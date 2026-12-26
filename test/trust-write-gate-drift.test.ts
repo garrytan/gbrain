@@ -24,6 +24,8 @@ const EXEMPT: Record<string, string> = {
   'src/core/repair/rename-identity.ts': 'owner repair behind preview-bound destructive consent: moves the old page to the new slug (updateSlug), copies fence-row attributes the two pages already store and retires the provisional page; the new file imports through importFile, which passes the owner gate input (import-file.ts)',
   'src/core/repair/slug-spelling.ts': 'owner repair behind preview-bound destructive consent: moves a page stored under an older spelling to its normal slug (updateSlug), re-keys its attachments and copies its purge tombstones to that slug; it writes no content',
   'src/commands/sync/rename-collision.ts': 'moves a page between slugs (updateSlug, tombstone re-key, source_path repair) and writes no content; the renamed body still imports through importFile, which passes the owner gate input (import-file.ts)',
+  'src/core/persistence/page-move.ts': 'moves a page to another source behind a preview hash: the row keeps its id, text and trust tier, and the file is written from the text the page already stores (at most with the private mark added or taken off); no new text',
+  'src/core/persistence/page-move-rows.ts': 'the rows a moved page takes along (page-move.ts): source_id changes, facts keep their text and tier, and visibility only tightens to private; no new text',
   'src/core/calibration/undo-wave.ts': 'restores prior take lifecycle fields; no new text',
   'src/core/company-brain/profile.ts': 'company profile publication of an owner-approved company source (operator_curated, never gated)',
   'src/core/cycle/extract-atoms-page-state.ts': 'unchanged-input atom reuse moves existing atoms onto the page\'s new content hash under withTrustKeep; it writes no text',

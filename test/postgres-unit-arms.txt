@@ -801,6 +801,7 @@ test/legacy-page-view-digest.test.ts
 test/legacy-part5-refusal-secrets.test.ts
 test/libraries/access-recheck.test.ts
 test/libraries/kept-excerpt.test.ts
+test/libraries/overlapping-work-and-guards.test.ts
 test/libraries/pins-and-grants.test.ts
 test/libraries/saved-memory-guards.test.ts
 test/libraries/unattached-brain-cost.test.ts
@@ -938,6 +939,8 @@ test/page-state-engine.test.ts
 test/page-text-scan-limit.test.ts
 test/page-write-crlf-checkout-13834.test.ts
 test/paged-read-tie-order.test.ts
+test/pages-move-after.test.ts
+test/pages-move.test.ts
 test/pages-prune-history-9737.test.ts
 test/pages-source-created-idx-7379.test.ts
 test/pages-status-7179.test.ts
@@ -1335,6 +1338,7 @@ test/stale-plan-heal.test.ts
 test/stats-archived-sources-14127.test.ts
 test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
+test/stdio-member-status.test.ts
 test/stored-page-rewrites-keep-newer-save.test.ts
 test/strict-background-writers-gst2492.test.ts
 test/strict-fact-paths-gst2692.test.ts
