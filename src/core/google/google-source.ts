@@ -342,7 +342,7 @@ async function processThread(
       const outcome = deps.managed.writeOutcome(importOut.pendingWriteId);
       if (outcome === 'committed') {
         await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-        summary.deleted += await deleteEmailPages(deps, movedPages);
+        summary.deleted += await deleteEmailPages(deps, movedPages, slug);
         seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
       } else {
         seen.movedPending = true;
@@ -355,7 +355,7 @@ async function processThread(
       }
     } else {
       await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-      summary.deleted += await deleteEmailPages(deps, movedPages);
+      summary.deleted += await deleteEmailPages(deps, movedPages, slug);
       seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
     }
   }
@@ -860,7 +860,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
     rewritten++;
     if (moved.length > 0) {
       await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, moved.map((p) => p.slug), seen.slug);
-      g.summary.deleted += await deleteEmailPages(deps, moved);
+      g.summary.deleted += await deleteEmailPages(deps, moved, seen.slug);
     }
   }
   if (rewritten > 0) {
@@ -1053,16 +1053,17 @@ async function reconcileGmailDeletes(
   summary.deleted += await deleteEmailPages(deps, stale);
 }
 
-async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>): Promise<number> {
+/** `movedTo`: the page the thread has now, when these are the pages it had before. */
+async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>, movedTo?: string): Promise<number> {
   if (deps.managed) {
     let deleted = 0;
-    for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path)) deleted++;
+    for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path, movedTo)) deleted++;
     return deleted;
   }
   const slugs = pages.map((p) => p.slug);
   const removeFiles = await planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log },
     pages.flatMap((p) => p.source_path ? [{ relPath: p.source_path, slugs: [p.slug] }] : []));
-  await hideGonePages(deps.engine, deps.sourceId, slugs);
+  await hideGonePages(deps.engine, deps.sourceId, slugs, movedTo);
   removeFiles();
   return pages.length;
 }

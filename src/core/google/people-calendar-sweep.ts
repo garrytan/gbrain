@@ -306,9 +306,9 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
       return landed;
     },
     moved: (oldSlug, newSlug) => recordContactMove(deps.engine, deps.sourceId, oldSlug, newSlug),
-    remove: async (relPath) => {
+    remove: async (relPath, movedTo) => {
       await unlinkGoogleContactPage(deps.engine, deps.sourceId, slugifyPath(relPath));
-      await deletePageByRelPath(deps, relPath, sweep.summary);
+      await deletePageByRelPath(deps, relPath, sweep.summary, movedTo);
     },
     skippedHandAuthored: (relPath) => deps.log(`[google] skipping hand-authored ${relPath}`),
     applied: () => deps.tick(`contact ${c.resourceName}`),
@@ -582,7 +582,7 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   const legacyPage = /^\d{4}-\d{2}-\d{2}/.test(ev.startIso) ? renderCalendarEventPage(ev, { includeEventDate: false }) : null;
   const landed = await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown);
   if (change.retireAfter && landed !== null && landed !== slugifyPath(change.retireAfter) && await storedSlug(deps, landed) !== null) {
-    await deletePageByRelPath(deps, change.retireAfter, ctx.summary);
+    await deletePageByRelPath(deps, change.retireAfter, ctx.summary, landed);
   }
   deps.tick(`event ${ev.id}`);
 }

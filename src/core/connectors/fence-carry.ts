@@ -7,6 +7,7 @@ import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 import type { BrainEngine } from '../engine.ts';
+import { pagesLeftFor } from './owner-labels.ts';
 import type { Page } from '../types.ts';
 
 /** The stored page a connector renders over, its body whole: one stored in segments is read back as strings, up to 24 MiB (#13252), and marked as such; its `body_bytes` still says it was in segments. `hidden`: also a page a sync hid, whose additions go into the render of an item that comes back. */
@@ -16,6 +17,15 @@ export async function storedConnectorPage(engine: BrainEngine, sourceId: string,
   const { wholeBodySnapshot } = await import('../persistence/segmented-apply.ts');
   const whole = (await wholeBodySnapshot(engine, await engine.readPageSnapshot(slug, { sourceId, includeDeleted: hidden }), site))?.page;
   return whole ? { ...whole, body_storage: 'inline', body_bytes: page.body_bytes } : null;
+}
+
+/** The live page an item leaves because `render` gives it another name, body whole, with its tags; null when it leaves none. Its additions go into the render, and its records follow when it is retired (#13087). */
+export async function pageItemLeaves(engine: BrainEngine, sourceId: string, slug: string, render: Record<string, unknown>, site: string): Promise<{ page: Page; tags: string[] } | null> {
+  for (const left of await pagesLeftFor(engine, sourceId, render, slug)) {
+    const page = left === slug ? null : await storedConnectorPage(engine, sourceId, left, site);
+    if (page) return { page, tags: await engine.getTags(left, { sourceId }) };
+  }
+  return null;
 }
 
 export const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(begin => (text ?? '').includes(begin));

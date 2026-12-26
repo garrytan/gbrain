@@ -37,7 +37,8 @@ export interface ContactPageIO {
   render(disambiguate: boolean): { relPath: string; markdown: string } | null;
   /** Imports the page; returns the slug that landed, or null when the import was skipped and landed nothing. */
   write(relPath: string, markdown: string): Promise<string | null>;
-  remove(relPath: string): Promise<void>;
+  /** `movedTo`: the page the contact has now, when the one at relPath is retired because of a rename. */
+  remove(relPath: string, movedTo?: string): Promise<void>;
   /** The contact's page moved to a new slug; runs before the page at the old one is retired. */
   moved?(oldSlug: string, newSlug: string): Promise<void>;
   skippedHandAuthored(relPath: string): void;
@@ -87,7 +88,7 @@ export async function applyContactPage(contactId: string, deleted: boolean, io: 
   if (landed === null) return false;
   if (existingPath && landed !== slugifyPath(existingPath) && await io.owner(existingPath) === contactId) {
     await io.moved?.(slugifyPath(existingPath), landed);
-    await io.remove(existingPath);
+    await io.remove(existingPath, landed);
   }
   io.applied();
   return true;

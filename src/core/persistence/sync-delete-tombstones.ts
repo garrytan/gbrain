@@ -19,7 +19,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { markBeliefCommits } from '../belief/append.ts';
+import { carryPageRecords } from '../page-state/carry-records.ts';
 import { maintenanceTransaction } from './attribution.ts';
+import { markMovedOn } from './moved-on.ts';
 import { withTrustKeep } from './context.ts';
 
 export const SYNC_DELETE_TOMBSTONE_OP = 'sync-delete-tombstone';
@@ -35,10 +38,17 @@ export async function recordKeptDeletions(tx: Pick<BrainEngine, 'executeRaw'>, s
  * Hides the pages of an unmanaged connector (GitHub, Google, API) whose items are gone upstream; managed ones go through
  * ManagedConnectorSync. What the owner added on the brain stays with the hidden page: an item that comes back has it
  * again, and otherwise the purge keeps it in its copy (kept-pages.ts), as for every deleted page. Hiding writes no text, so
- * the page still says who wrote it.
+ * the page still says who wrote it. `movedTo`: the item's page has this name now, and what these pages hold goes there (#13087).
  */
-export async function hideGonePages(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<void> {
-  await maintenanceTransaction(engine, async tx => recordKeptDeletions(tx, sourceId, await withTrustKeep(tx, ['pages'], () => tx.softDeletePages(slugs, { sourceId }))));
+export async function hideGonePages(engine: BrainEngine, sourceId: string, slugs: string[], movedTo?: string): Promise<void> {
+  const publications = await maintenanceTransaction(engine, async tx => {
+    const moved = [];
+    if (movedTo) for (const slug of slugs) moved.push(await carryPageRecords(tx, sourceId, slug, movedTo));
+    await recordKeptDeletions(tx, sourceId, await withTrustKeep(tx, ['pages'], () => tx.softDeletePages(slugs, { sourceId })));
+    for (const page of moved) if (page) await markMovedOn(tx, page.from, page.to);
+    return moved.flatMap(page => page?.publication ?? []);
+  });
+  if (publications.length) await markBeliefCommits(engine, publications).catch(() => undefined);
 }
 
 /**
