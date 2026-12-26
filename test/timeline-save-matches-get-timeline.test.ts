@@ -254,8 +254,14 @@ for (const [name, table, policy] of [
       expect((await withheldTimelineRows(tx, [id])).map(r => Number(r.id))).toEqual([id]);
     });
   } finally {
-    await b.engine.executeRaw(`DROP OWNED BY ${role}`);
-    await b.engine.executeRaw(`DROP ROLE ${role}`);
+    await disposePersistenceConsumer(b.engine);
+    await b.engine.transaction(async tx => {
+      // Every table's lock before DROP OWNED touches its pg_class row: autovacuum holds the lock and then wants the row, so the other order can deadlock.
+      const [{ tables }] = await tx.executeRaw<{ tables: string }>(`SELECT string_agg(quote_ident(relname), ', ') AS tables FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'`) as [{ tables: string }];
+      await tx.executeRaw(`LOCK TABLE ${tables} IN ACCESS EXCLUSIVE MODE`);
+      await tx.executeRaw(`DROP OWNED BY ${role}`);
+      await tx.executeRaw(`DROP ROLE ${role}`);
+    });
   }
 }), 240_000);
 

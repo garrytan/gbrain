@@ -981,6 +981,14 @@ function explicitReadAdmission(ctx: OperationContext): readonly string[] {
   return ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds ?? [];
 }
 
+/** The sources a remote caller may name in a read (`federatedSearchScope`), known without a database read. None when its grant names none. */
+export function remoteReadableSourceIds(ctx: OperationContext): string[] {
+  let scope: { sourceId?: string; sourceIds?: string[] };
+  try { scope = sourceScopeOpts(ctx); } catch { return []; }
+  const { sourceIds, sourceId } = scope;
+  return [...new Set([...(sourceIds ?? (sourceId === undefined ? [] : [sourceId])), ...explicitReadAdmission(ctx)])];
+}
+
 /**
  * #4329: parse a per-call `source_id` param. Pre-fix, get_page / delete_page /
  * restore_page had NO source_id in their contracts, so an agent-passed
@@ -1153,7 +1161,7 @@ export async function requireWritablePage(
   });
   // GBRA-218 / GBRA-431: a page the remote caller cannot read answers exactly as a missing slug. A delegated subagent
   // write keeps its own privacy refusal below.
-  const hidden = !!writable && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug, ctx.viaSubagent === true);
+  const hidden = !!writable && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, writable.slug, ctx.viaSubagent === true);
   if (writable && !hidden) {
     if (ctx.viaSubagent === true && ctx.auth && isPrivatePage(writable)
       && await resolveExcludePrivatePages(ctx.engine, ctx.remote)) {
@@ -1173,7 +1181,7 @@ export async function requireWritablePage(
   const otherSources = (visibleScope.sourceIds ?? (visibleScope.sourceId !== undefined ? [visibleScope.sourceId] : [])).filter(id => id !== writeSource);
   if (otherSources.length) {
     const visible = await ctx.engine.getPage(slug, await readPolicyOpts(ctx, { sourceIds: otherSources }));
-    if (visible && !await remoteTargetHidden(ctx.engine, ctx.remote, visible.source_id, slug) && !await isPageHiddenByRederive(ctx.engine, visible)) {
+    if (visible && !await remoteTargetHidden(ctx.engine, ctx.remote, visible.source_id, visible.slug) && !await isPageHiddenByRederive(ctx.engine, visible)) {
       throw opError(
         'permission_denied',
         `${operation}${endpoint === 'page' ? '' : ` ${endpoint}`} page "${slug}" is readable from source "${visible.source_id}" but this client writes to source "${writeSource}".`,

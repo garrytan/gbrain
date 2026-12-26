@@ -5,6 +5,7 @@ import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import type { CycleReport, PhaseResult } from '../../cycle.ts';
+import type { UpkeepStep } from '../../maintenance/run.ts';
 import { CODES } from '../../error-registry.ts';
 import { ItemRun, classifyItemFailure } from '../../item-failure.ts';
 import { OperationError } from '../../ops/contract.ts';
@@ -433,6 +434,15 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
         console.warn(`[autopilot-global-maintenance] failed to refresh the status verdict: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
+    let searchUpkeep: UpkeepStep[] = [];
+    if (passComplete && !job.signal?.aborted) {
+      try {
+        const { runAutopilotSearchUpkeep } = await import('../../maintenance/run.ts');
+        searchUpkeep = await runAutopilotSearchUpkeep(engine, { signal: job.signal, ...(phaseDeadline !== null ? { deadlineMs: phaseDeadline } : {}) });
+      } catch (e) {
+        console.warn(`[autopilot-global-maintenance] search upkeep failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     const streaks = Object.entries(progress.failures).map(([phase, s]) => ({ phase, ...s, fix: phaseStreakFix(phase, s) }));
     const stampedPast = stamped ? streaks.filter(s => progress.pass_bypassed!.includes(s.phase)) : [];
 
@@ -440,6 +450,7 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
       partial: report.status === 'partial' || report.status === 'failed',
       status: report.status,
       report,
+      ...(searchUpkeep.length > 0 ? { search_upkeep: searchUpkeep } : {}),
       ...(streaks.length > 0 ? { phase_streaks: streaks } : {}),
       ...(stampedPast.length > 0 ? { pass_completed_with_failing_phase: stampedPast } : {}),
     };

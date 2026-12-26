@@ -3,6 +3,8 @@
  * (4.5 quality probe, 4.6 conversation-parser probe). Both own their gates and
  * never throw into the loop. Called by runAutopilotDaemon.
  */
+import { randomUUID } from 'node:crypto';
+import { withSpendRun } from '../core/spend-hook/setting.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { NightlyProbeModelRoutes } from '../core/cycle/nightly-probe-routes.ts';
@@ -51,7 +53,7 @@ export async function runNightlyQualityProbeStep(engine: BrainEngine, cfg: GBrai
       const { loadPricingOverrides } = await import('../core/budget/budget-tracker.ts');
       const { isAvailable } = await import('../core/ai/gateway.ts');
       const cap = resolveProbeCap(dbMaxUsd, cfg?.autopilot?.nightly_quality_probe?.max_usd);
-      await runNightlyQualityProbe({
+      await withSpendRun({ id: `probe:${randomUUID()}`, job: 'nightly_quality_probe', engine }, () => runNightlyQualityProbe({
         isEnabled: () => true, // already gated above; phase re-checks for defense-in-depth
         hasEmbeddingProvider: () => isAvailable('embedding'),
         resolveMaxUsd: () => cap.maxUsd,
@@ -63,7 +65,7 @@ export async function runNightlyQualityProbeStep(engine: BrainEngine, cfg: GBrai
         runLongMemEval: runLongMemEvalForProbe,
         runCrossModalBatch: runCrossModalBatchForProbe,
         now: () => new Date(),
-      });
+      }));
     }
   } catch (e) {
     logError('autopilot.nightly_probe', e);

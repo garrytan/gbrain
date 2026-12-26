@@ -27,7 +27,7 @@ export const DOCTOR_PRIORITIES: readonly DoctorPriority[] = ['p0', 'hygiene', 'a
 
 export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   // Security: a secret or credential is exposed, or an access or database guard that keeps callers apart is missing.
-  'access_disabled_member_credentials', 'access_may_act_for_wildcard', 'function_search_path', 'google_oauth',
+  'access_disabled_member_credentials', 'access_may_act_for_wildcard', 'custody', 'function_search_path', 'google_oauth',
   'guard_ledger_checks', 'legacy_token_null_scope', 'npm_squat', 'owner_only_marks_triggers', 'policy_hook_missing', 'policy_served_mismatch', 'postgres_tls', 'rls',
   'rls_event_trigger', 'secret_store', 'shared_stdio_binding', 'transcript_secret_exposure',
   'unscoped_multi_user_token', 'unscoped_shared_reads',
@@ -111,7 +111,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'session_lane_budget', 'shared_skills_sources', 'skill_brain_first', 'skill_conformance', 'skill_currency',
   'skill_follow_health', 'skill_health', 'skill_preconditions', 'skill_save_hooks', 'skill_resolver', 'skillpack_backups', 'skillpack_update_incomplete',
   'skills_manifest_integrity', 'slug_collisions', 'slug_fallback_audit', 'slug_path_mismatch', 'source_config_shape',
-  'source_routing_health', 'stale_embedding_effects', 'stale_frontmatter_keys', 'stale_locks', 'stale_mentions',
+  'source_routing_health', 'spend_hook', 'stale_embedding_effects', 'stale_frontmatter_keys', 'stale_locks', 'stale_mentions',
   'storage_manifest', 'stub_guard_24h', 'subagent_capability', 'subagent_health', 'supersession_calibration',
   'supervisor', 'supervisor_niceness', 'supervisor_singleton', 'sync_admission_restricted', 'sync_config_keys',
   'sync_consolidation', 'sync_failures', 'sync_freshness', 'sync_landing_gaps', 'sync_soak_counters',

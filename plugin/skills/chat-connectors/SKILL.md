@@ -22,6 +22,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"connect my chatgpt\", \"connect my claude account\", \"sync my chat history\", \"chatgpt oauth\", \"auto-import my chats\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # chat-connectors — Live account sync of ChatGPT + Claude history
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md)

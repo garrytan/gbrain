@@ -18,6 +18,7 @@
 // `--json` switches to the stable JSON envelope. No CLI mode → human render.
 
 import type { BrainEngine } from '../core/engine.ts';
+import { SPEND_HOOK_ENDED } from '../core/spend-hook/setting.ts';
 import type { CliDispatchContext } from '../cli/command-table.ts';
 import { computeRemediationPlan, runRemediation } from '../core/remediation/index.ts';
 import { runAllOnboardChecks } from '../core/onboard/checks.ts';
@@ -203,7 +204,8 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
       },
       onBudgetExhausted: (planHash, snapshot) => {
         process.stderr.write(
-          `\n[onboard] BudgetExhausted (${snapshot.reason}): spent $${snapshot.spent.toFixed(4)} > cap $${snapshot.cap.toFixed(2)}.\n` +
+          (snapshot.reason === 'hook' ? `\n[onboard] ${SPEND_HOOK_ENDED}\n`
+            : `\n[onboard] BudgetExhausted (${snapshot.reason}): spent $${snapshot.spent.toFixed(4)} > cap $${snapshot.cap.toFixed(2)}.\n`) +
           `Checkpoint saved. Resume with:\n  gbrain doctor --remediate --resume ${planHash}\n`,
         );
       },

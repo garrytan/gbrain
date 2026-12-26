@@ -1,6 +1,6 @@
 import { normalizeSlug } from '../utils.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
-import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM } from '../persistence/params.ts';
+import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM, WRITE_WAIT_PARAM } from '../persistence/params.ts';
 /**
  * Timeline operation cluster — pure move from operations.ts (v0.46.x
  * tranche 1). Op consts stay module-private; `timelineOperations` below
@@ -20,6 +20,7 @@ import { stampRowTrust } from '../eligibility/stamp.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
 import { withScopedEngineRead } from './scoped-raw-read.ts';
 import { unquoteTranscriptText } from '../search/transcript-quote.ts';
+import { TIMELINE_SOURCE_MAX_BYTES } from '../timeline-citations.ts';
 import {
   enforceSubagentSlugFence,
   enforceClientSlugFence,
@@ -52,6 +53,7 @@ const add_timeline_entry: Operation = {
   description: 'Append a dated timeline entry (replays no-op; Timeline section needs no call). To change or remove, edit its bullet via edit_page with expected_revision.',
   params: {
     request_id: WRITE_REQUEST_PARAM,
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
     ...MERGE_PRECONDITION_PARAMS,
     slug: { type: 'string', description: 'Page slug.', required: true },
     date: { type: 'string', required: true, description: 'YYYY-MM-DD.' },
@@ -72,7 +74,11 @@ const add_timeline_entry: Operation = {
     assertTimelineDate(ctx, p.date);
     // #8377: an entry an agent copied out of a quoted read (get_timeline, chronicle) is stored without the fence, so its replay key matches; #8384: its source too.
     const unquote = (v: unknown) => typeof v === 'string' && ctx.remote !== false ? unquoteTranscriptText(v, normalizeSlug(String(p.slug))) : v;
-    return submitPageMutation(ctx, { operation: 'add_timeline_entry', params: { ...p, summary: unquote(p.summary), ...(p.detail !== undefined ? { detail: unquote(p.detail) } : {}), ...(p.source !== undefined ? { source: unquote(p.source) } : {}) } });
+    const source = unquote(p.source);
+    const sourceBytes = typeof source === 'string' ? Buffer.byteLength(source.trim(), 'utf-8') : 0;
+    if (sourceBytes > TIMELINE_SOURCE_MAX_BYTES) throw opError('invalid_params', `The timeline entry's source is ${sourceBytes} bytes; a source can be at most ${TIMELINE_SOURCE_MAX_BYTES} bytes.`,
+      `Nothing was written. Pass ${opTransport(ctx) === 'cli' ? '--source' : '`source`'} as a short label or URL, and put the text in ${opTransport(ctx) === 'cli' ? 'the summary or --detail' : '`summary` or `detail`'}.`);
+    return submitPageMutation(ctx, { operation: 'add_timeline_entry', params: { ...p, summary: unquote(p.summary), ...(p.detail !== undefined ? { detail: unquote(p.detail) } : {}), ...(p.source !== undefined ? { source } : {}) } });
   },
   cliHints: { name: 'timeline-add', positional: ['slug', 'date', 'summary'] },
 };

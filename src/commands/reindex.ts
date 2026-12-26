@@ -22,12 +22,14 @@
  */
 
 import { previewCap } from '../core/embed-consent.ts';
+import { SPEND_HOOK_ENDED } from '../core/spend-hook/setting.ts';
 import { estimateReindexSpend, requireReindexConsent } from '../core/reindex-consent.ts';
 import { formatUsdAmount } from '../core/budget/format-usd.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../core/chunkers/recursive.ts';
-import { importFromContent, importFromFile } from '../core/import-file.ts';
+import { importFromFile } from '../core/import-file.ts';
+import { pageMovedOn, rewriteStoredPage } from '../core/page-rewrite.ts';
 import { serializeMarkdown } from '../core/markdown.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
@@ -509,7 +511,7 @@ export async function runReindex(engine: BrainEngine, args: string[], runOpts: R
           // re-chunk from the stored page. v0.41.37.0 #1621: reconstruct the
           // FULL markdown (frontmatter + body + timeline) via serializeMarkdown
           // and re-import THAT, instead of passing body-only `compiled_truth`
-          // to importFromContent. The body-only path re-parsed with empty
+          // to the import. The body-only path re-parsed with empty
           // frontmatter and OVERWROTE the page's real frontmatter / title /
           // timeline (codex catch). The round-trip preserves everything while
           // still re-chunking + bumping chunker_version.
@@ -522,8 +524,7 @@ export async function runReindex(engine: BrainEngine, args: string[], runOpts: R
             page.timeline ?? '',
             { type: page.type, title: page.title, tags },
           );
-          const imported = await importFromContent(engine, row.slug, fullMarkdown, {
-            sourceId: row.source_id, preserveGateMarkers: true,
+          const imported = await rewriteStoredPage(engine, page, fullMarkdown, {
             noEmbed: !!opts.noEmbed,
             forceRechunk: true,
           });
@@ -540,6 +541,11 @@ export async function runReindex(engine: BrainEngine, args: string[], runOpts: R
           }
         } catch (err) {
           if (err instanceof BudgetExhausted) throw err;
+          if (pageMovedOn(err)) {
+            process.stderr.write(`[reindex] ${row.slug}: changed while it was being re-indexed; the newer version stays\n`);
+            skipped++;
+            return;
+          }
           const msg = err instanceof Error ? err.message : String(err);
           process.stderr.write(`[reindex] ${row.slug}: ${msg}\n`);
           failed++;
@@ -593,7 +599,8 @@ async function reportBudgetStop(engine: BrainEngine, e: BudgetExhausted, r: { pe
   if (r.reindexed > 0) await refreshProjectionStatistics(engine, r.reindexed);
   const pendingAfter = await countPending(engine, r.type, false);
   setCliExitVerdict(1);
-  const message = `stopped at the ${formatUsdAmount(e.cap)} cost cap after spending ${formatUsdAmount(e.spent)} (${e.message}). ${pendingAfter} page(s) still pending, and pages re-chunked after the cap wait for gbrain embed --stale; ask the user before running again with a higher --max-usd.`;
+  const message = e.reason === 'hook' ? `${SPEND_HOOK_ENDED} ${pendingAfter} page(s) still pending.`
+    : `stopped at the ${formatUsdAmount(e.cap)} cost cap after spending ${formatUsdAmount(e.spent)} (${e.message}). ${pendingAfter} page(s) still pending, and pages re-chunked after the cap wait for gbrain embed --stale; ask the user before running again with a higher --max-usd.`;
   if (r.json) {
     process.stdout.write(JSON.stringify({ pending: r.pending, pending_after: pendingAfter, reindexed: r.reindexed, skipped: r.skipped, failed: r.failed,
       chunker_version: MARKDOWN_CHUNKER_VERSION, type: r.type, budget_exhausted: { cap_usd: e.cap, spent_usd: e.spent, reason: e.reason } }) + '\n');

@@ -70,7 +70,6 @@ const GRANDFATHERED: Record<string, number> = {
   'config.test.ts': 1,
   'connection-resilience.test.ts': 1,
   'contextual-retrieval-service-pure.test.ts': 1,
-  'conversation-facts-type-allowlist-drift.test.ts': 1,
   'cycle-abort.test.ts': 6,
   'cycle-drain-renewal.test.ts': 2,
   'cycle-patterns-deadline-budget.test.ts': 4,

@@ -100,6 +100,189 @@ them (and stops claiming at the first one in its queue order), so restart
 every worker after upgrading. Rolling the binary back leaves those queued rows
 unclaimable; cancel them first (`gbrain jobs cancel --group <id>`).
 
+## Turning a paid step off
+
+Each step that pays a model by itself has a switch that isn't a dollar amount:
+
+```bash
+gbrain config set maintenance.embed false     # off
+gbrain config set maintenance.embed true      # on again
+```
+
+| Paid step | Off |
+|---|---|
+| Embedding by unattended upkeep | `maintenance.embed false` |
+| Grading takes in the dream cycle | `cycle.grade_takes.enabled false` |
+| Calibration profile in the dream cycle | `cycle.calibration_profile.enabled false` |
+| Refreshing pinned questions in the dream cycle (question pages still sync) | `cycle.standing_questions.refresh false` |
+| Atom extraction in every source: the cycle, its drains, retries and the auto-drain | `cycle.extract_atoms.enabled false` |
+| Concept synthesis | `cycle.synthesize_concepts.enabled false` |
+| Sorting new conversations before dream synthesis (one model call each; stored results still count) | `dream.triage.enabled false` |
+| Dream synthesis, sorting included | `dream.synthesize.enabled false` |
+| System One decisions for MCP clients (the owner's own still run) | `decide.remote false` |
+| All System One decisions | `decide.provider none` |
+| Proposing takes | `cycle.propose_takes.enabled false` |
+| Edge contradictions | `dream.edge_contradictions.mode off` |
+| Fact extraction from saved pages | `facts.extraction_enabled false` |
+| Events from saved pages | `auto_chronicle false` |
+| Open loops from messages | `loops.extraction_enabled false` |
+| Fence and content repair by a model | `fences.repair.llm false` |
+| Every paid call of one MCP client | [`mcp.paid_calls_off`](#paid-calls-of-one-connection) |
+
+Drift, thin-page enrichment, the conversation-facts backfill, people synthesis,
+the nightly quality probe, the takes bootstrap and Exa lookups are off until
+you turn them on. A switch reads `true`, `1`, `yes` and `on` as on; anything else you
+save is off.
+
+**The old way still works.** A dollar cap saved as `0` keeps its step off. Six
+switches keep that 0 in step, so a gbrain version from before the switches
+keeps the step off too: turning one off also saves its cap as `0`, turning it
+on removes that `0`, and both say so. While the switch is off, the cap can't be
+changed or removed. One gap: the `0` of `decide.remote` stops only a
+`typesafe:` provider in an older version. With an `llm:` provider or
+fallback, `config set` prints what to turn off before you go back.
+
+| Switch | Its cap |
+|---|---|
+| `maintenance.embed` | `maintenance.embed_daily_usd` |
+| `cycle.grade_takes.enabled` | `cycle.grade_takes.budget_usd` |
+| `cycle.calibration_profile.enabled` | `cycle.calibration_profile.budget_usd` |
+| `cycle.standing_questions.refresh` | `cycle.standing_questions.budget_usd` |
+| `cycle.extract_atoms.enabled` | `cycle.extract_atoms.budget_usd` |
+| `decide.remote` | `decide.budget.remote_share` |
+
+`dream.triage.enabled`, `cycle.synthesize_concepts.enabled` and
+`mcp.paid_calls_off` have no such cap. After going back to a version that
+doesn't know them, that work is paid for again. Turning on a switch that isn't
+in this table changes no cap: `config set` names a saved `0` that still keeps
+the step off, and you remove it yourself.
+
+`dream.synthesize.budget_usd 0` stops synthesis but not the sorting before it.
+
+## Paid calls of one connection
+
+`mcp.paid_calls_off` turns every paid model call off for the MCP clients you
+list, by OAuth client id or access token id, or for `all` of them. `all` also
+covers the agents on this machine that connect over stdio, such as one set up
+with `gbrain setup claude-code`; they have no id of their own. Use `all` too
+when clients can register themselves, because a new registration gets a new id:
+
+```bash
+gbrain config set mcp.paid_calls_off <id>,<id>
+gbrain config set mcp.paid_calls_off all
+gbrain config unset mcp.paid_calls_off
+```
+
+An id no client has is refused, and the refusal lists the ones that exist.
+`gbrain auth rescope --client <id>` with no other flag shows the switch for a listed client.
+For a listed client:
+
+- `search` and `query` match words only, and the answer says so
+  (`paid_calls_off`). `think` returns the pages it found without a written answer.
+- A page it saves is stored and found by its words at once. No fact or event is
+  extracted from it, and its embedding is held, also for later sweeps, until you
+  approve it with `gbrain embed --held --source <id> --max-usd <usd>`, or until someone who may use
+  paid calls saves the page over MCP. Your own edit to the file on disk doesn't end the wait.
+- A fact it saves makes no paid call then; upkeep embeds it later with all other
+  facts (a few tokens), and `maintenance.embed false` stops that.
+- `synthesize`, agent jobs, sync and import jobs, `run_skillopt` and automatic
+  onboarding are refused with `paid_calls_off`. So is `POST /ingest`. A question
+  it pins stays inactive until you or another client activates it.
+- Work it queued before you listed it is checked again before it pays: its jobs
+  and the steps of its `run_onboard` are refused, and a page or `POST /ingest`
+  capture still waiting is saved without paid work.
+- Models that cost nothing, such as a local server, keep working.
+
+The steps that run over the whole brain are yours, not the client's: the dream
+cycle reads a listed client's pages like any other, and
+[its own switches](#turning-a-paid-step-off) stop it. A value nobody can read
+counts as `all`.
+
+## Your own spending hook
+
+`spend.hook` names one program of yours. GBrain runs it before and after every paid model call, on the command line, in
+`gbrain serve`, in background jobs and for guests. Without the setting nothing runs. GBrain controls when the program
+is asked and does what it answers; what the program counts, and whether its limit is right, is yours.
+
+```bash
+gbrain config set spend.hook '["/full/path/my-hook"]'   # runs it once with a "test" event, and refuses a program that fails
+gbrain config unset spend.hook
+```
+
+The value is a JSON list: the full path of the program, then its arguments. No shell reads it. It is saved in this
+machine's `~/.gbrain/config.json` and can't be set over MCP or from the database. If several machines share a brain,
+**each machine that makes paid calls needs its own setting and sees only its own calls.**
+
+The program gets one line of JSON on standard input:
+
+```json
+{"v":1,"event":"before","id":"c81f","feature":"propose_takes","kind":"chat","model":"anthropic:claude-sonnet-5-5","input_tokens":2500,"max_output_tokens":2048,"estimate_usd":0.025,"run":{"id":"job:4411","command":null,"job":"autopilot-cycle","source":"default","limit_usd":null},"caller":{"remote":false,"client":null}}
+{"v":1,"event":"after","id":"c81f","feature":"propose_takes","kind":"chat","model":"anthropic:claude-sonnet-5-5","input_tokens":2500,"max_output_tokens":2048,"estimate_usd":0.025,"run":{"id":"job:4411","command":null,"job":"autopilot-cycle","source":"default","limit_usd":null},"caller":{"remote":false,"client":null},"outcome":"ok","usage":{"input_tokens":2391,"output_tokens":412,"cache_read_tokens":null,"cache_write_tokens":null},"cost_usd":0.0089,"ms":5120}
+```
+
+- To let a call through, print nothing and exit 0. To stop it, print `{"stop":true,"reason":"..."}`.
+- Whatever GBrain doesn't know is `null`, never 0. `estimate_usd` and `cost_usd` are list prices (with your
+  `pricing.overrides`), not your bill. `limit_usd` is the amount typed as `--max-usd`.
+- `kind` is `chat`, `embedding`, `multimodal`, `rerank`, `decide`, `transcription` or `web_search`. `client` is the
+  connection's id, as in `mcp.paid_calls_off`.
+- The program never gets page text, a question or a prompt, and no API keys in its environment.
+- Local models that cost nothing don't ask it.
+
+**After "stop"** the same feature makes no more paid calls in that run (one command, job, cycle or tool call), without
+asking again. Calls already sent finish, and their answers are saved.
+
+| Where | What happens |
+|---|---|
+| A command | It says why, keeps what is done and exits; run it again later |
+| Saving a page | Always works; its embedding and facts wait and are tried again after an hour |
+| Search | Keyword results, with a notice (`spend_hook`) |
+| A background job | Goes back into the queue for an hour, or a day if this attempt had already paid for a call; no attempt is used up |
+| The nightly cycle | That phase is skipped, the others run |
+| A guest | Reads that the owner's rule stopped it, not your reason |
+
+**If the program fails,** is missing, prints something else or takes longer than 2 seconds, GBrain tries it once more.
+If that fails too, it counts as "stop" and the message names the program and how to remove it. An "after" event that
+fails is only reported. `gbrain doctor` (check `spend_hook`) lists what waits because of the hook, and since when.
+
+The built-in limits below work as before, next to the hook, until they are removed.
+
+### The built-in limits end
+
+A release on or after January 12, 2027 removes them. Every limit you set works until then; setting or typing one says when it ends. Limits GBrain sets by itself can end sooner, each with its own notice.
+
+| Today | After the removal |
+|---|---|
+| A dollar setting, such as `cycle.propose_takes.budget_usd` | Your `spend.hook` program decides. The amounts you had set were copied into the example program. Where an amount is still set and has no copy there, its paid work stops with a message until you add it or unset the setting |
+| A saved amount of 0 | Still keeps its step off |
+| The limit GBrain applies when you set none | Gone |
+| `--max-usd <n>` | The amount goes to your program; without one, the command refuses before it spends anything |
+| A guest's daily budget | Your program can limit each guest. 0 still means off |
+
+Limits that aren't dollars, such as tokens, pages or calls a day, stay.
+
+### An example program, and limits you had set
+
+[examples/spend-limits](../../examples/spend-limits/README.md) is one small script with limits per call, run, day,
+feature, source and guest. It is unsupported: change it, or write your own.
+
+If you had set dollar limits in GBrain, or a daily budget for a guest, the first command on each machine copies them into
+that script's `~/.gbrain/spend-limits.json`, installs the script as `spend.hook` and says once which amounts it copied.
+
+- **Each machine counts for itself, so $10 on three machines can become $30.**
+- Your settings and GBrain's own limits stay as they are until [the built-in limits end](#the-built-in-limits-end).
+- The copy only adds what is missing: whatever you change in the file stays. A later `gbrain config set` of such a
+  setting changes its amount there too, and `unset` removes that entry, on this machine only. Turning a step off and on
+  again leaves the entry as it is.
+- A program you had already set as `spend.hook` stays, and so does another file at `~/.gbrain/spend-limits.mjs`. The notice
+  then only lists the amounts.
+- A setting at 0 isn't copied: it turns its step off, which GBrain does itself.
+- `cycle.skillopt.per_skill_cap_usd`, `embed.max_usd_per_page`, `derive.max_usd_per_page`,
+  `skills.resolver.router_max_usd_per_day` and `decide.budget.remote_share` can't be copied. After the built-in limits end, the paid work they limit stops until you
+  unset them.
+- `gbrain config unset spend.hook` removes the script from use, and it isn't installed again for that brain.
+- The setting holds full paths. If two machines or containers share one `~/.gbrain` under different paths, the script isn't
+  found on one of them and its paid calls stop: give each its own `GBRAIN_HOME`, or unset the hook.
+
 ## Off switches (`off` / `unlimited` / `none`)
 
 The USD-limit knobs accept `off`, `unlimited`, or `none` (case-insensitive) to mean
@@ -172,15 +355,15 @@ message that names the setting. `gbrain sync` saves the pages and leaves the emb
 | Dream `enrich_thin` daily caps | `cycle.enrich_thin.max_daily_cost_usd` / `cycle.enrich_thin.max_daily_pages` | unset (no daily cap) | stops the phase for the rest of the owner's day (`brain.timezone`, UTC when unset), counted across every run that day, on top of the per-tick caps (`max_cost_usd`, `max_total_cost_usd`, `max_pages_per_tick`) | `gbrain config set cycle.enrich_thin.enabled false` (`0` on a cap = no enrich that day; a value that is not a number skips the phase with `daily_cap_invalid` until fixed) | **not** consulted |
 | `onboard --auto` | `--max-usd` (per-call) | — | refuses without `--yes` or `--max-usd` (exit 2); `--yes` runs without a cap; manual-only steps (pack upgrade, takes bootstrap) never run, their commands are printed | `--max-usd off` | runs uncapped (still ledgered) |
 | Image-OCR per-run ceiling | `embedding_image_ocr_max_images` / `embedding_image_ocr_max_usd` | `200` images / `$1.00` (estimated) | skips OCR over-cap (import continues; skips counted in `ocr_skipped_budget`, surfaced by doctor `ocr_health`) | `0` disables that cap | **not** bypassed (per-run cap, not a tracker gate) |
-| Dream `extract_atoms` phase budget | `cycle.extract_atoms.budget_usd` | `0.30` | caps the phase's budget tracker (one tracker per drain attempt, across all its batches) | `0` = spend nothing | **not** consulted (phase budget enforces regardless) |
+| Dream `extract_atoms` phase budget | `cycle.extract_atoms.budget_usd` | `0.30` | caps the phase's budget tracker (one tracker per drain attempt, across all its batches) | `gbrain config set cycle.extract_atoms.enabled false` (`0` = spend nothing) | **not** consulted (phase budget enforces regardless) |
 | Atom auto-drain daily cap | `autopilot.auto_drain.max_usd_per_day` | `2.00` | daily cap on drain **attempts** (`floor(max / 0.30)` = 6), not a dollar ledger | `gbrain config set autopilot.auto_drain.enabled false` | **not** consulted |
 | `extract_atoms` batch route | `cycle.extract_atoms.route` | `sync` | `batch` sends atom extraction through Anthropic Message Batches at half the per-token price, with answers within a day; holds count against the same phase budget at the batch rate ([batch route](../guides/batch-route.md)) | `sync` | **not** consulted |
 | Connector email/meeting atoms | `cycle.extract_atoms.connector_pages` | on (unset) | Gmail/Calendar `email`/`meeting` pages are extracted like other pages, under the auto-drain cap | `false` | **not** consulted |
 | Life Chronicle event extraction | `chronicle.job_budget_usd` (per page) / `chronicle.auto_daily_limit` (calls per rolling 24 h) | `0.25` / `200` | caps one extraction call; past the daily limit pending pages wait for a free slot | `gbrain config set auto_chronicle false` | **not** consulted |
 | [Fence model repair (Tier 3)](#fence-model-repair-tier-3) | `fences.repair.max_usd_per_page` / `fences.repair.max_usd_per_day` | `0.30` / `1.00` | refuses the call: a page whose estimate is over the per-page cap or over today's remainder in the durable USD ledger (`llm_repair`/`fences`, per UTC day across every process) waits as `budget_exhausted`, and `gbrain repair fences --apply` stops there with exit 1. `--max-usd <n>` lowers a run's cap, never raises it | `gbrain config set fences.repair.llm false` (`0` on a cap = no model spend) | **not** consulted |
-| Dream `synthesize` per-run budget | `dream.synthesize.budget_usd` | `5` | defers the transcript and the rest of the run before submission (estimate: prompt size + child output cap, x `max_turns` in agentic mode) | `unlimited` (`0` = submit nothing) | **not** consulted |
+| Dream `synthesize` per-run budget | `dream.synthesize.budget_usd` | `5` | defers the transcript and the rest of the run before submission (estimate: prompt size + child output cap, x `max_turns` in agentic mode) | `unlimited` (`0` = submit nothing; sorting still pays one call per new conversation, `dream.triage.enabled false` stops it) | **not** consulted |
 | Dream `synthesize` daily submission cap | `dream.synthesize.max_submissions_per_source_per_day` | `0` (off) | skips whole files; a failed count query submits nothing that run | `0` | **not** consulted |
-| Dream `BudgetMeter` phases (drift, propose/grade takes, calibration) | `dream.drift.budget`, `cycle.<phase>.budget_usd` | per phase | refuses the next submit past the cap | `unlimited` (`0` = spend nothing) | **not** consulted |
+| Dream `BudgetMeter` phases (drift, propose/grade takes, calibration) | `dream.drift.budget`, `cycle.<phase>.budget_usd` | per phase | refuses the next submit past the cap | `unlimited`; [each phase's switch](#turning-a-paid-step-off) turns it off (`0` = spend nothing) | **not** consulted |
 | Pinned-question refreshes (`standing_questions` phase, `questions_pin`, `questions_refresh`) | `cycle.standing_questions.budget_usd`, `cycle.standing_questions.max_per_cycle`; an MCP refresh is also capped by `consent.preapprove.paid.max_usd_per_run` | per run | refuses the refresh before any model call (`blocked_reason: budget_exhausted`) | `$1.00`, 5 pins per cycle (`0` = spend nothing) | an MCP-created pin stays inactive until the owner activates it or this preapproval exists |
 
 Dream `BudgetMeter` phases meter a model missing from the pricing table at a
@@ -288,8 +471,10 @@ Behavior above the floor:
 Output format splits on the explicit `--json` flag: `--json` emits a structured
 envelope; otherwise human text. Every gate message carries paste-ready knobs.
 
-`--full` re-embeds the stale backlog inline (full sync sweeps it), so a `--full`
-estimate is `delta + stale backlog`, labeled as such.
+`--full` re-embeds the source's stale backlog inline (full sync sweeps it), so a `--full`
+estimate is `delta + stale backlog`, labeled as such. A sync never embeds what other
+sources wait for; `gbrain embed --stale` does. `--no-embed` embeds nothing and queues no
+backfill job, with `--all` too: the result names the command that embeds each source later.
 
 ### Estimate labels
 
@@ -346,12 +531,12 @@ once up to the cap: its head atoms are kept, the phase reports it under
 `input_truncated` with a stderr line, and the page is not marked complete; it
 is skipped (not re-spent) until you raise the cap or the page changes.
 
-To keep a whole source out of atom extraction (a retrieval-only mirror, or a
-source whose owner has not agreed to send its text to a model), turn it off
-per source. Its pages stay synced, indexed and searchable; nothing from it, page
-or transcript, is sent to the model for atoms; the routine cycle, `gbrain dream
---drain` and the auto-drain skip it; and `gbrain doctor`'s
-`extract_atoms_backlog` counts its pages apart (`policy_excluded`) instead of
+To keep a whole source out of atom extraction (a retrieval-only mirror, for
+example), turn it off per source. Its pages stay synced, indexed and
+searchable; nothing from it, page or transcript, is sent to the model for
+atoms; the routine cycle, `gbrain dream --drain` and the auto-drain skip it;
+and `gbrain doctor`'s `extract_atoms_backlog` counts its pages apart
+(`policy_excluded`) instead of
 asking you to drain them:
 
 ```bash
@@ -362,6 +547,14 @@ gbrain sources set-extract-atoms <id> on              # include it again
 
 Inside an included source, a single page stays out with `extract_atoms: false`
 in its frontmatter.
+
+### Conversation facts: repeated failures
+
+When the same section of a whole-page conversation fails on three full
+runs, automatic extraction stops spending on that page. There is no timed
+probe. The page stays unfinished and keeps its earlier facts. A change to
+the input or effective settings can resume extraction. To preview an
+operator retry without model calls, see [retry-paused pages](conversation-backfill-outcomes.md#retry-paused-pages).
 
 ### Life Chronicle: automatic event extraction
 

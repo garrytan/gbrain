@@ -41,8 +41,8 @@
  * (canceling runner CPU speed while retaining wall-clock p50/p99 logging).
  *
  * Entity recall: the `entity` verb's path (includeReferences: referenced_by
- * groups + coverage) has two gates on the same corpus. Ordinary entities keep
- * the p99 < 100ms budget. The hub page carries 10,000 inbound mention links, so
+ * groups + coverage) has two gates on the same corpus. Ordinary entities' p99 is
+ * compared with the entity card p99 measured earlier in the same run (≤2×). The hub page carries 10,000 inbound mention links, so
  * its card necessarily enumerates 10,000 referrers. Its referrer work (the hub
  * card less the card of a company with no referrers) is gated by a ratio to
  * the irreducible enumeration (a distinct-referrer count over the same links)
@@ -111,6 +111,7 @@ const DELTA_CHANGED_FACTS = 100;
 // is divided by a sub-ms getPage median. 100× stays far below the ≥200× O(N)
 // regression signal.)
 const RATIO_CEILING = 100;
+const RECALL_RATIO_CEILING = 2.0;
 const HUB_SLUG = 'companies/hub-company';
 const QUIET_SLUG = 'companies/quiet-company';
 const HUB_LINKS = 10_000;
@@ -277,8 +278,11 @@ afterAll(async () => {
   await engine.disconnect();
 });
 
-describe('entity card p99 latency gate', () => {
-  it(`p99 < ${P99_BUDGET_MS}ms on ${PAGES} pages AND ≤ ${RATIO_CEILING}× getPage p50`, async () => {
+let entityCardReference: Promise<{ p50: number; p99: number; wallP99: number }> | undefined;
+
+/** The ordinary entity-card p99, measured once per process so later gates have a same-run reference. */
+function measureEntityCard(): Promise<{ p50: number; p99: number; wallP99: number }> {
+  entityCardReference ??= (async () => {
     // Mixed name set: alias hits, exact titles, namespaced slugs, suffixes, misses.
     const names: string[] = [];
     for (let i = 0; i < TARGET_ENTITIES; i++) {
@@ -303,8 +307,14 @@ describe('entity card p99 latency gate', () => {
     console.log(`[entity-card-perf] slowest: ${slowest(runs)}`);
     const samples = runs.map(r => r.cpu).sort((a, b) => a - b);
     const walls = runs.map(r => r.wall).sort((a, b) => a - b);
-    const p50 = percentile(samples, 50);
-    const p99 = percentile(samples, 99);
+    return { p50: percentile(samples, 50), p99: percentile(samples, 99), wallP99: percentile(walls, 99) };
+  })();
+  return entityCardReference;
+}
+
+describe('entity card p99 latency gate', () => {
+  it(`p99 < ${P99_BUDGET_MS}ms on ${PAGES} pages AND ≤ ${RATIO_CEILING}× getPage p50`, async () => {
+    const { p50, p99, wallP99 } = await measureEntityCard();
 
     // Ratio baseline: getPage p50 on the same corpus, timed the same way.
     const pageSamples: number[] = [];
@@ -317,7 +327,7 @@ describe('entity card p99 latency gate', () => {
     // eslint-disable-next-line no-console
     console.log(
       `[entity-card-perf] corpus=${PAGES}p+${LINKS}l+${ALIASES}a+${FACTS}f ` +
-      `entity cpu p50=${p50.toFixed(2)}ms p99=${p99.toFixed(2)}ms (wall p99=${percentile(walls, 99).toFixed(2)}ms) | getPage p50=${pageP50.toFixed(2)}ms ` +
+      `entity cpu p50=${p50.toFixed(2)}ms p99=${p99.toFixed(2)}ms (wall p99=${wallP99.toFixed(2)}ms) | getPage p50=${pageP50.toFixed(2)}ms ` +
       `| ratio=${(p99 / pageP50).toFixed(1)}x (ceiling ${RATIO_CEILING}x) | budget=${P99_BUDGET_MS}ms`,
     );
 
@@ -329,7 +339,7 @@ describe('entity card p99 latency gate', () => {
 describe('entity verb with referenced_by (entity recall)', () => {
   const opts = { remote: true, includeReferences: true };
 
-  it(`ordinary entities: p99 < ${P99_BUDGET_MS}ms with referenced_by and coverage`, async () => {
+  it(`ordinary entities: p99 ≤ ${RECALL_RATIO_CEILING}× the same-run entity-card p99 with referenced_by and coverage`, async () => {
     const names: string[] = [];
     for (let i = 0; i < TARGET_ENTITIES; i++) names.push(`Target Person ${i}`, `tp${i}`, `zzz-absent-${i}`);
     // Warm every target entity and resolution arm (all 150 names) so PGLite buffer pages and JIT tiers for the
@@ -339,7 +349,7 @@ describe('entity verb with referenced_by (entity recall)', () => {
     // Run 3 separated full passes and keep the lowest-CPU reading per slot. Host SMT contention, 4 ms Linux jiffy
     // quantization, and GC noise are strictly positive (one-sided) on shared runners with steal=0; best-of-3 across
     // separated passes eliminates transient per-call spikes while catching any real regression across global work,
-    // a single resolution arm, or specific entities against the unchanged 100 ms p99 budget.
+    // a single resolution arm, or specific entities against the same-run entity-card reference.
     const PASSES = 3;
     const best: Sample[] = [];
     const passP99s: number[] = [];
@@ -366,11 +376,16 @@ describe('entity verb with referenced_by (entity recall)', () => {
     const wallP50 = percentile(walls, 50);
     const wallP95 = percentile(walls, 95);
     const wallP99 = percentile(walls, 99);
+    const referenceP99 = (await measureEntityCard()).p99;
+    if (!(referenceP99 > 0)) throw new Error('entity card reference p99 was not measured before the recall gate');
+    const ratio = p99 / referenceP99;
+    const thresholdMs = referenceP99 * RECALL_RATIO_CEILING;
     // eslint-disable-next-line no-console
     console.log(
       `[entity-recall-perf] ordinary entity+references cpu p50=${p50.toFixed(2)}ms p99=${p99.toFixed(2)}ms ` +
       `(best of ${PASSES} passes: raw p99s=${passP99s.map(v => `${v.toFixed(1)}ms`).join('/')}; ` +
-      `wall p99=${wallP99.toFixed(2)}ms) | budget=${P99_BUDGET_MS}ms`,
+      `wall p99=${wallP99.toFixed(2)}ms) | reference p99=${referenceP99.toFixed(2)}ms ratio=${ratio.toFixed(2)}x ` +
+      `(ceiling ${RECALL_RATIO_CEILING}x, threshold ${thresholdMs.toFixed(2)}ms)`,
     );
     perfReceipt.gates.entity_recall_ordinary = {
       gate: 'entity_recall_ordinary',
@@ -384,12 +399,14 @@ describe('entity verb with referenced_by (entity recall)', () => {
       wall_p95_ms: roundMs(wallP95),
       wall_p99_ms: roundMs(wallP99),
       attempts,
-      threshold_ms: P99_BUDGET_MS,
-      passed: p99 < P99_BUDGET_MS,
+      threshold_ms: roundMs(thresholdMs),
+      ratio_observed: roundMs(ratio),
+      ratio_ceiling: RECALL_RATIO_CEILING,
+      passed: ratio <= RECALL_RATIO_CEILING,
     };
     perfReceipt.generated_at = new Date().toISOString();
     writeEntityCardPerfReceipt(perfReceipt);
-    expect(p99).toBeLessThan(P99_BUDGET_MS);
+    expect(ratio).toBeLessThanOrEqual(RECALL_RATIO_CEILING);
   }, 300_000);
 
   it(`${HUB_LINKS}-link hub: referrer work ≤ ${HUB_RATIO_CEILING}× the distinct-referrer count`, async () => {

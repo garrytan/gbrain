@@ -1,10 +1,39 @@
 import Darwin
 import Foundation
 
+/// The app this code runs in. Its config folder, log, attachment folder and keychain item are named after it.
 public enum HelperIdentity {
-    public static let appName = "GBrain Helper"
-    public static let bundleId = "io.gbrain.apple-helper"
-    public static let executable = "gbrain-apple-helper"
+    private static let lock = NSLock()
+    private static var names = (app: "GBrain Helper", bundle: "io.gbrain.apple-helper", executable: "gbrain-apple-helper")
+    private static var isChosen = false
+    /// The programs `swift test` runs tests in. Only there do the names above stand in for a call to `use`.
+    private static let testRunners: Set<String> = ["swiftpm-testing-helper", "xctest"]
+
+    public static var appName: String { current().app }
+    public static var bundleId: String { current().bundle }
+    public static var executable: String { current().executable }
+
+    /// Every program that includes HelperCore calls this first, in every process it starts, and stops if it doesn't. The names can't
+    /// change afterwards, so one app's files never end up half under another's name.
+    public static func use(appName: String, bundleId: String, executable: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isChosen else { fatalError("HelperIdentity.use must be called only once") }
+        for name in [appName, bundleId, executable] where name.isEmpty || name.hasPrefix(".") || name.contains("/") {
+            fatalError("HelperIdentity.use needs names that can be file names")
+        }
+        names = (appName, bundleId, executable)
+        isChosen = true
+    }
+
+    private static func current() -> (app: String, bundle: String, executable: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isChosen || testRunners.contains(ProcessInfo.processInfo.processName) else {
+            fatalError("\(ProcessInfo.processInfo.processName) includes HelperCore without calling HelperIdentity.use first, so it would use GBrain Helper's files and keychain item")
+        }
+        return names
+    }
 }
 
 public struct ConfigError: Error, CustomStringConvertible {
@@ -62,12 +91,25 @@ public struct SendSetting: Codable, Equatable {
     }
 }
 
+/// The one token that one other machine may read attachments with. The token can do nothing else.
+public struct RemoteAttachmentsSetting: Codable, Equatable {
+    public var token: String
+    public var address: String
+
+    public init(token: String, address: String) {
+        self.token = token
+        self.address = address
+    }
+}
+
 /// Which tokens may read attachments. A block of its own, so a helper from before it still accepts the config and ignores it.
 public struct AttachmentsSetting: Codable, Equatable {
     public var tokens: [String]
+    public var remote: RemoteAttachmentsSetting?
 
-    public init(tokens: [String]) {
+    public init(tokens: [String], remote: RemoteAttachmentsSetting? = nil) {
         self.tokens = tokens
+        self.remote = remote
     }
 }
 
@@ -105,13 +147,35 @@ public struct Config: Codable, Equatable {
         guard entry.scopes.contains(SourceCatalog.readScope("imessage")) else {
             throw ConfigError(description: "token \(name) can't read messages, so it can't read attachments; it needs the \(SourceCatalog.readScope("imessage")) scope")
         }
-        attachments = AttachmentsSetting(tokens: (attachments?.tokens ?? []).filter { $0 != name } + [name])
+        attachments = AttachmentsSetting(tokens: (attachments?.tokens ?? []).filter { $0 != name } + [name], remote: attachments?.remote)
+    }
+
+    /// Lets one other machine read attachments with this token, in place of any machine named before. Turns the iMessage source on if it was off; returns whether it did.
+    public mutating func allowAttachments(token name: String, from address: String) throws -> Bool {
+        guard let entry = tokens.first(where: { $0.name == name }) else { throw ConfigError(description: "no token named \(name)") }
+        guard entry.scopes.isEmpty, tokens.filter({ $0.verifier.lowercased() == entry.verifier.lowercased() }).count == 1 else {
+            throw ConfigError(description: "another machine needs a token that is used for nothing else; make a new one, and save it with token add and no --scope")
+        }
+        guard let machine = IPv4.parse(address), IPv4.isTailnet(machine) else {
+            throw ConfigError(description: "--from must be the other machine's Tailscale IPv4 address (100.64.0.0/10)")
+        }
+        guard listen?.tailnet?.allowedPeers.contains(where: { IPv4.parse($0) == machine }) == true else {
+            throw ConfigError(description: "\(address) isn't in listen.tailnet.allowed_peers; add it to the config, restart the helper, then run this again")
+        }
+        let isOff = sources["imessage"]?.enabled != true
+        if isOff, let reader = tokens.first(where: { $0.scopes.contains(SourceCatalog.readScope("imessage")) }) {
+            throw ConfigError(description: "the iMessage source is off, and turning it on would also let the token \(reader.name) read messages on this Mac; set sources.imessage.enabled to true yourself, or remove that token, then run this again")
+        }
+        sources["imessage"] = SourceSetting(enabled: true)
+        attachments = AttachmentsSetting(tokens: attachments?.tokens ?? [], remote: RemoteAttachmentsSetting(token: name, address: IPv4.string(machine)))
+        return isOff
     }
 
     /// Adds a token, or replaces the one with its name. A different token doesn't inherit attachment reading; returns whether it was taken away.
     public mutating func replaceToken(_ entry: TokenEntry) -> Bool {
-        let isAllowed = attachments?.tokens.contains(entry.name) == true
-        let isSame = tokens.contains { $0.name == entry.name && $0.verifier.lowercased() == entry.verifier.lowercased() }
+        let isRemote = attachments?.remote?.token == entry.name
+        let isAllowed = isRemote || attachments?.tokens.contains(entry.name) == true
+        let isSame = !(isRemote && !entry.scopes.isEmpty) && tokens.contains { $0.name == entry.name && $0.verifier.lowercased() == entry.verifier.lowercased() }
         tokens.removeAll { $0.name == entry.name }
         tokens.append(entry)
         guard isAllowed, !isSame else { return false }
@@ -121,7 +185,8 @@ public struct Config: Codable, Equatable {
 
     public mutating func stopAttachments(token name: String?) {
         let left = name == nil ? [] : (attachments?.tokens ?? []).filter { $0 != name }
-        attachments = left.isEmpty ? nil : AttachmentsSetting(tokens: left)
+        let remote = name == nil || attachments?.remote?.token == name ? nil : attachments?.remote
+        attachments = left.isEmpty && remote == nil ? nil : AttachmentsSetting(tokens: left, remote: remote)
     }
 
     public static func sendSwitchedOn(path: String) -> Bool {
@@ -145,6 +210,13 @@ public struct Config: Codable, Equatable {
 
     public func validated() throws -> ValidatedConfig {
         guard (1024...65535).contains(port) else { throw ConfigError(description: "port must be 1024-65535") }
+        var remote: (token: String, machine: UInt32)?
+        if let setting = attachments?.remote {
+            guard let machine = IPv4.parse(setting.address), IPv4.isTailnet(machine) else {
+                throw ConfigError(description: "attachments.remote.address must be a Tailscale IPv4 address (100.64.0.0/10)")
+            }
+            remote = (setting.token, machine)
+        }
         var grants: [TokenGrant] = []
         var names = Set<String>()
         for entry in tokens {
@@ -157,7 +229,9 @@ public struct Config: Codable, Equatable {
             for scope in entry.scopes where !SourceCatalog.scopes.contains(scope) {
                 throw ConfigError(description: "token \(entry.name): unknown scope \(scope)")
             }
-            grants.append(TokenGrant(name: entry.name, verifier: verifier, scopes: Set(entry.scopes + (attachments?.tokens.contains(entry.name) == true ? [AttachmentReader.scope] : []))))
+            let onlyFrom = remote?.token == entry.name && entry.scopes.isEmpty ? remote?.machine : nil
+            let readsAttachments = onlyFrom != nil || attachments?.tokens.contains(entry.name) == true
+            grants.append(TokenGrant(name: entry.name, verifier: verifier, scopes: Set(entry.scopes + (readsAttachments ? [AttachmentReader.scope] : [])), onlyFrom: onlyFrom))
         }
         for id in sources.keys where !SourceCatalog.ids.contains(id) {
             throw ConfigError(description: "unknown source \(id)")

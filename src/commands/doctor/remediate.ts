@@ -26,6 +26,7 @@
  * step to run, or a resume is refused.
  */
 import type { BrainEngine } from '../../core/engine.ts';
+import { SPEND_HOOK_ENDED } from '../../core/spend-hook/setting.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
 import { clearHealthMemo } from '../../core/health-memo.ts';
 import type { RemediationPlan, RemediationResult } from '../../core/remediation/types.ts';
@@ -344,7 +345,7 @@ export function classifyWaveFindings(before: WaveFinding[], after: WaveFinding[]
     if (now.state === 'unknown') { findings.push({ ...base, class: 'pending', instruction: 'The check could not run; rerun gbrain doctor on the brain host.' }); continue; }
     if (now.check.details?.partial === true) {
       findings.push({ ...base, class: 'pending', ...(kind ? { repair_kind: kind } : {}),
-        instruction: `The scan stopped at its deadline, so the finding is incomplete; raise ${now.spec.id === 'fence_integrity' ? 'GBRAIN_DOCTOR_FENCE_TIMEOUT_MS' : 'GBRAIN_DOCTOR_FM_TIMEOUT_MS'} and rerun gbrain doctor --only ${now.spec.id} on the brain host.` });
+        instruction: `The scan stopped at its deadline, so the finding is incomplete; raise ${now.spec.id === 'fence_integrity' ? 'GBRAIN_DOCTOR_FENCE_TIMEOUT_MS' : 'GBRAIN_DOCTOR_FM_TIMEOUT_MS'} and rerun gbrain doctor --only ${now.spec.id} --budget-ms 0 on the brain host.` });
       continue;
     }
     if (now.spec.resolution === 'operator') { findings.push({ ...base, class: 'operator_required', instruction: now.spec.instruction }); continue; }
@@ -445,13 +446,13 @@ export async function runRemediate(engine: BrainEngine, args: string[], complete
         + `(recorded in the checkpoint unless --max-usd was given); $${spent.toFixed(4)} already spent.`),
       onResumeLoaded: (planHash, completed, remaining) => console.error(`[remediate --resume] resuming plan_hash=${planHash}: ${completed} step(s) completed, ${remaining} remaining.`),
       onRepairStepEnd: (step, r) => log(`  repair ${step.kind}: ${r.status}${r.applied ? `, applied ${r.applied}` : ''}${r.message ? ` — ${r.message}` : ''}`),
-      onBudgetExhausted: (_planHash, snapshot) => console.error(`\n[remediate] Budget exhausted (${snapshot.reason}): spent $${snapshot.spent.toFixed(4)} `
+      onBudgetExhausted: (_planHash, snapshot) => console.error(snapshot.reason === 'hook' ? `\n[remediate] ${SPEND_HOOK_ENDED}` : `\n[remediate] Budget exhausted (${snapshot.reason}): spent $${snapshot.spent.toFixed(4)} `
         + `of the cumulative cap $${snapshot.cap.toFixed(2)}. Checkpoint saved (cap, consent and remaining steps).`),
     });
 
   if (!dryRun) clearHealthMemo(engine);
 
-  if (result.budget_exhausted && capSource !== 'user') {
+  if (result.budget_exhausted && result.budget_exhausted.reason !== 'hook' && capSource !== 'user') {
     const cap = result.budget?.max_usd ?? result.budget_exhausted.cap;
     const e = derivedCapExhaustedError({ command: 'doctor --remediate', capUsd: cap, spentUsd: result.budget_exhausted.spent,
       checkpoint: `plan_hash ${result.budget_exhausted.plan_hash}`,

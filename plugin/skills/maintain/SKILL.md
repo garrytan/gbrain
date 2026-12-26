@@ -39,6 +39,8 @@ mutating: true
 when_to_use: "Use when the user asks: \"brain health\", \"check backlinks\", \"maintenance\", \"orphan pages\", \"stale pages\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Maintain Skill
 
 Periodic brain health checks and cleanup.
@@ -254,11 +256,11 @@ cannot write outside that list. Trust comes from PROTECTED_JOB_NAMES — MCP
 cannot submit subagent jobs at all. Editing the JSON is the only way to add
 a new directory the synthesizer can write to.
 
-**Idempotency + privacy:** transcripts are keyed by `(file_path, content_hash)`,
-so re-running on the same content is a no-op. `dream.synthesize.exclude_patterns`
-(default `["medical", "therapy"]`) filters out transcripts before any LLM call.
-Each entry is auto-wrapped as a word-boundary regex (e.g. `medical` matches
-"medical advice" but NOT "comedical"). Power users may pass full regex.
+**Idempotency + exclusions:** transcripts are keyed by `(file_path, content_hash)`,
+so re-running on the same content is a no-op. Nothing is excluded by default;
+`dream.synthesize.exclude_patterns` (for example `["acme-example"]`) leaves out
+transcripts that match, before any LLM call. Each entry is auto-wrapped as a word-boundary regex (e.g. `acme`
+matches "acme launch" but NOT "acmeville"). Power users may pass full regex.
 
 **Cooldown:** `dream.synthesize.cooldown_hours` (default 12) skips synthesize
 for that long after a fully drained pass. The completion timestamp is stored

@@ -10,7 +10,7 @@ import { isThinClient, loadConfig } from '../../core/config.ts';
 import type { MinionJob } from '../../core/minions/types.ts';
 import { callRemoteTool, unpackToolResult } from '../../core/mcp-client.ts';
 import { parseDurationSeconds } from '../../core/sync-concurrency.ts';
-import { isTerminalJobStatus, TimeoutError, waitForCompletion } from '../../core/minions/wait-for-completion.ts';
+import { isPausedBySpendHook, isTerminalJobStatus, TimeoutError, waitForCompletion } from '../../core/minions/wait-for-completion.ts';
 import { printJob } from './get.ts';
 
 export const JOBS_WAIT_EXIT = { completed: 0, unsuccessful: 1, usage: 2, timeout: 124 } as const;
@@ -64,7 +64,7 @@ export async function runJobsWait({ args, queue, engine }: JobsCommandContext): 
         throw e;
       }
       job = rehydrateJobDates(doc);
-      if (doc.terminal === true || isTerminalJobStatus(doc.status)) break;
+      if (doc.terminal === true || isTerminalJobStatus(doc.status) || isPausedBySpendHook(doc)) break;
       if (Date.now() >= deadline) { timedOut = true; break; }
     }
   } else {

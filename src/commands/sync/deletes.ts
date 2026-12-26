@@ -3,10 +3,13 @@
  * un-syncable-modified sweep that runs before the checkpoint opens, and the
  * batched removed-file drain. Both SOFT-delete (#4587).
  */
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { softDeleteSyncPages } from '../../core/company-brain/profile.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import type { BrainEngine } from '../../core/engine.ts';
+import { broughtBackAfterDelete } from '../../core/persistence/detached-pages.ts';
 import { resumeFilter } from '../../core/op-checkpoint.ts';
 import {
   resolveRemovedPathSlug,
@@ -102,7 +105,7 @@ export async function sweepUnsyncableModified(
 /** The removed-file drain. Returns a partial result when the run aborts mid-drain. */
 export async function runDeletesPhase(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin'>,
+  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'syncImportRoot'>,
   progress: SyncProgress,
 ): Promise<SyncResult | undefined> {
   const { engine, completed, pagesAffected, deletedSlugs, failedFiles } = run;
@@ -157,7 +160,7 @@ export async function runDeletesPhase(
   // v0.42.x (#1794): resume-filter the delete set so a resumed run skips paths
   // already drained in a prior run (deletes are idempotent, but skipping avoids
   // re-resolving + re-deleting tens of thousands of already-gone pages).
-  const deletesToDo = resumeFilter(filtered.deleted, [...completed]);
+  const deletesToDo = [...resumeFilter(filtered.deleted, [...completed])];
   if (deletesToDo.length > 0) {
     progress.start('sync.deletes', deletesToDo.length);
     if (opts.sourceId) {
@@ -178,7 +181,16 @@ export async function runDeletesPhase(
           // Deliberately handled — checkpoint so a resume doesn't re-refuse.
           await markCompleted(run, r.path);
         }
-        const deletable = batch.filter(p => resolution.slugs.has(p));
+        // #13816: a page brought back after its delete has a file again that the commit doesn't hold yet; it stays.
+        const onDisk = batch.filter(p => resolution.slugs.has(p) && existsSync(join(plan.syncImportRoot, p)));
+        const back = await broughtBackAfterDelete(engine, sid, onDisk.map(p => resolution.slugs.get(p)!));
+        const kept = new Set(onDisk.filter(p => back.has(resolution.slugs.get(p)!)));
+        for (const p of kept) {
+          serr(`  Kept ${resolution.slugs.get(p)}: it was brought back after ${p} was deleted. Commit the file so the next sync reads it from Git.`);
+          await markCompleted(run, p);
+          filtered.deleted.splice(filtered.deleted.indexOf(p), 1);
+        }
+        const deletable = batch.filter(p => resolution.slugs.has(p) && !kept.has(p));
         const slugs = deletable.map(p => resolution.slugs.get(p) as string);
 
         // Phase B: batch soft-delete (1 round-trip per batch). #4587: the

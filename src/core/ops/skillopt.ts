@@ -11,6 +11,7 @@
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, invalidParam, paramUse } from './op-fix.ts';
+import { paidCallerId, refusePaidWorkHere } from '../paid-calls-off.ts';
 import { hookSessionCwd } from '../session-cwd.ts';
 
 // v0.41.18.0 (A7 + T16, codex finding #5): MCP op for federated / thin-client
@@ -47,14 +48,17 @@ const run_onboard: Operation = {
   params: {
     mode: { type: 'string', enum: [...ONBOARD_MODES], description: "'check' (default), 'auto', or 'auto-with-prompt'" },
     target_score: { type: 'number', description: 'Target brain_score (default 90)' },
-    max_usd: { type: 'number', description: 'USD cap for the auto modes. Auto modes need this or yes=true.' },
+    max_usd: { type: 'number', description: 'USD cap for the auto modes, which need it or yes=true. From a release on or after 2027-01-12 on, GBrain passes it to the owner\'s spend.hook program instead of keeping it, and refuses it when there is none.' },
     yes: { type: 'boolean', description: "The user agreed to the plan mode 'check' showed. Auto modes then run without max_usd: this server stops the run once it has spent approved_max_usd (returned; 1.5 times the plan's estimate, at least $0.25). A step that a separate worker runs isn't counted." },
   },
   mutating: true,
   scope: 'admin',
   handler: async (ctx, p) => {
-    const mode = p.mode ?? 'check';
-    if (!ONBOARD_MODES.some(known => known === mode)) throw invalidParam(ctx, 'run_onboard', 'mode', `run_onboard: mode must be one of ${ONBOARD_MODES.join(', ')}.`, { example: 'check' });
+    const mode = (p.mode ?? 'check') as (typeof ONBOARD_MODES)[number];
+    if (!ONBOARD_MODES.includes(mode)) {
+      throw invalidParam(ctx, 'run_onboard', 'mode', 'Unknown onboarding mode. Choose check, auto or auto-with-prompt.',
+        { choices: [...ONBOARD_MODES], example: 'check' });
+    }
     const targetScore = typeof p.target_score === 'number' ? p.target_score : 90;
     let maxUsd = typeof p.max_usd === 'number' ? p.max_usd : undefined;
 
@@ -88,6 +92,8 @@ const run_onboard: Operation = {
         `Show the user the free plan from mode 'check' and get the user's OK. Then pass ${paramUse(ctx, 'yes', true)}, or ${paramUse(ctx, 'max_usd', 1)} (a spend cap in USD), with mode '${mode}'.`);
     }
 
+    refusePaidWorkHere('run_onboard');
+
     // Critical T16 + codex #5 security gate: filter out PROTECTED_JOB_NAMES
     // unless the caller has the run_protected_onboard scope IN ADDITION
     // to admin. Admin alone is insufficient.
@@ -119,7 +125,7 @@ const run_onboard: Operation = {
     // typo, the underlying queue.add would reject. Defense-in-depth.
     const result = await runRemediation(
       ctx.engine,
-      { targetScore, maxUsd, extraRemediations: allowedExtras },
+      { targetScore, maxUsd, extraRemediations: allowedExtras, ...(ctx.remote !== false ? { paidCallsClient: paidCallerId(ctx.auth) } : {}) },
       {},
     );
 
@@ -148,7 +154,7 @@ const run_skillopt: Operation = {
     epochs: { type: 'number', description: 'Default 4' },
     batch_size: { type: 'number', description: 'Default 8' },
     lr: { type: 'number', description: 'Default 4' },
-    max_cost_usd: { type: 'number', description: 'Default 5.00 (an unpriced model then warns and runs). When set, an unpriced model is refused with no_pricing. Remote callers must pass a positive value; 0 (uncapped) is host-only.' },
+    max_cost_usd: { type: 'number', description: 'Default 5.00 (an unpriced model then warns and runs). When set, an unpriced model is refused with no_pricing. Remote callers must pass a positive value; 0 (uncapped) is host-only. From a release on or after 2027-01-12 on, GBrain passes it to the owner\'s spend.hook program instead of keeping it, and refuses it when there is none.' },
     reflect_max_tokens: { type: 'number', description: 'Optimizer output cap (positive integer, clamped to 256..32000). Default: skillopt.reflect_max_tokens config, else 32000 for thinking optimizers and 4096 otherwise.' },
     no_mutate: { type: 'boolean', description: 'Write proposed.md without replacing SKILL.md' },
     allow_mutate_bundled: { type: 'boolean', description: 'Required to mutate bundled skills' },
@@ -192,6 +198,7 @@ const run_skillopt: Operation = {
           { fix: hostFix(ctx, ['gbrain', 'skillopt', skillName], 'Runs the optimizer on the brain host, where no remote allowlist applies.', { consent: ['paid'] }) });
       }
     }
+    refusePaidWorkHere('run_skillopt');
     const maxCostUsd = p.max_cost_usd;
     if (ctx.remote !== false && maxCostUsd !== undefined && !(typeof maxCostUsd === 'number' && Number.isFinite(maxCostUsd) && maxCostUsd > 0)) {
       throw invalidParam(ctx, 'run_skillopt', 'max_cost_usd',

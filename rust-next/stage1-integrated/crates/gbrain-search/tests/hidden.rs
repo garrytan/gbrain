@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Random, Temp};
+use common::{Random, Temp, plain, of};
 use gbrain_search::{Found, Indexes, Pages};
 
 const DIMS: usize = 128;
@@ -29,14 +29,14 @@ fn put(index: &Indexes, page: u32, lsn: u64, words: &str, vector: &[f32]) {
     if !words.is_empty() {
         index.put_text(page, lsn, &[(0, words)]).unwrap();
     }
-    index.put_vectors("chunks", page, lsn, &[(0, vector)]).unwrap();
+    index.put_vectors("chunks", page, lsn, &plain(&[(0, vector)])).unwrap();
 }
 
 /// What callers find who may read all of `own`, or as many as `sizes` says. `mode` 0 has only those pages. 1 and 2 have others between
 /// them, added, edited and purged, and earlier versions of the caller's own pages.
 fn found(own: &[Own], sizes: &[usize], mode: u64) -> Vec<Found> {
     let (temp, mut r) = (Temp::new(), Random(50 + mode));
-    let mut index = Indexes::open(&temp.0, 1, &[("chunks", DIMS)]).unwrap();
+    let mut index = Indexes::open(&temp.0, of(1), &[("chunks", DIMS)]).unwrap();
     let mut order: Vec<usize> = (0..own.len()).collect();
     if mode > 0 {
         (0..order.len()).for_each(|i| order.swap(i, r.below(own.len())));
@@ -62,9 +62,9 @@ fn found(own: &[Own], sizes: &[usize], mode: u64) -> Vec<Found> {
     if mode == 2 {
         index.flush().unwrap();
         drop(index);
-        index = Indexes::open(&temp.0, 1, &[("chunks", DIMS)]).unwrap();
+        index = Indexes::open(&temp.0, of(1), &[("chunks", DIMS)]).unwrap();
     }
-    index.checked();
+    index.checked().unwrap();
 
     let mut found = Vec::new();
     let mut r = Random(2);

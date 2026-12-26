@@ -41,7 +41,7 @@
  * (`gbrain sources status`, webhook response body, sync completion banner).
  */
 import { DEFAULT_JOB_CAP_USD, EMBED_BACKFILL_ADVISORY_LOCK_SQL, minFiniteUsd, readEmbedBackfill24hLedger, readEmbedBackfillJobCap, type EmbedBackfill24hLedger } from './embed-backfill-spend.ts';
-import { admitJob } from './engine-sql/jobs.ts';
+import { admitJob, admitJobSettled } from './engine-sql/jobs.ts';
 import type { BrainEngine } from './engine.ts';
 import { cliRenderContext, noticeBlock, renderNotice, type Notice, type RenderedNotice } from './agent-output.ts';
 import { getCompanyBrainProfile } from './company-brain/profile.ts';
@@ -174,7 +174,7 @@ export async function submitEmbedBackfill(
       idempotency_key: idempotencyKey,
       maxWaiting: 1,
     }, {
-      admitInTransaction: (db, spec, policy) => db.transaction(async tx => {
+      admitInTransaction: (db, spec, policy) => admitJobSettled(db, async tx => {
         await tx.executeRaw(EMBED_BACKFILL_ADVISORY_LOCK_SQL, [sourceId]);
         const gate = await checkBackfillAdmission(tx, sourceId, opts);
         if (gate.status !== 'allowed') throw new BackfillSkipped(gate);

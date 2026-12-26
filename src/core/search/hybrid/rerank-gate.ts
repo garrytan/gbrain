@@ -28,7 +28,6 @@ import {
 } from '../crag.ts';
 import type { TrustTier } from '../../trust/tier.ts';
 import { stampPageTrust } from '../../eligibility/stamp.ts';
-import { filterExcludedRows } from '../query-operators.ts';
 
 /** `meta.rerank_gate`: what the gate decided for this request (present only when the gate is not `off`). */
 export interface RerankGateMeta {
@@ -56,7 +55,10 @@ export interface IdentityLookups {
   exactHits: SearchResult[];
 }
 
-/** The identity tiers' reads; they depend on the query alone, so they run alongside the reranker. */
+/**
+ * The identity tiers' reads; they depend on the query alone, so they run alongside the reranker. `exactHits` still holds
+ * a page whose lead has an excluded word: the keyword-only paths promote that page's clean chunk before they filter.
+ */
 export async function readIdentityLookups(req: HybridRequest, exactLookupOpts: ExactLookupOpts): Promise<IdentityLookups> {
   const [alias, exactHits] = await Promise.all([
     lookupAliasHop(req.engine, req.query, req.aliasHopOpts),
@@ -65,7 +67,7 @@ export async function readIdentityLookups(req: HybridRequest, exactLookupOpts: E
       return [] as SearchResult[];
     }),
   ]);
-  return { alias, exactHits: filterExcludedRows(exactHits, req.operators) };
+  return { alias, exactHits };
 }
 
 /** True when the opt-in single-token alias hop has a candidate it would move (full-query alias absent). */

@@ -26,6 +26,8 @@ import { GroupBudgetRefusal, logGroupSpend, RESERVATION_TTL_MS, readGroupSpend, 
 import { actualCents, maximumInvocationCents, unboundedInvocationCause } from './delegated-spend.ts';
 import { UnrecoverableError } from './errors.ts';
 import { RateLeaseUnavailableError } from './rate-leases.ts';
+import { pausedBySpendHook } from './spend-hook-pause.ts';
+import { throughConnectionLoss } from '../settled-transaction.ts';
 import type { MinionJob, MinionJobContext } from './types.ts';
 import { spendBasis, type JobSpendContext, type SpendAuthorization } from './spend-record.ts';
 
@@ -184,7 +186,7 @@ function resumeArgv(record: SpendAuthorization, capUsd: number | null): string[]
   for (let i = 0; i < record.argv.length; i++) {
     const a = record.argv[i]!;
     if (a === '--max-usd' || a === '--max-cost' || a === '--max-cost-usd') { i++; continue; }
-    if (/^--max-(usd|cost|cost-usd)=/.test(a) || a === '--yes' || a === '-y' || a === '--no-confirm') continue;
+    if (/^--max-(usd|cost|cost-usd)=/.test(a) || a === '--yes' || a === '-y' || a === '--no-confirm' || a === '--start-over') continue;
     argv.push(a);
   }
   return capUsd === null ? [...argv, '--yes'] : [...argv, '--max-usd', resumeMaxUsd(capUsd).toFixed(2), '--yes'];
@@ -319,6 +321,7 @@ export async function runWithJobSpend<T>(
   if (job.spend_authorization_invalid) {
     throw new UnrecoverableError(`spend_authorization_invalid: job ${job.id} carries a malformed spend authorization, so it will not run. Cancel it (gbrain jobs cancel ${job.id}) and run the producing command again.`);
   }
+  handler = pausedBySpendHook(engine, job, handler);
   const record = job.spend_authorization ?? null;
   await logSpendBasis(engine, job, record).catch(() => {});
   if (!record) return handler(ctx);
@@ -354,11 +357,16 @@ export async function runWithJobSpend<T>(
     }
     return { async settle(usage: Parameters<typeof actualCents>[1]) {
       const c = actualCents(call, usage, pricingOverrides);
-      if (c !== null) await settle(engine, hold.reservationId, c, call.operation);
-      else await engine.executeRaw(
-        `UPDATE mcp_spend_reservations SET usage_unknown_reason = $2 WHERE reservation_id = $1 AND status IN ('pending','expired')`,
-        [hold.reservationId, usage === null ? 'provider_usage_unknown' : 'pricing_unknown'],
-      );
+      // The provider has answered: recording the cost must not take that answer from the caller. The hold then stays
+      // open at its maximum, which counts against the cap like any unsettled call.
+      await throughConnectionLoss(engine, async () => {
+        if (c !== null) await settle(engine, hold.reservationId, c, call.operation);
+        else await engine.executeRaw(
+          `UPDATE mcp_spend_reservations SET usage_unknown_reason = $2 WHERE reservation_id = $1 AND status IN ('pending','expired')`,
+          [hold.reservationId, usage === null ? 'provider_usage_unknown' : 'pricing_unknown'],
+        );
+      // capability-refusal-ok: the failure is printed, and the hold stays open at its maximum
+      }).catch(error => { process.stderr.write(`[budget] the cost of a ${call.model} call could not be recorded, so its maximum stays reserved: ${error instanceof Error ? error.message : String(error)}\n`); });
     }, reservationIds: [hold.reservationId], async defer() { /* the hold stays open at its maximum until settled by id */ } };
   };
   let result: T;
