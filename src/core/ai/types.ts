@@ -530,6 +530,8 @@ export interface AIGatewayConfig {
   base_urls?: Record<string, string>;
   /** Optional chat providerOptions overrides keyed by recipe id or "recipe:modelId". */
   provider_chat_options?: Record<string, Record<string, unknown>>;
+  /** Thinking-by-default overrides keyed by recipe id or "recipe:modelId". */
+  provider_thinking?: Record<string, boolean>;
   /** Env snapshot read once at configuration time. Gateway never reads process.env at call time. */
   env: Record<string, string | undefined>;
 }
