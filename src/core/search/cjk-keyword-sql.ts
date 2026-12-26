@@ -36,6 +36,8 @@ export interface CjkKeywordCtx {
   opts: SearchOpts | undefined;
   /** true = page-grain (best chunk per page); false = chunk-grain. */
   dedup: boolean;
+  /** Literal substrings used only for the any-word retry of an unspaced question. */
+  questionWords?: string[];
 }
 
 export interface CjkKeywordSql {
@@ -78,27 +80,18 @@ export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: C
   const { limit, offset, sourceFactorCase, hardExcludeClause, visibilityClause, detailFilter, opts, dedup } = ctx;
   const qRaw = query;
   if (qRaw.length === 0) return null;
-  const terms = cjkMatchTerms(qRaw);
+  const words = variant.match === 'any' ? ctx.questionWords : undefined;
+  const terms = words ?? cjkMatchTerms(qRaw);
   if (terms.length === 0) return null;
   const any = variant.match === 'any' && terms.length > 1;
 
   const params: unknown[] = [];
 
-  // LIKE parameters: $1 .. $N (each escaped and wrapped with %)
-  const likeParamIndices: number[] = [];
-  for (const term of terms) {
-    params.push(`%${escapeLikePattern(term)}%`);
-    likeParamIndices.push(params.length);
-  }
+  // For the question retry, strpos and frequency scoring share the raw bindings.
+  const matchIndices = bindTerms(params, terms, words !== undefined);
+  const rawTermIndices = words ? matchIndices : terms.map(term => params.push(term));
 
-  // Raw term parameters for term-frequency scoring: $N+1 .. $2N
-  const rawTermIndices: number[] = [];
-  for (const term of terms) {
-    params.push(term);
-    rawTermIndices.push(params.length);
-  }
-
-  // Raw full query parameter for contiguous match bonus and tiebreaker: $2N+1
+  // Raw full query parameter for contiguous match bonus and tiebreaker.
   params.push(qRaw);
   const qRawIndex = params.length;
 
@@ -115,17 +108,15 @@ export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: C
     fromClause = `unnest($${params.length}::bigint[]) AS cand(id) JOIN content_chunks cc ON cc.id = cand.id`;
   }
   const groups = cjkMatchAlternatives(qRaw);
-  const { whereLikeClause, matchedExpr: matched } = likeClauses(terms, likeParamIndices, any, groups);
+  const { whereLikeClause, matchedExpr: matched } = words
+    ? questionClauses(words, matchIndices)
+    : likeClauses(terms, matchIndices, any, groups);
   const matchedExpr = matched();
 
-  const termFreqExpr = rawTermIndices
-    .map(idx => `((LENGTH(cc.chunk_text) - LENGTH(REPLACE(cc.chunk_text, $${idx}, ''))) / NULLIF(LENGTH($${idx}), 0)::real)`)
-    .join(' + ');
-
-  const qRawBonusExpr = terms.length > 1
-    ? ` + ((LENGTH(cc.chunk_text) - LENGTH(REPLACE(cc.chunk_text, $${qRawIndex}, ''))) / NULLIF(LENGTH($${qRawIndex}), 0)::real)`
-    : '';
-
+  const frequency = (idx: number) =>
+    `((LENGTH(cc.chunk_text) - LENGTH(REPLACE(cc.chunk_text, $${idx}, ''))) / NULLIF(LENGTH($${idx}), 0)::real)`;
+  const termFreqExpr = rawTermIndices.map(frequency).join(' + ');
+  const qRawBonusExpr = !words && terms.length > 1 ? ` + ${frequency(qRawIndex)}` : '';
   const positionExpr = `COALESCE(1.0 / NULLIF(POSITION($${qRawIndex} IN cc.chunk_text), 0)::real, 0.0)`;
 
   // Term-frequency count: count occurrences of each term in chunk_text via
@@ -134,18 +125,22 @@ export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: C
   // position()-tiebreaker so earlier-in-chunk hits outrank later ones.
   // The OR fallback adds the matched-term count outside the source factor,
   // so a boosted partial match never outscores an all-term chunk.
-  const tfScoreExpr = `
-      ((${termFreqExpr}${qRawBonusExpr}
-        + ${positionExpr})
-      * ${sourceFactorCase})
-    `;
+  // Verbatim questions keep exactly the strict pass's TF and position, even
+  // when their component words occur many more times on another page.
+  const exact = words && literalMatch(qRaw, qRawIndex);
+  const tf = exact
+    ? `CASE WHEN ${exact} THEN ${frequency(qRawIndex)} ELSE ${termFreqExpr} END`
+    : termFreqExpr + qRawBonusExpr;
+  const tfScoreExpr = `((${tf} + ${positionExpr}) * ${sourceFactorCase})`;
   // GST-4037: rows order by the matched-term tier, then by the uncapped term-frequency score, as two keys. A strict pass
   // and its any-term retry share that order, so the strict rows are exactly the retry's leading rows and an OFFSET page
   // means the same rows whichever pass served it (hybrid search runs the retry only when the strict page comes back
   // short). A strict pass of one alternative has a single tier and returns the term-frequency score; a pass with tiers
   // (the retry, or a strict pass of several alternatives) returns #10417's matched-terms score with the term-frequency
   // part held below one tier, so callers that re-sort by score (keyless hybrid search) keep the tier order.
-  const tierExpr = any || (terms.length > 1 && groups.length > 1) ? `(${matchedExpr})` : undefined;
+  const tierExpr = exact
+    ? `CASE WHEN ${exact} THEN ${words.length + 1} ELSE ${matchedExpr} END`
+    : any || (terms.length > 1 && groups.length > 1) ? `(${matchedExpr})` : undefined;
   const scoreOf = tierExpr ? `(${MATCHED_TERM_WEIGHT} * match_tier + LEAST(tf_rank, ${MATCHED_TERM_WEIGHT - 1}))` : 'tf_rank';
   const staleColumn = `${timelineStaleAtCutoffSql('p.id', 'p.updated_at', beforeDateParam, opts?.beforeDateInclusive)} AS stale`;
   return assemble({ dedup, fromClause, tierExpr, tfExpr: tfScoreExpr, scoreOf, whereLikeClause, detailFilter, extraFilter, hardExcludeClause, visibilityClause, staleColumn, limitIndex, offsetIndex, params });
@@ -163,13 +158,14 @@ export function buildCJKCandidateSql(
   ctx: CjkKeywordCtx,
   stage: { match: 'all' | 'any'; cap: number; excludeIds?: number[] },
 ): CjkKeywordSql | null {
+  const words = stage.match === 'any' ? ctx.questionWords : undefined;
   const groups = cjkMatchAlternatives(query);
   const any = stage.match === 'any' && cjkMatchTerms(query).length > 1;
   // Bind only the terms the stage's WHERE names: a relaxed alternative holding a quoted phrase names its phrases alone.
-  const terms = [...new Set(any ? groups.flatMap(group => group.phrases.length ? group.phrases : group.terms) : groups.flatMap(group => group.terms))];
+  const terms = words ?? [...new Set(any ? groups.flatMap(group => group.phrases.length ? group.phrases : group.terms) : groups.flatMap(group => group.terms))];
   if (query.length === 0 || terms.length === 0) return null;
   const params: unknown[] = [];
-  const likeParamIndices = terms.map(term => { params.push(`%${escapeLikePattern(term)}%`); return params.length; });
+  const matchIndices = bindTerms(params, terms, words !== undefined);
   let { extraFilter } = shapeFilters(ctx.opts, params);
   if (stage.excludeIds?.length) {
     params.push(stage.excludeIds);
@@ -183,7 +179,9 @@ export function buildCJKCandidateSql(
     terms: [...group.terms].sort((a, b) => b.length - a.length),
     phrases: [...group.phrases].sort((a, b) => b.length - a.length),
   }));
-  const { whereLikeClause } = likeClauses(terms, likeParamIndices, any, orderedGroups);
+  const { whereLikeClause } = words
+    ? questionClauses(words, matchIndices)
+    : likeClauses(terms, matchIndices, any, orderedGroups);
   return {
     // chunk-visibility-ok: ctx.visibilityClause is buildVisibilityClause(..., { chunkAlias: 'cc' }) (engine searchKeywordCJK)
     sql: `SELECT cc.id AS chunk_id
@@ -195,6 +193,24 @@ export function buildCJKCandidateSql(
           LIMIT $${capIndex}`,
     params,
   };
+}
+
+function bindTerms(params: unknown[], terms: string[], literal: boolean): number[] {
+  return terms.map(term => params.push(literal ? term : `%${escapeLikePattern(term)}%`));
+}
+
+// The generated terms are literals. Use strpos for the scan, folding case
+// only for mixed text, just like the strict pass chooses LIKE vs ILIKE.
+function literalMatch(term: string, index: number): string {
+  return term.toLowerCase() === term.toUpperCase()
+    ? `strpos(cc.chunk_text, $${index}) > 0`
+    : `strpos(lower(cc.chunk_text), lower($${index})) > 0`;
+}
+
+/** Require co-occurrence on longer questions so a common word alone cannot exhaust the cap (#9852). */
+function questionClauses(words: string[], indices: number[]) {
+  const matches = words.map((word, i) => `(${literalMatch(word, indices[i]!)})::int`).join(' + ');
+  return { whereLikeClause: `(${matches}) >= ${words.length >= 3 ? 2 : 1}`, matchedExpr: () => matches };
 }
 
 /**

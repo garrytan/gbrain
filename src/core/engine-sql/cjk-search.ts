@@ -39,7 +39,7 @@
  */
 import type { SearchResult } from '../types.ts';
 import { rowToSearchResult } from '../utils.ts';
-import { cjkMatchTerms } from '../cjk.ts';
+import { chineseQuestionWords, cjkMatchTerms } from '../cjk.ts';
 import { buildCJKCandidateSql, buildCJKKeywordSql, markKeywordTier, type CjkKeywordCtx, type CjkKeywordVariant } from '../search/cjk-keyword-sql.ts';
 import { scopedRead, type ScopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
@@ -157,9 +157,6 @@ async function bounded<T>(scoped: ScopedReadRunner, ms: number, fn: (exec: Exec)
   }
 }
 
-/** A row as a search result; a tiered statement's row keeps its match tier (keywordTier, GST-4141). */
-const toResult = (row: Record<string, unknown>): SearchResult => markKeywordTier(rowToSearchResult(row), row.match_tier);
-
 /**
  * Exact, ANALYZE-independent chunk threshold check without reading pg_class.reltuples
  * or pg_stats (#10613). Returns true when content_chunks holds strictly more than `threshold` rows.
@@ -183,7 +180,16 @@ export async function searchKeywordCJK(
 ): Promise<SearchResult[]> {
   if (!buildCJKKeywordSql(query, ctx)) return [];
   const started = performance.now();
-  const orFallback = ctx.opts?.orFallback === true && cjkMatchTerms(query).length > 1;
+  const words = ctx.opts?.orFallback ? chineseQuestionWords(query) : [];
+  if (words.length) ctx = { ...ctx, questionWords: words };
+  const orFallback = ctx.opts?.orFallback === true && (words.length > 0 || cjkMatchTerms(query).length > 1);
+  const toResult = (row: Record<string, unknown>): SearchResult => {
+    const result = markKeywordTier(rowToSearchResult(row), row.match_tier);
+    // The retry reserves its highest tier for verbatim questions. A strict-only pass has no tier.
+    const tier = Number(row.match_tier);
+    if (tier > 0 && tier <= words.length) result.keyword_relaxed = true;
+    return result;
+  };
   const run = ctx.opts?.cjkKeyword;
   if (!run) return (await scoped(exec => fullScoring(exec, query, ctx, orFallback))).map(toResult);
   const cap = run.candidateCap ?? CJK_CANDIDATE_CAP;

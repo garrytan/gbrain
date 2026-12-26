@@ -11,6 +11,7 @@ import {
   splitCJKQueryTerms,
   stripKoreanParticle,
   cjkMatchTerms,
+  chineseQuestionWords,
 } from '../src/core/cjk.ts';
 
 describe('hasCJK', () => {
@@ -203,4 +204,19 @@ describe('cjkMatchTerms (#6666)', () => {
     expect(cjkMatchTerms('혈당 혈당에서 수치')).toEqual(['혈당', '수치']);
     expect(cjkMatchTerms('席位 升级')).toEqual(['席位', '升级']);
   });
+});
+
+test('chineseQuestionWords returns at most six distinct literal words, never single characters (#13824)', () => {
+  const q = '请问华为手机、外壳、屏幕、电池、保修、维修、门店和预约分别如何处理？';
+  const words = chineseQuestionWords(q);
+  expect(words).toContain('华为');
+  expect(new Set(words).size).toBe(6);
+  expect(words.every(w => w.length >= 2 && q.includes(w))).toBe(true);
+  expect(chineseQuestionWords('预算'.repeat(130) + '？')).toEqual([]);
+});
+
+test('chineseQuestionWords leaves names, quotes, operators and other scripts alone', () => {
+  for (const literal of ['王小明', '年度预算表', '答えは何ですか？', '회의時間？', '预算 OR 人事？', '“项目复盘？”', '什么？']) {
+    expect(chineseQuestionWords(literal)).toEqual([]);
+  }
 });
