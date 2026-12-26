@@ -1214,8 +1214,8 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     if (j.transcript_path !== undefined && j.transcript_path !== null) {
       const conf = captureSpecFor(io.harness).confine(j.transcript_path, { // #5941: codex rollouts live under CODEX_HOME/sessions
         ...(io.transcriptRoot ? { root: io.transcriptRoot } : {}),
-        // #5701: read in pieces below, so the 50MiB gate must not reject a
-        // long session before it runs (full rationale in
+        // #5701: bounded tail read below — the 50MiB whole-file gate must not
+        // reject a long session before it runs (full rationale in
         // claude-code-jsonl.ts's confinement).
         allowOversize: true,
       });
@@ -1430,8 +1430,8 @@ async function hookCompact(io: HookIo): Promise<number> {
     if (j.transcript_path !== undefined && j.transcript_path !== null) {
       const conf = confineTranscriptPath(j.transcript_path, {
         ...(io.transcriptRoot ? { root: io.transcriptRoot } : {}),
-        // #5701: bounded tail read below — the 50MiB whole-file gate must not
-        // reject a long session before it runs (full rationale in
+        // #5701: read in pieces below, so the 50MiB gate must not reject a
+        // long session before it runs (full rationale in
         // claude-code-jsonl.ts's confinement).
         allowOversize: true,
       });
