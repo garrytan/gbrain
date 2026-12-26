@@ -1,7 +1,7 @@
 /**
  * The pages a sync or connector run saved and still owes their facts (#13122, src/core/facts/owed.ts): one `op_checkpoints`
  * row per page, written in the transaction that stores the page. `run` is the run that saved it, `text` the hash of the
- * text it wanted read, `retire` the old facts an update withdraws: those up to the newest one when the text was stored.
+ * text it wanted read, `retire` the old facts an update withdraws.
  * Checkpoint GC keeps the rows while their source lives.
  */
 import type { BrainEngine } from '../engine.ts';
@@ -12,8 +12,8 @@ export const FACTS_OWED_OP = 'facts-owed';
 
 export interface OwedFactsRow { page_id: string; run: string; text: string; remote: boolean; slug: string | null; retire: OwedRetirement | null }
 
-/** The old facts an update of the page withdraws: those up to the fact `upTo`. */
-export interface OwedRetirement { reason: string; upTo: string }
+/** The old facts an update of the page withdraws: `ids`. A record of an older gbrain has none and means every fact up to `upTo`, which an older one reads here too. */
+export interface OwedRetirement { reason: string; upTo: string; ids?: number[] }
 
 export async function recordOwedFactsSql(raw: Raw, page: { sourceId: string; pageId: number; slug: string; run: string; text: string; remote: boolean; retire?: OwedRetirement }): Promise<void> {
   await raw.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
@@ -34,12 +34,6 @@ export async function listOwedFactsSql(raw: Raw, sourceId: string, limit: number
     FROM op_checkpoints c JOIN sources s ON s.id=c.completed_keys->0->>'source_id' AND s.incarnation::text=c.completed_keys->0->>'incarnation'
     LEFT JOIN pages p ON p.id::text=c.fingerprint AND p.source_id=s.id AND p.deleted_at IS NULL
     WHERE c.op=$1 AND s.id=$2 ORDER BY c.updated_at, c.fingerprint LIMIT $3::integer`, [FACTS_OWED_OP, sourceId, limit]);
-}
-
-/** The update of `run` has settled the page's old facts: a later run only reads the page and withdraws nothing. */
-export async function settleOwedRetirementSql(raw: Raw, run: string, slug: string): Promise<void> {
-  await raw.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,retire}','null'::jsonb)
-    WHERE op=$1 AND completed_keys->0->>'run'=$2 AND completed_keys->0->>'slug'=$3`, [FACTS_OWED_OP, run, slug]);
 }
 
 /** Drops what `run` recorded: one page, the pages named by `slugs`, or all of them. Another run's record of the same page stays. Returns how many went. */

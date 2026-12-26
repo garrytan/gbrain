@@ -342,7 +342,7 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     });
   }
 
-  for (const change of ['becomes private', 'is edited'] as const) scenario(`managed: a day that ${change} ends the same facts when the writer stores it only after the sync went on`, async () => {
+  for (const change of ['becomes private', 'gets readers', 'is edited'] as const) scenario(`managed: a day that ${change} ends the same facts when the writer stores it only after the sync went on`, async () => {
     const { id, channel, sync, active } = await slackBrain(true, { entityPage: true });
     const open = () => engine.executeRaw(`SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL AND visibility='world'`, [id]);
     await engine.setConfig('facts.default_visibility', 'world');
@@ -355,9 +355,11 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     let pending = 0;
     ManagedConnectorSync.prototype.importMarkdown = async function (...args) {
       connectorWaitBudget.ms = 0;
+      if (change === 'gets readers') args[1] = args[1].replace('---\n', '---\nreadable_by: ["member:alice-example"]\n');
       try { const done = await importMarkdown.apply(this, args); if (done.pending) pending++; return done; } finally { connectorWaitBudget.ms = CONNECTOR_WAIT_BUDGET_MS; }
     };
     if (change === 'becomes private') channel.isPrivate = true;
+    else if (change === 'gets readers') channel.messages.push(say(8, 'Good night.'));
     else channel.messages[0] = { ...say(0, CORRECTED), edited: { ts: slackTs(NOW) } };
     await sync();
     expect(pending).toBe(1);
