@@ -6,3 +6,5 @@
 - One yes pays once, for that shop and that total. If the total, cart, address or card form changed, nothing is filled in.
 - `purchase_status` (`gbrain purchase-status`) tells the agent how it ended. Every attempt leaves a receipt on the Credentials page, and one switch there turns card payments off.
 - Nothing changes until you save a card. This version refuses every number that isn't a public test number. [How it works and what it can't stop](docs/guides/card-payments.md).
+
+<!-- behavior-change: card_payments_7304 -->
