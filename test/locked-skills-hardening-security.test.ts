@@ -1823,7 +1823,7 @@ describe('Hard invariant: zero raw [0, 4096) byte drift on the 5 locked SKILL.md
     'skills/company-brainify/SKILL.md': { len: 4096, sha256: '09ced71e33673b2c8f92f05340e5f6cb6dcd549cf1dc3813e1b66369a6891ded' },
     'skills/article-enrichment/SKILL.md': { len: 4096, sha256: '483211fc1fdbb2b96c05172ea3c47003e1a7b43a3e23946f731b997fa591949b' },
     'skills/brain-pdf/SKILL.md': { len: 4096, sha256: 'f6c09ab13ccc7bd69b483444008639e01834685a241714faa6db408df00e6673' },
-    'skills/webhook-transforms/SKILL.md': { len: 3197, sha256: '41dd76d245a4fde09eec06beac52cc49f588564cd35445c2679e774a4b620393' },
+    'skills/webhook-transforms/SKILL.md': { len: 3850, sha256: '7627696251236310e7f0f4719d9d6abbe5091cc7ecc668f97b2b49bf648c36ee' },
     'skills/cold-start/SKILL.md': { len: 4096, sha256: 'efadcd96d0da2a82194a3a423305acc60d0e53e19327599bb0f169074f79abb7' },
   };
 

@@ -105,7 +105,7 @@ callers on the journal's take writes still refuse `raw_sql` on this engine, and 
 refusal until they are typed:
 
 - `takes propose --accept` runs `takes_add` through the persistence coordinator, whose `persistence/takes-prepare.ts`
-  (7 sites) and `page-state/projections.ts` raw SQL refuses, so the write parks as `write_pending` blocked on
+  (12 sites) and `page-state/projections.ts` raw SQL refuses, so the write parks as `write_pending` blocked on
   `engine_capability_missing`.
 - The four propose_takes cycle cases write an extract receipt (typed: `readExtractReceiptSlot`,
   `readExtractReceiptSeal`, see [extract-bookkeeping.md](extract-bookkeeping.md)), whose page write reaches

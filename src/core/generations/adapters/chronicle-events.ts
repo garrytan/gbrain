@@ -12,6 +12,7 @@
  * items at all: the adapter never overwrites, retires or revives them.
  */
 import type { BrainEngine } from '../../engine.ts';
+import { notPurgedMirrorSql } from '../../engine-sql/timeline.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
 import { isSegmentedPage, pageBodyBytes } from '../../page-body/page-shape.ts';
 import type { BodyStorage } from '../../page-body/types.ts';
@@ -26,7 +27,10 @@ import { recordWriteGateReceipt } from '../../write-gate-store.ts';
 import type { EmptySourceProof } from '../proofs.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ItemRow, ProposedItem } from '../contract.ts';
 import { contentHash } from '../../utils.ts';
+import { paidAnswerStored } from '../../ai/paid-call.ts';
+import { opError } from '../../ops/contract.ts';
 import { markdownItem, pageIdentityHash, pagePreimage, preimageIdentity, readPageRows, type PageRowData } from './page.ts';
+import { eventHeldElsewhereSql } from '../../engine-sql/rename-derived-bindings.ts';
 
 export const EVENT_OBJECT_KEYS = ['when', 'who', 'what', 'where', 'kind', 'depth'] as const;
 export const EVENT_FRONTMATTER_KEYS = ['event', 'event_date', 'captured_via', 'visibility', 'chronicle_depth_hash'] as const;
@@ -111,6 +115,8 @@ export interface ChronicleDepthPin {
   contentHash: string;
   incarnation: string;
   visibility: Visibility;
+  /** The stored paid answer the events come from: a purge that named what it says takes it away, and the events with it. */
+  answerId?: string;
 }
 
 export async function pinDepth(engine: Pick<BrainEngine, 'executeRaw' | 'isFolderRestricted'>, snapshot: PageSnapshot): Promise<ChronicleDepthPin> {
@@ -128,6 +134,7 @@ export async function depthPinBroken(tx: BrainEngine, sourceId: string, pin: Chr
   if (Number(current.page.id) !== pin.pageId || current.revision !== pin.revision
     || String(current.page.content_hash ?? '') !== pin.contentHash || current.sourceIncarnation !== pin.incarnation
     || effectiveVisibility({ kind: 'page', page: await withFolderRestricted(tx, current.page) }) !== pin.visibility) return 'superseded';
+  if (pin.answerId && !await paidAnswerStored(tx, sourceId, pin.answerId)) return 'purged';
   return decisionRequestId && !await grantHolds(tx, decisionRequestId) ? 'superseded' : null;
 }
 
@@ -139,6 +146,9 @@ async function grantHolds(tx: BrainEngine, decisionRequestId: string): Promise<b
   try { await authorizeFactsBackstop(tx, request); return true; }
   catch (error) { if (error instanceof OperationError) return false; throw error; }
 }
+
+export const adoptionWrites = () => opError('revision_conflict', 'chronicle_superseded: an event changed while it was being taken over; nothing is written for it.',
+  'Nothing to do: a purge removed the answer this event came from, and the changed page is left as it is.');
 
 export const chronicleOwnerKey = (depthSlug: string) => `depth:${depthSlug}`;
 const depthOf = (key: GenerationKey) => {
@@ -152,9 +162,10 @@ export const depthInputPin = (pin: ChronicleDepthPin) => digest(['chronicle-dept
 /**
  * What one publication hands the adapter: the writer grant the activation rechecks (null: none, e.g. a retire-only run),
  * and the identity of each event it proposes. An event live at exactly its proposed identity is the extractor's output,
- * so the activation recognises what this publication wrote before the chronicle ledger records its hash.
+ * so the activation recognises what this publication wrote before the chronicle ledger records its hash. `adopt`: the
+ * publication may only take over events already live as proposed, never write one.
  */
-export interface ChronicleGenerationContext { decisionRequestId: string | null; planned?: Record<string, string> }
+export interface ChronicleGenerationContext { decisionRequestId: string | null; answerId?: string; planned?: Record<string, string>; adopt?: boolean }
 
 /** One proposed event: the markdown its page is written from and the projection row it puts on the depth page. */
 export interface ChronicleEventContent {
@@ -179,17 +190,33 @@ function safeDate(value: unknown): Date | null {
 type EventRow = PageRowData & { content_hash: string | null };
 type Projection = { date: string; summary: string; detail: string };
 
-/** The depth page row (a live one first), for its id; null when it was purged. */
-async function depthRow(db: BrainEngine, sourceId: string, slug: string): Promise<{ id: number; live: boolean } | null> {
-  const [row] = await db.executeRaw<{ id: number; live: boolean }>(
-    'SELECT id, deleted_at IS NULL AS live FROM pages WHERE source_id=$1 AND slug=$2 ORDER BY deleted_at NULLS FIRST, id DESC LIMIT 1', [sourceId, slug]);
+/** The depth page row (a live one first), for its id; null when it was purged. When `followRenameAlias` is set, falls back to a `notes='rename'` alias if no row holds `slug`. */
+async function depthRow(db: BrainEngine, sourceId: string, slug: string, followRenameAlias = false): Promise<{ id: number; live: boolean } | null> {
+  const sql = followRenameAlias
+    ? `SELECT id, deleted_at IS NULL AS live FROM pages WHERE source_id=$1 AND slug = CASE
+         WHEN EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2) THEN $2
+         ELSE COALESCE((SELECT canonical_slug FROM slug_aliases WHERE source_id=$1 AND alias_slug=$2 AND notes='rename' LIMIT 1), $2)
+       END ORDER BY deleted_at NULLS FIRST, id DESC LIMIT 1`
+    : 'SELECT id, deleted_at IS NULL AS live FROM pages WHERE source_id=$1 AND slug=$2 ORDER BY deleted_at NULLS FIRST, id DESC LIMIT 1';
+  const [row] = await db.executeRaw<{ id: number; live: boolean }>(sql, [sourceId, slug]);
   return row ? { id: Number(row.id), live: row.live } : null;
+}
+
+async function ownedEventLedger(db: BrainEngine, sourceId: string, pageId: number): Promise<{ hashes: Set<string>; slugs: Set<string> }> {
+  const rows = await db.executeRaw<{ event_hashes: string[] | null; event_slugs: string[] | null }>(
+    'SELECT event_hashes, event_slugs FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2', [sourceId, pageId]);
+  const hashes = new Set<string>();
+  const slugs = new Set<string>();
+  for (const row of rows) {
+    for (const hash of row.event_hashes ?? []) hashes.add(hash);
+    for (const slug of row.event_slugs ?? []) slugs.add(slug);
+  }
+  return { hashes, slugs };
 }
 
 /** Every event content hash the chronicle ledger recorded for the depth page `pageId`. */
 export async function ownedEventHashes(db: BrainEngine, sourceId: string, pageId: number): Promise<Set<string>> {
-  const rows = await db.executeRaw<{ hash: string }>('SELECT DISTINCT unnest(event_hashes) AS hash FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2', [sourceId, pageId]);
-  return new Set(rows.map(row => row.hash));
+  return (await ownedEventLedger(db, sourceId, pageId)).hashes;
 }
 
 /** Slugs of `sourceId` the chronicle ledger records as retired by a generation (the verified half of a retirement stamp). */
@@ -217,7 +244,7 @@ export async function verifiedChronicleRetirement(
   if ((await ledgerRetired(db, sourceId, [page.slug])).has(page.slug)) return true;
   const depth = (page.frontmatter?.event as { depth?: unknown } | undefined)?.depth;
   if (stamp !== CHRONICLE_RETIRED_BY || typeof depth !== 'string' || !page.content_hash) return false;
-  const row = await depthRow(db, sourceId, depth);
+  const row = await depthRow(db, sourceId, depth, true);
   return row !== null && ownsEventPage(page, await ownedEventHashes(db, sourceId, row.id), tags, { stripRetirementStamps: true });
 }
 
@@ -231,30 +258,44 @@ async function projectionRows(db: BrainEngine, pageIds: readonly number[]): Prom
 }
 
 /**
- * The event rows of `itemKeys` and every live event naming the depth page, classified: owned live events and verified
- * retirements are items; an operator-edited or operator-deleted event (or any other page at a proposed slug) is left out.
+ * The event rows of `itemKeys` and every live event naming or recorded for the depth page, classified: owned live events and
+ * verified retirements are items; an event another page's live generation lists is that page's (#13022); an operator-edited or operator-deleted event (or any other page at a proposed slug) is left out.
  */
 async function readEventItems(db: BrainEngine, key: GenerationKey, itemKeys: readonly string[], context?: ChronicleGenerationContext): Promise<Map<string, ItemRow>> {
   const depth = depthOf(key);
-  const rows = await readPageRows(db, key.sourceId, `p.slug = ANY($2::text[]) OR (p.deleted_at IS NULL AND p.type='event' AND p.frontmatter->'event'->>'depth' = $3
-      AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')`, [[...itemKeys], depth]);
-  if (!rows.length) return new Map();
-  const hashes = await db.executeRaw<{ slug: string; content_hash: string | null }>('SELECT slug, content_hash FROM pages WHERE source_id=$1 AND id = ANY($2::bigint[])',
-    [key.sourceId, rows.map(row => row.page_id)]);
-  const hashOf = new Map(hashes.map(row => [row.slug, row.content_hash]));
-  const events: EventRow[] = rows.filter(row => row.type === 'event').map(row => ({ ...row, content_hash: hashOf.get(row.slug) ?? null }));
   const depthPage = await depthRow(db, key.sourceId, depth);
-  const owned = depthPage ? await ownedEventHashes(db, key.sourceId, depthPage.id) : new Set<string>();
-  const recorded = new Map((await db.executeRaw<{ item_key: string; identity_hash: string }>(
-    `SELECT i.item_key, i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-      WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='live' AND i.action <> 'retired'`, [key.sourceId, CHRONICLE_EVENT_KIND, key.ownerKey]))
-    .map(row => [row.item_key, row.identity_hash]));
+  const ledger = depthPage ? await ownedEventLedger(db, key.sourceId, depthPage.id) : { hashes: new Set<string>(), slugs: new Set<string>() };
+  const owned = ledger.hashes;
+  const ledgerSlugs = ledger.slugs;
+  const genItems = await db.executeRaw<{ item_key: string; identity_hash: string; is_live: boolean }>(
+    `SELECT i.item_key, i.identity_hash, (g.state = 'live' AND i.action <> 'retired') AS is_live
+       FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
+      WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3`, [key.sourceId, CHRONICLE_EVENT_KIND, key.ownerKey]);
+  const recorded = new Map<string, string>();
+  const historySlugs = new Set<string>();
+  for (const row of genItems) {
+    historySlugs.add(row.item_key);
+    if (row.is_live) recorded.set(row.item_key, row.identity_hash);
+  }
+  const lookupKeys = [...new Set([...itemKeys, ...recorded.keys(), ...ledgerSlugs])];
+  const rows = await readPageRows(db, key.sourceId, `p.slug = ANY($2::text[]) OR (p.deleted_at IS NULL AND p.type='event' AND p.frontmatter->'event'->>'depth' = $3
+      AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')`, [lookupKeys, depth]);
+  if (!rows.length) return new Map();
+  const hashes = await db.executeRaw<{ slug: string; content_hash: string | null; elsewhere: boolean }>(
+    `SELECT p.slug, p.content_hash, ${eventHeldElsewhereSql('$1', '$3', 'p.slug')} AS elsewhere FROM pages p WHERE p.source_id=$1 AND p.id = ANY($2::bigint[])`,
+    [key.sourceId, rows.map(row => row.page_id), key.ownerKey]);
+  const hashOf = new Map(hashes.map(row => [row.slug, row.content_hash]));
+  const heldElsewhere = new Set(hashes.filter(row => row.elsewhere && !recorded.has(row.slug)).map(row => row.slug));
+  const events: EventRow[] = rows.filter(row => row.type === 'event' && !heldElsewhere.has(row.slug)).map(row => ({ ...row, content_hash: hashOf.get(row.slug) ?? null }));
   const retired = await ledgerRetired(db, key.sourceId, events.filter(row => row.deleted).map(row => row.slug));
   const projections = await projectionRows(db, events.map(row => row.page_id));
   const out = new Map<string, ItemRow>();
   for (const row of events) {
     const fm = row.frontmatter ?? {};
-    const origin = String(fm.captured_via ?? '').startsWith('life-chronicle:') && (fm.event as { depth?: unknown } | undefined)?.depth === depth;
+    const eventDepth = (fm.event as { depth?: unknown } | undefined)?.depth;
+    const origin = String(fm.captured_via ?? '').startsWith('life-chronicle:')
+      && (eventDepth === depth
+        || (typeof eventDepth === 'string' && (recorded.has(row.slug) || ledgerSlugs.has(row.slug) || historySlugs.has(row.slug))));
     if (!origin) continue;
     if (row.deleted) {
       const stamp = fm.retired_by;
@@ -302,12 +343,14 @@ export const chronicleEventAdapter: GenerationAdapter<ChronicleGenerationContext
     const pin = await pinDepth(engine, snapshot);
     const size = pageBodyBytes(snapshot.page);
     const revoked = context?.decisionRequestId ? !await grantHolds(engine, context.decisionRequestId) : false;
+    if (context?.answerId && !await paidAnswerStored(engine, key.sourceId, context.answerId)) return { pin: `${depthInputPin(pin)}:purged`, size };
     return { pin: revoked ? `${depthInputPin(pin)}:grant_revoked` : depthInputPin(pin), size };
   },
   readItems: (engine, key, itemKeys, context) => readEventItems(engine, key, itemKeys, context),
   // An owned event already carries producer evidence (its content hash is on the chronicle ledger).
   legacyEvidence: async (_engine, _key, rows) => new Set(rows.map(row => row.key)),
   async publishItems(tx, key, items, context) {
+    if (context?.adopt && items.length) throw adoptionWrites();
     const depth = depthOf(key);
     const derivation = await deriveTrust(tx, [{ table: 'pages', sourceId: key.sourceId, slug: depth }], { channel: 'derive:chronicle' });
     const gateCfg = await derivedGateConfig(tx);
@@ -317,7 +360,6 @@ export const chronicleEventAdapter: GenerationAdapter<ChronicleGenerationContext
         const event = JSON.parse(item.content) as ChronicleEventContent;
         const existing = await tx.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [key.sourceId, item.key]);
         if (existing.length && !items0.has(item.key)) {
-          const { opError } = await import('../../ops/contract.ts');
           throw opError('revision_conflict', `chronicle_superseded: ${item.key} was edited or deleted by an operator; nothing from this generation is published.`,
             'Nothing to do: the next chronicle cycle judges the depth page again and leaves that event as the operator left it.');
         }
@@ -345,7 +387,7 @@ export const chronicleEventAdapter: GenerationAdapter<ChronicleGenerationContext
     const depth = await depthRow(tx, key.sourceId, depthOf(key));
     if (!depth?.live) return;
     for (const projection of (preimage.projection as Projection[] | undefined) ?? []) {
-      await tx.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id) VALUES ($1, $2::date, $3, $4, $5, $6)
+      await tx.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id) SELECT $1::int, $2::date, $3::text, $4::text, $5::text, $6::int WHERE ${notPurgedMirrorSql('$5::text', '(SELECT source_id FROM pages WHERE id=$1::int)')}
         ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL DO UPDATE SET summary=EXCLUDED.summary, detail=EXCLUDED.detail, page_id=EXCLUDED.page_id, source=EXCLUDED.source`,
       [depth.id, projection.date, `life-chronicle:event:${itemKey}`, projection.summary, projection.detail, pageId]);
     }

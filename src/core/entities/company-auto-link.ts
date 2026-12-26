@@ -42,9 +42,10 @@ export async function autoLinkCompanies(engine: BrainEngine, opts: { near?: Dupl
     opts.log?.('[dedupe] companies that share an id are linked by the host that holds the checkout of the decisions; skipped here');
     return none({ skipped_sweep: 'no_checkout' });
   }
-  const { result, kindOf, pages } = await findTypedDuplicateGroups(engine, { decided: decidedSets(read), kind: 'cross_source', ...(opts.near ? { near: opts.near } : {}) });
+  const decided = decidedSets(read);
+  const { result, kindOf, pages } = await findTypedDuplicateGroups(engine, { decided, kind: 'cross_source', ...(opts.near ? { near: opts.near } : {}) });
   const touched = opts.near ? new Set(opts.near.map(memberKey)) : null;
-  const inSame = new Set(read.decisions.filter(d => d.verdict === 'same').flatMap(d => d.members.map(memberKey)));
+  const inSame = new Set(decided.confirmed.flat().map(memberKey));
 
   const candidates = result.groups.filter(g => g.class === 'clean' && kindOf.get(g.id) === 'company')
     .map(g => g.members.map(m => pages.get(memberKey(m))!))

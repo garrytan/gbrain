@@ -50,7 +50,7 @@ export interface SyncResult {
   embedded: number;
   embedDeferralReason?: 'large_sync'; /** GST-3452: a partial connector run stopped at a provider usage or rate limit; beside a `reason` (writer_pending, timeout) its writes were still pending. */ stopped_on?: 'usage_limit';
   pagesAffected: string[]; /** #5867: a Google sweep's loops_extract enqueue (sweep plus managed catch-up). */ loops_enqueue?: { enqueued: number; deferred: number; skipped_reason: string | null };
-  /** count of parse failures (Bug 9) */ failedFiles?: number; /** a partial connector run's causes, one line each (Google sweeps) */ partial_causes?: string[];
+  /** count of parse failures (Bug 9) */ failedFiles?: number; /** a partial connector run's causes, one line each (Google sweeps) */ partial_causes?: string[]; /** #13269: Gmail messages this run cut to fit their thread page. */ messages_truncated?: number;
   /**
    * #3875: code breakdown of the blocking failures (set on
    * `blocked_by_failures` only). Lets printSyncResult (and --json consumers)
@@ -118,7 +118,7 @@ export interface SyncResult {
    * cron operators can disambiguate timeout vs pull-timeout in monitoring; connector item failures / early stop exit 1 (isFailedPartial).
    */
   filesImported?: number;
-  reason?: 'timeout' | 'pull_timeout' | 'pull_failed' | 'behind_other_host' | 'stall_timeout' | 'checkpoint_unavailable' | 'unreadable_paths' | 'writer_pending' | 'writer_yield' | 'connector_item_failures' | 'connector_partial' | 'drain_lease_held' | import('../core/persistence/sync-pass-row.ts').PassResultReason;
+  reason?: 'timeout' | 'pull_timeout' | 'pull_failed' | 'behind_other_host' | 'stall_timeout' | 'checkpoint_unavailable' | 'unreadable_paths' | 'rename_unclear' | 'writer_pending' | 'writer_yield' | 'connector_item_failures' | 'connector_partial' | 'drain_lease_held' | import('../core/persistence/sync-pass-row.ts').PassResultReason; pullFailed?: boolean;
   /** #6712 PR 4b: the live pass behind this result (`PassResultSummary`); `reconcile` is a remote caller's `reconcile_host_required` detail (design §5). */
   pass?: import('../core/persistence/sync-pass-row.ts').PassResultSummary;
   reconcile?: import('../core/persistence/sync-pass-apply.ts').RemoteReconcile;

@@ -319,9 +319,9 @@ describe('spliceCompiledBlock negatives (pre-landing review pins)', () => {
     const lines = first.split('\n');
     expect(lines.filter((l) => l === COMPILED_BLOCK_BEGIN)).toHaveLength(1);
     expect(lines.filter((l) => l === COMPILED_BLOCK_END)).toHaveLength(1);
-    // ...the poisoned text is still visible (leading space, not deleted)...
-    expect(first).toContain(` ${COMPILED_BLOCK_END}`);
-    expect(first).toContain(` ${COMPILED_BLOCK_BEGIN}`);
+    // ...the poisoned text is still visible (escaped, not deleted)...
+    expect(first).toContain(`&lt;${COMPILED_BLOCK_END.slice(1)}`);
+    expect(first).toContain(`&lt;${COMPILED_BLOCK_BEGIN.slice(1)}`);
     // ...and a SECOND splice over the written file succeeds (idempotent, no wedge).
     const second = spliceCompiledBlock(first, poisoned);
     expect(second).toBe(first);

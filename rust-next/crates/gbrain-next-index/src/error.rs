@@ -3,9 +3,7 @@
 
 use std::fmt;
 
-use gbrain_next_domain::{
-    AgentErrorMapping, ErrorClass, KernelError, SideEffects, inert_text, redact_secrets_and_urls,
-};
+use gbrain_next_domain::{AgentErrorMapping, ErrorClass, KernelError, SideEffects, inert_text};
 use gbrain_next_storage::StorageError;
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +14,7 @@ pub const DEFAULT_REBUILD_MAX_RETRIES: u8 = 5;
 /// Canonical degraded notice stamp for partial/rebuilding index states.
 pub const DEGRADED_INDEX_REBUILDING: &str = "[gbrain degraded: index_rebuilding]";
 pub(crate) fn sanitize(raw: &str) -> String {
-    inert_text(&redact_secrets_and_urls(raw))
+    inert_text(raw)
 }
 
 /// Structured machine-readable error envelope conforming to `AGENT_OPERATOR_v1`.
@@ -39,7 +37,7 @@ pub struct IndexErrorEnvelope {
     pub fix_next: String,
     /// Optional `[gbrain degraded: ...]` notice.
     pub degraded_notice: Option<String>,
-    /// Redacted, agent-marker-neutralized diagnostic message.
+    /// Agent-marker-neutralized diagnostic message.
     pub message: String,
 }
 
@@ -52,26 +50,26 @@ pub enum IndexError {
         retry_after_ms: u32,
         /// Maximum bounded retry count before escalating.
         max_retries: u8,
-        /// Redacted diagnostic reason for rebuild.
+        /// Diagnostic reason for rebuild.
         message: String,
     },
     /// Fatal unrecoverable index rebuild failure (non-retryable, `rust_index_corrupt`).
     Corrupt {
-        /// Redacted diagnostic message.
+        /// Diagnostic message.
         message: String,
     },
     /// Invalid caller query or option parameter (`invalid_params`, exit 2).
     InvalidArgument {
         /// Offending field name.
         field: String,
-        /// Redacted diagnostic message.
+        /// Diagnostic message.
         message: String,
     },
     /// Underlying `gbrain-next-storage` error.
     Storage(StorageError),
     /// Filesystem or index I/O failure (`database_error`).
     IoFailure {
-        /// Redacted diagnostic message.
+        /// Diagnostic message.
         message: String,
     },
     /// Compaction or rebuild was cancelled cooperatively on shutdown or inline deadline.

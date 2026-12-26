@@ -206,6 +206,36 @@
         },
         "composes": {
           "const": 1
+        },
+        "lesson_policy": {
+          "const": 1
+        },
+        "applicability": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "file",
+            "schema_version",
+            "sha256",
+            "size"
+          ],
+          "description": "The sidecar holding when each skill does not apply. An index built before it existed has none and is rebuilt.",
+          "properties": {
+            "file": {
+              "const": "skills-applicability.json"
+            },
+            "schema_version": {
+              "const": 1
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         }
       }
     },

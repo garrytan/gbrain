@@ -67,7 +67,7 @@ function correctionPrompt(prompt: string, formatFailure: string): string {
 
 /** Each judge call's requested output cap; `judgeCallCostUsd` prices the cap `chat()` actually sends. */
 export const JUDGE_MAX_TOKENS = 2000;
-/** Output cap for native Anthropic adaptive-only judges (Opus 5.5, Fable 5.x); mirrors grade-takes.ts. */
+/** Output cap for native Anthropic adaptive-only judges (Opus 5.5, Opus and Sonnet 5.6, Fable 5.x); mirrors grade-takes.ts. */
 export const JUDGE_ADAPTIVE_MAX_TOKENS = 4096;
 /** Assumed judge prompt size for the pre-call projection (real usage is counted after each call). */
 const PROJECTED_INPUT_TOKENS = 5000;

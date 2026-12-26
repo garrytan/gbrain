@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { join } from 'node:path';
+import { registerSignalOwner } from '../core/process-cleanup.ts';
 import {
   computeRelayReleaseSha,
   resolveRelayDeploymentConfig,
@@ -187,12 +188,15 @@ Key flags:
                    [--release-sha <sha>] [--db-path <file>] [--resolved-path <file>] --json\n`);
 }
 
-function waitForShutdownSignal(onShutdown: () => Promise<void>): Promise<void> {
+/** `ordered`: SIGTERM and SIGHUP wait for `onShutdown` instead of the generic exit, which would leave a running hand-off unrecorded. */
+function waitForShutdownSignal(onShutdown: () => Promise<void>, opts: { ordered?: boolean } = {}): Promise<void> {
   return new Promise<void>((resolve) => {
     let stopping = false;
+    const releaseOwner = opts.ordered ? registerSignalOwner('relay listen', () => handler(), ['SIGTERM', 'SIGHUP']) : null;
     const handler = (): void => {
       if (stopping) return;
       stopping = true;
+      releaseOwner?.();
       process.off('SIGINT', handler);
       process.off('SIGTERM', handler);
       void onShutdown().finally(resolve);
@@ -420,6 +424,7 @@ async function runListen(args: string[]): Promise<void> {
     try {
       await listener.register();
       const tick = await listener.runOnce();
+      await listener.settleHandoffs();
       await emitOutput(
         jsonMode,
         { harness, endpoint_id: listener.endpointId, ...tick },
@@ -444,7 +449,7 @@ async function runListen(args: string[]): Promise<void> {
     waitForShutdownSignal(async () => {
       await listener.stop();
       directStore?.close();
-    }),
+    }, { ordered: true }),
   ]);
   await listener.stop();
   directStore?.close();

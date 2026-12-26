@@ -14,14 +14,14 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createDegradedEngine, DegradedRecoveredRetryError } from '../src/core/degraded-engine.ts';
-import { DEGRADED_LAST_ERROR, DEGRADED_ON_RECOVER, DEGRADED_STATE } from '../src/core/degraded-marker.ts';
+import { DEGRADED_LAST_ERROR, DEGRADED_ON_RECOVER, DEGRADED_REOPEN, DEGRADED_STATE } from '../src/core/degraded-marker.ts';
 import { tryAcquireDbLock } from '../src/core/db-lock.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
-const STAND_IN_KEYS = new Set<PropertyKey>([DEGRADED_STATE, DEGRADED_ON_RECOVER, DEGRADED_LAST_ERROR]);
+const STAND_IN_KEYS = new Set<PropertyKey>([DEGRADED_STATE, DEGRADED_ON_RECOVER, DEGRADED_LAST_ERROR, DEGRADED_REOPEN]);
 const LOCK_ID = 'gbrain-sync';
 
 function reachableKeys(engine: object): PropertyKey[] {

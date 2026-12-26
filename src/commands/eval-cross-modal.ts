@@ -26,7 +26,7 @@ import { configureGateway, discoverBeforeOpenAICall, getChatFallbackChain, getCh
 import { getGatewayModelSource } from '../core/ai/gateway-model-sources.ts';
 import { latestOpenAIFrontierAstra } from '../core/ai/openai-latest.ts';
 import { getRecipe } from '../core/ai/recipes/index.ts';
-import { PROVIDER_TIER_DEFAULTS } from '../core/model-config.ts';
+import { chatKeyStopped, PROVIDER_TIER_DEFAULTS } from '../core/model-config.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 import { runWithLimit } from '../core/worker-pool.ts';
 import { resolveCycleDefault, cycleDefaultSuffix } from '../core/eval/cycle-default.ts';
@@ -415,7 +415,7 @@ export function substituteUnavailableDefaultSlots(
   };
 
   return slots.map(s => {
-    if (explicit[s.id] || isAvailable('chat', s.model)) return s;
+    if (explicit[s.id] || isAvailable('chat', s.model) || chatKeyStopped(s.model)) return s;
     const chosen = pickSubstitute();
     usedModelKeys.add(canonicalModelKey(chosen.model));
     const chosenProvider = providerFamily(chosen.model);

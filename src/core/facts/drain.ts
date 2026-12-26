@@ -23,11 +23,12 @@
  * to stderr only (stdio serve speaks JSON-RPC on stdout).
  */
 import { randomUUID } from 'node:crypto';
+import { SPEND_HOOK_RETRY_MS, withSpendRun } from '../spend-hook/setting.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import type { MinionJob } from '../minions/types.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { FACTS_DRAIN_KEYS, parseFactsDrainKey, type FactsDrainKey } from './drain-config.ts';
+import { OwnerShutdown } from '../abort-signals.ts';
 export { FACTS_DRAIN_KEYS, validateFactsDrainConfigValue, type FactsDrainKey } from './drain-config.ts';
 
 
@@ -369,24 +370,11 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     const queue = new MinionQueue(engine);
     await queue.promoteDelayed();
     await queue.handleStalled();
-    const { rethrowCapabilityRefusal } = await import('../engine-capability-refusal.ts');
     const { reconcileDueFactsPages } = await import('./durable-coverage.ts');
-    let reconcileError: string | null = null;
-    await reconcileDueFactsPages(engine, { limit: settings.maxJobs }).catch((e: unknown) => {
-      rethrowCapabilityRefusal(e);
-      reconcileError = e instanceof Error ? e.message : String(e);
-      log(`[gbrain notice facts_drain] Durable facts coverage reconcile error: ${reconcileError}`);
-    });
+    await reconcileDueFactsPages(engine, { limit: settings.maxJobs }).catch(() => undefined);
     const backlog = await factsDrainBacklog(engine);
     result.backlog_before = backlog.waiting;
-    if (backlog.waiting === 0) {
-      result.backlog_after = 0;
-      if (reconcileError) {
-        state = await readFactsDrainState(engine);
-        return defer('error', 'reconcile_failed', `Durable facts coverage reconcile failed (${reconcileError}); run gbrain doctor --only facts_extraction_health.`);
-      }
-      return finish('idle');
-    }
+    if (backlog.waiting === 0) { result.backlog_after = 0; return finish('idle'); }
 
     const { refreshGatewayEnvFromFilePlane, reconfigureGatewayWithEngine, withBudgetTracker } = await import('../ai/gateway.ts');
     refreshGatewayEnvFromFilePlane();
@@ -454,11 +442,13 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     const { buildJobContext } = await import('../minions/job-context.ts');
     const { authorizeJobExecution, withSubmissionAuthority } = await import('../minions/submission-authority.ts');
     const { withChatPhase } = await import('../ai/chat-usage.ts');
+    const { jobSpendRun } = await import('../minions/spend-hook-pause.ts');
     const { calculateBackoff } = await import('../minions/backoff.ts');
     const { defaultLockDurationMsFor } = await import('../minions/handler-timeouts.ts');
     const handler = withFactsAbsorbHaltCooldown(makeFactsAbsorbHandler(engine));
     const lockMs = defaultLockDurationMsFor(FACTS_DRAIN_JOB) ?? 120_000;
     const deadline = startedAt.getTime() + (opts.wallClockMs ?? FACTS_DRAIN_WALL_MS);
+    const drainRunId = `drain:${randomUUID()}`;
     let outcome: FactsDrainOutcome = 'drained';
     let stopReason: { reason: string; message: string; fix?: Action } | null = null;
 
@@ -484,6 +474,12 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
       const lockToken = randomUUID();
       const job: MinionJob | null = await queue.claim(lockToken, lockMs, FACTS_DRAIN_QUEUE, [FACTS_DRAIN_JOB]);
       if (!job) { outcome = 'drained'; break; }
+      if (opts.signal?.aborted) {
+        await queue.deferJob(job.id, lockToken, 'deferred (shutdown): the owning process stopped before the job started', 0);
+        result.deferred++;
+        outcome = 'aborted';
+        break;
+      }
 
       const abort = new AbortController();
       const onShutdown = () => { if (!abort.signal.aborted) abort.abort(new Error('shutdown')); };
@@ -500,8 +496,9 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
       let thrown: unknown = null;
       try {
         const authority = await authorizeJobExecution(engine, job);
-        const ctx = buildJobContext(engine, queue, job, lockToken, abort.signal, opts.signal ?? abort.signal);
-        value = await withBudgetTracker(tracker, () => withSubmissionAuthority(authority, () => withChatPhase(`job:${job.name}`, () => handler(ctx)), abort.signal));
+        const ctx = buildJobContext(engine, queue, job, lockToken, abort.signal, opts.signal ?? new AbortController().signal);
+        ctx.workerStopping = () => opts.signal?.reason instanceof OwnerShutdown;
+        value = await withBudgetTracker(tracker, () => withSubmissionAuthority(authority, () => withSpendRun({ ...jobSpendRun(engine, job), id: drainRunId }, () => withChatPhase(`job:${job.name}`, () => handler(ctx))), abort.signal));
       } catch (e) {
         thrown = e ?? new Error('facts-absorb failed');
       } finally {
@@ -528,7 +525,7 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
         outcome = 'provider_halted';
         stopReason = { reason: 'provider_halted', message: `The chat provider for ${model} is refusing calls (${thrown.message}); queued pages wait for its cooldown.` };
       } else if (budgetErr) {
-        await queue.deferJob(job.id, lockToken, `deferred (${budgetErr.reason === 'no_pricing' ? 'no_pricing' : 'budget_exhausted'}): ${budgetErr.message}`, 0);
+        await queue.deferJob(job.id, lockToken, `deferred (${budgetErr.reason === 'no_pricing' ? 'no_pricing' : 'budget_exhausted'}): ${budgetErr.message}`, budgetErr.reason === 'hook' ? SPEND_HOOK_RETRY_MS : 0);
         result.deferred++;
         outcome = budgetErr.reason === 'no_pricing' ? 'no_pricing' : capIsDaily ? 'daily_budget_exhausted' : 'budget_exhausted';
         stopReason = { reason: outcome, message: budgetErr.message, ...(budgetErr.fix ? { fix: budgetErr.fix } : {}) };
@@ -564,7 +561,6 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     await save();
     return result;
   } catch (e) {
-    rethrowCapabilityRefusal(e);
     const message = e instanceof Error ? e.message : String(e);
     state ??= await readFactsDrainState(engine).catch(() => ({ version: 1 as const, runs: [] }));
     return defer('error', 'drain_error', `Automatic fact extraction failed before finishing its run: ${message}. Queued pages stay queued.`,
@@ -603,7 +599,7 @@ export async function readFactsDrainStatus(engine: BrainEngine, now = Date.now()
   const lastText = last ? `last run ${last.finished_at ?? last.started_at} by ${last.owner}: ${last.outcome}, ${last.completed} extracted, ${fmtUsd(last.spent_usd)}` : 'no run recorded yet';
   if (!settings.enabled) {
     return { ...base, health: 'disabled', message: `Facts extraction is off (facts.extraction_enabled false); ${queued} facts-absorb job(s) are queued and are skipped when they run.`,
-      fix: { argv: ['gbrain', 'config', 'set', 'facts.extraction_enabled', 'true'], consent: ['paid', 'egress'], actor: 'agent', requires_exclusive: false,
+      fix: { argv: ['gbrain', 'config', 'set', 'facts.extraction_enabled', 'true'], consent: ['paid'], actor: 'agent', requires_exclusive: false,
         why: 'Turns automatic fact extraction back on: one paid chat call per eligible page write, bounded per run and per day.' } };
   }
   if (queued === 0) return { ...base, health: 'idle', message: `No facts-absorb jobs are queued (${lastText}).` };

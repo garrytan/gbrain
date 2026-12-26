@@ -9,18 +9,20 @@ on:
       # smoke: the Linux x64 glibc cell on the primary Bun version (other PRs).
       # scripts/ci-native-scope.sh classifies pull requests.
       # Named exception (docs/TESTING.md#event-parity): every `inputs.scope`
-      # condition below (the openclaw/musl/Windows `if`s and the cross-target
+      # condition below (the openclaw/musl `if`s and the cross-target
       # excludes) narrows pull requests and merge-queue runs only;
       # every push to master and the nightly Test schedule run scope=full.
       scope:
         type: string
         default: full
-      # The darwin-arm64 and darwin-x64 cells (docs/ci-event-parity.md#macos-runners), which wait on GitHub's
-      # scarce macOS runners. test.yml `changes` (scripts/ci-macos-scope.sh) picks it:
-      # run: the darwin cells run as the scope and event allow (a pull request never runs them).
-      # skip: a full-ci dispatch whose diff cannot change macOS behavior runs every other cell.
-      # only: a master push that reuses a full run whose macOS cells did not all pass runs the darwin cells alone.
+      # run: the darwin-arm64 and darwin-x64 cells run (docs/ci-event-parity.md#macos-runners): every night, and on a
+      # full-ci dispatch that test.yml's macos-scope job selects. skip: they don't.
       darwin:
+        type: string
+        default: run
+      # skip: a full-ci dispatch whose diff cannot change platform behavior (test.yml's macos-scope job,
+      # scripts/ci-macos-scope.sh) runs without win32-arm64 and without the Windows ACL probe.
+      windows:
         type: string
         default: run
 
@@ -31,7 +33,7 @@ jobs:
   openclaw:
     name: OpenClaw 2026.9.4 native context-engine startup
     # Named exception: PR scope reduction, covered by scope=full runs (docs/TESTING.md#event-parity).
-    if: ${{ inputs.scope != 'smoke' && inputs.darwin != 'only' }}
+    if: ${{ inputs.scope != 'smoke' }}
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 10
     # Advisory (GST-3494, #6143): the startup cell flaps, so it runs and reports but its failure fails neither
@@ -80,10 +82,13 @@ jobs:
   native:
     name: ${{ matrix.target }} / Bun ${{ matrix.bun }}
     runs-on: ${{ fromJSON('{"linux-x64-glibc":"ubicloud-standard-4-ubuntu-2404","linux-arm64-glibc":"ubicloud-standard-4-arm-ubuntu-2404","darwin-arm64":"macos-26","darwin-x64":"macos-26-intel","win32-x64":"windows-2022","win32-arm64":"windows-11-arm"}')[matrix.target] }}
-    timeout-minutes: 15
-    # Advisory on macOS (GST-3494): a darwin cell runs and reports, but its failure fails neither native-locks nor
-    # full-suite, because the darwin-x64 runner wedges and macOS slots queue (docs/ci-event-parity.md#advisory-native-cells).
-    continue-on-error: ${{ startsWith(matrix.target, 'darwin-') }}
+    # The Windows cells also run the two backup probes below: 11 minutes of step bounds, plus 4 for runner setup, which
+    # GitHub counts against the job (one windows-11-arm job spent 218 s there).
+    timeout-minutes: ${{ startsWith(matrix.target, 'win32-') && 30 || 15 }}
+    # Advisory on macOS outside the nightly (GST-3494): a darwin cell's failure fails neither native-locks nor full-suite,
+    # because the darwin-x64 runner wedges and macOS slots queue (docs/ci-event-parity.md#advisory-native-cells). On the
+    # nightly, the run that covers macOS, it counts, and nightly-watch.yml opens an issue.
+    continue-on-error: ${{ startsWith(matrix.target, 'darwin-') && github.event_name != 'schedule' }}
     # statuses: the darwin-x64 heartbeat below (one commit status context per cell, diag/native-heartbeat/<target>/<bun>).
     permissions:
       contents: read
@@ -96,12 +101,13 @@ jobs:
         # Pull requests: primary Bun on every target but macOS (native paths
         # changed) or the Linux x64 glibc smoke cell. Runners map from the target above.
         # Named exception: PR scope reduction, covered by scope=full runs (docs/TESTING.md#event-parity);
-        # a pull request runs no darwin cell (docs/ci-event-parity.md#macos-runners).
-        # A full-ci dispatch whose diff cannot change macOS behavior (darwin: skip) runs no darwin cell either; a
-        # reusing master push whose source run's macOS cells did not all pass (darwin: only) runs the darwin cells alone.
-        exclude: ${{ fromJSON(inputs.darwin == 'only' && '[{"target":"linux-x64-glibc"},{"target":"linux-arm64-glibc"},{"target":"win32-x64"},{"target":"win32-arm64"}]' || inputs.scope == 'smoke' && '[{"target":"linux-arm64-glibc"},{"target":"darwin-arm64"},{"target":"darwin-x64"},{"target":"win32-x64"},{"target":"win32-arm64"}]' || (github.event_name == 'pull_request' || inputs.darwin == 'skip') && '[{"target":"darwin-arm64"},{"target":"darwin-x64"}]' || '[]') }}
+        # the darwin cells run where `darwin` says so (docs/ci-event-parity.md#macos-runners). A full-ci dispatch whose diff
+        # cannot change native, lock or platform behavior (windows: skip) runs no win32-arm64 cell, whose lock tests
+        # win32-x64 also runs.
+        exclude: ${{ fromJSON(inputs.scope == 'smoke' && '[{"target":"linux-arm64-glibc"},{"target":"darwin-arm64"},{"target":"darwin-x64"},{"target":"win32-x64"},{"target":"win32-arm64"}]' || inputs.darwin == 'skip' && inputs.windows == 'skip' && '[{"target":"darwin-arm64"},{"target":"darwin-x64"},{"target":"win32-arm64"}]' || inputs.darwin == 'skip' && '[{"target":"darwin-arm64"},{"target":"darwin-x64"}]' || inputs.windows == 'skip' && '[{"target":"win32-arm64"}]' || '[]') }}
     steps:
-      # The data-safety step stops its suites before this job's timeout: a timeout cancel keeps no log.
+      # The data-safety step stops its suites before this job's timeout (on Windows, before the probes' share of it): a
+      # timeout cancel keeps no log.
       - name: Record the job deadline
         shell: bash
         run: echo "GBRAIN_JOB_DEADLINE=$(( $(date +%s) + 15 * 60 ))" >> "$GITHUB_ENV"
@@ -141,7 +147,8 @@ jobs:
         with:
           bun-version: ${{ matrix.bun }}
           no-cache: true
-      - name: Install dependencies (bounded, retried once)
+      - id: install
+        name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
       # The pinned Zig archive, cached per runner OS/arch (setup-toolchain.ts re-verifies its sha256).
@@ -225,11 +232,35 @@ jobs:
           bounded test/export-publication-native.test.ts || status=1
           bounded test/native-export-publication.test.ts || status=1
           exit "$status"
+      # Two Windows probes, in this job because GitHub's Windows runners are scarce. The console probe compares PowerShell
+      # itself, so only the nightly runs it; the ACL probe runs on every full event unless `windows` is skip. Each runs after a failure above, so one
+      # broken contract never hides another; its own bound names a stalled probe (p99.9 43 s and 97 s, 2026-10).
+      - name: Compare native hidden-window launch behavior
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && startsWith(matrix.target, 'win32-') && github.event_name == 'schedule' }}
+        timeout-minutes: 4
+        shell: bash
+        env:
+          GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1'
+          GBRAIN_TEST_BACKUP_CONSOLE_PROBE: '1'
+        run: |
+          bun --no-env-file test --timeout=180000 --test-name-pattern '^private ACL setup compares hidden and visible PowerShell windows$' test/backup-portability-native.serial.test.ts 2>&1 | tee "$RUNNER_TEMP/backup-console.log"
+          grep -Fq 'Windows backup console controls:' "$RUNNER_TEMP/backup-console.log"
+      - name: Compare cmdlet and direct dotnet ACL programs
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && startsWith(matrix.target, 'win32-') && inputs.windows != 'skip' && github.event_name != 'pull_request' }}
+        timeout-minutes: 7
+        shell: bash
+        env:
+          GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1'
+          GBRAIN_TEST_BACKUP_DOTNET_PROBE: '1'
+        run: |
+          bun --no-env-file test --timeout=180000 --test-name-pattern '^private (directory|file) ACL setup compares cmdlet and direct dotnet calls$' test/backup-portability-native.serial.test.ts 2>&1 | tee "$RUNNER_TEMP/backup-dotnet.log"
+          grep -Fq 'Windows backup dotnet controls: {"kind":"directory",' "$RUNNER_TEMP/backup-dotnet.log"
+          grep -Fq 'Windows backup dotnet controls: {"kind":"file",' "$RUNNER_TEMP/backup-dotnet.log"
       - name: Build the published CLI platforms and verify persistent writes
         if: matrix.target == 'linux-x64-glibc' || matrix.target == 'darwin-arm64'
         timeout-minutes: 8
         run: |
-          bun build --compile --no-compile-autoload-bunfig --outfile bin/gbrain-native-validation src/cli.ts
+          bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile bin/gbrain-native-validation src/cli.ts
           if [ "${{ runner.os }}" = "macOS" ] && [ "${{ matrix.bun }}" = "1.4.4" ]; then
             codesign --verify --strict --verbose=2 bin/gbrain-native-validation
           fi
@@ -291,103 +322,10 @@ jobs:
           GBRAIN_HEARTBEAT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: bun scripts/native/heartbeat-finalize.ts
 
-  windows-backup-console:
-    name: Windows PowerShell console probe / ${{ matrix.runner }} / Bun ${{ matrix.bun }}
-    # Named exception: PR scope reduction, covered by scope=full runs (docs/TESTING.md#event-parity).
-    if: ${{ inputs.scope != 'smoke' && inputs.darwin != 'only' }}
-    runs-on: ${{ matrix.runner }}
-    # Every step carries its own bound (p99.9 over 541 windows-11-arm jobs: checkout 45 s, setup-bun 21 s,
-    # install 59 s, verify 2 s, probe 43 s), so a stalled step fails by name. The job limit is those bounds plus
-    # 5 minutes for runner setup, which GitHub counts against the job ("Set up job" p95 2 s, p99.9 16 s; one ARM
-    # job spent 218 s there and the old 5-minute limit cancelled its passed probe), plus 2 minutes for the second
-    # setup-bun attempt.
-    timeout-minutes: 24
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [windows-2022, windows-11-arm]
-        bun: ['1.4.4']
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        timeout-minutes: 2
-      # As in the native cells: a failed first attempt downloads once more with the cache off.
-      - id: setup-bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          bun-version: ${{ matrix.bun }}
-      - name: Set up Bun again without the cache after a failed first attempt
-        if: steps.setup-bun.outcome == 'failure'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        timeout-minutes: 2
-        with:
-          bun-version: ${{ matrix.bun }}
-          no-cache: true
-      - name: Install dependencies (bounded, retried once)
-        timeout-minutes: 8
-        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - run: bun scripts/native/verify.ts
-        timeout-minutes: 1
-      - name: Compare native hidden-window launch behavior
-        timeout-minutes: 4
-        shell: bash
-        env:
-          GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1'
-          GBRAIN_TEST_BACKUP_CONSOLE_PROBE: '1'
-        run: |
-          bun --no-env-file test --timeout=180000 --test-name-pattern '^private ACL setup compares hidden and visible PowerShell windows$' test/backup-portability-native.serial.test.ts 2>&1 | tee "$RUNNER_TEMP/backup-console.log"
-          grep -Fq 'Windows backup console controls:' "$RUNNER_TEMP/backup-console.log"
-
-  windows-backup-dotnet:
-    name: Windows ACL API probe / ${{ matrix.runner }} / Bun ${{ matrix.bun }}
-    # Named exception: PR scope reduction, covered by scope=full runs (docs/TESTING.md#event-parity).
-    if: ${{ inputs.scope != 'smoke' && inputs.darwin != 'only' }}
-    runs-on: ${{ matrix.runner }}
-    # As above (probe p99.9 97 s over 267 windows-11-arm jobs; two tests at 180 s each): step bounds plus 5 minutes of setup.
-    timeout-minutes: 27
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [windows-2022, windows-11-arm]
-        bun: ['1.4.4']
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        timeout-minutes: 2
-      # As in the native cells: a failed first attempt downloads once more with the cache off.
-      - id: setup-bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          bun-version: ${{ matrix.bun }}
-      - name: Set up Bun again without the cache after a failed first attempt
-        if: steps.setup-bun.outcome == 'failure'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        timeout-minutes: 2
-        with:
-          bun-version: ${{ matrix.bun }}
-          no-cache: true
-      - name: Install dependencies (bounded, retried once)
-        timeout-minutes: 8
-        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - run: bun scripts/native/verify.ts
-        timeout-minutes: 1
-      - name: Compare cmdlet and direct dotnet ACL programs
-        timeout-minutes: 7
-        shell: bash
-        env:
-          GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1'
-          GBRAIN_TEST_BACKUP_DOTNET_PROBE: '1'
-        run: |
-          bun --no-env-file test --timeout=180000 --test-name-pattern '^private (directory|file) ACL setup compares cmdlet and direct dotnet calls$' test/backup-portability-native.serial.test.ts 2>&1 | tee "$RUNNER_TEMP/backup-dotnet.log"
-          grep -Fq 'Windows backup dotnet controls: {"kind":"directory",' "$RUNNER_TEMP/backup-dotnet.log"
-          grep -Fq 'Windows backup dotnet controls: {"kind":"file",' "$RUNNER_TEMP/backup-dotnet.log"
-
   musl:
     name: ${{ matrix.target }} / Bun ${{ matrix.bun }}
     # Named exception: PR scope reduction, covered by scope=full runs (docs/TESTING.md#event-parity).
-    if: ${{ inputs.scope != 'smoke' && inputs.darwin != 'only' }}
+    if: ${{ inputs.scope != 'smoke' }}
     runs-on: ${{ fromJSON('{"linux-x64-musl":"ubicloud-standard-4-ubuntu-2404","linux-arm64-musl":"ubicloud-standard-4-arm-ubuntu-2404"}')[matrix.target] }}
     timeout-minutes: 15
     strategy:

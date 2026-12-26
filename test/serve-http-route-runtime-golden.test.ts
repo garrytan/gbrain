@@ -155,6 +155,7 @@ const normalizer = defineNormalizer('serve-http-routes-runtime-v1', (capture: Ru
 // objects keep their identity through `#<ordinal>` (checked separately below).
 const AST_TO_RUNTIME: Array<[RegExp, string]> = [
   [/^cookieParser\(\)$/, 'cookieParser'],
+  [/^adminSessions\.readOwnCookie$/, 'readOwnCookie'],
   [/^express\.json\(\)$/, 'jsonParser'],
   [/^express\.urlencoded\(/, 'urlencodedParser'],
   [/^express\.raw\(/, 'rawParser'],
@@ -169,7 +170,7 @@ const AST_TO_RUNTIME: Array<[RegExp, string]> = [
   [/^authRouter$/, 'router'],
   [/^mcpForegroundMiddleware$/, 'mcpForegroundMiddleware'],
   [/^bearerOrScoped$/, 'bearerOrScoped'],
-  [/^(<inline>|ipLimit|tokenLimit|scopedPreAuth|mountOAuthCorsGate\(.*|metricsTrackingMiddleware\(.*|withBearerScopeHint\(.*|requireBearerAuth\(.*)$/, '<anonymous>'],
+  [/^(<inline>|ipLimit|tokenLimit|scopedPreAuth|answer\(.*|mountOAuthCorsGate\(.*|metricsTrackingMiddleware\(.*|withBearerScopeHint\(.*|requireBearerAuth\(.*)$/, '<anonymous>'],
 ];
 
 function runtimeBase(astIdentity: string): string {

@@ -28,6 +28,7 @@ import { serializeMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { isStrictIsoDateTime } from '../utils.ts';
 import { slugifySegment } from '../sync.ts';
+import { portableSegment } from '../portable-slug.ts';
 import { isAgentVerb } from '../agent-verbs.ts';
 import {
   accountNumberFields, cadenceDays, capText, dateOfDay, dayNumber, GIFT_STATES, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_SCHEMA, HOUSEHOLD_TYPE,
@@ -514,7 +515,8 @@ const household_add: Operation = {
     const subjectClasses: SubjectClass[] = role ? about.map(() => (role === 'child' ? 'child' : 'not_child')) : stored;
     if (role === 'child' && stored.includes('not_child')) fm.audience = 'adults';
     const decision = placeRecord({ kind, school: p.school === true, subjects: subjectClasses, requested: fm.audience, team });
-    const tail = slugifySegment(String(p.slug ?? title)).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'record';
+    // The letters of every script stay (#3417): cut down to a-z, all titles in another alphabet would share the name `record`.
+    const tail = portableSegment(slugifySegment(String(p.slug ?? title).replace(/[._]+/g, '-')), true) || 'record';
     const slug = `${decision.folder}${tail}`;
     const existing = await ctx.engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
     const requestId = parseWriteRequestId(p.request_id);

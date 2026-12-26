@@ -232,7 +232,7 @@ for (const backend of testBackends()) {
       const slug = fresh('privacy');
       await put(slug, 'World edition one.', ["valid_from: '2026-01-01'"]);
       await put(slug, 'Private edition.', ["valid_from: '2026-06-01'", 'visibility: private'], 'reason-r2-private-time');
-      await put(slug, 'World edition two.', ["valid_from: '2026-09-01'"], 'reason-r3-back-to-world');
+      await put(slug, 'World edition two.', ["valid_from: '2026-09-01'", 'visibility: world'], 'reason-r3-back-to-world');
       const hidden = await refusal(read(slug, '2026-07-01', true));
       expect(hidden?.code).toBe('page_not_found');
       const local = await read(slug, '2026-07-01');
@@ -251,7 +251,7 @@ for (const backend of testBackends()) {
     test('a remote as_of read never shows the reason recorded on a hidden earlier edition', async () => {
       const slug = fresh('hidden-reason');
       await put(slug, 'Private January edition.', ["valid_from: '2026-01-01'", 'visibility: private']);
-      await put(slug, 'Public June edition.', ["valid_from: '2026-06-01'"], 'reason-june-made-public');
+      await put(slug, 'Public June edition.', ["valid_from: '2026-06-01'", 'visibility: world'], 'reason-june-made-public');
       expect(await call('get_versions', { slug }, true)).toEqual([]);
       const remote = await read(slug, '2026-07-01', true);
       expect(remote.compiled_truth).toContain('Public June edition.');

@@ -37,9 +37,8 @@
  * A codex-FREE companion describe pins the rendered protocol content itself:
  * AGENTS.md routes session start through HEARTBEAT.md's due-job list, whose
  * ambient-delta row names context-pack (session start) + delta (heartbeat).
- * That block ALWAYS runs — template-source/docs pins live in
- * test/ambient-recall-templates.test.ts; this file owns the WORKSPACE-RENDERED
- * artifacts the codex door actually reads.
+ * That block ALWAYS runs; it reads the WORKSPACE-RENDERED artifacts the codex
+ * door actually reads.
  *
  * EVERYTHING is hermetic (temp HOME / CODEX_HOME / GBRAIN_HOME per test) and the
  * live-codex describe self-SKIPS via describe.skipIf when the codex binary or
@@ -206,8 +205,7 @@ async function interviewAndRender(ws: string): Promise<void> {
 // the rendered pull protocol. Pin the WORKSPACE-RENDERED chain the codex door
 // reads: AGENTS.md's session startup routes through HEARTBEAT.md's due-job
 // list, and the rendered ambient-delta row binds both boundary verbs to their
-// boundaries. (Template-SOURCE + docs pins are owned by
-// test/ambient-recall-templates.test.ts — deliberately not repeated here.)
+// boundaries.
 describe('bootstrap rendered protocol — ambient boundaries (always runs)', () => {
   test('rendered AGENTS.md + HEARTBEAT.md name context-pack (session start) and delta (heartbeat)', async () => {
     const gbHome = mkdtempSync(join(tmpdir(), 'gb-rc-render-home-'));

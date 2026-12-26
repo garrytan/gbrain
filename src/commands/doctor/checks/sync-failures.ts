@@ -24,7 +24,7 @@ export async function checkSyncFailures(engine: BrainEngine | null, opts: { sour
   if (!upstream.length) return check;
   const local = opts.remote === false;
   const note = local ? upstream.map(report => `${report.message} Next${report.fix.ask_user ? ' (ask the user first)' : ''}: ${report.fix.argv!.join(' ')}.`).join(' ')
-    : `${upstream.length} source(s) cannot pull because the checkout and its upstream diverged (${[...new Set(upstream.map(report => report.code))].join(', ')}); local HEAD keeps syncing. Ask the host operator to run gbrain doctor --only sync_failures.`;
+    : `${upstream.length} source(s) cannot pull: the checkout and its upstream diverged, or a local file is in the way (${[...new Set(upstream.map(report => report.code))].join(', ')}); local HEAD keeps syncing. Ask the host operator to run gbrain doctor --only sync_failures.`;
   return { ...check, name: 'sync_failures', status: check?.status === 'fail' ? 'fail' : 'warn', message: check && check.status !== 'ok' ? `${check.message} ${note}` : note,
     ...(local ? { details: { ...check?.details, upstream } } : {}),
     ...(check?.fix ? {} : local ? { fix: upstream[0]!.fix } : { fix_unavailable_reason: 'operator_judgement' as const }) };

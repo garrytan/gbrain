@@ -12,6 +12,7 @@
  * (`not_applicable`); a checkout or Git history that cannot be read is the unknown convention (`warn`, `health: unknown`).
  */
 import type { Check } from '../../doctor.ts';
+import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { agentFix, checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { DOCTOR_PATH_LIMIT, PURGED_NOTE, scanUncommittedDeletions, type UncommittedDeletionScan } from '../../../core/uncommitted-deletions.ts';
@@ -34,15 +35,18 @@ async function runUncommittedSyncDeletions(ctx: DoctorContext): Promise<Check[]>
     const bySync = scans.flatMap(scan => scan.pages.filter(page => page.deleted_by === 'sync'));
     const byOther = scans.flatMap(scan => scan.pages.filter(page => page.deleted_by !== 'sync'));
     const unknown = scans.filter(scan => scan.status === 'unknown' || scan.unknown > 0);
-    const truncated = scans.some(scan => scan.truncated);
+    const remaining = scans.filter(scan => scan.truncated && scan.status !== 'not_applicable');
+    const truncated = remaining.length > 0;
     const details = { count: bySync.length, other_writer_count: byOther.length, truncated, exact: !truncated && !unknown.length, purged: PURGED_NOTE, docs: DOCS,
       by_source: scans.map(scan => ({ source_id: scan.source_id, status: scan.status, ...(scan.reason ? { reason: scan.reason } : {}), sync_deleted: scan.pages.filter(page => page.deleted_by === 'sync').length,
         other_writer: scan.pages.filter(page => page.deleted_by !== 'sync').length, tombstones: scan.tombstones, checked: scan.checked, unknown: scan.unknown, truncated: scan.truncated,
         ...(scan.next_after !== undefined ? { next_after: scan.next_after } : {}) })),
       samples: bySync.slice(0, SAMPLE_LIMIT).map(({ source_id, slug, source_path, deleted_at, evidence }) => ({ source_id, slug, source_path, deleted_at, evidence })) };
     const otherNote = byOther.length ? ` ${byOther.length} more soft-deleted page(s) with an uncommitted file were deleted by another writer, not by a sync (the preview lists them; --include-ambiguous restores them).` : '';
-    const continueNote = truncated ? ` This check is bounded (${DOCTOR_PATH_LIMIT} tombstones per run); preview past it with `
-      + `${scans.filter(scan => scan.truncated).map(scan => `gbrain repair uncommitted-deletions --source ${scan.source_id}${scan.next_after !== undefined ? ` --after ${scan.next_after}` : ''}`).join('; ')}.` : '';
+    const previews = remaining.filter(scan => scan.status === 'known' && !scan.unknown).map(scan =>
+      ['gbrain', 'repair', 'uncommitted-deletions', '--source', scan.source_id, ...(scan.next_after === undefined ? [] : ['--after', String(scan.next_after)])]);
+    const continueNote = previews.length ? ` This check is bounded (${DOCTOR_PATH_LIMIT} tombstones per run); preview past it with `
+      + `${previews.map(argv => argv.join(' ')).join('; ')}.` : '';
     if (bySync.length) {
       const sources = [...new Set(bySync.map(page => page.source_id))];
       checks.push({ name: 'uncommitted_sync_deletions', status: 'warn', details: { ...details, ...(unknown.length ? { health: 'unknown' } : {}) },
@@ -56,7 +60,7 @@ async function runUncommittedSyncDeletions(ctx: DoctorContext): Promise<Check[]>
     }
     if (unknown.length) {
       checks.push({ name: 'uncommitted_sync_deletions', status: 'warn', details: { ...details, health: 'unknown' },
-        message: `Soft-deleted pages of ${unknown.map(scan => `${scan.source_id} (${scan.reason ?? `${scan.unknown} unreadable path(s)`})`).join(', ')} could not be checked: the checkout or its Git history could not be read, so no count is reported.`,
+        message: `Soft-deleted pages of ${unknown.map(scan => `${scan.source_id} (${scan.reason ?? `${scan.unknown} unreadable path(s)`})`).join(', ')} could not be checked: the checkout or its Git history could not be read, so no count is reported.${continueNote}`,
         fix: agentFix(['gbrain', 'sources', 'writer', 'status', '--source', unknown[0]!.source_id, '--json'],
           'Read-only: shows the source\'s canonical root and owner host so the checkout can be inspected.', 'uncommitted_sync_deletions', { docs: DOCS }) });
       return checks;
@@ -70,8 +74,15 @@ async function runUncommittedSyncDeletions(ctx: DoctorContext): Promise<Check[]>
           : 'Not applicable: no source has a canonical checkout on this host.' });
       return checks;
     }
+    const checked = scans.reduce((sum, scan) => sum + scan.checked, 0);
+    if (truncated) {
+      checks.push({ name: 'uncommitted_sync_deletions', status: 'warn', details: { ...details, ...boundUnknownDetails('rows'), limit: DOCTOR_PATH_LIMIT },
+        message: `Unknown: no sync deletions of uncommitted files were found in ${checked} checked tombstone(s), but more remain unchecked.${otherNote}${continueNote}`,
+        fix: agentFix([...previews[0]!, '--json'], 'Read-only preview of the next window of soft-deleted pages.', 'uncommitted_sync_deletions', { docs: DOCS }) });
+      return checks;
+    }
     checks.push({ name: 'uncommitted_sync_deletions', status: 'ok', details,
-      message: `No soft-deleted page was removed by a sync while Git never held its file (${scans.reduce((sum, scan) => sum + scan.checked, 0)} tombstone(s) checked${truncated ? '; bounded, more not checked' : ''}).${otherNote}${continueNote}` });
+      message: `No soft-deleted page was removed by a sync while Git never held its file (${checked} tombstone(s) checked).${otherNote}` });
   } catch (error) {
     checks.push(checkError('uncommitted_sync_deletions', 'check soft-deleted pages for files Git never held', error, { details: { count: 'unknown', health: 'unknown', docs: DOCS } }));
   }

@@ -54,6 +54,7 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { exitCliError, unknownFlagError, usageError, writeCliError } from '../cli/cli-error.ts';
 import {
   checkSchemaAfterOrchestrators,
+  schemaBeforeRecheck,
   connectAtSchemaVersion,
   connectForForcedSchema,
   redactDbError,
@@ -965,7 +966,8 @@ async function runLockedMigrations(
         { pid: peek.pid, transport: peek.http ? 'http' : 'stdio' });
     }
   }
-
+  const behind = await schemaBeforeRecheck({ cfg: owned, authorized, recheck: toRun.some(m => m.reconcile), onlyRecheck: pendingWork.length === 0, apply: migrateSchema });
+  if (behind) return failSchemaBehind(report, args, behind, refusal.foreignTable);
   // Run each orchestrator in registry order. An orchestrator failure aborts
   // the rest of the chain; fixing the failure and re-running picks up where
   // we left off (per-phase idempotency markers + resume from "partial").

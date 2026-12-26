@@ -53,7 +53,7 @@ name: Rust engine
 # Cargo rebuilds every workspace crate after a fresh checkout (new file times); sccache answers the ones whose
 # sources did not change. It cannot cache the napi crate (a cdylib), proc-macro crates or the link, so a build
 # still compiles the napi crate and links. Linux saves the cache on every event that built; macOS saves it only on
-# pushes to master, to keep the hosted cache small. The checks job does not use it. The cache is optional: when
+# the daily schedule, to keep the hosted cache small. The checks job does not use it. The cache is optional: when
 # sccache cannot download, pass its checksum or start, or the repository variable GBRAIN_CI_SCCACHE is off, the
 # build step logs "Compiler cache off" and builds with plain cargo.
 #
@@ -63,10 +63,9 @@ name: Rust engine
 # matches the same files.
 #
 # Event parity (docs/TESTING.md#event-parity), named exceptions:
-#   - The macOS addon cell runs on pushes to master, on workflow_dispatch, and on pull requests
-#     that change rust/**, the loader files (src/core/rust-engine.ts, src/core/rust-engine/**) or
-#     this workflow file (a change to the cell's own steps is tested on macOS before it lands).
-#     macOS runners are the landing line's bottleneck. Covered by every push to master.
+#   - The macOS addon cell runs on the daily schedule, on a dispatch of a release branch or with `macos: true`, and on a
+#     pull request labelled macos-validation (docs/ci-event-parity.md#macos-runners). macOS runners are scarce and held
+#     up the landing line. Covered by the daily Rust engine schedule, whose failure opens an issue (nightly-watch.yml).
 #   - The checks job runs on a pull request only when it changes a file the job reads: rust/**
 #     (including rust/Cargo.{toml,lock} and rust/**/Cargo.{toml,lock}, excluding unrelated directories
 #     such as rust-next/), this workflow file, the two files outside rust/ that cargo tests read,
@@ -79,14 +78,13 @@ name: Rust engine
 #     non-version or Rust-touching push/PR.
 #   - The cargo-deny advisory check runs on a pull request only when it changes rust/** (which
 #     holds rust/Cargo.lock), so a new RustSec advisory cannot turn an unrelated pull request red.
-#     Covered by every push to master and the daily Rust engine schedule, which runs only `checks`.
+#     Covered by every push to master and the daily Rust engine schedule.
 #   - The keyword-goldens job runs on a pull request only when it changes rust/**, and not on the
 #     schedule. It compares committed files with PostgreSQL 18.6 output, which does not drift.
 #     Covered by every push to master.
 #   - The shadow-follow jobs run on every event this workflow runs on except the schedule. The pull_request
 #     path list also names the shadow seed and follow test files and their helpers, so a pull request that
-#     changes only those files runs it. The push list does not: the scope job turns the macOS addon cell on for
-#     every push, so a push path would start macOS runs for a Linux-only job. Master pushes that already match
+#     changes only those files runs it. The push list does not. Master pushes that already match
 #     (src/shadow/**, rust/** and the others) run it. Covered by those pushes and by every pull request that
 #     changes the test files.
 
@@ -207,8 +205,14 @@ on:
       - 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md'
       - '.github/workflows/rust-engine.yml'
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also build and test the macOS addon (it runs daily; docs/ci-event-parity.md#macos-runners)
+        type: boolean
+        default: false
+        required: false
   schedule:
-    - cron: '17 7 * * *'  # daily 07:17 UTC: cargo-deny advisories on master (checks job only)
+    - cron: '17 7 * * *'  # daily 07:17 UTC on master: the checks job (cargo-deny advisories) and the macOS addon cell
 
 permissions:
   contents: read
@@ -228,7 +232,9 @@ jobs:
   # pull request every output is the full set. On a pull request whose file list cannot be read
   # (the API stops at 3000 files, or the call fails), everything runs.
   scope:
-    runs-on: ubuntu-latest
+    # Every other job waits for this one, and rust-engine-tree ends the run. GitHub's shared runners held each of
+    # them for minutes when several full runs overlapped, so trusted runs use Ubicloud.
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 8
     permissions:
       contents: read
@@ -255,7 +261,7 @@ jobs:
             scripts/ci-manifest-diff.sh
           sparse-checkout-cone-mode: false
       - name: Check out again after a stalled first attempt
-        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.checkout.outcome == 'failure'
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         with:
@@ -275,16 +281,17 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           REPO: ${{ github.repository }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          MACOS: ${{ (github.event_name == 'schedule' || inputs.macos == true || (github.event_name == 'workflow_dispatch' && startsWith(github.ref_name, 'release/')) || contains(github.event.pull_request.labels.*.name, 'macos-validation')) && 'true' || 'false' }}
         run: |
           set -euo pipefail
           run=true
           rust=true
-          macos=true
+          macos=$MACOS
           checks=true
           checkout_tree=""
           wf_blob_sha=""
           dedup_eligible=false
-          self_mod_paths='^(\.github/workflows/(rust-engine|test|e2e|rust-addon-required|rust-master-preserved-base)\.yml$|scripts/(ci-dispatch-dedup|ci-reuse|ci-manifest|ci-executed-counts)\.ts$|scripts/ci-rust-|scripts/(ci-full-suite-tree|ci-manifest-diff|pregate-remote-gate)\.sh$|scripts/lib/gh-issue\.ts$|\.gstack/pregate\.json$)'
+          self_mod_paths='^(\.github/workflows/(rust-engine|test|e2e|rust-addon-required|fix-wave-gate)\.yml$|scripts/(ci-dispatch-dedup|ci-reuse|ci-manifest|ci-executed-counts)\.ts$|scripts/ci-rust-|scripts/(ci-full-suite-tree|ci-manifest-diff|pregate-remote-gate)\.sh$|scripts/lib/gh-issue\.ts$|\.gstack/pregate\.json$)'
           # What the checks job reads: rust/ (including rust/Cargo.{toml,lock} and rust/**/Cargo.{toml,lock},
           # excluding unrelated directories such as rust-next/), this workflow, the two files outside rust/
           # that cargo tests read (gbrain-store/tests/keys_registry.rs and src/seed/format_tests.rs),
@@ -372,7 +379,6 @@ jobs:
               files=$(sed -n 's/^F //p' <<< "$records")
               prev_files=$(sed -n 's/^P //p' <<< "$records")
               grep -Eq '^rust/' <<< "$files" || rust=false
-              grep -Eq '^(rust/|src/core/rust-engine(\.ts$|/)|\.github/workflows/rust-engine\.yml$)' <<< "$files" || macos=false
               # checks and version-only package.json skip narrow only on a complete list (one record per changed file)
               # read while the pull request's head and base stayed this run's head and base; anything else runs in full.
               if [ "$before" = "$HEAD_SHA $BASE_SHA $BASE_REF" ] && [ "$(pr_state)" = "$before" ] \
@@ -426,7 +432,7 @@ jobs:
           # Unverified before the first CI run: the dylib name (libgbrain_napi.dylib) and Bun
           # loading an unsigned .node with process.dlopen.
           darwin='{"target":"darwin-arm64"}'
-          if [ "$macos" = true ]; then targets="[$linux,$darwin]"; else targets="[$linux]"; fi
+          if [ "$EVENT" = schedule ]; then targets="[$darwin]"; elif [ "$macos" = true ]; then targets="[$linux,$darwin]"; else targets="[$linux]"; fi
           echo "scope: event=$EVENT run=$run rust=$rust macos=$macos checks=$checks dedup_eligible=$dedup_eligible"
           {
             echo "run=$run"
@@ -452,7 +458,8 @@ jobs:
       && needs.scope.outputs.dedup_eligible == 'true'
       && (vars.GBRAIN_PR_RUST_DEDUP_MODE || 'shadow') != 'off'
       && vars.GBRAIN_DISPATCH_DEDUP != '0' }}
-    runs-on: ubuntu-latest
+    # Same runner image as checks, whose image version it compares.
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -553,8 +560,8 @@ jobs:
     # that changes nothing this job reads, or when reuse-join verified an identical Linux run in active mode.
     # A scope or reuse-join job that failed or timed out leaves the output empty, so the job runs.
     if: ${{ !cancelled() && needs.scope.outputs.checks != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
-    runs-on: ubuntu-latest
-    # A cold cargo test takes about 21 minutes on these runners, after about 4 minutes of cache restore.
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-8-ubuntu-2404' || 'ubuntu-latest' }}
+    # On GitHub's 4-core runner this took 23 minutes (median of 63 passed runs, December 19 to 22).
     timeout-minutes: 45
     outputs:
       runner_image_version: ${{ steps.runner_image.outputs.version }}
@@ -690,7 +697,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
     # Pinned to Ubuntu 24.04 (free GitHub-hosted) so the dynamically linked .node cdylib matches the
     # glibc 2.39 floor of ubicloud-standard-8-ubuntu-2404 while remaining forward-compatible with newer ubuntu-latest forks.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     outputs:
       key: ${{ steps.addonkey.outputs.value }}
@@ -912,14 +919,14 @@ jobs:
           key: ${{ steps.addonkey.outputs.value }}
 
   # Event parity (docs/TESTING.md#event-parity): the scope job picks the cells (named exception in
-  # the header); the schedule runs only `checks`. macOS minutes cost more than Linux.
+  # the header); the schedule runs only `checks` and the macOS cell.
   # The Linux cell takes the addon linux-addon built; the macOS cell builds its own. The job waits for linux-addon
   # but still runs when it failed, so the macOS cell keeps its result; the Linux cell then fails at its download,
   # unless the cache holds an addon that passed its smoke test from the same rust/ tree, build scripts and workflow file.
   addon:
     name: Addon and Bun smoke / ${{ matrix.target }}
     needs: [scope, reuse-join, linux-addon]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true' || (needs.scope.outputs.macos == 'true' && needs.reuse-join.outputs.reused_macos != 'true')) }}
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true' || (needs.scope.outputs.macos == 'true' && needs.reuse-join.outputs.reused_macos != 'true')) }}
     # Trusted garrytan/gbrain runs (push, workflow_dispatch, same-repo pull_request) route linux-x64-glibc
     # onto ubicloud-standard-8-ubuntu-2404; external fork PRs, deleted forks, fork repos and unknown events
     # fail closed onto free ubuntu-latest. The Darwin cell stays on macos-26.
@@ -1145,7 +1152,7 @@ jobs:
             cat "$log"
           fi
       - name: Keep the compiler cache
-        if: steps.sccachestart.outcome == 'success' && github.event_name == 'push'
+        if: steps.sccachestart.outcome == 'success' && github.event_name == 'schedule'
         timeout-minutes: 5
         continue-on-error: true
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
@@ -1535,7 +1542,7 @@ jobs:
     name: Keyword search goldens match PostgreSQL 18.6
     needs: [scope, reuse-join]
     if: ${{ !cancelled() && needs.scope.result == 'success' && github.event_name != 'schedule' && needs.scope.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - id: checkout
@@ -1575,7 +1582,7 @@ jobs:
     name: Builds and runs with no Rust installed
     needs: [scope, reuse-join]
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - id: checkout
@@ -1635,7 +1642,7 @@ jobs:
 
   # Event parity (docs/TESTING.md#event-parity): named exception, see the header. Exact-tree receipt for
   # gstack-pregate's `rust-engine.yml/addon` run profile. Runs strictly on workflow_dispatch or push to master
-  # after every job in the full Rust suite succeeds with full scope (Linux + macOS addon cells, checks,
+  # after every job in the full Rust suite succeeds with full scope (the Linux addon cell, and the macOS one if it ran, checks,
   # shadow-follow, shadow-follow-pg, keyword-goldens, without-rust). Never emitted on partial, skipped,
   # pull_request, schedule, or failed runs.
   rust-engine-tree:
@@ -1655,7 +1662,6 @@ jobs:
       && needs.scope.result == 'success'
       && needs.scope.outputs.run == 'true'
       && needs.scope.outputs.rust == 'true'
-      && needs.scope.outputs.macos == 'true'
       && needs.scope.outputs.checks == 'true'
       && needs.checks.result == 'success'
       && needs.linux-addon.result == 'success'
@@ -1664,7 +1670,7 @@ jobs:
       && needs.shadow-follow-pg.result == 'success'
       && needs.keyword-goldens.result == 'success'
       && needs.without-rust.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 8
     steps:
       - id: checkout
@@ -1698,10 +1704,11 @@ jobs:
           LINUX_IMAGE_VERSION: ${{ needs.checks.outputs.runner_image_version || 'unknown' }}
         run: |
           set -euo pipefail
-          if [ "$TARGETS" != '[{"target":"linux-x64-glibc"},{"target":"darwin-arm64"}]' ]; then
-            echo "::error::rust-engine-tree requires full Linux + macOS addon targets (got $TARGETS)."
-            exit 1
-          fi
+          case "$TARGETS" in
+            '[{"target":"linux-x64-glibc"}]') os='["Linux"]' ;;
+            '[{"target":"linux-x64-glibc"},{"target":"darwin-arm64"}]') os='["Linux","macOS"]' ;;
+            *) echo "::error::rust-engine-tree requires the Linux addon target (got $TARGETS)."; exit 1 ;;
+          esac
           if ! [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || ! [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::RUN_ID ($RUN_ID) and RUN_ATTEMPT ($RUN_ATTEMPT) must be positive integers."
             exit 1
@@ -1771,7 +1778,7 @@ jobs:
             --arg macos_image_version "$macos_img" \
             --arg event "$EVENT" \
             --arg workflow "$WORKFLOW" \
-            --argjson os '["Linux","macOS"]' \
+            --argjson os "$os" \
             --rawfile raw_files "$files_file" \
             '{
               profile: $profile,
@@ -1810,7 +1817,7 @@ jobs:
       && github.event_name == 'pull_request'
       && needs.reuse-join.result == 'success'
       && (needs.reuse-join.outputs.decision == 'reuse' || needs.reuse-join.outputs.decision == 'join' || needs.reuse-join.outputs.coordination_outcome == 'joined_then_rerun') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 8
     steps:
       - name: Record PR dedup receipt

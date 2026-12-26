@@ -28,6 +28,8 @@ step=$(sed -n "$n"p "$FIXTURE_PLAN")
 case "$step" in
   ABRT|KILL) kill -s "$step" $$ ;;
   hang) sleep 30 ;;
+  go-*) echo "${'$'}{step#go-}: runtime: cannot allocate memory" | sed 's/fatal/fatal error/' >&2; exit 2 ;;
+  type-error) echo "src/a.ts(1,1): error TS2322: Type 'panic: x' is not assignable."; exit 2 ;;
   orphan) ( trap '' TERM; echo "$BASHPID" > "$FIXTURE_LOG.child"; sleep 30 ) & trap 'exit 143' TERM; sleep 30 & wait ;;
   *) exit "$step" ;;
 esac
@@ -122,6 +124,17 @@ describe('scripts/ci-typecheck.sh', () => {
       const r = run([signal, '0']);
       expect(r).toMatchObject({ status: 0, attempts: ['warm', 'cold'] });
     }
+  });
+
+  test('a crash of the Go compiler (exit 2 with a panic or fatal error line) is an abort, not a type error', () => {
+    for (const crash of ['go-panic', 'go-fatal']) {
+      const r = run([crash, '0']);
+      expect(r).toMatchObject({ status: 0, attempts: ['warm', 'cold'], output: 'state_written=true' });
+      expect(r.stdout).toContain('runtime: cannot allocate memory');
+      expect(r.stdout).toContain('::warning title=typecheck aborted::');
+      expect(run([crash, crash, '0'])).toMatchObject({ status: 134, attempts: ['warm', 'cold'], output: 'state_written=false' });
+    }
+    expect(run(['type-error', '0'])).toMatchObject({ status: 2, attempts: ['warm'], output: 'state_written=true' });
   });
 
   test('a type error on the cold run fails the step, and nothing runs a third time', () => {

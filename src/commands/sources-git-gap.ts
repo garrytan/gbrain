@@ -21,10 +21,12 @@ import { rederiveHiddenSql } from '../core/eligibility/sql.ts';
 import { readExportPages, readExportWithdrawals, type ExportSnapshot, type ExportWithdrawal } from '../core/export-snapshot.ts';
 import { RestoreTargetError, restoreFilePath } from '../core/restore-target.ts';
 import { privacyPartSql, readHonorAliases } from '../core/search/private-visibility.ts';
+import { isPrivateSource } from '../core/access/private-source.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
 import { sourceMirrorReadOnly } from '../core/persistence/mirror-read-only.ts';
 import { isSourceDbOnlySlug } from '../core/persistence/source-storage.ts';
 import { GIT_HOLD_OP, readSyncImportProvenances } from '../core/persistence/sync-holds.ts';
+import { countWithdrawalFiles, type WithdrawalFileCounts } from '../core/facts/withdrawal-files.ts';
 import { DERIVED_LINK_SOURCES } from '../core/persistence/twin-merge.ts';
 import { scannerSlugRootMode, scannerSourcePath } from '../core/write-through.ts';
 import { compareInlineExportFile, compareSegmentedExportBlob, DECLARED_CLASSES, declaredDatabaseOnly, DIRECTION_EVIDENCE, ignoredPaths, readBlobs, readDirectionEvidence, readHeadTree, worktreeBlobOid,
@@ -44,6 +46,8 @@ export interface GitGapPage { id: string; slug: string; revision: string | null;
   declared?: DeclaredClass; worktree?: WorktreeState; headBlob?: string; databaseAlsoMoved?: boolean; unparseable?: UnparseableReason;
   /** A declared page: whether its row records a file (`source_path`), and the size of its committed blob. */
   recordsFile?: boolean; headSize?: number;
+  /** A page with no file whose own private transition took the file it had (`withheld_source_path`), so no one deleted it in Git. */
+  withheld?: boolean;
   /** A page that differs from its committed file with no import record, read with `evidence`: which side moved (persistence/git-gap.ts readDirectionEvidence). */
   evidence?: Evidence }
 
@@ -97,6 +101,8 @@ export interface GitGapCensus {
     links: { total: number; by_link_source: Record<string, number> };
     timeline_on_pages_without_file: { undeclared: number; declared: number };
   };
+  /** Forgotten facts: with a committed file, waiting for the next sync to write one, and kept in the database, by reason; null when Git cannot answer. */
+  withdrawals: WithdrawalFileCounts | null;
   holds: Record<string, number>;
   parked_effects: Array<{ kind: string; code: string; targets: number }>;
   sample: GitGapSample[];
@@ -137,7 +143,7 @@ function emptyCensus(sourceId: string, root: string | null, head: HeadTree | nul
     worktree: root ? zeros(WORKTREE_STATES) : null,
     rows_without_git_home: { facts_unfenced: 0, facts_fence_page_missing: 0, facts_on_pages_without_file: { undeclared: 0, declared: 0 },
       links: { total: 0, by_link_source: {} }, timeline_on_pages_without_file: { undeclared: 0, declared: 0 } },
-    holds: {}, parked_effects: [], sample: [],
+    withdrawals: null, holds: {}, parked_effects: [], sample: [],
     next: `Nothing changed. This release only reports the gap; converting a source to git-canonical arrives in a later release (${GIT_GAP_DOCS}).` };
 }
 
@@ -178,7 +184,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   census.rederive_hidden = hiddenCount;
   const pending: Unrecorded[] = [];
   // G7a: a source with no checkout is a database-only source, one declared class for all its pages (outside strict mode).
-  const policy = { mirror, databaseOnlySource: root === null, dbOnly: (slug: string) => root !== null && isSourceDbOnlySlug(root, slug, 'refuse'), ignored: new Set<string>() };
+  const policy = { mirror, databaseOnlySource: root === null, privateSource: await isPrivateSource(engine, sourceId), dbOnly: (slug: string) => root !== null && isSourceDbOnlySlug(root, slug, 'refuse'), ignored: new Set<string>() };
   let newest: string[] | null = null;
   if (opts.newest !== undefined) {
     const { rows, unread } = await engine.transaction(async tx => {
@@ -215,12 +221,13 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
     await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await countSourceRows(tx, census);
   });
+  census.withdrawals = await countWithdrawalFiles(engine, sourceId, root);
   return census;
 }
 
 export type GitGapCollect = (page: GitGapPage, snapshot?: ExportSnapshot) => void;
 
-interface BatchContext { checkout: Checkout | null; policy: { mirror: boolean; databaseOnlySource: boolean; dbOnly: (slug: string) => boolean; ignored: Set<string> }; incarnation: string; sample: number;
+interface BatchContext { checkout: Checkout | null; policy: { mirror: boolean; databaseOnlySource: boolean; privateSource: boolean; dbOnly: (slug: string) => boolean; ignored: Set<string> }; incarnation: string; sample: number;
   collect?: GitGapCollect; pending?: Unrecorded[] }
 
 /** A page that differs from its committed file with no import record, kept for the evidence read after the scan. */
@@ -311,7 +318,7 @@ async function censusBatch(tx: BrainEngine, batch: Key[], census: GitGapCensus, 
       const state: PageState = oid === null ? 'undeclared_database_only' : 'worktree_only';
       census.worktree![oid === null ? 'absent' : 'untracked']++;
       census.states[state]++;
-      ctx.collect?.(collected(key, rel, state, { worktree: oid === null ? 'absent' : 'untracked' }));
+      ctx.collect?.(collected(key, rel, state, { worktree: oid === null ? 'absent' : 'untracked', ...(!key.source_path && key.withheld_source_path ? { withheld: true } : {}) }));
       noFile.undeclared.push(key);
       note(census, ctx.sample, { slug: key.slug, path: rel, state, worktree: oid === null ? 'absent' : 'untracked' });
       continue;
@@ -444,6 +451,9 @@ export function describeGitGap(census: GitGapCensus): string {
     + `fenced on a page without a file ${rows.facts_on_pages_without_file.undeclared} (+${rows.facts_on_pages_without_file.declared} declared); `
     + `links ${rows.links.total} (${counts(rows.links.by_link_source)}); timeline rows on a page without a file ${rows.timeline_on_pages_without_file.undeclared} `
     + `(+${rows.timeline_on_pages_without_file.declared} declared).`);
+  const forgotten = census.withdrawals;
+  lines.push(forgotten ? `Forgotten facts: ${forgotten.in_git} with a file in Git, ${forgotten.to_commit} for the next sync to write, kept in the database: ${counts(forgotten.kept_in_database)}.`
+    : 'Forgotten facts: Git could not list their files.');
   lines.push(`Open sync holds: ${counts(census.holds)}. Parked effect targets: ${census.parked_effects.map(p => `${p.kind} ${p.code} ${p.targets}`).join(', ') || 'none'}.`);
   for (const item of census.sample) {
     lines.push(`  ${item.state}${item.declared ? ` (${item.declared})` : ''}${item.evidence ? ` (${item.evidence})` : ''}: ${item.slug} (${item.path})${item.fields ? ` fields ${item.fields.join(', ')}` : ''}${item.worktree ? ` worktree ${item.worktree}` : ''}`);

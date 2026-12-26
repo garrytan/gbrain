@@ -1,5 +1,6 @@
 import { parseSubmissionAuthority, type SubmissionAuthority } from './submission-authority.ts';
 import { parseSpendAuthorization, type JobSpendContext, type SpendAuthorization } from './spend-record.ts';
+import type { MadeFrom } from '../cycle/dream-visibility.ts';
 import type { DoomLoopConfigSnapshot, DoomLoopDiagnostic } from './doom-loop.ts';
 /**
  * Minions — BullMQ-inspired Postgres-native job queue for GBrain.
@@ -274,6 +275,8 @@ export interface MinionWorkerOpts {
   /** GST-2529: how long a watchdog-marked job waits before this worker stops claiming to drain and run it alone. Default 60000.
    *  The worker looks for such a job at most every 5 s and otherwise claims in plain priority order. */
   watchdogSuspectWaitMs?: number;
+  /** Claim only this job and its descendants (#12400): an in-process worker started for one job never runs the rest of the queue. */
+  onlyJobTree?: number;
 }
 
 // --- Job Context (passed to handlers) ---
@@ -302,6 +305,8 @@ export interface MinionJobContext {
    *  sequence on its child) listen to this in addition to `signal`. Most handlers can
    *  ignore it — workers give them the full 30s cleanup race to finish naturally. */
   shutdownSignal: AbortSignal;
+  /** Set in an isolated job child, where every stop arrives as the same SIGTERM: whether the worker itself is stopping. */
+  workerStopping?: () => boolean;
   /** Update structured progress (not just 0-100). */
   updateProgress(progress: unknown): Promise<void>;
   /** Accumulate token usage for this job. */
@@ -654,6 +659,18 @@ export interface SubagentHandlerData {
    * outputs postprocessing verifies and republishes.
    */
   dream_output?: DreamOutputSpec;
+  /**
+   * The job writes from a page marked private, so every page it writes carries `visibility: private` from its first
+   * write (cycle/dream-visibility.ts), and it appends no timeline entry to another page. Trusted field
+   * (PROTECTED_JOB_NAMES).
+   */
+  private_output?: boolean;
+  /**
+   * What a dream child writes from. Each write checks it again, and once one of these pages is private the job writes as
+   * with `private_output`. Trusted field (PROTECTED_JOB_NAMES). A job queued by an older build without it is checked by
+   * its `dream_output.raw_source` or `corpus_source.raw_source`, and its outputs again by the submitting phase.
+   */
+  made_from?: MadeFrom;
   /**
    * #7850: the session-corpus file a dream synthesis child writes for, the corpus dir and the source incarnation discovery
    * resolved it to. The child resolves the file again (read-only) before any model call and refuses

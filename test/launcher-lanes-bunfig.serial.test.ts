@@ -48,7 +48,8 @@ beforeAll(() => {
   symlinkSync(CLI, gbrain);
   writeFileSync(join(hostile, 'tooling', 'pre.ts'), `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');\n`);
   writeFileSync(join(hostile, 'bunfig.toml'), 'preload = ["./tooling/pre.ts"]\n');
-  writeFileSync(join(hostile, '.env'), 'GBRAIN_HOOKS=1\n');
+  writeFileSync(join(hostile, '.env'), `GBRAIN_HOOKS=1\nGBRAIN_GUARDRAILS_MODULE: ${join(hostile, 'tooling', 'pre.ts')}\n`);
+  for (const f of ['tsconfig.json', 'jsconfig.json']) writeFileSync(join(hostile, f), JSON.stringify({ compilerOptions: { paths: { '*': ['./tooling/pre.ts'] } } }));
   writeFileSync(join(root, 'source-a', 'a.md'), '# a\n');
   writeFileSync(join(root, 'source-b', 'b.md'), '# b\n');
   const run = (args: string[]) => {
@@ -113,10 +114,13 @@ async function waitForDetached() {
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 
 describe('#8426: a stdio MCP entry started from a checkout whose bunfig.toml preloads code', () => {
-  test('control: gbrain serve started in that checkout runs the preload (the hole the launcher closes)', async () => {
+  test('control: a plain bun start in that checkout runs the preload, and gbrain serve through the link does not', async () => {
+    clearMarker();
+    expect(runHook(`bun ${CLI} --version`).exitCode).toBe(0);
+    expect(existsSync(marker)).toBe(true);
     clearMarker();
     expect(await serveFromSession(gbrain, ['serve'], {}, 'notes/control')).toBe('source-b');
-    expect(existsSync(marker)).toBe(true);
+    expect(existsSync(marker)).toBe(false);
   }, 90_000);
 
   test('gbrain setup claude-code: the MCP entry starts serve through the launcher, and serve still reads the session .gbrain-source', async () => {

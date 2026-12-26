@@ -468,7 +468,7 @@ impl Store {
 
             let picked: Vec<u64> = page(&*tx)?
                 .into_iter()
-                .filter(|r| !r.audit_row() && r.expired_at_us.is_none())
+                .filter(|r| !r.audit_row() && r.expired_at_us.is_none() && !r.owner_held())
                 .map(|r| r.id)
                 .collect();
             let expired_n = picked.len();
@@ -901,5 +901,62 @@ mod tests {
                 .unwrap(),
             Vec::<Value>::new()
         );
+    }
+    #[test]
+    fn a_clear_keeps_what_a_person_confirmed_and_a_new_read_finds_it() {
+        use crate::facts::write_path::CaptureDuplicateArgs;
+        use crate::trust::TrustTier;
+        for windows in [false, true] {
+            let store = store();
+            let ids = insert(
+                &store,
+                &[
+                    ("plain", EXTRACTOR, None, false),
+                    ("confirmed", EXTRACTOR, None, false),
+                ],
+            );
+            let mut trust = store.write_trust().unwrap();
+            trust.promotion = Some(TrustTier::UserConfirmed);
+            store
+                .write(|tx| {
+                    update_ids(tx, &trust, &ids[1..], |r| {
+                        r.trust_tier = "user_confirmed".into();
+                    })
+                })
+                .unwrap();
+            let found = |fact: &str| {
+                store
+                    .list_capture_duplicate_candidates(&CaptureDuplicateArgs {
+                        source_id: "default".into(),
+                        visibilities: vec!["private".into(), "world".into()],
+                        fact: fact.into(),
+                        attributed_to: None,
+                        replacing_page: Some(PAGE.into()),
+                        scan_limit: 5.0,
+                    })
+                    .unwrap()
+                    .len()
+            };
+            assert_eq!((found("plain"), found("confirmed")), (0, 1));
+            let n = store
+                .clear_conversation_page_facts(&ClearPageArgs {
+                    source_id: "default".into(),
+                    slug: PAGE.into(),
+                    windows: windows.then(|| ClearWindows {
+                        keys: vec![],
+                        keep: true,
+                        unanchored: true,
+                    }),
+                })
+                .unwrap();
+            assert_eq!(n, 1);
+            let active: Vec<String> = page_rows(&*store.read().unwrap(), "default", PAGE)
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.expired_at_us.is_none())
+                .map(|r| r.fact)
+                .collect();
+            assert_eq!(active, vec!["confirmed"]);
+        }
     }
 }

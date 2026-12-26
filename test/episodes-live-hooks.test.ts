@@ -619,13 +619,21 @@ describe('Personal-brain live runtime producer hooks & scheduled expiry wake (PG
         stderr: 'pipe',
       });
       expect(initProc.exitCode).toBe(0);
-      const timeoutProc = Bun.spawnSync(['bun', '--no-env-file', 'src/cli.ts', 'get', 'nosuch-timeout-probe', '--timeout=1ms'], {
-        cwd: process.cwd(),
-        env: cliEnv,
-        stdout: 'pipe',
-        stderr: 'pipe',
-      });
-      expect(timeoutProc.exitCode).toBe(124);
+      // The 1 ms deadline races the read: the deadline passing first exits 124, and a read that finishes inside it
+      // answers the missing page (page_not_found, exit 1). Neither is success; try until the deadline does pass.
+      const timeoutRuns: Array<{ exitCode: number | null; stderr: string }> = [];
+      for (let attempt = 0; attempt < 5 && !timeoutRuns.some(r => r.exitCode === 124); attempt++) {
+        const proc = Bun.spawnSync(['bun', '--no-env-file', 'src/cli.ts', 'get', 'nosuch-timeout-probe', '--timeout=1ms'], {
+          cwd: process.cwd(),
+          env: cliEnv,
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+        timeoutRuns.push({ exitCode: proc.exitCode, stderr: String(proc.stderr) });
+      }
+      expect(timeoutRuns.map(r => r.exitCode)).toContain(124);
+      expect(timeoutRuns.filter(r => r.exitCode === 124).every(r => r.stderr.includes('timed out'))).toBe(true);
+      expect(timeoutRuns.filter(r => r.exitCode !== 124).every(r => r.exitCode === 1 && r.stderr.includes('page_not_found') && !r.stderr.includes('timed out'))).toBe(true);
     });
   });
 

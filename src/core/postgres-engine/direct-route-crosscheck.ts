@@ -41,6 +41,21 @@ export function directDatabaseMismatchError(
   );
 }
 
+/** Same refusal, for a role that may not read the proof: the two addresses may well match, but nothing shows it. */
+function directDatabaseUnprovenError(mainTarget: string, directTarget: string): OperationError {
+  const cause = `The direct database address (${directTarget}) could not be shown to reach the same database as database_url (${mainTarget}), because the database role may not run the checks that show it`;
+  const remedy = 'Set GBRAIN_DISABLE_DIRECT_POOL=1 to use only database_url, or correct GBRAIN_DIRECT_DATABASE_URL in your shell environment, ~/.gbrain/env, and ~/.gbrain/.env and let the role read pg_locks and run current_database() on both addresses; restart gbrain serve and autopilot; then run gbrain engine status --probe.';
+  const err = directDatabaseMismatchError(mainTarget, directTarget);
+  err.message = `${cause}. Nothing was written over the direct connection. ${remedy}`;
+  err.suggestion = remedy;
+  if (err.fix) Object.assign(err.fix, { why: `${cause}.`, user_message: `${cause}. ${remedy}` });
+  return err;
+}
+
+export function isDirectDatabaseMismatch(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'direct_database_mismatch';
+}
+
 /** Marks errors raised by the main read pool during dual-pool cross-check so direct-host fallback does not blame the direct route. */
 export class MainPoolCrossCheckError extends Error {
   override readonly cause: unknown;
@@ -80,7 +95,7 @@ async function runReadPoolBounded<T>(promise: Promise<T>, timeoutMs: number): Pr
 export async function verifyPoolsReachSameDatabase(
   readPool: Sql,
   directPool: Sql,
-  labels: { mainTarget: string; directTarget: string; readTimeoutMs?: number },
+  labels: { mainTarget: string; directTarget: string; readTimeoutMs?: number; requireServerProof?: boolean },
 ): Promise<void> {
   const readTimeoutMs = labels.readTimeoutMs ?? DEFAULT_READ_CHECK_TIMEOUT_MS;
   const k1 = randomInt(1, 2 ** 31 - 1);
@@ -88,25 +103,24 @@ export async function verifyPoolsReachSameDatabase(
   try {
     const result = await directPool.begin('read only', async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(${k1}::int4, ${k2}::int4)`; // engine-sql-ok: postgres-only dual-pool route proof
-      const [held] = await tx`SELECT pg_backend_pid() AS pid, current_database()::text AS db`; // engine-sql-ok: postgres-only dual-pool route proof
-      if (!held?.pid) return { seen: false, mainDb: null as string | null, directDb: (held?.db as string | null) ?? null };
+      // The two random keys alone name the lock, and current_catalog is no function: a role denied pg_backend_pid() or current_database() still gets this check.
+      const [held] = await tx`SELECT current_catalog::text AS db`; // engine-sql-ok: postgres-only dual-pool route proof
       const [row] = await runReadPoolBounded(
         readPool`SELECT EXISTS (
           SELECT 1 FROM pg_locks l
           WHERE l.locktype = 'advisory'
             AND l.granted
-            AND l.pid = ${Number(held.pid)}::int
             AND l.classid = ${k1}::oid
             AND l.objid = ${k2}::oid
             AND l.objsubid = 2
-            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-        ) AS seen, current_database()::text AS db`, // engine-sql-ok: postgres-only dual-pool route proof
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_catalog)
+        ) AS seen, current_catalog::text AS db`, // engine-sql-ok: postgres-only dual-pool route proof
         readTimeoutMs,
       );
       return {
         seen: row?.seen === true,
         mainDb: (row?.db as string | null) ?? null,
-        directDb: (held.db as string | null) ?? null,
+        directDb: (held?.db as string | null) ?? null,
       };
     });
     if (!result.seen) {
@@ -119,7 +133,7 @@ export async function verifyPoolsReachSameDatabase(
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, dbDetail);
     }
   } catch (err) {
-    if (err instanceof Error && (err as { code?: unknown }).code === 'direct_database_mismatch') throw err;
+    if (isDirectDatabaseMismatch(err)) throw err;
     if (err instanceof MainPoolCrossCheckError) throw err;
     if (!isPrivilegeDenied(err)) throw err;
     const readId = async (pool: Sql, isMain: boolean) => {
@@ -133,17 +147,23 @@ export async function verifyPoolsReachSameDatabase(
       };
       const [r] = await run(pool`SELECT current_database()::text AS db`); // engine-sql-ok: postgres-only dual-pool fallback
       const [sys] = await run(pool`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid`); // engine-sql-ok: postgres-only dual-pool fallback
+      const [start] = await run(pool`SELECT extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started`); // engine-sql-ok: postgres-only dual-pool fallback
       return {
         db: ((r as { db?: string | null } | undefined)?.db) ?? null,
         sysid: ((sys as { sysid?: string | null } | undefined)?.sysid) ?? null,
+        started: ((start as { started?: string | null } | undefined)?.started) ?? null,
       };
     };
     const [m, d] = await Promise.all([readId(readPool, true), readId(directPool, false)]);
     if (m.db && d.db && m.db !== d.db) {
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, `main database is "${m.db}", direct database is "${d.db}"`);
     }
-    if (m.sysid && d.sysid && m.sysid !== d.sysid) {
+    // A physical copy of a server keeps its name and system_identifier, but not the moment it started.
+    if ((m.sysid && d.sysid && m.sysid !== d.sysid) || (m.started && d.started && m.started !== d.started)) {
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, 'routes reach different Postgres clusters');
+    }
+    if (labels.requireServerProof && [m, d].some((r) => !r.db || !r.sysid || !r.started)) {
+      throw directDatabaseUnprovenError(labels.mainTarget, labels.directTarget);
     }
     if (!m.sysid || !d.sysid) {
       console.error(

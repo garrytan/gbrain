@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import type { GitHubClient } from '../../scripts/lib/gh-issue.ts';
 import {
   GATE_MAX_SHARDS, RACE_FLOOR_MAX_SHARDS, RACE_MAX_SHARDS, RACE_MIN_ITERATIONS, RACE_SHARD_BUDGET_MS, buildReport, loadExemptions, matchExemption, missingWork,
-  parseExemptionBlocks, planGate, planRaceHunt, shardTimings, type GhIssue, type Plan, type StressFailure,
+  parseExemptionBlocks, planGate, planRaceHunt, shardTimings, type GhIssue, type Plan, type StressFailure, shardMatrix,
 } from '../../scripts/stress/gate.ts';
 import type { Weights } from '../../scripts/stress/plan.ts';
 
@@ -48,21 +48,45 @@ describe('gate plan', () => {
     }
   });
 
-  test('a pull request plans every changed test file at 10 iterations, and lists paid-provider files as not stressed', () => {
+  test('a merge group plans every changed test file at 10 iterations, and lists paid-provider files as not stressed', () => {
     const { root, base } = repo({ 'test/a.test.ts': "test('a', () => {});\n", 'test/b.test.ts': "test('b', () => {});\n" });
     const head = commit(root, { 'test/a.test.ts': "test('a2', () => {});\n", 'test/e2e/x.live.test.ts': "test('paid', () => {});\n", 'test/c.serial.test.ts': "test('c', () => {});\n" });
-    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, weights()));
+    const plan = isPlan(planGate(root, { event: 'merge_group', baseSha: base, headSha: head }, weights()));
     expect(plan.run).toBe(true);
     expect(plan.files.map(f => [f.file, f.profile, f.iterations])).toEqual([['test/a.test.ts', 'unit', 10], ['test/c.serial.test.ts', 'serial', 10]]);
     expect(plan.notStressed).toEqual([{ file: 'test/e2e/x.live.test.ts', reason: expect.stringContaining('paid-provider') }]);
     expect(plan.shards.flatMap(s => s.items).reduce((n, i) => n + i.count, 0)).toBe(20);
   });
 
+  test('a sampled importer of a wide helper carries its replacements to the shard; a changed test file carries none', () => {
+    const imp = (i: number) => `test/imp-${String(i).padStart(2, '0')}.test.ts`;
+    const body = "import { h } from './helpers/wide.ts';\n";
+    const { root, base } = repo({ 'test/helpers/wide.ts': '', ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [imp(i), body])) });
+    const head = commit(root, { 'test/helpers/wide.ts': 'export const h = 1;\n', 'test/changed.test.ts': body });
+    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit: new Map(Array.from({ length: 40 }, (_, i) => [imp(i), i ? 1000 : 600_000] as [string, number])) }));
+    const work = shardMatrix(plan).flatMap(s => JSON.parse(s.work) as Array<{ file: string; spares?: string[] }>);
+    const { sample, spares } = plan.helpers[0]!;
+    expect(new Set(work.map(w => w.file))).toEqual(new Set([...sample, 'test/changed.test.ts']));
+    for (const w of work) expect([...(w.spares ?? [])].sort()).toEqual(w.file === 'test/changed.test.ts' ? [] : spares.filter(f => f !== imp(0) && f !== 'test/changed.test.ts').sort());
+  });
+
+  test('a pull-request push runs each changed test file once, and says so when one fails', () => {
+    const { root, base } = repo({ 'test/a.test.ts': "test('a', () => {});\n" });
+    const head = commit(root, { 'test/a.test.ts': "test('a2', () => {});\n", 'test/c.serial.test.ts': "test('c', () => {});\n" });
+    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, weights()));
+    expect(plan.reason).toBe('2 file(s) × 1 iteration');
+    expect(plan.files.map(f => [f.file, f.iterations])).toEqual([['test/a.test.ts', 1], ['test/c.serial.test.ts', 1]]);
+    const files = plan.files.map(f => f.file);
+    const report = buildReport({ plan, planResult: 'success', shardsResult: 'success', manifests: [manifest(files, [failure({ iteration: 1 })])], exemptions: { exemptions: [], openIssues: [] }, today: '2026-12-23', artifact: '' });
+    expect(report.exit).toBe(1);
+    expect(report.errors[0]).toContain('stress gate: failed. Find the cause before this change lands. Why: the file does not pass with this change.');
+  });
+
   test('a changed file with no measured weight is planned at its lane p95 and split under the 12-minute budget', () => {
     const { root, base } = repo({ 'test/a.test.ts': "test('a', () => {});\n" });
     const head = commit(root, { 'test/new.test.ts': "test('new', () => {});\n" });
     const unit = new Map(Array.from({ length: 20 }, (_, i) => [`test/w${i}.test.ts`, (i + 1) * 10_000] as [string, number]));
-    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit }));
+    const plan = isPlan(planGate(root, { event: 'merge_group', baseSha: base, headSha: head }, { ...weights(), unit }));
     expect(plan.files).toEqual([{ file: 'test/new.test.ts', profile: 'unit', iterations: 10, estimateMs: 10 * (190_000 + 3000) }]);
     expect(plan.shards.map(s => s.items.reduce((n, i) => n + i.count, 0)).sort()).toEqual([1, 3, 3, 3]);
     expect(plan.shards.every(s => s.estimateMs <= 12 * 60_000)).toBe(true);
@@ -74,7 +98,7 @@ describe('gate plan', () => {
     const files = Array.from({ length: 130 }, (_, i) => `test/n${i}.test.ts`);
     const head = commit(root, Object.fromEntries(files.map(f => [f, "test('n', () => {});\n"])));
     const unit = new Map(files.map(f => [f, 100_000] as [string, number]));
-    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit }));
+    const plan = isPlan(planGate(root, { event: 'merge_group', baseSha: base, headSha: head }, { ...weights(), unit }));
     expect(plan.shards.length).toBeLessThanOrEqual(256);
     expect(plan.shards.some(s => s.estimateMs > 12 * 60_000)).toBe(true);
     expect(plan.shards.every(s => s.estimateMs <= 25 * 60_000)).toBe(true);
@@ -86,7 +110,7 @@ describe('gate plan', () => {
     const files = Array.from({ length: 257 }, (_, i) => `test/n${i}.test.ts`);
     const head = commit(root, Object.fromEntries(files.map(f => [f, "test('n', () => {});\n"])));
     const unit = new Map(files.map(f => [f, 100_000] as [string, number]));
-    const result = planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit });
+    const result = planGate(root, { event: 'merge_group', baseSha: base, headSha: head }, { ...weights(), unit });
     const { error, why } = result as { error: string; why?: string };
     expect(error).toContain("GitHub's 256-job matrix limit");
     expect(error).toContain('Next: split the PR so each part plans 256 shards or fewer');
@@ -118,7 +142,7 @@ describe('gate plan', () => {
     const checkouts = parsed.jobs.plan.steps.filter(s => s.uses?.startsWith('actions/checkout@'));
     expect(checkouts.length).toBe(2);
     for (const s of checkouts) {
-      expect(s.with).toEqual({ 'fetch-depth': 0, filter: 'tree:0' });
+      expect(s.with).toEqual({ ref: '${{ inputs.ref }}', 'fetch-depth': 0, filter: 'tree:0' });
     }
   });
 });
@@ -376,6 +400,16 @@ describe('report', () => {
     expect(report.summary).toContain('### Incomplete');
   });
 
+  test('a replacement on one shard does not cover the iterations another shard never ran', () => {
+    const base = gatePlan(['test/a.test.ts']);
+    const item = base.shards[0]!.items[0]!;
+    const plan = { ...base, shards: [{ ...base.shards[0]!, items: [{ ...item, first: 1, count: 5 }] }, { ...base.shards[0]!, index: 2, items: [{ ...item, first: 6, count: 5 }] }] };
+    const skipped = (first: number, replaced?: boolean) => ({ ...manifest([], []), files: [{ file: 'test/a.test.ts', status: 'not-stressed', firstIteration: first, iterations: [], reason: 'nothing ran', replaced }] });
+    expect(missingWork(plan, [skipped(1, true)])).toEqual(['test/a.test.ts iterations 6-10 (shard 2)']);
+    expect(missingWork(plan, [skipped(1, true), skipped(6, true)])).toEqual([]);
+    expect(missingWork(plan, [skipped(1)])).toEqual([]);
+  });
+
   test('p95 queue and completion come from the shard jobs only', () => {
     const t = (name: string, c: number, s: number, e: number) => ({ name, created_at: new Date(c * 60_000).toISOString(), started_at: new Date(s * 60_000).toISOString(), completed_at: new Date(e * 60_000).toISOString() });
     const timings = shardTimings([t('stress-changed-tests / Stress shard 1', 0, 1, 11), t('stress-changed-tests / Stress shard 2', 0, 3, 23), t('test (1)', 0, 0, 99), { ...t('race-hunt / Race hunt shard ${{ matrix.shard }}', 0, 0, 0), conclusion: 'skipped' }]);
@@ -455,7 +489,7 @@ describe('gate parallel chunk splitting', () => {
       ['test/graduation-inventory.test.ts', 2_493],
       ['test/part7-exact21-caller-output-capture.test.ts', 6],
     ]);
-    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit }));
+    const plan = isPlan(planGate(root, { event: 'merge_group', baseSha: base, headSha: head }, { ...weights(), unit }));
     expect(plan.shards.length).toBe(4);
     expect(plan.shards.length).toBeLessThanOrEqual(GATE_MAX_SHARDS);
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
@@ -506,7 +540,7 @@ describe('gate parallel chunk splitting', () => {
     const slowHead = commit(slowRepo.root, { 'test/concurrent-facts-consistency.test.ts': "test('s', () => {});\n" });
     const slowPlan = isPlan(planGate(
       slowRepo.root,
-      { event: 'pull_request', baseSha: slowRepo.base, headSha: slowHead },
+      { event: 'merge_group', baseSha: slowRepo.base, headSha: slowHead },
       { ...weights(), unit: new Map([['test/concurrent-facts-consistency.test.ts', 75_656]]) },
     ));
     expect(slowPlan.shards).toHaveLength(4);
@@ -517,7 +551,7 @@ describe('gate parallel chunk splitting', () => {
     const fastHead = commit(fastRepo.root, { 'test/fast.test.ts': "test('f', () => {});\n" });
     const fastPlan = isPlan(planGate(
       fastRepo.root,
-      { event: 'pull_request', baseSha: fastRepo.base, headSha: fastHead },
+      { event: 'merge_group', baseSha: fastRepo.base, headSha: fastHead },
       { ...weights(), unit: new Map([['test/fast.test.ts', 1_000]]) },
     ));
     expect(fastPlan.shards).toHaveLength(1);
@@ -530,7 +564,7 @@ describe('gate parallel chunk splitting', () => {
     const files = Array.from({ length: 20 }, (_, i) => `test/m${String(i).padStart(2, '0')}.test.ts`);
     const head = commit(root, Object.fromEntries(files.map(f => [f, "test('m', () => {});\n"])));
     const unit = new Map(files.map((f, i) => [f, i < 6 ? 70_000 : 2_000] as [string, number]));
-    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit }));
+    const plan = isPlan(planGate(root, { event: 'merge_group', baseSha: base, headSha: head }, { ...weights(), unit }));
     expect(plan.shards.length).toBeGreaterThanOrEqual(4);
     expect(plan.shards.length).toBeLessThanOrEqual(GATE_MAX_SHARDS);
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
@@ -558,7 +592,7 @@ describe('gate parallel chunk splitting', () => {
     const head = commit(root, Object.fromEntries(files.map(f => [f, "test('f', () => {});\n"])));
     // 86 files × 130_000 ms/iter: split 12m needs 258 shards (> 256), while unsplit 12m fits in 172 shards <= 256.
     const unit = new Map(files.map(f => [f, 130_000] as [string, number]));
-    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit }));
+    const plan = isPlan(planGate(root, { event: 'merge_group', baseSha: base, headSha: head }, { ...weights(), unit }));
     expect(plan.budgetMs).toBe(12 * 60_000);
     expect(plan.shards.length).toBeLessThanOrEqual(GATE_MAX_SHARDS);
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time

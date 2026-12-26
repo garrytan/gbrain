@@ -33,6 +33,8 @@
  *
  * @module guardrails
  */
+import { randomUUID } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -94,6 +96,24 @@ export function registerGuardrailProvider(provider: GuardrailProvider): void {
 
 /** Monotonic count of accepted registerGuardrailProvider calls (see above). */
 let registrationEvents = 0;
+
+/** The text of each module at its first load, which is the one that keeps running. */
+const loadedSources = new Map<string, string>();
+
+/** The file's text, and a stamp that a later write to the file or swap of it changes. */
+function readSource(file: string): { text: string; stamp: string } | null {
+  try {
+    const { dev, ino, ctimeNs } = statSync(file, { bigint: true });
+    return { text: readFileSync(file, 'utf8'), stamp: `${dev}:${ino}:${ctimeNs}` };
+  } catch { // silent-read-ok: the import reports an unreadable module
+    return null;
+  }
+}
+
+/** The guardrail module text this process runs for `spec` (a trimmed GBRAIN_GUARDRAILS_MODULE), or undefined when it loaded none. */
+export function loadedGuardrailSource(spec: string): string | undefined {
+  return loadedSources.get(spec);
+}
 
 /** Remove a previously-registered provider. Returns true if one was removed. */
 export function unregisterGuardrailProvider(id: string): boolean {
@@ -204,7 +224,9 @@ export async function loadGuardrailProvidersFromEnv(
 
   // Import via file:// URL so the spec is taken literally rather than
   // resolved against this module's location.
-  const target = pathToFileURL(resolve(homePath ? homedir() + spec.slice(1) : spec)).href;
+  const file = resolve(homePath ? homedir() + spec.slice(1) : spec);
+  const target = pathToFileURL(file).href;
+  const source = readSource(file);
 
   // #3688 residual: snapshot BEFORE the import, not after. A module that
   // registers its providers as a top-level side effect (calling
@@ -222,6 +244,12 @@ export async function loadGuardrailProvidersFromEnv(
     throw new GuardrailLoadError(
       `GBRAIN_GUARDRAILS_MODULE=${spec} failed to load: ${(err as Error)?.message ?? String(err)}`,
     );
+  }
+  if (!loadedSources.has(spec)) {
+    // A file edited while it was imported: nothing says which text runs, so it equals no other process's.
+    const now = readSource(file);
+    const steady = source && source.text === now?.text && source.stamp === now.stamp;
+    loadedSources.set(spec, steady ? source.text : `edited while loading ${randomUUID()}`);
   }
   const candidates: unknown[] = [];
   if (Array.isArray(mod.default)) candidates.push(...mod.default);

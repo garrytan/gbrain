@@ -23,7 +23,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
 import { codeEndAt, indexOfOutsideCode, scanMarkdownCode, unclosedCodeFenceStart, type MarkdownCodeMap } from '../fence-scan.ts';
-import { storedLabelsToKeep } from '../persistence/label-edit.ts';
+import { isBlankVisibility, storedLabelsToKeep } from '../persistence/label-edit.ts';
 
 export type ManagedFenceKind = 'facts' | 'takes' | 'links';
 
@@ -102,6 +102,7 @@ function findAllOutsideCode(text: string, needle: string, code: MarkdownCodeMap)
 /** GST-2519 / #11182: carry omitted stored privacy labels onto a db_only import before fencing and hashing. */
 export function carryStoredDbOnlyLabels(incoming: Record<string, unknown>, stored: Record<string, unknown> | null | undefined): void {
   if (!stored) return;
+  if (stored.visibility == null && isBlankVisibility(incoming)) delete incoming.visibility;
   for (const key of storedLabelsToKeep(stored, incoming)) incoming[key] = stored[key];
 }
 

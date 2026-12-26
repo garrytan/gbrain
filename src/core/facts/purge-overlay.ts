@@ -3,130 +3,18 @@
  * tombstone (fact_purges, take_purges) are dropped from incoming Markdown,
  * not struck, before hashing, chunking and projection. A stale file, a
  * re-sync or a revert to an older body therefore cannot bring a purged claim
- * back into canonical text, chunks, facts or takes. Malformed fences are left
- * for the withdrawal path's diagnostics (it refuses a purged claim inside one).
+ * back into canonical text, chunks, facts or takes. Only the purged rows' own
+ * lines change: purge rewrites saved versions too, so a note, a custom column
+ * or an unusual cell lost here could never be restored (#13031). Malformed
+ * fences are left for the withdrawal path's diagnostics (it refuses a purged
+ * claim inside one).
  */
 
 import type { BrainEngine } from '../engine.ts';
-import {
-  FACTS_FENCE_BEGIN,
-  FACTS_FENCE_END,
-  HOLDING_FACTS_COLUMNS,
-  factsHeaderLayout,
-  factsRowProblem,
-  renderFactsTable,
-  type FactsFenceColumn,
-} from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
-import { escapeFenceCell, fenceRewriteWarnings, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
-import {
-  TAKES_FENCE_BEGIN,
-  TAKES_FENCE_END,
-  TAKE_RESERVATION_CLAIM,
-  TAKE_RESERVATION_SOURCE,
-  parseTakesFence,
-  renderTakesFence,
-} from '../takes-fence.ts';
-import { withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
-
-/**
- * Surgically drop only the physical lines matching `dropRowNums` from a facts
- * fence block that carries lossy/unpreserved content (`rewriteWarnings`), so
- * purged claims are stripped without deleting non-table notes or surviving rows.
- */
-function dropFactsBlockRowsPreservingLines(blockText: string, dropRowNums: ReadonlySet<number>): string {
-  const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
-  const lines = inner.split('\n');
-  let sawHeader = false;
-  let layout: FactsFenceColumn[] = [];
-  let named = 0;
-  let rowNumCol = 0;
-  const kept: string[] = [];
-  for (const line of lines) {
-    if (!line.trim()) { kept.push(line); continue; }
-    const cells = parseRowCells(line);
-    if (!cells) { kept.push(line); continue; }
-    if (!sawHeader) {
-      const lower = cells.map(c => c.toLowerCase());
-      if (lower.includes('claim') && lower.includes('kind')) {
-        sawHeader = true;
-        const header = factsHeaderLayout(cells, HOLDING_FACTS_COLUMNS);
-        if (!('problem' in header)) {
-          ({ layout, named } = header);
-          rowNumCol = layout.indexOf('#');
-        }
-      }
-      kept.push(line);
-      continue;
-    }
-    if (isSeparatorRow(cells) || !layout.length || factsRowProblem(layout, named, cells)) {
-      kept.push(line);
-      continue;
-    }
-    const rowNum = parseInt(cells[rowNumCol] ?? '', 10);
-    if (Number.isFinite(rowNum) && dropRowNums.has(rowNum)) continue;
-    kept.push(line);
-  }
-  return FACTS_FENCE_BEGIN + kept.join('\n') + FACTS_FENCE_END;
-}
-
-/**
- * Surgically replace only the physical lines matching `dropRowNums` with
- * reservation rows inside a takes fence block carrying lossy/unpreserved
- * content (`rewriteWarnings`), stripping purged claims while preserving
- * non-table notes, custom columns, and surviving rows verbatim.
- */
-function replaceTakesBlockRowsWithReservations(blockText: string, dropRowNums: ReadonlySet<number>): string {
-  const inner = blockText.slice(TAKES_FENCE_BEGIN.length, blockText.length - TAKES_FENCE_END.length);
-  const lines = inner.split('\n');
-  let sawHeader = false;
-  let widenedHeader = false;
-  let widenedSeparator = false;
-  let headerWidth = 7;
-  const kept: string[] = [];
-  for (const line of lines) {
-    if (!line.trim()) { kept.push(line); continue; }
-    const cells = parseRowCells(line);
-    if (!cells) { kept.push(line); continue; }
-    if (!sawHeader) {
-      const lower = cells.map(c => c.toLowerCase());
-      if (lower.includes('claim') && lower.includes('kind')) {
-        sawHeader = true;
-        headerWidth = cells.length;
-        if (dropRowNums.size > 0 && headerWidth === 6) {
-          const cr = line.endsWith('\r') ? '\r' : '';
-          headerWidth = 7;
-          widenedHeader = true;
-          kept.push(`| ${[...cells.map(c => escapeFenceCell(c)), 'source'].join(' | ')} |${cr}`);
-          continue;
-        }
-      }
-      kept.push(line);
-      continue;
-    }
-    if (isSeparatorRow(cells)) {
-      if (widenedHeader && !widenedSeparator) {
-        widenedSeparator = true;
-        const cr = line.endsWith('\r') ? '\r' : '';
-        kept.push(`| ${[...cells, '---'].join(' | ')} |${cr}`);
-      } else {
-        kept.push(line);
-      }
-      continue;
-    }
-    if (cells.length < 6) { kept.push(line); continue; }
-    const rowNum = parseInt(cells[0] ?? '', 10);
-    if (Number.isFinite(rowNum) && dropRowNums.has(rowNum)) {
-      const cr = line.endsWith('\r') ? '\r' : '';
-      const extra = Math.max(0, headerWidth - 7);
-      const pad = extra > 0 ? '  |'.repeat(extra) : '';
-      kept.push(`| ${rowNum} | ~~${TAKE_RESERVATION_CLAIM}~~ | take | world | 0.0 |  | ${TAKE_RESERVATION_SOURCE} |${pad}${cr}`);
-      continue;
-    }
-    kept.push(line);
-  }
-  return TAKES_FENCE_BEGIN + kept.join('\n') + TAKES_FENCE_END;
-}
+import { editTableRows } from '../fence-shared.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, renderReservationRow } from '../takes-fence.ts';
+import { dropFactsFenceRows, withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 
 /** True when the source has any fact or take purge tombstone (one indexed probe). */
 function sourceHasPurges(engine: BrainEngine, sourceId: string): Promise<{ facts: boolean; takes: boolean }> {
@@ -170,10 +58,7 @@ export async function dropPurgedFenceRows(engine: BrainEngine, sourceId: string,
       if (block.parsed.warnings.length || !block.parsed.facts.length) continue;
       const drop = await purgedFenceRows(engine, sourceId, block.parsed.facts, subject);
       if (!drop.size) continue;
-      const replacement = fenceRewriteWarnings(block.parsed).length
-        ? dropFactsBlockRowsPreservingLines(body.slice(block.start, block.end), drop)
-        : renderFactsTable(block.parsed.facts.filter(f => !drop.has(f.rowNum)));
-      body = body.slice(0, block.start) + replacement + body.slice(block.end);
+      body = body.slice(0, block.start) + dropFactsFenceRows(body.slice(block.start, block.end), drop) + body.slice(block.end);
     }
   }
   if (hasTakes && purges.takes) {
@@ -184,11 +69,8 @@ export async function dropPurgedFenceRows(engine: BrainEngine, sourceId: string,
     const drop = new Set(rows);
     const { beginIdx, endIdx } = locateOutsideCode(body, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
     if (beginIdx === -1 || endIdx === -1) return body;
-    const endPos = endIdx + TAKES_FENCE_END.length;
-    const replacement = fenceRewriteWarnings(parsed).length
-      ? replaceTakesBlockRowsWithReservations(body.slice(beginIdx, endPos), drop)
-      : renderTakesFence(parsed.takes.filter(t => !drop.has(t.rowNum)), [...parsed.reservedRowNums, ...drop]);
-    body = body.slice(0, beginIdx) + replacement + body.slice(endPos);
+    const start = beginIdx + TAKES_FENCE_BEGIN.length;
+    body = body.slice(0, start) + editTableRows(body.slice(start, endIdx), drop, () => 0, renderReservationRow) + body.slice(endIdx);
   }
   return body;
 }
@@ -198,18 +80,8 @@ export function dropFactFenceRowsByNumber(body: string, keep: (row: { rowNum: nu
   if (!body.includes('gbrain:facts:begin')) return body;
   for (const block of withdrawalFenceBlocks(body).reverse()) {
     if (block.parsed.warnings.length) continue;
-    const drop = new Set<number>();
-    const kept = block.parsed.facts.filter(f => {
-      const ok = keep({ rowNum: f.rowNum, claim: f.claim, visibility: f.visibility });
-      if (!ok) drop.add(f.rowNum);
-      return ok;
-    });
-    if (drop.size) {
-      const replacement = fenceRewriteWarnings(block.parsed).length
-        ? dropFactsBlockRowsPreservingLines(body.slice(block.start, block.end), drop)
-        : renderFactsTable(kept);
-      body = body.slice(0, block.start) + replacement + body.slice(block.end);
-    }
+    const drop = new Set(block.parsed.facts.filter(f => !keep({ rowNum: f.rowNum, claim: f.claim, visibility: f.visibility })).map(f => f.rowNum));
+    if (drop.size) body = body.slice(0, block.start) + dropFactsFenceRows(body.slice(block.start, block.end), drop) + body.slice(block.end);
   }
   return body;
 }

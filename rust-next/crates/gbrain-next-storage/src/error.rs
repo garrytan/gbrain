@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 use gbrain_next_domain::{
     AgentErrorMapping, ErrorClass, KernelError, OwnerUnavailableReason, SideEffects, inert_text,
-    redact_secrets_and_urls,
 };
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +47,7 @@ pub struct PoisonRecord {
     pub timestamp_us: i64,
     /// Short machine-readable trigger (`commit_error` or `fsync_eio`).
     pub reason: String,
-    /// Redacted, agent-marker-neutralized diagnostic message.
+    /// Agent-marker-neutralized diagnostic message.
     pub detail: String,
 }
 
@@ -59,7 +58,7 @@ pub enum StorageError {
     InvalidArgument {
         /// Offending field or constraint name.
         field: String,
-        /// Redacted diagnostic message.
+        /// Diagnostic message.
         message: String,
     },
     /// Batch exceeded `MAX_BATCH_OPS` or `MAX_BATCH_BYTES` (`invalid_params`, exit 2).
@@ -76,14 +75,14 @@ pub enum StorageError {
     StoreUnreadable {
         /// Closed-vocabulary reason code.
         reason: StoreUnreadableReason,
-        /// Redacted diagnostic message.
+        /// Diagnostic message.
         message: String,
         /// Optional actionable operator/user remediation guidance.
         remediation: Option<String>,
     },
     /// Corruption detected in storage bytes, varints, LZ4 blocks, or B-tree integrity.
     StoreCorrupt {
-        /// Redacted diagnostic message.
+        /// Diagnostic message.
         message: String,
     },
     /// Handle poisoned by an earlier `CommitError` / `fsync` `EIO` (never exits process).
@@ -92,7 +91,7 @@ pub enum StorageError {
         correlation_id: String,
         /// Local path to `poison-<id>.json` if written to disk.
         trace_path: Option<PathBuf>,
-        /// Redacted diagnostic summary.
+        /// Diagnostic summary.
         message: String,
     },
     /// Write attempted on an `OpenMode::ReadOnly` handle (`read_only_tx`).
@@ -109,18 +108,18 @@ pub enum StorageError {
     NotFound,
     /// Fail-closed authorization refusal (`permission_denied`).
     UnauthorizedScope {
-        /// Redacted reason.
+        /// Reason.
         message: String,
     },
     /// Underlying filesystem or database I/O failure (`database_error`).
     IoFailure {
-        /// Redacted diagnostic message.
+        /// Diagnostic message.
         message: String,
     },
 }
 
 pub(crate) fn sanitize(raw: &str) -> String {
-    inert_text(&redact_secrets_and_urls(raw))
+    inert_text(raw)
 }
 
 impl StorageError {
