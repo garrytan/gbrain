@@ -51,7 +51,8 @@ async function checkoutOf(engine: BrainEngine, sourceId: string): Promise<Checko
 function fileVerdict(checkout: Checkout, page: Mismatch): FileVerdict {
   if (!checkout) return 'no_checkout';
   const file = resolveSourceLocalFilePath(checkout.root, page.source_path, page.slug, checkout.mode) ?? join(checkout.root, page.source_path);
-  if (!existsSync(file) || !statSync(file).isFile() || statSync(file).size > FILE_MAX_BYTES) return 'file_missing';
+  if (!existsSync(file) || !statSync(file).isFile()) return 'file_missing';
+  if (statSync(file).size > FILE_MAX_BYTES) return 'not_read';
   return parseMarkdown(readFileSync(file, 'utf8'), page.source_path).slug === page.slug ? 'stamped' : 'unstamped';
 }
 
