@@ -8157,6 +8157,7 @@ var init_config = __esm(() => {
     "models.",
     "dream.",
     "cycle.",
+    "schema_pack.source.",
     "embedding_columns.",
     "provider_base_urls.",
     "provider_chat_options.",
