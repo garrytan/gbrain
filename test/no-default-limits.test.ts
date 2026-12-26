@@ -1,7 +1,7 @@
 /**
  * A run the user started and approved has no limit unless he named one.
  *
- * 1. Protects: `reindex`, `enrich` and `doctor --remediate` finish an approved run that costs more than its estimate, and
+ * 1. Protects: `reindex` and `doctor --remediate` finish an approved run that costs more than its estimate, and
  *    run a model GBrain knows no price for; a typed `--max-usd` still stops the run; a held page keeps its own amount.
  * 2. Fails when `requireConsent` hands an approved run an amount again (1.5 times the estimate, or $5), or when a
  *    command turns "no amount" back into its own default.
@@ -13,7 +13,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run as runReindexCli } from '../src/cli/commands/reindex.ts';
-import { runEnrich } from '../src/commands/enrich.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests, __setGenerateTextTransportForTests } from '../src/core/ai/gateway.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -115,42 +114,12 @@ describe('an approved run that costs more than its estimate', () => {
 });
 
 describe('a model without a known price', () => {
-  const enrich = (...args: string[]) => outcome(() => runEnrich(engine, ['--workers', '1', '--limit', '2', '--model', UNPRICED, ...args]));
-
-  beforeEach(async () => {
-    const context = 'Alice Example co-founded WidgetCo in 2025 and leads its product design team. She previously built the finance UI at a large company and presented the new design system at the 2026 summit.';
-    await engine.putPage('people/alice-example', { type: 'person' as never, title: 'Alice Example', compiled_truth: 'Stub page.', timeline: '', frontmatter: {} });
-    await engine.putPage('notes/meeting', { type: 'note' as never, title: 'Meeting', compiled_truth: `Notes about people/alice-example. ${context}`, timeline: '', frontmatter: {} });
-    await engine.addLink('notes/meeting', 'people/alice-example', context);
-  });
-
-  test('enrich --yes writes the page', async () => {
-    const run = await enrich('--yes');
-    expect({ result: run.result, chatCalls }).toEqual({ result: 'exit 0', chatCalls: 1 });
-    expect((await engine.getPage('people/alice-example'))!.compiled_truth).toContain('leads design at WidgetCo');
-  }, 120_000);
-
-  test('the question says so before the yes, and the run says what it has cost so far', async () => {
-    const asked = await enrich('--json');
-    expect({ result: asked.result, chatCalls }).toEqual({ result: 'exit 3', chatCalls: 0 });
-    expect(asked.text).toContain(`GBrain has no price for ${UNPRICED}, so it can't say what this costs.`);
-    expect(asked.text).toContain('"est_usd": null');
-    const run = await enrich('--yes');
-    expect(run.text).toContain('so far, without 1 call(s) that have no known price. Ctrl-C stops the run.');
-  }, 120_000);
-
   test('a remediation plan that embeds with one says so', async () => {
     configureGateway({ embedding_model: 'openai:text-embedding-unpriced-example', embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'sk-test' } });
     const plan = (job: string) => ({ plan: [{ job }] }) as never;
     expect(await unpricedPlan(engine, plan('embed-catch-up'))).toBe("GBrain has no price for openai:text-embedding-unpriced-example, so it can't say what this costs.");
     expect(await unpricedPlan(engine, plan('extract'))).toBeNull();
   });
-
-  test('a typed --max-usd still refuses it before the first call, because it cannot be counted', async () => {
-    const run = await enrich('--yes', '--max-usd', '1');
-    expect(chatCalls).toBe(0);
-    expect(run.text).toContain('No pricing');
-  }, 120_000);
 });
 
 test('a held page still gets the amount of its own text, not an open end', async () => {

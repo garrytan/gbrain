@@ -36,7 +36,6 @@ import {
 } from '../src/core/minions/handler-timeouts.ts';
 import { makeEmbedHandler } from '../src/core/minions/handlers/embed.ts';
 import { makeEmbedCatchUpHandler } from '../src/core/minions/handlers/embed-catch-up.ts';
-import { makeEnrichHandler } from '../src/core/minions/handlers/enrich.ts';
 import { makeExtractConversationFactsHandler } from '../src/core/minions/handlers/extract-conversation-facts.ts';
 import { makeExtractHandler } from '../src/core/minions/handlers/extract.ts';
 import { makeExtractTakesFromPagesHandler } from '../src/core/minions/handlers/extract-takes-from-pages.ts';
@@ -44,7 +43,6 @@ import { makeLoopsExtractHandler } from '../src/core/minions/handlers/loops-extr
 import { makeChronicleExtractHandler } from '../src/core/minions/handlers/chronicle-extract.ts';
 import { claimChronicleRow, releaseAbortedChronicleClaim } from '../src/core/chronicle/execute.ts';
 import { readChronicleRow, upsertChronicleRow } from '../src/core/chronicle/ledger.ts';
-import { enrichFingerprint, CHECKPOINT_OP as ENRICH_CP_OP } from '../src/commands/enrich.ts';
 import {
   extractConversationFactsFingerprint,
   CHECKPOINT_OP as ECF_CP_OP,
@@ -64,7 +62,6 @@ const EXPECTED_DEFAULTS: ReadonlyArray<{
 }> = [
   { name: 'embed', timeoutMs: 60 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, surviveAtMinutes: 20 },
   { name: 'embed-catch-up', timeoutMs: 60 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, surviveAtMinutes: 20 },
-  { name: 'enrich', timeoutMs: 30 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, surviveAtMinutes: 20 },
   { name: 'extract-conversation-facts', timeoutMs: 30 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, surviveAtMinutes: 20 },
   { name: 'extract', timeoutMs: 35 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, surviveAtMinutes: 20 },
   { name: 'extract-takes-from-pages', timeoutMs: 30 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, protectedSubmit: true, surviveAtMinutes: 20 },
@@ -258,67 +255,6 @@ for (const backend of testBackends()) {
       expect(pageEmbedCalls).toBe(1);
       const remainingStale = await engine.countStaleChunks({ sourceId: 'default' });
       expect(remainingStale).toBeGreaterThanOrEqual(6);
-    }, 60_000);
-
-    test('enrich handler aborts promptly via job.signal with zero further LLM calls', async () => {
-      for (let i = 0; i < 6; i++) {
-        const slug = `people/alice-example-${i}`;
-        await engine.putPage(slug, {
-          type: 'person',
-          title: `Alice Example ${i}`,
-          compiled_truth: `# Alice Example ${i}\n\nShort stub.`,
-        });
-        await engine.insertFacts(
-          [
-            {
-              entity_slug: slug,
-              fact: `Alice Example ${i} leads platform engineering at Acme Example and owns reliability metrics.`,
-              kind: 'fact',
-              confidence: 0.95,
-              notability: 'high',
-              source: 'test:seed',
-              visibility: 'world',
-              row_num: 1,
-              source_markdown_slug: slug,
-            },
-          ],
-          { source_id: 'default' },
-        );
-      }
-
-      __setEmbedTransportForTests((async (input: { values: string[] }) => ({
-        embeddings: input.values.map(() => new Array(DIMS).fill(0.001)),
-        usage: { tokens: input.values.length * 4 },
-      })) as never);
-
-      const abort = new AbortController();
-      const shutdown = new AbortController();
-      let chatCalls = 0;
-      let sawAbortSignal = false;
-
-      __setChatTransportForTests(async (opts): Promise<ChatResult> => {
-        chatCalls++;
-        if (opts.abortSignal) sawAbortSignal = true;
-        abort.abort(new Error('lock-lost'));
-        const err = new Error('aborted');
-        err.name = 'AbortError';
-        throw err;
-      });
-
-      await queue.add('enrich', {
-        sourceId: 'default',
-        types: ['person'],
-        workers: 1,
-        limit: 6,
-        minContextChars: 20,
-        thinThreshold: 400,
-      });
-      const claimed = await queue.claim('tok-enrich-abort', 30_000, 'default', ['enrich']);
-      const ctx = buildJobContext(engine, queue, claimed!, 'tok-enrich-abort', abort.signal, shutdown.signal);
-
-      await expect(makeEnrichHandler(engine)(ctx)).rejects.toThrow('lock-lost');
-      expect(sawAbortSignal).toBe(true);
-      expect(chatCalls).toBe(1);
     }, 60_000);
 
     test('extract-conversation-facts handler aborts promptly via job.signal with zero further LLM calls', async () => {
@@ -723,89 +659,6 @@ for (const backend of testBackends()) {
       const staleAfter = await engine.countStaleChunks({ sourceId: 'default' });
       expect(staleAfter).toBeGreaterThan(0);
     }, 30_000);
-
-    test('enrich handler lock-lost during synthesis neither publishes the page nor overwrites op_checkpoints', async () => {
-      const slug = 'people/alice-lock-lost';
-      const originalBody = '# Alice Lock-Lost\n\nBrief stub.';
-      await engine.putPage(slug, {
-        type: 'person',
-        title: 'Alice Lock-Lost',
-        compiled_truth: originalBody,
-      });
-      await engine.insertFacts(
-        [
-          {
-            entity_slug: slug,
-            fact: 'Alice Lock-Lost leads platform engineering at Acme Example and owns quarterly reliability reviews.',
-            kind: 'fact',
-            confidence: 0.95,
-            notability: 'high',
-            source: 'test:seed',
-            visibility: 'world',
-            row_num: 1,
-            source_markdown_slug: slug,
-          },
-        ],
-        { source_id: 'default' },
-      );
-      __setEmbedTransportForTests((async (input: { values: string[] }) => ({
-        embeddings: input.values.map(() => new Array(DIMS).fill(0.001)),
-        usage: { tokens: input.values.length * 4 },
-      })) as never);
-
-      const cpKey = {
-        op: ENRICH_CP_OP,
-        fingerprint: enrichFingerprint({
-          sourceId: 'default',
-          types: ['person'],
-          order: 'inbound-links',
-          thinThreshold: 400,
-          model: CHAT_MODEL,
-          minContextChars: 20,
-        }),
-      };
-
-      const abort = new AbortController();
-      const shutdown = new AbortController();
-      let chatCalls = 0;
-
-      __setChatTransportForTests(async (): Promise<ChatResult> => {
-        chatCalls++;
-        await recordCompleted(engine, cpKey, ['default:people/reclaimed-by-peer']);
-        abort.abort(new Error('lock-lost'));
-        return {
-          text: '# Alice Lock-Lost\n\nAlice Lock-Lost is VP Engineering at Acme Example, leading reliability reviews across the platform.',
-          blocks: [],
-          model: CHAT_MODEL,
-          providerId: 'openai',
-          stopReason: 'end',
-          usage: { input_tokens: 40, output_tokens: 40, cache_read_tokens: 0, cache_creation_tokens: 0 },
-        };
-      });
-
-      await queue.add('enrich', {
-        sourceId: 'default',
-        types: ['person'],
-        order: 'inbound-links',
-        model: CHAT_MODEL,
-        workers: 1,
-        limit: 5,
-        minContextChars: 20,
-        thinThreshold: 400,
-      });
-      const claimed = await queue.claim('tok-enrich-lock-lost', 30_000, 'default', ['enrich']);
-      const ctx = buildJobContext(engine, queue, claimed!, 'tok-enrich-lock-lost', abort.signal, shutdown.signal);
-
-      await expect(makeEnrichHandler(engine)(ctx)).rejects.toThrow('lock-lost');
-      expect(chatCalls).toBe(1);
-
-      const pageAfter = await engine.getPage(slug, { sourceId: 'default' });
-      expect(pageAfter?.compiled_truth).toBe(originalBody);
-      expect(pageAfter?.frontmatter?.enriched_at).toBeUndefined();
-
-      const cpAfter = await loadOpCheckpoint(engine, cpKey);
-      expect(cpAfter).toContain('default:people/reclaimed-by-peer');
-    }, 60_000);
 
     test('extract-conversation-facts handler with slugs rethrows plain-Error lock-lost without overwriting op_checkpoints', async () => {
       const slugs = ['conversations/slug-lock-0', 'conversations/slug-lock-1'];
