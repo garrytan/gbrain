@@ -12,6 +12,7 @@ import type { BrainEngine } from '../engine.ts';
 import { stripFactsFence } from '../facts-fence.ts';
 import type { ParsedMarkdown } from '../markdown.ts';
 import { materializeSegmentedBody } from '../page-body/ingest.ts';
+import { bodyUnread } from '../page-body/page-shape.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { stripTakesFence } from '../takes-fence.ts';
@@ -82,7 +83,7 @@ const messageIds = (frontmatter: Record<string, unknown> | undefined) => [frontm
 
 /** What somebody wrote on a stored page that `render` replaces. */
 async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered): Promise<string[]> {
-  const { provider, section } = split(page.compiled_truth ?? '');
+  const { provider, section } = split(bodyUnread(page) ? (await materializeSegmentedBody(engine, Number(page.id), page.source_id)).compiled_truth : page.compiled_truth ?? '');
   const last = await lastRender(engine, page);
   const found: string[] = [];
   if (last !== 'page' && (last || messageIds(page.frontmatter).every(id => messageIds(render.frontmatter).includes(id)))) {
@@ -93,15 +94,15 @@ async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered): Pro
 }
 
 /**
- * `body`, the text `render` is about to give the page at `slug`, with what somebody wrote on the page stored there (its
- * body whole). An item that gets a new address, as an event does with its day or title and a contact with its name, takes
- * the text along from the page it leaves, which is deleted next.
+ * `body`, the text `render` is about to give the page at `slug`, with what somebody wrote on the page stored there. An item
+ * that gets a new address, as an event does with its day or title and a contact with its name, takes the text along from
+ * the page it leaves, which is deleted next.
  */
 export async function carryOwnText(engine: BrainEngine, sourceId: string, slug: string, stored: Page | null | undefined, render: Rendered, body: string): Promise<string> {
   const pages = stored ? [stored] : [];
   if (!stored) for (const left of await pagesLeftFor(engine, sourceId, render.frontmatter, slug)) {
     const page = await engine.getPage(left, { sourceId });
-    if (page) pages.push(page.body_storage === 'segmented' ? { ...page, ...await materializeSegmentedBody(engine, Number(page.id), sourceId) } : page);
+    if (page) pages.push(page);
   }
   const own: string[] = [];
   for (const page of pages) own.push(...await ownTextOf(engine, page, render));
