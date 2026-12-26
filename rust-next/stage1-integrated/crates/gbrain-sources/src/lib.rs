@@ -282,9 +282,10 @@ impl Brain {
                 if let Some(head) = s.repo.head()? {
                     let changed = s.repo.changed(None, &head)?;
                     let mut h = s.head(None, &head, changed.saves);
+                    let later = work::came_later(s, &r, &head)?;
                     let odd = s.repo.each_file(&head, |some| {
                         let some = work::on_disk(some, &mut h.all);
-                        r.put(&s.place.source, some, &h.at)
+                        r.put(&s.place.source, some, &h.at, &later)
                     })?;
                     h.odd = odd.into_iter().map(|p| (p, true)).collect();
                     r.follow(&mut h)?;
@@ -558,6 +559,7 @@ impl Inner {
         if let Some(known) = self.asked_before(source, &save)? {
             return Ok(known);
         }
+        self.free(s)?;
         // The files' bases are written in another form below.
         save.asked = save.asked();
         let mut moved = Vec::new();
@@ -616,13 +618,33 @@ impl Inner {
                 continue;
             }
             let slug = self.pages.slug(&f.path);
+            let mut was_private = false;
             let (says, claims) = match (&f.bytes, &slug) {
                 (None, _) => (None, Vec::new()),
                 // The store refuses what can't be read.
-                (Some(b), Some(_)) => match self.pages.read(&it.source, &f.path, &b.0) {
+                (Some(b), Some(slug)) => match self.pages.read(&it.source, &f.path, &b.0) {
                     Ok(Some(t)) => {
+                        let (page, body) = (&t.content.page, &t.content.body);
+                        was_private =
+                            (v.unchecked()).was_private_text(&it.source, slug, page, body)?;
                         let says = t.content.page.frontmatter["visibility"].as_str();
                         (says.map(|v| v == "private"), t.private)
+                    }
+                    // With the mark, it would be a page.
+                    Ok(None) => {
+                        let marked = self.pages.marked_private(&b.0).ok();
+                        let marked =
+                            marked.and_then(|b| self.pages.read(&it.source, &f.path, &b).ok()?);
+                        let v = v.unchecked();
+                        was_private = match marked {
+                            Some(t) => {
+                                let (page, body) = (&t.content.page, &t.content.body);
+                                v.was_private_text(&it.source, slug, page, body)?
+                            }
+                            // It can't be compared.
+                            None => v.has_private_texts(&it.source, slug)?,
+                        };
+                        (None, Vec::new())
                     }
                     _ => (None, Vec::new()),
                 },
@@ -635,15 +657,11 @@ impl Inner {
             let page =
                 (was_slug.as_ref()).map(|slug| v.unchecked().page_from(&it.source, slug, was));
             let page = page.transpose()?.flatten();
-            let mut was_private = false;
-            let new_slug = self.pages.slug(&f.path).filter(|_| f.from.is_some());
-            for slug in was_slug.iter().filter(|_| page.is_none()).chain(&new_slug) {
-                was_private |= v.unchecked().was_private(&it.source, slug)?;
-            }
             // The store knows nothing of a file that is no page.
             let other = was_slug.is_none() && waits == Some(true);
             let is_there = page.is_some() || other;
-            let mut is_private = page.as_ref().is_some_and(|p| p.1.is_private()) || other;
+            let mut is_private =
+                page.as_ref().is_some_and(|p| p.1.is_private()) || other || was_private;
             if page.is_none() && says.is_none() && f.bytes.is_some() {
                 // A file that is no page here can say it all the same, for example one that can't be read.
                 let old = self.read(s, &f.base, was)?;
@@ -665,7 +683,16 @@ impl Inner {
                 it.private.push(f.path.clone());
                 continue;
             }
-            if f.bytes.is_some() && (was_private || hidden && !is_there) {
+            let is_taken = f.from.is_some()
+                && self.engine.look(|all| {
+                    let private = beside::private(all, &it.source);
+                    newest_save(all, &it.source, &f.path).is_some_and(|n| private.contains(&n.0))
+                });
+            let is_open = page.as_ref().is_some_and(|p| !p.1.is_private());
+            if waits == Some(false) && is_open && !all_go {
+                return refuse(format!("changed_meanwhile: {was}"));
+            }
+            if f.bytes.is_some() && (hidden && !is_there || is_taken) {
                 // It's still there for whoever owned it, and Git doesn't have it.
                 return refuse(format!(
                     "name_taken: a private page was {}, and it's deleted",

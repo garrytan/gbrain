@@ -48,7 +48,7 @@ own to a run the user started:
 
 | Authorization | Cap | `cap_source` |
 |---|---|---|
-| `--max-usd <n>` / `--max-cost <n>` | `<n>`. An amount GBrain can't read (`1,50`, `$1`, `0`) refuses before anything is sent; it is never replaced by a larger one | `user` |
+| `--max-usd <n>` / `--max-cost <n>` / `--max-cost-usd <n>` | `<n>`. An amount GBrain can't read (`1,50`, `$1`, `0`) refuses before anything is sent; it is never replaced by a larger one | `user` |
 | a configured cap for the command (for example `decide.budget.daily_usd`) | that value | `user` |
 | the user's preapproval `consent.preapprove.paid.max_usd_per_run <usd>` (covers runs whose estimate is at or under it; a run with an unknown cost asks) | the preapproved limit | `user` |
 | `--yes` alone, or `y` at the prompt | none; the estimate is printed, or that the cost is unknown | — |
@@ -295,7 +295,7 @@ the rules match everywhere:
 | Command | Canonical | Legacy spellings still accepted |
 |---|---|---|
 | `brainstorm`, `lsd` | `--max-usd N\|off` | `--max-cost N\|off` |
-| `skillopt` | `--max-usd N\|off` | `--max-cost-usd N` (`0` = uncapped, deprecated), `--no-max-cost` |
+| `skillopt` | `--max-usd N\|off` | `--max-cost-usd N` (`0` = uncapped, deprecated), `--no-max-cost`; with `--all`, `off` lifts the cap of each skill and the ceiling of the whole run (`--brain-wide-max-cost-usd`, default $10) stays |
 | `onboard`, `eval longmemeval` | `--max-usd N\|off` | none |
 
 A malformed value, a bare `0` (ambiguous: free or uncapped?) and two cap flags

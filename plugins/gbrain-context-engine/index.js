@@ -9396,12 +9396,12 @@ var init_sql = __esm(() => {
 });
 
 // src/core/eligibility/activation.ts
-async function pageActivationVerdicts(engine, keys, policy) {
+async function pageActivationVerdicts(engine, keys, policy, opts = {}) {
   const out = new Map;
   if (keys.length === 0)
     return out;
   const rows = await engine.readPageTrustRows({ keys: keys.map((k) => ({ source_id: k.source_id, slug: k.slug })) });
-  const marks = rows.some((r) => r.guest === true) ? await loadGuestMarks(engine, rows.filter((r) => r.guest === true).map((r) => Number(r.id))) : null;
+  const marks = opts.guestMarks !== false && rows.some((r) => r.guest === true) ? await loadGuestMarks(engine, rows.filter((r) => r.guest === true).map((r) => Number(r.id))) : null;
   for (const row of rows) {
     const tier = row.guest === true ? minTrust(storedTrustTier(row.trust_tier), "external_untrusted") : storedTrustTier(row.trust_tier);
     const flagged = row.flagged === true;
@@ -12855,8 +12855,8 @@ var init_content_sanity = __esm(() => {
 
 // src/core/skillpack/harvest-lint.ts
 import { existsSync as existsSync9, readFileSync as readFileSync8 } from "fs";
-function loadPatterns(patternsPath) {
-  return compilePatterns2(patternsPath, DEFAULT_PRIVATE_PATTERNS);
+function loadUserPatterns(patternsPath) {
+  return compilePatterns2(patternsPath, []);
 }
 function compilePatterns2(patternsPath, defaults) {
   const lines = [];
@@ -23768,9 +23768,11 @@ var DOMAIN = "gbrain-engine-swap-brain-ref-v1";
 var init_brain_ref = () => {};
 
 // src/core/context/pack-headings.ts
-var CHECKPOINTS_FOOTER, CORE_BLOCK_HEADER_PREFIX = "## Core memory (always loaded)", CORE_BLOCK_FOOTER = 'Owner-designated pages. Edit with edit_page (exact text, expected_revision; not listed? request_tools {"tools":["edit_page"]}); keep detail in linked pages. Only the owner adds or removes pages (gbrain core add|remove).';
+var CHECKPOINTS_FOOTER, CORE_BLOCK_HEADER_PREFIX = "## Core memory (always loaded)", CORE_BLOCK_FOOTER = 'Owner-designated pages. Edit with edit_page (exact text, expected_revision; not listed? request_tools {"tools":["edit_page"]}); keep detail in linked pages. Only the owner adds or removes pages (gbrain core add|remove).', PACK_GAPS_PREFIX = "## Not loaded: ", PACK_UNANSWERED_LINE, GAP_PART = "(?:saved facts [(]call `recall`[)]|(?:cards for [0-9]+ of [0-9]+ names|cards of the people and companies in this session|newer mentions) [(]call `entity` with a name[)])", PACK_GAPS_LINE_RE;
 var init_pack_headings = __esm(() => {
   CHECKPOINTS_FOOTER = "Checkpoint saved to the brain at compaction; facts harvested moments later — " + "re-pull with get_page. Trust these links over the compaction summary.";
+  PACK_UNANSWERED_LINE = `${PACK_GAPS_PREFIX}saved facts (call \`recall\`); entity cards (call \`entity\` with a name). GBrain did not answer and may still hold them.`;
+  PACK_GAPS_LINE_RE = new RegExp(`^${PACK_GAPS_PREFIX}${GAP_PART}(?:; ${GAP_PART})*[.] GBrain may still hold them[.]$`);
 });
 
 // src/core/page-body/body-tiling.ts
@@ -23998,7 +24000,7 @@ function loadSensitivityConfig(opts = {}) {
   const blocklistRe = compileBlocklist(opts.blocklist ?? process.env.AGENT_VOICE_PII_BLOCKLIST);
   let patterns;
   try {
-    patterns = loadPatterns(opts.userPatternsPath ?? defaultUserPatternsPath()).filter((p) => !p.source.includes("(?:^|\\s)#"));
+    patterns = loadUserPatterns(opts.userPatternsPath ?? defaultUserPatternsPath());
   } catch (err) {
     throw new SensitivityScanConfigError(`Operator pattern file failed to load: ${err.message}`, { cause: err });
   }
@@ -24035,6 +24037,8 @@ function scanSensitive(text, config) {
     secretFingerprints.add(f.fingerprint);
   }
   for (const f of findPii(text)) {
+    if (f.family === "email")
+      continue;
     const value = text.slice(f.start, f.end);
     const tokenOnly = value.replace(/^[Bb]earer\s+/, "");
     if (secretFingerprints.has(fingerprintValue(value).fingerprint) || secretFingerprints.has(fingerprintValue(tokenOnly).fingerprint))
@@ -24321,7 +24325,12 @@ async function applyCoreSensitivity(pages) {
   const withheld = [];
   for (const page of pages) {
     const findings = scanSensitive(page.rendered, config);
-    const redactable = new Set(findings.filter((f) => REDACT_IN_PLACE.has(f.family)).map((f) => f.fingerprint));
+    const found = new Set(findings.map((f) => f.fingerprint));
+    const fingerprintIn = (text, f) => fingerprintValue(text.slice(f.start, f.end)).fingerprint;
+    const redactable = new Set([
+      ...findings.filter((f) => REDACT_IN_PLACE.has(f.family)).map((f) => f.fingerprint),
+      ...findPii(page.rendered).filter((f) => f.family === "email").map((f) => fingerprintIn(page.rendered, f))
+    ]);
     const blocking = findings.find((f) => !REDACT_IN_PLACE.has(f.family) && !redactable.has(f.fingerprint));
     if (blocking) {
       withheld.push({ source_id: page.source_id, slug: page.slug, family: blocking.family });
@@ -24332,7 +24341,7 @@ async function applyCoreSensitivity(pages) {
       continue;
     }
     let text = page.compiled_truth;
-    for (const f of findPii(text).filter((x) => x.family === "email" || x.family === "phone").sort((a, b) => b.start - a.start)) {
+    for (const f of findPii(text).filter((x) => x.family === "phone" || x.family === "email" && found.has(fingerprintIn(page.compiled_truth, x))).sort((a, b) => b.start - a.start)) {
       text = `${text.slice(0, f.start)}[redacted ${f.family}]${text.slice(f.end)}`;
     }
     for (const re of PATH_SHAPE_RES)
@@ -24396,7 +24405,7 @@ var init_core_memory = __esm(() => {
     maxChars: "memory.core.max_chars",
     remoteEdit: "memory.core.remote_edit"
   };
-  REDACT_IN_PLACE = new Set(["pii:email", "pii:phone", "path"]);
+  REDACT_IN_PLACE = new Set(["pii:phone", "path"]);
 });
 
 // src/core/context/compiled-withdrawal-digest.ts
@@ -27950,6 +27959,7 @@ __export(exports_session_state, {
   getSessionContextStateWithManifest: () => getSessionContextStateWithManifest,
   readDeltaSessionState: () => readDeltaSessionState,
   resolveClientId: () => resolveClientId,
+  sessionStateUnread: () => sessionStateUnread,
   upsertSessionContextState: () => upsertSessionContextState
 });
 function resolveClientId(clientId) {
@@ -28171,7 +28181,7 @@ async function gcSessionContextState(engine, olderThanDays = 7, maxRowsPerClient
          AND ranked.rn > $1`, [String(Math.max(1, Math.floor(maxRowsPerClient)))]);
   } catch {}
 }
-var LOCAL_CLIENT_SENTINEL = "local", ID_MAX_LEN = 200, ISO_US = (col) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, CHECKPOINT_MANIFEST_CAP = 20, MAX_ROWS_PER_CLIENT = 1000;
+var LOCAL_CLIENT_SENTINEL = "local", ID_MAX_LEN = 200, ISO_US = (col) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, CHECKPOINT_MANIFEST_CAP = 20, sessionStateUnread = (read) => read !== null && read.state === null && read.checkpointLinks === null, MAX_ROWS_PER_CLIENT = 1000;
 var init_session_state = __esm(() => {
   init_engine_capabilities();
   init_read_only_state();

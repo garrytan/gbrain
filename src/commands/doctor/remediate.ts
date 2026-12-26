@@ -384,9 +384,9 @@ export async function runRemediate(engine: BrainEngine, args: string[], complete
   if (args.includes('--help') || args.includes('-h')) { console.log(REMEDIATE_HELP); return; }
   const targetScore = parseIntFlag(args, '--target-score') ?? 90;
   const maxJobs = parseIntFlag(args, '--max-jobs') ?? Infinity;
-  // --max-cost is an alias for --max-usd; both feed the pre-flight refusal
+  // --max-cost and --max-cost-usd are aliases for --max-usd; all feed the pre-flight refusal
   // and, via withBudgetTracker, the mid-run BudgetExhausted hard stop.
-  const maxUsdRaw = parseFloatFlag(args, '--max-usd') ?? parseFloatFlag(args, '--max-cost');
+  const maxUsdRaw = parseFloatFlag(args, '--max-usd') ?? parseFloatFlag(args, '--max-cost') ?? parseFloatFlag(args, '--max-cost-usd');
   let maxUsd = maxUsdRaw === null ? undefined : maxUsdRaw;
   const dryRun = args.includes('--dry-run');
   const skipConfirm = args.includes('--yes');

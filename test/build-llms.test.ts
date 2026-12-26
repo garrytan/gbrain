@@ -137,7 +137,8 @@ describe("bundle contents and root doc contracts", () => {
     expect(privacyIdx).toBeGreaterThan(-1);
     expect(docsIdx).toBeGreaterThan(privacyIdx);
     const section = readme.slice(privacyIdx, docsIdx);
-    expect(section).toContain("off unless you opt in");
+    expect(section).toContain("**anonymous usage counts** (no name, no ID) after a notice");
+    expect(section).toContain("In Europe gbrain asks first");
     expect(section).toContain("gbrain telemetry off");
     expect(section).toContain("GBRAIN_TELEMETRY=off");
     expect(section).toContain("docs/guides/telemetry.md");

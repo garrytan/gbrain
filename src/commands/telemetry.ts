@@ -1,5 +1,5 @@
 /**
- * gbrain telemetry: the person's control over opt-in usage telemetry
+ * gbrain telemetry: the person's control over usage telemetry
  * (docs/guides/telemetry.md). CLI only: no MCP operation reads or changes it.
  *
  *   status (default)            what is on, what is queued, where it goes
@@ -28,7 +28,7 @@ file paths, source names or error messages is ever sent.
   community     the same plus a random install id, so a setup and a later upgrade on
                 one machine can be linked
   forget        delete this install's record on the server and unlink its stored events, then the local install id
-  pulse         the public aggregate of everyone's opt-in data
+  pulse         the public aggregate of everyone's data
   sync          send now instead of waiting for the background send (--force skips
                 the 6-hour window)
   --json        one JSON document on stdout
