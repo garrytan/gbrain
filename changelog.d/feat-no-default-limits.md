@@ -6,11 +6,4 @@
 
 Limits on nightly and automatic work are unchanged. These amounts stay too: approved large pages, MCP `run_onboard`, jobs already in the queue, and the $5 of `reindex-code` when a running `gbrain serve` does the work, because your command can't show or stop what that costs.
 
-### Known issues
-
-GBrain's cost figures are estimates from its own price table, and three open errors make them too low. Your provider's bill is what counts:
-- `gemini-3.8-flash` costs twice as much from January 1, 2027, and the table still has December's price (#13487).
-- `gpt-5.5` costs more than the table says (#11993).
-- For Chinese, Japanese and Korean text, some dream steps count too few tokens before a call (#12678).
-
 <!-- behavior-change: no_default_limits_on_approved_runs -->
