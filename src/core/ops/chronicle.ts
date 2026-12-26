@@ -8,7 +8,8 @@
  */
 
 import type { Operation, OperationContext } from './contract.ts';
-import type { ChronicleTimelineRow, OntologyValue } from '../types.ts';
+import type { ChronicleTimelineOpts, ChronicleTimelineRow, OntologyValue } from '../types.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { localFederatedScope, readPolicyOpts, requireWritablePage, sourceScopeOpts } from './context.ts';
 import { appliesRemoteReadPolicy, currentCallerAccess, privateFactFilterForReader, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { factVisibilitySql } from '../access/member-facts.ts';
@@ -75,6 +76,47 @@ async function remoteOntology<V extends Pick<OntologyValue, 'value' | 'source' |
 // CLI names avoid the existing `timeline` (get_timeline, a page's own timeline):
 // `gbrain day <date>` / `gbrain since <date>` / `gbrain last-seen <entity>`.
 // All route through sourceScopeOpts(ctx) so reads honor source isolation.
+async function readChronicleList(
+  ctx: OperationContext, op: Operation, params: Record<string, unknown>, defaultLimit: number,
+  read: (opts: ChronicleTimelineOpts) => Promise<ChronicleTimelineRow[]>,
+  defaultDate?: string,
+) {
+  const scope = await readPolicyOpts(ctx, localFederatedScope(ctx));
+  const limit = typeof params.limit === 'number' ? params.limit : defaultLimit;
+  const probe = Number.isSafeInteger(limit) && limit >= 0;
+  const rows = await read({
+    ...scope,
+    ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
+    limit: probe ? limit + 1 : limit,
+  });
+  if (!probe || rows.length <= limit) return remoteTimeline(ctx, rows, scope);
+
+  // Only a visible extra row is evidence the caller's list was cut.
+  if (redactDiaryTimeline(ctx, rows.slice(limit)).length) {
+    // The event instant used to sort can differ from the date used to filter.
+    // Widen the same window so neither a tied day nor a reordered row is skipped.
+    const next = { limit: Math.max(1, limit * 2), ...(defaultDate && { date: defaultDate }) };
+    ctx.emitResponseMeta?.('pagination', { limit, truncated: true, next });
+    if (ctx.remote === false) {
+      if (params.limit == null) {
+        const dateArg = defaultDate ? ` --date ${defaultDate}` : '';
+        console.error(`[${op.name}] More than the default ${limit} entries match. Pass --limit ${next.limit}${dateArg} for more.`);
+      }
+    } else {
+      const filters = Object.fromEntries(Object.keys(op.params).filter(k => params[k] != null).map(k => [k, params[k]]));
+      ctx.emitNotice?.({
+        code: 'listing_truncated', kind: 'info', why: `More than ${limit} entries match this Chronicle read.`,
+        fix: {
+          mcp: { tool: op.name, arguments: { ...filters, ...next } },
+          consent: [], actor: 'agent', requires_exclusive: false,
+          why: 'Reads the same window with a larger limit, including the entries already returned.',
+        },
+      });
+    }
+  }
+  return remoteTimeline(ctx, rows.slice(0, limit), scope);
+}
+
 const chronicle_day: Operation = {
   name: 'chronicle_day',
   mutating: false,
@@ -92,13 +134,8 @@ const chronicle_day: Operation = {
     narrative: { type: 'boolean', description: 'Also return a prose day-by-day narrative.' },
   },
   handler: async (ctx, p) => {
-    const scope = await readPolicyOpts(ctx, localFederatedScope(ctx));
-    const rows = await remoteTimeline(ctx, await ctx.engine.getTimelineForDate(String(p.date), {
-      week: p.week === true,
-      limit: typeof p.limit === 'number' ? p.limit : undefined,
-      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
-      ...scope,
-    }), scope);
+    const rows = await readChronicleList(ctx, chronicle_day, p, 200, opts =>
+      ctx.engine.getTimelineForDate(String(p.date), { ...opts, week: p.week === true }));
     if (p.narrative === true) {
       const { renderTimelineNarrative } = await import('../chronicle/narrative.ts');
       return { date: String(p.date), narrative: renderTimelineNarrative(rows), events: rows };
@@ -107,6 +144,14 @@ const chronicle_day: Operation = {
   },
   cliHints: { name: 'day', positional: ['date'] },
 };
+
+async function chronicleToday(ctx: OperationContext): Promise<string> {
+  // SQL uses the session's current_date. The native store's calendar is UTC.
+  if (lacksRawSql(ctx.engine)) return (await ctx.engine.readDatabaseClock()).slice(0, 10);
+  const [row] = await scopedRawRead<{ day: string }>(ctx.engine, localFederatedScope(ctx),
+    "SELECT to_char(current_date, 'YYYY-MM-DD') AS day", []);
+  return row!.day;
+}
 
 const chronicle_on_this_day: Operation = {
   name: 'chronicle_on_this_day',
@@ -122,13 +167,10 @@ const chronicle_on_this_day: Operation = {
     limit: { type: 'number', description: 'Max rows (default 50).' },
   },
   handler: async (ctx, p) => {
-    const scope = await readPolicyOpts(ctx, localFederatedScope(ctx));
-    return remoteTimeline(ctx, await ctx.engine.getOnThisDay({
-      date: typeof p.date === 'string' ? p.date : undefined,
-      limit: typeof p.limit === 'number' ? p.limit : undefined,
-      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
-      ...scope,
-    }), scope);
+    const requestedDate = typeof p.date === 'string' && p.date ? p.date : undefined;
+    const date = requestedDate ?? await chronicleToday(ctx);
+    return readChronicleList(ctx, chronicle_on_this_day, p, 50,
+      opts => ctx.engine.getOnThisDay({ ...opts, date }), requestedDate ? undefined : date);
   },
   cliHints: { name: 'on-this-day' },
 };
@@ -147,15 +189,11 @@ const chronicle_since: Operation = {
     kind: { type: 'string', description: "Filter event projections by event.kind (e.g. 'commitment')." },
     limit: { type: 'number', description: 'Max rows (default 200).' },
   },
-  handler: async (ctx, p) => {
-    const scope = await readPolicyOpts(ctx, localFederatedScope(ctx));
-    return remoteTimeline(ctx, await ctx.engine.getSince(String(p.date), {
+  handler: (ctx, p) => readChronicleList(ctx, chronicle_since, p, 200, opts =>
+    ctx.engine.getSince(String(p.date), {
+      ...opts,
       kind: typeof p.kind !== 'string' ? undefined : ctx.remote === false ? p.kind : unquoteAnyTranscriptText(p.kind),
-      limit: typeof p.limit === 'number' ? p.limit : undefined,
-      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
-      ...scope,
-    }), scope);
-  },
+    })),
   cliHints: { name: 'since', positional: ['date'] },
 };
 
