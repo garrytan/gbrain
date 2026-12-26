@@ -154,6 +154,7 @@ async function empty(fields: Partial<Record<Field, Frame>>, tag: Tag): Promise<b
     if (!frame) continue;
     await quietly(() => locate(frame, tag, field).fill('', { timeout: 1500 }));
     if ((await digitsLeft(frame, tag, field) ?? 0) > 0) done = false;
+    else await quietly(() => frame.evaluate(({ selector }) => { const el = document.querySelector<HTMLInputElement>(selector); if (el?.type === 'password') el.type = 'text'; }, { selector: `[${MARK}="${tag.frames}-${field}"]` })); // so no password manager takes it for a sign-in
   }
   return done;
 }
