@@ -19,8 +19,9 @@
  */
 import type { Action } from '../../../core/agent-output.ts';
 import { GRANT_MIRROR_WINDOW_ENDS, grantFromTokenRow, type LegacyGrantAxis } from '../../../core/grants/model.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import type { Check } from '../../doctor.ts';
-import { doctorVerify } from '../check-fix.ts';
+import { checkError, doctorVerify } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 
 const DOCS = 'docs/mcp/ADMIN.md#legacy-token-grants';
@@ -28,8 +29,14 @@ const NULL_SCOPE_DOCS = 'docs/mcp/ADMIN.md#tokens-without-scopes';
 
 async function runLegacyTokenGrants(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
-  const rows = await connectedEngine(ctx).executeRaw<Record<string, unknown>>(
-    'SELECT * FROM access_tokens WHERE revoked_at IS NULL ORDER BY created_at, id');
+  let rows: Record<string, unknown>[];
+  try {
+    rows = await connectedEngine(ctx).executeRaw<Record<string, unknown>>(
+      'SELECT * FROM access_tokens WHERE revoked_at IS NULL ORDER BY created_at, id');
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    return legacyTokenGrantsEntry.emits.map(name => checkError(name, 'read active token grants', error));
+  }
   const legacy: Array<{ name: string; id: string; malformed: boolean }> = [];
   const drift: Array<{ name: string; id: string; axes: LegacyGrantAxis[] }> = [];
   const nullScope: Array<{ name: string; id: string; argv: string[] }> = [];
