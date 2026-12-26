@@ -328,11 +328,15 @@ export async function searchVectorPool(
       batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: rem, exact: false });
       updateBest(batch);
       emitVectorCascadeEvent(cascade, { kind: 'pool_ok', rows: batch.rows.length, candidatePool: batch.candidatePool });
-      if (batch.rows.length >= limit) {
+      // A short HNSW window can fill the page with distant hits even when
+      // nearer chunks are missing (#14616). Check exhaustion before accepting
+      // it, unless we're already recovering from a timeout or under pressure.
+      const pressureNow = isUnderWalkPressure();
+      const shortWindow = hnswOrdered && batch.candidatePool < innerLimit;
+      if (batch.rows.length >= limit && (!shortWindow || needsSerializedPool || pressureNow)) {
         recordSearchArmSuccess('vector');
         return batch.rows;
       }
-      const pressureNow = isUnderWalkPressure();
       if (batch.candidatePool < innerLimit) {
         if (!indexed) {
           recordSearchArmSuccess('vector');

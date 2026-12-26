@@ -364,7 +364,11 @@ describeBoth('Engine parity — Postgres vs PGLite', () => {
           chunk_index: i,
           chunk_text: `pd ${i}`,
           chunk_source: 'compiled_truth' as const,
-          embedding: mk(0.99 - i * 0.0005, 1000 + i),
+          // #14616: make the five unrelated seed pages reachable from the
+          // first five chunks. A short walk can now return six pages even
+          // if it missed every sparse neighbor. Dense scores still exceed
+          // 0.64, sparse scores start at 0.60, and the seeds score zero.
+          embedding: mk(0.70 - i * 0.0005, SEED_PAGES[i]?.embeddingDim ?? 1000 + i),
           token_count: 2,
         })),
       );
@@ -383,6 +387,7 @@ describeBoth('Engine parity — Postgres vs PGLite', () => {
     expect(pg.length).toBe(6); // pre-fix: 1
     expect(pl.length).toBe(6);
     expect(pg.slice(0, 5).map((r) => r.slug)).toEqual(pl.slice(0, 5).map((r) => r.slug));
+    expect(pg.map(r => r.slug)).toEqual(['notes/parity-dense', ...Array.from({ length: 5 }, (_, i) => `notes/parity-sparse-${i}`)]);
     expect(new Set(pg.map((r) => r.slug)).size).toBe(6);
   });
 

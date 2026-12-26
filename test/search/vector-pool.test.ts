@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { INDEX_WALK_ATTEMPT_BUDGET_MS, INDEX_WALK_ESCALATIONS, indexWalkMaxScanTuples, POOL_MAX_SCAN_TUPLES, readVectorPool, searchIndexWalk, searchVectorPool, type VectorPoolAttempt, type VectorPoolBatch } from '../../src/core/search/vector-pool.ts';
+import { createVectorCascadeState, INDEX_WALK_ATTEMPT_BUDGET_MS, INDEX_WALK_ESCALATIONS, indexWalkMaxScanTuples, POOL_MAX_SCAN_TUPLES, readVectorPool, searchIndexWalk, searchVectorPool, type VectorPoolAttempt, type VectorPoolBatch } from '../../src/core/search/vector-pool.ts';
 import { supportsHnswIterativeScan } from '../../src/core/vector-index.ts';
 import type { SearchOpts } from '../../src/core/types.ts';
 
@@ -132,6 +132,39 @@ describe('bounded vector candidate safety', () => {
     expect(attempts).toHaveLength(1);
     expect(attempts[0]!.maxScanTuples).toBe(POOL_MAX_SCAN_TUPLES);
     expect(attempts[0]!.maxScanTuples * 0.1).toBeGreaterThanOrEqual(attempts[0]!.innerLimit);
+  });
+
+  test('#14616: a short HNSW window can fill the page limit and still miss nearer pages', async () => {
+    const ann = [1, 2, 3, 4, 5, 6].map(page_id => ({ page_id }));
+    const nearest = [1, 7, 8, 9, 10, 11].map(page_id => ({ page_id }));
+    const search = async (available: number, pool = 38, ordered = true) => {
+      const attempts: boolean[] = [];
+      const probes: number[] = [];
+      const rows = await searchVectorPool(6, 100, true, true, 'postgres', async attempt => {
+        attempts.push(attempt.exact);
+        return attempt.exact
+          ? { rows: nearest, candidatePool: available, exhausted: true }
+          : { rows: ann, candidatePool: pool };
+      }, async n => { probes.push(n); return available > n; }, undefined, ordered);
+      return { rows, attempts, probes };
+    };
+    expect(await search(133)).toEqual({ rows: nearest, attempts: [false, true], probes: [38] });
+    expect(await search(38)).toEqual({ rows: ann, attempts: [false], probes: [38] });
+    expect(await search(133, 100)).toEqual({ rows: ann, attempts: [false], probes: [] });
+    expect(await search(133, 38, false)).toEqual({ rows: ann, attempts: [false], probes: [] });
+  });
+
+  test('#14616: a filled page needs no extra probe after a walk timeout or under pressure', async () => {
+    for (const flag of ['walkTimedOut', 'walkBypassed', 'walkOverran'] as const) {
+      const cascade = createVectorCascadeState({});
+      cascade[flag] = true;
+      const page = [{ page_id: 1 }, { page_id: 2 }];
+      const rows = await searchVectorPool(2, 100, true, true, 'postgres', async attempt => {
+        expect(attempt.exact).toBe(false);
+        return { rows: page, candidatePool: 38 };
+      }, async () => { throw new Error('unexpected exhaustion probe'); }, undefined, true, cascade);
+      expect(rows).toEqual(page);
+    }
   });
 
   test('#10500: an HNSW-ordered window that comes back short goes straight to the exact fallback instead of widening', async () => {
