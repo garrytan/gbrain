@@ -11,7 +11,8 @@ const FORGET_MS = 2 * 24 * 60 * 60 * 1000;
 
 async function runSpendHook(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
-  const setting = ctx.remote ? null : readSpendHook();
+  let setting: ReturnType<typeof readSpendHook> = null;
+  try { setting = ctx.remote ? null : readSpendHook(); } catch { return checks; } // silent-read-ok: an unusable GBRAIN_HOME is the connection check's finding
   if (!setting) return checks;
   const remove = `gbrain config unset ${SPEND_HOOK_KEY}`;
   if ('broken' in setting) {

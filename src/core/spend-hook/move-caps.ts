@@ -214,8 +214,15 @@ export const readConfigNow = () => readJson<GBrainConfig>(configPath());
 /**
  * The one-time move at startup. Returns the notice to show, or null when there is nothing to say. A brain without limits
  * leaves no trace and is looked at again by the next command, so its first limit is copied too.
+ *
+ * A one-shot read asks the brain nothing more than its settings unless one of them is a limit, so a guest's budget alone
+ * is copied by the next other command.
  */
-export async function moveUserCaps(engine: BrainEngine, config: GBrainConfig): Promise<string | null> {
+export async function moveUserCaps(engine: BrainEngine, config: GBrainConfig, oneShotRead = false): Promise<string | null> {
+  if (oneShotRead && config.autopilot?.nightly_quality_probe?.max_usd === undefined) {
+    const stored = await engine.getAllConfig();
+    if (![...Object.keys(MOVED_CAPS), ...STAY].some(key => stored[key] !== undefined)) return null;
+  }
   const { brain, guests } = await readBrain(engine);
   if (readJson<Record<string, string>>(markerFile())?.[brain]) return null;
   const { limits, stay, unread } = await readCaps(engine, config, guests);
