@@ -64,6 +64,7 @@ export interface ImportClaudeCodeResponse {
 
 const TRANSCRIPT_PROVENANCE_SOURCE = 'claude_code:transcript';
 const TRANSCRIPT_WINDOW_PROVENANCE_SOURCE = 'claude_code:transcript_window';
+const NOTICE_MODEL = '<synthetic>';
 const PENDING_TOOL_SOURCE = 'claude_code:pending_tool';
 const PENDING_TOOL_RESULT_SOURCE = 'claude_code:pending_tool_result';
 
@@ -418,6 +419,7 @@ function parseClaudeJsonlTranscript(
   content: string,
   fallbackNowMs: number,
   inWindow: (tsMs: number) => boolean,
+  transcriptUsageSessions: Set<string>,
 ): ParsedClaudeFile {
   const defaultSessionId = basename(filePath, '.jsonl');
   const collapsedUsage = new Map<string, UsageEventRecord>();
@@ -472,6 +474,9 @@ function parseClaudeJsonlTranscript(
         const outputTokens = nonNegInt(usage.output_tokens);
         const cacheRead = optionalNonNegInt(usage.cache_read_input_tokens ?? usage.cache_read_tokens);
         const cacheWrite = optionalNonNegInt(usage.cache_creation_input_tokens ?? usage.cache_write_tokens);
+        const totalTokens = inputTokens + outputTokens + (cacheRead ?? 0) + (cacheWrite ?? 0);
+        transcriptUsageSessions.add(sessionId);
+        if (model === NOTICE_MODEL && totalTokens === 0) continue;
         const cacheStatus: CacheStatus = cacheRead !== null && cacheWrite !== null ? 'measured' : 'unavailable';
         const provider = inferProviderForModel(model);
         const sessionKey = `claude_code:session:${sessionId}`;
@@ -498,7 +503,7 @@ function parseClaudeJsonlTranscript(
           output_tokens: outputTokens,
           cache_read_tokens: cacheRead,
           cache_write_tokens: cacheWrite,
-          total_tokens: inputTokens + outputTokens + (cacheRead ?? 0) + (cacheWrite ?? 0),
+          total_tokens: totalTokens,
           cache_status: cacheStatus,
           prompt_prefix_hash: null,
         };
@@ -907,6 +912,7 @@ export function importClaudeCodeUsage(
   const batchToolUses: PendingToolUse[] = [];
   const batchToolResults: ResolvedToolResult[] = [];
   const jsonlSessionsInBatch = new Set<string>();
+  const transcriptUsageSessions = new Set<string>();
   const mergedBounds = new Map<string, TimeBounds>();
 
   for (const file of files) {
@@ -914,7 +920,7 @@ export function importClaudeCodeUsage(
     const resolvedFormat = detectFormat(file, content, format);
     const parsed = resolvedFormat === 'otel'
       ? parseOtelFile(content, nowMs)
-      : parseClaudeJsonlTranscript(file, content, nowMs, inWindow);
+      : parseClaudeJsonlTranscript(file, content, nowMs, inWindow, transcriptUsageSessions);
 
     for (const [sid, b] of parsed.sessionBounds.entries()) {
       if (inWindow(b.startMs)) mergeBounds(mergedBounds, sid, b.startMs);
@@ -948,6 +954,21 @@ export function importClaudeCodeUsage(
     db.exec('BEGIN IMMEDIATE;');
     try {
       const isWindowedImport = opts.sinceMs !== undefined || opts.untilMs !== undefined;
+      // Older transcript imports counted zero-token notices as calls. Repair only
+      // the sessions and time range being replayed, including notice-only sessions.
+      const deleteNotices = db.prepare(`
+        DELETE FROM usage_events
+        WHERE harness = 'claude_code' AND source_db_id IS NULL AND session_id = $sid
+          AND model = $model AND total_tokens = 0
+          AND (event_id GLOB 'cc:req:*' OR event_id GLOB 'cc:msg:*' OR event_id GLOB 'cc:line:*')
+          AND ($since_ms IS NULL OR timestamp_ms >= $since_ms)
+          AND ($until_ms IS NULL OR timestamp_ms <= $until_ms)
+      `);
+      for (const sid of transcriptUsageSessions) {
+        deleteNotices.run({
+          $sid: sid, $model: NOTICE_MODEL, $since_ms: opts.sinceMs ?? null, $until_ms: opts.untilMs ?? null,
+        });
+      }
       const checkUnboundedTranscript = db.prepare(
         'SELECT 1 AS hit FROM import_watermarks WHERE source_db_id = $src AND table_name = $sid LIMIT 1',
       );
