@@ -114,8 +114,8 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
       const sha = checked?.sha;
       try { recovery.previousSha ??= execFileSync('git', ['-C', linkInfo.repoRoot, 'rev-parse', 'HEAD'], { encoding: 'utf-8', timeout: 10_000 }).trim(); } catch { /* recovery text falls back */ }
       recovery.repoRoot = linkInfo.repoRoot;
-      upgraded = upgradeClone({ repoRoot: linkInfo.repoRoot, move: sha ? ['merge', '--ff-only', sha] : ['pull', '--ff-only'], fromVersion: oldVersion, env: upgradeEnv,
-        byHand: `cd ${linkInfo.repoRoot} && git pull && bun install`, record: recordCloneFailure(oldVersion) });
+      upgraded = upgradeClone({ repoRoot: linkInfo.repoRoot, to: sha ?? '@{upstream}', fromVersion: oldVersion, env: upgradeEnv,
+        byHand: `cd ${linkInfo.repoRoot} && git fetch && git merge --ff-only --no-overwrite-ignore && bun install`, record: recordCloneFailure(oldVersion) });
       break;
     }
 
@@ -387,12 +387,12 @@ async function installStableRelease(method: string, target: { version: string; c
     }
     if (git(['merge-base', '--is-ancestor', 'HEAD', target.commit]).status !== 0) {
       console.error(`The clone at ${link.repoRoot} has commits that v${target.version} does not, and the stable channel never moves a clone backward or across a fork. Nothing was changed.`);
-      console.error(`To run the stable release from this clone, check it out yourself: git -C ${link.repoRoot} checkout v${target.version} && bun install`);
+      console.error(`To run the stable release from this clone, check it out yourself: git -C ${link.repoRoot} checkout --no-overwrite-ignore v${target.version} && bun install`);
       setCliExitVerdict(1);
       return 'refused';
     }
-    return upgradeClone({ repoRoot: link.repoRoot, move: ['merge', '--ff-only', target.commit], fromVersion: ctx.oldVersion, env: ctx.upgradeEnv,
-      byHand: `cd ${link.repoRoot} && git merge --ff-only ${target.commit} && bun install`, record: recordCloneFailure(ctx.oldVersion) }) ? 'installed' : 'failed';
+    return upgradeClone({ repoRoot: link.repoRoot, to: target.commit, fromVersion: ctx.oldVersion, env: ctx.upgradeEnv,
+      byHand: `cd ${link.repoRoot} && git merge --ff-only --no-overwrite-ignore ${target.commit} && bun install`, record: recordCloneFailure(ctx.oldVersion) }) ? 'installed' : 'failed';
   }
   if (probeReleaseTag(target.version) === 'not_published') {
     console.error(`v${target.version} has no release tag on GitHub. Nothing was removed.`);

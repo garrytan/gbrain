@@ -594,7 +594,7 @@ process.exitCode = currentExitCode();
     }
   }, 60_000);
 
-  test('bun-link: case-insensitive .git/config marker; git pull + bun install run at the repo root without a shell', async () => {
+  test('bun-link: case-insensitive .git/config marker; git fetch, merge and bun install run at the repo root without a shell', async () => {
     // The checkout path carries shell metacharacters: a template-string
     // execSync would run the `touch`; execFileSync passes it through intact.
     const marker = `INJECTED-${process.pid}-${Date.now()}`;
@@ -613,8 +613,8 @@ process.exitCode = currentExitCode();
       expect(stdout).toContain('Detected install method: bun-link');
       // `rev-parse HEAD` records the pre-swap commit for #5855's recovery text.
       const calls = readFileSync(join(home, 'calls.log'), 'utf-8').trim().split('\n').filter((c) => !c.endsWith(' rev-parse HEAD'));
-      expect(calls[0]!.split('|')[1]).toBe(`-C ${root} pull --ff-only`);
-      expect(calls[1]).toBe(`${realpathSync(root)}|install`);
+      expect(calls.map(c => c.split('|')[1])).toEqual([`-C ${root} fetch`, `-C ${root} config --type=bool --get core.sparseCheckout`, `-C ${root} merge --ff-only --no-overwrite-ignore @{upstream}`, 'install']);
+      expect(calls[3]).toBe(`${realpathSync(root)}|install`);
       for (const dir of [home, repoRoot, join(root, 'src')]) {
         expect(existsSync(join(dir, marker))).toBe(false);
       }
