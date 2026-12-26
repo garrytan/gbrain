@@ -74,6 +74,26 @@ export function keywordTier(row: object): number | undefined {
   return (row as Tiered)[KEYWORD_TIER];
 }
 
+export function cjkLikeOperator(term: string): 'LIKE' | 'ILIKE' {
+  return term.toLowerCase() === term.toUpperCase() ? 'LIKE' : 'ILIKE';
+}
+
+// ILIKE admits a different spelling from the one typed. Score both sides
+// under the same database collation. Plain CJK needs no case conversion.
+export function cjkRankSql(terms: string[]) {
+  const fold = terms.some(term => cjkLikeOperator(term) === 'ILIKE');
+  const text = fold ? 'folded.body' : 'cc.chunk_text';
+  const needle = (i: number) => fold ? `LOWER($${i}::text)` : `$${i}`;
+  const frequency = (i: number) =>
+    `((LENGTH(${text}) - LENGTH(REPLACE(${text}, ${needle(i)}, ''))) / NULLIF(LENGTH(${needle(i)}), 0)::real)`;
+  const position = (i: number) => `COALESCE(1.0 / NULLIF(POSITION(${needle(i)} IN ${text}), 0)::real, 0.0)`;
+  // OFFSET 0 keeps the planner from inlining LOWER(chunk_text) at every use.
+  const withText = (score: string) => fold
+    ? `(SELECT ${score} FROM (SELECT LOWER(cc.chunk_text) AS body OFFSET 0) AS folded)`
+    : score;
+  return { frequency, position, withText };
+}
+
 export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: CjkKeywordVariant = {}): CjkKeywordSql | null {
   const { limit, offset, sourceFactorCase, hardExcludeClause, visibilityClause, detailFilter, opts, dedup } = ctx;
   const qRaw = query;
@@ -118,15 +138,10 @@ export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: C
   const { whereLikeClause, matchedExpr: matched } = likeClauses(terms, likeParamIndices, any, groups);
   const matchedExpr = matched();
 
-  const termFreqExpr = rawTermIndices
-    .map(idx => `((LENGTH(cc.chunk_text) - LENGTH(REPLACE(cc.chunk_text, $${idx}, ''))) / NULLIF(LENGTH($${idx}), 0)::real)`)
-    .join(' + ');
-
-  const qRawBonusExpr = terms.length > 1
-    ? ` + ((LENGTH(cc.chunk_text) - LENGTH(REPLACE(cc.chunk_text, $${qRawIndex}, ''))) / NULLIF(LENGTH($${qRawIndex}), 0)::real)`
-    : '';
-
-  const positionExpr = `COALESCE(1.0 / NULLIF(POSITION($${qRawIndex} IN cc.chunk_text), 0)::real, 0.0)`;
+  const rank = cjkRankSql(terms);
+  const termFreqExpr = rawTermIndices.map(rank.frequency).join(' + ');
+  const qRawBonusExpr = terms.length > 1 ? ` + ${rank.frequency(qRawIndex)}` : '';
+  const positionExpr = rank.position(qRawIndex);
 
   // Term-frequency count: count occurrences of each term in chunk_text via
   // (length(chunk) - length(replace(chunk, term, ''))) / length(term),
@@ -134,11 +149,11 @@ export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: C
   // position()-tiebreaker so earlier-in-chunk hits outrank later ones.
   // The OR fallback adds the matched-term count outside the source factor,
   // so a boosted partial match never outscores an all-term chunk.
-  const tfScoreExpr = `
+  const tfScoreExpr = rank.withText(`
       ((${termFreqExpr}${qRawBonusExpr}
         + ${positionExpr})
       * ${sourceFactorCase})
-    `;
+    `);
   // GST-4037: rows order by the matched-term tier, then by the uncapped term-frequency score, as two keys. A strict pass
   // and its any-term retry share that order, so the strict rows are exactly the retry's leading rows and an OFFSET page
   // means the same rows whichever pass served it (hybrid search runs the retry only when the strict page comes back
@@ -207,7 +222,7 @@ const anyOf = (alternatives: string[]) => alternatives.length === 1 ? alternativ
 function likeClauses(terms: string[], likeParamIndices: number[], any: boolean, groups: Array<{ terms: string[]; phrases: string[] }>): { whereLikeClause: string; matchedExpr: () => string } {
   const likes = likeParamIndices.map((idx, termIndex) => {
     const term = terms[termIndex];
-    const operator = term.toLowerCase() === term.toUpperCase() ? 'LIKE' : 'ILIKE';
+    const operator = cjkLikeOperator(term);
     return `cc.chunk_text ${operator} $${idx} ESCAPE '\\'`;
   });
   const firstIndex = new Map<string, number>();

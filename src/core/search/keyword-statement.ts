@@ -25,6 +25,7 @@
  */
 import type { SearchOpts } from '../types.ts';
 import { escapeLikePattern, hasCJK, cjkMatchGroups } from '../cjk.ts';
+import { cjkLikeOperator, cjkRankSql } from './cjk-keyword-sql.ts';
 import { getFtsLanguage } from '../fts-language.ts';
 import { frontmatterWhereSql } from './frontmatter-where.ts';
 import { resolveBoostMap, resolveHardExcludes } from './source-boost.ts';
@@ -135,13 +136,11 @@ export function buildKeywordMatch(
     const alternatives = groups.map(group => group.map(term => {
       let n = likeParam.get(term);
       if (n === undefined) likeParam.set(term, n = params.push(`%${escapeLikePattern(term)}%`));
-      return `cc.chunk_text ${term.toLowerCase() === term.toUpperCase() ? 'LIKE' : 'ILIKE'} $${n} ESCAPE '\\'`;
+      return `cc.chunk_text ${cjkLikeOperator(term)} $${n} ESCAPE '\\'`;
     }).join(' AND '));
     predicate = alternatives.length === 1 ? alternatives[0]! : `(${alternatives.map(alt => `(${alt})`).join(' OR ')})`;
-    rank = () => terms.map(term => {
-      params.push(term);
-      return `((LENGTH(cc.chunk_text) - LENGTH(REPLACE(cc.chunk_text, $${params.length}, ''))) / NULLIF(LENGTH($${params.length}), 0)::real)`;
-    }).join(' + ');
+    const scoring = cjkRankSql(terms);
+    rank = () => scoring.withText(terms.map(term => scoring.frequency(params.push(term))).join(' + '));
   } else {
     if (query.trim() === '') return null;
     params.push(query);

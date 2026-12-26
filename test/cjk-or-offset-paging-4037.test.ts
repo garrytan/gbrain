@@ -149,4 +149,26 @@ for (const backend of testBackends()) describe(`[${backend}] GST-4037 steady OFF
       expect((await engine.searchKeyword('席位 升级', { sourceId: 'boost', limit: 1, offset: 1, source_boosts, orFallback })).map(r => r.slug)).toEqual(['notes/older']);
     }
   }, 120_000);
+
+  test('mixed-script keyword pages count occurrences regardless of the case that matched', async () => {
+    await page('notes/once', 'default', ['只提一次 cuda显存。']);
+    await page('notes/three', 'default', ['CUDA显存说明，CUDA显存优化与CUDA显存配置。']);
+    const opts = { sourceId: 'default' };
+    for (const query of ['cuda显存', 'CUDA显存', 'CuDa显存']) {
+      expect(await engine.countKeywordPages(query, opts)).toBe(2);
+      const first = await engine.searchKeywordPages(query, opts, { limit: 1 });
+      const next = await engine.searchKeywordPages(query, opts, { limit: 1, offset: 1 });
+      expect([...first, ...next].map(r => [r.slug, r.score])).toEqual([['notes/three', 3], ['notes/once', 1]]);
+      expect(await paged(query, 'default', 1)).toEqual(['notes/three', 'notes/once']);
+    }
+  });
+
+  test('changing case keeps the contiguous and position bonuses on a mixed CJK query', async () => {
+    await page('notes/early', 'default', ['API 配额']);
+    await page('notes/late', 'default', ['再查 api 配额']);
+    const scores = async (q: string) => (await engine.searchKeywordChunks(q, { sourceId: 'default' })).map(r => [r.slug, r.score]);
+    const rows = await scores('api 配额');
+    expect(rows[0]).toEqual(['notes/early', 4]); // Two terms, one contiguous hit, first character.
+    expect(await scores('API 配额')).toEqual(rows);
+  });
 });
