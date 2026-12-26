@@ -19,8 +19,8 @@
  *
  * HEARTBEAT [S3#7, B3]: append-JSONL at
  * `<gbrain home>/integrations/hooks/heartbeat.jsonl` — counters, durations,
- * and error CODES only, never prompt/fact/slug text. Dir 0700, file capped
- * at HEARTBEAT_MAX_LINES (tail-rewrite). `readHeartbeatTail` is the
+ * and error CODES only, never prompt/fact/slug text. Dir 0700, file trimmed
+ * past HEARTBEAT_MAX_BYTES (tail-rewrite). `readHeartbeatTail` is the
  * doctor/status read surface.
  *
  * Events:
