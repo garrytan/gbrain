@@ -69,6 +69,16 @@ describe('enrichment-service', () => {
       expect(beta?.type).toBe('company');
     });
 
+    test('a person whose name word only ends like a suffix stays a person', () => {
+      const entities = extractEntities('Marco Example met Kai Example and Federico Example. Widget Co and Acme Lab sent parts.');
+      const type = (n: string) => entities.find(e => e.name === n)?.type;
+      expect(type('Marco Example')).toBe('person');     // "Co" at the end of Marco
+      expect(type('Kai Example')).toBe('person');       // "ai" at the end of Kai
+      expect(type('Federico Example')).toBe('person');
+      expect(type('Widget Co')).toBe('company');
+      expect(type('Acme Lab')).toBe('company');
+    });
+
     test('classifies other multi-word names as person', () => {
       const entities = extractEntities('Talked to Jane Doe about the project.');
       const jane = entities.find(e => e.name === 'Jane Doe');
