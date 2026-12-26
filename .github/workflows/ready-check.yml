@@ -1,0 +1,84 @@
+name: READY check
+
+# One run per finished pull request, started by hand (or by the merge lane) when
+# its owner says it is ready to land:
+#
+#   gh workflow run ready-check.yml -f pull_request=<number> -f head=<full commit>
+#
+# It merges the pull request into master as it is now and runs every changed test
+# file 10 times, then the test files most related to the change once each, for
+# 60 minutes of test time. A file that fails runs once more on plain master, so
+# a change is not blamed for a broken master. Not a required check: a red run
+# means someone reads it before the change joins a group.
+# Event parity (docs/ci-event-parity.md): a dispatch-only extra. The full-ci
+# dispatch, every push to master and the nightly Test schedule run every file.
+# Read-only token, and a fork is refused before any of its code runs.
+# Docs: scripts/stress/README.md#ready-check.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Pull request number
+        type: string
+        required: true
+      head:
+        description: Its head commit (all 40 characters)
+        type: string
+        required: true
+
+run-name: 'READY check #${{ inputs.pull_request }} ${{ inputs.head }}'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ready-check-${{ inputs.pull_request }}
+  cancel-in-progress: true
+
+jobs:
+  target:
+    name: READY target
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      base: ${{ steps.target.outputs.base }}
+      since: ${{ steps.target.outputs.since }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Check the pull request and pick the master commit
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ inputs.pull_request }}
+          HEAD: ${{ inputs.head }}
+        run: bun scripts/stress/ready.ts target
+
+  ready-check:
+    needs: target
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+    uses: ./.github/workflows/stress.yml
+    with:
+      mode: ready
+      ref: ${{ needs.target.outputs.base }}
+      merge_head: ${{ inputs.head }}
+      since: ${{ needs.target.outputs.since }}

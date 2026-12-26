@@ -112,7 +112,8 @@ ineligible: `not_chronicle_shaped`, `dream_generated` or `too_short`, rechecked 
 adapter's `proofHolds`) or `originGone` (the chronicle phase retires the events of a deleted depth page). Ownership
 stays content-addressed: an event is the extractor's while its content hash is on the chronicle ledger, its identity is
 the one the live generation recorded, or it is exactly what this publication proposed; an operator-edited or
-operator-deleted event is never an item, so nothing overwrites, retires or revives it.
+operator-deleted event is never an item, so nothing overwrites, retires or revives it. A rename moves the page's
+`depth:` generations to the new slug and drops a held result; the event pages keep the slug they were written with (#13022).
 `gbrain repair generations --kind chronicle-event --mode restore` brings retired events and their rows back.
 
 ### Synthesis
@@ -140,6 +141,17 @@ the plan approved on Oct 21: replace only on a complete, non-empty result, alway
   an upgraded brain already holds is untouched. The shrink floor applies, measured against the live generation's items
   (an in-place kind's new outputs carry new keys), and so does the valve: a mass re-synthesis retires at most its share
   per run window and holds the rest (`valve`).
+- `--mode release-held` (unmanaged brains, `transcript:` keys) activates a held result whose pages are still live as
+  the result has them, in the database and in their files (`changed_since_preview` otherwise, nothing retired), and
+  takes the retired pages' files out of a Git checkout where a file says exactly what its page did and HEAD and the
+  index hold its bytes. No file is deleted: it moves into `gbrain-released` in the Git directory (`files_moved_to`),
+  which gbrain never empties. A file outside Git stays (`file_holds`).
+- A release of an atom or synthesis result (`releaseKeepsEdited`) retires or overwrites only items that still have the
+  identity the live generation recorded. Every other live item stays and is named (`kept_edited`), one without a record
+  included: on a brain from before the ledger, the earlier atoms stay, also where the
+  result names them. An edited item stays in the ledger as recorded
+  (`carried`), so the next release leaves it alone too. A release that would retire pages while none of the result goes
+  live as its own is refused and the hold stays, and so is one whose origin page changed since the hold.
 - `--mode restore` brings a retired earlier output back from its ledger preimage, retires the outputs that replaced it
   and puts the files back the same way (unmanaged brains). A managed brain admits the activation and one versioned
   delete per retirement (`managed_generation_retire`, `generations/managed-retire.ts`) in one transaction; the next run
@@ -214,7 +226,7 @@ managed atoms).
 
 `gbrain repair generations --kind <kind>` is explicit-only and preview-bound (docs/guides/repair.md#generations):
 `--mode restore` (the default) republishes the item set the selected live generation replaced, `--mode release-held`
-publishes a held result once (a managed source releases both `atom` `source_slug:` and `chronicle_event` `depth:` keys), and `--mode cleanup` lists
+publishes a held result once and leaves edited atoms and synthesis pages as they are (a managed source releases both `atom` `source_slug:` and `chronicle_event` `depth:` keys), and `--mode cleanup` lists
 pending members and orphan candidates, read-only (for `synthesis` it also lists unmatched predecessors, which its
 `--apply` retires; see [Synthesis](#synthesis); with `--held` it previews and drops verified orphaned holds for physically purged pages across fence and page-origin kinds). A managed source restores retired atoms with `gbrain repair
 atoms-restore`; `--mode restore` refuses there for every kind but the fence kinds, whose restore is a guarded page write. Doctor reports `generation_retirements` (ok, with the restorable

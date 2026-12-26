@@ -43,7 +43,11 @@ An existing registered source root wins. Isolated in-agent setup keeps its
 recorded `<installation-root>/memory` root. Thin clients do not create a second
 host repository. New local setup accepts `--content-root /absolute/new-root`,
 `--db-only`, or `--git` for explicit Git initialization in a newly owned empty
-directory. DB-only mode cannot detach an existing canonical root. No GitHub
+directory. A `--content-root` that already holds files is refused before init
+creates anything: run `gbrain init` without it, then
+`gbrain sources add <id> --path <folder>`. When a first `gbrain init` was
+stopped or refused and nothing was saved since, the next one finishes the setup.
+DB-only mode cannot detach an existing canonical root. No GitHub
 repository, commit, push, or off-host backup is implicit. Check the setup
 receipt's `root`, `repository_kind`, `stage`, and `pending_actions`; a
 `content_directory` is not a Git repository, and `backup: not_verified` is not

@@ -18,9 +18,9 @@ import { guardEffectSource } from './effect-recovery.ts';
 import { derivedExtractionSkip } from './derived-extraction-gate.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
-import { inlineRegions } from '../page-body/tail-digest.ts';
-import { probeDerivedCoverageSchemaSql, readDerivedCoverageRowSql, readDurableFactsOfferStateSql } from '../engine-sql/derived-coverage.ts';
+import { probeDerivedCoverageSchemaSql, readDurableFactsOfferStateSql } from '../engine-sql/derived-coverage.ts';
 import { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } from '../facts/durable-coverage.ts';
+import { writerPaidCallsOffNow } from '../paid-calls-off.ts';
 import type { PersistenceEffect } from './effect-model.ts';
 import type { WriteRequest } from './model.ts';
 
@@ -56,7 +56,7 @@ const STARTABLE_JOB_STATES: readonly MinionJobStatus[] = ['waiting', 'delayed', 
  * still start. Both carry the page id and revision, so the next revision ends
  * them as `superseded`.
  */
-async function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
+export async function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
   const [row] = await engine.executeRaw<{ pending: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM persistence_effects
                      WHERE kind = 'facts-backstop' AND state IN ('queued', 'running') AND data->>'page_id' = $1)
@@ -106,10 +106,10 @@ async function extractionCompletedForPage(
  * and so does a page with an extraction still pending: this write supersedes it,
  * so the write must queue in its place.
  */
-async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: ParsedPage, before: PageSnapshot | null, targetSegmented = false): Promise<boolean> {
+async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: ParsedPage, before: PageSnapshot | null): Promise<boolean> {
   const live = before && !before.page.deleted_at ? before.page : null;
-  // A segmented prior or promoted body is not compared; segmented extraction reads timeline too and its watermark skips unchanged windows.
-  if (!live || targetSegmented || isSegmentedPage(live) || bodyUnread(page) || live.compiled_truth !== page.compiled_truth) return false;
+  // A segmented prior body is not compared; the extraction's watermark finds nothing appended and calls no model.
+  if (!live || isSegmentedPage(live) || bodyUnread(page) || live.compiled_truth !== page.compiled_truth) return false;
   if (!isFactsBackstopEligible(slug, live).ok) return false;
   const extractableHash = computeExtractableContentHash(live.compiled_truth);
   const durable = await readDurableFactsOfferStateSql(engine, live.id, extractableHash, before?.revision ?? null)
@@ -133,19 +133,14 @@ async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: Parse
  * Provider availability belongs to the durable job's execution process.
  * `before` is the page as this write found it (null for a new page).
  */
-export async function prepareSegmentedTimelineBackstop(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null, targetSegmented = false): Promise<FactsBackstopStatus | undefined> {
-  if (row.operation !== 'add_timeline_entry' || !before || (!isSegmentedPage(before.page) && !targetSegmented)) return undefined;
-  return prepareFactsBackstop(engine, row, page, before, targetSegmented).catch(() => ({ skipped: 'backstop_error' }));
-}
-
-export async function prepareFactsBackstop(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null, targetSegmented = false): Promise<FactsBackstopStatus> {
+export async function prepareFactsBackstop(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null): Promise<FactsBackstopStatus> {
   const confined = derivedExtractionSkip(row.authority);
   if (confined) return { skipped: confined };
   if (skipsGuestNote('facts_backstop', await isGuestWrite(engine, row.source_id, row.intent))) return { skipped: 'guest_source' };
   if (!(await isFactsExtractionEnabled(engine))) return { skipped: 'extraction_disabled' };
   const eligible = isFactsBackstopEligible(row.slug, page);
   if (!eligible.ok) return { skipped: eligible.reason };
-  if (await bodyAlreadyOffered(engine, row.slug, page, before, targetSegmented)) return { skipped: 'body_unchanged' };
+  if (await bodyAlreadyOffered(engine, row.slug, page, before)) return { skipped: 'body_unchanged' };
   await probeDerivedCoverageSchemaSql(engine).catch(() => false);
   return { queued: true };
 }
@@ -161,30 +156,15 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
     if (typeof data.persistence_request_id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(data.persistence_request_id)) return { skipped: 'invalid_write_request' } as const;
     const [row] = await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [data.persistence_request_id]);
     if (!row || row.state !== 'committed' || row.slug !== slug || row.source_id !== sourceId
-      || row.source_incarnation !== snapshot.sourceIncarnation || snapshot.page.id !== data.page_id) {
-      return { skipped: 'superseded' } as const;
-    }
-    if (snapshot.revision !== data.revision) {
-      let carriedAuthority = false;
-      const cov = await readDerivedCoverageRowSql(engine, Number(snapshot.page.id), 'facts_backstop')
-        .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
-      const wp = cov?.write_policy;
-      if (cov && cov.authority_request_id === data.persistence_request_id && wp?.authority_revision === snapshot.revision) {
-        if (isSegmentedPage(snapshot.page)) {
-          carriedAuthority = wp.authority_body_generation != null && wp.authority_body_generation === snapshot.bodyGeneration;
-        } else if (wp.authority_extractable_hash != null) {
-          const { truth } = await inlineRegions(engine, Number(snapshot.page.id));
-          carriedAuthority = wp.authority_extractable_hash === computeExtractableContentHash(truth);
-        }
-      }
-      if (!carriedAuthority) return { skipped: 'superseded' } as const;
-    }
+      || row.source_incarnation !== snapshot.sourceIncarnation || snapshot.page.id !== data.page_id
+      || snapshot.revision !== data.revision) return { skipped: 'superseded' } as const;
     try { await authorizeFactsBackstop(engine, row); }
     catch (error) {
       if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
       throw error;
     }
-  }
+    if (await writerPaidCallsOffNow(engine, async () => row)) return { skipped: 'paid_calls_off' } as const;
+  } else if (typeof data.page_id === 'number' && Number(snapshot.page.id) !== data.page_id) return { skipped: 'superseded' } as const;
   return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
 }
 
@@ -209,6 +189,7 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
     if (!current || current.state !== 'running' || current.execution_token !== effect.execution_token) return;
     const snapshot = effect.data.slug ? await tx.readPageSnapshot(effect.data.slug, { sourceId: effect.source_id }) : null;
     if (!snapshot || snapshot.page.id !== effect.data.page_id || snapshot.revision !== effect.revision) skipped ??= 'superseded';
+    if (!skipped && await writerPaidCallsOffNow(tx, async () => row)) skipped = 'paid_calls_off';
     if (!(await isFactsExtractionEnabled(tx))) skipped ??= 'extraction_disabled';
     if (skipped) {
       if (skipped === 'extraction_disabled' && effect.data.page_id != null && effect.revision) {

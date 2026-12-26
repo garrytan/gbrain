@@ -76,8 +76,8 @@ async function slackSource(fake: FakeSlack, extra: Record<string, unknown> = {},
 const pages = (sourceId: string) => engine.executeRaw<{ slug: string; visibility: string | null; title: string; body: string; type: string }>(
   `SELECT slug, frontmatter->>'visibility' AS visibility, title, type, compiled_truth AS body FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug`, [sourceId]);
 const daySlug = (channel: string, daysAgo: number) => slugifyPath(slackPagePath(channel, dayOf(daysAgo)));
-async function addFact(sourceId: string, slug: string, fact: string) {
-  await engine.executeRaw(`INSERT INTO facts (fact, source, source_id, source_session) VALUES ($1, 'sync:import', $2, $3)`, [fact, sourceId, connectorFactsSession(sourceId, slug)]);
+async function addFact(sourceId: string, slug: string, fact: string, visibility = 'private') {
+  await engine.executeRaw(`INSERT INTO facts (fact, source, source_id, source_session, visibility) VALUES ($1, 'sync:import', $2, $3, $4)`, [fact, sourceId, connectorFactsSession(sourceId, slug), visibility]);
 }
 const activeFacts = async (sourceId: string) => (await engine.executeRaw<{ fact: string }>(
   'SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY fact', [sourceId])).map(r => r.fact);
@@ -122,6 +122,31 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     const again = await run(id, cfg, fake, { now: NOW + 60_000 });
     expect(again.added + again.modified + again.deleted).toBe(0);
     expect(fake.calls.filter(c => c.startsWith('conversations.replies'))).toEqual([]);
+  });
+
+  test('a day stored before forwards were read gains the forwarded words once; other days are not read again (#13085)', async () => {
+    const fake = workspace();
+    const general = fake.channels[0]!;
+    general.messages.push({ ts: slackTs(at(1, 12)), user: 'UBOB000001', text: '' });
+    const { id, cfg } = await slackSource(fake);
+    await run(id, cfg, fake);
+    const slug = daySlug('CGENERAL01', 1);
+    const body = async () => (await pages(id)).find(r => r.slug === slug)!.body;
+    fake.users.UDORA00001 = { name: 'Dora Example' };
+    const forward = (text: string) => { general.messages.at(-1)!.attachments = [{ is_share: true, author_id: 'UDORA00001', author_name: 'dora', text, ts: slackTs(at(4, 9)) }]; };
+    forward('Contract signed by Acme Example.');
+    fake.calls.length = 0;
+    const first = await run(id, cfg, fake, { now: NOW + 60_000 });
+    expect([first.added, first.modified, first.deleted]).toEqual([0, 1, 0]);
+    expect(await body()).toContain(`**Dora Example** (${dayOf(1)} 12:00 PM): ↪ (forwarded by Bob Example, written ${dayOf(4)} 9:00 AM) Contract signed by Acme Example.`);
+    expect(fake.calls.filter(c => c.startsWith('conversations.replies'))).toEqual([]);
+    const again = await run(id, cfg, fake, { now: NOW + 120_000 });
+    expect(again.added + again.modified + again.deleted).toBe(0);
+    await addFact(id, slug, 'The contract is signed');
+    forward('Contract declined by Acme Example.');
+    expect((await run(id, cfg, fake, { now: NOW + 180_000 })).modified).toBe(1);
+    expect(await body()).toContain('Contract declined by Acme Example.');
+    expect(await activeFacts(id)).toEqual([]);
   });
 
   test('an edit upstream rebuilds the day and retires its facts; a day emptied upstream is deleted and its facts retired', async () => {
@@ -268,7 +293,7 @@ if (backends.includes('pglite')) describe('Git-recorded brain (record: git, unma
     expect(existsSync(join(dir, slackPagePath('CPRIVATE01', dayOf(1))))).toBe(false);
     expect(git(repo, 'status', '--porcelain').stdout.trim()).toBe('');
 
-    await addFact('slack-git', daySlug('CGENERAL01', 2), 'Launch review at noon');
+    await addFact('slack-git', daySlug('CGENERAL01', 2), 'Launch review at noon', 'world');
     fake.channels[0]!.isPrivate = true;
     const converted = await runSlackSync(engine, 'slack-git', cfg, options, { api: api(fake), now: () => NOW + 60_000 });
     expect(converted.status).not.toBe('partial');

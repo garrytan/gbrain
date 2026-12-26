@@ -1,18 +1,15 @@
-**What people say late on a busy Slack day now becomes facts.**
+---
+important: data-loss
+---
+**Facts from Slack and meetings stay when their page is updated, and a long Slack day is no longer sent to the model again with every message (#13176, #13133, #13695).**
 
 ### Fixed
-- Slack day pages longer than 8,000 characters now have their new messages read by fact extraction. The page printed its message count near the top, so each new message looked like a rewritten page and the extractor read the same first 8,000 characters again, a paid call that found nothing new. The count is now in the page's frontmatter only (#13176).
-- On a day longer than 8,000 characters, new messages and replies no longer retire the facts already found (#13176). The exception is a day with public facts that a new read would store as private: those are retired as before, and the day is read again whole.
+- **Facts that disappeared:** every new Slack message and every edited meeting used to remove all facts gbrain had taken from that page. They came back only if the same text was read again, so a sync without extraction, a day over 8,000 characters or a day over 1 MiB lost them. Now a fact ends only when its text is no longer on the page, or when the page is deleted.
+- **Paying twice:** each sync sent a changed Slack day or meeting to the model again from its start, and for a day over 8,000 characters it never read what was said later. The next read now starts at the first changed sentence. In a day over 8,000 characters, a change near the start still has the first 8,000 read again.
+- **Private pages:** when a channel or meeting becomes private, its public facts still end, as before.
 
-### Changed
-- When a message is edited or deleted on a day longer than 8,000 characters, the whole day is read again, not only its first 8,000 characters. That is one model call for each part of up to 8,000 characters, and at most 16 per edited day. Which old facts are retired has not changed.
+After an edit, an outdated fact stays if its old words are still on the page, or if gbrain had worded it very differently from the message ("$2 million" for "two million", say). It stays until you or your agent end it with `gbrain forget` or `gbrain correct`. The text below an edit is read again, so without embeddings a fact from it can be saved twice in different words. One read still covers at most 8,000 characters, so a reply far back in a very long day can be missed.
 
-### Known limits
-- One read of new messages covers the first 8,000 characters from the first new line and the newest 8,000. Text between them is not read.
-- A reply in an earlier thread of a long day sends the messages after it to the model again, in at most two calls.
-- A day whose earlier text was not fully read, for example after a sync with `--no-extract`, is read again whole at its next message, in at most 16 calls.
-- A day first imported at more than 8,000 characters is read at its start only.
-- A day over 1 MiB works as before. Each update retires its facts and reads part of the day again.
-- An edited day over about 128,000 characters is read at its start and its newest part.
-- A Slack day written before this release counts as edited at its first update, so it is read again once.
-- On a managed brain, an edited message can still leave its old fact next to the new one (#13133).
+Facts removed before this release don't come back on their own. `gbrain recall --include-expired` lists them.
+
+Contributed by @DaCal90.

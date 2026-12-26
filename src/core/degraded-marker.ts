@@ -13,6 +13,16 @@
 export const DEGRADED_STATE = Symbol.for('gbrain.degraded.state');
 export const DEGRADED_ON_RECOVER = Symbol.for('gbrain.degraded.onRecover');
 export const DEGRADED_LAST_ERROR = Symbol.for('gbrain.degraded.lastError');
+export const DEGRADED_REOPEN = Symbol.for('gbrain.degraded.reopen');
+
+/** What a reconnect is told about who wants it: `unasked` when no call did (the background re-check of a status-only serve). */
+export interface ReconnectReason { unasked?: boolean }
+
+/** One reconnect that no call asked for: settles when the attempt does (no caller cap), so the open is watched to its end. */
+export async function reopenUnasked(engine: unknown): Promise<void> {
+  const fn = (engine as Record<symbol, unknown> | null | undefined)?.[DEGRADED_REOPEN];
+  if (typeof fn === 'function') await (fn as (why: ReconnectReason) => Promise<unknown>)({ unasked: true });
+}
 
 /** True while a degraded engine has not yet reconnected. Always false for
  *  real engines (they never carry the marker). */

@@ -637,7 +637,7 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
         sourceMessages.push(`${src.source_id}: ${src.total} (${codes})`);
       }
       const repairHint = 'Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, '
-        + 'such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes';
+        + 'such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix shows the same fixes and writes them with --yes';
       const sourcesWithIssues = report.per_source.filter(src => src.total > 0).map(src => src.source_id);
       const missingHint = missing.length ? `Restore the missing directory, or point the source at its checkout with gbrain sources set-path <id> <path>. ` : '';
       const fixHint = missingHint + (report.partial

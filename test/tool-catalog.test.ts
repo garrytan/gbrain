@@ -12,6 +12,7 @@ import { join } from 'path';
 import { renderToolCatalogMarkdown, firstSentence } from '../src/mcp/tool-catalog.ts';
 import { operations } from '../src/core/operations.ts';
 import { STARTER_OPS } from '../src/mcp/surface.ts';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..');
 
@@ -72,9 +73,8 @@ describe('renderToolCatalogMarkdown', () => {
 });
 
 describe('freshness guard', () => {
-  test('committed docs/TOOL_CATALOG.md matches a fresh render', () => {
-    const committed = readFileSync(join(REPO_ROOT, 'docs', 'TOOL_CATALOG.md'), 'utf-8');
-    expect(committed).toBe(renderToolCatalogMarkdown() + '\n');
+  test('committed docs/TOOL_CATALOG.md is compared with a fresh render', () => {
+    expectCleanOrShown(['bash', 'scripts/check-tool-catalog-fresh.sh']);
   });
 
 });

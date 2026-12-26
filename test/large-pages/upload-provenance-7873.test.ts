@@ -40,6 +40,8 @@ for (const kind of testBackends()) {
       await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_secret_hash,client_name,scope,source_id)
         VALUES('upload-stamps','fixture-hash','upload-client','read write','default') ON CONFLICT (client_id) DO NOTHING`);
       await engine.executeRaw("INSERT INTO config (key, value) VALUES ('write_gate.agent_mode', 'off') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value");
+      // The page is only read for provenance stamps; scanning 25 MiB for auto-links can exceed the foreground preparation budget under load.
+      await engine.executeRaw("INSERT INTO config (key, value) VALUES ('auto_link', 'false') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value");
     }, 120_000);
     afterAll(async () => { await close(); });
 

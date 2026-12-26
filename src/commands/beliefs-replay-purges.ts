@@ -4,14 +4,18 @@
  * are replayed into the restored database here, from a purge mirror
  * (`--purge-mirror <absolute path>`) or from the pre-restore database
  * (`--from-url-env <VAR>`, the URL never on argv). A dry run by default: the
- * replay runs and rolls back, and `--apply` writes it.
+ * replay runs and rolls back, and `--apply` writes it. A PGLite database directory put back by hand takes a mirror too.
  */
+import { existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
+import { lacksRawSql } from '../core/engine-capabilities.ts';
 import type { EngineConfig } from '../core/types.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { redactDisplayDatabasePath, redactUrlsInText, stripUrlSecrets } from '../core/url-redact.ts';
-import { purgeLinesFromDatabase, readPurgeMirror, replayPurges, type PurgeReplayResult } from '../core/belief/purge-mirror.ts';
+import { isOwnerAtTerminal, readLine } from '../core/interaction.ts';
+import { stampPurgeDatabase } from '../core/belief/purge-gate.ts';
+import { lacksOnlyMarker, purgeLinesFromDatabase, purgeReplayExitCode, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurges, type PurgeRecord, type PurgeReplayResult } from '../core/belief/purge-mirror.ts';
 import { readPgDatabaseIdentity, type PgDatabaseIdentity } from '../core/engine-sql/pg-database-identity.ts';
 
 export type { PgDatabaseIdentity };
@@ -108,12 +112,28 @@ const sameDatabaseError = (urlEnv: string, url: string) => opError(
   `Set ${urlEnv} to the pre-restore Postgres database URL (not the restored target), or pass --purge-mirror <absolute path> instead.`,
 );
 
-export interface ReplayPurgesReport extends PurgeReplayResult { applied: boolean; archived_at: string; from: 'purge_mirror' | 'database'; apply_argv?: string[] }
+/** How a person at the terminal answers for a purge record: agents and scripts have no such answer to give. */
+export interface RecordOwner { interactive?: () => boolean; ask?: (prompt: string) => Promise<string | null> }
+async function ownerSays(owner: RecordOwner, word: string, question: string): Promise<boolean> {
+  if (!(owner.interactive ?? isOwnerAtTerminal)()) return false;
+  const prompt = `${question} Type "${word}" (anything else means no): `;
+  const answer = owner.ask ? await owner.ask(prompt) : await readLine({ prompt, output: process.stderr }).then(r => r.kind === 'line' ? r.text : null);
+  return answer?.trim().toLowerCase() === word;
+}
+/** Asks the owner once whether a record that cannot say how many purges it was given holds them all. */
+export async function ownerConfirmsRecord(mirror: string, owner: RecordOwner = {}): Promise<boolean> {
+  const record = readPurgeRecord(mirror);
+  if (!lacksOnlyMarker(record)) return false;
+  const last = record.lines.filter(l => l.kind === 'intent').at(-1)?.recorded_at;
+  return ownerSays(owner, 'no later purge', `The record of purges at ${mirror} ${last ? `ends with a purge of ${last}` : 'names no purge'}, and nothing beside it says whether later ones are missing. What such a purge removed would come back. Do you know that no later purge was made in the original brain?`);
+}
 
-export async function replayPurgesCli(engine: BrainEngine, args: string[]): Promise<{ value: ReplayPurgesReport; text: string }> {
-  if (engine.kind !== 'postgres') {
-    throw opError('invalid_params', 'gbrain beliefs replay-purges replays purges into a restored Postgres brain; a PGLite restore replays them itself.',
-      'On PGLite, run gbrain backup restore --purge-mirror <absolute path> to name a purge mirror other than the brain home\'s.');
+export interface ReplayPurgesReport extends PurgeReplayResult { applied: boolean; archived_at: string; from: 'purge_mirror' | 'database'; apply_argv?: string[]; notes?: string[] }
+
+export async function replayPurgesCli(engine: BrainEngine, args: string[], owner: RecordOwner = {}): Promise<{ value: ReplayPurgesReport; text: string; exitCode: number }> {
+  if (flag(args, '--purge-mirror') ? lacksRawSql(engine) : engine.kind !== 'postgres') {
+    throw opError('invalid_params', 'gbrain beliefs replay-purges --from-url-env replays purges from one Postgres database into another; on PGLite it reads a purge mirror.',
+      'A PGLite restore (gbrain backup restore) replays the purges itself. For a database directory that was put back by hand, name the mirror with --purge-mirror <absolute path>.');
   }
   const archivedAt = flag(args, '--archived-at');
   if (!archivedAt || Number.isNaN(Date.parse(archivedAt))) {
@@ -126,10 +146,11 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[]): Prom
       'The purge mirror is <brain home>/.gbrain/purge-events.jsonl on the host that ran the purges; --from-url-env names an environment variable holding the pre-restore database URL.');
   }
   if (mirror && !isAbsolute(mirror)) throw opError('invalid_params', `--purge-mirror must be an absolute path (got ${mirror}).`, 'Pass the mirror file\'s absolute path.');
-  let lines;
+  let lines, record: PurgeRecord | undefined;
   if (mirror) {
-    lines = readPurgeMirror(mirror);
-    if (!lines) throw opError('invalid_params', `The purge mirror ${mirror} does not exist or cannot be read.`, 'Check the path and its permissions (the mirror is 0600, owned by the brain\'s user).');
+    record = readPurgeRecord(mirror);
+    lines = record.lines;
+    if (!readPurgeMirror(mirror) && !(record.state === 'missing' && (owner.interactive ?? isOwnerAtTerminal)())) throw opError('invalid_params', `The purge mirror ${mirror} does not exist or cannot be read.`, 'Check the path and its permissions (the mirror is 0600, owned by the brain\'s user).');
   } else {
     const url = process.env[urlEnv!];
     if (!url || !url.trim()) throw opError('invalid_params', `Environment variable ${urlEnv} is not set.`, `Set ${urlEnv} to the pre-restore database URL, then run the command again.`);
@@ -159,11 +180,17 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[]): Prom
     } finally { await pre.disconnect().catch(() => undefined); }
   }
   const apply = args.includes('--apply');
-  const result = await replayPurges(engine, { lines, archivedAt, apply });
+  const confirmed = apply && mirror !== undefined && await ownerConfirmsRecord(mirror, owner);
+  const result = await replayPurges(engine, { lines, ...(record ? { record, confirmed } : {}), archivedAt, apply });
   const applyArgv = ['gbrain', 'beliefs', 'replay-purges', '--archived-at', archivedAt, ...(mirror ? ['--purge-mirror', mirror] : ['--from-url-env', urlEnv!]), '--apply'];
-  const value: ReplayPurgesReport = { ...result, applied: apply, archived_at: new Date(archivedAt).toISOString(), from: mirror ? 'purge_mirror' : 'database', ...(apply ? {} : { apply_argv: applyArgv }) };
+  const notes = apply ? purgeReplayNotes(result, new Date(archivedAt).toISOString()) : [];
+  if (apply && result.record?.state === 'missing') notes.push(`This backup can't show what was purged after it was made. GBrain found no purge in ${mirror}: ${existsSync(mirror!) ? 'the file is empty' : 'the file does not exist'}. So it cannot tell whether there were any after the backup of ${new Date(archivedAt).toISOString()}. What was purged since then may be back: purge it again.`);
+  // Purges stay refused in a restored database until every known purge is applied, or its owner accepts that some may be missing.
+  if (apply && (!result.record || confirmed || await ownerSays(owner, 'allow purges', 'The record of purges is not whole, so GBrain cannot apply every purge made after the backup. A purge command from before the restore could then delete another page or fact that has the same name or number now. Allow purges in this brain all the same?'))) await stampPurgeDatabase(engine);
+  const value: ReplayPurgesReport = { ...result, ...(notes.length ? { notes } : {}), applied: apply, archived_at: new Date(archivedAt).toISOString(), from: mirror ? 'purge_mirror' : 'database', ...(apply ? {} : { apply_argv: applyArgv }) };
   const counts = `${result.replays.length} purge(s) (${result.state}${result.ledger === 'absent' ? ', no belief ledger in the restored database' : ''})`;
-  const text = apply ? `Replayed ${counts} into the restored database.`
-    : `Dry run: ${counts} would be replayed; nothing was written. Ask the user, then run ${applyArgv.join(' ')}.`;
-  return { value, text };
+  const text = apply ? `Replayed ${counts} into the restored database.${notes.map(note => `\n${note}`).join('')}`
+    : `Dry run: ${counts} would be replayed; nothing was written.${result.would_delete ? ` It would delete ${result.would_delete.length === 1 ? 'this page' : 'these pages'} for good: ${result.would_delete.map(p => `${p.slug} (source ${p.source_id})`).join(', ')}.` : ''} Ask the user, then run ${applyArgv.join(' ')}.`;
+  // A dry run only previews: what it could not replay is in its state.
+  return { value, text, exitCode: apply ? purgeReplayExitCode(result) : 0 };
 }

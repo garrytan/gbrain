@@ -227,9 +227,14 @@ another model call. Not every legacy maintenance writer runs on the managed path
 
 ### Lint repairs waiting on a managed brain
 
-The maintenance cycle's lint phase repairs fixable page problems (an LLM
-preamble, a wrapping code fence, a missing `created` date) through the
-coordinator, the same guarded write `put_page` uses. Lint reads each page's
+The maintenance cycle's lint phase unwraps a page that is wrapped whole in a
+Markdown code fence, through the coordinator, the same guarded write `put_page`
+uses. It names every note it changed in `details.changed` and on stderr
+(`[lint] changed <file>`). A first line that opens like an assistant's reply
+("Of course. Here is the page.") is only reported: the phase leaves it as
+written, because it may be the note's own text, and lists the note in
+`details.first_lines_left` (up to 50). Remove that line yourself if it is one.
+Lint reads each page's
 revision before the file bytes it repairs, checks those bytes against that
 revision with the coordinator's own comparison (formatting differences do not
 count), and submits against it. A file that disagrees with its database copy is
@@ -253,6 +258,7 @@ own `fix` and a link to this section:
 ```json
 {
   "issues": 4, "fixed": 2, "fix_pending": 1, "lint_fix": true, "write_path": "coordinator",
+  "changed": ["notes/meeting-example.md", "notes/plan-example.md"],
   "pending": [{
     "file": "people/alice-example.md", "rule": "managed-write-pending", "fixable": false,
     "code": "managed_write_pending", "reason": "file_database_drift",
@@ -854,7 +860,16 @@ candidate checkout; exclude GBrain ownership metadata when copying a candidate.
 A managed reclone reserves the configured recovery capacity before cloning and
 checks the full staged manifest before replacing the directory. If the old
 checkout is missing, its last verified manifest must still match the logical
-source; a stale remote is never accepted as recovery. Incomplete directory
+source; a stale remote is never accepted as recovery. A reclone deletes the old
+checkout, so it refuses and names what only that checkout has: files that aren't
+in Git, staged content, stashes, branches and tags the remote doesn't have, and
+linked working copies. If there are other branches or tags, it asks the remote.
+It checks again right before the swap and before it deletes a folder. Files Git
+ignores, such as `.env`, are deleted without a question; copy them first. So are
+commits that only `git reflog` still shows, and commits of the checked-out branch
+when its files are the same as the remote's. Don't save into the checkout while
+the command runs: a file saved in the instant of the deletion is lost.
+Incomplete directory
 replacement blocks that root until its recorded recovery finishes. Neither
 recovery nor lifecycle administration reverses a committed fact withdrawal.
 

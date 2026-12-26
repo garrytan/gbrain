@@ -154,6 +154,8 @@ export async function deletePageCarryingPrivate(ctx: OperationContext, p: Record
     if (origin && (await originOf(ctx.engine, sourceId, origin.slug).catch(() => null))?.deleted) await carryPrivate(ctx.engine, [origin], batch).catch(() => undefined);
     return finishPagePurge(ctx, result);
   }
+  // Before the pages derived from it are labelled: a refused purge changes nothing.
+  if (!await ctx.engine.readDeletePageRequest(sourceId, String(p.request_id))) await (await import('../belief/purge-gate.ts')).assertPagePurgeStarts(ctx.engine, sourceId, String(p.request_id), p);
   let origin: (Origin & { deleted: boolean }) | null;
   try { origin = slug ? await originOf(ctx.engine, sourceId, slug) : null; }
   catch {
@@ -164,8 +166,8 @@ export async function deletePageCarryingPrivate(ctx: OperationContext, p: Record
   if (!origin || !block) {
     if (origin) await clearDerivedOriginParks(ctx.engine, [origin.id]);
     await faultPoint('purge:after_carry', { sourceId, slug: origin?.slug });
-    const result = await finishPagePurge(ctx, await submitDelete(p));
-    if (origin && result.status === 'purged') await clearDerivedOriginParks(ctx.engine, [origin.id]);
+    const done = await submitDelete(p), result = await finishPagePurge(ctx, done);
+    if (origin && done.status === 'purged') await clearDerivedOriginParks(ctx.engine, [origin.id]);
     return result;
   }
   await parkDerivedOrigin(ctx.engine, { ...parked(origin, block), held_request_id: String(p.request_id) });

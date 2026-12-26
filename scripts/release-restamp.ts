@@ -28,7 +28,7 @@
  * migrations (files origin/master does not have) consecutively from master's
  * latest + 1, changing only the filename, the export name and the `version:`
  * literal, with a payload identity check; rewrite every required stamp from
- * the CLAUDE.md "Version locations" table; run the generators; stop on any
+ * the docs/RELEASING.md "Version locations" table; run the generators; stop on any
  * branch-added line that still names an old migration number; run the
  * version and plugin/template drift checks; commit once. A second run with
  * nothing to change commits nothing. It never touches a database: generators
@@ -60,7 +60,7 @@ const USAGE = `Usage: bun run release:restamp [--dry-run] [--no-commit] [--conti
 
 Merges origin/master with a merge commit, sets VERSION to master's MAJOR.MINOR.(PATCH+1).0,
 renumbers this branch's own schema migrations after master's latest, rewrites every required
-version stamp (CLAUDE.md "Version locations"), regenerates derived files, runs the drift checks
+version stamp (docs/RELEASING.md "Version locations"), regenerates derived files, runs the drift checks
 and commits once. Run it when your PR is next to merge.
 
 Migration renumbering changes only the filename, the \`export const v<NNN>\` name and the
@@ -497,7 +497,7 @@ function restampTree(ctx: Ctx, state: State, opts: { acceptRefs: boolean; date: 
 
   if (mode === 'unstamp') unstampFiles(ctx, state, masterVersion);
   for (const stamp of mode === 'restamp' ? STAMPS : []) {
-    if (!existsSync(join(ctx.root, stamp.file))) fail(`${stamp.file} is missing`, 'it is a required row of the CLAUDE.md "Version locations" table.', `restore it from ${state.masterRef} (git checkout ${state.masterRef} -- ${stamp.file}), then rerun with --continue`);
+    if (!existsSync(join(ctx.root, stamp.file))) fail(`${stamp.file} is missing`, 'it is a required row of the docs/RELEASING.md "Version locations" table.', `restore it from ${state.masterRef} (git checkout ${state.masterRef} -- ${stamp.file}), then rerun with --continue`);
     const text = ctx.read(stamp.file);
     if (stamp.read(text) !== version) ctx.write(stamp.file, stamp.write(text, version));
   }
@@ -677,7 +677,7 @@ export function stampOnly(root: string, version: string, from: string[] = []): s
     written.push(rel);
   };
   for (const stamp of STAMPS) {
-    if (!existsSync(join(root, stamp.file))) fail(`${stamp.file} is missing`, 'it is a required row of the CLAUDE.md "Version locations" table.', `restore it, then rerun: bun scripts/release-restamp.ts --stamp-only ${version}`);
+    if (!existsSync(join(root, stamp.file))) fail(`${stamp.file} is missing`, 'it is a required row of the docs/RELEASING.md "Version locations" table.', `restore it, then rerun: bun scripts/release-restamp.ts --stamp-only ${version}`);
     const text = readFileSync(join(root, stamp.file), 'utf8');    if (stamp.read(text) !== version) put(stamp.file, stamp.write(text, version));
   }
   const olds = [...new Set([old, ...from])].filter((v) => v && v !== version);

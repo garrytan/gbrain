@@ -14,15 +14,13 @@ import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
-import { factsConnector } from '../facts/retire.ts';
-import { planSlackDayFacts } from '../slack/day-facts.ts';
 import { sealPageTextProjection } from '../page-state/projections.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { authorizeStoredRequest, authorizeWrite, sharedWriterRow } from './authority.ts';
 import { MIRROR_READ_ONLY_SQL } from './mirror-read-only.ts';
 import { registerEngineView } from './switches.ts';
 import { SLUG_ROOT_MODE_SQL } from '../sync-anchor.ts';
-import { materializeTimeline, prepareCanonicalProjections } from './canonical-projections.ts';
+import { materializeTimeline, prepareCanonicalProjections, assertTimelineRowsShown } from './canonical-projections.ts';
 import { digest, sha256 } from './digest.ts';
 import { admitWriteInTransaction, assertReplayIntent, getWriteRequest, getWriteRequestById, intentDigest, receiptFor } from './journal.ts';
 import { acquireWorktree, containsPath, getWorktreeBinding, probeWorktreeWriter, readManagedMode, type WorktreeBinding } from './ownership.ts';
@@ -36,7 +34,7 @@ import { persistenceFileHash, type PreparedMutation } from './coordinator.ts';
 import { isTerminal, type WriteRequest } from './model.ts';
 import { databaseOnlyPublication, prepareFileTarget, preparePrivateTransition } from './page-prepare.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
-import { sourceCanonicalGit } from './git-door.ts';
+import { withholdsPrivatePages } from './git-declared.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -44,6 +42,7 @@ import { LockStolenError, syncLockId, withRefreshingLock, type DbLockHandle } fr
 import { ownedGoogleReceipts, prepareGoogleReceiptPatch, type GoogleReceipts } from './connector-google-receipts.ts';
 import { connectorCheckpointKeys, connectorIdentity, connectorIdentityMatches, type ConnectorIdentity, type ConnectorKind } from './connector-identity.ts';
 import { connectorDirKey } from './connector-kinds.ts';
+import { LabelsUnsettledError, withStoredLabels } from '../connectors/owner-labels.ts';
 import { CONNECTOR_PURGED_LIMIT, readManagedConnectorState, recordConnectorSyncAttempt, sameConnectorAccount, writeManagedConnectorState, type ConnectorAccount, type ConnectorPendingEntry, type ConnectorPurgedItem, type ConnectorRunCounts, type ConnectorState } from './connector-state.ts';
 import { connectorConfigDigest } from './connector-account-mismatch.ts';
 import { connectorAccountChanged, connectorFenceHint, docsAnchor, receiptDeliveredHint, CONNECTOR_INTENT_OUTDATED_OLD_HOST, CONNECTOR_INTENT_OUTDATED_PRE_UPGRADE } from './connector-errors.ts';
@@ -318,10 +317,9 @@ async function connectorFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 
  * (docs/designs/GIT_CANONICAL_MEMORY.md), so a connector import of one (a calendar event the provider marks private,
  * or a re-render of a page already private) publishes no file. Submission and publication decide it the same way.
  */
-async function strictPrivateImport(engine: BrainEngine, sourceId: string, content: string, sourcePath: string, snapshot: PageSnapshot | null): Promise<boolean> {
+async function strictPrivateImport(engine: BrainEngine, sourceId: string, content: string, sourcePath: string): Promise<boolean> {
   const parsed = parseMarkdown(content, sourcePath);
-  const frontmatter = snapshot?.page.frontmatter.visibility === 'private' ? { ...parsed.frontmatter, visibility: 'private' } : parsed.frontmatter;
-  return isPrivacyPrivatePage({ type: parsed.type, frontmatter }) && await sourceCanonicalGit(engine, sourceId);
+  return isPrivacyPrivatePage({ type: parsed.type, frontmatter: parsed.frontmatter }) && await withholdsPrivatePages(engine, sourceId);
 }
 
 /**
@@ -332,9 +330,14 @@ async function strictPrivateImport(engine: BrainEngine, sourceId: string, conten
  */
 async function strictPrivateFile(engine: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'worktree_id' | 'slug'>, content: string, sourcePath: string,
   snapshot: PageSnapshot | null): Promise<{ file: PreparedMutation['file'] } | null> {
-  if (!await strictPrivateImport(engine, row.source_id, content, sourcePath, snapshot)) return null;
+  if (!await strictPrivateImport(engine, row.source_id, content, sourcePath)) return null;
   const turning = snapshot && !snapshot.page.deleted_at && !isPrivacyPrivatePage({ type: snapshot.page.type, frontmatter: snapshot.page.frontmatter });
   return { file: turning ? await preparePrivateTransition(engine, row, snapshot) : undefined };
+}
+
+/** #9552: the connectors whose imports queue fact extraction, as an unmanaged sync does; never Google mail or GitHub. */
+function factsConnector(connector: ConnectorKind): boolean {
+  return connector === 'slack' || connector === 'meetings' || connector === 'imessage';
 }
 
 export async function beginConnectorSync(engine: BrainEngine, sourceId: string, connector: ConnectorKind,
@@ -765,9 +768,11 @@ export class ManagedConnectorSync {
       { source_id: this.sourceId, worktree_id: this.binding.worktree_id, slug }, snapshot, serializePageToMarkdown(snapshot.page, snapshot.tags));
     return snapshot?.page ?? null;
   }
-  /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
-  async importMarkdown(sourcePath: string, content: string): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
+  /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. `labelled` gets the text with its page's labels before it is submitted. */
+  async importMarkdown(sourcePath: string, content: string, labelled?: (content: string) => Promise<void>): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
     const slug = slugifyPath(sourcePath);
+    content = await withStoredLabels(this.engine, this.sourceId, content, slug);
+    await labelled?.(content);
     const done = await this.submit('connector_v2_import', slug, sourcePath, { content });
     if (!done.row) return { slug, chunks: 0, status: 'skipped', created: false, ...(done.purged ? { purged: true as const } : {}) };
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };
@@ -1111,7 +1116,7 @@ export class ManagedConnectorSync {
       if (kind === 'connector_v2_delete') {
         if (this.binding || prepared.noop !== true) return false;
       } else {
-        const databaseOnly = !this.binding || !prepared.file && await strictPrivateImport(reads, this.sourceId, intent.content ?? '', sourcePath ?? `${slug}.md`, snapshot);
+        const databaseOnly = !this.binding || !prepared.file && await strictPrivateImport(reads, this.sourceId, intent.content ?? '', sourcePath ?? `${slug}.md`);
         // #10559: like working-tree sync (#5751), a pending contextual-mode stamp is waived: a no-op publication never
         // stamps it, so admitting it wrote a receipt for the same unchanged page on every sweep that re-fetched it.
         const verdict = await inspectUnchanged(reads, { prepared, snapshot, sourcePath, databaseOnly, waive: ['contextual_mode'] });
@@ -1397,14 +1402,18 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
       `The recorded source path is empty, escapes the source, or does not map to ${row.slug}.`);
   }
   const activePack = p.noSchemaPack ? undefined : (await loadActivePackForEngine(engine, { remote: false, sourceId: row.source_id }).catch(() => null))?.manifest;
-  const parsed = parseMarkdown(p.content, row.slug, { activePack });
+  // The write may have waited: the page, or the one it replaces, can have other labels by now.
+  const rendered = await withStoredLabels(engine, row.source_id, p.content, row.slug).catch(error => {
+    throw error instanceof LabelsUnsettledError ? connectorPublicationRefusal('revision_conflict', error.message, row, `Page ${row.slug} in ${row.source_id} was not written.`) : error;
+  });
+  const parsed = parseMarkdown(rendered, row.slug, { activePack });
   if (parsed.slug !== row.slug) throw connectorPublicationRefusal('invalid_params', 'The connector content changes its page identity.', row,
     `The provider content's frontmatter names a slug other than ${row.slug}.`);
-  // #5567: carry materialized and database-only timeline rows forward into the connector render.
-  const carried = await materializeTimeline(engine, parsed, row.slug, snapshot, 'preserving');
-  // Facts and takes fences added on the brain (remember, loop extraction) are not part of the provider's render;
-  // carry them over verbatim so a re-render does not expire those facts. A render that brings its own fence
-  // (a provider body that contains one) owns it, and ambiguous stored fences are left to the existing path.
+  // No connector renders a timeline: the stored one, added on the brain, stays word for word, with its database rows (#5567, fence-carry.ts).
+  const storedTimeline = parsed.timeline?.trim() ? '' : snapshot?.page.timeline?.trim() ?? '';
+  const carried = await materializeTimeline(engine, storedTimeline ? { ...parsed, timeline: storedTimeline } : parsed, row.slug, snapshot, 'preserving');
+  // Facts and takes fences added on the brain (remember, loop extraction) are carried over verbatim, so a re-render does
+  // not expire them. A render that brings its own fence owns it; ambiguous stored fences are left to the existing path.
   const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(begin => (text ?? '').includes(begin));
   // Fix wave 4: a stored fence the render cannot carry verbatim (below the timeline sentinel, duplicated,
   // unbalanced or unparseable) is refused instead of silently expiring its rows on re-render.
@@ -1413,9 +1422,9 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (hold) throw connectorFenceRefusal(row.source_id, row.slug, hold);
   const fenced = storedFence && hasFence(snapshot!.page.compiled_truth)
     ? preserveCanonicalFences(snapshot!.page, parsed.compiled_truth) : parsed.compiled_truth;
-  const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, (carried.materialized || fenced !== parsed.compiled_truth) && snapshot
+  const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, (carried.materialized || storedTimeline || fenced !== parsed.compiled_truth) && snapshot
     ? serializePageToMarkdown({ ...snapshot.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : snapshot.page.type }, parsed.tags)
-    : p.content, p.sourcePath);
+    : rendered, p.sourcePath);
   let prepared: PreparedContentImport | undefined;
   const tier = 'external_untrusted';
   const result = await importFromContent(engine, row.slug, content, { sourceId: row.source_id, sourcePath: p.sourcePath,
@@ -1423,7 +1432,6 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     // #5575 A3: connector free text (mail bodies, invite descriptions, issue text) is external and gated.
     writeGate: { tier, origin: { channel: `connector:${p.connector}`, connector: String(p.connector), source_uri: p.sourcePath }, requestId: row.id },
     prepareFrontmatter: page => {
-      if (snapshot?.page.frontmatter.visibility === 'private') page.frontmatter.visibility = 'private';
       // #9676: every import renders the marker (#8052 carried an existing one only), as the least trusted of the stored marker
       // and this import's tier, so the file and the stored tier agree from the first write and a marker never raises the page.
       const stored = snapshot?.page.frontmatter.trust_tier;
@@ -1436,16 +1444,15 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (ready.observedRevision !== (snapshot?.revision ?? null)) throw connectorPublicationRefusal('revision_conflict', 'The connector page changed during preparation.', row,
     `Page ${row.slug} in ${row.source_id} changed while this connector write was being prepared.`);
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, snapshot, 'preserving');
-  const slackDay = p.connector === 'slack' && !ready.noop && snapshot ? await planSlackDayFacts(engine, snapshot.page, ready.parsedPage, true) : null;
   // #9552: the publication outbox queues the page's fact extraction, as it does for a page write.
   const facts = ready.noop || p.noExtract || !factsConnector(p.connector) ? undefined
-    : await prepareFactsBackstop(engine, row, ready.parsedPage, snapshot, ready.segmented !== undefined).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));
+    : await prepareFactsBackstop(engine, row, ready.parsedPage, snapshot).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));
   const tags = [...new Set([...(snapshot?.tags ?? []), ...ready.parsedPage.tags])].sort();
   const page: Page = { ...(snapshot?.page ?? { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(row.created_at), updated_at: new Date(row.created_at) }), ...ready.parsedPage };
   // #10629: a no-op never rewrites the file, so its target keeps the stored marker (or its absence, on a page imported
   // before #9676), not the one this import stamped; otherwise the no-op check admits it as canonical_file_differs every sweep.
   if (ready.noop && snapshot) page.frontmatter = suppliedTrustMarkerView(page.frontmatter, snapshot.page.frontmatter.trust_tier);
-  const strictPrivate = await strictPrivateFile(engine, row, p.content, p.sourcePath, snapshot);
+  const strictPrivate = await strictPrivateFile(engine, row, rendered, p.sourcePath, snapshot);
   const target = strictPrivate ? strictPrivate.file
     : await connectorFileTarget(engine, row, snapshot, serializePageToMarkdown(page, tags), p.sourcePath, p.canonicalRoot);
   // Google pages hold private mail: derived here from the stored connector, never submitted, so request ids are unchanged.
@@ -1453,12 +1460,16 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (file && (file.path !== p.filePath || file.expectedBeforeHash !== p.fileBeforeHash)) throw connectorPublicationRefusal('source_changed', 'The connector canonical file changed during preparation.', row,
     `The canonical file of ${row.slug} in ${row.source_id} changed on disk while this connector write was being prepared.`);
   return { observedRevision: ready.observedRevision, sourceExclusive: true,
-    validate: async tx => { await validate(tx); await ready.validate(tx); },
+    validate: async tx => {
+      await validate(tx); await ready.validate(tx); await assertTimelineRowsShown(tx, carried.rows);
+      if (await withStoredLabels(tx, row.source_id, p.content!, row.slug) !== rendered) throw connectorPublicationRefusal('revision_conflict', 'The connector page changed during preparation.', row,
+        `Who may read ${row.slug} in ${row.source_id} changed while this connector write was being prepared.`);
+    },
     file, ...databaseOnlyPublication(row, file), noop: ready.noop, deferEmbedding: p.noEmbed,
     ...(ready.afterCommit ? { afterCommit: (target: BrainEngine) => ready.afterCommit!(target) } : {}), apply: async tx => {
     const installed = await ready.apply(tx);
     // A body stored in segments was sealed by its import's apply when complete (sealSegmentedPage); the inline text seal reads the whole timeline.
-    if (!ready.noop) { await project(tx); if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id); await slackDay?.record(tx); }
+    if (!ready.noop) { await project(tx); if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id); }
     return { status: ready.noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
       chunks: result.chunks, noop: ready.noop, imported_file: true, connector_database: !row.worktree_id, ...(facts ? { facts_backstop: facts } : {}) };
   } };

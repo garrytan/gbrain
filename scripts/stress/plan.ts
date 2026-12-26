@@ -15,6 +15,7 @@ import { postgresArm, postgresLanes } from '../check-postgres-lane-coverage.ts';
 import { defaultWeightsPath } from '../sharding.ts';
 
 export const STRESS_DOCS = 'docs/TESTING.md#stress-gate';
+export const READY_DOCS = 'scripts/stress/README.md#ready-check';
 export const RACE_HUNT_DOCS = 'docs/TESTING.md#race-hunt';
 export const TEST_PATH_RE = /^test\/[\w./-]+\.test\.ts$/;
 export const DEFAULT_ITERATIONS = 10;
@@ -226,6 +227,9 @@ export interface HelperExpansion {
   stressed: string[];
   /** Importers left out by the fan-in rule, listed in the summary. */
   listedOnly: string[];
+  /** The part of `stressed` picked by the sample, and the next importers in the same seeded order. */
+  sample: string[];
+  spares: string[];
   mode: 'all-importers' | 'sampled';
 }
 
@@ -237,12 +241,34 @@ export interface HelperExpansion {
  */
 export function expandHelper(root: string, helper: string, tests: string[], headSha: string): HelperExpansion {
   const importers = directImporters(root, helper, tests);
-  if (importers.length <= HELPER_FAN_IN_LIMIT) return { helper, importers: importers.length, stressed: importers, listedOnly: [], mode: 'all-importers' };
+  if (importers.length <= HELPER_FAN_IN_LIMIT) return { helper, importers: importers.length, stressed: importers, listedOnly: [], sample: [], spares: [], mode: 'all-importers' };
   const stem = helper.split('/').pop()!.replace(/\.(ts|js|mjs)$/, '');
   const own = tests.filter(t => t.split('/').pop()!.replace(/(\.(serial|slow|unit))?\.test\.ts$/, '') === stem);
-  const sample = seededSample(importers.filter(f => !own.includes(f)), HELPER_SAMPLE, `${headSha}\0${helper}`);
+  const order = seededSample(importers.filter(f => !own.includes(f)), HELPER_SAMPLE * 2, `${headSha}\0${helper}`);
+  const sample = order.slice(0, HELPER_SAMPLE);
   const stressed = [...new Set([...own, ...sample])].sort();
-  return { helper, importers: importers.length, stressed, listedOnly: importers.filter(f => !stressed.includes(f)), mode: 'sampled' };
+  return { helper, importers: importers.length, stressed, listedOnly: importers.filter(f => !stressed.includes(f)), sample, spares: order.slice(HELPER_SAMPLE), mode: 'sampled' };
+}
+
+/**
+ * For each file that only a sample picked, the importers to stress in its place when nothing in it runs. A changed test
+ * file, a helper's own test and an importer of a narrow helper get none: those have to run. Every replacement needs the
+ * same setup as the file it stands in for, and `fits` can refuse one.
+ */
+export function replacementsFor(root: string, changedTests: string[], helpers: HelperExpansion[], fits: (file: string) => boolean = () => true): Map<string, string[]> {
+  const stressed = new Set([...changedTests, ...helpers.flatMap(h => h.stressed)]);
+  const required = new Set([...changedTests, ...helpers.flatMap(h => h.stressed.filter(f => !h.sample.includes(f)))]);
+  const setup = (file: string) => profileFor(file, { armed: armMode(root, file).armed, postgres: true });
+  const out = new Map<string, string[]>();
+  for (const h of helpers) {
+    const spares = h.spares.filter(f => !stressed.has(f) && !stressNeedsAddon(f) && !setup(f).prereq && fits(f));
+    h.sample.forEach((file, i) => {
+      if (required.has(file) || out.has(file)) return;
+      const same = spares.filter(f => setup(f).env === setup(file).env);
+      if (same.length) out.set(file, same.map((_, k) => same[(i + k) % same.length]!));
+    });
+  }
+  return out;
 }
 
 /** Files whose stress coverage requires the compiled addon, not an incidental shard neighbour. */
@@ -268,7 +294,7 @@ const ADDON_ITERATION_FLOORS: Record<string, number> = {
   'test/shadow-seed-state.test.ts': 10_000,
 };
 
-export interface WorkItem { file: string; first: number; count: number; estimateMs: number }
+export interface WorkItem { file: string; first: number; count: number; estimateMs: number; spares?: string[] }
 export interface Shard { index: number; items: WorkItem[]; estimateMs: number }
 export interface PlanShardsOptions {
   /** Optional upper bound on iterations of one file placed in a single chunk (and therefore on one shard). */
@@ -282,10 +308,10 @@ export interface PlanShardsOptions {
  * the budget, `f.maxIterations`, or `opts.maxIterationsPerChunk`) and pack them
  * into the fewest shards whose estimates stay within `budgetMs` while never
  * placing two chunks of the same file on the same shard. No shard-count cap:
- * runners queue.
+ * runners queue. `f.runs` overrides `iterations` for one file.
  */
 export function planShards(
-  files: Array<{ file: string; perIterationMs: number; setupMs?: number; addon?: boolean; maxIterations?: number }>,
+  files: Array<{ file: string; perIterationMs: number; setupMs?: number; addon?: boolean; maxIterations?: number; runs?: number }>,
   iterations: number,
   budgetMs: number,
   firstIteration = 1,
@@ -306,11 +332,12 @@ export function planShards(
   for (const f of files) {
     const per = f.perIterationMs + ITERATION_OVERHEAD_MS;
     const setupMs = f.setupMs ?? 0;
-    const fullEstimateMs = setupMs + per * iterations;
-    const optCap = chunkCap !== undefined && fullEstimateMs >= minSplitFileMs ? chunkCap : iterations;
-    const chunk = Math.max(1, Math.min(iterations, f.maxIterations ?? iterations, optCap, Math.floor((budgetMs - setupMs) / per)));
-    for (let first = 0; first < iterations; first += chunk) {
-      const count = Math.min(chunk, iterations - first);
+    const runs = f.runs ?? iterations;
+    const fullEstimateMs = setupMs + per * runs;
+    const optCap = chunkCap !== undefined && fullEstimateMs >= minSplitFileMs ? chunkCap : runs;
+    const chunk = Math.max(1, Math.min(runs, f.maxIterations ?? runs, optCap, Math.floor((budgetMs - setupMs) / per)));
+    for (let first = 0; first < runs; first += chunk) {
+      const count = Math.min(chunk, runs - first);
       items.push({ file: f.file, first: firstIteration + first, count, estimateMs: setupMs + per * count });
     }
   }

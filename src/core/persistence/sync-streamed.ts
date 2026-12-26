@@ -22,7 +22,9 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { RegistryCode } from '../error-registry.ts';
+import { holdsHiddenFactRows } from '../import-hidden-rows.ts';
 import type { ContentRefusal } from '../import-screen.ts';
+import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
@@ -39,6 +41,7 @@ import { recordSyncImportProvenance, type SyncImportProvenanceBase } from './syn
 import type { WriteRequest } from './model.ts';
 import type { SyncIntent, SyncPreparedMutation } from './sync-prepare.ts';
 import { bindOrigin } from './origin-guard.ts';
+import { isTombstoneRenameTarget, renamePageKeys, tombstoneAccessRuleMessage, vacateTombstoneForRename } from './sync-rename-tombstone.ts';
 import { segmentedOutcome } from './searchable.ts';
 import { isQuarantined } from '../quarantine.ts';
 
@@ -100,6 +103,8 @@ export async function prepareManagedSyncStreamed(engine: BrainEngine, row: Write
   const policy = await readPageBodyPolicy(engine);
   if (!policy.segmented || ref.bytes > policy.maxBytes) throw ctx.contentRefusal({ code: 'file_too_large',
     message: `File too large (${ref.bytes} bytes): segmented page storage (pages.segmented_storage) is off or the file is over pages.max_bytes (${policy.maxBytes}).` });
+  if (row.authority.remote && base && await holdsHiddenFactRows(engine, base.page)) throw ctx.contentRefusal({ code: 'file_too_large',
+    message: `${p.sourcePath} is over ${PAGE_MAX_BYTES} bytes, and page ${base.page.slug} has private or unreadable Facts rows that a sync started by a connected client cannot carry over to a file this large, so nothing was written. To replace the page with the file as it is, run gbrain sources retry-held ${row.source_id}, then gbrain sync, on the brain host.` });
   const filePath = syncFilePath(ctx.root, p.path, policy.maxBytes);
   const stat = filePath === null ? null : await lstat(filePath);
   if (!filePath || !stat || stat.size !== ref.bytes) throw changed();
@@ -124,7 +129,7 @@ export async function prepareManagedSyncStreamed(engine: BrainEngine, row: Write
   const mutation: SyncPreparedMutation = { observedRevision: snapshot?.revision ?? null, importProvenance: ctx.importProvenance,
     trust: await ownerImportTrust(engine, row, prepared.frontmatter, p.sourcePath),
     contentUnchanged: prepared.noop && !renamed,
-    ...(renamed ? { additionalPageKeys: [{ sourceId: row.source_id, slug: renamed.slug }] } : {}),
+    ...(renamed ? { additionalPageKeys: renamePageKeys(row.source_id, row.slug, renamed, snapshot) } : {}),
     validate: async tx => {
       await ctx.validate(tx);
       await prepared.validate(tx).catch(error => { throw error instanceof OperationError && error.code === 'source_changed' ? changed() : error; });
@@ -132,6 +137,11 @@ export async function prepareManagedSyncStreamed(engine: BrainEngine, row: Write
     deferEmbedding: p.processingOptions?.noEmbed || p.embedDeferred === true,
     ...(prepared.afterCommit ? { afterCommit: prepared.afterCommit } : {}),
     apply: async tx => {
+      if (renamed && isTombstoneRenameTarget(renamed, row.slug, snapshot)) {
+        await vacateTombstoneForRename(tx, { sourceId: row.source_id, slug: row.slug, tombstoneId: snapshot!.page.id,
+          onMissing: () => refuse('page_identity_changed', 'The destination tombstone changed before the rename applied.', `Tombstone ${row.slug} was restored or removed before ${renamed.slug} could move onto it.`),
+          onAccessRestricted: () => refuse('page_identity_changed', 'The destination tombstone is protected by an exact page access rule.', tombstoneAccessRuleMessage(row.source_id, p.path, row.slug)) });
+      }
       // The page moves first, keeping its id, links and history; the import prepared at the new path then applies to it.
       if (renamed && await tx.updateSlug(renamed.slug, row.slug, source) !== 1) throw refuse('page_identity_changed', 'The renamed page could not move to its new slug.',
         `Page ${renamed.slug} could not move to ${row.slug}.`);

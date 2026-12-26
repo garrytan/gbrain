@@ -16,6 +16,8 @@ if (!Number.isInteger(PAGES) || PAGES < 1001 || PAGES % 100 !== 1 || PAGES > 999
 }
 const FENCED = (PAGES - 1) / 100;
 const FOLDER_POLICY_READS = 1;
+/** Which sources a restore closed: they are left out (belief/closed-sources.ts). */
+const CLOSED_SOURCE_READS = 1;
 const NONEMPTY_BATCHES = Math.ceil(PAGES / 256);
 const pageFile = (n: number) => `scale/p${String(n).padStart(6, '0')}.md`;
 
@@ -33,6 +35,7 @@ for (const backend of testBackends()) describe(`export scale: ${backend}`, () =>
     let batches = 0, largestBatch = 0, ledgerReads = 0, normalizations = 0;
     let executeRawQueries = 0, rawQueries = 0, transactions = 0, stagingPayloadBytes = 0, stagingManifestBytes = 0;
     const real = engine.executeRaw, raw = engine.getRawData, transaction = engine.transaction, close = ExportStage.prototype.close;
+    const ledger = engine.listExportWithdrawals, ledgerBytes = engine.readExportWithdrawalLedgerBytes;
     try {
       await engine.executeRaw('DELETE FROM pages');
       await engine.executeRaw("DELETE FROM fact_withdrawals WHERE source_id='default'");
@@ -56,10 +59,13 @@ for (const backend of testBackends()) describe(`export scale: ${backend}`, () =>
         executeRawQueries++;
         const rows = await real.call(this, query, params, options);
         if (query.includes('ORDER BY p.id LIMIT 256')) { batches++; largestBatch = Math.max(largestBatch, rows.length); }
-        if (query.includes('SELECT visibility,fact_hash,withdrawn_at')) ledgerReads++;
         if (query.includes('AS lines(line,ord)')) normalizations++;
         return rows as never;
       };
+      // PostgresEngine runs these two reads on its own connection, not through executeRaw.
+      const own = backend === 'postgres' ? 1 : 0;
+      engine.listExportWithdrawals = async function (sourceId) { ledgerReads++; executeRawQueries += own; return ledger.call(this, sourceId); };
+      engine.readExportWithdrawalLedgerBytes = async function (sourceId) { executeRawQueries += own; return ledgerBytes.call(this, sourceId); };
       engine.getRawData = async function (...args) { rawQueries++; return raw.apply(this, args); };
       engine.transaction = async function (fn) { transactions++; return transaction.call(this, fn) as never; };
       ExportStage.prototype.close = function () {
@@ -79,7 +85,7 @@ for (const backend of testBackends()) describe(`export scale: ${backend}`, () =>
       expect(batches).toBe(NONEMPTY_BATCHES + 1); expect(largestBatch).toBe(256);
       expect(ledgerReads).toBe(NONEMPTY_BATCHES); expect(normalizations).toBe(FENCED);
       expect(transactions).toBe(1); expect(rawQueries).toBe(FENCED);
-      expect(executeRawQueries).toBe(PAGES + (NONEMPTY_BATCHES + 1) + NONEMPTY_BATCHES * 2 + FENCED + 2 + FOLDER_POLICY_READS);
+      expect(executeRawQueries).toBe(PAGES + (NONEMPTY_BATCHES + 1) + NONEMPTY_BATCHES * 2 + FENCED + 2 + FOLDER_POLICY_READS + CLOSED_SOURCE_READS);
       expect(stagingPayloadBytes).toBeGreaterThan(PAGES);
       expect(stagingManifestBytes).toBeGreaterThan(stagingPayloadBytes);
       console.log(JSON.stringify({ backend, selected: PAGES, processed: PAGES, rawSidecars: FENCED, taggedPages: FENCED,
@@ -88,7 +94,7 @@ for (const backend of testBackends()) describe(`export scale: ${backend}`, () =>
         totalSqlStatements: executeRawQueries + rawQueries + transactions * 2,
         batches, largestBatch, durationMs: Math.round(performance.now() - started), exportMs: Math.round(performance.now() - started - seededMs), peakRssKb: process.resourceUsage().maxRSS }));
     } finally {
-      engine.executeRaw = real; engine.getRawData = raw; engine.transaction = transaction; ExportStage.prototype.close = close;
+      engine.executeRaw = real; engine.getRawData = raw; engine.transaction = transaction; engine.listExportWithdrawals = ledger; engine.readExportWithdrawalLedgerBytes = ledgerBytes; ExportStage.prototype.close = close;
       rmSync(dir, { recursive: true, force: true });
     }
   }, 900000);

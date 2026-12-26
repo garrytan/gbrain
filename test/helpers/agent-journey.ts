@@ -76,6 +76,18 @@ export async function gb(home: string, args: string[], opts: { stdin?: StdinMode
   }
 }
 
+/**
+ * A brain a journey only needs to exist: init without its first-run step (test/init-first-value.test.ts and
+ * test/agent-journey.serial.test.ts run that one; it installs and queries a second brain), and the setup migrations
+ * finished with the command init would have used.
+ */
+export async function fixtureBrain(home: string, initArgs: string[] = ['init', '--pglite', '--no-embedding', '--json']): Promise<void> {
+  const init = await gb(home, initArgs, { env: { GBRAIN_INIT_SKIP_FIRST_RUN: '1' }, timeoutMs: 120_000 });
+  expect(init.exitCode, init.stderr).toBe(0);
+  const migrated = await gb(home, ['apply-migrations', '--yes', '--no-autopilot-install'], { timeoutMs: 120_000 });
+  expect(migrated.exitCode, migrated.stderr).toBe(0);
+}
+
 /** stdout of a `--json` invocation must be exactly one JSON document. */
 export function oneDocument(r: GbResult, label: string): Record<string, any> {
   try {

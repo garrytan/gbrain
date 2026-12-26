@@ -59,7 +59,7 @@ import { MAX_FILE_REFUSAL_RETRIES } from '../persistence/facts-maintenance.ts';
 import { factsAbsorbWriteKey, factsRetryDeadCommand } from '../facts/dead-absorb-retry.ts';
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
-import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
+import { resolveEntityForSave } from '../entities/name-key.ts';
 import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, PAGE_REMOVAL_OPERATIONS, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
 import { isStatementTimeout } from '../persistence/bounded-reads.ts';
 import { readRequestIndexStates } from '../persistence/checkpoint-validation.ts';
@@ -570,7 +570,7 @@ async function replayParams(ctx: OperationContext, write: ApprovedWrite, request
   if (write.operation === 'remember') {
     const target = String(write.intent.entity_slug);
     for (const key of REMEMBER_PREPARED_KEYS) delete params[key];
-    if ((await resolveEntitySlugWithSource(ctx.engine, write.source_id, target))?.slug !== target) {
+    if ((await resolveEntityForSave(ctx.engine, write.source_id, target))?.slug !== target) {
       return { refused: { applied: false, outcome: 'changed_since_preview', reason: `the fact's subject ${target} no longer resolves to itself` } };
     }
     params.entity = target;

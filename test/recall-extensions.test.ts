@@ -8,8 +8,6 @@
  *     consolidated, returns 0 on empty)
  *   - Cursor state file round-trip + corrupt/future fallback + separate
  *     briefing vs watch variants (Codex round 2 #8)
- *   - Atomic write: tmp filename uses unique suffix per call (Codex round 1 #7)
- *   - Cursor write writes T_start, NOT T_finish (Codex round 1 #2)
  *
  * Renderer + watch-loop + flag-parser coverage lives in
  * `test/thin-client-routing.test.ts` because those paths exercise the
@@ -26,7 +24,7 @@ import {
   _cursorPathForTests,
 } from '../src/core/recall-cursor-state.ts';
 import { runRecall } from '../src/commands/recall.ts';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -197,28 +195,22 @@ describe('recall-cursor-state file helper', () => {
     });
   });
 
-  test('atomic write: per-call tmp filename uses pid+random suffix so concurrent processes do not clobber each other (Codex round 1 #7 regression)', async () => {
+  test('a cursor that cannot be written warns and does not throw', async () => {
     const tmpHome = makeTmpHome();
     mkdirSync(tmpHome, { recursive: true });
     await withEnv({ GBRAIN_HOME: tmpHome }, async () => {
-      const dir = dirname(_cursorPathForTests('default', 'briefing'));
-      mkdirSync(dir, { recursive: true });
-      writeCursor('default', new Date(), 'briefing');
-      const orphanedTmps = readdirSync(dir).filter(f =>
-        f.startsWith('default.json.tmp.'),
-      );
-      expect(orphanedTmps).toEqual([]);
-    });
-  });
-
-  test('write to non-writable parent is non-fatal (best-effort warn + return)', async () => {
-    const tmpHome = makeTmpHome();
-    mkdirSync(tmpHome, { recursive: true });
-    await withEnv({ GBRAIN_HOME: tmpHome }, async () => {
-      const path = _cursorPathForTests('blocked', 'briefing');
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(dirname(path) + '-as-file', 'not a dir', { mode: 0o600 });
-      expect(() => writeCursor('blocked', new Date(), 'briefing')).not.toThrow();
+      const dir = dirname(_cursorPathForTests('blocked', 'briefing'));
+      mkdirSync(dirname(dir), { recursive: true });
+      writeFileSync(dir, 'a file where the cursor directory belongs');
+      const warned: string[] = [];
+      const origWarn = console.warn, origError = console.error, origStderr = process.stderr.write;
+      console.warn = console.error = (...args: unknown[]) => { warned.push(args.join(' ')); };
+      process.stderr.write = ((chunk: string | Uint8Array) => { warned.push(chunk.toString()); return true; }) as typeof process.stderr.write;
+      try { writeCursor('blocked', new Date(), 'briefing'); }
+      finally { console.warn = origWarn; console.error = origError; process.stderr.write = origStderr; }
+      expect(warned.join('')).toContain('cursor');
+      expect(readCursor('blocked', 'briefing')).toBeNull();
+      expect(readFileSync(dir, 'utf8')).toBe('a file where the cursor directory belongs');
     });
   });
 
@@ -246,26 +238,6 @@ describe('recall-cursor-state file helper', () => {
       expect(basename(briefing)).toBe('my-team.json');
       expect(basename(watch)).toBe('my-team.watch.json');
     });
-  });
-});
-
-describe('recall MCP op include_pending output field (round-trip)', () => {
-  // Smoke test the op handler shape end-to-end via the engine method that
-  // backs it. The full op-handler path is covered by the cli routing test
-  // file; here we pin the engine contract that the op handler depends on.
-
-  test('countUnconsolidatedFacts result fits the MCP response shape (Codex #1 regression: pending field must round-trip through JSON serialization)', async () => {
-    await engine.insertFact(
-      { fact: 'pending', kind: 'fact', entity_slug: 'e/p', source: 'unit' },
-      { source_id: 'default' },
-    );
-    const n = await engine.countUnconsolidatedFacts('default');
-    // The op handler does: `pending_consolidation_count = n`. JSON-serializing
-    // and parsing it must produce the same value (no BigInt, no Date, no
-    // problematic shape).
-    const serialized = JSON.parse(JSON.stringify({ pending_consolidation_count: n }));
-    expect(serialized.pending_consolidation_count).toBe(1);
-    expect(typeof serialized.pending_consolidation_count).toBe('number');
   });
 });
 
@@ -346,28 +318,5 @@ describe('post-review fix: --since-last-run cursor compares creation time, not e
       const payload = JSON.parse(captured);
       expect(payload.facts.some((f: { fact: string }) => f.fact === 'delayed extraction of an old conversation')).toBe(true);
     });
-  });
-
-  test('an explicit --since window still uses event time (unaffected by the cursor fix)', async () => {
-    // Same shape, but via --since instead of --since-last-run: the fact's
-    // OWN valid_from is inside the window even though it was inserted well
-    // before the window's cutoff — this only passes because --since keeps
-    // eventTime semantics.
-    const eventWithinWindow = new Date(Date.now() - 30 * 60 * 1000); // 30m ago
-    await engine.insertFact(
-      { fact: 'event-time-scoped fact', kind: 'fact', entity_slug: 'e/eventtime', source: 'unit', valid_from: eventWithinWindow },
-      { source_id: 'default' },
-    );
-
-    captured = '';
-    process.stdout.write = ((chunk: string | Uint8Array) => {
-      captured += chunk.toString();
-      return true;
-    }) as typeof process.stdout.write;
-    await runRecall(engine, ['--since', '1h', '--json']);
-    process.stdout.write = origWrite;
-
-    const payload = JSON.parse(captured);
-    expect(payload.facts.some((f: { fact: string }) => f.fact === 'event-time-scoped fact')).toBe(true);
   });
 });

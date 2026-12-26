@@ -45,7 +45,8 @@ import { logConnectionEvent } from './connection-audit.ts';
 import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile.ts';
 import { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl } from './supabase-pooler-url.ts';
 import { settingsConnectionOptions } from './embedded-engine.ts';
-import { MainPoolCrossCheckError, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
+import { MainPoolCrossCheckError, isDirectDatabaseMismatch, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
+import { addressKey, addressOf, atKeptAddress, dropBeside, keepAddress, type Place } from './pg-address.ts';
 
 export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
 
@@ -63,7 +64,7 @@ export interface ConnectionManagerOpts {
    */
   directUrl?: string | null;
   /**
-   * False for an engine opened from settings (engine-open.ts): the direct URL is `directUrl` alone (absent: none, or
+   * False for an engine opened from settings (engine-open.ts) and for a mounted brain (EngineConfig.mounted): the direct URL is `directUrl` alone (absent: none, or
    * the route a known pooler URL derives) and GBRAIN_DIRECT_DATABASE_URL is never read.
    */
   directUrlFromEnv?: boolean;
@@ -132,6 +133,22 @@ export function normalizeDirectUrl(primaryUrl: string, override?: string | null)
   if (!candidate) return null;
   if (!isTransactionPoolerUrl(candidate)) return candidate;
   return deriveDirectUrl(candidate) ?? deriveDirectUrl(primaryUrl);
+}
+
+const directUrlFromEnv = (): string | undefined => process.env.GBRAIN_DIRECT_DATABASE_URL;
+
+/**
+ * Where the direct addresses of the brain at `url` lead right now (#13736). The direct pool opens later than the main
+ * one, so read this when the main pool is created and keep it with that address.
+ */
+export function directPlaces(url: string): Map<string, Place> {
+  const places = new Map<string, Place>();
+  for (const direct of [normalizeDirectUrl(url, directUrlFromEnv()), deriveSessionPoolerUrl(url)]) {
+    if (!direct) continue;
+    try { places.set(addressKey(direct), addressOf(postgres(direct, withPgTls(direct, {})))); }
+    catch { /* The driver can't read this address; the direct pool reports that when something needs it. */ }
+  }
+  return places;
 }
 
 /**
@@ -212,7 +229,7 @@ export class ConnectionManager {
       this._isSupabase = isSupabasePoolerUrl(opts.url);
       // Direct URL: explicit override > env > derive > null. Pooler-shaped
       // overrides are normalized to a real direct host (or dropped).
-      const envOverride = opts.directUrlFromEnv === false ? undefined : process.env.GBRAIN_DIRECT_DATABASE_URL;
+      const envOverride = opts.directUrlFromEnv === false ? undefined : directUrlFromEnv();
       const override = opts.directUrl ?? envOverride;
       this._directUrl = normalizeDirectUrl(opts.url, override);
       // #1915: an operator override is respected as-is — never second-guessed
@@ -403,6 +420,8 @@ export class ConnectionManager {
       if (this._epoch !== epoch) throw err;
       // #13130: never blame the direct route (or trip _killSwitch) when the main read pool failed during cross-check.
       if (err instanceof MainPoolCrossCheckError) throw err.cause;
+      // #13418: a refused address is no outage, even when its text holds a network error's name.
+      if (isDirectDatabaseMismatch(err)) throw err;
       // #1641: the derived direct host (db.<ref>.supabase.co) is IPv6-only
       // without Supabase's IPv4 add-on. On IPv4-only networks the direct
       // pool can never connect — permanently fall back to the read pool
@@ -444,7 +463,7 @@ export class ConnectionManager {
               return p;
             }
           } catch (sessionErr) {
-            if (this._epoch !== epoch) throw sessionErr;
+            if (this._epoch !== epoch || isDirectDatabaseMismatch(sessionErr)) throw sessionErr;
             // Session pooler also failed → fall through to the #1641
             // read-pool kill-switch below (the original behavior).
           }
@@ -474,6 +493,9 @@ export class ConnectionManager {
     if (this._epoch !== epoch) {
       await endPoolBounded(pool);
       throw Object.assign(new Error('connection-manager: the direct pool finished opening after this manager was closed'), { code: 'CONNECTION_ENDED' });
+    }
+    if (this._directUrl && this._readPool && !this.opts.settingsConnection) {
+      try { keepAddress(this._directUrl, pool); } catch (err) { await endPoolBounded(pool); throw err; }
     }
     this._directPool = pool;
     return pool;
@@ -513,7 +535,8 @@ export class ConnectionManager {
     let pool: Sql | null = null;
     let directOpts: Record<string, unknown> = opts;
     try {
-      directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(this._directUrl) } : opts;
+      if (this._readPool && this._directUrl === this.opts.url) Object.assign(opts, addressOf(this._readPool));
+      directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(this._directUrl) } : atKeptAddress(this._directUrl, opts, this.opts.url);
       pool = postgres(this._directUrl, traceSqlOptions(withPgTls(this._directUrl, directOpts), 'direct'));
       // Probe to validate connectivity early. It also records which backend and server it reached (peekDirectProbe); the
       // shadow seal trusts none of it until the driver proves each socket. A server identity the role may not read leaves
@@ -533,6 +556,7 @@ export class ConnectionManager {
         await verifyPoolsReachSameDatabase(this._readPool, pool, {
           mainTarget: redactPgUrl(this.opts.url),
           directTarget: redactPgUrl(this._directUrl),
+          requireServerProof: true,
         });
       }
       logConnectionEvent({
@@ -546,6 +570,7 @@ export class ConnectionManager {
       // Don't leak the failed pool's sockets/timers (#1641 fallback keeps
       // the process running afterward).
       if (pool) await endPoolBounded(pool);
+      if (this._directUrl) dropBeside(this.opts.url, this._directUrl);
       logConnectionEvent({
         pool: 'ddl',
         op: 'error',
@@ -602,6 +627,7 @@ export class ConnectionManager {
       const prepare = resolvePrepare(targetUrl);
       if (typeof prepare === 'boolean') opts.prepare = prepare;
     }
+    Object.assign(opts, addressOf(targetPool));
     const directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
     const client = postgres(targetUrl, traceSqlOptions(withPgTls(targetUrl, directOpts), 'direct'));
     return { sql: client, close: () => endPoolBounded(client), startupWorkMem: injectWorkMem };

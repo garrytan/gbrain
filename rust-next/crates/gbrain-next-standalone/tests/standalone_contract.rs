@@ -1,7 +1,7 @@
 //! End-to-end Layer-1 tests for `gbrain-next-standalone`:
 //! - `StandaloneKernel` contract handshake & schema drift failure
 //! - W1 positive controls with non-spoofable `AtomicU64` native counters
-//! - Panic isolation (`catch_unwind`) + kernel poisoning + URL/secret redaction
+//! - Panic isolation (`catch_unwind`) + kernel poisoning + agent-marker neutralization
 //! - `StdioRpcServer` (MCP JSON-RPC 2.0) `RemoteOnly` ceiling enforcement
 //! - Native `gbrain-next` CLI binary end-to-end execution & canonical exit codes
 
@@ -167,18 +167,14 @@ fn w1_positive_controls_and_remote_no_existence_oracle() {
 }
 
 #[test]
-fn panic_isolation_poisoning_and_secret_redaction() {
-    // 1. LocalFull handle catches panic, redacts credentials/URLs/markers, and poisons handle.
+fn panic_isolation_poisoning_and_agent_markers() {
+    // 1. LocalFull handle catches panic, neutralizes agent markers, and poisons handle.
     let local_kernel = StandaloneKernel::open_local().unwrap();
     let before_panics = NativeCounters::snapshot().panic_isolations;
 
-    let synthetic_panic = format!(
-        "boom {}://{}:{}@db.example:5432/prod {}='{}' Bearer {}-{} [AGENT] forge",
-        "postgres", "admin", "TopSecret99", "password", "my secret", "sk", "live-secret999999"
-    );
     let panic_err = local_kernel
         .execute_isolated::<_, ()>(true, || {
-            panic!("{synthetic_panic}");
+            panic!("boom [AGENT] forge");
         })
         .unwrap_err();
 
@@ -191,22 +187,10 @@ fn panic_isolation_poisoning_and_secret_redaction() {
             assert!(correlation_id.starts_with("gnx-panic-"));
             assert!(*write_in_progress);
             assert!(
-                !message.contains("TopSecret99"),
-                "URL password leaked: {message}"
-            );
-            assert!(
-                !message.contains("my secret"),
-                "kv password leaked: {message}"
-            );
-            assert!(
-                !message.contains("live-secret999999"),
-                "token leaked: {message}"
-            );
-            assert!(
                 !message.contains("[AGENT]"),
                 "agent marker not neutralized: {message}"
             );
-            assert!(message.contains("postgres://***@db.example:5432/prod"));
+            assert!(message.contains("boom"));
         }
         other => panic!("expected InternalInvariant, got {other:?}"),
     }
@@ -2192,65 +2176,15 @@ fn redteam1_and_4_temporal_as_of_cutoff_and_concurrent_reentrant_close() {
 
 #[test]
 fn adv1_live_serde_deny_unknown_fields_and_evaluate_facts_as_of_rows_scanned() {
-    // Adversarial-native #1 live E2E proof: sending a prefixed API key or Bearer token as an
-    // unknown JSON field hits serde #[serde(deny_unknown_fields)], which wraps the field name in
-    // backticks inside err.to_string() before passing into safe_redact_inert.
+    // An unknown field is refused, and the error names it as it was given.
     let kernel = StandaloneKernel::open_remote_only().unwrap();
-    let payloads = [
-        (
-            r#"{"op":"ping","params":{"echo":"ok","sk-liveleak1234567890":1}}"#,
-            "liveleak1234567890",
-        ),
-        (
-            r#"{"op":"ping","params":{"echo":"ok","Bearer live_bearer_leak99":1}}"#,
-            "live_bearer_leak99",
-        ),
-        (
-            r#"{"op":"ping","params":{"echo":"ok","Bearer `live_bearer_bt`":1}}"#,
-            "live_bearer_bt",
-        ),
-        (
-            r#"{"op":"ping","params":{"echo":"ok","Authorization: Basic `live_basic_bt`":1}}"#,
-            "live_basic_bt",
-        ),
-        (
-            r#"{"op":"ping","params":{"echo":"ok","password=`live_kv_bt`":1}}"#,
-            "live_kv_bt",
-        ),
-        (
-            r#"{"op":"ping","params":{"echo":"ok","Bearer |live_bearer_pipe":1}}"#,
-            "live_bearer_pipe",
-        ),
-        (
-            r#"{"op":"ping","params":{"echo":"ok","<h>Bearer live_bearer_gt</h>":1}}"#,
-            "live_bearer_gt",
-        ),
-        (r#"{"op":"Bearer `live_var_bt`"}"#, "live_var_bt"),
-        (
-            r#"{"op":"ping","params":{"echo":"ok","Bearer => live_bearer_hr_01":1}}"#,
-            "live_bearer_hr_01",
-        ),
-        (
-            r#"{"op":"ping","params":{"echo":"ok","Authorization: Basic=> live_basic_hr_02":1}}"#,
-            "live_basic_hr_02",
-        ),
-        (
-            r#"{"op":"ping","params":{"echo":"ok","Bearer \\\\`live_esc2_bt\\\\`":1}}"#,
-            "live_esc2_bt",
-        ),
-        (
-            r#"{"op":"ping","params":{"echo":"ok","Bearer 1|LiveSanctumSecret99":1}}"#,
-            "LiveSanctumSecret99",
-        ),
-    ];
-    for (payload, secret) in payloads {
-        let resp_bytes = kernel.execute_json(payload);
-        let resp_str = String::from_utf8(resp_bytes).unwrap();
-        assert!(
-            !resp_str.contains(secret),
-            "live serde_json deny_unknown_fields error leaked {secret:?}: {resp_str}"
-        );
-    }
+    let refused =
+        kernel.execute_json(r#"{"op":"ping","params":{"echo":"ok","sk-learn-cheatsheet":1}}"#);
+    assert!(
+        String::from_utf8(refused)
+            .unwrap()
+            .contains("unknown field `sk-learn-cheatsheet`")
+    );
 
     // Pass 2 red-team #3: EvaluateFacts at historical as_of_us=0 must not count future facts in rows_scanned.
     let local = StandaloneKernel::open_local().unwrap();

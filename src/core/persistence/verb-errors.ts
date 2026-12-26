@@ -2,6 +2,7 @@ import { markNotAdmitted, provesNotAdmitted, verbError, opError, OperationError 
 import type { Action } from '../agent-output.ts';
 import { isTerminalWriteState, isWriteErrorCode, type WriteErrorCode, type WriteReceipt } from './types.ts';
 import { pendingWriteHint } from './health.ts';
+import { wireWaitLeft } from './write-wait.ts';
 import { UNBOUND_COLLISION_MESSAGE, UNBOUND_PUBLICATION_MESSAGE } from './unbound-source.ts';
 import { isFrontmatterHoldMessage } from '../markdown.ts';
 import { fenceLocationFromMessage, fenceWhere } from '../fence-repair/refusal.ts';
@@ -278,6 +279,14 @@ const MEMORY_REFUSAL_SUGGESTION: Record<string, string> = {
   replaces_duplicate: 'Forget the replaced fact if it is no longer true; the existing fact named here already says the new claim.',
 };
 
+/** A memory verb's `wait_ms` (wireWaitLeft), refused in the frozen v1 vocabulary. */
+export function memoryWaitLeft(value: unknown): (() => number) | undefined {
+  try { return wireWaitLeft(value); } catch (error) {
+    if (!(error instanceof OperationError)) throw error;
+    throw Object.assign(verbError('invalid_params', error.message, error.suggestion ?? ''), { canonical: 'invalid_write_wait', docs: error.docs });
+  }
+}
+
 /** Apply the frozen contract at the verb boundary for CLI and every transport. */
 export async function runMemoryWrite<T>(run: () => Promise<T>): Promise<T> {
   try { return await run(); } catch (error) {
@@ -338,6 +347,12 @@ export async function runMemoryWrite<T>(run: () => Promise<T>): Promise<T> {
       const secret = verbError('invalid_params', error.message, error.suggestion ?? 'Remove the secret and send the write again with a new request_id.');
       Object.assign(secret, { canonical: 'secret_in_write', docs: error.docs, why: error.why, detail: error.detail });
       throw secret;
+    }
+    // A withdrawal that needs the owner's typed code keeps the frozen scope_denied; the canonical code and the owner's step ride along.
+    if (error.code === 'policy_confirm_required') {
+      const owner = verbError('scope_denied', error.message, error.suggestion ?? 'Ask the owner; do not retry.', error.detail);
+      Object.assign(owner, { canonical: 'policy_confirm_required', reason: error.reason, docs: error.docs, fix: error.fix });
+      throw markNotAdmitted(owner);
     }
     // GBRA-585: an entity page this connection cannot read or write keeps the frozen code; page_not_found is the canonical
     // code (a caller refusal, not an outage, so no doctor step), and the next step is the save this connection can make.

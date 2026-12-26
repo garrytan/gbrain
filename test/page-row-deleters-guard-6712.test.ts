@@ -76,3 +76,14 @@ test('the deleters a managed Git source reaches write the deletion marker right 
       .toEqual({ path, line: line + 1, marked: true });
   }
 });
+
+test('#13375: a connector asks to keep its pages before every delete', () => {
+  const found = scan(/\.deletePages\(/g);
+  for (const path of ['src/core/github-source.ts', 'src/core/google/google-source.ts', 'src/core/google/sweep-shared.ts', 'src/core/connectors/api-source.ts']) {
+    const lines = readFileSync(join(ROOT, path), 'utf8').split('\n');
+    const hits = found.get(path) ?? [];
+    expect(hits).not.toEqual([]);
+    for (const line of hits) expect({ path, line: line + 1, asked: lines.slice(Math.max(0, line - 5), line + 1).some(prior => prior.includes('if (!await keepDeletedPages(')) })
+      .toEqual({ path, line: line + 1, asked: true });
+  }
+});

@@ -68,6 +68,7 @@ import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { jsonDocumentDelegated, jsonReaderClosedPipe } from './json-document-delegation.ts';
 import { parseGlobalFlags } from './cli-options.ts';
 import type { OperationMeta } from './ops/contract.ts';
+import { COMMIT_BEFORE_EXIT_CAP_MS, doesCommitAtExit } from './persistence/commit-at-exit.ts';
 import { setInterruptedDocumentWriter, slowReadElapsedMs, withReadMeta } from './read-heartbeat.ts';
 
 const DAEMON_COMMANDS: ReadonlySet<string> = new Set(['serve']);
@@ -1214,9 +1215,10 @@ export async function finishCliTeardown(opts: FinishCliTeardownOpts): Promise<vo
   const drainTimeoutMs = opts.drainTimeoutMs ?? resolveDrainTimeoutMs();
   const warn = opts.warn ?? ((m: string) => console.warn(m));
   const drain = opts.drain ?? drainAllBackgroundWorkForCliExit;
+  const commits = doesCommitAtExit();
   const deadlineMs =
     opts.deadlineMs ??
-    computeTeardownDeadlineMs({ sinkCount: backgroundWorkSinkCount(), drainTimeoutMs });
+    computeTeardownDeadlineMs({ sinkCount: backgroundWorkSinkCount(), drainTimeoutMs }) + (commits ? COMMIT_BEFORE_EXIT_CAP_MS : 0);
 
   const backstop = setTimeout(() => {
     warn(
@@ -1249,6 +1251,12 @@ export async function finishCliTeardown(opts: FinishCliTeardownOpts): Promise<vo
       const hops = (await import('./ai/fallback-hop-queue.ts')).takeChatFallbackHopNotices();
       if (hops.length > 0) (await import('./interop-notices.ts')).writeCliNotices(hops);
     } catch { /* a notice never blocks teardown */ }
+    // #13794: before the disconnect, whose own close bound is shorter than a slow push.
+    try {
+      if (commits) await (await import('./persistence/service.ts')).commitBeforeCliExit(opts.engine);
+    } catch (e) {
+      warn(`[cli] committing saved pages to Git failed during teardown: ${e instanceof Error ? e.message : String(e)} — continuing to disconnect`);
+    }
     try {
       await opts.engine.disconnect();
     } catch (e) {

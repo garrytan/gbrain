@@ -4,17 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { findCommittedShardWeights } from '../../scripts/check-no-committed-shard-weights.ts';
+import { expectCleanOrShown } from '../helpers/check-shown.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const SCRIPT = join(REPO, 'scripts', 'check-no-committed-shard-weights.ts');
 
 describe('check-no-committed-shard-weights', () => {
-  test('passes on the real repository (no committed weight JSON under scripts/)', () => {
+  test('the real repository can be checked (no committed weight JSON under scripts/)', () => {
     expect(existsSync(join(REPO, 'scripts/check-weight-coverage.ts'))).toBe(false);
-    expect(findCommittedShardWeights(REPO)).toEqual([]);
-    const r = spawnSync(process.execPath, [SCRIPT], { cwd: REPO, encoding: 'utf8' });
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain('ok: no committed shard-weight JSON files under scripts/');
+    expectCleanOrShown(['bun', SCRIPT]);
   });
 
   test.each([

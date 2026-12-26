@@ -90,21 +90,6 @@ never re-inferred later.
   such a directory is refused; it never falls back to the database. Private
   meetings stay database-only even on a Git-recorded source.
 
-On an unmanaged Git-recorded source, a page file with uncommitted local edits
-is not silently overwritten or deleted (except when a public channel or meeting
-becomes private, which removes the checkout file with a warning so private
-content does not remain in the current checkout; earlier committed versions
-remain in Git history). When nothing changed upstream, sync leaves the
-file as-is (`up_to_date`). When an item changes upstream while its file has
-uncommitted local edits, that item fails with `revision_conflict` (held after
-three runs and listed in `gbrain sources status`); commit or discard the local
-edits, then run `gbrain sync --source <id>` (or `gbrain sources retry-held
-<id>` once held). Committed notes on an indexed page stay in Git history and
-allow later upstream updates to replace the working-tree file. When an item is
-deleted upstream while its file has uncommitted local edits, the page and its
-facts are removed from the brain while the file stays on disk with a warning
-naming the kept path.
-
 ## What is imported
 
 Each meeting page carries the title, date, attendees, organizer, duration,
@@ -118,10 +103,23 @@ or an attendee's) becomes a private page. A meeting the provider is still
 processing (no summary yet) is re-checked on every sync and published once
 its summary arrives, or after 48 hours without one.
 
-When a meeting changes upstream, its page is updated and the facts extracted
-from the old version are retired (struck where they are fenced, and expired
-in the database). When a meeting inside the lookback window is deleted
+When a meeting changes upstream, its page is updated, and the facts whose text
+is no longer on it are retired (struck where they are fenced, and expired
+in the database). The others stay, also when the sync ran without extraction.
+A fact the new text contradicts without removing its old words stays until you
+or your agent end it with `gbrain forget` or `gbrain correct`. When a meeting inside the lookback window is deleted
 upstream, its page is deleted and its facts are retired the same way.
+Notes you added to the page's timeline stay.
+
+A fact you confirmed with `gbrain trust confirm`, or saved with `remember`, is yours
+and is never retired this way, for meetings and for Slack. That also holds when you
+`remember` something gbrain had already extracted: your fact replaces the extracted
+one, with your provenance. One exception: when a channel or meeting becomes
+private, a public fact you confirmed ends with it, unless you saved it with `remember`.
+Deleting or purging the page a fact came from doesn't remove it either; only
+`gbrain forget`, or purging the page it is filed on, does.
+`gbrain extract-conversation-facts` also keeps the facts you confirmed when it reads
+a page again.
 
 ## Slack channels
 
@@ -210,7 +208,9 @@ that and waits out Slack's rate limits.
 Each message is a line `**Name** (YYYY-MM-DD H:MM AM): text` with its own UTC
 date and time, the layout the conversation parser reads. Thread replies follow
 their parent, marked `↳`, even when they were posted on a later day; a reply
-also sent to the channel is marked as such. Mentions, channel links and links
+also sent to the channel is marked as such. A forwarded message follows the
+message that forwarded it, under its original author's name, marked
+`↪ (forwarded by <name>, written <date and time>)`; link previews and app cards are not read. Mentions, channel links and links
 become plain text; edited messages are marked `(edited)`, deactivated users
 `(deactivated)`, bots `(bot)`, and a deleted message that still has replies
 shows as `(message deleted)`. Message text is made inert like meeting
@@ -218,32 +218,14 @@ summaries, so it cannot plant facts tables, citations, timeline rows or speaker
 lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside
-the lookback) is rebuilt whole. A day emptied upstream is deleted and its facts
-are retired. Renaming a channel changes the title of pages rebuilt after the
-rename, never their path.
-
-### How a day becomes facts
-
-- **Up to 8,000 characters:** at every change the day's facts are retired and the
-  whole day is read again, in one model call.
-- **Longer days that only gained messages or replies:** the facts stay, and only the
-  text from the first new line on is read. That takes at most two model calls: the
-  first 8,000 characters from that line, and the newest 8,000 when there is more.
-  Text between those two is not read.
-  Two cases count as an edit instead, so the whole day is read again (next point). One is
-  a day whose earlier text was not fully read, for example after a sync with
-  `--no-extract`. The other is a day with public facts that a new read would store as
-  private, for example after `facts.default_visibility` changed.
-- **Longer days with an edited or deleted message:** the day's facts are retired as
-  for a short day, and the whole day is read again, one model call for each part of up
-  to 8,000 characters and at most 16. Beyond about 128,000 characters, the first part
-  and the newest 15 are read. A renamed channel, a change to private and the first
-  update after upgrading to this release count as an edit.
-- **A day first imported at more than 8,000 characters** is read at its start only.
-- **Days over 1 MiB** are unchanged by these rules.
-
-On a managed brain, only facts filed in a page's facts table are retired. Other facts
-from an edited message stay next to the new ones.
+the lookback) is rebuilt whole, and the facts whose text is no longer on the page
+are retired, as for meetings. The next extraction starts at the first changed sentence,
+so the messages above it aren't sent to the model again. When a day is over 8,000
+characters and something near its start changed, the start is read again. One extraction reads at most 8,000 characters, so a reply far back in
+a very long day can still be missed. A day emptied upstream is deleted and its facts are retired. Renaming
+a channel changes the title of pages rebuilt after the rename, never their
+path.
+Notes you added to a page's timeline stay through a rebuild.
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`
@@ -251,14 +233,25 @@ for channels with long-running threads. Editing an existing thread reply does
 not rebuild its day on its own; the edit lands the next time that day is
 rebuilt for another change.
 
+Days stored before gbrain read forwarded messages gain the forwarded words on
+the first sync after the upgrade, inside the lookback. For older days, and for
+forwards posted as thread replies, run `gbrain sync --source <id> --full`, which
+reads the whole `--history-days` window again.
+
 ### Private channels
 
 A private channel's pages are `visibility: private`, and on a Git-recorded
 source they are kept in the database only. When a channel becomes private, or
 the source is switched to `--visibility private`, every page of it is
 re-stamped private from its stored copy (a day Slack no longer returns is kept),
-its files are removed from the checkout with a commit, and the facts extracted
-from it are retired.
+its files are removed from the checkout with a commit, and the public
+facts extracted from it are retired. A file with notes of yours that are neither in the brain
+nor in Git stays where it is, and the sync names it: move the notes to a page
+of your own, then delete the file and commit the deletion.
+
+When the channel is public again, its new days are public, and the pages it
+already has stay private: write `visibility: world` in the header of the ones
+you want to open.
 
 A channel the app can no longer read (it was removed from the channel) is held
 on later syncs while the other channels keep syncing; invite the app back and

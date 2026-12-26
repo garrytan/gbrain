@@ -198,6 +198,11 @@ UPDATE facts f SET expired_at = w.withdrawn_at, valid_until = LEAST(COALESCE(f.v
     AND (w.subject = '*' OR w.subject = f.entity_slug) AND gbrain_fact_fingerprint(f.fact) = w.fact_hash;
 `;
 
+/** Copy withdrawals onto the canonical entity without removing the source subject (used before a separate delete step can still abort). */
+export const COPY_WITHDRAWAL_SUBJECT_SQL = `INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
+  SELECT $1, visibility, $3, fact_hash, withdrawn_at FROM fact_withdrawals
+  WHERE source_id = $1 AND subject = $2 AND $2 <> $3 ON CONFLICT DO NOTHING`;
+
 /** Rename/merge: withdrawals follow the entity ($1 source, $2 old slug, $3 new slug). */
 export const MOVE_WITHDRAWAL_SUBJECT_SQL = `WITH moved AS (
     DELETE FROM fact_withdrawals WHERE source_id = $1 AND subject = $2 AND $2 <> $3

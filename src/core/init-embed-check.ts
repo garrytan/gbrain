@@ -1,3 +1,4 @@
+import { savedKeyNote } from './ai/saved-provider-keys.ts';
 import type { GBrainConfig } from './config.ts';
 import { loadConfigFileOnly } from './config.ts';
 import { buildGatewayConfig } from './ai/build-gateway-config.ts';
@@ -75,7 +76,7 @@ function formatInitEmbedWarning(d: Exclude<EmbeddingDiagnosis, { ok: true }>): s
   const lines: string[] = ['', '  Heads up: embedding is configured but not ready.'];
   switch (d.reason) {
     case 'missing_env':
-      lines.push(`  Model "${d.model}" needs ${d.missingEnvVars.join(', ')} — not set in your shell or ~/.gbrain/config.json.`);
+      lines.push(`  Model "${d.model}" needs ${d.missingEnvVars.join(', ')} — not set in your shell or ~/.gbrain/config.json.${savedKeyNote(d.missingEnvVars[0])}`);
       lines.push('  Set it before first sync:');
       lines.push(`    export ${d.missingEnvVars[0]}=...`);
       break;

@@ -73,7 +73,7 @@ describe('enrich --background consent', () => {
     const payload = JSON.parse(out.join(''));
     expect(payload.code).toBe('confirmation_required');
     expect(payload.est_usd).toBe(0.5);
-    expect(payload.fix.argv).toEqual(['gbrain', 'enrich', '--background', '--json', '--max-usd', '0.75', '--yes']);
+    expect(payload.fix.argv).toEqual(['gbrain', 'enrich', '--background', '--json', '--yes']);
     expect(payload.preview.argv).toEqual(['gbrain', 'enrich', '--dry-run']);
   });
 
@@ -87,7 +87,7 @@ describe('enrich --background consent', () => {
     expect(await run(['default', 'wiki'], ['--background', '--yes'])).toBeNull();
     expect(added.map(a => [a.name, a.data.sourceId])).toEqual([['enrich', 'default'], ['enrich', 'wiki']]);
     const records = added.map(a => a.trusted?.spendAuthorization);
-    expect(records[0]).toMatchObject({ kind: 'authorized', of: 2, cap_usd: 1.5, cap_source: 'derived', est_usd: 1, command: 'enrich',
+    expect(records[0]).toMatchObject({ kind: 'authorized', of: 2, cap_usd: null, uncapped: true, est_usd: 1, command: 'enrich',
       argv: ['gbrain', 'enrich', '--background'] });
     expect(records[1]!.group_id).toBe(records[0]!.group_id);
     expect(added.every(a => !('spend_authorization' in a.data))).toBe(true);

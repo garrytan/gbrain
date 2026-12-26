@@ -15,7 +15,6 @@ import { runSync } from '../src/commands/sync.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { MANAGED_MODE_SQL } from '../src/core/persistence/managed-mode.ts';
 import { freshBrainFactory } from './helpers/persistence-request-fixture.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -43,20 +42,14 @@ async function recordStatements(engine: BrainEngine, fn: () => Promise<unknown>)
   finally { delete target.executeRaw; for (const name of TYPED_PROFILE_READS) delete target[name]; }
 }
 
-/** Each routing read the run sent before it took the drain lease (the lease holder record). */
+/** Every read of the source row, the brain's mode row or the company profile the run sent before it took the drain lease. */
 function routingReads(sent: string[]) {
   const lease = sent.findIndex(sql => sql.startsWith('WITH gone AS (DELETE FROM minion_jobs'));
   const before = lease < 0 ? sent : sent.slice(0, lease), under = lease < 0 ? [] : sent.slice(lease);
-  const count = (match: (sql: string) => boolean) => before.filter(match).length;
   return {
     leaseTaken: lease >= 0,
     modeReadLiveUnderLease: under.some(sql => sql.startsWith('SELECT') && sql.endsWith('FROM persistence_brain WHERE singleton=1')),
-    resolver: count(sql => sql === 'SELECT id FROM sources WHERE id = $1 AND archived = false'),
-    profile: count(sql => sql === 'SELECT config,incarnation FROM sources WHERE id=$1' || (TYPED_PROFILE_READS as readonly string[]).includes(sql)),
-    mode: count(sql => sql === MANAGED_MODE_SQL),
-    anchor: count(sql => sql === 'SELECT local_path AS value FROM sources WHERE id = $1'),
-    connector: count(sql => sql === 'SELECT local_path,config FROM sources WHERE id=$1'),
-    routingRow: count(sql => sql.includes('FROM (SELECT $1::text AS want) w LEFT JOIN sources s')),
+    before: before.filter(sql => /\b(FROM|JOIN) (sources|persistence_brain)\b/i.test(sql) || (TYPED_PROFILE_READS as readonly string[]).includes(sql)),
   };
 }
 
@@ -86,6 +79,8 @@ for (const kind of testBackends()) {
       await claimWorktree(engine, id, root);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       await performSync(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true, drain: true, drainHolder: { kind: 'cli', id: null } });
+      // The seeding pass leaves a write consumer running; its own polls read persistence_brain and are not routing reads.
+      await disposePersistenceConsumer(engine);
       return id;
     }
 
@@ -95,7 +90,10 @@ for (const kind of testBackends()) {
         try {
           const id = await managedSource(engine);
           const sent = await recordStatements(engine, () => runSync(engine, ['--source', id, '--no-pull', '--no-embed']));
-          expect(routingReads(sent)).toEqual({ leaseTaken: true, modeReadLiveUnderLease: true, resolver: 0, profile: 0, mode: 0, anchor: 0, connector: 0, routingRow: 1 });
+          expect(routingReads(sent)).toEqual({ leaseTaken: true, modeReadLiveUnderLease: true, before: [
+            expect.stringContaining('FROM (SELECT $1::text AS want) w LEFT JOIN sources s'),
+            'SELECT local_path,last_commit,config FROM sources WHERE id=$1 AND NOT archived',
+          ] });
           const [row] = await engine.executeRaw<{ synced: boolean }>('SELECT last_sync_at IS NOT NULL AS synced FROM sources WHERE id=$1', [id]);
           expect(row?.synced).toBe(true);
         } finally { await disposePersistenceConsumer(engine); }

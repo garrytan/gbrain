@@ -113,10 +113,10 @@ describe('A16b thin-client refusal matrix', () => {
     routing = await run(ROUTING_ROWS);
   }, 300_000);
 
-  test('the matrix covers all 89 handleCliOnly cases', () => {
-    expect(CASES.filter(command => command !== 'episodes')).toHaveLength(89);
+  test('the matrix covers all 91 handleCliOnly cases', () => {
+    expect(CASES.filter(command => command !== 'episodes')).toHaveLength(91);
     expect(CASES).toContain('episodes');
-    expect(CASES.length).toBe(90);
+    expect(CASES.length).toBe(92);
   });
 
   test('every handleCliOnly case, run bare on a thin client, matches the golden', () => {

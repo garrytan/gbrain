@@ -201,7 +201,8 @@ describe('runFactsBackstop — mode: inline', () => {
       makeCtx({ mode: 'inline', source: 'sync:import', sessionId }),
     );
     expect(r.mode).toBe('inline');
-    if (r.mode === 'inline' && r.fact_ids.length > 0) {
+    if (r.mode === 'inline') {
+      expect(r.fact_ids).toHaveLength(1);
       // Query by source_session (deterministic, no resolveEntitySlug rewrite).
       const rows = await engine.listFactsBySession('default', sessionId);
       const ours = rows.find(x => x.id === r.fact_ids[0]);
@@ -235,21 +236,12 @@ describe('runFactsBackstop — mode: inline', () => {
 });
 
 describe('runFactsBackstop — mode: queue', () => {
-  test('default mode is queue; returns enqueued: true', async () => {
+  test('queue is the default mode; both spellings return enqueued: true', async () => {
     chatStub([{ fact: 'queue-default-1', kind: 'event', notability: 'high', entity: 'people/queue-test' }]);
-    const r = await runFactsBackstop(meetingPage(), makeCtx());  // no mode → default 'queue'
-    expect(r.mode).toBe('queue');
-    if (r.mode === 'queue') {
-      expect(r.enqueued).toBe(true);
-      expect(r.queueDepth).toBeGreaterThanOrEqual(0);
+    for (const mode of [undefined, 'queue'] as const) {
+      const r = await runFactsBackstop(meetingPage(), makeCtx(mode ? { mode } : {}));
+      expect(r).toMatchObject({ mode: 'queue', enqueued: true });
     }
-  });
-
-  test('explicit mode=queue returns immediately with enqueued: true', async () => {
-    chatStub([{ fact: 'queue-explicit', kind: 'event', notability: 'high', entity: 'people/queue-explicit' }]);
-    const r = await runFactsBackstop(meetingPage(), makeCtx({ mode: 'queue' }));
-    expect(r.mode).toBe('queue');
-    if (r.mode === 'queue') expect(r.enqueued).toBe(true);
   });
 
   test('queue mode with extraction_disabled returns enqueued: false + skipped reason', async () => {
@@ -265,33 +257,16 @@ describe('runFactsBackstop — mode: queue', () => {
 });
 
 describe('runFactsBackstop — dedup fast-path', () => {
-  test('two near-identical inserts: second comes back as duplicate', async () => {
-    // Insert first via inline mode; we'll re-fire with the same fact text
-    // and rely on cosine ≥ 0.95 when the embedding matches. The B1 smoke
-    // path's stubbed transport means embedding stays null (gateway not
-    // configured), so the dedup path needs candidates with embeddings.
-    // Skip the embedding-match assertion here and pin the no-dedup path:
-    chatStub([
-      { fact: 'distinct-fact-A', kind: 'event', notability: 'high', entity: 'people/dedup-a' },
-    ]);
-    const r1 = await runFactsBackstop(meetingPage(), makeCtx({ mode: 'inline' }));
-    expect(r1.mode).toBe('inline');
-    if (r1.mode === 'inline') expect(r1.inserted).toBe(1);
-
-    // Without embeddings present, dedup short-circuits; the second call
-    // inserts a new row (insertFact does no further dedup unless caller
-    // passes supersedeId). That's the contract for queue+inline backstop.
-    chatStub([
-      { fact: 'distinct-fact-A', kind: 'event', notability: 'high', entity: 'people/dedup-a' },
-    ]);
-    const r2 = await runFactsBackstop(meetingPage(), makeCtx({ mode: 'inline' }));
-    expect(r2.mode).toBe('inline');
-    if (r2.mode === 'inline') {
-      // Without embeddings the dedup fast-path can't fire; second insert lands.
-      // Real production has embeddings via gateway — covered by E2E in a
-      // future test that points at a configured chat+embed gateway.
-      expect(r2.inserted + r2.duplicate).toBe(1);
-    }
+  test('the same fact twice: the second comes back as the duplicate of the first', async () => {
+    const extract = async () => {
+      chatStub([{ fact: 'distinct-fact-A', kind: 'event', notability: 'high', entity: 'people/dedup-a' }]);
+      const r = await runFactsBackstop(meetingPage(), makeCtx({ mode: 'inline' }));
+      if (r.mode !== 'inline') throw new Error('expected an inline result');
+      return { inserted: r.inserted, duplicate: r.duplicate, ids: r.fact_ids };
+    };
+    const first = await extract();
+    expect(first).toMatchObject({ inserted: 1, duplicate: 0 });
+    expect(await extract()).toEqual({ inserted: 0, duplicate: 1, ids: first.ids });
   });
 });
 
@@ -306,12 +281,12 @@ describe('runFactsBackstop — exact duplicates without a resolved entity (#5275
     chatStub([{ fact: 'unparented-claim-A', kind: 'event', notability: 'high', entity: null }]);
     const r1 = await runFactsBackstop(meetingPage(), makeCtx({ mode: 'inline', source: 'sync:import' }));
     expect(r1.mode).toBe('inline');
-    if (r1.mode !== 'inline') return;
+    if (r1.mode !== 'inline') throw new Error('expected an inline result');
     expect(r1.inserted).toBe(1);
 
     chatStub([{ fact: 'unparented-claim-A', kind: 'event', notability: 'high', entity: null }]);
     const r2 = await runFactsBackstop(meetingPage(), makeCtx({ mode: 'inline', source: 'sync:import' }));
-    if (r2.mode !== 'inline') return;
+    if (r2.mode !== 'inline') throw new Error('expected an inline result');
     expect({ inserted: r2.inserted, duplicate: r2.duplicate, ids: r2.fact_ids }).toEqual({ inserted: 0, duplicate: 1, ids: r1.fact_ids });
     expect(await census('unparented-claim-A')).toEqual([{ entity_slug: null, n: 1 }]);
   });
@@ -319,12 +294,12 @@ describe('runFactsBackstop — exact duplicates without a resolved entity (#5275
   test('a bare-name entity that falls back to slugification dedups the same way; a fingerprint variant too', async () => {
     chatStub([{ fact: 'Said hello, twice', kind: 'event', notability: 'high', entity: 'nobodyresolvable' }]);
     const r1 = await runFactsBackstop(meetingPage(), makeCtx({ mode: 'inline', source: 'sync:import' }));
-    if (r1.mode !== 'inline') return;
+    if (r1.mode !== 'inline') throw new Error('expected an inline result');
     expect(r1.inserted).toBe(1);
     // Same fingerprint (whitespace and case differences collapse), different bytes.
     chatStub([{ fact: 'said  hello, twice', kind: 'event', notability: 'high', entity: 'nobodyresolvable' }]);
     const r2 = await runFactsBackstop(meetingPage(), makeCtx({ mode: 'inline', source: 'sync:import' }));
-    if (r2.mode !== 'inline') return;
+    if (r2.mode !== 'inline') throw new Error('expected an inline result');
     expect({ inserted: r2.inserted, duplicate: r2.duplicate }).toEqual({ inserted: 0, duplicate: 1 });
     expect(await census('Said hello, twice')).toEqual([{ entity_slug: null, n: 1 }]);
   });
@@ -332,15 +307,15 @@ describe('runFactsBackstop — exact duplicates without a resolved entity (#5275
   test('visibility and attribution still separate rows; different text inserts', async () => {
     chatStub([{ fact: 'unparented-claim-B', kind: 'event', notability: 'high', entity: null }]);
     const a = await runFactsBackstop(meetingPage(), makeCtx({ mode: 'inline', source: 'sync:import' }));
-    if (a.mode !== 'inline') return;
+    if (a.mode !== 'inline') throw new Error('expected an inline result');
     expect(a.inserted).toBe(1);
     chatStub([{ fact: 'unparented-claim-B', kind: 'event', notability: 'high', entity: null }]);
     const b = await runFactsBackstop(meetingPage(), makeCtx({ mode: 'inline', source: 'sync:import', visibility: 'world' }));
-    if (b.mode !== 'inline') return;
+    if (b.mode !== 'inline') throw new Error('expected an inline result');
     expect(b.inserted).toBe(1);
     chatStub([{ fact: 'unparented-claim-C', kind: 'event', notability: 'high', entity: null }]);
     const c = await runFactsBackstop(meetingPage(), makeCtx({ mode: 'inline', source: 'sync:import' }));
-    if (c.mode !== 'inline') return;
+    if (c.mode !== 'inline') throw new Error('expected an inline result');
     expect(c.inserted).toBe(1);
     const rows = await engine.executeRaw<{ fact: string; visibility: string }>(
       `SELECT fact, visibility FROM facts WHERE fact LIKE 'unparented-claim-%' AND fact <> 'unparented-claim-A' ORDER BY id`);
