@@ -12,7 +12,7 @@
 .pay input { width: 100%; font-size: 20px; padding: 12px; margin-bottom: 14px; letter-spacing: 3px; }
 .pay-wide { display: block; width: 100%; padding: 14px; font-size: 17px; text-align: center; text-decoration: none; margin-bottom: 10px; box-sizing: border-box; }
 .pay-picture { margin: 0 0 18px; }
-.pay-picture img { width: 100%; max-height: 300px; object-fit: cover; object-position: top; border-radius: 8px; border: 1px solid #333; }
+.pay-picture img { width: 100%; aspect-ratio: 8 / 5; max-height: 300px; display: block; background: #fff1; object-fit: cover; object-position: top; border-radius: 8px; border: 1px solid #333; }
 .pay-picture figcaption, .pay .grant-help { font-size: 13px; color: var(--text-secondary); }
 .pay-note { color: var(--text-secondary); }
 .pay-problem { color: var(--error); }
