@@ -13,6 +13,7 @@ import { canonicalSkillOperation } from './protocol.ts';
 import { authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
 import { currentCallerAccess, ownerWidened } from '../search/private-visibility.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
+import { requireStdioMember, STDIO_MEMBER_KEY } from '../access/caller.ts';
 import { ownerSpeaksForItself, sameAttestedActor } from '../access/member-facts.ts';
 import { perCallWriteSource, storedPerCallWriteSource } from '../access/attest-sources.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
@@ -113,12 +114,13 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
  */
 /** The engine authorization reads through: its raw statements plus the typed local writer and source membership reads. */
 export type AuthorityEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'hasLabelledOnlyMember' | 'getConfig' | 'readAccessMembers' | 'readLinkedMember' | 'readLocalWriterRow' | 'readSourceMembership' | 'readWriterSlugFence' | 'readWriteVisibilityProbe' | 'readOauthClient' | 'readOAuthClientWriteGrant' | 'readAccessTokenWriteGrant' | 'shareLockWriteCredential'>;
-function localWriterRow(engine: AuthorityEngine, id: string, lock: boolean): Promise<Array<{ lane: string; revoked_at: unknown; grant_ceiling: LocalGrant }>> {
+function localWriterRow(engine: AuthorityEngine, id: string, lane: 'cli' | 'stdio', lock: boolean): Promise<Array<{ lane: string; revoked_at: unknown; grant_ceiling: LocalGrant; config_value?: string | null }>> {
   const registered = lock ? undefined : takeRegisteredWriterRow(id);
   if (registered) return Promise.resolve([registered]);
   const key = `local-writer:${id}`;
   return transactionMemo(engine, lock ? [`${key}:share`] : [key, `${key}:share`],
-    () => engine.readLocalWriterRow(id, { lock }).then(row => row ? [row] : []));
+    // GST-7150: a stdio writer's locked read also brings config mcp.stdio_member, which authorizeStdioMember judges.
+    () => engine.readLocalWriterRow(id, { lock, ...(lock && lane === 'stdio' ? { configKey: STDIO_MEMBER_KEY } : {}) }).then(row => row ? [row] : []));
 }
 /**
  * The authorization's plain local writer read (`readLocalWriterRow` without a lock), answered once per shared view like
@@ -147,8 +149,12 @@ function sourceMembership(engine: AuthorityEngine, sourceId: string, lock: boole
  */
 export function storedAuthorizationReads(engine: AuthorityEngine, rows: readonly WriteRequest[], lock = false): Array<() => Promise<unknown>> {
   const sources = [...new Set(rows.map(row => row.source_id))];
-  const writers = [...new Set(rows.flatMap(row => ['local_cli', 'local_stdio'].includes(row.authority?.principal?.kind) ? [row.authority.principal.id] : []))];
-  return [...sources.map(id => () => sourceMembership(engine, id, lock)), ...writers.map(id => () => localWriterRow(engine, id, lock))];
+  const writers = new Map<string, 'cli' | 'stdio'>();
+  for (const { authority } of rows) {
+    if (authority?.principal?.kind === 'local_cli') writers.set(authority.principal.id, 'cli');
+    else if (authority?.principal?.kind === 'local_stdio') writers.set(authority.principal.id, 'stdio');
+  }
+  return [...sources.map(id => () => sourceMembership(engine, id, lock)), ...[...writers].map(([id, lane]) => () => localWriterRow(engine, id, lane, lock))];
 }
 /**
  * #5994: a failed write replayed by `gbrain repair failed-writes` keeps its
@@ -226,16 +232,26 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
   }
   if (a.principal.kind === 'local_cli' || a.principal.kind === 'local_stdio') {
     // #5984: one local-writer read per transaction; a FOR SHARE read also answers a plain one.
-    const [row] = await localWriterRow(engine, a.principal.id, lock);
     const lane = a.principal.kind === 'local_cli' ? 'cli' : 'stdio';
+    const [row] = await localWriterRow(engine, a.principal.id, lane, lock);
     if (!row || row.revoked_at != null || row.lane !== lane || a.remote !== (lane === 'stdio')) deny('The local writer is revoked or its trust lane changed.');
     const g = row.grant_ceiling;
     assertSkillWriteScopes(g?.scopes ?? [], op, a.remote);
     if (!g || !strings(g.sourceIds) || !(g.sourceIds.includes('*') || g.sourceIds.includes(a.sourceId)) ||
       !hasScope(g.scopes, 'write') || !operationAllowed(g.operations, op) || !prefixAllowed(g.slugPrefixes, slug)) deny('The current local writer grant excludes this request.');
+    // GST-7150: a stdio server's write needs the member it names to be enabled when it is admitted and again when it is published (the locking checks).
+    if (lock) await authorizeStdioMember(engine, a, row.config_value);
     return;
   }
   deny('Application authority is unavailable through submitted write requests.');
+}
+/**
+ * GST-7150: refuses (access_member_disabled) a stored stdio write whose server names a member that is not enabled. A local
+ * agent job (restrictedNamespace, not delegated) is the owner's own run, never a stdio connection.
+ */
+export async function authorizeStdioMember(engine: AuthorityEngine, a: WriteAuthority, configured?: string | null): Promise<void> {
+  if (a.principal.kind !== 'local_stdio' || (a.restrictedNamespace && !a.delegated)) return;
+  await transactionMemo(engine, `stdio-member:${a.stdioMember ?? ''}`, () => requireStdioMember(engine, a.stdioMember, configured));
 }
 /** `pageVisibility: false` is for a caller that checks the target's visibility itself after locking the page. */
 export async function authorizeStoredRequest(engine: AuthorityEngine, row: WriteRequest, lock = false, opts: { pageVisibility?: boolean } = {}): Promise<void> {

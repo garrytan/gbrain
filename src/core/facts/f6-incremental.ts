@@ -429,7 +429,7 @@ export async function extractIncrementalF6ForMutation(
     }
     await authorizeFactsBackstop(ctx.engine, row);
   } catch (err) {
-    if (err instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(err.code)) {
+    if (err instanceof OperationError && ['permission_denied', 'access_member_disabled', 'source_changed', 'page_not_found'].includes(err.code)) {
       return { ran: false, skipped: err.code };
     }
     const msg = err instanceof Error ? err.message : String(err);

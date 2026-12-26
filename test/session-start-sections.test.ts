@@ -136,6 +136,12 @@ describe('stdioFirstSessionLane', () => {
     expect(await stdioFirstSessionLane(unreadable, { readOnly: false })).toBe('member');
   });
 
+  test('an ill-formed binding is never the owner lane', async () => {
+    await engine.setConfig(STDIO_MEMBER_KEY, 'Bob Example');
+    try { expect(await stdioFirstSessionLane(engine, { readOnly: false })).toBe('member'); }
+    finally { await engine.unsetConfig(STDIO_MEMBER_KEY); }
+  });
+
   test('a member binding is the owner lane only when that member is the brain owner and enabled', async () => {
     await engine.setConfig(STDIO_MEMBER_KEY, 'bob-example');
     expect(await stdioFirstSessionLane(engine, { readOnly: false })).toBe('member');

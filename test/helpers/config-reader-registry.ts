@@ -210,6 +210,8 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/rust-engine/store-members/config.ts', expr: 'key', why: P },
   // Caller-supplied sync-admission config key, paired with its checkpoint operation and fingerprint.
   { file: 'src/core/rust-engine/store-members/doctor-checkpoints.ts', expr: 'key', why: P },
+  // The key is readLocalWriterRow's configKey option; localWriterRow (persistence/authority.ts) passes STDIO_MEMBER_KEY (mcp.stdio_member).
+  { file: 'src/core/rust-engine/store-members/persistence.ts', expr: 'brain', why: P },
   { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
   { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
   { file: 'src/core/search/evidence-delivery.ts', expr: 'key', why: P },

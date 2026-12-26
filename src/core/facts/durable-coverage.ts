@@ -844,6 +844,7 @@ export interface ReconcileFactsResult {
 
 const TERMINAL_MANAGED_AUTHORITY_CODES = new Set([
   'permission_denied',
+  'access_member_disabled',
   'source_changed',
   'page_not_found',
   'actor_unlinked',

@@ -21,6 +21,7 @@ import { uuidText, requestRow, topologyRow, withDates } from '../store-codec.ts'
 import type { LocalWriterInsert, LocalWriterRow } from '../../engine-sql/persistence-state.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
+import { getConfig } from './config.ts';
 import { transaction } from './transactions.ts';
 
 /** The stored brain mode: `enabled` and `mode_epoch` (text) of the persistence brain row. */
@@ -40,12 +41,13 @@ export const ownsSchemaTables: StoreMember<[], boolean> = async () => true;
  * store runs one write transaction at a time, so a read never overlaps a revocation and the option changes nothing.
  * `revoked_at` comes back as a Date, as PGLite returns a timestamptz.
  */
-export const readLocalWriterRow: StoreMember<[id: string, opts?: { lock?: boolean }], LocalWriterRow | undefined> =
-  async (brain, id) => {
+export const readLocalWriterRow: StoreMember<[id: string, opts?: { lock?: boolean; configKey?: string }], LocalWriterRow | undefined> =
+  async (brain, id, opts) => {
     const row = await storeCall({ member: 'readLocalWriterRow' }, () => brain.readLocalWriter(id)) as
       { lane: string; credential_hash: string; grant_ceiling: LocalWriterRow['grant_ceiling']; revoked_at: string | null } | null;
     if (!row) return undefined;
-    return { lane: row.lane, credential_hash: row.credential_hash, grant_ceiling: row.grant_ceiling, revoked_at: row.revoked_at === null ? null : new Date(row.revoked_at) };
+    return { lane: row.lane, credential_hash: row.credential_hash, grant_ceiling: row.grant_ceiling, revoked_at: row.revoked_at === null ? null : new Date(row.revoked_at),
+      ...(opts?.configKey === undefined ? {} : { config_value: await getConfig(brain, opts.configKey) }) };
   };
 
 /** Stores a local writer unless its id or credential hash is registered already; true when this call stored it. */

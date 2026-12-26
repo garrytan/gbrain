@@ -1335,6 +1335,7 @@ test/stale-plan-heal.test.ts
 test/stats-archived-sources-14127.test.ts
 test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
+test/stdio-member-status.test.ts
 test/stored-page-rewrites-keep-newer-save.test.ts
 test/strict-background-writers-gst2492.test.ts
 test/strict-fact-paths-gst2692.test.ts

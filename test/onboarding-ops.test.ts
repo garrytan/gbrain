@@ -22,7 +22,8 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { STDIO_MEMBER_KEY } from '../src/core/access/caller.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
-import type { AuthInfo } from '../src/core/ops/contract.ts';
+import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { INSTALL_RECEIPT_KEY } from '../src/core/onboard/setup-history.ts';
 import { FIRST_SESSION_KEY, firstSessionStatus } from '../src/core/onboard/first-session.ts';
 import { recordFirstSessionOutcome } from '../src/core/context/session-start-sections.ts';
@@ -101,7 +102,10 @@ for (const kind of testBackends()) {
 }) as BrainEngine;
       const out = await dispatchToolCall(unreadable, 'onboarding_off', {}, { remote: true, transport: 'stdio', sourceId: 'default' });
       expect(out.isError).toBe(true);
-      expect(out.content.map(c => c.text).join('\n')).toContain('onboarding_owner_only');
+      expect(out.content.map(c => c.text).join('\n')).toContain('config read failed');
+      // The dispatcher refuses before the tool runs; the tool's own owner check refuses the same unreadable binding.
+      const ctx = { engine: unreadable, config: {}, remote: true, transport: 'stdio', sourceId: 'default', dryRun: false } as unknown as OperationContext;
+      await expect(operationsByName.onboarding_off!.handler(ctx, {})).rejects.toMatchObject({ code: 'onboarding_owner_only' });
       expect(await engine.getConfig(FIRST_SESSION_KEY)).toBeNull();
     });
 
