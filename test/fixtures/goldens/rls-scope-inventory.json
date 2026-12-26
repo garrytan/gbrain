@@ -5239,6 +5239,7 @@
         "upsertWriteGateReceipt": "none",
         "vacuumPurgedTables": "none",
         "vectorIterativeScanSupported": "none",
+        "vectorSearchEstimates": "none",
         "withReservedConnection": "none",
         "withScopedReadTransaction": "none",
         "wordLexemes": "none",

@@ -225,7 +225,7 @@ managed atoms).
 ## Repair
 
 `gbrain repair generations --kind <kind>` is explicit-only and preview-bound (docs/guides/repair.md#generations):
-`--mode restore` (the default) republishes the item set the selected live generation replaced, `--mode release-held`
+`--mode restore` (the default) republishes the item set the selected live generation replaced, naming what comes back and what ends (`--since`, the command doctor prints, lists only keys that lost an item and no key a restore answered; for the fence kinds it adds the lost rows to the current fence and ends none, `fence-lost.ts`), `--mode release-held`
 publishes a held result once and leaves edited atoms and synthesis pages as they are (a managed source releases both `atom` `source_slug:` and `chronicle_event` `depth:` keys), and `--mode cleanup` lists
 pending members and orphan candidates, read-only (for `synthesis` it also lists unmatched predecessors, which its
 `--apply` retires; see [Synthesis](#synthesis); with `--held` it previews and drops verified orphaned holds for physically purged pages across fence and page-origin kinds). A managed source restores retired atoms with `gbrain repair

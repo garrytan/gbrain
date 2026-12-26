@@ -2475,6 +2475,7 @@
         "upsertWriteGateReceipt",
         "vacuumPurgedTables",
         "vectorIterativeScanSupported",
+        "vectorSearchEstimates",
         "withReservedConnection",
         "withScopedReadTransaction",
         "wordLexemes",

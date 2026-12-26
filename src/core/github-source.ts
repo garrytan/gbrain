@@ -4,7 +4,7 @@ import { isValidRepoName } from './github-source-config.ts';
 import { connectorRender } from './connectors/connector-text.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from './connectors/connector-hold-session.ts';
 import { connectorDryRunResult } from './connectors/api-source.ts';
-import { carryStoredFences } from './connectors/fence-carry.ts';
+import { carryStoredFences, storedConnectorPage } from './connectors/fence-carry.ts';
 import { gitHubStateFile, parseGitHubState, SweepLedger, type GitHubState } from './github-sweep-state.ts';
 export { isValidRepoName, parseGitHubSourceConfig } from './github-source-config.ts';
 export { AppTokenProvider, mintAppInstallationToken } from './github-app-token.ts';
@@ -52,12 +52,12 @@ import { isWriteTargetContained } from './path-confine.ts';
 import { createProgress, startHeartbeat } from './progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
 import { replaceableFile } from './facts/file-body-guard.ts';
-import { setAsideLabelledPages, withStoredLabels } from './connectors/owner-labels.ts';
+import { withStoredLabels } from './connectors/owner-labels.ts';
 import { fileWithoutPage, planPageFileRemovals, replaceableFileWithoutPage } from './connectors/page-file-removal.ts';
 import { OperationError } from './ops/contract.ts';
 import { isWriteThroughDisabled } from './write-through.ts';
 import { isSourceDbOnlySlug } from './persistence/source-storage.ts';
-import { keepDeletedPages } from './persistence/sync-delete-tombstones.ts';
+import { hideGonePages } from './persistence/sync-delete-tombstones.ts';
 import { neutralizeOutsideText } from './outside-content.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -952,7 +952,7 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   const slug = slugifyPath(rel);
   content = await withStoredLabels(deps.engine, deps.sourceId, content, slug);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
-  content = await carryStoredFences(deps.sourceId, slug, rel, existing, content, 'GitHub connector materialization');
+  content = await carryStoredFences(deps.sourceId, slug, rel, existing ?? await storedConnectorPage(deps.engine, deps.sourceId, slug, 'GitHub connector materialization', true), content, 'GitHub connector materialization');
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
   if (databaseOnly) return { ...await importPage(deps, filePath, activePack, rel, content), created: !existing };
   const guard = await (existing ? replaceableFile : replaceableFileWithoutPage)(deps.engine, deps.sourceId, slug, filePath);
@@ -1052,7 +1052,7 @@ async function deleteStalePages(
     // We own these files (unlike git sources): remove them so a re-add of
     // the same number starts from a clean page.
     const removeFiles = await planItemFileRemovals(deps, batch.flatMap(slug => bySlug.get(slug) ? [{ relPath: bySlug.get(slug)!, slugs: [slug] }] : []));
-    if (!await keepDeletedPages(deps.engine, deps.sourceId, batch)) await deps.engine.deletePages(await setAsideLabelledPages(deps.engine, deps.sourceId, batch), { sourceId: deps.sourceId });
+    await hideGonePages(deps.engine, deps.sourceId, batch);
     removeFiles();
   }
   summary.deleted += plan.staleSlugs.length;
@@ -1424,7 +1424,7 @@ async function refreshSingleItem(
     }
     const removeFile = await planItemFileRemovals(deps, [{ relPath: relative(deps.cfg.dir, filePath).replace(/\\/g, '/'), slugs: [slug] }]);
     if (rows.length > 0) {
-      if (!await keepDeletedPages(deps.engine, deps.sourceId, [slug])) await deps.engine.deletePages(await setAsideLabelledPages(deps.engine, deps.sourceId, [slug]), { sourceId: deps.sourceId });
+      await hideGonePages(deps.engine, deps.sourceId, [slug]);
       summary.deleted += rows.length;
     }
     removeFile();
