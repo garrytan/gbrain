@@ -98,6 +98,9 @@ rows! {
 //
 // `OtherNames` are those of a page that isn't there yet, in a store that was made again.
 //
+// `PrivateTexts` is what the private pages of this name have said, as keyed hashes of lines, so that none of it is open when somebody puts it back without
+// its mark. `next`: the page that gets the name next is private whatever it says.
+//
 // Who is in, and that the brain is still being built. Owned by the store itself. `email` and `groups` are for the host and for models, which know from them who the people are.
 // One who was removed stays, `disabled`. `sources` are those a member may read. Without it, that's every one that isn't `owner_only` and
 // belongs to nobody else. A source without a row is nobody's: only the command line reads it. With `private_to`, a member's id or `owner` for the brain's owner, everything in the
@@ -112,6 +115,15 @@ rows! {
     37 Before { source: String, path: String, texts: Vec<Older> }
     38 Withdrawal { source: String, visibility: String, subject: String, fingerprint: String, withdrawn_on: String }
     39 OtherNames { source: String, slug: String, names: Vec<OtherName> }
+    40 PrivateTexts { source: String, slug: String, next: bool, count: u32, lines: Vec<PrivateLine> }
+}
+
+/// Which of the texts had it: from this one on, and before that one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateLine {
+    pub line: u64,
+    pub from: u32,
+    pub to: u32,
 }
 
 /// What a file said in Git before a save went there: the text's id, and when that was.
@@ -277,6 +289,10 @@ pub struct Saving {
     /// The save that brought the page of `opens` into another source. It goes to Git before this one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub after: String,
+    /// Files that private saves have taken away and that are another page in Git by now, each with the last of those saves. They say nothing about it any
+    /// more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frees: Vec<(String, String)>,
 }
 
 impl Change {

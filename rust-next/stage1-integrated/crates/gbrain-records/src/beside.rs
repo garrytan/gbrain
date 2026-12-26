@@ -5,9 +5,9 @@
 
 use crate::disk::{Io, open_private};
 use crate::files::{Head, OnDisk};
-use crate::rows::{Member, OtherNames, Saving, Settings, Source};
+use crate::rows::{Member, OtherNames, PrivateTexts, Saving, Settings, Source};
 use crate::store::{Error, Result, STORE, Store, hex, refuse};
-use gbrain_git::{Base, InGit};
+use gbrain_git::{Base, Bytes, File, InGit};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +77,91 @@ pub fn private(all: &AllWaiting, source: &str) -> BTreeSet<u64> {
     }
 }
 
+/// A file that a private save has taken away.
+pub struct Gone {
+    pub path: String,
+    /// The save that did it.
+    pub by: String,
+    /// What it said, if that is nowhere else.
+    pub said: Option<Bytes>,
+}
+/// Those of this source that no later save is about.
+pub fn gone(all: &AllWaiting, source: &str) -> Vec<Gone> {
+    let private = private(all, source);
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    let ours = all.iter().rev().filter(|(_, w)| w.held.is_none());
+    for (n, w) in ours.filter(|(_, w)| w.saving.source == source) {
+        for f in &w.saving.save.files {
+            let mut takes = |path: &String, said| {
+                if seen.insert(path.clone()) && private.contains(n) {
+                    out.push(Gone {
+                        path: path.clone(),
+                        by: w.saving.save.id.clone(),
+                        said,
+                    });
+                }
+            };
+            if let Some(from) = f.from.as_ref().filter(|p| **p != f.path) {
+                takes(from, None);
+            }
+            match &f.base {
+                _ if f.bytes.is_some() || w.saving.purges.contains(&f.path) => {
+                    seen.insert(f.path.clone());
+                }
+                // Otherwise the page is in another source.
+                Base::Bytes(b) if w.saving.after.is_empty() => takes(&f.path, Some(b.clone())),
+                _ => takes(&f.path, None),
+            }
+        }
+    }
+    out
+}
+/// This save isn't about these files any more, and still answers to what was asked. If it moved one to another name or from one, it says what became of
+/// that. `stays_out`: it was kept out of Git, maybe only because of a later save, so the other name still is.
+fn leave_out(s: &mut Saving, stays_out: bool, goes: &dyn Fn(&String) -> bool) {
+    s.save.asked = s.save.asked();
+    for f in std::mem::take(&mut s.save.files) {
+        let other = f.from.clone().filter(|from| !goes(from));
+        s.save.files.extend(match (goes(&f.path), other) {
+            (true, None) => None,
+            (true, Some(from)) => {
+                if stays_out {
+                    s.private.push(from.clone());
+                }
+                Some(File {
+                    path: from,
+                    bytes: None,
+                    from: None,
+                    base: f.base,
+                })
+            }
+            (false, None) if f.from.is_some() => Some(File {
+                base: Base::Nothing,
+                from: None,
+                ..f
+            }),
+            (false, _) => Some(f),
+        });
+    }
+    s.private.retain(|p| !goes(p));
+}
+/// The saves up to `by` aren't about this file any more.
+fn free(all: &mut AllWaiting, source: &str, path: &str, by: &str) {
+    let is_it = |w: &Waiting| w.saving.source == source && w.saving.save.id == by;
+    let Some(last) = all.iter().find(|(_, w)| is_it(w)).map(|(n, _)| *n) else {
+        return;
+    };
+    let out = private(all, source);
+    for (n, w) in all.range_mut(..=last) {
+        if w.held.is_some() || w.saving.source != source || paths(&w.saving).all(|p| p != path) {
+            continue;
+        }
+        let s = Arc::make_mut(&mut w.saving);
+        leave_out(s, out.contains(n), &|p| p == path);
+        s.opens.retain(|p| p != path);
+    }
+}
+
 /// The files that saves have opened which Git doesn't have: what Git says there is still private.
 pub fn opens(all: &AllWaiting, source: &str) -> BTreeSet<String> {
     let ours = all.values().filter(|w| w.saving.source == source);
@@ -118,7 +203,16 @@ pub(crate) fn has_left(all: &AllWaiting, h: &Head, f: &OnDisk) -> bool {
 pub(crate) fn took(all: &mut AllWaiting, lsn: u64, at: u64, s: Saving) {
     all.retain(|_, w| !s.save.settles.contains(&w.saving.save.id));
     let was_in = all.len();
-    for w in all.values_mut().filter(|w| w.saving.source == s.source) {
+    let is_about = |w: &Waiting| {
+        let ours = w.saving.source == s.source;
+        ours && paths(&w.saving).any(|p| s.purges.contains(p) || s.opens.contains(p))
+    };
+    let out = if all.values().any(is_about) {
+        private(all, &s.source)
+    } else {
+        BTreeSet::new()
+    };
+    for (n, w) in all.iter_mut().filter(|(_, w)| w.saving.source == s.source) {
         // One that is held waits for somebody to settle it, and this one doesn't have what it says.
         let is_held = w.held.is_some();
         let goes = |p: &String| s.purges.contains(p) || !is_held && s.opens.contains(p);
@@ -127,14 +221,11 @@ pub(crate) fn took(all: &mut AllWaiting, lsn: u64, at: u64, s: Saving) {
             Arc::make_mut(&mut w.saving).opens.retain(|p| !is_done(p));
         }
         if paths(&w.saving).any(goes) {
-            let w = Arc::make_mut(&mut w.saving);
-            // Without these files it still answers to what was asked.
-            w.save.asked = w.save.asked();
-            w.save
-                .files
-                .retain(|f| !goes(&f.path) && !f.from.as_ref().is_some_and(goes));
-            w.private.retain(|p| !goes(p));
+            leave_out(Arc::make_mut(&mut w.saving), out.contains(n), &goes);
         }
+    }
+    for (path, by) in &s.frees {
+        free(all, &s.source, path, by);
     }
     if was_in > 0 {
         all.retain(|_, w| !w.saving.save.files.is_empty());
@@ -161,6 +252,8 @@ pub(crate) struct Beside {
     /// The names that pages had before.
     #[serde(default)]
     pub names: Vec<OtherNames>,
+    #[serde(default)]
+    pub private_texts: Vec<PrivateTexts>,
     pub waiting: AllWaiting,
     /// Of a new brain that isn't whole yet, so there is nothing of it to lose.
     #[serde(default)]
@@ -179,6 +272,7 @@ impl Beside {
             sources: Vec::new(),
             refused: Vec::new(),
             names: Vec::new(),
+            private_texts: Vec::new(),
             waiting: AllWaiting::new(),
             begun: false,
         }
@@ -196,6 +290,7 @@ impl Beside {
             sources: r.children(STORE)?.into_iter().map(|s| s.1).collect(),
             refused: r.refused(0)?,
             names: r.other_names()?,
+            private_texts: r.children(STORE)?.into_iter().map(|t| t.1).collect(),
             waiting,
             ..Self::new(store.id(), *store.salt())
         })

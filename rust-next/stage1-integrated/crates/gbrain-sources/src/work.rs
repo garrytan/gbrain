@@ -5,6 +5,7 @@ use gbrain_git::{Base, By, Bytes, Changed, File, InGit, Pushed, Remote, Save, ha
 use gbrain_records::beside::{self, AllWaiting, Held};
 use gbrain_records::date_and_time;
 use gbrain_records::files::{Head, OnDisk, Pages, Text, Went};
+use gbrain_records::rebuild::Rebuild;
 use gbrain_records::rows::{Change, Saving};
 use gbrain_records::store::{Error, Result};
 use gbrain_records::withdrawals::FOLDER;
@@ -130,6 +131,38 @@ impl Source {
     }
 }
 
+/// Files that Git has got under the names of private pages after saves took those away. A store that is made again reads them after those saves too.
+pub fn came_later(s: &Source, r: &Rebuild, head: &str) -> Result<BTreeSet<String>> {
+    let all = r.waiting();
+    let source = &s.place.source;
+    let paths: Vec<String> = (beside::gone(all, source).into_iter())
+        .map(|g| g.path)
+        .collect();
+    let mut out = BTreeSet::new();
+    for (path, there) in paths.iter().zip(s.repo.read_all(head, &paths)?) {
+        let Some(there) = there else { continue };
+        let names = names(all, source, path);
+        let ours = all.values().filter(|w| w.saving.source == *source);
+        let mut files = ours.flat_map(|w| &w.saving.save.files);
+        let is_ours = files.any(|f| {
+            let bytes = f.bytes.as_ref().filter(|_| names.contains(&f.path));
+            bytes.is_some_and(|b| b.0 == there)
+        });
+        let was = match made_from(all, source, &names) {
+            // One that is gone can't be compared.
+            Some(Base::Commit(c)) if !s.repo.is_part_of(&c, head) => continue,
+            Some(Base::Commit(c)) => s.repo.read_all(&c, std::slice::from_ref(path))?.remove(0),
+            Some(Base::Bytes(b)) => Some(b.0),
+            Some(Base::Nothing) => None,
+            None => continue,
+        };
+        if !is_ours && was.as_ref() != Some(&there) && !r.is_private(source, path, &there)? {
+            out.insert(path.clone());
+        }
+    }
+    Ok(out)
+}
+
 pub fn start(inner: &Arc<Inner>, every: Duration, push: Duration) -> Vec<JoinHandle<()>> {
     let mut threads = Vec::new();
     for name in inner.sources.keys() {
@@ -195,12 +228,14 @@ impl Inner {
         if let Some(head) = head.as_ref().filter(|h| at.as_ref() != Some(h)) {
             self.follow(s, at.as_deref(), head)?;
         }
+        self.free(s)?;
         Ok(head)
     }
     fn try_round(&self, s: &Source) -> Result<bool> {
         loop {
             let at = self.catch_up(s)?;
             self.read_unread(s, at.as_deref())?;
+            self.free(s)?;
             if let Err(Error::Refused(why)) = self.has_its_own(s) {
                 let all = self.engine.waiting(&s.place.source).into_values();
                 let all = all.filter(|w| w.held.is_none());
@@ -305,6 +340,57 @@ impl Inner {
             });
         }
         self.engine.read_files(&h)
+    }
+
+    /// Git has another page by now where a private save took one away. That one counts from now on, also if somebody changes it here. If the private one said
+    /// something that is nowhere else, that is kept for somebody to look at.
+    pub(crate) fn free(&self, s: &Source) -> Result<()> {
+        let source = &s.place.source;
+        // There, that save goes to Git too, and both are there to be settled.
+        if self.for_private().contains(source) {
+            return Ok(());
+        }
+        for g in self.engine.look(|all| beside::gone(all, source)) {
+            let v = self.engine.store.snapshot()?;
+            let page = (self.pages.slug(&g.path))
+                .map(|slug| v.unchecked().page_from(source, &slug, &g.path));
+            let page = page.transpose()?.flatten();
+            if page.is_none_or(|p| p.1.is_private()) {
+                continue;
+            }
+            let has_text = g.said.is_some();
+            let file = g.said.map(|said| File {
+                path: g.path.clone(),
+                bytes: Some(said),
+                base: Base::Nothing,
+                from: None,
+            });
+            let whose = [&source[..], &g.path, &g.by].join("\0");
+            let save = Save {
+                id: format!("undone-{}", &hash(whose.as_bytes())[..32]),
+                files: file.into_iter().collect(),
+                who: itself(),
+                with: String::new(),
+                why: format!(
+                    "{} was private and was deleted, and Git has another page of that name now. This is what it said",
+                    g.path
+                ),
+                at: seconds(),
+                settles: Vec::new(),
+                asked: String::new(),
+            };
+            self.keep(Saving {
+                undone: has_text,
+                private: if has_text {
+                    vec![g.path.clone()]
+                } else {
+                    Vec::new()
+                },
+                frees: vec![(g.path, g.by)],
+                ..Saving::new(source, save)
+            })?;
+        }
+        Ok(())
     }
 
     /// Saves that take a page away whose new source has another one of that name in Git. So the page is back where it was, until somebody settles both.
