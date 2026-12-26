@@ -551,9 +551,29 @@ impl Inner {
     pub fn save(
         &self,
         source: &str,
+        save: Save,
+        answer: Value,
+        check: &dyn Fn(&Access) -> Result<()>,
+    ) -> Result<Known> {
+        self.save_or_restore(source, save, answer, check, false)
+    }
+    /// The same, for files that are deleted now: what they last said may be in Git's history alone, and may be there again.
+    pub fn restore(
+        &self,
+        source: &str,
+        save: Save,
+        answer: Value,
+        check: &dyn Fn(&Access) -> Result<()>,
+    ) -> Result<Known> {
+        self.save_or_restore(source, save, answer, check, true)
+    }
+    fn save_or_restore(
+        &self,
+        source: &str,
         mut save: Save,
         answer: Value,
         check: &dyn Fn(&Access) -> Result<()>,
+        restores: bool,
     ) -> Result<Known> {
         save.check().or_else(refuse)?;
         self.ask(check)?;
@@ -579,7 +599,13 @@ impl Inner {
                 return refuse(format!("changed_meanwhile: {was}"));
             }
             f.base = now.base;
-            old.extend(now.bytes.map(|b| (was.clone(), b)));
+            // For every file, also one without a private fact: the time it takes would tell.
+            let last = if restores && now.bytes.is_none() {
+                self.last(source, was)?
+            } else {
+                now.bytes
+            };
+            old.extend(last.map(|b| (was.clone(), b)));
             if f.from.is_some() && self.newest(s, &f.path)?.bytes.is_some() {
                 return refuse(format!("name_taken: there is a file {}", f.path));
             }
@@ -601,7 +627,7 @@ impl Inner {
         self.write(&it, apart.as_slice(), check)
     }
     /// Says for each file whether it's private with this save, or open from now on. Gives withdrawals that have to stay out of Git although the rest goes
-    /// there, as a save of their own. `old` has the newest texts of the files.
+    /// there, as a save of their own. `old` has the newest texts of the files, and of a deleted one that comes back what it last said.
     fn mark(
         &self,
         s: &Source,
@@ -711,7 +737,8 @@ impl Inner {
             }
             let mut names = self.engine.look(|all| names(all, &it.source, &f.path));
             // An open page's private ones were looked at when they came. Asking Git takes so long that whoever saves the page would notice that it has some.
-            if let Some(b) = old.get(was).filter(|_| is_open && !is_private && !hidden)
+            if let Some(b) =
+                (old.get(was)).filter(|_| (is_open || page.is_none()) && !is_private && !hidden)
                 && let Ok(Some(t)) = self.pages.read(&it.source, was, b)
             {
                 claims.retain(|c| !t.private.contains(c));

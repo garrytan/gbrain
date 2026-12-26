@@ -1,11 +1,12 @@
 //! The facts table of a page, in the form of today's GBrain. A change writes only the lines it is about.
 
-use crate::page::body;
+use crate::page::{BOM, body};
 use crate::{Result, refuse};
 use gbrain_pages::Files;
 use gbrain_pages::tables::{self, FACTS, Row};
 use gbrain_pages::text::{lines, without_code};
 use gbrain_records::files::Pages;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -140,6 +141,14 @@ fn table(file: &str) -> Result<Option<tables::Table>> {
         }
     }
     Ok(Some(table))
+}
+/// The store takes a mark at the beginning away, and then every NUL. Only a first mark is none of the text.
+fn as_the_store(file: &str) -> Cow<'_, str> {
+    if !file.contains('\0') {
+        return file.into();
+    }
+    let text = file.strip_prefix(BOM).unwrap_or(file).replace('\0', "");
+    format!("{BOM}{text}").into()
 }
 /// Where a table begins and ends that may be broken.
 fn around(file: &str) -> Option<Range<usize>> {
@@ -412,9 +421,7 @@ pub fn shown_to_others(file: &str) -> String {
 }
 /// `anew: false` leaves the numbers of the rows, and has the same lines.
 pub(crate) fn as_shown(file: &str, anew: bool) -> String {
-    // The store reads a file without it.
-    let whole = file.replace('\0', "");
-    let file = whole.as_str();
+    let file = &*as_the_store(file);
     let mut out = file.to_owned();
     if let Some(at) = closed(file) {
         out.replace_range(at, "");
@@ -449,12 +456,13 @@ fn counted(
     anew_of: &dyn Fn(u64) -> Option<u64>,
 ) -> String {
     let mut line = line.to_owned();
-    let bars = bars(&line);
-    let cell =
-        |name: &str| place(table, name).and_then(|at| Some(*bars.get(at)? + 1..*bars.get(at + 1)?));
+    let cell = |line: &str, name: &str| {
+        let bars = bars(line);
+        place(table, name).and_then(|at| Some(*bars.get(at)? + 1..*bars.get(at + 1)?))
+    };
     let digits =
         |text: &str| text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    if let Some(at) = cell("context")
+    if let Some(at) = cell(&line, "context")
         && let Some(from) = line[at.clone()]
             .find(REPLACED)
             .map(|f| at.start + f + REPLACED.len())
@@ -467,7 +475,7 @@ fn counted(
         }
     }
     if number(row) != n
-        && let Some(at) = cell("#")
+        && let Some(at) = cell(&line, "#")
     {
         line.replace_range(at, &format!(" {n} "));
     }
@@ -477,6 +485,7 @@ fn counted(
 /// The file with what somebody wrote who doesn't own the page, and with everything in the facts table that he can't see. He changes no row here, whether
 /// something is hidden or not: a refusal that only came with a hidden one would say that it's there.
 pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
+    let old = &*as_the_store(old);
     let seen = shown_to_others(old);
     let shown = |file: &str| -> Vec<String> {
         shown_to_others(file)
@@ -560,6 +569,7 @@ pub(crate) fn has_all_of(old: &str, new: &str) -> Result<()> {
         Some((facts, text.private))
     };
     // The old one's fields may be what he mends.
+    let old = &*as_the_store(old);
     let old = rows(&format!("---\n---\n{}", &old[body(old)..]));
     if new.contains('\0') || old.is_none() || rows(new) != old {
         return changes_facts();
@@ -570,6 +580,8 @@ pub(crate) fn has_all_of(old: &str, new: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ROUNDS: usize = 5_000;
 
     /// What today's GBrain wrote for `remember`, twice, and then for `forget 1`.
     const TABLE: &str = "## Facts\n\n<!--- gbrain:facts:begin -->\n\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Alice moved to Paris | fact | 1.0 | world | medium |  |  | chat |  |\n<!--- gbrain:facts:end -->\n";
@@ -866,6 +878,128 @@ mod tests {
             "invalid_params"
         );
         assert_eq!(with_facts_of("text\n", "new\n").unwrap(), "new\n");
+    }
+
+    /// Odd files, put together by chance. What the store takes for private is in nothing that others are shown, and it's kept when one of them saves the page.
+    #[test]
+    fn the_store_and_the_commands_read_every_file_the_same() {
+        let (begin, end) = (FACTS.begin(), FACTS.end());
+        let head = "| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|--|--|--|--|--|--|--|--|--|--|\n";
+        let turned = "| claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | # |\n";
+        let whole = format!(
+            "{begin}\n{head}| 1 | open | fact | 1.0 | world | low | | | | superseded by #2 |\n| 2 | secret | fact | 1.0 | private | low | | | | |\n{end}\n"
+        );
+        let other = format!(
+            "{begin}\n{turned}| open | fact | 1.0 | world | low | | | ü | superseded by #999 | 7 |\n| secret | fact | 1.0 | private | low | | | | | 8 |\n{end}\n"
+        );
+        let parts = [
+            &other,
+            &other,
+            &begin,
+            &end,
+            "\n",
+            "\n",
+            head,
+            turned,
+            &whole,
+            &whole,
+            &whole,
+            "\u{feff}",
+            "\0",
+            "---\n",
+            "---\n",
+            "--- json\n",
+            "```\n",
+            "```rust\n",
+            "~~~\n",
+            "`",
+            "    ",
+            "\r\n",
+            "title: P\n",
+            "leak: |\n",
+            "{ leak: '\n",
+            "' }\n",
+            "a: \"",
+            "\"\n",
+            "{\"a\": \"",
+            "\"}\n",
+            "text\n",
+            "## Facts\n",
+            "<!-- timeline -->\n",
+            "visibility: world\n",
+            "| 3 | open | fact | 1.0 | world | low | | | x | superseded by #2 |\n",
+            "| 4 | secret | fact | 1.0 | private | low | | | x | |\n",
+            "| 5 | secret | fact | 1.0 | private\n",
+            "| open | fact | 1.0 | world | low | | | ü | superseded by #999 | 7 |\n",
+            "| secret | fact | 1.0 | private | low | | | | | 8 |\n",
+            "| secret | private |\n",
+        ];
+        let mut seed = 7_u64;
+        let mut any = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % below as u64).unwrap()
+        };
+        let read = |file: &str| Files.read("", "page.md", file.as_bytes()).ok().flatten();
+        let hidden = |file: &str| {
+            read(file).map(|t| {
+                let facts = t.content.facts.iter().filter(|f| f.0.visibility != "world");
+                facts.count() + t.private.len()
+            })
+        };
+        let (mut kept, mut had) = (0, 0);
+        for _ in 0..ROUNDS {
+            // From a few parts at a time, so that the same ones meet often.
+            let few: Vec<&str> = (0..5)
+                .map(|_| parts[any(parts.len())])
+                .chain([&*whole])
+                .collect();
+            let begins = ["", "", "\u{feff}", "\0\u{feff}", "\u{feff}\0", "---\n"];
+            let mut make = || -> String {
+                let first = begins[any(begins.len())];
+                let rest = (0..=any(6)).map(|_| few[any(few.len())]);
+                std::iter::once(first).chain(rest).collect()
+            };
+            let (old, new) = (make(), make());
+            let seen = shown_to_others(&old);
+            let Some(there) = hidden(&old) else { continue };
+            assert_eq!(hidden(&seen).unwrap_or(0), 0, "{old:?}\n=> {seen:?}");
+            had += usize::from(there > 0);
+            let at = any(seen.len() + 1);
+            let at = (0..=at)
+                .rev()
+                .find(|at| seen.is_char_boundary(*at))
+                .unwrap();
+            let some = parts[any(parts.len())];
+            for new in [
+                new,
+                seen.clone(),
+                format!("{}{some}{}", &seen[..at], &seen[at..]),
+                format!("{some}{seen}"),
+                seen.replace("text", "new"),
+            ] {
+                let Ok(file) = with_facts_of(&old, &new) else {
+                    continue;
+                };
+                if has_all_of(&old, &file).is_err() {
+                    continue;
+                }
+                kept += usize::from(there > 0);
+                assert_eq!(
+                    hidden(&file),
+                    Some(there),
+                    "{old:?}\n+ {new:?}\n=> {file:?}"
+                );
+                let fields = read(&file).unwrap().content.page.frontmatter.to_string();
+                assert!(
+                    !fields.contains("secret") || new.contains("secret") || seen.contains("secret"),
+                    "{old:?}\n+ {new:?}\n=> {file:?}"
+                );
+                assert_eq!(hidden(&shown_to_others(&file)).unwrap_or(0), 0, "{file:?}");
+            }
+        }
+        assert!(had > ROUNDS / 20 && kept > ROUNDS / 20, "{had} {kept}");
     }
 
     #[test]

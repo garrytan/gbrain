@@ -264,3 +264,76 @@ fn an_open_fact_that_git_does_not_have_yet_is_not_made_private_on_an_open_page()
         with(&again, json!({ "request_id": "r3" })),
     );
 }
+
+#[test]
+fn a_file_that_begins_with_a_mark_hides_the_same_rows() {
+    let b = Test::new("mark");
+    let bob = member("bob", "team");
+    for (slug, mark) in [("bom", "\u{feff}"), ("both", "\u{feff}\0")] {
+        let text = format!("{mark}```\n```rust\n{}```\nintro\n", table(HIDDEN));
+        b.write("team", slug, &text);
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        assert!(!read.to_string().contains("is ill"), "{slug}: {read}");
+        b.code(&bob, "put_page", over(&b, slug, "wiped\n", slug));
+        assert!(b.text("team", slug).unwrap().contains("is ill"), "{slug}");
+    }
+}
+
+#[test]
+fn the_columns_of_a_table_can_be_in_any_order() {
+    let b = Test::new("order");
+    let bob = member("bob", "team");
+    let table = "<!--- gbrain:facts:begin -->\n| claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | # |\n|--|--|--|--|--|--|--|--|--|--|\n| x | fact | 1.0 | world | medium |  |  | ü | superseded by #999 | 2 |\n<!--- gbrain:facts:end -->\n";
+    b.ok(&bob, "put_page", new_page("p", table, "r1"));
+    let read = b.ok(
+        &bob,
+        "get_page",
+        json!({ "slug": "p", "include_content": true }),
+    );
+    let text = read["content"].as_str().unwrap();
+    assert!(
+        text.contains("| x | fact | 1.0 | world | medium |  |  | ü | superseded | 1 |\n"),
+        "{text}"
+    );
+}
+
+/// Git has the deletion already, and the row only in its history.
+#[test]
+fn an_open_page_with_a_hidden_row_comes_back_like_any_other() {
+    for rebuilds in [false, true] {
+        let mut b = Test::new(&format!("back-{rebuilds}"));
+        let bob = member("bob", "team");
+        b.write("team", "p", &page(&format!("{OPEN}{HIDDEN}")));
+        b.write("team", "twin", &page(OPEN));
+        for slug in ["p", "twin"] {
+            let delete = json!({ "slug": slug, "force": true, "request_id": format!("{slug} 1") });
+            b.ok(&bob, "delete_page", delete);
+        }
+        b.commit("team");
+        assert_eq!(b.in_git("team", "p"), None);
+        if rebuilds {
+            b.rebuilt();
+        }
+        let [one, two] = ["p", "twin"].map(|slug| {
+            let back = json!({ "slug": slug, "request_id": format!("{slug} 2") });
+            let said = b.ok(&bob, "restore_page", back).to_string();
+            said.replace("twin", "p")
+        });
+        assert_eq!(one, two);
+        b.commit("team");
+        assert_eq!(
+            b.in_git("team", "p").unwrap(),
+            page(&format!("{OPEN}{HIDDEN}"))
+        );
+        // A new page still can't say what is private.
+        let new = new_page("other", &page(&format!("{OPEN}{HIDDEN}")), "new");
+        assert_eq!(
+            b.code(&member("olga", "team"), "put_page", new),
+            "visibility_not_applied"
+        );
+    }
+}
