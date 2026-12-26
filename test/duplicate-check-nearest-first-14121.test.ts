@@ -21,6 +21,7 @@ import { LATEST_VERSION } from '../src/core/migrate.ts';
 import { noteSchemaVersion } from '../src/core/migrate-pending.ts';
 import { buildQuarantineMarker, QUARANTINE_KEY } from '../src/core/quarantine.ts';
 import { withCallerAccess, type CallerAccess } from '../src/core/search/private-visibility.ts';
+import { explainPrepared, planNodes } from './helpers/explain-prepared.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const MODEL = 'voyage:voyage-4';
@@ -36,9 +37,6 @@ const PAGES = [ENTITY, 'notes/open', 'notes/private', 'notes/restricted', 'notes
 const MAX_POLICY_CHECKS = 40;
 
 type Opts = NonNullable<Parameters<BrainEngine['findCandidateDuplicates']>[3]>;
-interface PlanNode { 'Relation Name'?: string; 'Actual Loops'?: number; Plans?: PlanNode[] }
-const nodesOf = (n: PlanNode): PlanNode[] => [n, ...(n.Plans ?? []).flatMap(nodesOf)];
-
 for (const backend of testBackends()) describe(`the duplicate check applies the read policy nearest fact first #14121 (${backend})`, () => {
   let engine: BrainEngine;
   let dims = 0;
@@ -182,16 +180,11 @@ for (const backend of testBackends()) describe(`the duplicate check applies the 
   }, 240_000);
 
   test('the policy is checked on the nearest facts only, past those it hides', async () => {
-    for (const [arm, armOpts] of arms()) for (const mode of ['force_custom_plan', 'force_generic_plan']) {
+    for (const [arm, armOpts] of arms()) for (const mode of ['force_custom_plan', 'force_generic_plan'] as const) {
       let sent: { text: string; params: unknown[] } | undefined;
       await findCandidateDuplicates({ run: async (f: Parameters<typeof renderFragment>[0]) => { sent = renderFragment(f); return { rows: [] }; } } as never, SCALE, ENTITY, CLAIM, { ...armOpts, k: 5 });
-      const plan = await engine.transaction(async tx => {
-        await tx.executeRaw(`SELECT set_config('plan_cache_mode', $1, true), set_config('jit', 'off', true)`, [mode]);
-        const [row] = await tx.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sent!.text}`, sent!.params);
-        const raw = row!['QUERY PLAN'];
-        return ((typeof raw === 'string' ? JSON.parse(raw) : raw) as Array<{ Plan: PlanNode }>)[0]!.Plan;
-      });
-      const checks = Math.max(0, ...nodesOf(plan).filter(n => n['Relation Name'] === 'pages').map(n => n['Actual Loops'] ?? 0));
+      const plan = await explainPrepared(engine, sent!.text, sent!.params, mode);
+      const checks = Math.max(0, ...planNodes(plan).filter(n => n['Relation Name'] === 'pages').map(n => n['Actual Loops'] ?? 0));
       expect(checks, `${arm}, ${mode}`).toBeGreaterThanOrEqual(5);
       expect(checks, `${arm}, ${mode}`).toBeLessThanOrEqual(MAX_POLICY_CHECKS);
     }

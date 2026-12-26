@@ -746,7 +746,7 @@ async function assembleCard(
           WHERE source_id = $1 AND entity_slug = ANY($2::text[])
             AND expired_at IS NULL${worldOnly ? ` AND visibility = 'world'` : ''}${excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}
             AND ${projectionEligibleSql('facts', 'facts', eligibility)}`,
-        [sourceId, factSlugs],
+        [sourceId, factSlugs], excludePrivate ? { jitOff: true } : undefined, // #14549: compiling the read policy took 5 s, running it 0.2 s
       )
       .then(rs => Number(rs[0]?.n ?? 0))
       .catch(orElse(null)),
