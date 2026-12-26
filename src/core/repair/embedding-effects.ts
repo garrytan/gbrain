@@ -45,7 +45,7 @@ export const embeddingEffectsRepair: RepairHandler = {
         action: `${predicted.outcome}${predicted.reason ? `:${predicted.reason}` : ''}${predicted.paid ? ' (paid)' : ''}`,
         change: { from: JSON.stringify({ effect_id: candidate.effect_id, state: candidate.state, attempts: candidate.attempts } satisfies Pick<EmbeddingCandidate, 'effect_id' | 'state' | 'attempts'>), to: predicted.outcome } });
     }
-    return { items, residuals };
+    return { items, residuals, embedding_items: items.filter(item => item.change?.to === 'retry_queued') };
   },
   async apply(ctx, item, opts) {
     const settled = await settleEmbeddingEffect(ctx.engine, JSON.parse(item.change!.from!),
