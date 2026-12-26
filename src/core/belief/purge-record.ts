@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { configDir } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import { type CreatedTimes, holdsPurge, listRecordedPurges } from '../engine-sql/facts-purge.ts';
+import type { KeptFactRecord } from '../facts/owned-facts.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { opError } from '../ops/contract.ts';
 
@@ -24,6 +25,8 @@ export interface PurgeMirrorIntent {
   created?: CreatedTimes;
   /** The owner's copies of deleted pages that a page purge dropped (`copies`) and those it only took rows from (`cut`), as copyKeySql in persistence/kept-pages.ts names them. */
   copies?: string[]; cut?: string[];
+  /** #13276: the facts a person confirmed that a page purge kept. Absent from a purge older than that. */
+  kept?: KeptFactRecord[];
 }
 export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed'; request: string; recorded_at: string };
 
