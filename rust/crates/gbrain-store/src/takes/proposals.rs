@@ -641,6 +641,7 @@ impl Store {
                 p.deleted_at_us.is_none()
                     && p.page_type != "extract_receipt"
                     && p.page_type != "atom"
+                    && (p.page_type != "event" || not_like(p, "captured_via", "life-chronicle:"))
                     && fm_text(&p.frontmatter, "dream_generated").as_deref() != Some("true")
                     && not_like(p, "extracted_by", "extract_atoms")
                     && not_like(p, "synthesized_by", "synthesize_concepts")
