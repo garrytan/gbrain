@@ -111,6 +111,7 @@ const SAFE_LIFECYCLE_MEMBERS: ReadonlySet<string> = new Set([
   'setPurgeProbeTimeout',
   'keywordStatementTimeoutSetting',
   'vectorIterativeScanSupported',
+  'vectorSearchEstimates',
   'explainVectorSearch',
   'getPoolDiagnostics',
   'getBulkRetryOpts',

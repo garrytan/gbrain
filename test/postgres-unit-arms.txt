@@ -644,6 +644,7 @@ test/hold-page-id-migration.test.ts
 test/hold-page-id-postgres.test.ts
 test/holding-page-saves-gst2497.test.ts
 test/holding-read-transient-gst2667.test.ts
+test/hook-long-sessions.serial.test.ts
 test/hosted-repo-g7b2.test.ts
 test/household-replace-blank-selector.test.ts
 test/identity-backfill-gst3216.test.ts
@@ -1240,6 +1241,7 @@ test/repair-file-drift-whole-class.test.ts
 test/repair-frontmatter-keys-sweep-6454.test.ts
 test/repair-frontmatter.test.ts
 test/repair-generations-managed-release-preview-9842.test.ts
+test/repair-generations-restore-only-lost-14574.test.ts
 test/repair-ghost-database-ahead-gbra133.test.ts
 test/repair-import-originals-13398.test.ts
 test/repair-lost-fence-rows.test.ts

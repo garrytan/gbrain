@@ -9,12 +9,12 @@ import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 
-/** The stored page a connector renders over, its body whole: one stored in segments is read back as strings, up to 24 MiB (#13252), and marked as such; its `body_bytes` still says it was in segments. */
-export async function storedConnectorPage(engine: BrainEngine, sourceId: string, slug: string, site: string): Promise<Page | null> {
-  const page = await engine.getPage(slug, { sourceId });
+/** The stored page a connector renders over, its body whole: one stored in segments is read back as strings, up to 24 MiB (#13252), and marked as such; its `body_bytes` still says it was in segments. `hidden`: also a page a sync hid, whose additions go into the render of an item that comes back. */
+export async function storedConnectorPage(engine: BrainEngine, sourceId: string, slug: string, site: string, hidden = false): Promise<Page | null> {
+  const page = await engine.getPage(slug, { sourceId, includeDeleted: hidden });
   if (!page || !isSegmentedPage(page)) return page;
   const { wholeBodySnapshot } = await import('../persistence/segmented-apply.ts');
-  const whole = (await wholeBodySnapshot(engine, await engine.readPageSnapshot(slug, { sourceId }), site))?.page;
+  const whole = (await wholeBodySnapshot(engine, await engine.readPageSnapshot(slug, { sourceId, includeDeleted: hidden }), site))?.page;
   return whole ? { ...whole, body_storage: 'inline', body_bytes: page.body_bytes } : null;
 }
 
