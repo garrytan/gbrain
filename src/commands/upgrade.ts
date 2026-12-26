@@ -115,7 +115,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
       try { recovery.previousSha ??= execFileSync('git', ['-C', linkInfo.repoRoot, 'rev-parse', 'HEAD'], { encoding: 'utf-8', timeout: 10_000 }).trim(); } catch { /* recovery text falls back */ }
       recovery.repoRoot = linkInfo.repoRoot;
       upgraded = upgradeClone({ repoRoot: linkInfo.repoRoot, to: sha ?? '@{upstream}', fromVersion: oldVersion, env: upgradeEnv,
-        byHand: `cd ${linkInfo.repoRoot} && git fetch && git merge --no-overwrite-ignore --ff-only && bun install`, record: recordCloneFailure(oldVersion) });
+        byHand: `cd ${linkInfo.repoRoot} && git fetch && git merge --ff-only --no-overwrite-ignore && bun install`, record: recordCloneFailure(oldVersion) });
       break;
     }
 
@@ -392,7 +392,7 @@ async function installStableRelease(method: string, target: { version: string; c
       return 'refused';
     }
     return upgradeClone({ repoRoot: link.repoRoot, to: target.commit, fromVersion: ctx.oldVersion, env: ctx.upgradeEnv,
-      byHand: `cd ${link.repoRoot} && git merge --no-overwrite-ignore --ff-only ${target.commit} && bun install`, record: recordCloneFailure(ctx.oldVersion) }) ? 'installed' : 'failed';
+      byHand: `cd ${link.repoRoot} && git merge --ff-only --no-overwrite-ignore ${target.commit} && bun install`, record: recordCloneFailure(ctx.oldVersion) }) ? 'installed' : 'failed';
   }
   if (probeReleaseTag(target.version) === 'not_published') {
     console.error(`v${target.version} has no release tag on GitHub. Nothing was removed.`);

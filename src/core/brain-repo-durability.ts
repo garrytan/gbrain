@@ -371,7 +371,7 @@ case "\${1:-}" in
         exit 1
       fi
     fi
-    git -c core.hooksPath=/dev/null merge --no-overwrite-ignore --ff-only --no-autostash "origin/$_branch" && exit 0
+    git -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore --no-autostash "origin/$_branch" && exit 0
     echo "NOT UPDATED: git did not move this checkout, and no file here was changed. If git lists a file above, move or rename it (or commit your edit), then run this again." >&2
     exit 1 ;;
   --push-only) ;;
