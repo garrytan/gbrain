@@ -57,6 +57,7 @@ export const CORPUS_PROGRESS_LEASE_STALE_MS = 60 * 60 * 1000;
 const LOCK_STALE_MS = 30_000;
 const LOCK_ATTEMPTS = 40;
 const LOCK_RETRY_MS = 25;
+/** Turns a file no longer has are forgotten beyond this many. */
 const MAX_RECORDED_TURNS = 20_000;
 const MAX_ENTITY_SLUGS = 500;
 
@@ -396,7 +397,7 @@ export async function adoptFinishedCorpusFile(full: string): Promise<boolean> {
   const turns = parseCorpusTurns(raw);
   const written = await updateProgress(full, (cur) => cur ? null : {
     ...freshProgress(),
-    turns: turns.slice(-MAX_RECORDED_TURNS).map(({ start, end, sha256: h }) => ({ start, end, sha256: h })),
+    turns: turns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h })),
     finished: st,
   });
   return written !== null;
@@ -441,14 +442,22 @@ export async function retireCorpusTurns(full: string, hashes: readonly string[])
     const added = hashes.filter((h) => !known.has(h));
     const retired = new Set(cur?.retired_turns ?? []);
     if (cur && added.length === 0 && hashes.every((h) => retired.has(h))) return null;
-    return { ...(cur ?? freshProgress()), turns: [...(cur?.turns ?? []), ...added.map((h) => ({ start: 0, end: 0, sha256: h }))].slice(-MAX_RECORDED_TURNS),
+    return { ...(cur ?? freshProgress()), turns: keepRecorded([...(cur?.turns ?? []), ...added.map((h) => ({ start: 0, end: 0, sha256: h }))], (t) => t.sha256, hashes),
       retired_turns: mergeRetired(cur, hashes) };
   });
   return written !== null || (await readCorpusProgress(full)) !== null;
 }
 
 function mergeRetired(cur: CorpusProgress | null, hashes: readonly string[]): string[] {
-  return [...new Set([...(cur?.retired_turns ?? []), ...hashes])].slice(-MAX_RECORDED_TURNS);
+  return keepRecorded([...new Set([...(cur?.retired_turns ?? []), ...hashes])], (h) => h, hashes);
+}
+
+/** The newest records, and every one of a turn the file has now: a turn that dropped out would be read and paid for again on every sweep. */
+function keepRecorded<T>(recorded: T[], hashOf: (record: T) => string, now: readonly string[]): T[] {
+  const old = recorded.length - MAX_RECORDED_TURNS;
+  if (old <= 0) return recorded;
+  const current = new Set(now);
+  return recorded.filter((record, i) => i >= old || current.has(hashOf(record)));
 }
 
 /** #6091: turns that must never reach extraction, wherever a rewrite puts them. */
@@ -459,7 +468,7 @@ export function retiredTurns(progress: CorpusProgress | null): ReadonlySet<strin
 function mergeTurns(recorded: CorpusProgress['turns'], turns: CorpusTurn[]): CorpusProgress['turns'] {
   const known = new Set(recorded.map((t) => t.sha256));
   const added = turns.filter((t) => !known.has(t.sha256)).map(({ start, end, sha256: h }) => ({ start, end, sha256: h }));
-  return [...recorded, ...added].slice(-MAX_RECORDED_TURNS);
+  return keepRecorded([...recorded, ...added], (t) => t.sha256, turns.map((t) => t.sha256));
 }
 
 /** A failed window is retried on the next sweep, then after this delay, doubling per failure (10, 20, 40 minutes). */
@@ -811,7 +820,7 @@ export async function runCorpusWindows(opts: {
         const slugs = r ? [...new Set([...cur.entity_slugs, ...r.entity_slugs])].slice(-MAX_ENTITY_SLUGS) : cur.entity_slugs;
         return {
           ...cur,
-          turns: [...cur.turns, ...finishedTurns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h }))].slice(-MAX_RECORDED_TURNS),
+          turns: keepRecorded([...cur.turns, ...finishedTurns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h }))], (t) => t.sha256, turns.map((t) => t.sha256)),
           continuation: win.endOffset === null ? null : { turn_sha256: turns[win.endTurn].sha256, stripped_offset: win.endOffset },
           windows_done: cur.windows_done + (r ? 1 : 0),
           finished: isLast ? fileStat : null,
