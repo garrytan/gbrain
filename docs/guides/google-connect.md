@@ -555,13 +555,14 @@ managed writes, such a file stays on disk and the sync names it:
 `[google] the page of people/alice-example.md left the brain. Its file … stays: it holds text that did not come from the sync.`
 
 The same happens to the old file when a page moves to a new name, for example
-because an event got another date: the new page doesn't have your notes, the
-old file does. Delete the file yourself once you no longer need it. If the item
+because an event got another date: notes you typed into the old file stay in
+that file and are not on the new page. Delete the file yourself once you no longer need it. If the item
 comes back, the sync leaves the file alone and asks you to move or delete it
 first.
 
-An edit you made with `gbrain put` is in the brain only, not in this file, and
-leaves with the page.
+An edit you made with `gbrain put` is in the brain only, not in this file. It
+goes along when the page moves to a new name, and leaves with the page when the
+item is deleted.
 
 Two limits:
 
@@ -593,6 +594,12 @@ calendar pages."*
   reports `extract: ok` with `database_only: true`. On demand:
   `gbrain extract --stale`. Notes you add to a page's timeline stay when the
   connector updates that page.
+- **Your own text on a page.** What you or your agent write into the page of an
+  email thread, event or contact stays when the item changes. The sync writes
+  the item's part anew and moves your text, with any title or header field you
+  changed, to "Notes added to this page" at the end. Edit or delete it there.
+  It also goes along when the page gets another name. Text the item itself no
+  longer has, such as a deleted message, doesn't come back as a note.
 - **Open loops.** Every Gmail sweep queues commitment extraction for the
   threads it touched, on managed and unmanaged brains. The sync result carries
   `loops_enqueue` (`enqueued`, `deferred`, `skipped_reason`), and every skip is

@@ -38,6 +38,7 @@ import { deriveTrust } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
 import { decideFactWrite } from '../write-gate-store.ts';
 import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
+import { withoutOwnText } from './own-text.ts';
 import { FACT_WITHDRAWN_MESSAGE } from '../facts/withdrawal.ts';
 import { refusedFence } from '../fence-repair/refusal.ts';
 import { protectedRegions } from '../fence-scan.ts';
@@ -650,7 +651,7 @@ export async function runLoopsExtract(
   // hid the latest reply on long threads. Bound the same payload size, but keep
   // the tail so the newest evidence is always visible to the judge.
   // Its facts and takes fences stay out (trust/hidden-inputs.ts): others can list the loops of a page they can read.
-  const fullBody = clipLongMessages(stripProtectedFencesForLlmExtraction(page.compiled_truth ?? ''));
+  const fullBody = clipLongMessages(stripProtectedFencesForLlmExtraction(withoutOwnText(page.compiled_truth ?? '')));
   const bodyTruncated = fullBody.length > 12_000 || protectedRegions(page.compiled_truth ?? '', PROTECTED_PAIRS).truncatedAt !== -1;
   const incompleteThread = bodyTruncated || isIncompleteGmailThreadPage(fm, fullBody);
   const snapshotRevision = page.knowledge_revision ?? null;

@@ -1,0 +1,229 @@
+/**
+ * Text somebody wrote into the page of an email thread, an event or a contact stays when the item changes and its page is
+ * rendered again: it moves to "Notes added to this page". What the provider took away is not such text. Managed writes on
+ * and off. PGLite, and PostgreSQL when DATABASE_URL is set. Synthetic data only, no network.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { connectTemplateBrain } from './helpers/brain-template.ts';
+import { googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { addThread, fakeGmail, gmailFetch } from './helpers/connector-holds-fixture.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const HOUR = 3_600_000;
+const NOW = Math.floor(Date.now() / 1000) * 1000;
+const OWNER = 'owner@example.invalid';
+const HEADING = '## Notes added to this page';
+const NOTE = 'She prefers mornings.\n\n- Ask about the harbor trip\n- Door code 4512';
+
+/** One item of the provider: `say` changes its text, `move` gives its page another address, `shorten` takes a part of it away. */
+interface Item { services: string; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; shorten?(): void }
+
+const items: Record<string, () => Item> = {
+  gmail: () => {
+    const fake = fakeGmail(OWNER);
+    const id = '19bb0000000c0001';
+    let edits = 0;
+    addThread(fake, id, NOW - 72 * HOUR, 'The first message.', 'Alpha planning');
+    const thread = fake.threads.get(id)!;
+    const changed = () => { fake.profileHistoryId = String(100 + ++edits * 10); fake.historyResponseId = String(Number(fake.profileHistoryId) + 5); fake.history = [id]; };
+    return { services: 'gmail', fetch: gmailFetch(fake) as never,
+      say: text => { thread.messages.push({ ...thread.messages[0]!, id: `19bb0000000c1${String(thread.messages.length).padStart(3, '0')}`, ms: NOW - 48 * HOUR + edits * HOUR, body: text }); changed(); },
+      move: () => { thread.messages[0]!.subject = 'Beta planning'; changed(); },
+      shorten: () => { thread.messages.splice(1, 1); changed(); } };
+  },
+  calendar: () => {
+    let edits = 0;
+    const event: Record<string, unknown> = { id: 'evt00000000000001', status: 'confirmed', summary: 'Alpha review', organizer: { email: OWNER },
+      start: { dateTime: new Date(NOW + 24 * HOUR).toISOString() }, end: { dateTime: new Date(NOW + 25 * HOUR).toISOString() } };
+    return { services: 'calendar', fetch: async () => json({ items: [event], nextSyncToken: `next-${edits}` }),
+      say: text => { Object.assign(event, { description: text, etag: String(++edits), updated: new Date(NOW + edits * HOUR).toISOString() }); },
+      move: () => { Object.assign(event, { summary: 'Gamma review', start: { dateTime: new Date(NOW + 72 * HOUR).toISOString() }, end: { dateTime: new Date(NOW + 73 * HOUR).toISOString() } }); } };
+  },
+  contacts: () => {
+    const contact: Record<string, unknown> = { resourceName: 'people/c1', names: [{ displayName: 'Bob Example' }], emailAddresses: [{ value: 'bob@example.invalid' }] };
+    return { services: 'contacts', fetch: async url => {
+      const path = new URL(url).pathname;
+      return json(path.endsWith('/people/me/connections') ? { connections: [contact], nextSyncToken: 'next' } : { contactGroups: [] });
+    }, say: text => { contact.organizations = [{ name: text }]; }, move: () => { contact.names = [{ displayName: 'Bob Sample' }]; } };
+  },
+};
+
+for (const backend of testBackends()) describe(`text somebody wrote on a Google page stays [${backend}]`, () => {
+  let engine: BrainEngine;
+  let home: string;
+  let close: () => Promise<void>;
+  let n = 0;
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), 'gbrain-own-text-'));
+    if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    else { engine = await connectTemplateBrain(join(home, 'database')); close = () => engine.disconnect(); }
+  }, 180_000);
+  afterAll(async () => { await disposePersistenceConsumer(engine); await close(); rmSync(home, { recursive: true, force: true }); });
+
+  async function start(item: Item, managed: boolean) {
+    const id = `own-text-${++n}`;
+    const dir = join(home, id);
+    mkdirSync(dir);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'Test Example');
+    git('config', 'user.email', 'test@example.invalid');
+    git('commit', '-q', '--allow-empty', '-m', 'init');
+    const config = { ...googleConfig, g_services: item.services, federated: false };
+    await disposePersistenceConsumer(engine);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [id, dir, JSON.stringify(config)]);
+    if (managed) {
+      await withEnv({ GBRAIN_HOME: home }, () => claimWorktree(engine, id, dir));
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    }
+    const quietly = async <T>(work: () => Promise<T>): Promise<T> => {
+      const error = console.error;
+      console.error = () => {};
+      try { return await withEnv({ GBRAIN_HOME: home, CONNECTOR_TEST_TOKEN: 'synthetic' }, work); } finally { console.error = error; }
+    };
+    const page = async () => {
+      const rows = await engine.executeRaw<{ id: number; slug: string }>('SELECT id, slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]);
+      expect(rows).toHaveLength(1);
+      const stored = (await engine.getPage(rows[0]!.slug, { sourceId: id }))!;
+      const [text, notes, ...more] = stored.compiled_truth.split(HEADING);
+      expect(more).toEqual([]);
+      return { ...stored, provided: text!, notes: notes ?? null };
+    };
+    const sync = (change?: () => void) => quietly(async () => {
+      change?.();
+      await runGoogleSync(engine, id, parseGoogleSourceConfig(config, dir), { ...options, sourceId: id } as never, withGoogleAccount(item.fetch as never, OWNER));
+      if (managed) await settleConnectorWrites(engine, id);
+      return page();
+    });
+    const agent = async () => {
+      const minted = await mintLegacyToken(engine, { name: `agent-example-${++n}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [id] });
+      const oauth = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      return oauth.verifyAccessToken(minted.token);
+    };
+    /** A page write as an agent sends it over a connection, or as the command line does. */
+    const write = (remote: boolean, change: (content: string) => string) => quietly(async () => {
+      const auth = remote ? await agent() : undefined;
+      const call = async (name: string, params: Record<string, unknown>) => {
+        const result = await dispatchToolCall(engine, name, params, { remote, sourceId: id, config: { engine: engine.kind } as never,
+          logger: { info() {}, warn() {}, error() {} }, ...(remote ? { transport: 'http', auth } : {}) } as never);
+        const text = result.content.map(c => (c as { text?: string }).text ?? '').join('\n');
+        expect(result.isError ? text : '').toBe('');
+        return JSON.parse(text) as { revision: string; content: string };
+      };
+      const { slug } = await page();
+      const read = await call('get_page', { slug, include_content: true });
+      await call('put_page', { slug, expected_revision: read.revision, content: change(read.content) });
+      if (managed) await settleConnectorWrites(engine, id);
+    });
+    return { id, dir, page, sync, write, file: async () => { const path = join(dir, `${(await page()).slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; } };
+  }
+  const append = (text: string) => (content: string) => `${content.trimEnd()}\n\n${text}\n`;
+
+  for (const [name, make] of Object.entries(items)) for (const managed of [true, false]) describe(`${name}, managed writes ${managed ? 'on' : 'off'}`, () => {
+    for (const remote of [true, false]) test(`a note written ${remote ? 'over a connection' : 'on this machine'} stays through every change of the item, once and word for word`, async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      expect(first.notes).toBeNull();
+      await s.write(remote, append(NOTE));
+      for (const text of ['zebracorn two', 'zebracorn three']) {
+        const page = await s.sync(() => item.say(text));
+        expect(page.provided).toContain(text);
+        expect(page.provided).not.toContain('Door code');
+        expect(page.notes).toContain(NOTE);
+        if (name !== 'gmail') expect(page.notes).not.toContain('zebracorn');
+        const file = await s.file();
+        if (file !== null) expect(file).toContain(NOTE);
+      }
+      const settled = await s.page();
+      expect((await s.sync()).knowledge_revision).toBe(settled.knowledge_revision);
+      expect(settled.notes!.replace(/<!---.*?-->/g, '').trim()).toBe(NOTE);
+
+      // A second note goes to the first, and the notes can be changed and taken out again.
+      await s.write(remote, content => append('A later thought.')(content.replace('She prefers mornings.', 'She prefers evenings.')));
+      const both = (await s.sync(() => item.say('zebracorn four'))).notes!;
+      expect(both.replace(/<!---.*?-->/g, '').trim()).toBe(`${NOTE.replace('mornings', 'evenings')}\n\nA later thought.`);
+      await s.write(remote, content => content.slice(0, content.indexOf(HEADING)));
+      expect((await s.sync(() => item.say('zebracorn five'))).notes).toBeNull();
+    }, 60_000);
+
+    for (const [when, settled] of [['right after the note', false], ['after another change', true]] as const) for (const remote of [true, false]) {
+      test(`a note written ${remote ? 'over a connection' : 'on this machine'} goes along when the page gets another address ${when}${remote ? '' : ', and the page stays private'}`, async () => {
+        const item = make();
+        const s = await start(item, managed);
+        const first = await s.sync(() => item.say('zebracorn one'));
+        await s.write(remote, append(NOTE));
+        if (!remote) await s.write(false, content => content.replace('---\n', '---\nvisibility: private\n'));
+        if (settled) expect((await s.sync(() => item.say('zebracorn two'))).notes).toContain(NOTE);
+        const moved = await s.sync(() => { item.say('zebracorn three'); item.move(); });
+        expect(moved.slug).not.toBe(first.slug);
+        expect(moved.notes!.replace(/<!---.*?-->/g, '').trim()).toBe(NOTE);
+        if (!remote) expect(moved.frontmatter.visibility).toBe('private');
+        expect((await s.sync(() => item.say('zebracorn four'))).notes).toContain(NOTE);
+      }, 60_000);
+    }
+
+    test('a page nobody wrote on gets no notes, and its fields and line edits are kept when somebody did', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      await s.sync(() => item.say('zebracorn one'));
+      expect((await s.sync(() => item.say('zebracorn two'))).notes).toBeNull();
+      await s.write(false, content => content.replace('---\n', '---\nbirthday: "May 4"\n').replace(/^# (.*)$/m, '# $1, met in Lisbon'));
+      const page = await s.sync(() => item.say('zebracorn three'));
+      expect(page.notes).toContain('birthday: May 4');
+      expect(page.notes).toContain('met in Lisbon');
+      expect(page.notes).not.toContain('zebracorn');
+    }, 60_000);
+  });
+
+  for (const managed of [true, false]) {
+    test(`a message taken out of the thread does not come back as a note, managed writes ${managed ? 'on' : 'off'}`, async () => {
+      const item = items.gmail!();
+      const s = await start(item, managed);
+      await s.sync(() => item.say('zebracorn secret'));
+      await s.sync(() => item.say('zebracorn two'));
+      await s.write(false, append(NOTE));
+      const page = await s.sync(() => item.shorten!());
+      expect(page.compiled_truth).not.toContain('zebracorn secret');
+      expect(page.notes).toContain(NOTE);
+    }, 60_000);
+  }
+
+  test('without any version to compare with, a note stays and a removed message does not', async () => {
+    const forget = (id: string) => maintenanceTransaction(engine, async tx => {
+      await tx.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await tx.executeRaw('DELETE FROM page_versions WHERE page_id IN (SELECT id FROM pages WHERE source_id=$1)', [id]);
+      await tx.executeRaw('UPDATE pages SET version_history_gap_at=now() WHERE source_id=$1', [id]);
+      await tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    });
+    const item = items.gmail!();
+    const s = await start(item, true);
+    await s.sync(() => item.say('zebracorn secret'));
+    await s.write(false, append(NOTE));
+    await forget(s.id);
+    const page = await s.sync(() => item.say('zebracorn two'));
+    expect(page.notes).toContain(NOTE);
+    expect(page.notes).not.toContain('zebracorn');
+    await s.write(false, append('A later thought.'));
+    await forget(s.id);
+    const shorter = await s.sync(() => item.shorten!());
+    expect(shorter.compiled_truth).not.toContain('zebracorn secret');
+    expect(shorter.notes).toContain(NOTE);
+  }, 60_000);
+});
