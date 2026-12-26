@@ -290,7 +290,8 @@ export function isImageFilePath(path: string): boolean {
 }
 
 export function isMarkdownFilePath(path: string): boolean {
-  return path.endsWith('.md') || path.endsWith('.mdx');
+  // `.MD` and `.Md` are Markdown too: slugifyPath strips the extension in any case, and write-through accepts it.
+  return /\.mdx?$/i.test(path);
 }
 
 /** The image side of the brain is on: the sync walker admits images, managed sync imports them (#6529) and `embed --stale` sweeps them. */
