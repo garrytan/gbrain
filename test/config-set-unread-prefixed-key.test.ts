@@ -15,6 +15,7 @@ import { describe, expect, spyOn, test } from 'bun:test';
 import { KNOWN_CONFIG_KEYS, loadConfigWithEngine } from '../src/core/config.ts';
 import { runConfig } from '../src/commands/config.ts';
 import { searchConfigValueRefusal } from '../src/core/search/config-values.ts';
+import { loadOverridesFromConfig } from '../src/core/search/mode.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
 function stubEngine(): { engine: BrainEngine; setCalls: Array<[string, string]>; unsetCalls: string[] } {
@@ -156,4 +157,58 @@ describe('config set: the qualified search switches take a boolean', () => {
       expect(setCalls).toEqual([[key, 'true']]);
     });
   }
+});
+
+// These switches are read with `v === '1' || v.toLowerCase() === 'true'`
+// (search/mode.ts loadOverridesFromConfig), so `yes`, `on` or ` true` used to be
+// written ("Set search.expansion = yes") and then read as false: the switch
+// silently stayed off. config set now refuses what the reader would not read.
+const LEGACY_BOOLEAN_SEARCH_KEYS: Record<string, keyof ReturnType<typeof loadOverridesFromConfig>> = {
+  'search.cache.enabled': 'cache_enabled',
+  'search.intentWeighting': 'intentWeighting',
+  'search.keywordOrFallback': 'keywordOrFallback',
+  'search.expansion': 'expansion',
+  'search.reranker.enabled': 'reranker_enabled',
+  'search.unified_multimodal': 'unified_multimodal',
+  'search.unified_multimodal_only': 'unified_multimodal_only',
+  'search.cross_modal.llm_intent': 'cross_modal_llm_intent',
+  'search.contextual_retrieval_disabled': 'contextual_retrieval_disabled',
+  'search.graph_signals': 'graph_signals',
+  'search.autocut': 'autocut',
+};
+
+describe('config set: the true/1 search switches refuse a value their reader reads as false', () => {
+  test('search.expansion yes: refused (exit 2, invalid_params), nothing written', async () => {
+    const { engine, setCalls } = stubEngine();
+    const { errs, exit } = await runConfigCapture(engine, ['set', 'search.expansion', 'yes']);
+    expect(exit).toBe(2);
+    expect(setCalls).toEqual([]);
+    expect(errs).toContain(`Error [invalid_params]: search.expansion must be true or false (got 'yes'). Nothing was written.`);
+    expect(errs).toContain('Fix: gbrain config get search.expansion');
+  });
+
+  test('every such switch refuses yes, on, no, off, a padded true and junk', () => {
+    for (const key of Object.keys(LEGACY_BOOLEAN_SEARCH_KEYS)) {
+      for (const bad of ['yes', 'on', 'no', 'off', ' true', 'true ', 'abc', '']) {
+        expect(searchConfigValueRefusal(key, bad)?.message).toBe(`${key} must be true or false (got '${bad}'). Nothing was written.`);
+      }
+      expect(searchConfigValueRefusal(key, 'yes')?.example).toBe('true');
+    }
+  });
+
+  test('every value it accepts is one the reader turns into that boolean', () => {
+    for (const [key, field] of Object.entries(LEGACY_BOOLEAN_SEARCH_KEYS)) {
+      for (const [value, want] of [['true', true], ['TRUE', true], ['True', true], ['1', true], ['false', false], ['FALSE', false], ['0', false]] as const) {
+        expect(searchConfigValueRefusal(key, value)).toBeNull();
+        expect(loadOverridesFromConfig({ [key]: value })[field]).toBe(want);
+      }
+    }
+  });
+
+  test('search.expansion true is written as given', async () => {
+    const { engine, setCalls } = stubEngine();
+    const { exit } = await runConfigCapture(engine, ['set', 'search.expansion', 'true']);
+    expect(exit).toBeNull();
+    expect(setCalls).toEqual([['search.expansion', 'true']]);
+  });
 });
