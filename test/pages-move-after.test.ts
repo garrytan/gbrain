@@ -25,6 +25,7 @@ import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts'
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { age, raw, unmanagedWhile } from './helpers/concept-rebuild-9653.ts';
 import { settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { atHead, cli, move, op, page, PRIVATE, SOURCES, sync, twoSources, where } from './helpers/pages-move.ts';
@@ -162,6 +163,26 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move, 
     await move(engine, ['notes/plan', 'notes/closed'], 'default', 'private');
     expect(await facts(engine, [aboutNamed, fromDiary, fromClosed, fromSession])).toEqual([
       ['private', 'private', 'notes/plan'], ['default', 'world', 'notes/diary'], ['default', 'private', 'notes/closed'], ['private', 'world', 'chat-7']]);
+  }), 240_000);
+
+  test('nor one whose page is gone but covered by a folder rule, nor one another source made from the page, and a confirmed fact stays confirmed', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    await engine.updateSourceConfig('private', { private_to: null });
+    await unmanagedWhile(engine, true, () => engine.executeRaw("INSERT INTO sources(id, name, config) VALUES ('third', 'third', '{}'::jsonb)"));
+    await put('default', 'notes/plan', page('Plan', 'The plan.'));
+    await settle(engine);
+    await engine.executeRaw("INSERT INTO access_policy_state(source_id) VALUES ('default') ON CONFLICT DO NOTHING");
+    await engine.executeRaw("INSERT INTO access_rules(source_id, rule_id, prefix, readable_by, revision) VALUES ('default', 'closed-folder', 'closed/', ARRAY['member:alice-example'], 1)");
+    const saved = { source: 'mcp:extract_facts', source_session: null };
+    const ruled = await readOut(engine, 'closed/gone', 'notes/plan', 'The plan is a bluff.', saved);
+    const free = await readOut(engine, 'open/gone', 'notes/plan', 'The plan has two parts.', saved);
+    const confirmed = await readOut(engine, 'notes/plan', 'people/open-example', 'Open Example wrote it.');
+    expect(await unmanagedWhile(engine, true, () => setRowTier(engine, { table: 'facts', id: confirmed, sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' }))).toBe(true);
+    const { id: elsewhere } = await unmanagedWhile(engine, true, () => engine.insertFact({ fact: 'A plan exists.', kind: 'fact', source: 'cli:think', visibility: 'world' } as never, { source_id: 'third' }));
+    await engine.executeRaw("INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, 'pages', 'default:notes/plan', 'third')", [String(elsewhere)]);
+    await move(engine, ['notes/plan'], 'default', 'private');
+    expect(await facts(engine, [ruled, free, confirmed])).toEqual([['private', 'private', 'closed/gone'], ['private', 'world', 'open/gone'], ['private', 'world', 'notes/plan']]);
+    expect(await engine.executeRaw('SELECT trust_tier FROM facts WHERE id=$1', [confirmed])).toEqual([{ trust_tier: 'user_confirmed' }]);
+    expect(await engine.executeRaw("SELECT input_id FROM derivation_inputs WHERE derived_table='facts' AND derived_id=$1", [String(elsewhere)])).toEqual([{ input_id: 'private:notes/plan' }]);
   }), 240_000);
 
   test('a move of what was made from a page, cut off, is finished by the command for that page', () => twoSources(databaseUrl, async ({ engine, put }) => {
