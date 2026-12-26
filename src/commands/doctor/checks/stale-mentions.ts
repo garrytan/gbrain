@@ -23,6 +23,7 @@
 
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
+import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { scanStaleMentions } from '../../../core/by-mention.ts';
 import { shellQuote } from '../../../core/agent-output.ts';
 
@@ -40,6 +41,10 @@ export async function staleMentionsCheck(engine: BrainEngine): Promise<Check> {
         status: 'ok',
         message: 'No by-mention links in this brain.',
       };
+    }
+    if (res.staleLinks === 0 && coverage) {
+      return { name: 'stale_mentions', status: 'warn', details: boundUnknownDetails('pages'),
+        message: `No stale by-mention links found${coverage}. Health beyond the sample is unknown.` };
     }
     if (res.staleLinks === 0) {
       return {
