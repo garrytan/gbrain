@@ -727,7 +727,7 @@ test('7r. GST-1457: a recovery_required refresh whose member synced to the targe
   expect(abandon.error!.suggestion).toContain(`--no-overwrite-ignore --ff-only ${target}`);
   expect(abandon.error!.suggestion).not.toContain(old);
   for (const refusal of [resume.error!, abandon.error!]) {
-    expect(refusal.fix).toMatchObject({ ask_user: true, argv: ['git', '-C', f.root, 'merge', '--ff-only', target],
+    expect(refusal.fix).toMatchObject({ ask_user: true, argv: ['git', '-C', f.root, 'merge', '--no-overwrite-ignore', '--ff-only', target],
       preview_argv: ['git', '-C', f.root, 'status', '--short'], then: { argv: ['gbrain', 'sources', 'refresh', f.alpha, '--resume'] } });
     expect(refusal.fix!.user_message).toContain(f.alpha);
   }

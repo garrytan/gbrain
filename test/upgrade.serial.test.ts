@@ -613,9 +613,8 @@ process.exitCode = currentExitCode();
       expect(stdout).toContain('Detected install method: bun-link');
       // `rev-parse HEAD` records the pre-swap commit for #5855's recovery text.
       const calls = readFileSync(join(home, 'calls.log'), 'utf-8').trim().split('\n').filter((c) => !c.endsWith(' rev-parse HEAD'));
-      expect(calls.map(c => c.split('|')[1])).toEqual([`-C ${root} fetch`, expect.stringContaining('merge --no-overwrite-ignore --ff-only @{upstream}'), 'install']);
-      expect(calls[1]).toContain(root);
-      expect(calls[2]).toBe(`${realpathSync(root)}|install`);
+      expect(calls.map(c => c.split('|')[1])).toEqual([`-C ${root} fetch`, `-C ${root} config --type=bool --get core.sparseCheckout`, `-C ${root} merge --no-overwrite-ignore --ff-only @{upstream}`, 'install']);
+      expect(calls[3]).toBe(`${realpathSync(root)}|install`);
       for (const dir of [home, repoRoot, join(root, 'src')]) {
         expect(existsSync(join(dir, marker))).toBe(false);
       }

@@ -409,13 +409,13 @@ async function dirtyOverlap(git: Git, root: string, from: string, to: string): P
     if (entry[0] === 'R' || entry[0] === 'C') dirty.push(fields[++i]);
   }
   const diff = await git(['-C', root, 'diff', '--name-only', '-z', '--no-renames', from, to]);
-  if (diff.code !== 0) {
-    throw opError('storage_error', `git diff failed in ${root}: ${diff.stderr.trim().split('\n')[0]}`,
+  const added = await git(['-C', root, 'diff', '--name-only', '--diff-filter=A', '-z', '--no-renames', from, to]);
+  if (diff.code !== 0 || added.code !== 0) {
+    throw opError('storage_error', `git diff failed in ${root}: ${(diff.stderr || added.stderr).trim().split('\n')[0]}`,
       `Git could not compare ${from} with ${to} in ${root}, so the refresh stopped before merging and the checkout was not changed. Make sure both commits exist locally (fetch again if needed), check the refresh state, then rerun gbrain sources refresh for that source with --resume or --abandon.`,
       { fix: writerStatusFix('Shows any refresh holding these sources in draining or fenced state, read-only.') });
   }
   const incoming = diff.stdout.split('\0').filter(Boolean);
-  const added = await git(['-C', root, 'diff', '--name-only', '--diff-filter=A', '-z', '--no-renames', from, to]);
   const ignored = localOnlyAt(root, added.stdout.split('\0').filter(path => path && !dirty.includes(path)), to);
   const touches = (path: string) => incoming.some(file => file === path || (path.endsWith('/') && file.startsWith(path)) || path.startsWith(`${file}/`));
   const ours = (path: string) => isPhysicalRootMetadata(path.replace(/\/$/, '')) || path === '.gbrain-managed' || path.startsWith('.gbrain-managed/');
