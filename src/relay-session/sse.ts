@@ -523,6 +523,7 @@ async function handleLongPollEvents(opts: HandleSessionEventsOpts & {
       sess,
       raw,
       events,
+      hasMore: raw.next_after_seq < raw.last_seq,
       effective_status: getSessionEffectiveStatus(opts.store, sess, nowIso),
       pending_approvals: getPendingApprovalRecords(opts.store, sess.session_id, nowIso),
     };
@@ -531,7 +532,7 @@ async function handleLongPollEvents(opts: HandleSessionEventsOpts & {
   let page = readPage();
   if (!page.ok) return jsonResponse(page.status, { error: page.code, code: page.code });
 
-  if (opts.waitMs > 0 && page.events.length === 0 && !page.raw.truncated) {
+  if (opts.waitMs > 0 && page.events.length === 0 && !page.raw.truncated && !page.hasMore) {
     const deadline = opts.nowFn() + opts.waitMs;
     let lastDv = opts.store.getDataVersion();
     while (opts.nowFn() < deadline && !opts.req.signal.aborted) {
@@ -563,7 +564,7 @@ async function handleLongPollEvents(opts: HandleSessionEventsOpts & {
         lastDv = dv;
         page = readPage();
         if (!page.ok) return jsonResponse(page.status, { error: page.code, code: page.code });
-        if (page.events.length > 0 || page.raw.truncated) break;
+        if (page.events.length > 0 || page.raw.truncated || page.hasMore) break;
       }
     }
   }
@@ -583,7 +584,7 @@ async function handleLongPollEvents(opts: HandleSessionEventsOpts & {
     ...(page.raw.truncated ? { snapshot_seq: page.raw.snapshot_seq, snapshot: safeSnapshot } : {}),
     min_retained_seq: page.raw.min_retained_seq,
     truncated: page.raw.truncated,
-    has_more: page.raw.next_after_seq < page.raw.last_seq,
+    has_more: page.hasMore,
   };
   const san = relayV2Sanitize(metaBody, sanitizeOpts);
   if (!san.ok) {
