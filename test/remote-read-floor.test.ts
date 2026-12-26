@@ -51,6 +51,7 @@ const PLAIN: Record<string, string> = {
   'src/core/schema-pack/page-conversion.ts storedPageSql privatePagesFilterFragment': 'maintenance: the unify-types job keeps a page that is not world-readable, judged as world under withoutCallerAccess, and reports only how many',
   'src/core/persistence/origin-twins.ts readOriginClaimants privatePagesFilterFragment': 'maintenance: classifies twin pages as private',
   'src/core/persistence/rows-behind.ts scanRowsBehind privatePagesFilterFragment': 'maintenance: lineage privacy of rows behind the projection',
+  'src/core/persistence/page-move-rows.ts rehomeRows privatePagesFilterFragment': 'write-side: picks the hidden pages whose facts turn private before a move; it returns no rows to a caller',
   'src/core/published-works/linker.ts loadLinkableEntities privatePagesFilterFragment': 'write-side: filters candidate link targets for public catalog Markdown to world-visible pages only',
   'src/core/published-works/linker.ts validateOwnerSlug privatePagesFilterFragment': 'write-side: validates that the configured catalog owner entity is world-visible before writing catalog frontmatter',
   'src/core/persistence/context-facts.ts mayClose privatePagesFilterFragment': 'write-side: picks the private pages whose facts keep the owner-only setting; it returns no rows to a caller',
