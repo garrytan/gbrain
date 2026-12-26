@@ -4,7 +4,7 @@ use crate::page::{BOM, body};
 use crate::{Result, refuse};
 use gbrain_pages::Files;
 use gbrain_pages::tables::{self, FACTS, Row};
-use gbrain_pages::text::{lines, without_code};
+use gbrain_pages::text::{lines, space, without_code};
 use gbrain_records::files::Pages;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -143,7 +143,7 @@ fn table(file: &str) -> Result<Option<tables::Table>> {
     Ok(Some(table))
 }
 /// The store takes a mark at the beginning away, and then every NUL. Only a first mark is none of the text.
-fn as_the_store(file: &str) -> Cow<'_, str> {
+pub(crate) fn as_the_store(file: &str) -> Cow<'_, str> {
     if !file.contains('\0') {
         return file.into();
     }
@@ -315,7 +315,7 @@ pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<Str
     let found = table
         .as_ref()
         .and_then(|t| t.rows.iter().find(|r| r.number() == Some(row_number)));
-    let (Some(table), Some(found)) = (&table, found) else {
+    let Some(found) = found else {
         return refuse(
             "not_found",
             "The page has no such fact any more. Nothing was changed.",
@@ -326,39 +326,41 @@ pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<Str
     if !active {
         return Ok(file.into());
     }
-    let mut line = file[found.line.clone()].to_owned();
-    if !line.trim_end().ends_with('|') {
-        line.insert_str(line.trim_end().len(), " |");
-    }
-    // From the right, so that the places of the cells before stay.
-    let place = |name: &str| place(table, name);
     let context = match found.get("context") {
         "" => why.to_owned(),
         said => format!("{why} | {said}"),
     };
     let mut changes = vec![
-        (place("claim"), format!("~~{}~~", written(claim))),
-        (place("context"), written(&context)),
+        ("claim", format!("~~{}~~", written(claim))),
+        ("context", written(&context)),
     ];
     if found.get("valid_until").is_empty() {
-        changes.push((place("valid_until"), until.to_owned()));
+        changes.push(("valid_until", until.to_owned()));
     }
-    changes.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    for (at, text) in changes {
-        let Some(at) = at else {
-            return broken("it has no column for the reason");
-        };
-        let bars = bars(&line);
-        match (bars.get(at), bars.get(at + 1)) {
-            (Some(from), Some(to)) => line.replace_range(from + 1..*to, &format!(" {text} ")),
-            // An editor may have dropped empty cells at the end.
-            _ => {
-                let end = line.trim_end().len();
-                let missing = (at + 1).saturating_sub(bars.len());
-                line.insert_str(end, &format!("{} {text} |", "  |".repeat(missing)));
+    let mut line = file[found.line.clone()].to_owned();
+    let mut missing = std::collections::BTreeMap::new();
+    let mut there = Vec::new();
+    for (name, text) in changes {
+        match (found.cell(name), found.place(name).0) {
+            (Some(at), _) => there.push((at, format!(" {text} "))),
+            (None, Some(at)) => {
+                missing.insert(at, text);
             }
+            (None, None) => return broken("it has no column for the reason"),
         }
     }
+    // An editor may have dropped the last bar, and empty cells at the end.
+    let end = line.trim_end_matches(space).len();
+    let is_closed = line[..end].ends_with('|') && !line[..end].ends_with("\\|");
+    let mut tail = String::from(if is_closed { "" } else { " |" });
+    if let Some((last, _)) = missing.last_key_value() {
+        for at in found.place("claim").1..=*last {
+            let text = missing.get(&at).map_or("", String::as_str);
+            tail.extend([" ", text, " |"]);
+        }
+    }
+    line.insert_str(end, &tail);
+    put(&mut line, there);
     Ok(format!(
         "{}{line}{}",
         &file[..found.line.start],
@@ -366,25 +368,13 @@ pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<Str
     ))
 }
 
-/// Which cell of a row this column has.
-fn place(table: &tables::Table, name: &str) -> Option<usize> {
-    let at = |all: &[&str]| all.iter().position(|c| *c == name);
-    at(FACTS.columns)
-        .filter(|_| FACTS.columns.starts_with(&table.columns))
-        .or_else(|| at(&table.columns))
-}
-
-/// Where the bars between a row's cells are.
-fn bars(line: &str) -> Vec<usize> {
-    let mut out: Vec<usize> = line
-        .match_indices('|')
-        .map(|m| m.0)
-        .filter(|at| *at == 0 || line.as_bytes()[at - 1] != b'\\')
-        .collect();
-    if !line.trim_end().ends_with('|') {
-        out.push(line.trim_end().len());
+/// Puts texts in places of the same line.
+fn put(line: &mut String, mut all: Vec<(Range<usize>, String)>) {
+    // From the right, so that the places before stay.
+    all.sort_by_key(|(at, _)| std::cmp::Reverse(at.start));
+    for (at, text) in all {
+        line.replace_range(at, &text);
     }
-    out
 }
 
 /// The table with its heading, if whoever doesn't own the page may read none of its rows: all of them are private, there are none, or the table can't be
@@ -441,44 +431,38 @@ pub(crate) fn as_shown(file: &str, anew: bool) -> String {
         let new = match anew_of(number(row)) {
             None => String::new(),
             Some(_) if !anew => continue,
-            Some(n) => counted(&file[row.line.clone()], &table, row, n, &anew_of),
+            Some(n) => counted(&file[row.line.clone()], row, n, &anew_of),
         };
         out.replace_range(row.line.clone(), &new);
     }
     out
 }
 /// The row's line with this number, and with the new one of the row that took its place.
-fn counted(
-    line: &str,
-    table: &tables::Table,
-    row: &Row,
-    n: u64,
-    anew_of: &dyn Fn(u64) -> Option<u64>,
-) -> String {
-    let mut line = line.to_owned();
-    let cell = |line: &str, name: &str| {
-        let bars = bars(line);
-        place(table, name).and_then(|at| Some(*bars.get(at)? + 1..*bars.get(at + 1)?))
-    };
+fn counted(line: &str, row: &Row, n: u64, anew_of: &dyn Fn(u64) -> Option<u64>) -> String {
+    let mut changes = Vec::new();
     let digits =
         |text: &str| text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    if let Some(at) = cell(&line, "context")
-        && let Some(from) = line[at.clone()]
-            .find(REPLACED)
-            .map(|f| at.start + f + REPLACED.len())
-        && let to = from + digits(&line[from..])
-        && let Ok(by) = line[from..to].parse()
+    let at = row.cell("context").unwrap_or_default();
+    for (from, _) in line[at.clone()]
+        .to_ascii_lowercase()
+        .match_indices(REPLACED)
     {
-        match anew_of(by) {
-            Some(by) => line.replace_range(from..to, &by.to_string()),
-            None => line.replace_range(from - REPLACED.len()..to, "superseded"),
+        let (from, by) = (at.start + from, at.start + from + REPLACED.len());
+        let to = by + digits(&line[by..]);
+        // No row has a number that can't be read.
+        if to > by {
+            let new = line[by..to].parse().ok().and_then(anew_of);
+            let text = new.map_or("superseded".into(), |by| format!("{REPLACED}{by}"));
+            changes.push((from..to, text));
         }
     }
     if number(row) != n
-        && let Some(at) = cell(&line, "#")
+        && let Some(at) = row.cell("#")
     {
-        line.replace_range(at, &format!(" {n} "));
+        changes.push((at, format!(" {n} ")));
     }
+    let mut line = line.to_owned();
+    put(&mut line, changes);
     line
 }
 
@@ -798,12 +782,12 @@ mod tests {
         let page = rows(&[
             ("1", "private", ""),
             ("2", "world", "superseded by #4 \\| origin: agent"),
-            ("3", "world", "superseded by #1"),
+            ("3", "world", "Superseded by #1 superseded by #4\\|"),
             ("4", "world", "superseded by hand"),
         ]);
         let seen = rows(&[
             ("2", "world", "superseded by #3 \\| origin: agent"),
-            ("3", "world", "superseded"),
+            ("3", "world", "superseded superseded by #3\\|"),
             ("4", "world", "superseded by hand"),
         ]);
         assert_eq!(
@@ -892,6 +876,9 @@ mod tests {
         let other = format!(
             "{begin}\n{turned}| open | fact | 1.0 | world | low | | | ü | superseded by #999 | 7 |\n| secret | fact | 1.0 | private | low | | | | | 8 |\n{end}\n"
         );
+        let last = format!(
+            "{begin}\n| # | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim |\n| 1 | fact | 1.0 | private | low | | | | | secret\\|\n| 2 | fact | 1.0 | world | low | | | | superseded by #1\\| | open\\|\n{end}\n"
+        );
         let parts = [
             &other,
             &other,
@@ -933,6 +920,11 @@ mod tests {
             "| open | fact | 1.0 | world | low | | | ü | superseded by #999 | 7 |\n",
             "| secret | fact | 1.0 | private | low | | | | | 8 |\n",
             "| secret | private |\n",
+            "| 1 | open | fact | 1.0 | world | low | | | a\\|\n",
+            "| 9 | open\\| | fact | 1.0 | world | low | | | | Superseded by #2 superseded by #1 a\\|\u{feff}\n",
+            "| 6 | open | fact | 1.0 | world | low | | | a |\u{a0}\n",
+            &last,
+            &last,
         ];
         let mut seed = 7_u64;
         let mut any = |below: usize| {
@@ -948,7 +940,7 @@ mod tests {
                 facts.count() + t.private.len()
             })
         };
-        let (mut kept, mut had) = (0, 0);
+        let (mut kept, mut had, mut struck_out) = (0, 0, 0);
         for _ in 0..ROUNDS {
             // From a few parts at a time, so that the same ones meet often.
             let few: Vec<&str> = (0..5)
@@ -966,6 +958,47 @@ mod tests {
             let Some(there) = hidden(&old) else { continue };
             assert_eq!(hidden(&seen).unwrap_or(0), 0, "{old:?}\n=> {seen:?}");
             had += usize::from(there > 0);
+            // Whoever owns the page adds a row and strikes one out, and the store finds just that.
+            let rows = |file: &str| -> Vec<(u64, String, String, bool)> {
+                let facts = read(file).map(|t| t.content.facts).unwrap_or_default();
+                let row = |f: gbrain_records::rows::Fact| {
+                    (
+                        f.kept["row_num"].as_u64().unwrap(),
+                        f.text,
+                        f.visibility,
+                        f.expired_at.is_empty(),
+                    )
+                };
+                facts.into_iter().map(|f| row(f.0)).collect()
+            };
+            let clean = as_the_store(&old);
+            if let Ok((file, n)) = with_fact(&clean, &fact("added"))
+                && read(&clean).is_some()
+            {
+                let mut now = rows(&clean);
+                now.push((n, "added".into(), "world".into(), true));
+                assert_eq!(rows(&file), now, "{old:?}\n=> {file:?}");
+                for (at, (n, ..)) in now.clone().into_iter().enumerate() {
+                    let file = struck(&file, n, "2026-01-01", "x | y").unwrap();
+                    let mut now = now.clone();
+                    now[at].3 = false;
+                    assert_eq!(rows(&file), now, "{old:?}\n=> {file:?}");
+                    let table = table(&file).unwrap().unwrap();
+                    let row = table.rows.iter().find(|r| r.number() == Some(n)).unwrap();
+                    assert!(
+                        row.get("context").starts_with("x | y"),
+                        "{old:?}\n=> {file:?}"
+                    );
+                    struck_out += 1;
+                }
+            }
+            let numbers: Vec<u64> = rows(&seen).into_iter().map(|r| r.0).collect();
+            assert!(
+                numbers.iter().copied().eq(1..=numbers.len() as u64)
+                    || rows(&seen).len()
+                        != table(&seen).map_or(0, |t| t.map_or(0, |t| t.rows.len())),
+                "{old:?}\n=> {seen:?}"
+            );
             let at = any(seen.len() + 1);
             let at = (0..=at)
                 .rev()
@@ -999,7 +1032,10 @@ mod tests {
                 assert_eq!(hidden(&shown_to_others(&file)).unwrap_or(0), 0, "{file:?}");
             }
         }
-        assert!(had > ROUNDS / 20 && kept > ROUNDS / 20, "{had} {kept}");
+        assert!(
+            had > ROUNDS / 20 && kept > ROUNDS / 20 && struck_out > ROUNDS / 20,
+            "{had} {kept} {struck_out}"
+        );
     }
 
     #[test]

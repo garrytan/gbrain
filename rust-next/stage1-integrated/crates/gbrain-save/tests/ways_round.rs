@@ -337,3 +337,61 @@ fn an_open_page_with_a_hidden_row_comes_back_like_any_other() {
         );
     }
 }
+
+/// The store takes a NUL out of a file. The commands read what is left, and save that.
+#[test]
+fn a_fact_on_a_page_with_a_nul_is_found_and_forgotten() {
+    let b = Test::new("nul");
+    let bob = member("bob", "team");
+    let say = |slug: &str| json!({ "fact": "open note", "provenance": "chat", "entity": slug, "source_id": "team", "request_id": slug });
+    for (slug, rows) in [
+        ("p", HIDDEN.to_owned()),
+        ("both", format!("{OPEN}{HIDDEN}")),
+    ] {
+        let text = format!("\0```\n```rust\n{}```\nintro\n", table(&rows));
+        b.write("team", slug, &text);
+        let id = b.ok(&bob, "remember", say(slug))["id"].clone();
+        assert!(id.is_string(), "{slug}");
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        let read = read["content"].as_str().unwrap();
+        assert!(
+            read.contains("open note") && read.contains("intro") && !read.contains("is ill"),
+            "{read}"
+        );
+        b.ok(
+            &bob,
+            "forget",
+            json!({ "fact_id": id, "request_id": format!("{slug} gone") }),
+        );
+        let text = b.text("team", slug).unwrap();
+        assert!(
+            text.contains("~~open note~~") && text.contains("| is ill |"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_last_cell_that_ends_with_a_bar_is_struck_out_as_a_whole() {
+    let b = Test::new("bar");
+    let bob = member("bob", "team");
+    b.write("team", "p", "<!--- gbrain:facts:begin -->\n| # | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim |\n|--|--|--|--|--|--|--|--|--|--|\n| 1 | fact | 1.0 | private | medium |  |  | chat |  | hers |\n| 2 | fact | 1.0 | world | medium |  |  | chat | superseded by #1 | a\\|\n<!--- gbrain:facts:end -->\n");
+    let same = json!({ "fact": "a|", "provenance": "chat", "entity": "p", "source_id": "team", "request_id": "r1" });
+    let id = b.ok(&bob, "remember", same)["id"].clone();
+    b.ok(&bob, "forget", json!({ "fact_id": id, "request_id": "r2" }));
+    let text = b.text("team", "p").unwrap();
+    assert!(text.contains("| ~~a\\|~~  |\n"), "{text}");
+    let read = b.ok(
+        &bob,
+        "get_page",
+        json!({ "slug": "p", "include_content": true }),
+    );
+    assert!(
+        !read.to_string().contains("#1") && !read.to_string().contains("hers"),
+        "{read}"
+    );
+}

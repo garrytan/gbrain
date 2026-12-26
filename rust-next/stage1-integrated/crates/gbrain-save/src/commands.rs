@@ -1,6 +1,6 @@
 //! Who asks, for what, and whether he may. Every command comes through here, and every save is written here.
 
-use crate::facts::shown_to_others;
+use crate::facts::{as_the_store, shown_to_others};
 use crate::host::{Check, Host};
 use crate::page::{Edit, Section, is_open, revision};
 use crate::{Result, refuse};
@@ -298,6 +298,7 @@ pub(crate) fn hash(parts: &[&str]) -> String {
 pub(crate) fn text_of(newest: &Newest) -> Result<Option<String>> {
     let bytes = newest.bytes.clone();
     let text = bytes.map(String::from_utf8).transpose();
+    let text = text.map(|t| t.map(|t| as_the_store(&t).into_owned()));
     text.or_else(|_| {
         refuse(
             "invalid_params",
