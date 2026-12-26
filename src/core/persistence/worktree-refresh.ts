@@ -51,6 +51,7 @@ import { classifyPgAccessError } from '../pg-access-classify.ts';
 import { classifyOriginUniqueViolation } from './origin-guard.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
+import { adoptSameContent, blockedFiles, FAST_FORWARD, localOnlyAt } from '../git/fast-forward.ts';
 import { upstreamBeforeFetch, upstreamRewriteReason } from '../git/upstream-history.ts';
 import { gitDurabilityPolicy, isOwnGitCheckoutRoot } from './git-durability-policy.ts';
 
@@ -306,7 +307,7 @@ async function refusedBeforeAbort(engine: BrainEngine, git: Git, root: string, r
 const revertRoute = (root: string, sourceId: string) =>
   `If the user reset the checkout on purpose to reject an upstream change, keep git the parent instead: after that move, commit git -C ${q(root)} revert --no-edit <the unwanted commits> on top, then gbrain sources refresh ${sourceId} --resume; the next sync removes those pages through history.`;
 const keepSyncedWayOut = (row: Pick<WorktreeRefreshRow, 'source_ids'>, root: string, head: string) =>
-  `Ask the user first: git -C ${q(root)} merge --ff-only ${head} moves the checkout to the commit its members already synced (it keeps uncommitted edits git can carry; git -C ${q(root)} status --short lists them), then gbrain sources refresh ${row.source_ids[0]} --resume finishes the refresh and keeps the pages its members synced. If git refuses (an uncommitted edit overlaps an incoming file, or HEAD is not an ancestor of ${head}), ask the user before git -C ${q(root)} reset --hard ${head}, which discards local commits and uncommitted edits not in it, then --resume. ${revertRoute(root, row.source_ids[0])}`;
+  `Ask the user first: git -C ${q(root)} merge --ff-only --no-overwrite-ignore ${head} moves the checkout to the commit its members already synced (it keeps uncommitted edits git can carry; git -C ${q(root)} status --short lists them), then gbrain sources refresh ${row.source_ids[0]} --resume finishes the refresh and keeps the pages its members synced. If git refuses (an uncommitted edit overlaps an incoming file, or HEAD is not an ancestor of ${head}), ask the user before git -C ${q(root)} reset --hard ${head}, which discards local commits and uncommitted edits not in it, then --resume. ${revertRoute(root, row.source_ids[0])}`;
 const unplacedText = (way: Extract<WayOut, { kind: 'unplaced' }>) => way.members.map(member => `${member.commit} (${member.source_id}'s last synced commit)`).join(', ');
 /** GST-1472: why the way out names no single fast-forward, appended to the refusal's cause. */
 const wayOutCause = (way: WayOut, root: string) => way.kind === 'unplaced' ? ` Git cannot place ${unplacedText(way)} in ${root}, so recovery cannot tell which commit keeps those pages.`
@@ -326,7 +327,7 @@ function wayOutFix(row: Pick<WorktreeRefreshRow, 'id' | 'source_ids' | 'old_head
     ...(way.members[0] ? { verify: { argv: ['git', '-C', root, 'cat-file', '-e', `${way.members[0].commit}^{commit}`] } } : {}),
     then: resume(`With git able to place every member commit, names the way out that keeps their pages, or finishes refresh ${row.id}.`) };
   const head = way.kind === 'forward' ? way.head : null;
-  return { ask_user: true, argv: head ? ['git', '-C', root, 'merge', '--ff-only', head] : ['git', '-C', root, 'merge', '--no-edit', ...(way as { tips: string[] }).tips],
+  return { ask_user: true, argv: head ? ['git', '-C', root, ...FAST_FORWARD, head] : ['git', '-C', root, 'merge', '--no-edit', ...(way as { tips: string[] }).tips],
     preview_argv: ['git', '-C', root, 'status', '--short'], consent: [], actor: 'agent', requires_exclusive: false, verify,
     why: head ? `Fast-forwards the checkout to ${head}, the commit ${moved.join(', ')} already synced toward; git keeps uncommitted edits it can carry and refuses, changing nothing, when one overlaps an incoming file. Then --resume finishes refresh ${row.id} without rolling a member back.`
       : `Merges the lines ${moved.join(', ')} synced (${(way as { tips: string[] }).tips.join(', ')}) into one commit that holds them all; git stops on a conflict. Then --resume finishes refresh ${row.id} without rolling a member back.`,
@@ -391,7 +392,7 @@ async function isAncestor(git: Git, root: string, ancestor: string, descendant: 
   return (await git(['-C', root, 'merge-base', '--is-ancestor', ancestor, descendant])).code === 0;
 }
 
-/** Uncommitted paths (ignored files excluded) split into those the incoming diff touches and the rest. */
+/** Uncommitted paths split into those the incoming diff touches and the rest; an ignored file counts only where an added file with other content comes in. */
 async function dirtyOverlap(git: Git, root: string, from: string, to: string): Promise<{ overlap: string[]; preserved: string[]; incoming: number }> {
   const status = await git(['-C', root, 'status', '--porcelain=v1', '-z', '--untracked-files=normal']);
   if (status.code !== 0) {
@@ -408,16 +409,18 @@ async function dirtyOverlap(git: Git, root: string, from: string, to: string): P
     if (entry[0] === 'R' || entry[0] === 'C') dirty.push(fields[++i]);
   }
   const diff = await git(['-C', root, 'diff', '--name-only', '-z', '--no-renames', from, to]);
-  if (diff.code !== 0) {
-    throw opError('storage_error', `git diff failed in ${root}: ${diff.stderr.trim().split('\n')[0]}`,
+  const added = await git(['-C', root, 'diff', '--name-only', '--diff-filter=A', '-z', '--no-renames', from, to]);
+  if (diff.code !== 0 || added.code !== 0) {
+    throw opError('storage_error', `git diff failed in ${root}: ${(diff.stderr || added.stderr).trim().split('\n')[0]}`,
       `Git could not compare ${from} with ${to} in ${root}, so the refresh stopped before merging and the checkout was not changed. Make sure both commits exist locally (fetch again if needed), check the refresh state, then rerun gbrain sources refresh for that source with --resume or --abandon.`,
       { fix: writerStatusFix('Shows any refresh holding these sources in draining or fenced state, read-only.') });
   }
   const incoming = diff.stdout.split('\0').filter(Boolean);
+  const ignored = localOnlyAt(root, added.stdout.split('\0').filter(path => path && !dirty.includes(path)), to);
   const touches = (path: string) => incoming.some(file => file === path || (path.endsWith('/') && file.startsWith(path)) || path.startsWith(`${file}/`));
   const ours = (path: string) => isPhysicalRootMetadata(path.replace(/\/$/, '')) || path === '.gbrain-managed' || path.startsWith('.gbrain-managed/');
   const unique = [...new Set(dirty)].filter(path => !ours(path)).sort();
-  return { overlap: unique.filter(touches), preserved: unique.filter(path => !touches(path)), incoming: incoming.length };
+  return { overlap: [...new Set([...unique.filter(touches), ...ignored])].sort(), preserved: unique.filter(path => !touches(path)), incoming: incoming.length };
 }
 
 export async function configuredMs(engine: BrainEngine, flag: number | undefined, env: string, key: string, fallback: number, max = Infinity): Promise<number> {
@@ -643,8 +646,8 @@ function notePublished(error: unknown, published: WorktreeRefreshResult['publish
 }
 function dirtyRefusal(sourceId: string, overlap: string[], refreshId?: string): OperationError {
   const named = overlap.slice(0, 20).join(', ') + (overlap.length > 20 ? ` and ${overlap.length - 20} more` : '');
-  return refusal('refresh_dirty', `Uncommitted or untracked paths overlap the incoming upstream changes: ${named}. Nothing changed.`,
-    `Commit or discard those paths (check gbrain sources writer status ${sourceId} --json for pending git effects first), then retry gbrain sources refresh ${sourceId}.`, refreshId);
+  return refusal('refresh_dirty', `Uncommitted, untracked or ignored paths overlap the incoming upstream changes: ${named}. Nothing changed.`,
+    `Commit those paths, or move or rename them (check gbrain sources writer status ${sourceId} --json for pending git effects first), then retry gbrain sources refresh ${sourceId}.`, refreshId);
 }
 /**
  * Recovery no live execution will finish. A publisher holds the worktree native
@@ -1131,18 +1134,27 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
           return tx.executeRaw(`UPDATE persistence_worktree_refreshes SET outcome=outcome||jsonb_build_object('merge_started',true,'merge_started_at',$2::bigint),updated_at=now() WHERE id=$1::uuid AND state='fenced' RETURNING id`, [row.id, Date.now()]);
         });
         if (!marked.length) throw refusal('refresh_source_changed', 'The refresh record was moved by recovery before the merge; nothing was merged.', `gbrain sources refresh ${sourceId} --resume`, row.id);
-        let merge = await git(['-C', plan.root, 'merge', '--ff-only', '--no-edit', '--quiet', row.target_head], 120_000);
+        const move = () => git(['-C', plan.root, ...FAST_FORWARD, '--no-edit', '--quiet', row.target_head], 120_000);
+        let merge = await move();
         let after = await headOf(git, plan.root);
         for (let attempt = 1; attempt < INDEX_LOCK_ATTEMPTS && merge.code !== 0 && after === row.old_head && INDEX_LOCKED.test(merge.stderr); attempt++) {
           await new Promise(resolve => setTimeout(resolve, INDEX_LOCK_RETRY_MS * attempt));
-          merge = await git(['-C', plan.root, 'merge', '--ff-only', '--no-edit', '--quiet', row.target_head], 120_000);
+          merge = await move();
           after = await headOf(git, plan.root);
+        }
+        const undo = merge.code !== 0 && after === row.old_head ? adoptSameContent(plan.root, merge.stderr, row.target_head) : null;
+        if (undo) {
+          merge = await move();
+          after = await headOf(git, plan.root);
+          if (merge.code !== 0 && after === row.old_head) undo();
         }
         if (merge.code !== 0 || after !== row.target_head) {
           const refused = merge.stderr.trim().split('\n')[0] || `exit ${merge.code}`;
           if (after === row.old_head && INDEX_LOCKED.test(merge.stderr)) await abort(engine, current, ['fenced'], opError('git_index_locked',
             `git merge --ff-only could not take the checkout's index lock (${refused}); HEAD is unchanged at ${row.old_head}.`,
             `A git process outside gbrain's commit lock holds .git/index.lock. Retry gbrain sources refresh ${sourceId} once it exits; nothing moved.`, { retryable: true }));
+          const blocked = after === row.old_head ? blockedFiles(plan.root, merge.stderr, row.target_head) : null;
+          if (blocked) await abort(engine, current, ['fenced'], dirtyRefusal(sourceId, [...blocked.local_only, ...blocked.edited]));
           if (after === row.old_head) await abort(engine, current, ['fenced'], refusal('refresh_dirty',
             `git merge --ff-only refused (${refused}); HEAD is unchanged at ${row.old_head}.`,
             `Commit or discard the paths git names (check gbrain sources writer status ${sourceId} --json for pending git effects), then retry gbrain sources refresh ${sourceId}.`));
