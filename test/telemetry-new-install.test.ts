@@ -169,6 +169,7 @@ describe('nobody from before', () => {
     ['a brain in Codex', h => put(join(h, '.codex', 'config.toml'), '[mcp_servers.gbrain]\ncommand = "gbrain"\n')],
     ['a brain in Cursor', h => put(join(h, '.cursor', 'mcp.json'), '{"mcpServers":{"gbrain":{}}}')],
     ['a gbrain service', h => put(join(h, '.config', 'systemd', 'user', 'gbrain-serve.service'), '')],
+    ['a connection receipt', h => put(join(h, '.gbrain-connection-claude-code-gbrain.json'), '{}')],
     ['settings that cannot be read', h => { mkdirSync(join(h, '.cursor', 'mcp.json'), { recursive: true }); }],
   ];
   for (const [name, leave] of LEFT) {

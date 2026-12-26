@@ -91,8 +91,8 @@ function namesGbrain(path: string): boolean {
   return text.split('\n').some(line => /gbrain/i.test(line) && !/^\s*\[projects\./.test(line));
 }
 
-function hasGbrainService(dir: string): boolean {
-  try { return readdirSync(dir).some(f => /gbrain/i.test(f)); } catch (e) { return (e as NodeJS.ErrnoException)?.code !== 'ENOENT'; }
+function hasEntry(dir: string, name: RegExp): boolean {
+  try { return readdirSync(dir).some(f => name.test(f)); } catch (e) { return (e as NodeJS.ErrnoException)?.code !== 'ENOENT'; }
 }
 
 /** Anything an earlier gbrain could have left for this user, a database this shell names, or a check that failed. */
@@ -100,7 +100,8 @@ export function hasEarlierState(env: Env = process.env, home = homedir()): boole
   if (env.GBRAIN_DATABASE_URL?.trim() || env.DATABASE_URL?.trim()) return true;
   return [configDir(), join(home, '.gbrain'), seenPath(env, home), seenPath({}, home)].some(mayExist)
     || [...connectionFiles(env, home), ...connectionFiles({}, home)].some(namesGbrain)
-    || SERVICE_DIRS(home).some(hasGbrainService);
+    || SERVICE_DIRS(home).some(dir => hasEntry(dir, /gbrain/i))
+    || hasEntry(home, /^\.gbrain/i);
 }
 
 export interface MachineProbe { platform: string; env: Env; read(path: string): string | null; exists(path: string): boolean; macInVm(): boolean | null }
