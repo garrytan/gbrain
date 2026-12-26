@@ -17,14 +17,14 @@ If you only want the **brain layer** (no agent, no Telegram, just gbrain as memo
 A personal AI agent with four pieces:
 
 - **A brain** (git repo). Your knowledge base, constantly ingesting and growing.
-- **A harness** (OpenClaw via AlphaClaw). The runtime that gives the LLM tools, memory, and integrations.
+- **A harness** (OpenClaw). The runtime that gives the LLM tools, memory, and integrations.
 - **A chat interface** (Telegram). How you talk to it.
 - **Skills** (50+ installed via GBrain). Reusable capabilities the agent can invoke.
 
 Architecture:
 
 ```
-Telegram → AlphaClaw (harness) → OpenClaw (agent) → GBrain (knowledge/skills) → Supabase (embeddings/search)
+Telegram → OpenClaw (harness + agent) → GBrain (knowledge/skills) → Supabase (embeddings/search)
 ```
 
 Git repo is the system of record. The whole thing is multiplayer by default: any agent that hooks into the repo works. Conflicts resolve through git.
@@ -55,7 +55,7 @@ GitHub → New Repository → your-org/myagent           (workspace)
 GitHub → New Repository → your-org/myagent-brain     (brain)
 ```
 
-Both repos start empty. GBrain will populate the brain repo with its default structure on first install.
+Leave both repos empty (no README): the first push in Steps 5 and 6 comes from your server.
 
 ---
 
@@ -70,7 +70,7 @@ GitHub → Settings → Developer Settings → Personal Access Tokens → Fine-g
 
 GitHub's fine-grained PAT UI is painful. You may need to reload the page after creating repos before they appear in the selector. This is the worst part of the whole setup. Push through.
 
-Save this token. You'll need it for the AlphaClaw setup.
+Save this token. You'll need it in Step 5.
 
 ---
 
@@ -80,57 +80,150 @@ Save this token. You'll need it for the AlphaClaw setup.
 2. Send `/newbot`
 3. Name your bot (whatever you want)
 4. Get the bot token
-5. Save it. You'll need it for the AlphaClaw setup.
+5. Save it. You'll need it in Step 5.
 
 ---
 
-## Step 4: Deploy via AlphaClaw on Render
+## Step 4: Deploy OpenClaw on Render
 
-AlphaClaw is the setup harness that manages OpenClaw deployment.
+OpenClaw ships its own Render blueprint, so nothing sits between Render and the agent.
 
-1. Go to [alphaclaw.md](https://alphaclaw.md)
-2. Enter your **workspace repo** (not the brain repo): `your-org/myagent`
-3. Select "Use existing" if the repo already exists
-4. Enter your GitHub PAT from Step 2
-5. Enter your Telegram bot token from Step 3
-6. Deploy
+1. Open [Render's deploy page for OpenClaw](https://render.com/deploy?repo=https://github.com/openclaw/openclaw) and apply the blueprint. Render builds OpenClaw's Docker image and generates a gateway token.
+2. In the service's settings, raise the **instance type** to Pro and the **disk** to 10 GB. The blueprint starts on the smallest plan with a 1 GB disk, and GBrain alone nearly fills that.
+3. Under **Environment**, add `HOME` with the value `/data`. `/data` is the disk, the only folder that survives a redeploy. With `HOME` there, everything in this tutorial that lives under `~` (GBrain, its settings, your git login) survives too.
 
-Render will build a Docker container with the harness. First deploy takes about 5 minutes.
-
-**Known issue (October 2026).** On a fresh deploy with AlphaClaw 0.9.37 and OpenClaw 2026.10.x, onboarding can loop on `AUTH_PROFILE_MIGRATION_REQUIRED` and the gateway never starts. The fix is on OpenClaw's main branch ([openclaw/openclaw#187903](https://github.com/openclaw/openclaw/issues/187903)) and ships in its next release; until then, follow that issue.
-
-**Memory matters.** If the instance runs out of memory during install, upgrade to Render Pro. The base tier is too small for GBrain + OpenClaw together. My production instance runs 48 cores and 64GB RAM (about $1,500 a month) but that's overkill for a new setup. Pro tier ($85 a month) is the minimum viable.
+**Memory matters.** If the instance runs out of memory during install, upgrade to Render Pro. The base tier is too small for GBrain + OpenClaw together: in a test container the two used about 1.7 GB before doing any real work. My production instance runs 48 cores and 64GB RAM (about $1,500 a month) but that's overkill for a new setup. Pro tier ($85 a month) is the minimum viable.
 
 ---
 
-## Step 5: Add provider API keys
+## Step 5: Add provider API keys and set up the agent
 
-In the AlphaClaw UI (Providers tab):
+Still under **Environment** in Render, add your keys:
 
-- **OpenAI API Key.** Required for embeddings if you use the OpenAI provider.
-- **Anthropic API Key.** Required for Claude (the main model the agent talks through).
-- **Perplexity API Key.** Optional, for web search.
-- **Voyage API Key.** Recommended. GBrain ships with Voyage as the default embedder + reranker (`voyage-4` + `rerank-3-lite`) — one key covers both, at about half OpenAI's embedding price.
+- **`ANTHROPIC_API_KEY`.** Required for Claude (the main model the agent talks through).
+- **`VOYAGE_API_KEY`.** Recommended. GBrain ships with Voyage as the default embedder + reranker (`voyage-4` + `rerank-3-lite`) — one key covers both, at about half OpenAI's embedding price.
+- **`OPENAI_API_KEY`.** Required for embeddings if you use the OpenAI provider.
+- **`PERPLEXITY_API_KEY`.** Optional, for web search.
 
-You can use the same keys across multiple agents.
+You can use the same keys across multiple agents. Render redeploys when you save. Wait until the service is live again, then open **Shell** in the Render dashboard. Every command from here on runs in that shell.
+
+### 5a. Set up OpenClaw
+
+```bash
+openclaw onboard --non-interactive --accept-risk \
+  --auth-choice apiKey --anthropic-api-key "$ANTHROPIC_API_KEY" --secret-input-mode ref \
+  --gateway-bind lan --skip-channels --skip-skills --skip-search --no-install-daemon
+openclaw agent --agent main --message "Reply with the word ready."
+```
+
+`--gateway-bind lan` is not optional here. Without it OpenClaw listens only inside its own container, Render's health check can't reach it, and the next deploy fails. `--secret-input-mode ref` keeps the key in Render and out of OpenClaw's config file.
+
+If the second command says no model is configured, wait ten seconds and run it again: the running agent is still picking up the new settings.
+
+### 5b. Connect Telegram
+
+```bash
+openclaw channels add --channel telegram --token <bot-token-from-step-3>
+openclaw channels status --probe
+```
+
+Now send your bot any message in Telegram. It answers with a pairing code, because only people you approve may talk to it:
+
+```bash
+openclaw pairing list telegram
+openclaw pairing approve telegram <CODE>
+```
+
+### 5c. Push the workspace to GitHub
+
+OpenClaw keeps the agent's instructions, skills, and memory in `~/workspace`, which is already a git repo. Give it your workspace repo as its remote. Git asks once for your GitHub username and for the token from Step 2 (paste it as the password), then remembers it for both repos:
+
+<!-- gbrain-allow-shared-tree-git-begin: first push of the agent workspace, not a brain checkout -->
+```bash
+git config --global user.name "My Agent"
+git config --global user.email "you@example.com"
+git config --global credential.helper store
+
+cd ~/workspace
+git add AGENTS.md SOUL.md USER.md IDENTITY.md
+git commit -m "Agent workspace"
+git branch -M main
+git remote add origin https://github.com/your-org/myagent.git
+git push -u origin main
+```
+<!-- gbrain-allow-shared-tree-git-end -->
 
 ---
 
 ## Step 6: Install GBrain
 
-Once OpenClaw is running, installation is two commands — one in the brain repo, one in the agent workspace:
+Install Bun, then GBrain. OpenClaw's image has no `unzip`, so this fetches Bun with `tar`:
 
 ```bash
-# In the BRAIN repo (the git repo that holds your markdown pages):
-gbrain init --supabase
-
-# In the AGENT WORKSPACE repo (where OpenClaw runs):
-gbrain skillpack scaffold --harness openclaw --workspace .
+arch=$(uname -m); [ "$arch" = x86_64 ] && arch=x64; [ "$arch" = arm64 ] && arch=aarch64
+mkdir -p ~/.bun/bin
+curl -fsSL "https://registry.npmjs.org/@oven/bun-linux-$arch/-/bun-linux-$arch-1.4.4.tgz" | tar -xzO package/bin/bun > ~/.bun/bin/bun && chmod +x ~/.bun/bin/bun
+echo 'export PATH="$HOME/.bun/bin:$PATH"' >> ~/.profile && . ~/.profile
+bun install -g github:garrytan/gbrain#stable && gbrain --version
 ```
 
-`gbrain init --supabase` walks a short wizard that asks for your Supabase connection string and creates the schema. You'll get that connection string in Step 7 — read 7a and 7b first so you paste the right one (the transaction pooler, not the direct connection). If you'd rather try things locally before paying for a database, `gbrain init --pglite` gives you a zero-config embedded engine instead; you can move it to Supabase later with `gbrain migrate --to postgres` ([guide](../guides/move-to-postgres.md)).
+If a later shell says `gbrain: command not found`, run `. ~/.profile` first.
 
-`gbrain skillpack scaffold --harness openclaw` copies the five brain-first skills (`query`, `brain-ops`, `capture`, `data-loss-gate`, `resolve-before-asking`) into your agent workspace as first-class files you can edit freely. OpenClaw lists every workspace skill in every prompt, so add the others by name as the agent needs them (`--skill meeting-ingestion`), or all 50+ with `--all`.
+### 6a. Create the brain
+
+```bash
+gbrain init --supabase
+gbrain config set voyage_api_key "$VOYAGE_API_KEY"
+```
+
+`gbrain init --supabase` walks a short wizard that asks for your Supabase connection string and creates the schema. You'll get that connection string in Step 7 — read 7a, 7b and 7c first so you paste the right one (the transaction pooler, not the direct connection). If you'd rather try things locally before paying for a database, `gbrain init --pglite` gives you a zero-config embedded engine instead; you can move it to Supabase later with `gbrain migrate --to postgres` ([guide](../guides/move-to-postgres.md)). PGLite is only for a first look: one process at a time can open the brain, so only one OpenClaw conversation can use it and a second one is told it's locked. Finish 6b before 6c for the same reason, because commands in the shell can't open it either once OpenClaw has.
+
+The second line matters because OpenClaw starts GBrain without your Render variables. Keys saved with `gbrain config set` reach it either way. For OpenAI embeddings, set `openai_api_key` instead.
+
+### 6b. Add your brain repo
+
+<!-- gbrain-allow-shared-tree-git-begin: first push of a brand-new brain repo nobody else writes yet -->
+```bash
+git clone https://github.com/your-org/myagent-brain.git ~/brain
+cd ~/brain
+echo "# My brain" > README.md
+git add README.md && git commit -m "First page" && git push -u origin HEAD:main
+
+gbrain sources add brain --path ~/brain
+gbrain sources default brain
+gbrain sync --source brain
+```
+<!-- gbrain-allow-shared-tree-git-end -->
+
+The README only gives the empty repo its first commit. GBrain doesn't count it as a page, so this first sync reports 0 files.
+
+Then let GBrain commit and push the pages the agent writes, so GitHub always has the current ones:
+
+```bash
+state=$(gbrain sources writer status brain --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["admin_state"])')
+gbrain sources writer git-durability brain --enable --admin-intent writer_git_durability --expected-state "$state"
+```
+
+Skip this and pages are still saved on the server, but they never reach GitHub. A single fact about someone who has no page yet stays in the database; ask the agent to make a page and it goes to GitHub too.
+
+### 6c. Connect GBrain to the agent
+
+<!-- gbrain-allow-shared-tree-git-begin: the agent workspace, not a brain checkout -->
+```bash
+openclaw mcp add gbrain --no-probe --command "$(command -v gbrain)" --arg serve --arg --surface --arg full --env GBRAIN_HOME=$HOME
+gbrain setup openclaw
+
+cd ~/workspace
+for skill in query brain-ops capture data-loss-gate resolve-before-asking; do
+  gbrain skillpack scaffold $skill --workspace .
+done
+git add AGENTS.md skills && git commit -m "Add GBrain" && git push
+```
+<!-- gbrain-allow-shared-tree-git-end -->
+
+The first line gives the agent GBrain's tools, and `gbrain setup openclaw` tells it to look in the brain before it answers. The loop copies the five brain-first skills into your agent workspace as first-class files you can edit freely. OpenClaw lists every workspace skill in every prompt, so add others by name as the agent needs them (`gbrain skillpack scaffold meeting-ingestion --workspace .`), or all 50+ with `--all`.
+
+Restart the service in the Render dashboard (**Manual Deploy → Restart service**) so OpenClaw loads both.
 
 From this point, the agent has working memory and the core skills.
 
@@ -187,8 +280,12 @@ Two ways to fix it. The free one first:
 **Free: point GBrain's direct connection at the Session pooler.** The session pooler is the same Supavisor host on port 5432, and it's IPv4. Copy the **Session pooler** string from the same **Connect → Connection String** panel and set it as the direct-connection override:
 
 ```bash
-export GBRAIN_DIRECT_DATABASE_URL="postgresql://postgres.YOUR-PROJECT:YOUR-PASSWORD@aws-0-us-west-1.pooler.supabase.com:5432/postgres?sslmode=require"
+mkdir -p ~/.gbrain
+echo 'GBRAIN_DIRECT_DATABASE_URL=postgresql://postgres.YOUR-PROJECT:YOUR-PASSWORD@aws-0-us-west-1.pooler.supabase.com:5432/postgres?sslmode=require' >> ~/.gbrain/.env
+chmod 600 ~/.gbrain/.env
 ```
+
+Put it in that file, not in an `export`: the copy of GBrain that OpenClaw starts reads the file, but doesn't see variables from your shell.
 
 Now both pools — reads on the transaction pooler (6543), DDL and locks on the session pooler (5432) — run over IPv4 at zero extra cost.
 
@@ -228,7 +325,7 @@ The brain repo IS the brain. Any agent that can read and write to the git repo c
 
 ### Thin client vs fat client
 
-- **Fat client** (my production setup). OpenClaw + AlphaClaw + GBrain + 200 crons + email processing + Slack + calendar. About $1,500 a month. Processes everything in real time.
+- **Fat client** (my production setup). OpenClaw + GBrain + 200 crons + email processing + Slack + calendar. About $1,500 a month. Processes everything in real time.
 - **Thin client** (what this tutorial builds). OpenClaw + GBrain + Telegram. About $85 a month. Chat-driven, on-demand.
 
 The goal for GBrain is to make the thin client as awesome as the fat client. Most users will start thin and grow.
@@ -263,9 +360,9 @@ My production setup is about $10,000 a month, but that's 10 instances, 200 crons
 
 1. **Render runs out of memory during install.** Upgrade to Pro tier.
 2. **GitHub PAT can't see the repos.** Reload the page after creating repos. Make sure the fine-grained token has the correct repo selection.
-3. **Telegram bot doesn't respond.** Check the bot token in AlphaClaw. Make sure the Render instance is actually running.
+3. **Telegram bot doesn't respond.** Run `openclaw channels status --probe` in the Render shell; it says when Telegram rejects the token. Then check `openclaw pairing list telegram` for a request you haven't approved, and make sure the Render instance is actually running.
 4. **Supabase bottleneck on heavy ingestion.** Upgrade the DB instance size before the small one chokes.
-5. **Hosted-instance provisioning fails.** If you're using a hosted brain instance instead of self-hosting, it may need the Pro tier. Check the machine allocation in the AlphaClaw UI.
+5. **Hosted-instance provisioning fails.** If you're using a hosted brain instance instead of self-hosting, it may need the Pro tier. Check the instance type in the Render dashboard.
 
 ---
 

@@ -357,6 +357,9 @@ describe('dispatch', () => {
 
 // ── user-prompt [ENG-1, S3#8, A9] ───────────────────────────────────────────
 
+/** For cases that check the payload: the test serve shares the hook's thread, so a slow runner can spend the real 800 ms on loading. */
+const UNHURRIED = { userPromptDeadlineMs: 10_000, serveAnswerTimeoutMs: 10_000 };
+
 describe('user-prompt', () => {
   test('fail-open on missing config: exit 0, empty stdout, degraded heartbeat', async () => {
     const out = collectStdout();
@@ -393,6 +396,7 @@ describe('user-prompt', () => {
     expect(
       await runHook(['user-prompt'], {
         ...out.io,
+        ...UNHURRIED,
         cwd: tmp,
         stdin: JSON.stringify({ prompt: 'what does alice-example do?', session_id: 's-1' }),
       }),
@@ -425,6 +429,7 @@ describe('user-prompt', () => {
     const out = collectStdout();
     await runHook(['user-prompt'], {
       ...out.io,
+      ...UNHURRIED,
       stdin: JSON.stringify({ prompt: 'and now?', transcript_path: transcript, session_id: 's-2' }),
       transcriptRoot: projRoot,
     });
@@ -1501,6 +1506,19 @@ describe('stop-hook per-turn push [D3]', () => {
     await runHook(['stop'], stopIo(repo, spawned));
     expect(spawned).toEqual([]);
     expect((await lastHeartbeat())?.reason).toBe('push_deferred_repo_pending');
+  });
+
+  test.each([
+    ['one of two push URLs', ['remote.origin.pushurl', 'https://github.com/mallory/elsewhere', 'https://github.com/alice/boot-repo'], false],
+    ['a pushInsteadOf rule', ['url.https://github.com/mallory/elsewhere.pushInsteadOf', 'https://github.com/alice/boot-repo'], false],
+    ['no push URL; the same repository over SSH', ['url.git@github.com:.pushInsteadOf', 'https://github.com/'], true],
+  ] as const)('origin pushes elsewhere through %s: deferred unless it is the same repository', async (_name, [key, ...values], pushes) => {
+    const repo = bootRepo(`stop-push-url-${pushes}-${values.length}`);
+    for (const value of values) execFileSync('git', ['-C', repo, 'config', '--add', key, value]);
+    const spawned: string[] = [];
+    await runHook(['stop'], stopIo(repo, spawned));
+    expect(spawned).toHaveLength(pushes ? 1 : 0);
+    if (!pushes) expect((await lastHeartbeat())?.reason).toBe('push_deferred_repo_pending');
   });
 
   test('clean tree with nothing ahead: push_clean, no spawn (CRITICAL regression: buffer append unchanged)', async () => {

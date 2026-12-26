@@ -1,6 +1,7 @@
 /** Timeline members (BrainEngine addTimelineEntry, addTimelineEntriesBatch, getTimeline). */
 import type { TimelineBatchInput } from '../../engine.ts';
 import type { TimelineEntry, TimelineInput, TimelineOpts } from '../../types.ts';
+import { MEETING_SOURCE_PREFIX } from '../../search/meeting-timeline-access.ts';
 import { toTimelineEntry } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
@@ -62,6 +63,9 @@ export const getTimeline: StoreMember<[slug: string, opts?: TimelineOpts], Timel
   const rows: TimelineEntry[] = await storeCall({ member: 'getTimeline', slug }, () => brain.getTimeline(slug, scope));
   if (opts?.excludeDiary && rows.some((r) => (r.source ?? '').toLowerCase().includes('life/diary/') || (r as { event_page_id?: number | null }).event_page_id != null)) {
     refuseMember('getTimeline', 'excludeDiary with diary-referenced or event-linked timeline rows is unmodelled in store');
+  }
+  if (scope.excludePrivate && rows.some((r) => (r.source ?? '').startsWith(MEETING_SOURCE_PREFIX))) {
+    refuseMember('getTimeline', 'excludePrivate with timeline rows copied from a meeting is unmodelled in store');
   }
   return rows.map((row) => toTimelineEntry(row));
 };

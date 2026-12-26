@@ -44,6 +44,8 @@ for (const backend of testBackends()) {
       (await loadOperation(name))!.handler({ engine, config: { engine: engine.kind }, remote, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never, params);
     const codeOf = (e: unknown) => { const x = e as { canonical?: string; code?: string } | null; return x?.canonical ?? x?.code; };
     const confirm = async (id: number | string) => purgeConfirmToken((await engine.executeRaw<{ fact_hash: string }>('SELECT gbrain_fact_fingerprint(fact) AS fact_hash FROM facts WHERE id = $1', [Number(id)]))[0]!);
+    /** What the purge's own preview says to send. */
+    const preview = async (id: number | string) => ({ confirm: await confirm(id), expected_revision: (await op('purge_fact', { id: String(id), dry_run: true }) as { expected_revision: string }).expected_revision });
     const ruleRow = (i: number, fact: string, disposition: string) => ({ id: 950_000 + i, entity_slug: null, fact, kind: 'preference', notability: 'high', confidence: 1, source: 'owner', visibility: 'private',
       context: `rule_meta:${JSON.stringify({ v: 1, scope: { audience_scope: 'owner_direct', action_class: 'send' }, disposition })}`, valid_from: new Date('2026-12-01T00:00:00Z'), valid_until: null, expired_at: null,
       superseded_by: null, source_session: null, source_markdown_slug: null, row_num: null, created_at: new Date('2026-12-01T00:00:00Z'), trust_tier: 'user_confirmed' });
@@ -101,7 +103,7 @@ for (const backend of testBackends()) {
     }
 
     test('an agent gets the owner answer', async () => {
-      for (const [name, params] of [['forget', { id: String(factId) }], ['forget_fact', { id: factId }], ['purge_fact', { id: factId, confirm: await confirm(factId) }], ['correct', { rule: 'Send it on Thursdays.', fact_id: String(factId) }]] as const) {
+      for (const [name, params] of [['forget', { id: String(factId) }], ['forget_fact', { id: factId }], ['purge_fact', { id: factId, ...await preview(factId) }], ['correct', { rule: 'Send it on Thursdays.', fact_id: String(factId) }]] as const) {
         const error = await asAgent(() => op(name, params)).then(() => null, e => e);
         expect(codeOf(error)).toBe('policy_confirm_required');
         const shown = JSON.stringify([error.message, error.suggestion, error.fix, error.detail]);
@@ -116,7 +118,7 @@ for (const backend of testBackends()) {
       const claim = (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE id = $1', [factId]))[0]!.fact;
       const [twin] = await engine.executeRaw<{ id: number | string }>("INSERT INTO facts (source_id, fact, kind, visibility, source) VALUES ('default', $1, 'fact', 'private', 'agent') RETURNING id", [`  ${claim} `]);
       const id = String(twin!.id);
-      for (const [name, params] of [['forget', { id }], ['purge_fact', { id, confirm: await confirm(id), request_id: crypto.randomUUID() }], ['correct', { rule: 'Send it on Thursdays.', fact_id: id }]] as const) {
+      for (const [name, params] of [['forget', { id }], ['purge_fact', { id, ...await preview(id), request_id: crypto.randomUUID() }], ['correct', { rule: 'Send it on Thursdays.', fact_id: id }]] as const) {
         expect(codeOf(await asAgent(() => op(name, params)).then(() => null, e => e))).toBe('policy_confirm_required');
         const delegated = await withDelegatedAgentMarker('CLAUDECODE', () => op(name, params).then(() => null, e => e));
         expect(delegated?.reason).toBe('agent_marker');
@@ -134,7 +136,7 @@ for (const backend of testBackends()) {
         const [saved] = await engine.executeRaw<{ id: number | string }>("INSERT INTO facts (source_id, fact, kind, visibility, source, context) VALUES ('default', $1, 'preference', 'private', 'owner', $2) RETURNING id",
           [`The harbor ${name} recap may go out unread.`, ruleRow(0, '', 'allow').context]);
         const id = Number(saved!.id);
-        await op(name, { id: String(id), ...(name === 'purge_fact' ? { confirm: await confirm(id), request_id: crypto.randomUUID() } : {}) });
+        await op(name, { id: String(id), ...(name === 'purge_fact' ? { ...await preview(id), request_id: crypto.randomUUID() } : {}) });
         expect(await engine.executeRaw('SELECT 1 FROM facts WHERE id = $1 AND expired_at IS NULL', [id])).toEqual([]);
         expect((await at.heldSavedRules(engine)).map(r => r.item.fact_id)).toEqual([factId]);
         expect((await previewPreTool(engine, other)).answer.decision).toBe('none');
@@ -154,7 +156,7 @@ for (const backend of testBackends()) {
         executeRaw: async (sql: string, params?: unknown[]) => { const rows = await engine.executeRaw(sql, params); checked ||= sql.includes('f.id = ANY($2::bigint[]) OR'); return rows; },
         transaction: async (fn: never) => { if (checked) saved ??= (await save()).fact_id!; return engine.transaction(fn); },
       }) as BrainEngine;
-      const purge = (await loadOperation('purge_fact'))!.handler({ engine: late, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never, { id, confirm: await confirm(id), request_id: crypto.randomUUID() });
+      const purge = (await loadOperation('purge_fact'))!.handler({ engine: late, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never, { id, ...await preview(id), request_id: crypto.randomUUID() });
       expect(await purge.then(() => null, (e: unknown) => e)).toMatchObject({ code: 'policy_confirm_required', reason: 'declined' });
       expect(saved).not.toBeNull();
       await expect(engine.transaction(tx => prepared.validate!(tx))).rejects.toMatchObject({ code: 'policy_confirm_required' });

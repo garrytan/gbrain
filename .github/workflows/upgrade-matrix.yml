@@ -87,9 +87,7 @@ concurrency:
 jobs:
   plan:
     name: plan (resolve candidate and from-versions)
-    # On the nightly schedule this job picks the commit that the issue job runs with write access, so it stays on GitHub.
-    # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
-    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -159,8 +157,7 @@ jobs:
   cell:
     name: cell (${{ matrix.from }} ${{ matrix.engine }} ${{ matrix.keys }} ${{ matrix.brain }})
     needs: plan
-    # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
-    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
       contents: read

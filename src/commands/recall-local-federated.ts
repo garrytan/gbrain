@@ -78,7 +78,7 @@ export function mergeNewestFacts(
 }
 
 export interface RecallLocalHelpers {
-  entityFactSlugs: (engine: BrainEngine, sourceId: string, slug: string) => Promise<string[]>;
+  entityFactSlugs: (engine: BrainEngine, sourceId: string, slug: string, named: string) => Promise<string[]>;
   entityTextFallbackApplies: (flags: ParsedFlags, matched: number) => boolean;
   noteEntityTextFallback: (entity: string, matched: number) => void;
   splitMayMatch: (engine: BrainEngine, sourceId: string, names: string[]) => Promise<boolean>;
@@ -110,7 +110,7 @@ export async function listRowsLocalFederated(
   if (flags.entity) {
     const perSource = await Promise.all(sourceIds.map(async src => {
       const slug = (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!;
-      const slugs = await helpers.entityFactSlugs(engine, src, slug);
+      const slugs = await helpers.entityFactSlugs(engine, src, slug, flags.entity!);
       const lists = await Promise.all(slugs.map(entitySlug => resolvedSince
         ? engine.listFactsSince(src, resolvedSince, {
             eventTime: windowEventTime,
@@ -244,7 +244,7 @@ export async function fetchCursorPageFederated(
   }
   const perSource = await Promise.all(sourceIds.map(async src => {
     const slug = (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!;
-    const slugs = await helpers.entityFactSlugs(engine, src, slug);
+    const slugs = await helpers.entityFactSlugs(engine, src, slug, flags.entity!);
     const rows = (await Promise.all(slugs.map(entitySlug => page(src, { entitySlug })))).flat();
     return { slug, rows };
   }));

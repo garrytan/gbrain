@@ -15,13 +15,14 @@ import type { OperationContext } from '../ops/contract.ts';
 import { callerAccessRecord, currentCallerAccess, currentOwnerOnlyForm, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, namesReadersSql, originAllowedSql, ownerReadPolicyFragment, pageReadsToReadersOfSql, privacyPartSql, privateEntityFilterForCaller, privateFactSources, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { validQualifiedRuleId } from './folder-rules.ts';
+import { notMadeFromClosedSourceSql } from './closed-lineage.ts';
 import { ownerOnlyFactSql, ownerOnlyPageSql } from './owner-only.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
-import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
-import { ACCESS_TABLES_READABLE_SQL, factDerivationInputGuardSql, factDerivationInputPageMatchSql, factDerivationInputPagesExistSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factRenamedOriginPageArmsSql, ORIGIN_AUX_TABLES_READABLE_SQL, pagePolicyColsSql, PAGES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
+import { nameKeyPagesSql } from '../entities/basename-dirs.ts';
+import { ACCESS_TABLES_READABLE_SQL, factDerivationInputGuardSql, factDerivationInputPageMatchSql, factDerivationInputPagesExistSql, factKeyRuledSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factRenamedOriginPageArmsSql, ORIGIN_AUX_TABLES_READABLE_SQL, pagePolicyColsSql, PAGES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
 import { ownedMemoryPageRowSql, unbackedEntitySql, withdrawalCoversRowSql, withdrawalReachedRowSql } from '../facts/withdrawal-schema.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX, normalizeReaders, SCOPE_PAGE_SLUG } from './principals.ts';
@@ -228,6 +229,23 @@ export function factVisibilitySql(alias: string, visibility: readonly string[]):
 }
 
 /**
+ * #13172: a condition on the fact's own columns that every fact factVisibilitySql admits meets (memberFactAdmitSql admits
+ * only the member's own page, grantedPrivateFactSql only the granted sources). A read that orders before it applies the
+ * read policy narrows by this first, so facts the caller can never read are not walked. It admits more than the policy
+ * does: factVisibilitySql still has to follow it.
+ */
+export function factVisibilityCandidateSql(alias: string, visibility: readonly string[]): string {
+  if (visibility.includes('private')) return factVisibilitySql(alias, visibility);
+  const member = callerMember(), sources = privateFactSources();
+  const widened = [
+    ...(member ? [`(${alias}.visibility = 'private' AND ${alias}.source_markdown_slug = '${memberPageSlug(member)}')`] : []),
+    ...(sources.length ? [`(${alias}.visibility = 'private' AND ${alias}.source_id IN (${sources.map(s => `'${s}'`).join(', ')}))`] : []),
+  ];
+  const listed = visibility.includes('world') ? `${alias}.visibility = 'world'` : 'FALSE';
+  return widened.length ? `(${[listed, ...widened].join(' OR ')})` : listed;
+}
+
+/**
  * Facts on any owned memory page (a member page or a scope page), as SQL: writers that dedup, supersede or contest never
  * cross from one such page to another or to an ordinary page.
  */
@@ -337,11 +355,11 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
     ? ` AND (${prospective ? `${t}.id = -1 OR ` : ''}(${privacyPartSql(t)} AND ${originAllowedSql(t)}))`
     : '';
   const pageOk = (p: string) => pageReadsToReadersOfSql(p, t, false, prospective, skipOwnerOnly);
-  const keyedSlugs = `ARRAY[${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${f}.entity_slug`).join(', ')}]`;
+  const keyedSlugs = nameKeyPagesSql(`${f}.entity_slug`);
   const entityWithinTarget = opts?.requireEntityWithinTarget === true
     ? ` AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ${f}.entity_slug AND NOT ${pageOk('ep')})`
       + ` AND CASE WHEN strpos(${f}.entity_slug, '/') = 0 THEN NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ANY(${keyedSlugs}) AND NOT ${pageOk('ep')}) ELSE TRUE END`
-      + ` AND (${f}.entity_slug IS NULL OR EXISTS (SELECT 1 FROM pages ep_live WHERE ep_live.source_id = ${f}.source_id AND ep_live.slug = ${f}.entity_slug) OR NOT ((starts_with(${f}.entity_slug, '${MEMBER_PAGE_PREFIX}') AND ${t}.slug IS DISTINCT FROM ${f}.entity_slug) OR (EXISTS (SELECT 1 FROM access_rules LIMIT 1) AND NOT COALESCE(gbrain_access_folder_rules(${f}.source_id, ${f}.entity_slug) <@ COALESCE(${t}.folder_rule_ids, ARRAY[]::text[]), true)) OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${f}.source_id, ${f}.entity_slug))))`
+      + ` AND (${f}.entity_slug IS NULL OR EXISTS (SELECT 1 FROM pages ep_live WHERE ep_live.source_id = ${f}.source_id AND ep_live.slug = ${f}.entity_slug) OR NOT ((starts_with(${f}.entity_slug, '${MEMBER_PAGE_PREFIX}') AND ${t}.slug IS DISTINCT FROM ${f}.entity_slug) OR ((EXISTS (SELECT 1 FROM access_rules LIMIT 1) OR EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1)) AND (${factKeyRuledSql(f, `COALESCE(${t}.folder_rule_ids, ARRAY[]::text[])`)}))))`
     : '';
   const originSlugA = prospective ? `${f}.source_markdown_slug` : `CASE WHEN ${f}.source_markdown_slug IS DISTINCT FROM ${t}.slug THEN ${f}.source_markdown_slug END`;
   const originSlugB = prospective ? prov : `CASE WHEN ${prov} IS DISTINCT FROM ${t}.slug THEN ${prov} END`;
@@ -364,7 +382,7 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
 
 /** Whether `f.entity_slug` (and any bare name-key page under NAME_KEY_PAGE_DIRS) passes `pagePred`. */
 export function memberEntityAllowedSql(f: string, pagePred: (alias: string) => string): string {
-  const keyedSlugs = `ARRAY[${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${f}.entity_slug`).join(', ')}]`;
+  const keyedSlugs = nameKeyPagesSql(`${f}.entity_slug`);
   return `(${PAGES_READABLE_SQL} AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ${f}.entity_slug AND NOT ${pagePred('ep')}) AND CASE WHEN strpos(${f}.entity_slug, '/') = 0 THEN NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ANY(${keyedSlugs}) AND NOT ${pagePred('ep')}) ELSE TRUE END)`;
 }
 
@@ -400,7 +418,7 @@ export function factOriginAllowedOnSlugSql(
  */
 /** SQL conjunct blocking a held fact whose entity sits under an unsatisfied folder rule or pending prefix. */
 export function heldEntityRuledSql(f: string, satisfiedArraySql: string): string {
-  return ` AND NOT (${f}.entity_slug IS NOT NULL AND COALESCE(${holdingSlugSql(`${f}.source_markdown_slug`)}, false) AND (NOT COALESCE(gbrain_access_folder_rules(${f}.source_id, ${f}.entity_slug) <@ ${satisfiedArraySql}, true) OR gbrain_access_pending_covers(${f}.source_id, ${f}.entity_slug)))`;
+  return ` AND NOT (${f}.entity_slug IS NOT NULL AND COALESCE(${holdingSlugSql(`${f}.source_markdown_slug`)}, false) AND (${factKeyRuledSql(f, satisfiedArraySql)}))`;
 }
 
 export function memberWithdrawalReadableSql(
@@ -413,7 +431,7 @@ export function memberWithdrawalReadableSql(
   const satisfied = q.satisfied.length && q.satisfied.every(validQualifiedRuleId) ? [...new Set(q.satisfied)].sort() : [];
   const satisfiedArraySql = satisfied.length ? `ARRAY[${satisfied.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]';
   const ownMemberSlug = typeof q.page === 'string' && q.page.startsWith(MEMBER_PAGE_PREFIX) && ACCESS_ID_RE.test(q.page.slice(MEMBER_PAGE_PREFIX.length)) ? q.page : null;
-  const ownerOnly = q.owner ? '' : ` AND NOT ${ownerOnlyFactSql(f, currentOwnerOnlyForm())}`;
+  const ownerOnly = `${q.owner ? '' : ` AND NOT ${ownerOnlyFactSql(f, currentOwnerOnlyForm())}`}${notMadeFromClosedSourceSql(callerAccessRecord(), 'facts', f)}`;
   const entityOk = `(${memberEntityAllowedSql(f, memberReads)}${heldEntityRuledSql(f, satisfiedArraySql)})`;
   const ownPageOk = `(${f}.source_markdown_slug = ${pageParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${pageParamSql} AND own_p.deleted_at IS NULL AND ${memberReads('own_p')} AND ${factOriginAllowedOnTargetSql(f, 'own_p', { skipOwnerOnly: q.owner })}) AND ${entityOk}${ownerOnly})`;
   const offPageOk = `(${f}.source_markdown_slug IS DISTINCT FROM ${pageParamSql} AND ${q.owner ? 'TRUE' : `${f}.visibility = 'world'`} AND ${factProvenancePagesAllowedSql(f, memberReads('pp'))}${factProvenanceOriginRuledSql(f, { satisfiedArraySql, ownMemberSlug, lineage: true })} AND ${entityOk}${ownerOnly})`;
@@ -497,7 +515,7 @@ export function remoteEntityFloorSql(factAlias: string, perCandidate = true): st
       }, () => readPolicyFragment('entity_pp', [], true))
     : readPolicyFragment('entity_pp', [], true);
   const held = `CASE WHEN ${factAlias}.entity_slug IS NOT NULL AND ${holdingSlugSql(`${factAlias}.source_markdown_slug`)} THEN ${factAlias}.source_markdown_slug END`;
-  const keyedSlugs = `ARRAY[${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${factAlias}.entity_slug`).join(', ')}]`;
+  const keyedSlugs = nameKeyPagesSql(`${factAlias}.entity_slug`);
   const off = perCandidate ? ' OFFSET 0' : '';
   const keyed = `CASE WHEN strpos(${factAlias}.entity_slug, '/') = 0 THEN NOT EXISTS (SELECT 1 FROM pages entity_pp WHERE entity_pp.source_id = ${factAlias}.source_id AND entity_pp.slug = ANY(${keyedSlugs}) AND NOT ${entityPolicy}${off}) ELSE TRUE END`;
   const heldRuled = heldEntityRuledSql(factAlias, 'ARRAY[]::text[]');

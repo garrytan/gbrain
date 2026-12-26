@@ -23,6 +23,7 @@ import {
   type ScaffoldVars,
 } from './templates.ts';
 import { findResolverFile, RESOLVER_FILENAMES_LABEL } from '../resolver-filenames.ts';
+import { openUserFile } from '../user-file.ts';
 
 export interface ScaffoldPlan {
   files: Array<{ path: string; kind: 'new' | 'overwrite' | 'append'; content: string }>;
@@ -160,13 +161,7 @@ function detectExistingResolverRow(resolverFile: string, name: string): boolean 
 function buildResolverAppend(resolverFile: string, vars: ScaffoldVars): string {
   // Append under a `## Uncategorized` section. If the section already
   // exists, just add the row; otherwise create the section.
-  let content: string;
-  try {
-    content = readFileSync(resolverFile, 'utf-8');
-  } catch {
-    content = '';
-  }
-
+  const content = openUserFile(resolverFile).text;
   const row = resolverRow(vars);
   const hasUncategorized = /^## Uncategorized\s*$/m.test(content);
   if (hasUncategorized) {
@@ -187,13 +182,11 @@ function buildResolverAppend(resolverFile: string, vars: ScaffoldVars): string {
  * and just render the plan.
  */
 export function applyScaffold(plan: Omit<ScaffoldPlan, 'skipped'>): void {
+  const resolver = plan.resolverFile && plan.resolverAppend !== null ? openUserFile(plan.resolverFile) : null;
   writeScaffoldFiles(plan);
-  if (plan.resolverFile && plan.resolverAppend !== null) {
-    const current = existsSync(plan.resolverFile)
-      ? readFileSync(plan.resolverFile, 'utf-8')
-      : '';
-    assertLegacySkillFilesystemWrite(plan.resolverFile);
-    writeFileSync(plan.resolverFile, current + plan.resolverAppend);
+  if (resolver) {
+    assertLegacySkillFilesystemWrite(plan.resolverFile!);
+    resolver.write(resolver.text + plan.resolverAppend);
   }
 }
 
@@ -230,12 +223,12 @@ export async function applyScaffoldLocked(plan: Omit<ScaffoldPlan, 'skipped'>, s
   }
   const lock = await acquireFileLock(workspaceLockPath(skillsDir), { code: 'skillpack_workspace_locked' });
   try {
+    const resolver = openUserFile(plan.resolverFile);
     writeScaffoldFiles(plan);
     if (detectExistingResolverRow(plan.resolverFile, vars.name)) return false;
     const append = buildResolverAppend(plan.resolverFile, vars);
-    const current = existsSync(plan.resolverFile) ? readFileSync(plan.resolverFile, 'utf-8') : '';
     assertLegacySkillFilesystemWrite(plan.resolverFile);
-    writeFileSync(plan.resolverFile, current + append);
+    resolver.write(resolver.text + append);
     return true;
   } finally {
     lock.release();

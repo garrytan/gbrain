@@ -243,6 +243,26 @@ for (const backend of testBackends()) test(`[${backend}] managed approval surviv
   } });
 }, 120_000);
 
+for (const backend of testBackends()) test(`[${backend}] a private email in a private source is stamped in its committed file too`, async () => {
+  const sourceId = 'default', slug = 'emails/private-example', rel = slug + '.md';
+  const bytes = renderThreadPage({ threadId: 'private-example', account, messages: [msg('Alice Example <alice@example.com>', ['SENT'])] })!.markdown.replace('---\n', '---\nvisibility: private\n');
+  await managedBrain(async ({ engine, ctx, root }) => {
+    const { previewIdentityBackfill: preview, applyIdentityBackfill: apply } = await backfill();
+    const live = await preview(engine, { sourceId, slugs: [slug] });
+    expect(live.items).toMatchObject([{ slug, file_mode: 'managed' }]);
+    expect(await apply(engine, ctx.config, { sourceId, slugs: [slug], expect: live.preview_hash })).toMatchObject({ applied: 1 });
+    const file = readFileSync(join(root, rel), 'utf8');
+    expect(file).toMatch(/^speaker_owner: /m);
+    expect(file.replace(/^speaker_owner: .*\n/m, '')).toBe(bytes);
+  }, { databaseUrl: backend === 'postgres' ? process.env.DATABASE_URL : undefined, setup: async ({ engine, root }) => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.executeRaw("UPDATE sources SET config=$1::text::jsonb WHERE id='default'", [JSON.stringify({ kind: 'google', g_account: account, private_to: 'owner' })]);
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), bytes);
+    await importFromContent(engine, slug, bytes, { sourceId, sourcePath: rel, noEmbed: true, content_author: 'connector:google' });
+  } });
+}, 120_000);
+
 for (const backend of testBackends()) describe(`[${backend}] connector files during identity backfill`, () => {
   let engine: BrainEngine;
   let close: () => Promise<void>;

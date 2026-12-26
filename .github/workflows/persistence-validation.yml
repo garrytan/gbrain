@@ -368,6 +368,7 @@ jobs:
           GBRAIN_ARM_DATABASE_URLS: >-
             postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
             postgres://gbrain_test:gbrain_test@127.0.0.1:5433/gbrain_test
+          GBRAIN_ARM_OWN_DATABASES: '1'
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: pg-arms-bun-${{ matrix.bun }}

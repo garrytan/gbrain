@@ -34,7 +34,8 @@ import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, resolveMcpInstruct
 import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, ledgerRecovery, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
 import { BRIDGE_STDIO_CLIENT_NAME, COMPACT_CATALOG_CAP } from './result-rows.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
-import { allowedOpNames, clampSurface, CORE_OPS, createStdioSurfaceState, filterOpsForSurface, isToolPackName, packOps, readForceSurfaceEnv, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, TOOL_PACK_NAMES, type McpSurface } from './surface.ts';
+import { allowedOpNames, clampSurface, CORE_OPS, createStdioSurfaceState, filterOpsForSurface, isToolPackName, LOAD_BY_NAME_NOTE, packOps, readForceSurfaceEnv, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, TOOL_PACK_NAMES, type McpSurface } from './surface.ts';
+import { BRIDGE_UNLISTED_LINE, createUnlistedToolNotice } from './unlisted-tools.ts';
 import { stripUrlSecrets } from '../core/url-redact.ts';
 
 /** The client name the host sees. Not the thin client's, so the host serves the lean rows and windowed pages any remote agent gets. */
@@ -106,6 +107,7 @@ interface BridgePackDeps {
   cfg: GBrainConfig;
   session: BridgeSurfaceState;
   listing: ReturnType<typeof stdioToolListing>;
+  advertise: McpSurface | null;
   render: RenderContext;
   timeoutMs: number;
   byName: Map<string, OperationMeta>;
@@ -233,7 +235,7 @@ async function runBridgeWidenSession(
   signal: AbortSignal | undefined,
   deps: BridgePackDeps,
 ): Promise<CallToolResult> {
-  const { cfg, session, render, timeoutMs, list, callableTools, relay } = deps;
+  const { cfg, session, advertise, render, timeoutMs, list, callableTools, relay } = deps;
   const norm = normalizeBridgeRequestToolsArgs(args);
   const requested = norm.surface;
   if (requested !== 'verbs' && requested !== 'starter' && requested !== 'full') {
@@ -250,16 +252,17 @@ async function runBridgeWidenSession(
   }
   const persistent = `For a lasting change, set GBRAIN_SURFACE=${requested} in the env of this harness's MCP server entry for gbrain (or edit its --surface) and start a new session.`;
   session.widenAllowed = await sessionWidenAllowed(null, cfg);
-  if (!session.widenAllowed) {
+  const target = clampSurface(requested);
+  const wider = surfaceWiderThan(target, session.surface);
+  if (wider && !session.widenAllowed) {
     return bridgeRefusal({ code: 'permission_denied', message: 'Session widening is off for this bridge (mcp.allow_session_widen is false), so request_tools cannot add tools to it.',
       why: 'The owner of this machine turned stdio session widening off.', suggestion: persistent,
       fix: { argv: ['gbrain', 'serve', '--surface', requested], consent: [], actor: 'user', requires_exclusive: false, why: `The bridge surface is a start flag of this harness entry. ${persistent}` } }, render) as CallToolResult;
   }
-  const target = clampSurface(requested);
   let change: Record<string, unknown>;
-  if (!surfaceWiderThan(target, session.surface)) {
+  if (!wider) {
     change = { persisted: false, scope: 'session', ...(args.dry_run === true ? { dry_run: true } : {}), surface: session.surface, widened: false,
-      note: target !== requested ? `GBRAIN_MCP_FORCE_SURFACE caps this bridge at '${target}', so this session stays at '${session.surface}'.` : `This session already serves '${session.surface}', which includes everything in '${requested}'.` };
+      note: target !== requested ? `GBRAIN_MCP_FORCE_SURFACE caps this bridge at '${target}', so this session stays at '${session.surface}'.` : `This session already serves '${session.surface}', which includes everything in '${requested}'.${loadsByName(session, advertise) ? ` ${LOAD_BY_NAME_NOTE}` : ''}` };
     if (args.dry_run === true) {
       return { content: [{ type: 'text', text: JSON.stringify({ ...change, ...(norm.pack !== undefined ? { pack: norm.pack } : {}) }, null, 2) }] };
     }
@@ -312,6 +315,7 @@ function rewriteBridgeCatalogBody(
   allowedOps: ReadonlySet<string> | null | undefined,
   widenHint: boolean,
   localAreaFilter?: LocalAreaFilter,
+  loadsByName = false,
 ): void {
   if (!Array.isArray(body.catalog)) return;
   const hostHasAreaDetail = typeof body.note === 'string' && body.note.includes('{area:');
@@ -325,7 +329,9 @@ function rewriteBridgeCatalogBody(
     const packPrefix = widenHint && visiblePackNames.length > 0
       ? `{pack: ${visiblePackNames.map(n => `"${n}"`).join('|')}} to load an opt-in pack, `
       : '';
-    return widenHint
+    return loadsByName
+      ? `Call request_tools ${packPrefix}{tools: ["name", ...]} for full schemas${summaryHint}. {tools} also adds those tools to your tool list.`
+      : widenHint
       ? `Call request_tools ${packPrefix}{tools: ["name", ...]} for full schemas${summaryHint}, or {surface: "starter"|"full"} to add those tools to this session (nothing is written).`
       : `Call request_tools {tools: ["name", ...]} for full schemas${summaryHint}.`;
   };
@@ -391,6 +397,11 @@ function rewriteBridgeCatalogBody(
     return;
   }
   out.note = catalogNote;
+}
+
+/** The session started on full with a narrower listing, so only request_tools {tools} adds a tool to the client's list. */
+function loadsByName(session: Pick<BridgeSurfaceState, 'surface' | 'registered'>, advertised: McpSurface | null): boolean {
+  return advertised !== null && session.surface === 'full' && session.registered === 'full' && surfaceWiderThan('full', advertised);
 }
 
 /** Effective catalog ceiling for a bridge session, matching local stdio's clampSurface('full') bound. */
@@ -521,6 +532,15 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     isCallable: (n) => hostNames.has(n) && (!session.allowedOps || session.allowedOps.has(n)),
     preapproved: () => false,
   };
+  const withUnlistedNotice = createUnlistedToolNotice(new Set(byName.keys()), async () => {
+    const out = new Set<string>();
+    if (!render.isCallable('request_tools')) return out;
+    for (const name of hostNames) {
+      const op = byName.get(name);
+      if (op && !op.localOnly && !op.cliOnly && render.isCallable(name) && !await listing.isListed(op)) out.add(name);
+    }
+    return out;
+  });
   const errCtx: BridgeErrorContext = { render, mcpUrl, clientId: remote?.oauth_client_id, timeoutMs };
 
   log(`${BRIDGE_LOG_PREFIX} relaying stdio to ${endpointLabel(mcpUrl)} surface=${session.surface} (source: ${SURFACE_SOURCE_LABEL[resolved.source]})${advertise ? ` advertise=${advertise}` : ''}`);
@@ -572,7 +592,9 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     const relay = `This MCP server is a gbrain stdio bridge: it relays every call to the remote brain at ${endpointLabel(mcpUrl)}, which decides what each call may read or write.`;
     try {
       const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS, timeoutMs: Math.min(timeoutMs, 15_000) });
-      return `${defs.instructions ?? resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
+      const callable = callableTools(defs).map(t => t.name);
+      const unlisted = advertise && listingNarrowed() && callable.includes('request_tools') && (await listing.listed(callable.map(n => byName.get(n)!))).length < callable.length;
+      return `${unlisted ? `${BRIDGE_UNLISTED_LINE}\n\n` : ''}${defs.instructions ?? resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
     } catch {
       return `${resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
     }
@@ -597,7 +619,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     }
   }));
 
-  const bridgeDeps = (): BridgePackDeps => ({ cfg, session, listing, render, timeoutMs, byName, list, revealedDefs, callableTools, relay });
+  const bridgeDeps = (): BridgePackDeps => ({ cfg, session, listing, advertise, render, timeoutMs, byName, list, revealedDefs, callableTools, relay });
   const widenSession = (args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined) =>
     runBridgeWidenSession(args, meta, signal, bridgeDeps());
   const enableBridgePack = (args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined) =>
@@ -607,7 +629,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   const sessionRequestTools = (result: CallToolResult, localAreaFilter?: LocalAreaFilter, dryRun = false): CallToolResult => withBody(result, body => {
     const out = { ...body };
     const bounds = bridgeCatalogBounds(session);
-    rewriteBridgeCatalogBody(body, out, bounds.allowedOps, bounds.widenHint, localAreaFilter);
+    rewriteBridgeCatalogBody(body, out, bounds.allowedOps, bounds.widenHint, localAreaFilter, loadsByName(session, advertise));
     const packUnavailable = body.pack !== undefined && body.enabled !== true;
     if (!dryRun && !packUnavailable && Array.isArray(body.tools)) {
       const fresh = (body.tools as Tool[]).filter(t => typeof t?.name === 'string' && isPlainObject(t.inputSchema) && !hostNames.has(t.name) && !revealedDefs.has(t.name));
@@ -631,7 +653,8 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   const relay = async (name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined): Promise<CallToolResult> => {
     const op = byName.get(name);
     const audience = meta?.on_behalf_of !== undefined;
-    const baseArgs = isPersistenceIpcMutation(name) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
+    const mintedId = isPersistenceIpcMutation(name) && args.request_id === undefined && args.dry_run !== true;
+    const baseArgs = mintedId ? { ...args, request_id: randomUUID() } : args;
     const { sent, localAreaFilter } = name === 'request_tools'
       ? prepareNarrowAreaRelay(baseArgs, bridgeCatalogBounds(session).allowedOps)
       : { sent: baseArgs, localAreaFilter: undefined };
@@ -654,6 +677,8 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       if (audience && op && !op.mutating && !result.isError && !Array.isArray((result._meta as { access?: { audience?: unknown } } | undefined)?.access?.audience)) {
         return audienceUnsupported(undefined);
       }
+      // The host saw the id this bridge minted, not one the caller knows to repeat, so the caller is not told to retry.
+      if (mintedId && result.isError) return withBody(result, body => body.code === 'write_pending' && body.retryable === true ? { ...body, retryable: false } : body);
       return name === 'request_tools' && !result.isError ? sessionRequestTools(result, localAreaFilter, args.dry_run === true) : result;
     } catch (error) {
       const trace = writeBridgeTrace(home, error, { stage: 'read_result', tool: name });
@@ -702,7 +727,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
         if (reqNorm.surface !== undefined) return await widenSession(args, meta as Record<string, unknown> | undefined, extra.signal);
         if (reqNorm.pack !== undefined) return await enableBridgePack(args, meta as Record<string, unknown> | undefined, extra.signal);
       }
-      return await relay(name, args, meta as Record<string, unknown> | undefined, extra.signal);
+      return await withUnlistedNotice(name, await relay(name, args, meta as Record<string, unknown> | undefined, extra.signal), () => render);
     } catch (error) {
       if (error instanceof RemoteMcpError) return bridgeCallFailure(error, name, op, errCtx) as CallToolResult;
       const trace = writeBridgeTrace(home, error, { stage: 'call', tool: name });
@@ -755,5 +780,7 @@ function withBody(result: CallToolResult, edit: (body: Record<string, unknown>) 
   let body: unknown;
   try { body = JSON.parse(first.text); } catch { return result; }
   if (!isPlainObject(body)) return result;
-  return { ...result, content: [{ ...first, text: JSON.stringify(edit(body), null, 2) }, ...result.content.slice(1)] };
+  const edited = edit(body);
+  if (edited === body) return result;
+  return { ...result, content: [{ ...first, text: JSON.stringify(edited, null, 2) }, ...result.content.slice(1)] };
 }

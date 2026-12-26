@@ -21,7 +21,7 @@ after; links at the next boundary**:
 
 - `gbrain hook compact` (PreCompact, bootstrap-installed) writes the
   since-last-boundary window to `<corpus>/<session>.seg-<hash24>.txt` INSIDE
-  its 3s deadline — before any IPC. The window is read from the newest 2 MiB
+  its 3s deadline — before any IPC. The window is read from the newest 200 MiB
   of the transcript, and a too-tight deadline degrades to a typed skip
   (`deadline_scan`/`deadline_write` below) rather than an unscanned write —
   in both cases the session-end/sweep lane still covers the text. A hook
@@ -70,8 +70,8 @@ Coverage is decided by **exact-set hashes**, not counts: session-end
 recomputes every boundary window's redacted hash from its own full parse and
 requires each in the per-session ledger (`<session>.ledger.json`). A missed
 compaction, a deadline'd segment write, or an unreadable ledger all fall back
-to the full-transcript write (bounded by the 10 MiB transcript parse budget —
-beyond it only the newest tail is read); fact-level dedup absorbs the
+to the full-transcript write (the file is read in pieces, whatever its size);
+fact-level dedup absorbs the
 overlap. A session where the harness never fires SessionEnd (e.g. `/exit`)
 keeps its banked segments; the post-last-boundary remainder waits for the
 next boundary or a manual `gbrain transcripts ingest`. Degraded
@@ -173,6 +173,13 @@ detector family. Engine read errors abort the run without writing. The
 openclaw target writes the file only — nothing auto-loads
 `.gbrain/compiled-context.md` yet; reference it from a workspace file your
 engine already loads.
+
+With `--include-core` or `--include-rules`, every target writes only to a file
+git leaves alone; otherwise the command exits 2 and leaves the file as it is.
+The files `claude-code`, `openclaw` and `hermes` write in full are added to the
+repository's local `.git/info/exclude` when nothing ignores them yet, and the
+command says so. `codex` never hides your `AGENTS.md` from git: it adds core
+memory only if you ignore that file yourself.
 
 ### Withdrawal and purge tracking
 

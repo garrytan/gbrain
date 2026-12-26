@@ -1,5 +1,5 @@
 /**
- * gbrain telemetry: the person's control over opt-in usage telemetry
+ * gbrain telemetry: the person's control over usage telemetry
  * (docs/guides/telemetry.md). CLI only: no MCP operation reads or changes it.
  *
  *   status (default)            what is on, what is queued, where it goes
@@ -28,12 +28,12 @@ file paths, source names or error messages is ever sent.
   community     the same plus a random install id, so a setup and a later upgrade on
                 one machine can be linked
   forget        delete this install's record on the server and unlink its stored events, then the local install id
-  pulse         the public aggregate of everyone's opt-in data
+  pulse         the public aggregate of everyone's data
   sync          send now instead of waiting for the background send (--force skips
                 the 6-hour window)
   --json        one JSON document on stdout
 
-GBRAIN_TELEMETRY=off in the environment forces telemetry off.
+GBRAIN_TELEMETRY=off or DO_NOT_TRACK=1 in the environment forces telemetry off.
 Search telemetry (gbrain search stats) is a different, local-only log and is never sent.
 `;
 
@@ -45,11 +45,12 @@ function fail(e: ReturnType<typeof opError>, extra?: Record<string, unknown>): v
 
 async function status(json: boolean): Promise<void> {
   const s = telemetryStatus();
-  const tierLine = s.forced_off_by_env ? 'off (GBRAIN_TELEMETRY=off)' : s.tier === 'off' && !s.answered ? 'off (not answered yet)' : s.tier;
+  const tierLine = s.forced_off_by_env ? 'off (GBRAIN_TELEMETRY=off, DO_NOT_TRACK, or CI)' : s.tier === 'off' && !s.answered ? 'off (not answered yet)' : s.default_on ? `${s.tier} (on by default for a new install; no install id)` : s.tier;
   const lines = [
     `Telemetry: ${tierLine}`,
     ...(s.tier === 'community' && s.installation_id ? [`Install id: ${s.installation_id}`] : []),
     ...(s.held_events ? [`Waiting for your answer: ${s.held_events} setup/upgrade event(s), sent only if you choose anonymous or community, deleted on off`] : []),
+    ...(s.default_on && s.last_sent_at === null && s.first_send_after ? [`First send: not before ${s.first_send_after}`] : []),
     `Queued: ${s.queued_events} event(s), ${s.count_days} day(s) of counts`,
     `Last send: ${s.last_sent_at ?? 'never'}${s.last_status !== null ? ` (last try: ${s.last_status})` : ''}`,
     s.endpoint_mismatch
@@ -79,7 +80,7 @@ async function show(json: boolean): Promise<void> {
 
 async function choose(tier: Tier, json: boolean): Promise<void> {
   const s = setTier(tier);
-  const note = forcedOff() ? ' GBRAIN_TELEMETRY=off in this environment still forces it off.' : '';
+  const note = forcedOff() ? ' GBRAIN_TELEMETRY=off or DO_NOT_TRACK in this environment still forces it off.' : '';
   const human = tier === 'off'
     ? `Telemetry is off. The local queue and anything waiting for your answer are deleted, and nothing more is sent.${s.installation_id ? ' To also delete what this install already sent, run gbrain telemetry forget.' : ''}\n`
     : `Telemetry is ${tier}.${note} See exactly what is sent with gbrain telemetry show; stop any time with gbrain telemetry off.\n`;

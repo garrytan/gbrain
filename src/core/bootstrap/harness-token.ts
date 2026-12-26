@@ -9,6 +9,7 @@ import { grantFromTokenRow } from '../grants/model.ts';
 import { assertTokenLimitsReadable, describeTokenLimits, mintLegacyToken, mintReplacementToken, readStoredToken, TokenLimitsUnreadable, uncarriedPrivatePagesNote, type MintedLegacyToken } from '../token-mint.ts';
 import { NAME_THE_SOURCE, NOT_CHANGED, OTHER_LIMITS, REVOKE_EARLIER_TOKEN, type HarnessReceipt, type HarnessTarget } from './format.ts';
 import type { HarnessDeps } from './harness.ts';
+import { LABEL, recordFor } from './harness-apps.ts';
 import { BootstrapError } from './lock.ts';
 
 type Host = HarnessTarget['host'];
@@ -118,14 +119,15 @@ function limitsUnreadable(e: TokenLimitsUnreadable, outcome: string): BootstrapE
  * when nothing says what an app's token may read. An app gets no entry on a first install.
  */
 export async function planTokenCarries(run: {
-  record: HarnessReceipt | null; firstInstall: boolean; hosts: Host[]; explicitSource: boolean; allowedOperations: string[];
+  record: HarnessReceipt | null; firstInstall: boolean; hosts: Host[]; explicitSource: boolean; explicitPolicy: boolean; allowedOperations: string[];
   bearerOf: (host: Host) => Promise<string | null>;
 }, d: Pick<Required<HarnessDeps>, 'checkCarriedTokens' | 'pgliteLiveServe'>): Promise<Map<Host, TokenCarry>> {
   const carries = new Map<Host, TokenCarry>();
   if (run.firstInstall || run.record?.first_install) return carries;
-  const priorSnapshot = await harnessOperationSnapshot(run.record?.skills_policy === 'follow');
-  const policyAdded = run.allowedOperations.filter(op => !priorSnapshot.includes(op)); // #5893: what a skills-policy change adds
   for (const host of run.hosts) {
+    // #5893: what a skills-policy change adds to this app's token. Only --skills changes it: without one, another app's choice doesn't.
+    const before = run.explicitPolicy ? await harnessOperationSnapshot(!!run.record && recordFor(run.record, host).skills_policy === 'follow') : run.allowedOperations;
+    const policyAdded = run.allowedOperations.filter(op => !before.includes(op));
     // An app without its own entry may hold a token of its own; the shared one stands in only when it holds none.
     const own = run.record?.harness_tokens?.[host];
     const entry = own ?? run.record?.token;
@@ -150,6 +152,15 @@ export function mintedTokenNotes(minted: MintedHarnessToken, run: { recovering: 
     ],
     warn: limits ? [limits] : [],
   };
+}
+
+/** What a new token may do. When the record had no entry for the app, also the command that narrows it. */
+export function tokenLimitsLine(minted: MintedHarnessToken, app: Host, record: HarnessReceipt | null): string {
+  const line = `token ${minted.name}: ${minted.limits}`;
+  // A record from before one token per app names one token for all of them.
+  const known = record?.harness_tokens ? record.harness_tokens[app] : record?.targets.some(t => t.host === app && t.kind === 'mcp');
+  if (!record || record.first_install || known) return line;
+  return `${line}. The install record had no entry for ${LABEL[app]}. If it should do less: gbrain auth rescope --id ${minted.id} --sources <id1,id2,...> --scopes <read,write,...> --operations <op1,op2,...>, and gbrain auth set-min-trust ${minted.id} <tier> for its trust floor`;
 }
 
 /** What a run that named its source because the record could not say prints about the earlier token's other limits. */

@@ -129,6 +129,7 @@ export const PHANTOM_PAGE_REF_TABLES: Readonly<Record<string, PhantomPageRefDisp
   slug_aliases: 'migrated',
 
   // Derived / recomputable / bookkeeping tables
+  kept_pages: 'derived', // copies of pages that are already erased; the live page's own rows are what a redirect could lose
   content_chunks: 'derived',
   chunk_fts: 'derived',
   page_versions: 'derived',
@@ -631,7 +632,7 @@ WHERE p.id = $1::int
   AND p.page_readers IS NULL
   AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by', false)
   AND NOT EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
-  AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
+  AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix) AND (apc.detail -> 'purge_replay' IS NULL OR apc.detail - 'purge_replay' <> '{}'::jsonb))
   AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR COALESCE(c.frontmatter->>'visibility', '') = 'private')
   AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'), false)
   AND (
@@ -706,7 +707,7 @@ WHERE p.deleted_at IS NOT NULL
   AND p.page_readers IS NULL
   AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by', false)
   AND NOT EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
-  AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
+  AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix) AND (apc.detail -> 'purge_replay' IS NULL OR apc.detail - 'purge_replay' <> '{}'::jsonb))
   AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR COALESCE(c.frontmatter->>'visibility', '') = 'private')
   AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'), false)
   AND (
@@ -784,7 +785,7 @@ WHERE p.id = ANY($1::int[])
     AND p.page_readers IS NULL
     AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by', false)
     AND NOT EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
-    AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
+    AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix) AND (apc.detail -> 'purge_replay' IS NULL OR apc.detail - 'purge_replay' <> '{}'::jsonb))
     AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR COALESCE(t.frontmatter->>'visibility', '') = 'private')
     AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'), false)
     AND (
@@ -898,7 +899,7 @@ WHERE ${scopeFilter}
   AND p.page_readers IS NULL
   AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by', false)
   AND NOT EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
-  AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
+  AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix) AND (apc.detail -> 'purge_replay' IS NULL OR apc.detail - 'purge_replay' <> '{}'::jsonb))
   AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR COALESCE(c.frontmatter->>'visibility', '') = 'private')
   AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'), false)
   AND strpos(COALESCE(${lead}, ''), ${FACTS_FENCE_BEGIN}) > 0
@@ -1120,12 +1121,22 @@ export async function repointMovedFactDerivationInputs(
  * Repoint legacy pre-fix derivation_inputs edges on a soft-deleted phantom tombstone
  * for facts that were already moved to its live canonical page before this fix shipped.
  * Runs inside the purge transaction BEFORE derived-row walks so neither automatic nor
- * manual --yes purges scrub moved facts from the live canonical page.
+ * manual --yes purges scrub moved facts from the live canonical page. The mark that keeps a
+ * source closed after a restore does not stop it: the edge stays in its source.
+ * Null with `ifPresent`, for a restore of an older schema: nothing there tells whose the facts are.
  */
+export async function repointLegacyPhantomDerivationInputs(exec: Raw, pageId: number): Promise<number>;
+export async function repointLegacyPhantomDerivationInputs(exec: Raw, pageId: number, opts: { ifPresent: true }): Promise<number | null>;
 export async function repointLegacyPhantomDerivationInputs(
   exec: Raw,
   pageId: number,
-): Promise<number> {
+  opts: { ifPresent?: true } = {},
+): Promise<number | null> {
+  if (opts.ifPresent) {
+    const [stub] = await exec.executeRaw<{ known: boolean }>(
+      "SELECT to_regprocedure('gbrain_owner_only_marks_denied(text)') IS NOT NULL AS known FROM pages WHERE id = $1::int AND deleted_at IS NOT NULL", [pageId]);
+    if (!stub?.known) return stub ? null : 0;
+  }
   const rows = await exec.executeRaw<{ canonical_id: number | string; fact_id: number | string }>(
     FIND_LEGACY_PHANTOM_REPOINT_SQL,
     [pageId],

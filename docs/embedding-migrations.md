@@ -29,13 +29,12 @@ An upgrade or health warning never authorizes paid work.
 
 Before applying, verify a [full backup on an isolated restore](#backup-and-isolated-restore),
 coordinate quiescing writers with the owner, and obtain approval for the selected
-brain, target, dimensions, reranker action and a finite nonnegative **total USD
-cap**. Replace `<approved-total-usd>` with the operator's choice, not an amount
-invented by the agent:
+brain, target, dimensions, reranker action and the **worst-case amount** the dry
+run prints. `--yes` authorizes exactly that amount. Add `--max-cost-usd` only when
+the operator chose another total; never invent one:
 
 ```bash
-gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 \
-  --max-cost-usd <approved-total-usd> --yes --json
+gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --yes --json
 gbrain migrate embeddings --status --json
 ```
 

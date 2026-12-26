@@ -28,6 +28,7 @@
  * The concept-input test is rendered either inline or as a call of `gbrain_concept_inputs_private` (migration v311),
  * by the schema version the context carries. The two forms are the same test, so the comparison reads both as one.
  */
+import { notMadeFromClosedSourceSql } from '../../access/closed-lineage.ts';
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
 import { requestSignal } from '../../request-signal.ts';
 import {
@@ -137,6 +138,19 @@ const FACT_FORMS = [
 const PAGE_BASELINES = [privatePagesFilterForCaller, privatePagesFilterFragment] as const;
 
 /**
+ * `sql` without the live tests for text made from a closed source (access/closed-lineage.ts), for a native store: a
+ * restore closes no source there, so they have nothing to find. A copy, and a caller whose record already holds a
+ * closed source, keep them, and the read refuses.
+ */
+async function withoutClosedSourceTests(brain: StoreBrain | null | undefined, sql: string, nativeStore?: boolean): Promise<string> {
+  const access = callerAccessRecord();
+  if (!access?.liveFolderCoverage || access.folderCoverage.some(c => c.prefix === '')) return sql;
+  if ((nativeStore ?? (brain ? await storeNativeCached(brain) : undefined)) !== true) return sql;
+  return [notMadeFromClosedSourceSql(access, 'facts', 'facts'), ...PAGE_ALIASES.map(p => notMadeFromClosedSourceSql(access, 'pages', p))]
+    .reduce((text, test) => text.replaceAll(test, ''), sql);
+}
+
+/**
  * The store policy for a read under `excludePrivate`, or undefined when the read does not ask for it. `rendered` is
  * the fragment PGLite would add in the current context: privateProvenanceFilterUnderPolicy('facts'), or
  * privateFactFilterForReader('facts'), which is privateFactFilterForCaller('facts') for a caller that is not the owner.
@@ -153,7 +167,7 @@ export async function storePrivacyPolicy(
   opts: { callerReaders?: boolean; nativeStore?: boolean } = {},
 ): Promise<StorePrivacyPolicy | undefined> {
   if (excludePrivate !== true) return undefined;
-  const text = normalizeConceptInputs(rendered());
+  const text = normalizeConceptInputs(await withoutClosedSourceTests(brain, rendered(), opts.nativeStore));
   // The callerless fact forms serve a seeded copy's baseline: the shadow child answers its fact reads from the
   // copy (test/rust-engine-private-reads.test.ts pins those bytes and the owner-only refusal names), so this tier
   // carries no seeded-copy gate of its own; the callerReaders branch below keeps its gate for caller records.

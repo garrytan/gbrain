@@ -18,10 +18,16 @@ on PGLite with `GBRAIN_SWEEP=0`), that process extracts the facts itself.
 Closing it mid-extraction does not lose them. Each page stays recorded as
 pending, and the next `gbrain dream` or PGLite drain queues it again. A later
 sync of unchanged files does not. Text stored without extraction
-(`gbrain sync --no-extract`, `gbrain import`) is never queued this way. A PGLite
-brain has no
-background worker, so gbrain runs them inside the processes that already own
-the brain:
+(`gbrain sync --no-extract`, `gbrain import`) is never queued this way.
+
+A sync or connector run that stops early (a rate limit, a refused login,
+`--timeout`, a failing file, a kill) loses no facts either. Each page it saves is
+recorded as owed. A run that can still do so queues them before it ends, and
+otherwise the next sync of that source does, up to 50 a run, even when nothing
+changed. A run that changes more than 50 pages queues none.
+
+A PGLite brain has no background worker, so gbrain runs them inside the
+processes that already own the brain:
 
 - a resident `gbrain serve` (stdio, the recommended PGLite lifecycle);
 - `gbrain serve --http`;
@@ -32,7 +38,9 @@ paid chat call to the configured facts model (`facts.extraction_model`). Unset,
 that is `anthropic:claude-haiku-5-5` when the reasoning tier resolves through
 Anthropic, and the reasoning tier's default otherwise (`gbrain models` shows
 which); `gbrain config set facts.extraction_model <provider:model>` picks
-another.
+another. Changing the model doesn't make any page due again: the new model gets
+what is written or changed from then on. To have a conversation read again by the
+new model, run `gbrain extract-conversation-facts --source-id <source> --slug <page> --force`.
 
 To turn it off:
 

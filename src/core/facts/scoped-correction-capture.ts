@@ -3,11 +3,10 @@
  * fail-closed bounded active-rule resolution for memory_moment.correction_mode.
  */
 import type { BrainEngine, FactRow, FactVisibility } from '../engine.ts';
-import { brainShared } from '../access/serves.ts';
 import { withReservedConfigWrite } from '../config-snapshot.ts';
 import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 import { ruleSlugOf } from '../rules/record.ts';
-import { classifyBrainAudience } from './writeback-audience.ts';
+import { personalBrainEligibility } from './brain-eligibility.ts';
 import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { classifySessionOwnerScope, type SessionScopePolicy } from '../context/session-scope.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
@@ -19,6 +18,7 @@ import {
 import { redactFindings } from '../secret-scan.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { detectInstructionLike, normalizeForGate } from '../write-gate.ts';
+import { ownerCorrectionTransaction } from './owner-correction-write.ts';
 import { saveScopedCorrection } from './rule-resolution.ts';
 import {
   classifyRuleAuthority,
@@ -39,10 +39,10 @@ const MAX_RENDERED_CLAIM_CHARS = 400;
 const WITHHELD_TEXT = '[withheld: instruction-like content]';
 
 const REFUSED_INSTRUCTION_FAMILIES = new Set(['override', 'exfiltration', 'credential']);
-const UNTRUSTED_PROVENANCE_PREFIX_RE = /^(?:quote|transcript|import|connector):/i;
+export const UNTRUSTED_PROVENANCE_PREFIX_RE = /^(?:quote|transcript|import|connector):/i;
 const AUDIENCE_ROOM_SENTINELS = new Set(['world', 'project_shared', 'owner_direct']);
 
-const DISPOSITION_STRICTNESS: Readonly<Record<string, number>> = {
+export const DISPOSITION_STRICTNESS: Readonly<Record<string, number>> = {
   deny: 3,
   draft_only: 2,
   ask: 2,
@@ -108,6 +108,7 @@ export interface NaturalCaptureResult {
   status: 'created' | 'superseded' | 'proposed' | 'ambiguous_supersession_target' | 'approval_pending' | 'permission_denied';
   fact_id?: number;
   superseded_fact_id?: number | null;
+  superseded_rule_ref?: string | null;
   rule_ref?: string;
   visibility?: FactVisibility;
   candidates?: Array<{ fact_id: number; claim: string; disposition: string }>;
@@ -217,13 +218,13 @@ function normalizeRuleRefAliases(rawRefs: string | readonly string[]): Set<strin
   return aliases;
 }
 
-function canonicalRuleRef(raw: string | undefined): string | undefined {
+export function canonicalRuleRef(raw: string | undefined): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const norm = raw.trim().toLowerCase();
   return norm.length > 0 ? norm : undefined;
 }
 
-function tokenizeStem(text: string): Set<string> {
+export function tokenizeStem(text: string): Set<string> {
   const words = text
     .toLowerCase()
     .replace(/['\u2019]/g, '')
@@ -638,6 +639,7 @@ async function executeCaptureLocked(
   normEntity: string | null,
   normAction: string,
   generatedRuleRef: string,
+  preview: boolean,
 ): Promise<NaturalCaptureResult> {
   const { rows: rawRows, truncated } = await scanPreferenceFacts(engine, sourceId, { activeOnly: true });
   if (truncated) {
@@ -691,7 +693,9 @@ async function executeCaptureLocked(
     return parsed ? scopesIntersectForLoosening(parsed.scope, targetScope) : false;
   });
 
-  const { targetRow, refusal: targetRefusal } = resolveSupersessionTarget(normalizedInput, exactScopeRows);
+  // An owner who names the correction to replace may change what it applies to; a match found by words stays in its scope.
+  const replaceable = normalizedInput.replaces !== undefined && normalizedInput.explicit_loosening_confirmed === true ? allActiveTrusted : exactScopeRows;
+  const { targetRow, refusal: targetRefusal } = resolveSupersessionTarget(normalizedInput, replaceable);
   if (targetRefusal) {
     if (normalizedInput.replaces !== undefined && targetRefusal.error_code === 'stale_supersession_target') {
       const { rows: allHistory } = await scanPreferenceFacts(engine, sourceId, { activeOnly: false });
@@ -733,6 +737,16 @@ async function executeCaptureLocked(
   }
 
   const targetParsed = targetRow ? parseRuleContext(targetRow.context) : null;
+  if (preview) {
+    if (await engine.isFactWithdrawn(sourceId, requestedVis, normalizedInput.claim, normEntity, null)) {
+      return { status: 'permission_denied', error_code: 'claim_withdrawn', message: 'This exact correction was withdrawn earlier.' };
+    }
+    return {
+      status: targetRow ? 'superseded' : 'created',
+      superseded_fact_id: targetRow?.id ?? null,
+      ...(targetRow ? { candidates: [{ fact_id: targetRow.id, claim: sanitizeRuleText(targetRow.fact), disposition: targetParsed?.disposition ?? 'unknown' }] } : {}),
+    };
+  }
   const ruleRef = canonicalRuleRef(normalizedInput.rule_ref) ?? targetParsed?.rule_ref ?? generatedRuleRef;
   const level: RuleScopeDescriptor['level'] = normEntity
     ? 'entity'
@@ -768,6 +782,7 @@ async function executeCaptureLocked(
       status: targetRow ? 'superseded' : 'created',
       fact_id: saved.id,
       superseded_fact_id: targetRow ? targetRow.id : null,
+      superseded_rule_ref: targetParsed?.rule_ref ?? null,
       rule_ref: ruleRef,
       visibility: requestedVis,
     };
@@ -805,9 +820,11 @@ async function executeCaptureLocked(
   }
 }
 
+/** Saves one owner-confirmed correction; `preview` runs every check and names what it would replace, and writes nothing. */
 export async function captureScopedCorrection(
   engine: BrainEngine,
   input: NaturalCaptureInput,
+  opts: { preview?: boolean } = {},
 ): Promise<NaturalCaptureResult> {
   const untrusted = isUntrustedCaptureCaller(input);
   const generatedRuleRef =
@@ -891,8 +908,7 @@ export async function captureScopedCorrection(
     };
   }
 
-  const { withScopedCaptureLease } = await import('../rules/correct.ts');
-  return withScopedCaptureLease(engine, sourceId, () =>
+  const run = (preview: boolean) =>
     executeCaptureLocked(
       engine,
       normalizedInput,
@@ -904,11 +920,14 @@ export async function captureScopedCorrection(
       normEntity,
       normAction,
       generatedRuleRef,
-    ),
-  );
+      preview,
+    );
+  if (opts.preview) return run(true);
+  const { withScopedCaptureLease } = await import('../rules/correct.ts');
+  return withScopedCaptureLease(engine, sourceId, () => run(false));
 }
 
-function claimFingerprintKey(text: string): string {
+export function claimFingerprintKey(text: string): string {
   return normalizeLoweredClaim(text.toLowerCase().replace(/\s+/g, ' '));
 }
 
@@ -966,9 +985,7 @@ async function recordScopedWithdrawnIdUnlocked(
   if (raw) {
     try {
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        map = parsed as Record<string, number[]>;
-      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) map = parsed as Record<string, number[]>;
     } catch {
       map = {};
     }
@@ -1000,11 +1017,11 @@ async function withdrawSingleScopedRowUnlocked(
       claimFingerprintKey(other.fact) === rowFp,
   );
   if (hasOtherActiveSameClaim) {
-    const expired = row.expired_at ? [] : await engine.expireFactsByIds(sourceId, [row.id]);
+    const expired = row.expired_at ? [] : await ownerCorrectionTransaction(engine, sourceId, { op: 'scoped_correction_undo', entity: row.entity_slug ?? null, factIds: [row.id] }, (tx) => tx.expireFactsByIds(sourceId, [row.id]));
     const marked = await recordScopedWithdrawnIdUnlocked(engine, sourceId, row.id);
     return expired.length > 0 || marked;
   }
-  const res = await recordFactWithdrawal(engine, row.id, sourceId, false);
+  const res = await ownerCorrectionTransaction(engine, sourceId, { op: 'scoped_correction_undo', entity: row.entity_slug ?? null, ownBeliefs: true }, (tx, publication) => recordFactWithdrawal(tx, row.id, sourceId, false, publication));
   return res.withdrawn;
 }
 
@@ -1169,35 +1186,14 @@ export async function withdrawScopedFactsByRuleRef(
   );
 }
 
-type TenancyCheckDiagnostic = 'non_personal_brain_private_ceiling_blocked' | 'personal_tenancy_lookup_failed';
-
-async function verifyPersonalBrainTenancy(engine: BrainEngine): Promise<TenancyCheckDiagnostic | null> {
-  // Verify DB-authoritative single-user personal tenancy via typed config reads (zero executeRaw; fileCfg=null ignores ambient host config.json).
-  try {
-    const [explicitServes, derivedServes, shared, declaredAudience, classified] = await Promise.all([
-      engine.getConfig(SERVES_KEY),
-      engine.getConfig(SERVES_DERIVED_KEY),
-      brainShared(engine),
-      engine.getConfig('brain.audience'),
-      classifyBrainAudience(engine, null),
-    ]);
-    const servesPolicy = servesPolicyFrom({
-      [SERVES_KEY]: explicitServes ?? undefined,
-      [SERVES_DERIVED_KEY]: derivedServes ?? undefined,
-    });
-    const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
-    const explicitlyShared =
-      servesPolicy.several ||
-      shared ||
-      (audNorm !== '' && audNorm !== 'personal') ||
-      classified.audience === 'shared';
-    if (explicitlyShared) return 'non_personal_brain_private_ceiling_blocked';
-    if (classified.audience !== 'personal' || classified.unproven) return 'personal_tenancy_lookup_failed';
-    return null;
-  } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when personal tenancy lookup errors
-    rethrowCapabilityRefusal(err);
-    return 'personal_tenancy_lookup_failed';
-  }
+/** The live fact a rule page's correction was saved as, with the rule page of the correction it replaced, or null. */
+export async function findActiveScopedCorrection(engine: BrainEngine, sourceId: string, ruleRef: string): Promise<{ fact_id: number; superseded_rule_ref: string | null; claim: string; meta: ReturnType<typeof parseRuleContext> } | null> {
+  const refOf = (r: FactRow) => canonicalRuleRef(parseRuleContext(r.context)?.rule_ref ?? undefined);
+  const { rows } = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, ruleMetaOnly: true });
+  const saved = rows.find((r) => !r.expired_at && refOf(r) === canonicalRuleRef(ruleRef));
+  if (!saved) return null;
+  const replaced = rows.find((r) => r.superseded_by === saved.id);
+  return { fact_id: saved.id, superseded_rule_ref: (replaced && refOf(replaced)) ?? null, claim: saved.fact, meta: parseRuleContext(saved.context) };
 }
 
 async function preCheckAndScanRules(
@@ -1260,11 +1256,11 @@ export async function resolveOwnerDirectRules(
     preScanned = { rows: pre.rows, truncated: pre.truncated };
   }
 
-  const tenancyErr = input.every_rule === true ? null : await verifyPersonalBrainTenancy(engine);
-  if (tenancyErr !== null) {
+  const tenancy = input.every_rule === true ? null : await personalBrainEligibility(engine);
+  if (tenancy && !tenancy.eligible) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
-      internal_diagnostic: tenancyErr,
+      internal_diagnostic: tenancy.diagnostic,
       active_rule_count: 0,
     };
   }

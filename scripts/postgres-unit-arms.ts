@@ -14,7 +14,9 @@
  * `run` starts one worker per URL in GBRAIN_ARM_DATABASE_URLS (space-separated,
  * one PostgreSQL server each; the job runs ARM_WORKERS). Workers take files
  * heaviest first from one queue, one Bun process per file with DATABASE_URL set
- * to the worker's server; each file's output is buffered and printed in queue
+ * to the worker's server. With GBRAIN_ARM_OWN_DATABASES=1 (CI) each file gets its
+ * own copy of that server's migrated database, dropped afterwards, so no file sees
+ * what another left (scripts/postgres-arm-databases.ts). Each file's output is buffered and printed in queue
  * order inside a `::group::` block that ends with an `ARM_FILE` line carrying
  * its measured duration. With GBRAIN_TEST_RECEIPT_DIR set, each file writes its
  * own executed-test receipt (scripts/lib/test-env.sh describes the format).
@@ -184,8 +186,10 @@ async function run(root: string, shard: number, of: number, postgresOnly: boolea
   const env: Record<string, string | undefined> = { ...process.env };
   const { keepsBothSides } = skipRepeatedPglite ? await import('./postgres-side-files.ts') : { keepsBothSides: null };
   const postgresSide = new Set(files.filter(f => postgresOnly || keepsBothSides?.(readFileSync(join(root, f), 'utf8'), f) === null));
-  for (const name of ['GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_ARM_DATABASE_URLS', 'GBRAIN_ARM_TIMINGS_OUT', 'GBRAIN_SHARD_WEIGHTS_DIR']) delete env[name];
+  for (const name of ['GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_ARM_DATABASE_URLS', 'GBRAIN_ARM_TIMINGS_OUT', 'GBRAIN_ARM_OWN_DATABASES', 'GBRAIN_SHARD_WEIGHTS_DIR']) delete env[name];
   const workers = Math.min(urls.length, files.length);
+  const { fileDatabases } = process.env.GBRAIN_ARM_OWN_DATABASES === '1' ? await import('./postgres-arm-databases.ts') : { fileDatabases: null };
+  const databases = fileDatabases ? await Promise.all(urls.slice(0, workers).map(url => fileDatabases(url))) : null;
   console.log(`postgres-unit-arms: shard ${shard}/${of}, ${files.length} files, ${workers} workers${postgresSide.size ? `, ${postgresSide.size} on the PostgreSQL side only (GBRAIN_TEST_BACKEND=postgres)` : ''}`);
 
   const results: Array<FileRun | undefined> = new Array(files.length);
@@ -200,14 +204,14 @@ async function run(root: string, shard: number, of: number, postgresOnly: boolea
       process.stdout.write(`::group::${r.file}\n${r.out}${r.out.endsWith('\n') || !r.out ? '' : '\n'}ARM_FILE file=${r.file} worker=${r.worker} ms=${r.ms} rc=${r.rc}\n::endgroup::\n`);
     }
   };
-  const runFile = (i: number, worker: number) => new Promise<FileRun>(resolve => {
+  const runFile = (i: number, worker: number, url: string) => new Promise<FileRun>(resolve => {
     const file = files[i]!;
     const id = receiptDir ? beginReceipt(receiptDir, lane, shard, of, file) : '';
     const args = [...ARM_TEST_COMMAND.slice(1), ...(id ? ['--reporter=junit', `--reporter-outfile=${join(receiptDir, `${id}.junit.xml`)}`] : []), file];
     const chunks: Buffer[] = [];
     running.set(i, { file, worker, chunks });
     const t0 = Date.now();
-    const child = spawn(process.execPath, args, { env: { ...env, ...(postgresSide.has(file) ? { GBRAIN_TEST_BACKEND: 'postgres' } : {}), DATABASE_URL: urls[worker] }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, args, { env: { ...env, ...(postgresSide.has(file) ? { GBRAIN_TEST_BACKEND: 'postgres' } : {}), DATABASE_URL: url }, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', c => chunks.push(c));
     child.stderr.on('data', c => chunks.push(c));
     const done = (rc: number, note = '') => {
@@ -229,12 +233,15 @@ async function run(root: string, shard: number, of: number, postgresOnly: boolea
   await Promise.all(Array.from({ length: workers }, async (_, worker) => {
     while (next < files.length) {
       const i = next++;
-      const r = await runFile(i, worker);
+      const own = await databases?.[worker]!.create(`${shard}_${i}`);
+      const r = await runFile(i, worker, own?.url ?? urls[worker]!);
+      await own?.drop().catch(error => console.log(`::warning::postgres-unit-arms: could not drop the database of ${r.file}: ${error.message}`));
       busy[worker] += r.ms;
       results[i] = r;
       flush();
     }
   }));
+  await Promise.all((databases ?? []).map(d => d.close()));
   const failed = results.filter(r => r!.rc !== 0).map(r => r!.file);
   if (timingsOut && !failed.length) {
     const timings = Object.fromEntries(

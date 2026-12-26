@@ -14,6 +14,8 @@
  *
  * Each case is its own update, so each uses its slug index.
  */
+import { ownerHeldSql } from '../trust/tier.ts';
+import { CONVERSATION_FACTS_SOURCE_PREFIX } from './audit-sources.ts';
 import type { BrainEngine } from '../engine.ts';/**
  * The facts a page takes with it when a retention purge removes its row for good. Facts have no foreign key to pages,
  * so left active they would come back for every reader once the tombstone that hid them is gone, and a new page at the
@@ -36,8 +38,22 @@ export const PAGE_EXTRACTION_SOURCE_LIST = ['mcp:put_page', 'sync:import', 'file
 /**
  * #8859: true when the fact `alias` was extracted from the page whose slug is the SQL expression `slug` and is filed on
  * no page: recordedPageSlug (subject-infer.ts) in SQL. Before #5831 atom pages produced such rows by the thousand.
+ * One a person confirmed is not the page's any more (#13276).
  */
 export function extractedFromPageSql(alias: string, slug: string): string {
+  return `(${readFromPageAloneSql(alias, slug)} AND NOT (${alias}.expired_at IS NULL AND ${ownerHeldSql(alias)}))`;
+}
+
+/** What a purge of the page takes: the facts filed on it and those extracted from it and filed on none. A confirmed one that is about the page itself has no other page, so it goes too. */
+export const ownPageFactsSql = (alias: string, slug: string): string =>
+  `(${alias}.source_markdown_slug=${slug} OR ${extractedFromPageSql(alias, slug)} OR (${alias}.entity_slug=${slug} AND ${readFromPageAloneSql(alias, slug)}))`;
+
+/** The fact was read from a page or a conversation, confirmed since or not. */
+export const readFromAnyPageSql = (alias: string): string =>
+  `(COALESCE(${alias}.source, '') IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')}) OR starts_with(COALESCE(${alias}.source, ''), '${CONVERSATION_FACTS_SOURCE_PREFIX}'))`;
+
+/** extractedFromPageSql with the facts a person confirmed. */
+export function readFromPageAloneSql(alias: string, slug: string): string {
   return `(${alias}.source_markdown_slug IS NULL AND ${alias}.source IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
     AND md5(${contextHeadSql(alias)}) = md5(${slug}) AND ${contextHeadSql(alias)} = ${slug})`;
 }

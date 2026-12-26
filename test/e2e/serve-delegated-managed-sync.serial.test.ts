@@ -118,8 +118,14 @@ async function until(check: () => boolean | Promise<boolean>, label: string, tim
 const percentile = (sorted: number[], p: number): number => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : NaN;
 
 describeWithDb('serve-delegated managed sync on Postgres (#6317 D1 a′)', () => {
+  let priorHome: string | undefined;
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), 'gb-sdm-'));
+    priorHome = process.env.GBRAIN_HOME;
+    // Hold GBRAIN_HOME at this brain's home for the whole test: a write the CLI child admits is queued in the
+    // brain's shared queue, and this process may prepare it (host id comes from the process's current
+    // GBRAIN_HOME), so the test process must never prepare it under another home.
+    process.env.GBRAIN_HOME = home;
     mkdirSync(join(home, '.gbrain'));
     const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
     engine = pg.engine; databaseUrl = pg.databaseUrl; closeDb = pg.close;
@@ -164,6 +170,8 @@ describeWithDb('serve-delegated managed sync on Postgres (#6317 D1 a′)', () =>
     await closeDb?.();
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
+    if (priorHome === undefined) delete process.env.GBRAIN_HOME;
+    else process.env.GBRAIN_HOME = priorHome;
   });
 
   test('the CLI hands the managed catch-up to the resident serve and prints the in-process result; MCP latency under the drain is measured', async () => {

@@ -54,6 +54,12 @@ export interface FenceChunkOverlay {
   held?: ReadonlySet<number>;
 }
 
+/** Two overlays with the same key split every body the same way. */
+export function fenceOverlayKey(overlay: FenceChunkOverlay | null | undefined): string {
+  const sorted = (rows: Iterable<number> | undefined) => [...rows ?? []].sort((a, b) => a - b);
+  return JSON.stringify([sorted(overlay?.omit), [...overlay?.demote ?? []].sort(([a], [b]) => a - b), sorted(overlay?.unconfirmed)]);
+}
+
 export function fenceOverlayIsEmpty(overlay: FenceChunkOverlay | null | undefined): boolean {
   return !overlay || (overlay.omit.size === 0 && overlay.demote.size === 0);
 }
@@ -176,6 +182,24 @@ const pendingRows = new AsyncLocalStorage<PendingFenceRows>();
  */
 export function withPendingFenceRows<T>(rows: PendingFenceRows, fn: () => Promise<T>): Promise<T> {
   return pendingRows.run(rows, fn);
+}
+
+/**
+ * `fn` prepares the text of a page a restore brings back: a fence row that has no fact row gets one in this publication, at
+ * a restore's tier for new facts, so it is not the page's own.
+ */
+export async function withRestoredFenceRows<T>(engine: Pick<BrainEngine, 'readFenceOverlayRows'>, page: { sourceId: string; slug: string; compiled_truth: string; timeline?: string | null }, fn: () => Promise<T>): Promise<T> {
+  const rows = [...worldFenceRows(page.compiled_truth), ...worldFenceRows(page.timeline)];
+  if (!rows.length) return fn();
+  const found = await engine.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug }, rows.map(row => ({ row_num: row.rowNum, claim: row.claim, visibility: row.visibility, fp: null })), { hideHeld: false });
+  const rowNums = found.filter(row => !isTrustTier(row.row_tier)).map(row => Number(row.row_num));
+  return rowNums.length ? withPendingFenceRows({ sourceId: page.sourceId, slug: page.slug, rowNums, tier: fenceAppendPendingTier() }, fn) : fn();
+}
+
+/** `fn` with the pending rows declared here, wherever it is called later (a publication applied outside the preparation's context). */
+export function bindPendingFenceRows<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const pending = pendingRows.getStore();
+  return (...args) => pending ? pendingRows.run(pending, () => fn(...args)) : fn(...args);
 }
 
 /**

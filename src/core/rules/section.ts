@@ -93,13 +93,14 @@ export function renderRulesSection(rules: StandingRule[], now = Date.now()): Rul
   return { text, count: kept.length, truncated: kept.length < rules.length, rules: kept.map(r => ({ id: r.id, scope: r.scope, revision: r.revision })), changes };
 }
 
-export async function rulesSectionFor(engine: BrainEngine, opts: { remote: boolean; sourceId: string }): Promise<RulesSection | null> {
-  return renderRulesSection(await loadStandingRules(engine, opts));
+/** `includeScoped`: list scoped corrections too; the session start leaves them out, because the prompt on their subject shows them. */
+export async function rulesSectionFor(engine: BrainEngine, opts: { remote: boolean; sourceId: string; includeScoped?: boolean }): Promise<RulesSection | null> {
+  return renderRulesSection((await loadStandingRules(engine, opts)).filter(r => !r.scoped || opts.includeScoped));
 }
 
 /** context_pack include_rules (C2): the caller's readable confirmed rules as a rules field, or nothing when none render. */
 export async function rulesForPack(ctx: { engine: BrainEngine; remote?: boolean; sourceId?: string }, sourceId: unknown): Promise<{ rules?: RulesSection }> {
-  const rules = await rulesSectionFor(ctx.engine, { remote: appliesRemoteReadPolicy(ctx.remote), sourceId: typeof sourceId === 'string' && sourceId ? sourceId : ctx.sourceId ?? 'default' });
+  const rules = await rulesSectionFor(ctx.engine, { remote: appliesRemoteReadPolicy(ctx.remote), sourceId: typeof sourceId === 'string' && sourceId ? sourceId : ctx.sourceId ?? 'default', includeScoped: true });
   return rules ? { rules } : {};
 }
 

@@ -16,8 +16,10 @@
  */
 
 import type { BrainEngine, TakeHit, Take } from '../engine.ts';
+import type { NamedLink } from '../trust/hidden-inputs.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { EXTERNAL_DATA_RULE, needsDataEnvelope, trustAttributes } from '../eligibility/labels.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { hybridSearch } from '../search/hybrid.ts';
 import { filterPageRefsByTemporalBounds, listWindowFloorPagesWithTemporalBounds, resolveAnchorSourceWithTemporalBounds, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../search/relational-recall.ts';
 import { normalizeStrictUtcTimestamp, parseStrictUtcMicros, resolvePartialUtcBound, resolveTighterLowerBound, resolveTighterUpperBound, type UtcDateBound } from '../link-validity.ts';
@@ -80,6 +82,8 @@ export interface ThinkGatherResult {
   graphSlugs: string[];
   /** GBRA-498: each graph node with its own source (a federated walk crosses sources), for room marks; the anchor first. */
   graphRefs?: Array<{ slug: string; sourceId: string }>;
+  /** The links the graph walk followed. */
+  graphLinks?: NamedLink[];
   /** Pages the search found that the window dropped as dated outside it: not evidence, but still who the question is about (GST-731). */
   outsideWindowSlugs: string[];
   /**
@@ -376,6 +380,7 @@ export async function runGather(
   // Stream 4: graph walk (anchor only).
   let graphFailed = false;
   const graphRefs: Array<{ slug: string; sourceId: string }> = [];
+  const graphLinks: NamedLink[] = [];
   const graphPromise: Promise<string[]> = opts.anchor
     ? (hasDateBounds
         ? traversePathsWithTemporalBounds(engine, opts.anchor, { depth: graphDepth, ...pageScope, ...resolvedBounds })
@@ -387,6 +392,7 @@ export async function runGather(
             slugs.add(p.from_slug);
             slugs.add(p.to_slug);
             graphRefs.push({ slug: p.from_slug, sourceId: p.from_source_id }, { slug: p.to_slug, sourceId: p.to_source_id });
+            graphLinks.push({ sourceId: p.from_source_id, from: p.from_slug, toSourceId: p.to_source_id, to: p.to_slug, type: p.link_type });
           }
           return Array.from(slugs);
         })
@@ -407,12 +413,16 @@ export async function runGather(
   let anchorHydrateFailed = false;
   const resolveAnchorPage = async (): Promise<Page | null> => {
     const slug = opts.anchor!;
+    let page: Page | null;
     if (!hasDateBounds) {
-      return engine.getPage(slug, pageScope);
+      page = await engine.getPage(slug, pageScope);
+    } else {
+      const winnerSource = await resolveAnchorSourceWithTemporalBounds(engine, slug, { ...pageScope, ...resolvedBounds });
+      if (!winnerSource) return null;
+      page = await engine.getPage(slug, { ...pageScope, sourceId: winnerSource, sourceIds: undefined });
     }
-    const winnerSource = await resolveAnchorSourceWithTemporalBounds(engine, slug, { ...pageScope, ...resolvedBounds });
-    if (!winnerSource) return null;
-    return engine.getPage(slug, { ...pageScope, sourceId: winnerSource, sourceIds: undefined });
+    if (!page || await isPageHiddenByRederive(engine, page)) return null;
+    return page;
   };
   const anchorPagePromise: Promise<Page | null> = opts.anchor
     ? resolveAnchorPage().catch((e) => {
@@ -487,6 +497,7 @@ export async function runGather(
     takes: fusedTakes,
     graphSlugs: finalGraphSlugs,
     graphRefs: finalGraphRefs,
+    graphLinks,
     outsideWindowSlugs,
     warnings,
     diagnostics: {

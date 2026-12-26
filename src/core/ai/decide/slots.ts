@@ -79,6 +79,19 @@ export const SLOT_SPECS: Readonly<Record<DecideSlot, SlotSpec>> = {
   },
 };
 
+/** Announced in deprecations.d/system_one_slot_*.md; each keeps working until then. */
+export const ENDING_SLOTS: readonly DecideSlot[] = ['rerank', 'intent', 'evidence', 'answerable', 'injection', 'recall_needed', 'grounding'];
+export const ENDING_SLOTS_DATE = '2027-01-12';
+
+/** The warning for a slot that is going away; null for the slots that stay. */
+export function endingSlotLine(slot: DecideSlot): string | null {
+  if (!ENDING_SLOTS.includes(slot)) return null;
+  const instead = slot === 'rerank'
+    ? 'Jev can stay your search reranker without it, through search.reranker.model.'
+    : `Nothing in GBrain replaces it. Turn it off now: gbrain decide disable ${slot}`;
+  return `${slot}: deprecated, will be removed on or after ${ENDING_SLOTS_DATE}. ${instead}`;
+}
+
 export function slotSpec(slot: DecideSlot): SlotSpec {
   return SLOT_SPECS[slot];
 }

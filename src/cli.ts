@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null\_--tsconfig-override=/dev/null\c --config= --conditions="gbrain --config=/dev/null --tsconfig-override=/dev/null --conditions="
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null\_--tsconfig-override=/dev/null\c --config=C:/Windows/NUL --tsconfig-override=C:/Windows/NUL --conditions="gbrain --config=/dev/null --tsconfig-override=/dev/null --conditions="
 /**
  * gbrain CLI entry point (`bun src/cli.ts`, the `gbrain` bin, the compiled
  * binary). Runs the process-level setup, then answers the engine-free fast
@@ -15,7 +15,7 @@ import { installCleanupSignalHandlers } from './core/serve-invocation.ts';
 import { shouldForceExitAfterMain, flushThenExit, currentExitCode, installStdoutPipeDelivery } from './core/cli-force-exit.ts';
 import { agentJsonGuardMode } from './cli/json-guard.ts';
 import { parseGlobalFlags } from './core/cli-options.ts';
-import { runCliPreflight } from './core/cli-preflight.ts';
+import { isScriptRuntime, runCliPreflight } from './core/cli-preflight.ts';
 import { printHelp } from './cli/top-help.ts';
 import { withLocalScope } from './core/engine-scope-store.ts';
 
@@ -64,7 +64,9 @@ async function runFastPath(path: 'help' | 'version' | 'skill-resolver-lane'): Pr
   else console.log(`gbrain ${VERSION}`);
 }
 
-if (import.meta.main && process.env.GBRAIN_INTERNAL_LIBRARY_SEARCH === '1') {
+/** Started so that only gbrain itself can have set these names: Bun did not read the folder's `.env`. */
+const noFolderEnv = import.meta.main && (!isScriptRuntime() || process.execArgv.includes('--no-env-file'));
+if (noFolderEnv && process.env.GBRAIN_INTERNAL_LIBRARY_SEARCH === '1') {
   const keepAlive = setInterval(() => {}, 60_000);
   void import('./libraries/search-child.ts')
     .then((m) => m.runSearchChildSubprocess())
@@ -72,7 +74,7 @@ if (import.meta.main && process.env.GBRAIN_INTERNAL_LIBRARY_SEARCH === '1') {
       () => { clearInterval(keepAlive); process.exit(0); },
       (err) => { clearInterval(keepAlive); process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`); process.exit(1); },
     );
-} else if (import.meta.main && process.env.GBRAIN_INTERNAL_IMAGE_DECODE === '1') {
+} else if (noFolderEnv && process.env.GBRAIN_INTERNAL_IMAGE_DECODE === '1') {
   const keepAlive = setInterval(() => {}, 60_000);
   void import('./core/converters/guards/image-decode-worker.ts')
     .then((m) => m.runImageDecodeSubprocess())

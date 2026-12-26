@@ -288,7 +288,8 @@ for (const backend of testBackends()) describe('[' + backend + '] a lower-tier l
     const own = 'notes/agent-own-example';
     await putPage.handler(b.ctx, { slug: own, content: file(own, ['visibility: private'], 'canaryown'), request_id: randomUUID(), wait_ms: 30_000 });
     expect((await pageRow(b.engine, SRC, own)).tier).toBe('agent_written');
-    const dropped = await put(b, own, file(own, [], 'canaryown'));
+    const dropped = await call(b, 'edit_page', { slug: own, expected_revision: (await pageRow(b.engine, SRC, own)).revision,
+      edits: [{ old_text: 'visibility: private' + NL, new_text: '' }] });
     expect(dropped.privacy_labels_kept).toBeUndefined();
     expect(labelsOf((await pageRow(b.engine, SRC, own)).frontmatter)).toEqual({});
     expect(await reads('unbound', own, 'canaryown')).toBe(true);

@@ -174,27 +174,16 @@ describe('session-state cursor', () => {
     expect(await getSessionContextState(engine, 'default', null, 'old')).toBeNull();
   });
 
-  test('GC caps rows per (source, client) — oldest evicted past the cap', async () => {
-    // Seed 3 rows, age them so ordering is deterministic, cap to 2.
-    for (const s of ['c1', 'c2', 'c3']) {
-      await upsertSessionContextState(engine, 'default', 'capclient', s, { cursorSlug: s });
+  test('GC keeps the newest rows of each (source, client) and evicts the oldest past the cap', async () => {
+    for (const client of ['capclient', 'otherclient']) for (const s of ['c1', 'c2', 'c3']) {
+      if (client === 'otherclient' && s === 'c3') continue;
+      await upsertSessionContextState(engine, 'default', client, s, { cursorSlug: s });
+      await engine.executeRaw(`UPDATE session_context_state SET updated_at = now() - (4 - $1::int) * interval '1 hour' WHERE client_id = $2 AND session_id = $3`, [Number(s[1]), client, s]);
     }
-    await engine.executeRaw(`UPDATE session_context_state SET updated_at = '2026-08-01T00:00:00Z' WHERE session_id = 'c1'`);
-    await engine.executeRaw(`UPDATE session_context_state SET updated_at = '2026-08-02T00:00:00Z' WHERE session_id = 'c2'`);
-    await engine.executeRaw(`UPDATE session_context_state SET updated_at = '2026-08-03T00:00:00Z' WHERE session_id = 'c3'`);
-    // Directly exercise the windowed cap via a tiny inline DELETE mirror (the
-    // real gc uses MAX_ROWS_PER_CLIENT=1000; prove the ORDER here with cap 2).
-    await engine.executeRaw(
-      `DELETE FROM session_context_state s USING (
-         SELECT source_id, client_id, session_id,
-                row_number() OVER (PARTITION BY source_id, client_id ORDER BY updated_at DESC) AS rn
-         FROM session_context_state
-       ) ranked
-       WHERE s.source_id = ranked.source_id AND s.client_id = ranked.client_id
-         AND s.session_id = ranked.session_id AND ranked.rn > 2`,
-    );
-    expect(await getSessionContextState(engine, 'default', 'capclient', 'c1')).toBeNull(); // oldest evicted
-    expect(await getSessionContextState(engine, 'default', 'capclient', 'c3')).not.toBeNull(); // newest kept
+    await gcSessionContextState(engine, 7, 2);
+    const kept = async (client: string) => Promise.all(['c1', 'c2', 'c3'].map(async s => await getSessionContextState(engine, 'default', client, s) !== null));
+    expect(await kept('capclient')).toEqual([false, true, true]);
+    expect(await kept('otherclient')).toEqual([true, true, false]);
   });
 });
 
@@ -717,11 +706,11 @@ describe('budget packing + drop footer', () => {
     __resetHotMemoryCacheForTests();
   });
 
-  test('tiny budget reports dropped_count and never trims client-side', async () => {
+  test('tiny budget reports what it dropped', async () => {
     const r = await call(contextPack, ctxFor({ remote: false }), { entities: 'acme-example', budget_tokens: 5 });
     expect(r.budget_tokens).toBe(5);
     expect(typeof r.budget_used).toBe('number');
-    expect(r.dropped_count).toBeGreaterThanOrEqual(0);
+    expect(r.dropped_count).toBeGreaterThan(0);
   });
 
   test('no budget → no footer fields', async () => {

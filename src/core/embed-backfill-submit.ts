@@ -27,6 +27,7 @@
  *      job is pending or a job finished inside the window.
  *   3. Per-source 24h rolling spend cap (default $25). Computed from the
  *      settled spend, reservations and interrupted attempts in minion_jobs.
+ *      A free embedding model is never refused by it.
  *
  *   4. Stall cap (#6803). Backs off, then refuses, while the source's last
  *      backfills failed identically with nothing embedded and its blockers
@@ -40,7 +41,7 @@
  * (`gbrain sources status`, webhook response body, sync completion banner).
  */
 import { DEFAULT_JOB_CAP_USD, EMBED_BACKFILL_ADVISORY_LOCK_SQL, minFiniteUsd, readEmbedBackfill24hLedger, readEmbedBackfillJobCap, type EmbedBackfill24hLedger } from './embed-backfill-spend.ts';
-import { admitJob } from './engine-sql/jobs.ts';
+import { admitJob, admitJobSettled } from './engine-sql/jobs.ts';
 import type { BrainEngine } from './engine.ts';
 import { cliRenderContext, noticeBlock, renderNotice, type Notice, type RenderedNotice } from './agent-output.ts';
 import { getCompanyBrainProfile } from './company-brain/profile.ts';
@@ -51,7 +52,19 @@ import { readFix } from './ops/op-fix.ts';
 import { embedBackfillWorkerSurface } from './minions/embed-backfill-admission.ts';
 import { MinionQueue } from './minions/queue.ts';
 import { EMBED_BACKFILL_STALL_LIMIT, readEmbedBackfillBlockers, readEmbedBackfillStall } from './embed-backfill-stall.ts';
+import { getEmbeddingModel } from './ai/gateway.ts';
+import { loadPricingOverrides, type PricingOverrides } from './budget/budget-tracker.ts';
+import { effectiveEmbeddingRatePerMTok } from './budget/reservation-cost.ts';
 import { parseUsdLimit, resolveSpendPosture, type SpendPosture } from './spend-posture.ts';
+
+/** Whether the configured embedding model bills nothing (local inference or a registered $0 rate), so a USD cap has nothing to stop. An unknown price is not free. */
+export function embeddingIsFree(overrides: PricingOverrides | undefined): boolean {
+  try {
+    return effectiveEmbeddingRatePerMTok(null, getEmbeddingModel(), overrides) === 0;
+  } catch { // silent-read-ok: no configured model, so its price is unknown
+    return false;
+  }
+}
 
 export const COOLDOWN_CONFIG_KEY = 'embed.backfill_cooldown_min';
 export const SPEND_CAP_CONFIG_KEY = 'embed.backfill_max_usd_per_source_24h';
@@ -161,7 +174,7 @@ export async function submitEmbedBackfill(
       idempotency_key: idempotencyKey,
       maxWaiting: 1,
     }, {
-      admitInTransaction: (db, spec, policy) => db.transaction(async tx => {
+      admitInTransaction: (db, spec, policy) => admitJobSettled(db, async tx => {
         await tx.executeRaw(EMBED_BACKFILL_ADVISORY_LOCK_SQL, [sourceId]);
         const gate = await checkBackfillAdmission(tx, sourceId, opts);
         if (gate.status !== 'allowed') throw new BackfillSkipped(gate);
@@ -250,7 +263,7 @@ async function checkBackfillAdmission(engine: BrainEngine, sourceId: string, opt
     : { settled24hUsd: settled, reservedUsd: 0, unknownCostUsd: 0, unknownCostJobs: 0, totalAccountedUsd: settled, nextRecheckAt: null };
   const spent = ledger.totalAccountedUsd;
   if (posture === 'tokenmax') return { status: 'allowed', bypassed: spent >= spendCap ? spent : undefined };
-  if (Number.isFinite(spendCap) && spent >= spendCap) {
+  if (Number.isFinite(spendCap) && spent >= spendCap && !embeddingIsFree(await loadPricingOverrides(engine))) {
     return { ...ledger, status: 'spend_capped', spend24hUsd: spent, spendCapUsd: spendCap, remainingUsd: 0,
       jobStarted: false, inspectCommand: `gbrain jobs list --finished-since ${new Date(now - 86_400_000).toISOString()} --name embed-backfill --json` };
   }

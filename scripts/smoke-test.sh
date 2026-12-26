@@ -86,7 +86,7 @@ done
 
 # Bun must not read the settings files of the folder this runs in (src/core/bun-start-flags.ts).
 case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) BUN_START_FLAGS="--no-env-file" ;;
+  MINGW*|MSYS*|CYGWIN*) BUN_START_FLAGS="--no-env-file --config=C:/Windows/NUL --tsconfig-override=C:/Windows/NUL" ;;
   *) BUN_START_FLAGS="--no-env-file --config=/dev/null --tsconfig-override=/dev/null" ;;
 esac
 

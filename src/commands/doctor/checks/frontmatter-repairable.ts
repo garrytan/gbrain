@@ -31,7 +31,7 @@ export function frontmatterRepairableFromReport(report: AuditReport, timeoutMs: 
     docs: 'docs/guides/repair.md#frontmatter' };
   const single = sources.length === 1 ? sources[0]!.source_id : undefined;
   const fix = agentFix(['gbrain', 'repair', 'frontmatter', ...(single ? ['--source', single] : [])],
-    'Previews the minimal line fix per file (safe quoting first; interpretations only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing.',
+    'Previews the minimal line fix per file (a change to a line somebody wrote only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing.',
     'frontmatter_repairable', { docs: 'docs/guides/repair.md#frontmatter' });
   const partial = report.partial
     ? ` PARTIAL SCAN: the walk stopped after ${timeoutMs / 1000}s, so ${timedOut.join(', ')} ${timedOut.length === 1 ? 'was' : 'were'} not fully checked; raise GBRAIN_DOCTOR_FM_TIMEOUT_MS and run gbrain doctor --only frontmatter_repairable --budget-ms 0 again (doctor's own deadline can stop the walk first; an explicit --budget-ms with --only lifts it).`
@@ -49,7 +49,7 @@ export function frontmatterRepairableFromReport(report: AuditReport, timeoutMs: 
     name: 'frontmatter_repairable', status: 'warn', details, fix,
     message: `${files} file(s) have frontmatter gbrain repair frontmatter can fix: `
       + `${sources.map(src => `${src.source_id}: ${src.files} (${Object.entries(src.by_code).map(([code, n]) => `${code}=${n}`).join(', ')})`).join('; ')}. `
-      + `Preview with ${sources.map(src => src.preview).join('; ')} (writes nothing; add --include-ambiguous for interpretations after the safe pass).${partial}${notScanned}`,
+      + `Preview with ${sources.map(src => src.preview).join('; ')} (writes nothing; add --include-ambiguous to approve changes to lines somebody wrote).${partial}${notScanned}`,
   };
 }
 
