@@ -145,6 +145,13 @@ async function v028(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
  */
 async function v033(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
   await addColumn(engine, ctx, 'ALTER TABLE mcp_request_log ADD COLUMN IF NOT EXISTS agent_name TEXT');
+  // A schema replay may have built an unbounded index on the empty column; when a long
+  // display name is about to land in it, replace it with a bounded key first.
+  await boundedTransaction(engine, ctx, async tx => {
+    if (!(await hasLongText(tx, 'oauth_clients', 'client_name'))) return;
+    await tx.executeRaw('DROP INDEX IF EXISTS idx_mcp_log_agent_time');
+    await tx.executeRaw('CREATE INDEX IF NOT EXISTS idx_mcp_log_agent_time ON mcp_request_log(left(agent_name, 512), created_at DESC)');
+  });
   await batchedUpdate(engine, ctx, {
     version: 33, table: 'mcp_request_log', what: 'resolving request-log agent names',
     set: `agent_name = COALESCE(
@@ -229,9 +236,36 @@ async function v221(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
   });
 }
 
+/** True when a value is too long for a B-tree key (the limit is about 2.7 KB); false when the table is absent. */
+async function hasLongText(tx: BrainEngine, table: string, column: string): Promise<boolean> {
+  const [t] = await tx.executeRaw(`SELECT to_regclass('${table}') AS t`);
+  if (!t || !(t as { t: unknown }).t) return false;
+  return (await tx.executeRaw(`SELECT 1 FROM ${table} WHERE octet_length(${column}) > 2000 LIMIT 1`)).length > 0;
+}
+
+// The published statements use IF NOT EXISTS. When historical labels are too long for a
+// key, create bounded keys first so those statements find them present.
+async function v032(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
+  await boundedTransaction(engine, ctx, async tx => {
+    if (!(await hasLongText(tx, 'mcp_request_log', 'token_name'))) return;
+    await tx.executeRaw('DROP INDEX IF EXISTS idx_mcp_log_time_agent');
+    await tx.executeRaw('CREATE INDEX IF NOT EXISTS idx_mcp_log_time_agent ON mcp_request_log(created_at, left(token_name, 512))');
+  });
+}
+
+async function v043(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
+  await boundedTransaction(engine, ctx, async tx => {
+    if (!(await hasLongText(tx, 'takes', 'holder'))) return;
+    await tx.executeRaw(`ALTER TABLE takes ADD COLUMN IF NOT EXISTS resolved_quality TEXT
+      CHECK (resolved_quality IS NULL OR resolved_quality IN ('correct','incorrect','partial'))`);
+    await tx.executeRaw(`CREATE INDEX IF NOT EXISTS idx_takes_scorecard
+      ON takes (left(holder, 512), kind, resolved_quality) WHERE resolved_quality IS NOT NULL`);
+  });
+}
+
 /** Preludes by migration version. */
 export const MIGRATION_PRELUDES: ReadonlyMap<number, MigrationPrelude> = new Map<number, MigrationPrelude>([
-  [11, v011], [28, v028], [33, v033], [116, v116], [161, v161], [221, v221],
+  [11, v011], [28, v028], [32, v032], [33, v033], [43, v043], [116, v116], [161, v161], [221, v221],
 ]);
 
 /** The runner calls this right before a migration's SQL; a lock wait that runs out is the schema-lock refusal, as for the SQL. */
