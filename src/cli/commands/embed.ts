@@ -21,7 +21,7 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
     return;
   }
   const { SELECTED_CONFIG_BY_ENGINE } = ctx;
-  const afterEnd = args.includes('--') ? args.slice(args.indexOf('--') + 1).find(a => a.startsWith('--')) : undefined;
+  const afterEnd = args.includes('--') ? args.slice(args.indexOf('--') + 1).find(a => a.startsWith('--') && a !== '--start-over') : undefined;
   if (afterEnd) {
     throw opError('invalid_params', `gbrain embed takes only a page name after --, not ${afterEnd}. Nothing ran.`, `Put ${afterEnd} before the --.`);
   }

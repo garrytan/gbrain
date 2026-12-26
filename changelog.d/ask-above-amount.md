@@ -8,7 +8,7 @@
 
 ### Fixed
 - **The estimate for `gbrain embed --stale` counts what it really embeds.** After a change of embedding model it left out everything that has to be embedded again and showed about $0. It also counts saved takes that have no vector yet, and leaves out large pages on hold, which that command skips.
-- `gbrain embed` refuses options after `--`. It used to follow some of them without showing what they cost.
+- `gbrain embed` refuses options after `--`. It used to follow some of them without showing what they cost. `--start-over` there is still ignored, as before.
 
 See [when GBrain asks first](docs/operations/spend-controls.md#when-gbrain-asks-first).
 
