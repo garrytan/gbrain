@@ -54,9 +54,12 @@ import {
   RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS,
   RELAY_V2_MAX_DRIVER_STDOUT_BUF_BYTES,
   RELAY_V2_MAX_TURN_TEXT_ACCUM_BYTES,
+  RELAY_V2_TURN_SILENCE_LIMIT_MS,
   appendCappedUtf8Text,
   bindStdioCloseDrain,
   clampEventPayload,
+  exitedSessionState,
+  isUnfinishedTurn,
   killProcessTreeSync,
   type RelayV2ApprovalResolveInput,
   type RelayV2ApprovalResolveOutcome,
@@ -225,6 +228,9 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   private fencedKilled = false;
   private closed = false;
   private exited = false;
+  private lastTurnId: string | null = null;
+  private turnUnfinished = false;
+  private cancelledTurnId: string | null = null;
   private exitCode: number | null = null;
   private exitSignal: NodeJS.Signals | null = null;
   private readonly exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
@@ -279,7 +285,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
           this.drainSanitizersOnClose();
           this.unixSocket?.destroy();
           this.unixSocket = null;
-          if (!this.fencedKilled) this.emitSafe('session.state', { status: code === 0 ? 'completed' : 'failed', exit_code: code, signal });
+          if (!this.fencedKilled) this.emitSafe('session.state', exitedSessionState(code, signal, this.turnUnfinished));
           this.opts.onExit?.({ code, signal, fenced: this.fencedKilled });
           done(code, signal);
         },
@@ -416,6 +422,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   }
 
   private handleRpcLine(line: string): void {
+    this.activeTurnWaiter?.timer.refresh();
     let msg: Record<string, unknown>;
     try {
       const parsed = JSON.parse(line);
@@ -581,12 +588,14 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   private handleNotification(method: string, rawParams: unknown): void {
     const params = rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams) ? (rawParams as Record<string, unknown>) : {};
 
+    const msgThreadId = typeof params.threadId === 'string' ? params.threadId : null;
+    const otherThread = msgThreadId !== null && this.nativeSessionId !== null && msgThreadId !== this.nativeSessionId;
+
     if (method === 'turn/started') {
+      if (otherThread) return;
       const turnObj = params.turn && typeof params.turn === 'object' ? (params.turn as Record<string, unknown>) : null;
       const turnId = typeof turnObj?.id === 'string' ? turnObj.id : typeof params.turnId === 'string' ? params.turnId : this.activeTurnId ?? 'turn_' + randomUUID().replace(/-/g, '').slice(0, 12);
-      this.activeTurnId = turnId;
-      this.activeMessageItemId = 'msg_' + turnId;
-      this.emitSafe('session.state', { status: 'running', turn_id: turnId }, turnId);
+      this.markTurnRunning(turnId);
       return;
     }
     if (method === 'item/agentMessage/delta') {
@@ -648,15 +657,15 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     }
     if (method === 'turn/completed') {
       const turnObj = params.turn && typeof params.turn === 'object' ? (params.turn as Record<string, unknown>) : null;
-      const msgThreadId = typeof params.threadId === 'string' ? params.threadId : null;
-      if (msgThreadId && this.nativeSessionId && msgThreadId !== this.nativeSessionId) return;
+      if (otherThread) return;
       const rawTurnId = typeof turnObj?.id === 'string' ? turnObj.id : typeof params.turnId === 'string' ? params.turnId : null;
+      const stopReason = typeof turnObj?.status === 'string' ? turnObj.status : typeof params.stopReason === 'string' ? params.stopReason : 'completed';
+      if (!rawTurnId || rawTurnId === this.lastTurnId) this.turnUnfinished = this.cancelledTurnId === this.lastTurnId || isUnfinishedTurn(stopReason);
       if (!this.activeTurnId || (rawTurnId && rawTurnId !== this.activeTurnId)) {
         if (rawTurnId) this.completedTurnIds.add(rawTurnId);
         return;
       }
       const turnId = rawTurnId ?? this.activeTurnId;
-      const stopReason = typeof turnObj?.status === 'string' ? turnObj.status : typeof params.stopReason === 'string' ? params.stopReason : 'completed';
       this.finishActiveTurn(turnId, stopReason);
     }
   }
@@ -755,20 +764,26 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     const turnObj = res?.turn && typeof res.turn === 'object' ? (res.turn as Record<string, unknown>) : null;
     const turnId = typeof turnObj?.id === 'string' ? turnObj.id : typeof res?.turnId === 'string' ? res.turnId : 'turn_' + randomUUID().replace(/-/g, '').slice(0, 12);
     if (!this.completedTurnIds.has(turnId) && this.activeTurnId !== turnId) {
-      this.activeTurnId = turnId;
-      this.activeMessageItemId = 'msg_' + turnId;
-      this.emitSafe('session.state', { status: 'running', turn_id: turnId }, turnId);
+      this.markTurnRunning(turnId);
     }
     return turnId;
+  }
+
+  private markTurnRunning(turnId: string): void {
+    this.activeTurnId = turnId;
+    this.lastTurnId = turnId;
+    this.turnUnfinished = true;
+    this.activeMessageItemId = 'msg_' + turnId;
+    this.emitSafe('session.state', { status: 'running', turn_id: turnId }, turnId);
   }
 
   async startInitialPrompt(text: string, opts: { turnId?: string; timeoutMs?: number } = {}): Promise<void> {
     if (!this.isAlive || !this.nativeSessionId) throw new Error('Codex app-server session is not running');
     if (this.activeTurnId !== null) throw new Error('Codex app-server turn already in flight');
-    const turnTimeout = opts.timeoutMs ?? 600_000;
+    const turnTimeout = opts.timeoutMs ?? RELAY_V2_TURN_SILENCE_LIMIT_MS;
     const waitPromise = new Promise<{ stopReason: string; turnId: string }>((resolveWait, rejectWait) => {
       const timer = setTimeout(() => {
-        if (this.activeTurnWaiter) { this.activeTurnWaiter = null; rejectWait(new Error(`Codex app-server turn timeout after ${turnTimeout}ms`)); }
+        if (this.activeTurnWaiter) { this.activeTurnWaiter = null; rejectWait(new Error(`Codex app-server turn timeout after ${turnTimeout}ms without output`)); }
       }, turnTimeout);
       timer.unref?.();
       this.activeTurnWaiter = { turnId: opts.turnId ?? 'pending', resolve: resolveWait, reject: rejectWait, timer };
@@ -799,10 +814,10 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   async sendPromptTurn(text: string, opts: { turnId?: string; timeoutMs?: number } = {}): Promise<{ stopReason: string; turnId: string }> {
     if (!this.isAlive || !this.nativeSessionId) throw new Error('Codex app-server session is not running');
     if (this.activeTurnId !== null) throw new Error('Codex app-server turn already in flight');
-    const turnTimeout = opts.timeoutMs ?? 600_000;
+    const turnTimeout = opts.timeoutMs ?? RELAY_V2_TURN_SILENCE_LIMIT_MS;
     const waitPromise = new Promise<{ stopReason: string; turnId: string }>((resolveWait, rejectWait) => {
       const timer = setTimeout(() => {
-        if (this.activeTurnWaiter) { this.activeTurnWaiter = null; rejectWait(new Error(`Codex app-server turn timeout after ${turnTimeout}ms`)); }
+        if (this.activeTurnWaiter) { this.activeTurnWaiter = null; rejectWait(new Error(`Codex app-server turn timeout after ${turnTimeout}ms without output`)); }
       }, turnTimeout);
       timer.unref?.();
       this.activeTurnWaiter = { turnId: opts.turnId ?? 'pending', resolve: resolveWait, reject: rejectWait, timer };
@@ -920,6 +935,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     if (!this.isAlive || !this.nativeSessionId) return false;
     const turnId = this.activeTurnId;
     if (!turnId) return true;
+    this.cancelledTurnId = turnId;
     try { await this.sendRpc('turn/interrupt', { threadId: this.nativeSessionId, turnId }, Math.min(timeoutMs, 5_000)); } catch { /* race */ }
     const deadline = Date.now() + Math.max(50, timeoutMs);
     while (this.activeTurnId !== null && this.isAlive && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
@@ -991,6 +1007,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   async stopGraceful(graceMs = 2_000): Promise<{ stopped: boolean; exitCode: number | null; signal: NodeJS.Signals | null }> {
     if (this.exited) return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
     if (this.activeTurnId && this.nativeSessionId) {
+      this.cancelledTurnId = this.activeTurnId;
       try { this.writeJsonRpc({ jsonrpc: '2.0', method: 'turn/interrupt', params: { threadId: this.nativeSessionId, turnId: this.activeTurnId } }); } catch { /* closed */ }
     }
     try { this.unixSocket?.end(); this.child.stdin?.end(); } catch { /* closed */ }

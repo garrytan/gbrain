@@ -286,7 +286,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await b.put('companies/opening-example', priv('Private at first.'));
       const t1 = await at(b);
       await b.put('companies/closing-example', priv('Now private.'));
-      await b.put('companies/opening-example', draft('Now public.'));
+      await b.put('companies/opening-example', beliefPage({ prose: 'Now public.', frontmatter: { visibility: 'world' } }));
       const t2 = await at(b);
       expect((await rread({ slug: 'companies/public-example', known_as_of: t1 })).compiled_truth).toContain('Public profile.');
       expect((await refusal(rread({ slug: 'companies/secret-example', known_as_of: t2 })))?.code).toBe('page_not_found');

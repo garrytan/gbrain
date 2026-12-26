@@ -1,0 +1,213 @@
+/**
+ * The part pages of a saved chat, read back: which lines are a message, and which someone added on the page (#13821). The
+ * importer writes messages and nothing else, each below an anchor line that chat text cannot forge. So these were added, by
+ * a person, `append`, `timeline-add`, `link` or an agent: the text above the first message, the text under a message's own
+ * words, gbrain's fences and the page's timeline. They are no turn of the chat, and writing the page again keeps them
+ * (`keepAddedText`): above the first message, where no speaker is read, so a note never becomes something that was said.
+ * How much of the text under an anchor is the message's own is recorded with every write (`readOwnText`).
+ */
+import { createHash } from 'node:crypto';
+import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
+import type { BrainEngine } from '../engine.ts';
+import { TRUSTED_IMPORTER_VIAS } from '../persistence/content-author-schema.ts';
+import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
+import { parseMarkdown } from '../markdown.ts';
+import { bodyLines } from '../page-body/segment-lines.ts';
+import { inlineRegions } from '../page-body/tail-digest.ts';
+import { isDatedTimelineLine } from '../timeline-citations.ts';
+import { MESSAGE_ANCHOR_RE } from '../outside-content.ts';
+import { importerWroteLiveTextSql } from './importer-provenance.ts';
+import { renderPartContent, type RenderedPart } from './render.ts';
+
+export interface SavedTurn { label: string; timestamp: string; text: string }
+
+/** One live part page. `edited`: someone else wrote its text after the importer did, or nobody knows who. */
+export interface SavedPart {
+  slug: string;
+  part: number;
+  revision: string;
+  edited: boolean;
+  ownerKnown: boolean;
+  firstTime?: string;
+  lastTime?: string;
+  readableBy?: string[];
+  /** The text above the first message. */
+  above: string;
+  turns: SavedTurn[];
+  /** gbrain's own fences from below a message. */
+  fences: string;
+  /** Dated rows of the page's own. */
+  timeline: string;
+}
+
+function anchorIso(m: RegExpExecArray): string {
+  const hour = (Number(m[3]) % 12) + (m[5]?.toUpperCase() === 'PM' ? 12 : 0);
+  return `${m[2]}T${String(m[5] ? hour : Number(m[3])).padStart(2, '0')}:${m[4]}:00.000Z`;
+}
+
+/** The lines without the fences gbrain itself added (`## Facts`, `## Takes`, `## Links`). A turn's text never has a live marker (`neutralizeOutsideText`). */
+function splitFences(lines: readonly string[]): { rest: string[]; fences: string[] } {
+  const rest: string[] = [];
+  const fences: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const kind = /^<!--- gbrain:([a-z-]+):begin -->/.exec(lines[i]!)?.[1];
+    const end = kind ? lines.indexOf(`<!--- gbrain:${kind}:end -->`, i) : -1;
+    if (end < 0) { rest.push(lines[i]!); continue; }
+    let heading = rest.length - 1;
+    while (heading >= 0 && !rest[heading]!.trim()) heading--;
+    const from = /^## (Facts|Takes|Links)\s*$/.test(rest[heading] ?? '') ? heading : rest.length;
+    fences.push([...rest.splice(from), ...lines.slice(i, end + 1)].join('\n'));
+    i = end;
+  }
+  return { rest, fences };
+}
+
+/** The text above the first message of a page, its messages with everything under them, and the fences under those. */
+export function pageTurns(lines: readonly string[]): { above: string; turns: SavedTurn[]; fences: string } {
+  let start = lines.findIndex(line => MESSAGE_ANCHOR_RE.test(line));
+  if (start < 0) start = lines.length;
+  const { rest, fences } = splitFences(lines.slice(start));
+  const turns: Array<Omit<SavedTurn, 'text'> & { lines: string[] }> = [];
+  for (const line of rest) {
+    const m = MESSAGE_ANCHOR_RE.exec(line);
+    if (m) turns.push({ label: m[1]!, timestamp: anchorIso(m), lines: [m[6]!] });
+    else turns[turns.length - 1]?.lines.push(line);
+  }
+  return {
+    above: lines.slice(0, start).join('\n').trim(), fences: fences.join('\n\n'),
+    turns: turns.map(({ lines: text, ...turn }) => ({ ...turn, text: text.join('\n').trimEnd() })),
+  };
+}
+
+type Texts = Pick<SavedPart, 'above' | 'turns' | 'fences' | 'timeline'>;
+function textsOf(lines: readonly string[], timeline: readonly string[]): Texts {
+  // A `## Timeline` line in the text put what follows it into the page's timeline; dated rows alone are a timeline of the page's own.
+  const said = timeline.some(line => MESSAGE_ANCHOR_RE.test(line)) || !timeline.some(isDatedTimelineLine);
+  return { ...pageTurns(said ? [...lines, ...timeline] : lines), timeline: said ? '' : timeline.join('\n').trim() };
+}
+
+/** The live pages `baseSlug`, `baseSlug-p2`, ... with the ids `${idPrefix}1`, ..., in order. */
+export async function readSavedParts(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string): Promise<SavedPart[]> {
+  const wrote = (legacy: boolean) => TRUSTED_IMPORTER_VIAS.map((_, i) => importerWroteLiveTextSql('p', `$${i + 4}`, { legacy })).join(' OR ');
+  const rows = await engine.executeRaw<{ id: number; slug: string; fid: string; revision: string; segmented: boolean; imported: boolean; owner_known: boolean; first_ts: string | null; last_ts: string | null; readable_by: unknown }>(
+    `SELECT p.id, p.slug, p.frontmatter->>'id' AS fid, p.knowledge_revision::text AS revision, p.body_storage = 'segmented' AS segmented, COALESCE(${wrote(false)}, false) AS imported,
+            (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AND (${wrote(true)}) AS owner_known, p.frontmatter->'transcript_archive'->>'first_ts' AS first_ts, p.frontmatter->'transcript_archive'->>'last_ts' AS last_ts, p.frontmatter->'readable_by' AS readable_by
+       FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND (p.slug = $2 OR starts_with(p.slug, $3))`,
+    [sourceId, baseSlug, `${baseSlug}-p`, ...TRUSTED_IMPORTER_VIAS]);
+  const partOf = (row: { fid: string }) => (row.fid?.startsWith(idPrefix) ? Number(row.fid.slice(idPrefix.length)) : NaN);
+  const out: SavedPart[] = [];
+  for (const row of rows.filter(one => Number.isSafeInteger(partOf(one))).sort((a, b) => partOf(a) - partOf(b))) {
+    const [lines, timeline]: [string[], string[]] = [[], []];
+    if (row.segmented) {
+      const page = { id: Number(row.id), slug: row.slug, source_id: sourceId };
+      for await (const block of bodyLines(engine, page, { regions: ['truth'] })) for (const line of block) lines.push(line);
+      for await (const block of bodyLines(engine, page, { regions: ['timeline'] })) for (const line of block) timeline.push(line);
+    } else {
+      const regions = await inlineRegions(engine, Number(row.id));
+      lines.push(...regions.truth.split('\n'));
+      timeline.push(...regions.timeline.split('\n'));
+    }
+    out.push({
+      slug: row.slug, part: partOf(row), revision: row.revision, edited: !row.imported, ownerKnown: row.owner_known === true,
+      ...(row.first_ts ? { firstTime: row.first_ts } : {}), ...(row.last_ts ? { lastTime: row.last_ts } : {}), ...(Array.isArray(row.readable_by) ? { readableBy: row.readable_by.map(String) } : {}),
+      ...textsOf(lines, timeline),
+    });
+  }
+  return out;
+}
+
+/** Where a turn stands; a message without a time of its own can stand anywhere. */
+const place = (turn: SavedTurn) => `${turn.label}\u0000${turn.timestamp}`;
+const hashOf = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 10);
+
+/**
+ * What the importer wrote on a session's pages, per place of a turn: length and hash of each text, no text. One config row
+ * per session (by its first page). It is written before the pages and also names what they hold until then, so that a write
+ * that fails or waits leaves both readable.
+ */
+type OwnText = Record<string, string[]>;
+const ownKey = (sourceId: string, baseSlug: string) => `${BULK_CONFIG_EXCLUDED_PREFIX}~own.${sourceId}.${baseSlug}`;
+export async function readOwnText(engine: BrainEngine, sourceId: string, baseSlug: string): Promise<OwnText> {
+  const stored = await engine.getConfig(ownKey(sourceId, baseSlug));
+  return stored ? JSON.parse(stored) as OwnText : {};
+}
+
+/**
+ * How many characters of each of the page's turns are the message's own words; what follows, on a line of its own, was
+ * added under it. They are what the importer recorded or what the chat's message says (`now`), whichever is more. A turn
+ * neither of them knows (a page of an older version whose chat was shortened since) stays whole.
+ */
+function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): number[] {
+  const said = Map.groupBy(now, place);
+  return part.turns.map((turn, i) => {
+    const { text } = turn;
+    if (!part.edited) return text.length;
+    const ends = (length: number) => length > 0 && (length === text.length || text[length] === '\n');
+    const lengths = [
+      ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])].map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
+      ...(own[hashOf(place(turn))] ?? []).map(one => one.split('.')).filter(([length, hash]) => ends(Number(length)) && hashOf(text.slice(0, Number(length))) === hash).map(([length]) => Number(length)),
+    ];
+    return Math.max(0, ...lengths.filter(ends)) || text.length;
+  });
+}
+
+/** The part's turns without what someone added under them. `now`: the chat's messages as the page would show them. `last`: what its last turn can say whatever its time. */
+export function withoutAddedText(part: SavedPart, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): SavedTurn[] {
+  const lengths = ownLengths(part, now, own, last);
+  return part.turns.map((turn, i) => ({ ...turn, text: turn.text.slice(0, lengths[i]) }));
+}
+
+/**
+ * Puts what someone added on the saved pages `baseSlug`, `baseSlug-p2`, ... into the pages about to replace them, and
+ * records what those say. A page that no longer has a part of its own gives its text to the last one. The revision goes
+ * along, so that a write that checks it refuses when someone wrote on the page in between. `onDisk`: the text of a page's
+ * file, where the archive writes files into a git checkout; someone may have edited one that no sync has read yet.
+ * `baseSlugs` are several names after a rename that was written only in part: each can have pages, and what they all say is kept once.
+ */
+export async function keepAddedText(engine: BrainEngine, sourceId: string, baseSlugs: string | readonly string[], parts: readonly RenderedPart[],
+  { undated = false, onDisk }: { undated?: boolean; onDisk?: (slug: string) => string | null } = {}): Promise<void> {
+  const first = parts[0];
+  if (!first) return;
+  const written = parts.flatMap(part => pageTurns(part.body.split('\n')).turns);
+  const now = undated ? written.map(turn => ({ ...turn, timestamp: '' })) : written;
+  const names = typeof baseSlugs === 'string' ? [baseSlugs] : baseSlugs;
+  const own: OwnText = {};
+  for (const name of names) for (const [at, list] of Object.entries(await readOwnText(engine, sourceId, name))) own[at] = [...(own[at] ?? []), ...list];
+  const texts = [...written];
+  const found: Array<{ name: string; to: number; note: string }> = [];
+  const rows = parts.map((): string[] => []);
+  for (const name of names) for (const saved of await readSavedParts(engine, sourceId, name, first.frontmatterId.replace(/\d+$/, ''))) {
+    const to = Math.min(saved.part, parts.length) - 1;
+    if (parts[to]!.slug === saved.slug) parts[to]!.revision = saved.revision;
+    const added = (page: Texts & { edited: boolean }) => {
+      const lengths = ownLengths(page, now, own);
+      texts.push(...page.turns.map((turn, i) => ({ ...turn, text: turn.text.slice(0, lengths[i]) })));
+      return [page.above, ...page.turns.map((turn, i) => turn.text.slice(lengths[i]).trim()), page.fences].filter(Boolean);
+    };
+    const file = onDisk?.(saved.slug);
+    const disk = file ? parseMarkdown(file) : undefined;
+    const page = disk ? { ...textsOf(disk.compiled_truth.split('\n'), disk.timeline.split('\n')), edited: true } : saved;
+    const mine = added(page);
+    // What only the database has: a sync that has not run yet can be on either side.
+    const all = page === saved ? mine : [...added({ ...saved, edited: true }).filter(note => !mine.some(one => one.includes(note))), ...mine];
+    found.push(...all.map(note => ({ name, to, note })));
+    const lines = page.timeline.split('\n');
+    const before = name === names[0] ? [] : rows.flat().join('\n').split('\n');
+    rows[to]!.push(...[...saved.timeline.split('\n').filter(line => page !== saved && !lines.includes(line)), before.length ? lines.filter(line => !before.includes(line)).join('\n') : page.timeline].filter(Boolean));
+  }
+  const holds = (note: string, other: string) => `\n${note}\n`.includes(`\n${other}\n`);
+  const notes = parts.map((_, i) => found.filter((one, k) => one.to === i && !found.some((other, n) => other.name !== one.name && holds(other.note, one.note) && (other.note !== one.note || n < k))).map(one => one.note));
+  const record = new Map<string, Set<string>>();
+  for (const turn of texts) {
+    const at = hashOf(place(turn));
+    record.set(at, (record.get(at) ?? new Set()).add(`${turn.text.length}.${hashOf(turn.text)}`));
+  }
+  const value = JSON.stringify(Object.fromEntries([...record].sort(([a], [b]) => (a < b ? -1 : 1)).map(([at, list]) => [at, [...list].sort()])));
+  const key = ownKey(sourceId, first.slug);
+  if (value !== await engine.getConfig(key)) await engine.setConfig(key, value);
+  parts.forEach((part, i) => {
+    if (!notes[i]!.length && !rows[i]!.length) return;
+    part.body = [...notes[i]!, part.body, ...(rows[i]!.length ? ['<!-- timeline -->', rows[i]!.join('\n')] : [])].join('\n\n');
+    part.content = renderPartContent(part.frontmatter, part.body);
+  });
+}

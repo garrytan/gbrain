@@ -23,6 +23,7 @@
  * wrapper, receipt) refuses a symlink at the target path: a planted link could
  * otherwise redirect a 0600 secret or a 0755 executable somewhere else.
  */
+import { BUN_START_FLAGS } from './bun-start-flags.ts';
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -154,7 +155,7 @@ export function resolveServeGbrainCommand(deps: ResolveGbrainCommandDeps = {}): 
   if (arg1.endsWith('/gbrain') || arg1.endsWith('\\gbrain.exe')) return [arg1];
   let cliTs: string | null = null;
   try { cliTs = resolvePath(dirname(fileURLToPath(metaUrl)), '..', 'cli.ts'); } catch { cliTs = null; }
-  if (cliTs && fileExists(cliTs)) return [exec || 'bun', cliTs];
+  if (cliTs && fileExists(cliTs)) return [exec || 'bun', ...BUN_START_FLAGS, cliTs];
   return [exec || 'bun'];
 }
 
@@ -181,7 +182,7 @@ export function serveCommandArgv(p: ServeCommandParams): string[] {
 }
 
 export interface WrapperParams extends ServeCommandParams {
-  /** From resolveServeGbrainCommand: `[gbrain]` or `[bun, cli.ts]`. */
+  /** From resolveServeGbrainCommand: `[gbrain]` or `[bun, ...start flags, cli.ts]`. */
   gbrainCommand: string[];
   adminTokenPath: string;
   /** `~/.gbrain/env` (absolute). */

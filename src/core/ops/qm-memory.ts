@@ -483,6 +483,7 @@ const memory_propose: Operation = {
   },
 };
 
+const SOURCE_CLOSED_TEXT = 'Closed after a restore until the owner decides. This does not mean that there are no notes.';
 /**
  * A successful memory_recall or memory_write result as QM reads it: the model's text alone in `content` (notices stay
  * in `_meta.gbrain_notices`, so memory_recall's text stays within max_chars) and the result in `structuredContent`.
@@ -505,7 +506,9 @@ export function qmMemoryToolResult<T extends { content: Array<{ type: 'text'; te
   if (Array.isArray(result)) return { ...out, structuredContent: { results: result } };
   if (!TEXT_RESULT_OPS.has(name)) return { ...out, structuredContent: result as Record<string, unknown> };
   const { text, ...structured } = result as Record<string, unknown>;
-  return { ...out, content: [{ type: 'text', text: typeof text === 'string' ? text : '' }], structuredContent: structured };
+  // A model that reads only this text must not take a closed source for an empty one.
+  const closed = !text && ((out as { _meta?: { gbrain_notices?: Array<{ code?: string }> } })._meta?.gbrain_notices ?? []).some(n => n.code === 'source_closed');
+  return { ...out, content: [{ type: 'text', text: closed ? SOURCE_CLOSED_TEXT : typeof text === 'string' ? text : '' }], structuredContent: structured };
 }
 
 /** The empty memory_recall an unlinked attested person gets (dispatch's actorRefusal seam): a success QM reads by its code. */

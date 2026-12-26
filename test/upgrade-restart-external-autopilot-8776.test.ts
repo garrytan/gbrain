@@ -163,6 +163,10 @@ describe('autopilotLauncher', () => {
     expect(autopilotLauncher(() => `MAILTO=""\n${line}\n`, undefined, 30)).toEqual({ kind: 'cron', wait_ms: 360_000, pid: 30 });
     expect(autopilotLauncher(() => `# ${line}\n*/30 * * * * gbrain autopilot --status\n`, undefined, 30)).toBeNull();
     expect(autopilotLauncher(() => null, undefined, 30)).toBeNull();
+    // The owner may put his own words around the wrapper; a line that only names it starts nothing.
+    const wrapped = (edit: (command: string) => string) => autopilotLauncher(() => `${line.replace(/'[^']*autopilot-run\.sh'/, edit)}\n`, undefined, 30)?.kind;
+    for (const edit of [(c: string) => `nice -n 10 ${c}`, (c: string) => `flock -n /tmp/example.lock ${c}`, (c: string) => `${c} | logger`, (c: string) => `cd /srv && ${c}`]) expect(wrapped(edit)).toBe('cron');
+    expect(wrapped((c) => `/opt/check # runs before ${c}`)).toBeUndefined();
     expect(autopilotLauncher(() => `0 0 * * * gbrain autopilot pause${job.cronMarker ? ` ${job.cronMarker}` : ''}\n`, undefined, 30)).toBeNull();
     expect(autopilotLauncher(() => `${line.replace('*/5 * * * *', '0 3 * * *')}\n`, undefined, 30)).toBeNull();
     expect(autopilotLauncher(() => null, 'external', null)).toEqual({ kind: 'declared', wait_ms: 360_000, pid: null });

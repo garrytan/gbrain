@@ -8,7 +8,7 @@
  * | ask | always |
  * | allow | for money and account verbs (APPROVAL_VERBS), unless the owner's allow rule says approval none |
  * | deny | for money and account verbs (nothing runs either way) |
- * | none (no policy) | for NO_POLICY_ASK_VERBS (decision I); in host mode only APPROVAL_VERBS, because the host decides |
+ * | none (no policy) | never, except in enforced mode, which the owner turned on, for NO_POLICY_ASK_VERBS |
  */
 import type { AgentVerb } from '../agent-verbs.ts';
 import type { EnforcementMode } from './enforcement.ts';
@@ -16,7 +16,7 @@ import type { PolicyRule } from './fence.ts';
 
 /** Verbs that touch money or accounts: the agent asks the user first unless an owner rule says approval none. */
 export const APPROVAL_VERBS: readonly AgentVerb[] = ['spend', 'cancel', 'sign_up', 'dispute'];
-/** Decision I: with no policy set, an outside send, publish or delete asks first too (not in host mode). */
+/** Decision I: in enforced mode with no policy set, an outside send, publish or delete asks first too. */
 export const NO_POLICY_ASK_VERBS: readonly AgentVerb[] = ['send', 'publish', 'delete', ...APPROVAL_VERBS];
 
 export type TableDecision = 'allow' | 'ask' | 'deny' | 'none';
@@ -28,7 +28,7 @@ export function requiresApproval(row: TableRow): boolean {
     case 'ask': return true;
     case 'allow': return APPROVAL_VERBS.includes(row.verb) && row.rule?.approval !== 'none';
     case 'deny': return APPROVAL_VERBS.includes(row.verb);
-    case 'none': return (row.mode === 'host' ? APPROVAL_VERBS : NO_POLICY_ASK_VERBS).includes(row.verb);
+    case 'none': return row.mode === 'enforced' && NO_POLICY_ASK_VERBS.includes(row.verb);
   }
 }
 

@@ -27,6 +27,8 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { loadConfigFileOnly } from '../config.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { proactiveEligibility } from '../eligibility/registry.ts';
@@ -101,25 +103,37 @@ export type ResolveArm = 'alias' | 'title' | 'slug-suffix' | 'title-surname' | '
  * volunteer layer imports these; small deterministic boosts (multi-turn /
  * newest-turn mention) are added on top there.
  *
- * 'title-surname' (v0.46.15 identity wave) sits at 0.72 — deliberately ABOVE
- * the volunteer layer's 0.70 default gate (a 0.6x score would be silently
- * discarded there) and below 'title' (an exact-title hit is stronger
- * evidence than a surname-tail match).
+ * 'title-surname' sits at 0.6, so that even with the 0.05 salience boost it
+ * stays under the volunteer layer's 0.70 default gate: a last name alone is
+ * too weak to push a page (GST-7076). surnamePushEnabled() restores 0.72.
  *
  * 'cjk-title' (#3746) also sits at 0.72: a pure-CJK weak n-gram that exactly
  * matches a unique page title/slug. Exact evidence, but the gram lacks the
- * capitalization signal a strong 'title' candidate carries — score it with
- * the surname class, above the volunteer gate.
+ * capitalization signal a strong 'title' candidate carries — score it below
+ * 'title' but above the volunteer gate.
  */
 export const ARM_CONFIDENCE: Record<ResolveArm, number> = {
   alias: 0.9,
   title: 0.8,
-  'title-surname': 0.72,
+  'title-surname': 0.6,
   'cjk-title': 0.72,
   'weak-title': 0.72,
   'slug-suffix': 0.6,
   recall: 0.5,
 };
+
+/** The surname arm's score while surnamePushEnabled(): over the volunteer gate, as before GST-7076. */
+export const SURNAME_PUSH_CONFIDENCE = 0.72;
+
+/**
+ * GST-7076: whether a page may be pushed when a last name is the only
+ * evidence. Default off. Read here rather than threaded through the callers,
+ * so no push channel can miss it; called only when a turn has a possible
+ * surname, and read per call like the other reflex switches.
+ */
+export function surnamePushEnabled(): boolean {
+  return loadConfigFileOnly()?.retrieval_reflex_surname_push === true;
+}
 
 export interface ReflexPointer {
   display: string;
@@ -129,7 +143,7 @@ export interface ReflexPointer {
   synopsis: string;
   /** Resolution provenance (v0.43 #2095). */
   arm: ResolveArm;
-  /** Base arm confidence (ARM_CONFIDENCE[arm]); callers may boost. */
+  /** Base arm confidence (ARM_CONFIDENCE[arm], or SURNAME_PUSH_CONFIDENCE); callers may boost. */
   confidence: number;
   /**
    * normalizeAlias form of the CANDIDATE that resolved this pointer (v0.43
@@ -187,9 +201,16 @@ export interface ResolvePointersOpts {
    * enabled); `false` reproduces pre-wave resolution exactly. Threaded from
    * the file-plane config `retrieval_reflex_lexical_arms` / env
    * `GBRAIN_RETRIEVAL_REFLEX_LEXICAL_ARMS` by callers that own a loaded
-   * config — the resolver itself never touches config (sync hot path).
+   * config — the resolver itself reads only surnamePushEnabled().
    */
   lexicalArms?: boolean;
+  /**
+   * Also resolve a last name alone to the one person page that carries it.
+   * Off by default (unless surnamePushEnabled()): pointers are pushed, and
+   * the arm must not take a slot from a stronger match. The volunteer layer
+   * sets it for a caller that asked for a lower min_confidence.
+   */
+  surnameMatches?: boolean;
   /**
    * Hide `visibility: private` (and derived-private) pages from every arm,
    * using the same predicate remote search applies. Default true
@@ -220,7 +241,8 @@ export type PageRow = ReflexPageRow;
  * Resolve candidates to a pointer block. Returns null when nothing resolves
  * (so the caller injects nothing). Never throws for data reasons — each arm is
  * independently guarded so a pre-v110 brain (no page_aliases) still gets the
- * title/slug arm.
+ * title/slug arm. Reads in the engine's scope whatever scope the caller is in: outside it, a brain that has held an
+ * owner-only source hides every page (access/owner-only.ts).
  */
 export async function resolveEntitiesToPointers(
   engine: BrainEngine,
@@ -228,7 +250,15 @@ export async function resolveEntitiesToPointers(
   candidates: EntityCandidate[],
   opts: ResolvePointersOpts = {},
 ): Promise<PointerBlock | null> {
-  if (!candidates.length) return null;
+  return candidates.length ? withEngineScope(engine, () => resolveInScope(engine, sourceId, candidates, opts)) : null;
+}
+
+async function resolveInScope(
+  engine: BrainEngine,
+  sourceId: string,
+  candidates: EntityCandidate[],
+  opts: ResolvePointersOpts,
+): Promise<PointerBlock | null> {
   const maxPointers = opts.maxPointers ?? DEFAULT_MAX_POINTERS;
   const priorLc = (opts.priorContextText ?? '').toLowerCase();
 
@@ -252,6 +282,7 @@ export async function resolveEntitiesToPointers(
   const surnamePatterns: string[] = [];
   const surnameTokens: string[] = []; // lower(token), parallel to patterns
   const surnameTokenToNorm = new Map<string, string>();
+  let surnamePush: boolean | undefined;
   // Reverse maps for arm-2 provenance (which candidate produced a row) —
   // populated in this same pass so the derivations happen exactly once.
   const titleToNorm = new Map<string, string>();
@@ -289,7 +320,8 @@ export async function resolveEntitiesToPointers(
     // token ≥3 chars may be a surname-only reference ("Did Galewright ever…").
     // Escaped for LIKE (backslash is Postgres' default escape char — no
     // ESCAPE clause, which the `LIKE ANY(array)` form doesn't accept).
-    if (lexicalArms && !/\s/.test(c.query) && c.query.length >= 3 && /^\p{Lu}/u.test(c.query)) {
+    if (lexicalArms && !/\s/.test(c.query) && c.query.length >= 3 && /^\p{Lu}/u.test(c.query)
+      && ((surnamePush ??= surnamePushEnabled()) || opts.surnameMatches)) {
       const tokenLc = c.query.toLowerCase();
       if (!surnameTokenToNorm.has(tokenLc)) {
         surnameTokenToNorm.set(tokenLc, norm);
@@ -551,10 +583,25 @@ export async function resolveEntitiesToPointers(
   const overlaid = await overlaidBoundedRows(engine, selected.map((s) => s.row), { excludePrivate: opts.excludePrivate !== false });
   const pointers: ReflexPointer[] = selected.map((s, i) => ({
     display: displayForRow(s.row, displayByNorm), slug: s.slug, source_id: s.source_id,
-    synopsis: safeSynopsis(overlaid[i]!), arm: s.arm, confidence: ARM_CONFIDENCE[s.arm], matchedNorm: s.matchedNorm,
+    synopsis: safeSynopsis(overlaid[i]!), arm: s.arm,
+    confidence: s.arm === 'title-surname' && surnamePush ? SURNAME_PUSH_CONFIDENCE : ARM_CONFIDENCE[s.arm], matchedNorm: s.matchedNorm,
     ...trust.get(pageKey({ source_id: s.source_id, slug: s.slug })),
   }));
   return { pointers, text: renderPointerBlock(pointers) };
+}
+
+/** The pointers of pages already known by slug, through the same scope, privacy filter, trust gate and synopsis as above; a page left out may not be shown now. */
+export async function resolveKnownPages(engine: BrainEngine, sourceId: string, slugs: readonly string[], opts: Pick<ResolvePointersOpts, 'eligibility'> = {}): Promise<PointerBlock | null> {
+  return withEngineScope(engine, () => knownPagesInScope(engine, sourceId, slugs, opts));
+}
+
+async function knownPagesInScope(engine: BrainEngine, sourceId: string, slugs: readonly string[], opts: Pick<ResolvePointersOpts, 'eligibility'>): Promise<PointerBlock | null> {
+  const rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: 'floor' }, { kind: 'slugs', slugs });
+  const trust = await gatePointerCandidates(engine, rows, opts);
+  const shown = rows.filter((r) => trust.has(pageKey(r)));
+  if (!shown.length) return null;
+  const overlaid = await overlaidBoundedRows(engine, shown, { excludePrivate: true });
+  return { text: '', pointers: shown.map((r, i) => ({ display: r.title, slug: r.slug, source_id: r.source_id, synopsis: safeSynopsis(overlaid[i]!), arm: 'slug-suffix', confidence: ARM_CONFIDENCE['slug-suffix'], ...trust.get(pageKey(r)) })) };
 }
 
 /**

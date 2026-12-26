@@ -210,16 +210,20 @@ describe('S4 in think', () => {
     expect(rows.map((r) => r.outcome)).toEqual(expect.arrayContaining(['pass', 'error']));
   });
 
-  test('a private take cannot be sent: coverage incomplete, no abstention', async () => {
+  test('decide.egress.private deny: a private take is not sent, coverage incomplete, no abstention', async () => {
     const page = await engine.getPage('notes/one');
     await engine.addTakesBatch([{ page_id: page!.id, row_num: 1, claim: 'alpha keyword private judgement', kind: 'take', holder: 'garry', weight: 0.5 }]);
-    await setConfig(S4_ON);
+    await setConfig({ ...S4_ON, 'decide.egress.private': 'deny' });
     transport({ answerable: 0.1 });
     const r = await think();
     expect(r.takesGathered).toBeGreaterThan(0);
     expect(r.abstained).toBeUndefined();
     expect(JSON.stringify(bodies)).not.toContain('private judgement');
     expect((await receipts())[0]).toMatchObject({ outcome: 'incomplete' });
+
+    await setConfig({ 'decide.egress.private': 'allow' });
+    await think();
+    expect(JSON.stringify(bodies)).toContain('private judgement');
   });
 });
 

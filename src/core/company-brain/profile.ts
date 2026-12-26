@@ -15,7 +15,9 @@ import type { CompanyBrainPlan, InspectionEntry } from './types.ts';
 import type { SourceIngestionCheckpoint } from './receipts.ts';
 import { companyBrainProfile, companyBrainPolicyFingerprint, type CompanyBrainProfile } from './policy.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { recordKeptDeletions } from '../persistence/sync-delete-tombstones.ts';
 import { syncDispatchRow } from '../sync-dispatch-read.ts';
+import { markMovedOn } from '../persistence/moved-on.ts';
 export { companyBrainProfile, type CompanyBrainProfile } from './policy.ts';
 
 function statusFix(sourceId: string): Action {
@@ -78,8 +80,14 @@ export async function withCompanyBrainSource<T>(engine: BrainEngine, sourceId: s
   });
 }
 
-export function softDeleteSyncPages(engine: BrainEngine, slugs: string[], opts: { sourceId: string }): Promise<string[]> {
-  return withCompanyBrainSource(engine, opts.sourceId, tx => maintenanceTransaction(tx, inner => inner.softDeletePages(slugs, opts)));
+/** `movedOn`: one of these pages, whose records a rename has just moved to the page at the new name. */
+export function softDeleteSyncPages(engine: BrainEngine, slugs: string[], opts: { sourceId: string; movedOn?: { from: number; to: number } }): Promise<string[]> {
+  return withCompanyBrainSource(engine, opts.sourceId, tx => maintenanceTransaction(tx, async inner => {
+    const deleted = await inner.softDeletePages(slugs, { sourceId: opts.sourceId });
+    if (opts.movedOn) await markMovedOn(inner, opts.movedOn.from, opts.movedOn.to);
+    await recordKeptDeletions(inner, opts.sourceId, deleted);
+    return deleted;
+  }));
 }
 
 export async function readCompanyBrainPlan(engine: BrainEngine, receiptId: string): Promise<CompanyBrainPlan> {

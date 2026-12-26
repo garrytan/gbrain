@@ -17,7 +17,7 @@ name: Promote stable
 # known_bad) to the stable-record branch, all in one atomic push. Clients read
 # raw.githubusercontent.com/<repo>/stable-record/stable.json and check it
 # against refs/tags/stable^{} (src/core/stable-channel.ts). Dispatching the
-# current stable version again moves no tag and writes the record from the
+# current stable version again leaves stable on its commit and writes the record from the
 # stable tag's message when the published one does not name it (the one-time
 # backfill for promotions made before the record existed, GBRA-346).
 #
@@ -109,6 +109,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       - name: Promote the release to stable
         env:
           GH_TOKEN: ${{ github.token }}

@@ -13,8 +13,15 @@
  *   - a rename lands the new page first, then retires the one it owned at the old path, so a run that dies in
  *     between leaves the contact with a page rather than none; the old page is retired only when the import landed a
  *     different slug, so a replacement it skipped (a purge tombstone) or kept on the old slug never deletes the only
- *     page (#10579).
+ *     page (#10579). The move is recorded like any page rename, so the owner's decisions about the contact follow it
+ *     (#13325).
  */
+import type { BrainEngine } from './engine.ts';
+import { linkPendingDecisions } from './entities/identity-decisions.ts';
+import { recordRenameAlias } from './page-state/rename-alias.ts';
+import { maintenanceAttribution } from './persistence/attribution.ts';
+import { withCoordinatedWrite, withWriteAttribution } from './persistence/context.ts';
+import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { opError } from './ops/contract.ts';
 import { slugifyPath } from './sync.ts';
 
@@ -31,8 +38,21 @@ export interface ContactPageIO {
   /** Imports the page; returns the slug that landed, or null when the import was skipped and landed nothing. */
   write(relPath: string, markdown: string): Promise<string | null>;
   remove(relPath: string): Promise<void>;
+  /** The contact's page moved to a new slug; runs before the page at the old one is retired. */
+  moved?(oldSlug: string, newSlug: string): Promise<void>;
   skippedHandAuthored(relPath: string): void;
   applied(): void;
+}
+
+/** Records that a contact's page moved, then links the new page to the group a "same" decision puts it in before a contacts linker looks at it. */
+export async function recordContactMove(engine: BrainEngine, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+  await engine.transaction(async tx => {
+    const record = () => recordRenameAlias(tx, sourceId, oldSlug, newSlug);
+    const attribution = await maintenanceAttribution(tx);
+    return await managedPersistenceEnabled(tx) ? withCoordinatedWrite(tx, [sourceId], record, attribution) : withWriteAttribution(tx, attribution, record);
+  });
+  const { pending } = await engine.listIdentityDecisions();
+  if (pending.some(p => p.source_id === sourceId && p.slug === newSlug)) await linkPendingDecisions(engine);
 }
 
 /** False when the rendered replacement landed no page: the contact's existing page and decisions stay as they were. */
@@ -66,6 +86,7 @@ export async function applyContactPage(contactId: string, deleted: boolean, io: 
   const landed = await io.write(rendered.relPath, rendered.markdown);
   if (landed === null) return false;
   if (existingPath && landed !== slugifyPath(existingPath) && await io.owner(existingPath) === contactId) {
+    await io.moved?.(slugifyPath(existingPath), landed);
     await io.remove(existingPath);
   }
   io.applied();

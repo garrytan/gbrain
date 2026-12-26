@@ -10,7 +10,7 @@
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -29,6 +29,8 @@ import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const backends = testBackends();
 const engines: BrainEngine[] = [];
@@ -355,6 +357,53 @@ test('#5280: grade_takes never applies a verdict to a fence row replaced before 
   });
 });
 
+for (const at of ['in the page', 'below the timeline marker']) test(`#13031: grade_takes buys the verdict of a take once when a note in the takes table ${at} refuses its resolution`, async () => {
+  const claim = `Sprockets ship ${at}`;
+  const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
+  await managedFixture(async (engine, sourceId) => {
+    await putPage(engine, sourceId, 'notes/noted', ['---', 'title: Noted', 'type: note', '---', 'Draft.', '', ...(at === 'in the page' ? [] : ['<!-- timeline -->', '', '- 2025-01-05 | Kickoff', '']), '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
+      '|---|-------|------|-----|--------|-------|--------|', `| 1 | ${claim} | take | brain | 0.6 | 2025-01 | notes |`, 'Ask Bob before changing this table.', '<!--- gbrain:takes:end -->', ''].join('\n'));
+  }, async (engine, sourceId) => {
+    let bought = 0;
+    const judge = async ({ take }: { take: { claim: string } }) => {
+      if (take.claim !== claim) return { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };
+      bought++;
+      return { verdict: 'correct' as const, confidence: 0.99, reasoning: 'shipped' };
+    };
+    const opts = { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion: `w3-note-${at}` };
+    for (let run = 0; run < 2; run++) {
+      const { details } = await runPhaseGradeTakes({ engine, sourceId, remote: false, config: {} as never, dryRun: false, logger } as never, opts);
+      expect([details.auto_applied, bought]).toEqual([0, 1]);
+    }
+    expect(await engine.executeRaw(`SELECT g.verdict, g.applied, t.resolved_quality FROM take_grade_cache g JOIN takes t ON t.id=g.take_id WHERE g.prompt_version=$1 AND t.claim=$2`, [opts.promptVersion, claim]))
+      .toEqual([{ verdict: 'correct', applied: false, resolved_quality: null }]);
+    const { page } = (await engine.readPageSnapshot('notes/noted', { sourceId }))!;
+    expect(at === 'in the page' ? page.compiled_truth : page.timeline).toContain('Ask Bob before changing this table.');
+  });
+});
+
+test('grade_takes buys the verdict of a take once when the page already holds a grade without a date', async () => {
+  const claim = 'Cogs ship by hand';
+  const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
+  await managedFixture(async (engine, sourceId) => {
+    await putPage(engine, sourceId, 'notes/graded-by-hand', ['---', 'title: Graded by hand', 'type: note', '---', 'Draft.', '', '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source | resolved | quality | evidence | value | unit | by |',
+      '|---|-------|------|-----|--------|-------|--------|----------|---------|----------|-------|------|----|', `| 1 | ${claim} | take | brain | 0.6 | 2025-01 | notes |  | incorrect |  |  |  |  |`, '<!--- gbrain:takes:end -->', ''].join('\n'));
+  }, async (engine, sourceId) => {
+    let bought = 0;
+    const judge = async ({ take }: { take: { claim: string } }) => {
+      if (take.claim !== claim) return { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };
+      bought++;
+      return { verdict: 'correct' as const, confidence: 0.99, reasoning: 'shipped' };
+    };
+    const opts = { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion: 'w3-graded-by-hand' };
+    for (let run = 0; run < 2; run++) {
+      const { details } = await runPhaseGradeTakes({ engine, sourceId, remote: false, config: {} as never, dryRun: false, logger } as never, opts);
+      expect([details.auto_applied, bought]).toEqual([0, 1]);
+    }
+    expect((await engine.readPageSnapshot('notes/graded-by-hand', { sourceId }))!.page.compiled_truth).toContain('| incorrect |');
+  });
+});
+
 test('#5280: incremental extract on a managed brain handles only the requested slugs, leaving the backlog to the bounded drain (Codex review)', async () => {
   const { runExtractCore } = await import('../src/commands/extract.ts');
   const { LINK_EXTRACTOR_VERSION_TS } = await import('../src/core/link-extraction.ts');
@@ -392,5 +441,157 @@ test('#5280: manual add_link / remove_link are coordinated on a managed brain, a
     expect(await removeLink.handler(ctx, { from: 'people/alice-example', to: 'companies/acme-example', link_source: 'manual' }))
       .toEqual({ status: 'ok', removed: 1 });
     expect(await manual()).toHaveLength(0);
+  });
+});
+
+/** Grades every take of the source once and counts the paid judge calls for `claim`. */
+async function gradeManaged(engine: BrainEngine, sourceId: string, claim: string, promptVersion: string, over: Partial<BrainEngine> = {}, whileJudged?: () => Promise<void>) {
+  const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
+  let calls = 0;
+  const judge = async ({ take }: { take: { claim: string } }) => {
+    if (take.claim !== claim) return { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };
+    calls += 1;
+    await whileJudged?.();
+    return { verdict: 'correct' as const, confidence: 0.99, reasoning: 'shipped' };
+  };
+  const result = await runPhaseGradeTakes({ engine: Object.assign(Object.create(engine), over), sourceId, remote: false, config: {} as never, dryRun: false, logger } as never,
+    { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion });
+  expect({ failed: result.details.judge_calls_failed, warnings: result.details.judge_calls_failed ? result.details.warnings : [] }).toEqual({ failed: 0, warnings: [] });
+  const [stored] = await engine.executeRaw<{ q: string | null }>('SELECT t.resolved_quality AS q FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1 AND t.claim=$2', [sourceId, claim]);
+  return { calls, applied: result.details.auto_applied, quality: stored?.q };
+}
+const takesPage = (title: string, claim: string, heading = '') => ['---', `title: ${title}`, 'type: note', '---', 'Draft.', '', ...(heading ? [heading, ''] : []), '<!--- gbrain:takes:begin -->',
+  '| # | claim | kind | who | weight | since | source |', '|---|-------|------|-----|--------|-------|--------|', `| 1 | ${claim} | take | brain | 0.6 | 2025-01 | notes |`, '<!--- gbrain:takes:end -->', ''].join('\n');
+
+const verdictsOf = async (engine: BrainEngine, claim: string) => (await engine.executeRaw<{ applied: boolean; q: string | null }>(
+  'SELECT g.applied, t.resolved_quality AS q FROM take_grade_cache g JOIN takes t ON t.id=g.take_id WHERE t.claim=$1', [claim]));
+
+/** The undo covers the whole brain, and earlier tests here leave applied verdicts on sources whose folders are gone. */
+const onlyGradesOf = (engine: BrainEngine, sourceId: string) => engine.executeRaw(
+  'UPDATE take_grade_cache SET applied=false WHERE take_id NOT IN (SELECT t.id FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1)', [sourceId]);
+const undo = async (engine: BrainEngine) => (await import('../src/core/calibration/undo-wave.ts')).undoWave(engine, { waveVersion: 'v0.36.1.0' });
+
+test('calibration --undo-wave takes a grade off its page and out of the database, and leaves the owner\'s own grade', async () => {
+  const claim = 'Cranks ship and are undone';
+  const [slug, owned] = ['notes/undo-grade', 'notes/undo-owner'];
+  await managedFixture(async (engine, sourceId) => {
+    await putPage(engine, sourceId, slug, takesPage('Undo grade', claim));
+    await putPage(engine, sourceId, owned, takesPage('Undo owner', 'The owner graded this'));
+  }, async (engine, sourceId) => {
+    await onlyGradesOf(engine, sourceId);
+    const body = async (of: string) => (await engine.readPageSnapshot(of, { sourceId }))!.page.compiled_truth.replace(/\n+/g, '\n');
+    const before = await body(slug);
+    expect(await gradeManaged(engine, sourceId, claim, 'w3-undo')).toMatchObject({ applied: 1, quality: 'correct' });
+    expect(await body(slug)).toContain('gbrain:grade_takes');
+    await submitPageMutation(ctxFor(engine, sourceId), { operation: 'takes_resolve', params: { slug: owned, row_num: 1, quality: 'incorrect', resolved_by: 'owner', request_id: randomUUID() } });
+    await engine.executeRaw("INSERT INTO take_grade_cache (take_id, prompt_version, judge_model_id, evidence_signature, verdict, confidence, applied) SELECT id, 'w3-undo', 'test:judge', 'sig', 'correct', 0.99, true FROM takes WHERE claim='The owner graded this' ON CONFLICT DO NOTHING");
+    expect(await undo(engine)).toMatchObject({ resolutions_reverted: 1, resolutions_kept: 0, warnings: [] });
+    expect((await verdictsOf(engine, claim)).every(v => !v.applied && v.q === null)).toBe(true);
+    expect(await body(slug)).toBe(before);
+    expect((await verdictsOf(engine, 'The owner graded this')).at(-1)?.q).toBe('incorrect');
+    expect(await body(owned)).toContain('owner');
+    expect(await undo(engine)).toMatchObject({ resolutions_reverted: 0, resolutions_kept: 0, grade_cache_unapplied: 0 });
+    expect(await gradeManaged(engine, sourceId, claim, 'w3-undo-again')).toMatchObject({ applied: 1, quality: 'correct' });
+    expect(await body(slug)).toContain('gbrain:grade_takes');
+    expect(await undo(engine)).toMatchObject({ resolutions_reverted: 1, resolutions_kept: 0 });
+  });
+});
+
+test('calibration --undo-wave clears a grade that only the database holds, and keeps one whose page refuses the save', async () => {
+  const [stored, refused] = ['Gears graded in the database', 'Cogs on a page that refuses'];
+  await managedFixture(async (engine, sourceId) => {
+    await putPage(engine, sourceId, 'notes/undo-stored', takesPage('Undo stored', stored));
+    await putPage(engine, sourceId, 'notes/undo-refused', takesPage('Undo refused', refused));
+  }, async (engine, sourceId) => {
+    await onlyGradesOf(engine, sourceId);
+    await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.executeRaw("UPDATE takes SET resolved_at=now(), resolved_quality='correct', resolved_outcome=true, resolved_by='gbrain:grade_takes' WHERE claim=$1", [stored]), TEST_WRITE_ATTRIBUTION));
+    await engine.executeRaw("INSERT INTO take_grade_cache (take_id, prompt_version, judge_model_id, evidence_signature, verdict, confidence, applied) SELECT id, 'w3-stored', 'test:judge', 'sig', 'correct', 0.99, true FROM takes WHERE claim=$1", [stored]);
+    expect(await gradeManaged(engine, sourceId, refused, 'w3-refused')).toMatchObject({ applied: 1, quality: 'correct' });
+    const readPageSnapshot = engine.readPageSnapshot;
+    engine.readPageSnapshot = async function (this: BrainEngine, slug, opts) {
+      if (slug === 'notes/undo-refused') throw new Error('the page file is held');
+      return readPageSnapshot.call(this, slug, opts);
+    };
+    const first = await undo(engine).finally(() => { engine.readPageSnapshot = readPageSnapshot; });
+    expect(first).toMatchObject({ resolutions_reverted: 1, resolutions_kept: 1 });
+    expect(first.warnings).toEqual([expect.stringContaining('notes/undo-refused')]);
+    expect((await verdictsOf(engine, stored)).every(v => !v.applied && v.q === null)).toBe(true);
+    expect(await verdictsOf(engine, refused)).toContainEqual({ applied: true, q: 'correct' });
+    expect(await undo(engine)).toMatchObject({ resolutions_reverted: 1, resolutions_kept: 0, warnings: [] });
+    expect((await verdictsOf(engine, refused)).every(v => !v.applied && v.q === null)).toBe(true);
+  });
+});
+
+test('#13326: --undo-wave keeps the grade of a deleted page until the page is restored, and no later write brings an undone grade back', async () => {
+  const claim = 'Levers ship and are restored';
+  const slug = 'notes/undo-deleted';
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, slug, takesPage('Undo deleted', claim)); }, async (engine, sourceId, root) => {
+    await onlyGradesOf(engine, sourceId);
+    const move = async (operation: 'delete_page' | 'restore_page') => submitPageMutation(ctxFor(engine, sourceId), { operation, params: { slug, request_id: randomUUID(),
+      expected_revision: (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }))!.revision } });
+    const file = () => readFileSync(join(root, `${slug}.md`), 'utf8');
+    expect(await gradeManaged(engine, sourceId, claim, 'w3-undo-deleted')).toMatchObject({ applied: 1, quality: 'correct' });
+    expect(file()).toContain('gbrain:grade_takes');
+    await move('delete_page');
+    const first = await undo(engine);
+    expect(first).toMatchObject({ resolutions_reverted: 0, resolutions_kept: 1 });
+    expect(first.warnings).toEqual([expect.stringMatching(/notes\/undo-deleted.*the page is deleted/)]);
+    expect(await verdictsOf(engine, claim)).toEqual([{ applied: true, q: 'correct' }]);
+    await move('restore_page');
+    expect(await undo(engine)).toMatchObject({ resolutions_reverted: 1, resolutions_kept: 0, warnings: [] });
+    expect(file()).not.toContain('gbrain:grade_takes');
+    const { page, revision } = (await engine.readPageSnapshot(slug, { sourceId }))!;
+    await submitPageMutation(ctxFor(engine, sourceId), { operation: 'put_page', params: { slug, source_id: sourceId, expected_revision: revision, request_id: randomUUID(),
+      content: `${takesPage('Undo deleted', claim)}\nA later line.\n` } });
+    expect((await engine.readPageSnapshot(slug, { sourceId }))!.page.compiled_truth).toContain('A later line.');
+    expect(page.compiled_truth).not.toContain('gbrain:grade_takes');
+    expect(file()).not.toContain('gbrain:grade_takes');
+    expect(await verdictsOf(engine, claim)).toEqual([{ applied: false, q: null }]);
+  });
+});
+
+test('calibration --undo-wave leaves both grades alone when another page takes a graded page\'s name meanwhile, and undoes both on the next run', async () => {
+  const [moved, taker] = ['Shafts on the page that moves', 'Bolts on the page that takes its name'];
+  await managedFixture(async (engine, sourceId) => {
+    await putPage(engine, sourceId, 'notes/undo-moved', takesPage('Undo moved', moved));
+    await putPage(engine, sourceId, 'notes/undo-taker', takesPage('Undo taker', taker));
+  }, async (engine, sourceId, root) => {
+    await onlyGradesOf(engine, sourceId);
+    expect(await gradeManaged(engine, sourceId, moved, 'w3-undo-moved')).toMatchObject({ applied: 1, quality: 'correct' });
+    expect(await gradeManaged(engine, sourceId, taker, 'w3-undo-taker')).toMatchObject({ applied: 1, quality: 'correct' });
+    const readPageSnapshot = engine.readPageSnapshot;
+    let swapped = false;
+    engine.readPageSnapshot = async function (this: BrainEngine, slug, opts) {
+      if (!swapped && slug === 'notes/undo-moved') {
+        swapped = true;
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        for (const [from, to] of [['notes/undo-moved', 'notes/undo-moved-away'], ['notes/undo-taker', 'notes/undo-moved']] as const) {
+          await engine.executeRaw("UPDATE pages SET slug=$3, source_path=replace(source_path, $2 || '.md', $3 || '.md') WHERE source_id=$1 AND slug=$2", [sourceId, from, to]);
+          renameSync(join(root, `${from}.md`), join(root, `${to}.md`));
+        }
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      }
+      return readPageSnapshot.call(this, slug, opts);
+    };
+    const first = await undo(engine).finally(() => { engine.readPageSnapshot = readPageSnapshot; });
+    expect(first).toMatchObject({ resolutions_reverted: 0, resolutions_kept: 2 });
+    expect(first.warnings[0]).toContain('another page has its name now');
+    for (const claim of [moved, taker]) expect(await verdictsOf(engine, claim)).toContainEqual({ applied: true, q: 'correct' });
+    expect(await undo(engine)).toMatchObject({ resolutions_reverted: 2, resolutions_kept: 0, warnings: [] });
+    for (const claim of [moved, taker]) expect((await verdictsOf(engine, claim)).every(v => !v.applied && v.q === null)).toBe(true);
+  });
+});
+
+test('a remote caller cannot undo a grade with undo_wave', async () => {
+  const claim = 'Axles keep their grade from remote callers';
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/undo-remote', takesPage('Undo remote', claim)); }, async (engine, sourceId) => {
+    expect(await gradeManaged(engine, sourceId, claim, 'w3-undo-remote')).toMatchObject({ applied: 1 });
+    const { prepareTakesMutation } = await import('../src/core/persistence/takes-prepare.ts');
+    const { revision, page } = (await engine.readPageSnapshot('notes/undo-remote', { sourceId }))!;
+    const attempt = (remote: boolean) => prepareTakesMutation(engine, { id: randomUUID(), request_id: randomUUID(), operation: 'takes_resolve', slug: 'notes/undo-remote', source_id: sourceId, page_id: page.id,
+      authority: { remote, takesHolders: ['brain'] }, intent: { slug: 'notes/undo-remote', row_num: 1, expected_revision: revision, resolved_by: 'gbrain:grade_takes', undo_wave: 'v0.36.1.0', quality: 'correct' } } as never, { engine: engine.kind } as never);
+    expect(await attempt(true).then(() => 'accepted', err => (err as Error).message)).toContain('Resolved takes are immutable');
+    expect(await attempt(false).then(() => 'accepted', err => (err as Error).message)).toBe('accepted');
+    expect(await verdictsOf(engine, claim)).toContainEqual({ applied: true, q: 'correct' });
   });
 });

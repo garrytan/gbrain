@@ -46,13 +46,15 @@ const DETAIL: Record<FactsHomeRow['group'], (row: FactsHomeRow) => string> = {
   no_entity: row => `no entity; the apply writes it to ${row.home}`,
   cannot_render: row => `the Facts table cannot render it as it stands (${row.reason}); it stays database-only, active and searchable`,
   folder_restricted: row => row.reason === 'page_rule'
-    ? `a page rule keeps ${row.entity_slug} to its own readers, which no holding page carries; create the page (gbrain put ${row.entity_slug}) and the extract_facts upkeep step fences the fact there; it stays database-only until then`
+    ? row.home ? `a page rule on ${row.home} also covers ${row.entity_slug}, and no holding page carries its readers; remember the fact again on that page (create it with gbrain put ${row.home}) and forget this one; it stays database-only until then`
+      : `a page rule keeps ${row.entity_slug} to its own readers, which no holding page carries; create the page (gbrain put ${row.entity_slug}) and the extract_facts upkeep step fences the fact there; it stays database-only until then`
     : `the folder access rules covering ${row.entity_slug} cannot be read now, so no holding page is chosen; it stays database-only (retry later)`,
   entity_page_deleted: row => `${row.entity_slug} is deleted (it may be private, and its purge would not reach the holding page); restore the page (gbrain restore ${row.entity_slug}) or purge it; the fact stays database-only`,
   held_fact_unmovable: row => `held for ${row.entity_slug}, whose page cannot take it (${row.reason}); edit the row, or forget the duplicate`,
   held_over_30_days: row => `held for ${row.entity_slug} since ${row.held_since} and the page still does not exist; ${row.nearest ? `the nearest existing page is ${row.nearest}` : 'no existing page resolves to it'}`,
   fenced_page_missing: row => `a row of ${row.reason}, which was deleted; restore the page (gbrain restore ${row.reason}) or purge it`,
   ontology_observation: row => `an ontology observation (${row.reason}) of ${row.entity_slug}; it has no row on any page's Facts table, so it stays`,
+  connector_page: row => `${row.entity_slug} is a page a connector writes, whose Facts table takes no new rows; the fact stays in the database only, and a database backup keeps it`,
 };
 
 const hashParts = (scope: RepairScope, scan: FactsHomeScan, approved: ApprovedFact[], rows: readonly FactsHomeRow[] = scan.rows) =>

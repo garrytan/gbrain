@@ -142,7 +142,8 @@ repository, in the database otherwise) with `decided_by: dedupe:auto:<class>`. E
 plan you previewed never writes over a reject, an `--off` or a page edit that landed after it. So:
 
 - `gbrain dedupe reject <identity id or collapse id>` takes back one link or collapse and marks the pair as different
-  people for good, even after a page is renamed or moved; the reject is recorded as a correction of the class;
+  people for good, even after a page is renamed or moved; the reject is recorded as a correction of the class. A new
+  page that takes the old name is judged on its own;
 - `gbrain dedupe undo <decision or collapse id>` takes back one without a verdict (the next `--apply` can do it again);
 - `gbrain dedupe auto --off <class>` stops a class and takes back everything it did; `--on <class>` starts it again;
 - `gbrain doctor` prints the last 24 hours of automatic links and collapses by class, with the reject commands

@@ -117,6 +117,12 @@ export async function carryPrivate(engine: BrainEngine, origins: Origin[], batch
   });
 }
 
+/** Marks one page private through the label door, its trust tier kept; throws when it could not. */
+export async function markPagePrivate(engine: BrainEngine, page: { id: number; source_id: string; slug: string }, batch: string): Promise<void> {
+  const failure = (await stamp(engine, [{ ...page, origin_id: page.id, deleted: false }], batch)).get(page.id);
+  if (failure) throw Object.assign(new Error(failure.reason), { code: failure.code });
+}
+
 async function originOf(engine: BrainEngine, sourceId: string, slug: string): Promise<(Origin & { deleted: boolean }) | null> {
   return withoutCallerAccess(async () => {
     await readHonorAliases(engine);
@@ -154,6 +160,8 @@ export async function deletePageCarryingPrivate(ctx: OperationContext, p: Record
     if (origin && (await originOf(ctx.engine, sourceId, origin.slug).catch(() => null))?.deleted) await carryPrivate(ctx.engine, [origin], batch).catch(() => undefined);
     return finishPagePurge(ctx, result);
   }
+  // Before the pages derived from it are labelled: a refused purge changes nothing.
+  if (!await ctx.engine.readDeletePageRequest(sourceId, String(p.request_id))) await (await import('../belief/purge-gate.ts')).assertPagePurgeStarts(ctx.engine, sourceId, String(p.request_id), p);
   let origin: (Origin & { deleted: boolean }) | null;
   try { origin = slug ? await originOf(ctx.engine, sourceId, slug) : null; }
   catch {
@@ -164,8 +172,8 @@ export async function deletePageCarryingPrivate(ctx: OperationContext, p: Record
   if (!origin || !block) {
     if (origin) await clearDerivedOriginParks(ctx.engine, [origin.id]);
     await faultPoint('purge:after_carry', { sourceId, slug: origin?.slug });
-    const result = await finishPagePurge(ctx, await submitDelete(p));
-    if (origin && result.status === 'purged') await clearDerivedOriginParks(ctx.engine, [origin.id]);
+    const done = await submitDelete(p), result = await finishPagePurge(ctx, done);
+    if (origin && done.status === 'purged') await clearDerivedOriginParks(ctx.engine, [origin.id]);
     return result;
   }
   await parkDerivedOrigin(ctx.engine, { ...parked(origin, block), held_request_id: String(p.request_id) });

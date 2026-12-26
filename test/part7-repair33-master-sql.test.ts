@@ -7,6 +7,7 @@
 import { expect, test } from 'bun:test';
 import type { SqlExecutor } from '../src/core/engine-sql/executor.ts';
 import * as repair from '../src/core/engine-sql/track2-repair.ts';
+import { notPurgedMirrorSql } from '../src/core/engine-sql/timeline.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../src/core/source-config-sql.ts';
 import { NOT_CONVERSATION_SLOT_SQL } from '../src/core/chronicle/ontology.ts';
 
@@ -106,7 +107,6 @@ const takesSql = `UPDATE takes t SET active=false, updated_at=now()
     RETURNING t.id`;
 const readersSql = `UPDATE pages SET page_readers = gbrain_access_readers(frontmatter)
         WHERE id = $1 AND page_readers IS DISTINCT FROM gbrain_access_readers(frontmatter) RETURNING id`;
-const timelineSql = 'UPDATE timeline_entries SET source=$2, summary=$3, detail=$4 WHERE id=$1';
 
 // These predicates are copied from master, not imported from the candidate leaf.
 const ontologySql = `UPDATE facts f SET row_num=NULL, source_markdown_slug=f.source, expired_at=NULL
@@ -199,8 +199,12 @@ test('deriveAccessReaders preserves SQL repair statement', async () => {
   expect(only(r)).toEqual({ sql: readersSql, params: [12] });
 });
 
-test('rewriteTimelineRow is the master id-only four-bind update', async () => {
+// Not the frozen statement: a rewrite may not turn a row into an entry of a purged fact.
+test('rewriteTimelineRow is an id-only four-bind update that leaves out an entry linked to a purged fact', async () => {
   const r = recorder();
   await repair.rewriteTimelineRow(r.sql, { id: 13, source: 'src', summary: 'sum', detail: 'detail' });
-  expect(only(r)).toEqual({ sql: timelineSql, params: [13, 'src', 'sum', 'detail'] });
+  const call = only(r);
+  expect(call.params).toEqual(['src', 'sum', 'detail', 13]);
+  expect(call.sql).toStartWith('UPDATE timeline_entries t SET source=$1, summary=$2, detail=r.next FROM (SELECT $3::text AS next) r, pages p\n    WHERE t.id=$4 AND p.id=t.page_id AND (');
+  expect(call.sql).toContain(notPurgedMirrorSql('r.next', 'p.source_id'));
 });

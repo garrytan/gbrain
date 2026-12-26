@@ -8,7 +8,8 @@
  * design); `db_ahead_of_git` stays informational. Bounded by the same budget as the census (`GBRAIN_DOCTOR_GIT_GAP_TIMEOUT_MS`); the page walk reads
  * the `DOCTOR_GIT_GAP_NEWEST` most recently changed pages per source and the message states that window (GBRA-541). A census the
  * budget stopped, or one that could not run, is the unknown convention (`warn`, `health: unknown`), never ok, and so is a fenced fact on a
- * page older than the window, whose file the census did not look for.
+ * page older than the window, whose file the census did not look for. A fact about a page a connector writes stays in the
+ * database by design (facts/connector-pages.ts), so it is named but not judged.
  */
 import type { Check } from '../../doctor.ts';
 import { scanDeadline } from '../budget.ts';
@@ -38,7 +39,7 @@ async function runStrictFactsOutsideGit(ctx: DoctorContext): Promise<Check[]> {
     for (const row of rows) {
       const census = await doctorGitGapCensus(engine, row.id, deadlineAt);
       const scan = await scanFactsHome(engine, row.id);
-      sources.push({ source_id: row.id, complete: census.complete, window: censusWindow(census), outside_git: factsWithoutGitHome(census.rows_without_git_home),
+      sources.push({ source_id: row.id, complete: census.complete, window: censusWindow(census), outside_git: Math.max(0, factsWithoutGitHome(census.rows_without_git_home) - (scan.counts.connector_page ?? 0)),
         facts_on_unread_pages: census.facts_on_unread_pages ?? 0,
         held_over_30_days: scan.counts.held_over_30_days,
         groups: Object.fromEntries(Object.entries(scan.counts).filter(([, n]) => n > 0)),
@@ -63,7 +64,8 @@ async function runStrictFactsOutsideGit(ctx: DoctorContext): Promise<Check[]> {
     }
     if (!flagged.length) {
       checks.push({ name: 'strict_facts_outside_git', status: 'ok', details,
-        message: `Every fact of each strict source has a Git home and none has been held for more than 30 days: ${sources.map(s => `${s.source_id} (${s.window})`).join(', ')}.` });
+        message: `Every fact of each strict source has a Git home and none has been held for more than 30 days: ${sources.map(s => `${s.source_id} (${s.window})`).join(', ')}.`
+          + sources.flatMap(s => s.groups.connector_page ? [` ${s.source_id} also keeps ${s.groups.connector_page} fact(s) about pages a connector writes, in the database only; a database backup keeps them.`] : []).join('') });
       return checks;
     }
     const describe = (source: SourceFacts) => `${source.source_id}: ${source.outside_git} fact(s) without a Git home${source.complete ? '' : ' (census partial)'}, `

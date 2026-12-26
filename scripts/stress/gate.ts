@@ -1,11 +1,11 @@
 #!/usr/bin/env bun
 /**
- * CI planner and reporter for the PR stress gate (`stress-changed-tests`) and
- * the nightly race hunt (`race-hunt`), both run by
- * .github/workflows/stress.yml through `bun run test:stress`.
+ * CI planner and reporter for the PR stress gate (`stress-changed-tests`), the
+ * READY check (`ready-check.yml`) and the nightly race hunt (`race-hunt`), all
+ * run by .github/workflows/stress.yml through `bun run test:stress`.
  *
- *   bun scripts/stress/gate.ts plan   --mode gate|race-hunt   (env inputs below; writes GITHUB_OUTPUT + plan.json)
- *   bun scripts/stress/gate.ts report --mode gate|race-hunt --plan <plan.json> --manifests <dir>
+ *   bun scripts/stress/gate.ts plan   --mode gate|ready|race-hunt   (env inputs below; writes GITHUB_OUTPUT + plan.json)
+ *   bun scripts/stress/gate.ts report --mode gate|ready|race-hunt --plan <plan.json> --manifests <dir>
  *
  * Plan env: EVENT, BASE_SHA/HEAD_SHA (pull_request, merge_group),
  * STRESS_FILES or STRESS_BASE/STRESS_HEAD (workflow_dispatch, validated:
@@ -17,7 +17,7 @@
  * The gate's conclusion is always success or failure: outside pull_request
  * and merge_group it succeeds with "not a PR event"; a plan that cannot list
  * the changed files fails with the next step. Docs: docs/TESTING.md#stress-gate,
- * docs/TESTING.md#race-hunt.
+ * scripts/stress/README.md#ready-check, docs/TESTING.md#race-hunt.
  */
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -26,10 +26,12 @@ import { inert, restClient, type GitHubClient } from '../lib/gh-issue.ts';
 import { postgresArm } from '../check-postgres-lane-coverage.ts';
 import { armMode } from './plan.ts';
 import { readArmsList } from '../postgres-unit-arms.ts';
+import { rankAffected } from './affected.ts';
+import { ON_MASTER, failsOnMaster, loadMasterRuns, type MasterRuns } from './ready.ts';
 import { defaultWeightsPath } from '../sharding.ts';
 import {
-  DEFAULT_ITERATIONS, RACE_HUNT_DOCS, STRESS_DOCS, allTestFiles, changedFiles, expandHelper, iterationEstimateMs,
-  loadWeights, stressNeedsAddon, mineStressIterations, notStressedReason, STRESS_ITERATION_WEIGHTS, parseFileList, planShards, profileFor, redact, reproduceLine, validRef,
+  DEFAULT_ITERATIONS, ITERATION_OVERHEAD_MS, RACE_HUNT_DOCS, READY_DOCS, STRESS_DOCS, allTestFiles, changedFiles, expandHelper, iterationEstimateMs,
+  loadWeights, replacementsFor, stressNeedsAddon, mineStressIterations, notStressedReason, STRESS_ITERATION_WEIGHTS, parseFileList, planShards, profileFor, redact, reproduceLine, validRef,
   type HelperExpansion, type NotStressed, type ProfileName, type Shard, type Weights,
 } from './plan.ts';
 
@@ -42,6 +44,10 @@ export const GATE_SPLIT_MIN_FILE_MS = 3 * 60_000;
 /** GitHub refuses a job matrix over 256 entries; past it the gate re-plans at the old 25-minute budget. */
 export const GATE_MAX_SHARDS = 256;
 export const GATE_FALLBACK_SHARD_BUDGET_MS = 25 * 60_000;
+/** A pull-request push runs each changed test file once; the ten iterations are the READY check's. */
+export const PUSH_ITERATIONS = 1;
+/** Test minutes the READY check spends on the files most related to a change. */
+export const READY_RELATED_BUDGET_MS = 60 * 60_000;
 export const RACE_SHARD_BUDGET_MS = 36 * 60_000;
 export const RACE_BASE_SHARDS = 6;
 export const RACE_MAX_SHARDS = 12;
@@ -52,7 +58,8 @@ export const EXEMPTION_LABELS = ['master-red', 'flake', 'nightly-red'];
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const BOT = 'github-actions[bot]';
 
-export type Mode = 'gate' | 'race-hunt';
+export type Mode = 'gate' | 'ready' | 'race-hunt';
+const MODES: Mode[] = ['gate', 'ready', 'race-hunt'];
 
 export interface PlanFile { file: string; profile: ProfileName; iterations: number; estimateMs: number }
 export interface Plan {
@@ -63,7 +70,7 @@ export interface Plan {
 
 const emptyPlan = (mode: Mode, reason: string, extra: Partial<Plan> = {}): Plan => ({
   version: 1, mode, run: false, reason, diagnostic: false, head: '', base: '', files: [], notStressed: [], helpers: [], shards: [], unrun: [],
-  iterations: DEFAULT_ITERATIONS, budgetMs: mode === 'gate' ? GATE_SHARD_BUDGET_MS : RACE_SHARD_BUDGET_MS, estimateMs: 0, ...extra,
+  iterations: DEFAULT_ITERATIONS, budgetMs: mode === 'race-hunt' ? RACE_SHARD_BUDGET_MS : GATE_SHARD_BUDGET_MS, estimateMs: 0, ...extra,
 });
 
 function liveKeyOnly(root: string): Set<string> {
@@ -89,13 +96,15 @@ function classify(root: string, files: string[], weights: Weights, unmeasured = 
 
 export interface GatePlanInput { event: string; baseSha?: string; headSha?: string; stressFiles?: string; stressBase?: string; stressHead?: string }
 
-/** The PR gate: every changed test file plus helper importers, ten iterations, shards under the budget. */
+/** The PR gate: every changed test file plus helper importers, once on a pull request and ten times elsewhere, shards under the budget. */
 export function planGate(root: string, input: GatePlanInput, weights = loadWeights(root)): Plan | { error: string; why?: string } {
   let files: string[];
   let helpers: HelperExpansion[] = [];
   let base = input.baseSha ?? '';
   let head = input.headSha ?? '';
   let diagnostic = false;
+  let changedTests: string[] = [];
+  const iterations = input.event === 'pull_request' ? PUSH_ITERATIONS : DEFAULT_ITERATIONS;
   if (input.event === 'workflow_dispatch' && (input.stressFiles || input.stressBase)) {
     diagnostic = true;
     if (input.stressFiles) {
@@ -111,6 +120,7 @@ export function planGate(root: string, input: GatePlanInput, weights = loadWeigh
       if (changed.error) return { error: changed.error };
       const tests = changed.helpers.length ? allTestFiles(root) : [];
       helpers = changed.helpers.map(h => expandHelper(root, h, tests, resolveSha(root, head)));
+      changedTests = changed.tests;
       files = [...new Set([...changed.tests, ...helpers.flatMap(h => h.stressed)])].sort();
     }
   } else if (input.event === 'pull_request' || input.event === 'merge_group') {
@@ -119,31 +129,76 @@ export function planGate(root: string, input: GatePlanInput, weights = loadWeigh
     if (changed.error) return { error: changed.error };
     const tests = changed.helpers.length ? allTestFiles(root) : [];
     helpers = changed.helpers.map(h => expandHelper(root, h, tests, input.headSha!));
+    changedTests = changed.tests;
     files = [...new Set([...changed.tests, ...helpers.flatMap(h => h.stressed)])].sort();
   } else {
     return emptyPlan('gate', 'not a PR event');
   }
   files = withWrappers(root, files);
   const { stress, notStressed } = classify(root, files, weights, GATE_UNMEASURED_QUANTILE);
+  const packed = packShards(stress, iterations);
+  if ('error' in packed) return packed;
+  const { shards, budgetMs } = packed;
+  const live = liveKeyOnly(root);
+  const spares = replacementsFor(root, changedTests, helpers, f => !notStressedReason(f, live)
+    && iterationEstimateMs(f, profileFor(f, { armed: armMode(root, f).armed, postgres: true }).name, weights, GATE_UNMEASURED_QUANTILE) * DEFAULT_ITERATIONS <= GATE_SHARD_BUDGET_MS);
+  for (const item of shards.flatMap(s => s.items)) if (spares.has(item.file)) item.spares = spares.get(item.file);
+  return {
+    ...emptyPlan('gate', stress.length ? `${stress.length} file(s) × ${iterations} iteration${iterations === 1 ? '' : 's'}` : 'no changed test files to stress'),
+    run: stress.length > 0, diagnostic, base, head, helpers, notStressed, shards, budgetMs, iterations,
+    files: stress.map(({ file, profile }) => ({ file, profile, iterations, estimateMs: estimateOf(shards, file) })),
+    estimateMs: shards.reduce((s, x) => s + x.estimateMs, 0),
+  };
+}
+
+/** Shards under the 12-minute budget, falling back to 25 minutes when 12 would pass GitHub's matrix limit. */
+function packShards(files: Parameters<typeof planShards>[0], iterations: number): { shards: Shard[]; budgetMs: number } | { error: string; why: string } {
   let budgetMs = GATE_SHARD_BUDGET_MS;
-  let shards = planShards(stress, DEFAULT_ITERATIONS, GATE_SHARD_BUDGET_MS);
+  let shards = planShards(files, iterations, GATE_SHARD_BUDGET_MS);
   if (shards.length <= GATE_MAX_SHARDS) {
-    const split = planShards(stress, DEFAULT_ITERATIONS, GATE_SHARD_BUDGET_MS, 1, {
+    const split = planShards(files, iterations, GATE_SHARD_BUDGET_MS, 1, {
       maxIterationsPerChunk: GATE_MAX_CHUNK_ITERATIONS,
       minSplitFileMs: GATE_SPLIT_MIN_FILE_MS,
     });
     if (split.length <= GATE_MAX_SHARDS) shards = split;
   } else {
     budgetMs = GATE_FALLBACK_SHARD_BUDGET_MS;
-    shards = planShards(stress, DEFAULT_ITERATIONS, GATE_FALLBACK_SHARD_BUDGET_MS);
+    shards = planShards(files, iterations, GATE_FALLBACK_SHARD_BUDGET_MS);
   }
   if (shards.length > GATE_MAX_SHARDS) return { error: `the plan needs ${shards.length} shards of up to ${GATE_FALLBACK_SHARD_BUDGET_MS / 60_000} minutes, past GitHub's ${GATE_MAX_SHARDS}-job matrix limit. Next: split the PR so each part plans ${GATE_MAX_SHARDS} shards or fewer; this head's stress check stays red until then`,
     why: `GitHub refuses a matrix over ${GATE_MAX_SHARDS} jobs, and stressing only part of the changed files would let the rest land untested` };
+  return { shards, budgetMs };
+}
+
+/**
+ * The READY check, on a checkout of master with the change merged into it:
+ * every changed test file ten times, then the test files most
+ * related to the change once each, best first, until they fill the budget.
+ */
+export function planReady(root: string, input: { base?: string; mergeHead?: string }, weights = loadWeights(root), budgetMs = READY_RELATED_BUDGET_MS): Plan | { error: string; why?: string } {
+  const { base = '', mergeHead = '' } = input;
+  if (!validRef(base)) return { error: `the master commit is not a 40-hex SHA or valid ref name (got ${JSON.stringify(base.slice(0, 80))}). Next: start the check through ready-check.yml` };
+  const changed = changedFiles(root, base, 'HEAD');
+  if (changed.error) return { error: changed.error };
+  const ranked = rankAffected(root, changed.mergeBase, 'HEAD');
+  if ('error' in ranked) return ranked;
+  const own = classify(root, withWrappers(root, changed.tests), weights, GATE_UNMEASURED_QUANTILE);
+  const taken = new Set([...own.stress, ...own.notStressed].map(f => f.file));
+  const candidates = ranked.filter(r => !taken.has(r.file)).map(r => r.file);
+  const related: typeof own.stress = [];
+  let spent = 0;
+  for (const f of classify(root, candidates, weights).stress) {
+    const cost = f.perIterationMs + f.setupMs + ITERATION_OVERHEAD_MS;
+    if (spent + cost <= budgetMs) { related.push(f); spent += cost; }
+  }
+  const files = [...own.stress.map(f => ({ ...f, runs: DEFAULT_ITERATIONS })), ...related.map(f => ({ ...f, runs: 1 }))];
+  const packed = packShards(files, DEFAULT_ITERATIONS);
+  if ('error' in packed) return packed;
   return {
-    ...emptyPlan('gate', stress.length ? `${stress.length} file(s) × ${DEFAULT_ITERATIONS} iterations` : 'no changed test files to stress'),
-    run: stress.length > 0, diagnostic, base, head, helpers, notStressed, shards, budgetMs,
-    files: stress.map(({ file, profile }) => ({ file, profile, iterations: DEFAULT_ITERATIONS, estimateMs: estimateOf(shards, file) })),
-    estimateMs: shards.reduce((s, x) => s + x.estimateMs, 0),
+    ...emptyPlan('ready', files.length ? `${own.stress.length} changed test file(s) × ${DEFAULT_ITERATIONS} and the ${related.length} most related once (${(spent / 60_000).toFixed(0)} test minutes)` : 'no test file is related to this change'),
+    run: files.length > 0, base, head: mergeHead, notStressed: own.notStressed, ...packed,
+    files: files.map(({ file, profile, runs }) => ({ file, profile, iterations: runs, estimateMs: estimateOf(packed.shards, file) })),
+    estimateMs: packed.shards.reduce((s, x) => s + x.estimateMs, 0),
   };
 }
 
@@ -317,12 +372,12 @@ export function matchExemption(f: StressFailure, exemptions: Exemption[], today:
 
 // ── Report ────────────────────────────────────────────────────────────────────
 
-interface Manifest { sha: string; bun: string; run_id: string; artifact: string; files: Array<{ file: string; status: string; firstIteration: number; iterations: Array<{ index: number }>; reason?: string }>; failures: StressFailure[]; setup_ms: number; run_ms: number }
+interface Manifest { sha: string; bun: string; run_id: string; artifact: string; files: Array<{ file: string; status: string; firstIteration: number; iterations: Array<{ index: number }>; reason?: string; replaced?: boolean }>; failures: StressFailure[]; setup_ms: number; run_ms: number }
 
 export function loadManifests(dir: string): Manifest[] {
   const out: Manifest[] = [];
   if (!existsSync(dir)) return out;
-  const walk = (d: string) => { for (const e of readdirSync(d)) { const p = join(d, e); if (statSync(p).isDirectory()) walk(p); else if (e === 'stress-manifest.json') out.push(JSON.parse(readFileSync(p, 'utf8'))); } };
+  const walk = (d: string) => { for (const e of readdirSync(d)) { const p = join(d, e); if (statSync(p).isDirectory()) { if (e !== ON_MASTER) walk(p); } else if (e === 'stress-manifest.json') out.push(JSON.parse(readFileSync(p, 'utf8'))); } };
   walk(dir);
   return out;
 }
@@ -331,7 +386,7 @@ export function loadManifests(dir: string): Manifest[] {
 export function missingWork(plan: Plan, manifests: Manifest[]): string[] {
   const done = new Set<string>();
   for (const m of manifests) for (const f of m.files) {
-    if (f.status === 'not-stressed') { for (const s of plan.shards) for (const i of s.items) if (i.file === f.file) for (let k = i.first; k < i.first + i.count; k++) done.add(`${f.file}#${k}`); continue; }
+    if (f.status === 'not-stressed') { for (const s of plan.shards) for (const i of s.items) if (i.file === f.file && (!f.replaced || i.first === f.firstIteration)) for (let k = i.first; k < i.first + i.count; k++) done.add(`${f.file}#${k}`); continue; }
     for (const it of f.iterations) done.add(`${f.file}#${it.index}`);
   }
   const missing: string[] = [];
@@ -347,7 +402,7 @@ const p95 = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return 
 
 /** p95 queue (created → started) and completion (created → completed) minutes of the shard jobs, and their runner-minutes. */
 export function shardTimings(jobs: JobTiming[]): { shards: number; p95QueueMin: number; p95CompletionMin: number; runnerMin: number } {
-  const shards = jobs.filter(j => /Stress shard|Race hunt shard/.test(j.name) && j.conclusion !== 'skipped' && j.started_at && j.completed_at);
+  const shards = jobs.filter(j => /Stress shard|READY shard|Race hunt shard/.test(j.name) && j.conclusion !== 'skipped' && j.started_at && j.completed_at);
   const min = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 60_000;
   return {
     shards: shards.length,
@@ -360,13 +415,16 @@ export function shardTimings(jobs: JobTiming[]): { shards: number; p95QueueMin: 
 export interface ReportInput {
   plan: Plan | undefined; planResult: string; shardsResult: string; manifests: Manifest[];
   exemptions: Awaited<ReturnType<typeof loadExemptions>>; timings?: ReturnType<typeof shardTimings>; today: string; artifact: string;
+  /** READY check: what each failed file did on plain master. */
+  masterRuns?: MasterRuns;
 }
 
 /** Summary markdown, `::error` lines and the exit code. Reproduce commands come from validated fields and are never passed through inert(). */
 export function buildReport(r: ReportInput): { summary: string; errors: string[]; exit: number } {
   const mode = r.plan?.mode ?? 'gate';
-  const docs = mode === 'gate' ? STRESS_DOCS : RACE_HUNT_DOCS;
-  const title = mode === 'gate' ? 'PR stress gate (`stress-changed-tests`)' : 'Race hunt (`race-hunt`)';
+  const docs = { gate: STRESS_DOCS, ready: READY_DOCS, 'race-hunt': RACE_HUNT_DOCS }[mode];
+  const title = { gate: 'PR stress gate (`stress-changed-tests`)', ready: 'READY check', 'race-hunt': 'Race hunt (`race-hunt`)' }[mode];
+  const label = { gate: 'stress gate', ready: 'READY check', 'race-hunt': 'race hunt' }[mode];
   const lines: string[] = [`## ${title}${r.plan?.diagnostic ? ' — diagnostic dispatch (never opens, updates or closes an issue)' : ''}`, ''];
   const errors: string[] = [];
   if (r.planResult !== 'success' || !r.plan) {
@@ -385,13 +443,16 @@ export function buildReport(r: ReportInput): { summary: string; errors: string[]
   const missing = missingWork(plan, r.manifests);
   const exempt: Array<{ f: StressFailure; e: Exemption }> = [];
   const real: StressFailure[] = [];
+  const onMaster: StressFailure[] = [];
+  const masterRuns = r.masterRuns ?? {};
   for (const f of failures) {
-    const e = mode === 'gate' && !r.exemptions.incomplete ? matchExemption(f, r.exemptions.exemptions, r.today) : undefined;
-    if (e) exempt.push({ f, e }); else real.push(f);
+    const e = mode !== 'race-hunt' && !r.exemptions.incomplete ? matchExemption(f, r.exemptions.exemptions, r.today) : undefined;
+    if (e) exempt.push({ f, e }); else if (failsOnMaster(masterRuns, f)) onMaster.push(f); else real.push(f);
   }
   const fileCount = plan.files.length;
   const iterationTotal = plan.files.reduce((s, f) => s + f.iterations, 0);
   lines.push(`${fileCount} file(s), ${iterationTotal} iteration(s) across ${plan.shards.length} shard(s); a fresh database per database iteration.`);
+  if (mode === 'ready') lines.push(`Ran \`${plan.head}\` merged into master \`${plan.base}\`. For the reproduce lines, check out the first and merge the second.`);
   if (r.timings) lines.push(`Shards: ${r.timings.shards}, runner-minutes ${r.timings.runnerMin.toFixed(1)}, p95 queue ${r.timings.p95QueueMin.toFixed(1)} min, p95 completion ${r.timings.p95CompletionMin.toFixed(1)} min.`);
   lines.push('');
   const byFile = new Map<string, StressFailure[]>();
@@ -404,19 +465,27 @@ export function buildReport(r: ReportInput): { summary: string; errors: string[]
       const planned = plan.files.find(p => p.file === file)?.iterations ?? DEFAULT_ITERATIONS;
       const first = sorted[0]!;
       const reproduce = reproduceLine({ file, iterations: planned, firstIteration: first.iteration, seed: first.seed - first.iteration + 1, postgres: plan.files.find(p => p.file === file)?.profile === 'postgres-arm' || file.startsWith('test/e2e/') });
-      const headline = mode === 'gate'
-        ? `failed ${iterations.length} of ${planned} iterations (first: iteration ${first.iteration}). A flaky touched file must be root-caused in this PR`
-        : `failed ${iterations.length} of ${planned} iterations (first: iteration ${first.iteration}); open a repair PR that root-causes it`;
-      lines.push(`- \`${file}\`: ${headline}.`, `  - test: ${inert(first.test)}; backend ${inert(first.backend)}; ${inert(redact(first.message.split('\n')[0] ?? ''), 300)}`, '', '  ```bash', `  ${reproduce}`, `  # ${inert(redact(first.context), 400)}`, '  ```', '');
-      errors.push(`file=${file}::${mode === 'gate' ? 'stress gate' : 'race hunt'}: ${headline}. Why: the same commit passed and failed across iterations. Reproduce: ${reproduce} (${r.artifact || 'see the run artifacts'}). Docs: ${docs}`);
+      const count = planned === 1 ? 'failed' : `failed ${iterations.length} of ${planned} iterations (first: iteration ${first.iteration})`;
+      const headline = mode === 'race-hunt'
+        ? `${count}; open a repair PR that root-causes it`
+        : planned === 1 ? `${count}. Find the cause before this change lands` : `${count}. A flaky touched file must be root-caused in this PR`;
+      const why = planned === 1 ? 'the file does not pass with this change' : 'the same commit passed and failed across iterations';
+      const run = masterRuns[file];
+      lines.push(`- \`${file}\`: ${headline}.`, `  - test: ${inert(first.test)}; backend ${inert(first.backend)}; ${inert(redact(first.message.split('\n')[0] ?? ''), 300)}`, ...(run ? [`  - on master: ${'notRun' in run ? `not run, ${run.notRun}` : run.failed.length ? 'other tests of this file fail, this one passes' : 'the file passes'}`] : []), '', '  ```bash', `  ${reproduce}`, `  # ${inert(redact(first.context), 400)}`, '  ```', '');
+      errors.push(`file=${file}::${label}: ${headline}. Why: ${why}. Reproduce: ${reproduce} (${r.artifact || 'see the run artifacts'}). Docs: ${docs}`);
     }
+  }
+  if (onMaster.length) {
+    lines.push('### Also fails on master', '');
+    for (const f of onMaster) lines.push(`- \`${f.file}\` ${inert(f.test)}: fails on plain master too; not counted.`);
+    lines.push('');
   }
   if (exempt.length) {
     lines.push('### Known failures (exempt)', '');
     for (const { f, e } of exempt) lines.push(`- \`${f.file}\` ${inert(f.test)}: matches the open issue ${e.url} (owner ${inert(e.owner)}, expires ${e.expires}); not counted. Any other failure still fails the check.`);
     lines.push('');
   }
-  if (mode === 'gate') {
+  if (mode !== 'race-hunt') {
     const touched = plan.files.map(p => p.file);
     const known = r.exemptions.openIssues.filter(i => touched.some(f => (i.body ?? '').includes(f) || (i.title ?? '').includes(f)));
     if (known.length) { lines.push('### Touched files with an open issue', ''); for (const i of known) lines.push(`- ${i.html_url ?? `#${i.number}`}: ${inert(i.title ?? '')}`); lines.push(''); }
@@ -443,9 +512,12 @@ export function buildReport(r: ReportInput): { summary: string; errors: string[]
 
 function arg(argv: string[], name: string): string | undefined { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; }
 
+/** One row per shard job; `work` is what the shard passes to `test:stress --work`. */
+export const shardMatrix = (plan: Plan) => plan.shards.map(s => ({ shard: s.index, addon: s.items.some(i => stressNeedsAddon(i.file)), work: JSON.stringify(s.items.map(({ file, first, count, spares }) => ({ file, first, count, spares }))) }));
+
 function writeOutputs(plan: Plan) {
   const out = process.env.GITHUB_OUTPUT;
-  const matrix = { include: plan.shards.map(s => ({ shard: s.index, addon: s.items.some(i => stressNeedsAddon(i.file)), work: JSON.stringify(s.items.map(({ file, first, count }) => ({ file, first, count }))) })) };
+  const matrix = { include: shardMatrix(plan) };
   const lines = [`run=${plan.run}`, `count=${plan.shards.length}`, `matrix=${JSON.stringify(matrix)}`, `reason=${plan.reason.replace(/\n/g, ' ')}`];
   if (out) appendFileSync(out, `${lines.join('\n')}\n`);
 }
@@ -453,14 +525,14 @@ function writeOutputs(plan: Plan) {
 async function main(argv: string[]): Promise<number> {
   const [command] = argv;
   const mode = (arg(argv, '--mode') ?? 'gate') as Mode;
-  if (command !== 'mine-iterations' && !['gate', 'race-hunt'].includes(mode)) { console.error('usage: scripts/stress/gate.ts plan|report --mode gate|race-hunt'); return 2; }
+  if (command !== 'mine-iterations' && !MODES.includes(mode)) { console.error(`usage: scripts/stress/gate.ts plan|report --mode ${MODES.join('|')}`); return 2; }
   if (command === 'plan') {
     const env = process.env;
     let plan: Plan;
-    if (mode === 'gate') {
-      const result = planGate(ROOT, { event: env.EVENT ?? '', baseSha: env.BASE_SHA, headSha: env.HEAD_SHA, stressFiles: env.STRESS_FILES, stressBase: env.STRESS_BASE, stressHead: env.STRESS_HEAD });
+    if (mode !== 'race-hunt') {
+      const result = mode === 'ready' ? planReady(ROOT, { base: env.STRESS_BASE, mergeHead: env.MERGE_HEAD }) : planGate(ROOT, { event: env.EVENT ?? '', baseSha: env.BASE_SHA, headSha: env.HEAD_SHA, stressFiles: env.STRESS_FILES, stressBase: env.STRESS_BASE, stressHead: env.STRESS_HEAD });
       if ('error' in result) {
-        console.error(`::error::stress gate: the plan could not be computed: ${result.error}. Why: ${result.why ?? 'the gate stresses every test file the diff touches, so a guessed list could skip one'}. Docs: ${STRESS_DOCS}`);
+        console.error(`::error::${mode === 'ready' ? 'READY check' : 'stress gate'}: the plan could not be computed: ${result.error}. Why: ${result.why ?? 'the gate stresses every test file the diff touches, so a guessed list could skip one'}. Docs: ${mode === 'ready' ? READY_DOCS : STRESS_DOCS}`);
         return 1;
       }
       plan = result;
@@ -481,11 +553,12 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'report') {
     const planPath = arg(argv, '--plan');
     const plan = planPath && existsSync(planPath) ? JSON.parse(readFileSync(planPath, 'utf8')) as Plan : undefined;
-    const manifests = loadManifests(arg(argv, '--manifests') ?? '');
+    const manifestDir = arg(argv, '--manifests') ?? '';
+    const manifests = loadManifests(manifestDir);
     const repo = process.env.GITHUB_REPOSITORY ?? '';
     const client = repo ? restClient(repo) : undefined;
     const since = process.env.GATE_SINCE || new Date().toISOString();
-    const exemptions = mode === 'gate' && plan?.run && client ? await loadExemptions(client, since) : { exemptions: [], openIssues: [] };
+    const exemptions = mode !== 'race-hunt' && plan?.run && client ? await loadExemptions(client, since) : { exemptions: [], openIssues: [] };
     let timings: ReturnType<typeof shardTimings> | undefined;
     if (client && process.env.GITHUB_RUN_ID) {
       try {
@@ -499,7 +572,7 @@ async function main(argv: string[]): Promise<number> {
       } catch { /* timings are informational */ }
     }
     const artifact = process.env.GITHUB_SERVER_URL && repo && process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}` : '';
-    const report = buildReport({ plan, planResult: process.env.PLAN_RESULT ?? 'success', shardsResult: process.env.SHARDS_RESULT ?? 'success', manifests, exemptions, timings, today: new Date().toISOString().slice(0, 10), artifact });
+    const report = buildReport({ plan, planResult: process.env.PLAN_RESULT ?? 'success', shardsResult: process.env.SHARDS_RESULT ?? 'success', manifests, exemptions, timings, today: new Date().toISOString().slice(0, 10), artifact, masterRuns: loadMasterRuns(manifestDir) });
     console.log(report.summary);
     for (const e of report.errors) console.log(e.startsWith('file=') ? `::error ${e}` : `::error::${e}`);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report.summary}\n`);
@@ -518,7 +591,7 @@ async function main(argv: string[]): Promise<number> {
     console.log(`stress iteration weights: ${mined.size} file(s) mined from ${logs.length} log(s) into ${path} (${merged.size} total)`);
     return 0;
   }
-  console.error('usage: bun scripts/stress/gate.ts plan|report --mode gate|race-hunt [--plan <plan.json>] [--manifests <dir>] [--json <out>] | mine-iterations <stress-shard.log>…');
+  console.error('usage: bun scripts/stress/gate.ts plan|report --mode gate|ready|race-hunt [--plan <plan.json>] [--manifests <dir>] [--json <out>] | mine-iterations <stress-shard.log>…');
   return 2;
 }
 

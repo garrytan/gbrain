@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { TimelineOpts } from '../src/core/types.ts';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
@@ -37,6 +37,7 @@ import { withEngineScope } from '../src/core/engine-scope.ts';
 import { chunk, seedPage } from './engine-parity/chunk-fixtures.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
+import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { ALICE } from './helpers/shadow-checks-scenarios.ts';
 import { markComparisonOnlyEngine, seedInto } from './helpers/shadow-seed-fixture.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
@@ -72,9 +73,7 @@ beforeAll(async () => {
   if (!HAVE_ADDON) return;
   configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} });
   dir = mkdtempSync(join(tmpdir(), 'gbrain-rust-private-reads-'));
-  primary = new PGLiteEngine();
-  await primary.connect({ engine: 'pglite', database_path: join(dir, 'primary') } as never);
-  await primary.initSchema();
+  primary = await connectTemplateBrain(join(dir, 'primary'));
   const page = (slug: string, title: string, frontmatter: Record<string, unknown> = {}, type: 'note' | 'atom' = 'note') =>
     seedPage(primary, { slug, input: { type, title, compiled_truth: `${title} ${Q} ledger`, timeline: '', frontmatter }, chunks: [chunk(0, `${title} ${Q} ledger`)] });
   await page(OPEN, 'Open note');
@@ -255,9 +254,7 @@ describe('the shadow read child stamps its own engine, so a seeded copy of a res
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-child-stamp-'));
   let p: PGLiteEngine;
   beforeAll(async () => {
-    p = new PGLiteEngine();
-    await p.connect({ engine: 'pglite', database_path: join(dir, 'primary') } as never);
-    await p.initSchema();
+    p = await connectTemplateBrain(join(dir, 'primary'));
     await p.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null } as never);
     await p.putPage('notes/plain', { type: 'note', title: 'Plain', compiled_truth: 'plain body', timeline: '', frontmatter: {} } as never);
     await p.putPage('notes/hidden', { type: 'note', title: 'Hidden', compiled_truth: 'hidden body', timeline: '', frontmatter: {} } as never);
@@ -393,9 +390,7 @@ describe('the shadow read child stamps its own engine, so a seeded copy of a res
     const sub3 = mkdtempSync(join(dir, 'rig3-'));
     let plain: PGLiteEngine;
     beforeAll(async () => {
-      plain = new PGLiteEngine();
-      await plain.connect({ engine: 'pglite', database_path: join(sub3, 'primary') } as never);
-      await plain.initSchema();
+      plain = await connectTemplateBrain(join(sub3, 'primary'));
       await plain.putPage('notes/open', { type: 'note', title: 'Open', compiled_truth: 'open body', timeline: '', frontmatter: {} } as never);
       await plain.insertFacts([{ fact: 'open page fact', row_num: 1, source: 'test', source_markdown_slug: 'notes/open', entity_slug: 'notes/open', visibility: 'world' } as never], { source_id: 'default' });
     });
@@ -580,9 +575,7 @@ describe('a brain with an owner-only source: the child renders the caller\'s own
   beforeAll(async () => {
     if (!HAVE_ADDON) return;
     dir2 = mkdtempSync(join(tmpdir(), 'gbrain-rust-private-reads-vault-'));
-    primary2 = new PGLiteEngine();
-    await primary2.connect({ engine: 'pglite', database_path: join(dir2, 'primary') } as never);
-    await primary2.initSchema();
+    primary2 = await connectTemplateBrain(join(dir2, 'primary'));
     await primary2.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', $1::text::jsonb) ON CONFLICT (id) DO NOTHING`, [JSON.stringify({ owner_only: true })]);
     const put = (slug: string, sourceId: string) => seedPage(primary2, { slug, input: { type: 'note', title: slug, compiled_truth: `${slug} ${Q} ledger`, timeline: '', frontmatter: {} }, chunks: [chunk(0, `${slug} ${Q} ledger`)] }, { sourceId });
     await put(PUBLIC, 'default');
@@ -695,9 +688,7 @@ describe('a page with a withdrawal or a purge: the Rust brain does not overlay t
   beforeAll(async () => {
     if (!HAVE_ADDON) return;
     dir3 = mkdtempSync(join(tmpdir(), 'gbrain-rust-private-reads-withdrawn-'));
-    primary3 = new PGLiteEngine();
-    await primary3.connect({ engine: 'pglite', database_path: join(dir3, 'primary') } as never);
-    await primary3.initSchema();
+    primary3 = await connectTemplateBrain(join(dir3, 'primary'));
     await primary3.putPage(WITHDRAWN, { type: 'person', title: 'Dana', compiled_truth: body('Withdrawn world claim', 'Kept world claim') });
     await primary3.putPage(PURGED, { type: 'person', title: 'Erin', compiled_truth: body('Globally purged claim', 'Kept claim two') });
     await primary3.executeRaw("INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', $2, gbrain_fact_fingerprint($1))", ['Withdrawn world claim', WITHDRAWN]);
@@ -762,15 +753,13 @@ describe('owner-only marks the store does not judge: a private read under the li
   const MARKS: Record<string, Array<[string, string]>> = {
     unguarded: [['*', 'unguarded']], row_security: [['*', 'row_security']], row: [['timeline_entries', '1']], none: [],
   };
-  beforeAll(async () => {
-    if (!HAVE_ADDON) return;
-    for (const [name, marks] of Object.entries(MARKS)) brains.set(name, await brainWith(marks));
-  });
+  // One hook per brain, so each setup has the hook limit to itself, as every other brain in this file does.
+  for (const [name, marks] of Object.entries(MARKS)) {
+    beforeAll(async () => { if (HAVE_ADDON) brains.set(name, await brainWith(marks)); });
+  }
   async function brainWith(marks: Array<[string, string]>): Promise<Brain> {
     const d = mkdtempSync(join(tmpdir(), 'gbrain-rust-private-reads-marks-'));
-    const p = new PGLiteEngine();
-    await p.connect({ engine: 'pglite', database_path: join(d, 'primary') } as never);
-    await p.initSchema();
+    const p = await connectTemplateBrain(join(d, 'primary'));
     for (const slug of [PAGE, OTHER]) {
       await seedPage(p, { slug, input: { type: 'note', title: slug, compiled_truth: `${slug} ${Q} ledger`, timeline: '', frontmatter: {} }, chunks: [chunk(0, `${slug} ${Q} ledger`)] });
       await p.addTimelineEntry(slug, { date: '2026-03-01', source: 'meeting', summary: `event of ${slug}` });
@@ -1065,9 +1054,7 @@ describe('the owner socket a stamped shadow child serves', () => {
   let primary: PGLiteEngine;
   beforeAll(async () => {
     d = mkdtempSync(join(tmpdir(), 'gbrain-stamp-owneripc-'));
-    primary = new PGLiteEngine();
-    await primary.connect({ engine: 'pglite', database_path: join(d, 'primary') } as never);
-    await primary.initSchema();
+    primary = await connectTemplateBrain(join(d, 'primary'));
     await primary.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null } as never);
     await primary.putPage('notes/hidden', { type: 'note', title: 'Hidden', compiled_truth: 'TOP SECRET FOLDER BODY', timeline: '', frontmatter: {} } as never);
     await primary.insertFacts([{ fact: 'TOP SECRET FOLDER FACT', row_num: 1, source: 'test', source_markdown_slug: 'notes/hidden', entity_slug: 'notes/hidden', visibility: 'world' } as never], { source_id: 'default' });

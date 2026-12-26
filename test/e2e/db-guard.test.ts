@@ -40,6 +40,16 @@ describe('assertSafeE2eDatabaseUrl', () => {
     ).toThrow(/does not look like a test database/);
   });
 
+  test('refuses a database parameter, which replaces the database in the path', () => {
+    expect(() =>
+      assertSafeE2eDatabaseUrl('postgresql://u:p@localhost:5432/gbrain_test?database=gbrain', NO_ENV),
+    ).toThrow(/"database" parameter/);
+  });
+
+  test('refuses a URL whose database a test cannot replace', () => {
+    expect(() => assertSafeE2eDatabaseUrl('postgresql:gbrain_test', NO_ENV)).toThrow(/cannot switch it/);
+  });
+
   test('explicit exact-name override opts a non-test database in', () => {
     expect(() =>
       assertSafeE2eDatabaseUrl('postgresql://u:p@localhost:5432/gbrain', {

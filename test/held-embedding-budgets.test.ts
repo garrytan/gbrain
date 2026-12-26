@@ -175,7 +175,7 @@ for (const backend of testBackends()) {
         expect(fix.argv.join(' ')).not.toContain('<N>');
         expect(fix.preview_argv.slice(0, 7)).toEqual(['gbrain', 'embed', '--held', '--dry-run', '--source', 'default', '--json']);
         expect(fix.verify.argv.slice(0, 7)).toEqual(fix.preview_argv.slice(0, 7));
-        expect(fix.consent).toEqual(['paid', 'egress']);
+        expect(fix.consent).toEqual(['paid']);
         const bySource = check.details!.by_source as Array<{ source_id: string; fix: { command: string; next: string } }>;
         expect(bySource.map(s => s.source_id)).toEqual(['default', 'alpha']);
         expect(bySource[1]!.fix.command).toMatch(/^gbrain embed --held --source alpha --max-usd \d+\.\d\d/);

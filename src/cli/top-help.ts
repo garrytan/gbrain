@@ -141,6 +141,7 @@ TOOLS
         [--budget N] [--check]       file (claude-code | codex | openclaw)
   decide <status|probe|enable|...>   System One decision support (Jev); every slot off by default
   apple-contacts <write|status>      Change Apple Contacts through GBrain Helper; writes off by default
+  imessage-attachment <list|text>    The text of one iMessage attachment, by id, through GBrain Helper; off by default
   works <feeds|add|import|list|...>  Manage first-party published works catalog (alias: published-works)
   memory-proposals list|show|approve|deny  QM's proposed timeline entries and links awaiting your decision
   policy init|show|allow|ask|deny|edit|accept|check  When agents may send, spend, delete or sign up for you (advisory)
@@ -160,7 +161,8 @@ OPEN LOOPS (Gmail/Calendar/Contacts connector — v0.47)
   rules list|show|approve|check      Standing rules your agents load (also retire)
   household due|add|mark|list        Bills, supplies, birthdays and school dates: what is at risk at home
   core list|show|status|add|remove   Always-loaded core memory (also diff|ack|init|suggest)
-  creds list|set|status|remove|export|import  Generic credential vault (redacted output; encrypted bundles)
+  creds list|set|status|use|remove|export|import|encrypt|decrypt  Generic credential vault (redacted output; encrypted bundles)
+  custody init|put|get|backup|restore  Encrypted SSH keys and secret files, with backups one recovery key opens
 
 BRAIN (capture / ideate / explore — v0.37/v0.38)
   capture [content] [--file PATH]    Single entrypoint for getting content into the brain (a page;
@@ -178,7 +180,7 @@ SOURCES (multi-repo / multi-brain)
   sources list                       Show registered sources
   sources add <id> --path <p>        Register a source (id = short name, e.g. 'wiki')
   sources remove <id>                Remove a source + its pages (--confirm-destructive)
-  sources archive <id>               Soft-delete: hide from search, recoverable for 72h
+  sources archive <id>               Hide from search; stays stored until you purge it
   sources restore <id>               Un-archive a soft-deleted source
   sources archived                   List soft-deleted sources and their purge expiry
   sources purge [<id>]               Permanently delete archived sources
@@ -204,7 +206,7 @@ CODE INDEXING (v0.19.0 / v0.20.0 Cathedral II)
   reindex-code [--source id] [--yes] [--force] Explicit code-page reindex (v0.20.0; --force re-chunks unchanged pages)
   reindex-search-vector [--dry-run] [--yes] [--json]
                                 Recreate FTS triggers + backfill under
-                                $GBRAIN_FTS_LANGUAGE (default 'english')
+                                $GBRAIN_FTS_LANGUAGE (default: the brain's)
   sync --strategy code               Sync code files into the brain
 
 JOBS (Minions)

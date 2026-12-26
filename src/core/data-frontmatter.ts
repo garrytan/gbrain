@@ -1,4 +1,4 @@
-import { load, dump, Type, DEFAULT_SCHEMA, type Schema } from 'js-yaml';
+import { load, loadAll, dump, Type, DEFAULT_SCHEMA, type LoadOptions, type Schema } from 'js-yaml';
 import { NAIVE_DATETIME } from './effective-date.ts';
 
 // js-yaml's timestamp type builds `2024-02-30` as March 1 (Date.UTC rolls the
@@ -78,6 +78,19 @@ export class YamlAliasBoundError extends Error {
  */
 export function loadBoundedYaml(text: string, opts: { schema?: Schema; json?: boolean } = {}): unknown {
   const value = load(text, opts);
+  refuseAliasExpansion(text, value);
+  return value;
+}
+
+/** The same for a text that may hold several documents, for a caller that has to see each of them. `listener` is js-yaml's own. */
+export function loadBoundedYamlDocuments(text: string, opts: Pick<LoadOptions, 'schema' | 'listener'> = {}): unknown[] {
+  const values: unknown[] = [];
+  loadAll(text, value => { values.push(value); }, opts);
+  refuseAliasExpansion(text, values);
+  return values;
+}
+
+function refuseAliasExpansion(text: string, value: unknown): void {
   const limit = text.length + MAX_YAML_ALIAS_EXPANSION;
   const sizes = new Map<object, number>();
   const size = (node: unknown): number => {
@@ -93,7 +106,7 @@ export function loadBoundedYaml(text: string, opts: { schema?: Schema; json?: bo
     sizes.set(node, total);
     return total;
   };
-  if (size(value) <= limit) return value;
+  if (size(value) <= limit) return;
   const lines = text.split('\n');
   const line = Math.max(0, lines.findIndex(row => ALIAS_TOKEN.test(row.replace(QUOTED_SCALAR, ''))));
   const at = ALIAS_TOKEN.exec((lines[line] ?? '').replace(QUOTED_SCALAR, ''));

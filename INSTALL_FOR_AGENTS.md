@@ -39,7 +39,7 @@ f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/st
 ```
 
 <a id="no-unzip"></a>
-**No `unzip` and no package manager (Linux):** fetch Bun's npm tarball with `curl` + `tar` (set `arch=$arch-musl` on Alpine, `arch=x64-baseline` without AVX2; use `~/.bash_profile` / `~/.zprofile` when `~/.profile` is skipped; never `npm install -g bun`):
+**No `unzip` and no package manager (Linux):** fetch Bun's npm tarball with `curl` + `tar` (on Alpine set `arch=$arch-musl` and run `apk add coreutils`, `arch=x64-baseline` without AVX2; use `~/.bash_profile` / `~/.zprofile` when `~/.profile` is skipped; never `npm install -g bun`):
 
 ```bash
 arch=$(uname -m); [ "$arch" = x86_64 ] && arch=x64; [ "$arch" = arm64 ] && arch=aarch64
@@ -165,6 +165,8 @@ and read a degraded notice before concluding the brain has nothing.
 
 Read [skills/RESOLVER.md](skills/RESOLVER.md) before brain tasks. Shared brains follow the canonical catalog ([shared-brain-skills.md](docs/guides/shared-brain-skills.md), [harness-adapters.md](docs/guides/harness-adapters.md)); standalone workspaces can run `gbrain skillpack scaffold --harness openclaw --workspace <dir>` or `--all`.
 
+GBrain doesn't install [gskills](https://github.com/garrytan/gskills), a separate skill set. If the user wants it, follow its [quickstart](https://github.com/garrytan/gskills#quickstart).
+
 ## Step 6: Identity (optional)
 
 Only if requested, follow `skills/soul-audit/SKILL.md` (OpenClaw uses `SCHEDULES.md`; [bootstrap.md](docs/guides/bootstrap.md)).
@@ -235,4 +237,4 @@ Always-on hosts: pause, drain, upgrade, verify, resume ([gbrain-upgrade](skills/
 
 ## The onboard surface
 
-Run `gbrain onboard --check --json` after init/upgrades (`apply_policy`: `auto_apply`, `prompt_required`, `manual_only`). Unattended: `gbrain onboard --auto --max-usd 5`. MCP `run_onboard` needs `admin`; LLM handlers need `run_protected_onboard`. `gbrain takes extract --from-pages` needs `takes.bootstrap_enabled=true` and `--yes`. CI: `GBRAIN_NO_ONBOARD_NUDGE=1`.
+Run `gbrain onboard --check --json` after init/upgrades (`apply_policy`: `auto_apply`, `prompt_required`, `manual_only`). After the user agrees to that plan: `gbrain onboard --auto --yes`. MCP `run_onboard` needs `admin`; LLM handlers need `run_protected_onboard`. `gbrain takes extract --from-pages` needs `takes.bootstrap_enabled=true` and `--yes`. CI: `GBRAIN_NO_ONBOARD_NUDGE=1`.

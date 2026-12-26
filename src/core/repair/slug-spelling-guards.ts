@@ -27,7 +27,7 @@ import { OperationError } from '../ops/contract.ts';
  * list that a new re-key could outgrow.
  */
 /** The tables the move reads or re-keys by slug (SLUG_COLUMNS_MOVED, the source and the belief batch); a refusal names these first. */
-const MOVE_TABLES = new Set(['belief_events', 'belief_page_lifetimes', 'fact_purges', 'fact_withdrawals', 'facts', 'files', 'page_aliases', 'pages',
+const MOVE_TABLES = new Set(['belief_events', 'belief_page_lifetimes', 'chronicle_page_state', 'derived_generations', 'fact_purges', 'fact_withdrawals', 'facts', 'files', 'page_aliases', 'pages',
   'secret_store_occurrence', 'slug_aliases', 'slug_rename_history', 'sources', 'take_purges']);
 
 export async function rowSecurityBrainTables(db: Pick<BrainEngine, 'executeRaw'>): Promise<string[]> {

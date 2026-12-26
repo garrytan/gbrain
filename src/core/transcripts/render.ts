@@ -52,7 +52,7 @@ import { join } from 'node:path';
 import { DEFAULT_BYTES_WARN } from '../content-sanity.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, trailingDanglingLabel, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import type { DanglingForm } from '../secret-scan-labeled.ts';
-import { loadPatterns } from '../skillpack/harvest-lint.ts';
+import { loadUserPatterns } from '../skillpack/harvest-lint.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { ensureWellFormed } from '../text-safe.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
@@ -128,6 +128,17 @@ export interface RedactedSession {
   imperativeFlags?: readonly boolean[];
   /** Session-wide claimed secret echo dictionary from redactSession, reused for metadata redaction. */
   echoValues?: EchoDictionary;
+  /** Per message: where the secrets stood in its text (well-formed, `sanitizeForJsonb`). User patterns are not listed. */
+  spans?: ReadonlyArray<readonly RedactedSpan[]>;
+}
+
+/** Start, end and rule of one redacted secret. */
+export type RedactedSpan = [from: number, to: number, rule: string];
+
+let known: WeakMap<TranscriptMessage, readonly RedactedSpan[]> | undefined;
+/** Places in a message that are redacted whatever the rules find there now (known-secrets.ts). */
+export function setKnownSpans(message: TranscriptMessage, spans: readonly RedactedSpan[]): void {
+  (known ??= new WeakMap()).set(message, spans);
 }
 
 export type ImportRedactionPattern = { regex: RegExp; source: string };
@@ -159,16 +170,14 @@ export function scanOnly(session: ParsedSession, text: string | null | undefined
 }
 
 /**
- * Compile the import-lane redaction pattern set ONCE per run. The harvest
- * defaults include a slack-channel pattern that also matches issue/PR refs
- * (a token like a hash-prefixed number) — ubiquitous in coding transcripts
- * and NOT private — so it is excluded; the other defaults (private names,
- * emails) plus every user-file pattern stay.
+ * Compile the import-lane redaction pattern set ONCE per run: the patterns
+ * the user put in their file, nothing else. The harvest defaults (emails, a
+ * private name, channel names) are for skills that get published; in the
+ * user's own saved conversations those words stay as they were said.
+ * Passwords and keys are found by the secret scan in `redactSession`.
  */
 export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRedactionPattern[] {
-  return loadPatterns(userPatternsPath ?? defaultUserPatternsPath()).filter(
-    (p) => !p.source.includes('(?:^|\\s)#'),
-  );
+  return loadUserPatterns(userPatternsPath ?? defaultUserPatternsPath());
 }
 
 /**
@@ -231,9 +240,11 @@ export function redactSession(
     // rules (see doc comment above); the shared scanner keeps all off by default.
     planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues });
 
-  const apply = (p: RedactionPlan): string => {
+  const apply = (p: RedactionPlan, into?: RedactedSpan[][]): string => {
     redactionCount += p.redactions.length;
-    let out = applyRedaction(p);
+    const spans: RedactedSpan[] = [];
+    let out = applyRedaction(p, spans);
+    into?.push(spans);
     for (const { regex } of patterns) {
       out = out.replace(regex, () => {
         redactionCount++;
@@ -247,8 +258,9 @@ export function redactSession(
   const imperativeFlags: boolean[] = [];
   const turns = scanOnlyTurns(session);
   let leading: DanglingForm | null = null;
-  const planMessage = (text: string) => {
+  const planMessage = (text: string, spans?: readonly RedactedSpan[]) => {
     const planned = plan(text, leading);
+    if (spans) planned.claimed = [...planned.claimed, ...spans.map(([abs, end, pattern]) => ({ abs, end, pattern }))].sort((a, b) => a.abs - b.abs || b.end - a.end);
     leading = trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS);
     return planned;
   };
@@ -263,7 +275,7 @@ export function redactSession(
     // same redaction as bodies (a secret or private name in a display name
     // must not bypass the scan).
     // A withheld reply was read above, so its placeholder neither answers a label nor hides one from the next message.
-    const text = hidden.length && m.text === LIBRARY_REPLY_WITHHELD ? plan(m.text) : planMessage(m.text);
+    const text = hidden.length && m.text === LIBRARY_REPLY_WITHHELD ? plan(m.text) : planMessage(m.text, known?.get(m));
     return { m, text, speaker: m.speaker ? plan(m.speaker) : undefined };
   });
   for (const text of turns?.get(undefined) ?? []) planMessage(text);
@@ -283,9 +295,10 @@ export function redactSession(
   }
 
   // Phase 2: apply with the complete dictionary.
+  const spans: RedactedSpan[][] = [];
   const messages = planned.map(({ m, text, speaker }) => ({
     ...m,
-    text: apply(text),
+    text: apply(text, spans),
     ...(speaker ? { speaker: apply(speaker) } : {}),
   }));
   const meta = { ...session.meta };
@@ -296,7 +309,7 @@ export function redactSession(
     meta.raw = raw;
   }
 
-  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, ...(echoValues.size ? { echoValues } : {}) };
+  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, ...(echoValues.size ? { echoValues } : {}) };
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────
@@ -322,6 +335,8 @@ export interface RenderedPart {
   /** The keys this collector renders (and so owns on re-ingest), and the body. */
   frontmatter: Record<string, unknown>;
   body: string;
+  /** The revision of the page this part replaces, once its added text was read (saved-page.ts). */
+  revision?: string;
 }
 
 export function renderPartContent(frontmatter: Record<string, unknown>, body: string): string {
@@ -341,7 +356,7 @@ export interface RenderSessionResult {
  * `**` or `(date):` shapes could otherwise forge message boundaries on
  * round-trip; hostile BODY lines are handled by neutralizeOutsideText).
  */
-function speakerLabel(m: TranscriptMessage): string {
+export function speakerLabel(m: Pick<TranscriptMessage, 'role' | 'speaker'>): string {
   const raw = m.speaker?.trim();
   if (!raw) return m.role === 'user' ? 'User' : 'Assistant';
   const cleaned = ensureWellFormed(raw).replace(/\*/g, '').replace(/[()\n:]/g, ' ').trim();

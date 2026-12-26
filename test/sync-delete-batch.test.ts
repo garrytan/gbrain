@@ -72,6 +72,18 @@ async function seedPageWithPath(slug: string, sourcePath: string, sourceId = 'de
   return rows[0].id;
 }
 
+/** DELETE_BATCH_SIZE pages, slug `full/<n>` at path `full/<n>.md`, in one statement. */
+async function seedFullBatch(): Promise<string[]> {
+  const rows = await engine.executeRaw<{ slug: string }>(
+    `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, timeline, frontmatter)
+     SELECT 'default', 'full/' || g, 'full/' || g || '.md', 'note', 'full', 'body', '', '{}'::jsonb
+     FROM generate_series(1, $1::int) g RETURNING slug`,
+    [DELETE_BATCH_SIZE],
+  );
+  expect(rows).toHaveLength(DELETE_BATCH_SIZE);
+  return rows.map((r) => r.slug);
+}
+
 describe('engine.deletePages (single-batch primitive)', () => {
   test('empty input short-circuits to empty array (no SQL)', async () => {
     const deleted = await engine.deletePages([], { sourceId: 'default' });
@@ -150,6 +162,11 @@ describe('engine.deletePages (single-batch primitive)', () => {
       [p2],
     );
     expect(Number(p2Rows[0].c)).toBe(1);
+  });
+
+  test('accepts exactly DELETE_BATCH_SIZE slugs and returns all of them', async () => {
+    const slugs = await seedFullBatch();
+    expect((await engine.deletePages(slugs, { sourceId: 'default' })).sort()).toEqual([...slugs].sort());
   });
 
   test('rejects oversized input (caller chunking contract)', async () => {
@@ -244,6 +261,11 @@ describe('engine.softDeletePages (single-batch primitive, #4587)', () => {
     expect(Number(links[0].c)).toBe(1);
   });
 
+  test('accepts exactly DELETE_BATCH_SIZE slugs and returns all of them', async () => {
+    const slugs = await seedFullBatch();
+    expect((await engine.softDeletePages(slugs, { sourceId: 'default' })).sort()).toEqual([...slugs].sort());
+  });
+
   test('rejects oversized input (caller chunking contract, same as deletePages)', async () => {
     const tooBig = new Array(DELETE_BATCH_SIZE + 1).fill('soft/x');
     let threw = false;
@@ -287,6 +309,12 @@ describe('engine.resolveSlugsByPaths (single-batch primitive)', () => {
     expect(m.get('wiki/alpha.md')).toBe('alpha-slug');
     expect(m.get('wiki/beta.md')).toBe('beta-slug');
     expect(m.get('wiki/missing.md')).toBeUndefined();
+  });
+
+  test('accepts exactly DELETE_BATCH_SIZE paths and resolves all of them', async () => {
+    const slugs = await seedFullBatch();
+    const m = await engine.resolveSlugsByPaths(slugs.map((slug) => `${slug}.md`), { sourceId: 'default' });
+    expect([...m.entries()].sort()).toEqual(slugs.map((slug): [string, string] => [`${slug}.md`, slug]).sort());
   });
 
   test('D10 exotic filename fallback substrate: frontmatter-slug rows resolvable', async () => {

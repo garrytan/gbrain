@@ -6,7 +6,7 @@
  * - fold engages: a one-file commit whose file is already canonical (no writeback) publishes exactly one request carrying
  *   the stamp, its import, which folds it (`pass_stamp: folded`); no separate checkpoint request. A fold that quietly
  *   stops engaging costs this shape a second level and a checkpoint publication per commit (#6858 at 57 ms: 17.7 s -> 21.8 s).
- * - fold engages for a writeback (GBRA-108, option A): a one-file commit whose file is not canonical is rewritten by its
+ * - fold engages for a writeback (GBRA-108, option A): a one-file commit whose file needs a correction is written back by its
  *   import (`file_written`), which folds the stamp exactly once through its post-effects hook (sync-pass-fold.ts,
  *   coordinator.ts `afterEffects`), with no separate checkpoint request; the stamp records the import in
  *   `converged.writeback` (test/sync-pass-writeback-fold-6712.test.ts covers what that keeps busy).
@@ -36,6 +36,7 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { readGitHold, writeGitHold } from '../src/core/persistence/sync-holds.ts';
 import { admitWrite } from '../src/core/persistence/journal.ts';
 import { preparePageAdmission } from '../src/core/persistence/page-mutations.ts';
+import { REPAIRED_BY_IMPORT } from './helpers/repaired-note.ts';
 import { waitFor } from './helpers/wait-for.ts';
 import { stampByCheckpoint } from './helpers/pass-fold.ts';
 import { randomUUID } from 'node:crypto';
@@ -100,7 +101,7 @@ for (const backend of testBackends()) {
     test('fold engages for a writeback: a one-file commit whose import rewrites its file folds exactly once, no separate stamp request', () => brain(async ({ engine, root }) => {
       expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
       const after = await lastSequence(engine);
-      writeFileSync(join(root, 'notes/a.md'), '---\ntitle: notes/a\n---\nA committed change of notes/a.\n'); commit(root, 'change a, not canonical');
+      writeFileSync(join(root, 'notes/a.md'), REPAIRED_BY_IMPORT); commit(root, 'change a, one cell to correct');
       expect((await performManagedSync(engine, OPTS)).status).toBe('synced');
       const stamped = await engine.executeRaw<Record<string, unknown>>(
         "SELECT intent->>'kind' AS kind, slug, state, intent->'stamp' ? 'fold' AS offered, outcome->>'pass_stamp' AS stamp, outcome->>'pass_stamp_skipped' AS skipped, outcome FROM persistence_requests WHERE sequence > $1 AND intent ? 'stamp' ORDER BY sequence", [after]);

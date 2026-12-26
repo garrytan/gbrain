@@ -229,6 +229,7 @@
   },
   "remote_gate": "bash scripts/pregate-remote-gate.sh",
   "serial_patterns": ["**/*.serial.test.*", "test/e2e/**/*.test.ts"],
+  "local": ["macos-validation.yml/macos-26"],
   "run_profiles": {
     "test": {
       "workflow": "test.yml",
@@ -251,16 +252,13 @@
         "full-suite",
         "native-locks / linux-x64-glibc / Bun 1.4.4",
         "native-locks / linux-arm64-glibc / Bun 1.4.4",
-        "native-locks / darwin-arm64 / Bun 1.4.4",
-        "native-locks / darwin-x64 / Bun 1.4.4",
         "native-locks / win32-x64 / Bun 1.4.4",
         "native-locks / win32-arm64 / Bun 1.4.4"
       ],
       "artifact": "full-suite-tree",
       "skippable": {
         "jobs": [
-          "native-locks / darwin-arm64 / Bun 1.4.4",
-          "native-locks / darwin-x64 / Bun 1.4.4"
+          "native-locks / win32-arm64 / Bun 1.4.4"
         ],
         "gate": "macos-scope",
         "scripts": [
@@ -268,19 +266,6 @@
           "scripts/ci-macos-scope.sh",
           "scripts/ci-native-scope.sh"
         ],
-        "dispatch": true
-      }
-    },
-    "macos-validation.yml/macos-26": {
-      "workflow": "macos-validation.yml",
-      "events": ["workflow_dispatch"],
-      "jobs": ["macOS 26 validation"],
-      "artifact": "macos-26-tree",
-      "os": "macOS",
-      "skippable": {
-        "jobs": ["macOS 26 validation"],
-        "gate": "changes",
-        "scripts": [".github/workflows/macos-validation.yml", "scripts/ci-macos-scope.sh", "scripts/ci-native-scope.sh"],
         "dispatch": true
       }
     },
@@ -292,7 +277,6 @@
         "Format, clippy, unit tests, cargo-deny",
         "Build the Linux addon once",
         "Addon and Bun smoke / linux-x64-glibc",
-        "Addon and Bun smoke / darwin-arm64",
         "Shadow seed and follow with the Rust addon and PGLite",
         "Shadow seed and follow with the Rust addon and PostgreSQL",
         "Keyword search goldens match PostgreSQL 18.6",

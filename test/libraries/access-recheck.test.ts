@@ -12,7 +12,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
-import { readLibraryAccessDigests } from '../../src/core/engine-sql/libraries.ts';
+import { readLibraryAccessDigests, readLibraryCredentialLive } from '../../src/core/engine-sql/libraries.ts';
 import { hashToken } from '../../src/core/utils.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { assessRoom, readRoomDeclaration } from '../../src/core/access/room.ts';
@@ -123,6 +123,58 @@ for (const backend of testBackends()) {
       }, 120_000);
     }
 
+    test('the digests cover every setting that decides whether a connection may read', async () => {
+      const lost = async (change: () => Promise<unknown>) => {
+        const before = await readLibraryAccessDigests(engine);
+        await change();
+        const after = await readLibraryAccessDigests(engine);
+        return Object.keys(before).some((scope) => before[scope]!.some((digest) => !after[scope]?.includes(digest)));
+      };
+      const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+      const set = (key: string, value: string) => () => engine.setConfig(key, value);
+      const addSource = (id: string) => () => engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [id]);
+      try {
+        await engine.executeRaw("INSERT INTO access_member_links (system, external_id, member_id) VALUES ('qm', 'U0BOB', 'bob-example')");
+        expect(await lost(() => engine.executeRaw("DELETE FROM access_member_links WHERE external_id = 'U0BOB'"))).toBe(true);
+
+        // A credential bound to nobody keeps reading for 14 days after the brain starts serving several people, if it is older than that.
+        const unbound: Array<[string, () => Promise<unknown>]> = [
+          ['digest-unbound', () => engine.executeRaw("INSERT INTO access_tokens (name, token_hash, created_at) VALUES ('digest-unbound', 'digest-unbound-hash', $1)", [daysAgo(20)])],
+          ['digest-shared', () => engine.executeRaw("INSERT INTO access_tokens (name, token_hash, created_at, may_act_for) VALUES ('digest-shared', 'digest-shared-hash', $1, ARRAY['member:alice-example'])", [daysAgo(20)])],
+          ['digest-client', () => engine.executeRaw("INSERT INTO oauth_clients (client_id, client_name, client_id_issued_at) VALUES ('digest-client', 'Digest client', $1)", [Math.floor(Date.now() / 1000) - 20 * 86_400])],
+        ];
+        for (const [name, create] of unbound) {
+          await engine.setConfig('access.serves', 'one');
+          await engine.setConfig('access.serves_since', daysAgo(1));
+          await create();
+          expect([name, await lost(set('access.serves', 'several'))]).toEqual([name, false]);
+          expect([name, await lost(set('access.serves_since', daysAgo(15)))]).toEqual([name, true]);
+          expect([name, await lost(set('access.requester_scope_enforce', 'false'))]).toEqual([name, false]);
+          expect([name, await lost(set('access.requester_scope_enforce', 'true'))]).toEqual([name, true]);
+
+          // Made after an earlier switch to several people, while the brain served one again: no grace.
+          await engine.setConfig('access.serves', 'one');
+          await engine.setConfig('access.serves_since', daysAgo(1));
+          await engine.executeRaw('UPDATE access_tokens SET created_at = now() WHERE name = $1', [name]);
+          await engine.executeRaw('UPDATE oauth_clients SET client_id_issued_at = extract(epoch FROM now())::bigint WHERE client_id = $1', [name]);
+          expect([name, await lost(set('access.serves', 'several'))]).toEqual([name, true]);
+          await engine.executeRaw('DELETE FROM access_tokens WHERE name = $1', [name]);
+          await engine.executeRaw('DELETE FROM oauth_clients WHERE client_id = $1', [name]);
+        }
+
+        await engine.setConfig('access.owner_member', 'owner-example');
+        expect(await lost(addSource('digest-one'))).toBe(false);
+        await engine.executeRaw("INSERT INTO access_tokens (name, token_hash, member_id, source_grant, source_id, federated_read) VALUES ('digest-key', 'digest-hash', 'owner-example', 'federated', 'default', ARRAY['default', 'digest-one'])");
+        expect(await lost(addSource('digest-two'))).toBe(true);
+      } finally {
+        for (const key of ['access.serves', 'access.serves_since', 'access.requester_scope_enforce', 'access.owner_member']) await engine.unsetConfig(key);
+        await engine.executeRaw("DELETE FROM access_tokens WHERE name LIKE 'digest-%'");
+        await engine.executeRaw("DELETE FROM oauth_clients WHERE client_id = 'digest-client'");
+        await engine.executeRaw("DELETE FROM sources WHERE id LIKE 'digest-%'");
+        await engine.executeRaw("DELETE FROM access_member_links WHERE external_id = 'U0BOB'");
+      }
+    }, 120_000);
+
     test('an excerpt says when it was read over a connection, and digests of who may read it hold no name or secret', async () => {
       const marked = (out: { all: string }) => out.all.includes('reader=connection]');
       const id = await mint('plain-secret', 'plain-key', 'bob-example');
@@ -184,6 +236,54 @@ for (const backend of testBackends()) {
       await engine.executeRaw('UPDATE oauth_tokens SET expires_at = extract(epoch FROM now())::bigint + 3600 WHERE client_id = $1', [clientId]);
       expect(reads(await run())).toBe(true);
       expect(reads(await during(() => engine.executeRaw('UPDATE oauth_clients SET deleted_at = now() WHERE client_id = $1', [clientId]), run))).toBe(false);
+    }, 120_000);
+
+    test('nothing goes out when the member behind an OAuth client is disabled, removed or replaced while the search or reopen runs', async () => {
+      const oauth = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      const { clientId, clientSecret } = await oauth.registerClientManual('member-client', ['client_credentials'], 'read', []);
+      const bind = (member: string) => engine.executeRaw('UPDATE oauth_clients SET member_id = $2 WHERE client_id = $1', [clientId, member]);
+      await bind('alice-example');
+      await grantLibraryHost(engine, GRANT_ONLY, `client:${clientId}`);
+      const { access_token: secret } = await oauth.exchangeClientCredentials(clientId, clientSecret!, 'read');
+      const auth = await verify(secret);
+      const search = () => find(auth, GRANT_ONLY);
+      const before = await search();
+      expect(reads(before)).toBe(true);
+      const cite = () => call(auth, 'library_cite', { citation_id: citation(before) });
+      expect((await cite()).isError).toBeFalsy();
+      const member = (column: string, value: string) => () => engine.executeRaw(`UPDATE access_members SET ${column} = ${value} WHERE id = 'alice-example'`);
+      for (const [change, undo] of [
+        [member('disabled_at', 'now()'), member('disabled_at', 'NULL')],
+        [member('tombstoned_at', 'now()'), member('tombstoned_at', 'NULL')],
+        [() => bind('bob-example'), () => bind('alice-example')],
+      ] as const) {
+        expect(reads(await during(change, search))).toBe(false);
+        await undo();
+        const reopened = await during(change, cite);
+        expect(reopened.isError).toBe(true);
+        expect(reopened.all).toContain('library_citation_not_found');
+        await undo();
+        expect(reads(await search())).toBe(true);
+      }
+    }, 120_000);
+
+    test('a token or OAuth client counts as working only while the member it is bound to is enabled', async () => {
+      const oauth = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      const { clientId, clientSecret } = await oauth.registerClientManual('live-client', ['client_credentials'], 'read', []);
+      await engine.executeRaw("UPDATE oauth_clients SET member_id = 'alice-example' WHERE client_id = $1", [clientId]);
+      const { access_token: secret } = await oauth.exchangeClientCredentials(clientId, clientSecret!, 'read');
+      const id = await mint('live-secret', 'live-key', 'alice-example');
+      const live = async () => [
+        await readLibraryCredentialLive(engine, { kind: 'legacy_token', id, tokenHash: hashToken('live-secret') }),
+        await readLibraryCredentialLive(engine, { kind: 'oauth_client', id: clientId, tokenHash: hashToken(secret) }),
+      ];
+      expect(await live()).toEqual([true, true]);
+      for (const column of ['disabled_at', 'tombstoned_at']) {
+        await engine.executeRaw(`UPDATE access_members SET ${column} = now() WHERE id = 'alice-example'`);
+        expect(await live()).toEqual([false, false]);
+        await engine.executeRaw(`UPDATE access_members SET ${column} = NULL WHERE id = 'alice-example'`);
+        expect(await live()).toEqual([true, true]);
+      }
     }, 120_000);
 
     test('a caller with a grant that did not change keeps the answer', async () => {

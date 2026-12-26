@@ -96,6 +96,7 @@ async function bakeData(shape: ReturnType<typeof snapshotProfile>['shape']): Pro
     configureGateway({ ...shape, env: {} });
     await engine.connect({});
     await engine.initSchema();
+    await engine.db.exec('CHECKPOINT'); // else every engine that opens the copy replays the whole schema build from the WAL
     return new Uint8Array(await (await engine.db.dumpDataDir('none')).arrayBuffer());
   } finally {
     try { await engine.disconnect(); }

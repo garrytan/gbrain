@@ -4,8 +4,9 @@
  * complete the MCP handshake with exactly one `gbrain_status` tool that names
  * the lock owner / missing brain path, the fix and the relay text. Then the
  * documented recoveries end in a successful recall:
- *   (a) the owner closes → the next gbrain_status call opens the brain in
- *       place, tools/list_changed fires and the full catalog answers recall;
+ *   (a) the owner closes → the server opens the brain in place (by itself or on
+ *       the next gbrain_status call; test/serve-status-self-recovery.serial.test.ts
+ *       proves the first), tools/list_changed fires and the full catalog answers recall;
  *   (b) both harnesses move to one shared `gbrain serve --http` with no prior
  *       HTTP credentials (tokens minted before the shared owner starts): the
  *       stale stdio server then names the HTTP owner and the rewiring fix, and
@@ -224,15 +225,6 @@ describe('status-only serve: lock contention → one shared serve --http (b)', (
   });
 
   test('tokens minted before the shared owner starts; both harnesses recall over HTTP; the stale stdio server names the HTTP owner', async () => {
-    const owner = await connect(env);
-    opened.push(owner);
-    const stale = await connect(env);
-    opened.push(stale);
-    expect(body(await stale.client.callTool({ name: 'gbrain_status', arguments: {} })).reason).toBe('lock_held');
-
-    // Step 1 of the plan: the owner closes (its session ends).
-    await owner.client.close();
-    opened.shift();
     // No prior HTTP credentials: mint one token per harness while the lock is free.
     const tokens = ['harness-a', 'harness-b'].map(name => {
       const out = cli(['auth', 'create', name, '--scopes', 'read,write'], env);
@@ -240,8 +232,18 @@ describe('status-only serve: lock contention → one shared serve --http (b)', (
       return (out.stdout.match(/gbrain_[a-f0-9]{64}/) ?? [''])[0];
     });
     expect(tokens.every(Boolean)).toBe(true);
-    // Step 2: one shared HTTP server owns the brain.
-    http = await startServeHttp({ cwd: process.cwd(), env });
+    const owner = await connect(env);
+    opened.push(owner);
+    const stale = await connect(env);
+    opened.push(stale);
+    expect(body(await stale.client.callTool({ name: 'gbrain_status', arguments: {} })).reason).toBe('lock_held');
+
+    // The shared server and the stale session both wait for the brain; once the owner closes, the shared server gets it.
+    const starting = startServeHttp({ cwd: process.cwd(), env });
+    expect(await waitFor(async () => readdirSync(join(home, '.gbrain')).some(n => n.startsWith('serve-http-status-')))).toBe(true);
+    await owner.client.close();
+    opened.shift();
+    http = await starting;
 
     // The stale stdio server cannot take the brain back; it names the HTTP owner and the rewiring fix.
     const after = body(await stale.client.callTool({ name: 'gbrain_status', arguments: {} }));

@@ -85,5 +85,7 @@ export async function setEnforcement(engine: BrainEngine, mode: EnforcementMode,
       summary: [`Enforcement: ${was}${read.unverified ? ' (its stored record no longer verifies)' : ''} → ${mode}`, describeMode(mode)] });
   if (proof.digest !== digest || proof.method === 'narrowing_only') throw confirmRequiredError(argv, { reason: 'declined' }, '', OWNER_SESSION_ENFORCE_ROUTE);
   await withOwnerProof(proof, () => engine.setConfig(POLICY_ENFORCEMENT_KEY, JSON.stringify({ mode, proof } satisfies StoredEnforcement)));
+  const saved = await import('./saved-rules.ts');
+  await (mode === 'enforced' ? saved.holdSavedRules(engine) : saved.dropSavedRuleCopies(engine));
   return { status: 'changed', mode, was };
 }

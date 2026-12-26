@@ -32,10 +32,11 @@ export function listRunPage<T>(list: T[], entry: T): void {
 }
 
 /** GST-3347: the code of an unparsed page's cause, so a caller can count causes without reading the prose. */
-export type UnparsedReason = 'label_list' | 'no_format_line' | 'below_floor' | 'no_formats' | 'no_message_lines';
+export type UnparsedReason = 'label_list' | 'no_format_line' | 'below_floor' | 'no_formats' | 'no_message_lines' | 'answer_too_long';
 
 /** GST-3251: why a page's parse produced no speaker turns, for unparsed_pages and the SKIP line. */
-export function unparsedCause(parse: ParseResult, llmFallback: boolean): { reason: UnparsedReason; cause: string } {
+export function unparsedCause(parse: ParseResult, llmFallback: boolean, tooLong = false): { reason: UnparsedReason; cause: string } {
+  if (tooLong) return { reason: 'answer_too_long', cause: 'no conversation format matched, and the messages are too long for the model to repeat in one answer; put shorter messages or a known chat format on the page' };
   const fallback = llmFallback && parse.phase === 'no_match' ? '; the LLM fallback found none either' : '';
   const nm = parse.no_match;
   if (nm?.reason === 'label_list') return { reason: 'label_list', cause: `the best format, ${nm.pattern_id}, gave turns with no repeated speaker (a list of labels, not a conversation)${fallback}` };

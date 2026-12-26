@@ -100,6 +100,16 @@ export async function recordPostprocessPass(engine: Pick<BrainEngine, 'getConfig
   return pass.deferred ? { read: pass.deferred.read, elapsed_ms: pass.deferred.elapsed_ms, outputs: pending.size, consecutive } : null;
 }
 
+/** Add outputs no pass has tried yet, so this run's own pass, or `finishDeferredPostprocess` after it, finishes them. */
+export async function carryForPostprocess(engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>, sourceId: string, incarnation: string, outputs: PendingOutput[]): Promise<void> {
+  if (!outputs.length) return;
+  const state = await readPostprocessDeferrals(engine);
+  const prior = state[sourceId]?.source_incarnation === incarnation ? state[sourceId] : undefined;
+  const pending = new Map([...prior?.pending ?? [], ...outputs].map(p => [p.request_id, p]));
+  state[sourceId] = { source_incarnation: incarnation, consecutive: 0, ...prior, last_attempt_at: new Date(0).toISOString(), pending: [...pending.values()] };
+  await engine.setConfig(POSTPROCESS_PENDING_KEY, JSON.stringify(state));
+}
+
 /** Sources whose postprocessing deferred at least `POSTPROCESS_DEFERRAL_WARN_PASSES` passes in a row (doctor). */
 export async function repeatedPostprocessDeferrals(engine: Pick<BrainEngine, 'getConfig'>): Promise<Array<{ source_id: string } & SourceDeferral>> {
   return Object.entries(await readPostprocessDeferrals(engine))

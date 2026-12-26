@@ -219,19 +219,20 @@ function isSourceReadableByCaller(ctx: OperationContext, sourceId: string): bool
 }
 
 /**
- * Resolve the caller's read-equivalent context and CallerAccess for write advisories:
- * enforces the read gate, requester-scope gate, and member personal-source floor,
- * while restoring any explicit privatePages read grant that MCP dispatch withholds
+ * Resolve the caller's read-equivalent context and CallerAccess for write advisories and confirm_memory:
+ * enforces the read gate (one of `readOps` in a credential's operation list), requester-scope gate, and
+ * member personal-source floor, while restoring any explicit privatePages read grant that MCP dispatch withholds
  * from mutating calls so put_page and get_write_request see identical target visibility.
  */
-async function resolveAdvisoryReadContext(
+export async function resolveAdvisoryReadContext(
   ctx: OperationContext,
   access: CallerAccess,
+  readOps: readonly string[] = ['get_page'],
 ): Promise<{ readCtx: OperationContext; readAccess: CallerAccess } | null> {
   if (!appliesRemoteReadPolicy(ctx.remote)) return { readCtx: ctx, readAccess: access };
   if (ctx.remote !== false && ctx.auth) {
     if (!hasScope(ctx.auth.scopes ?? [], 'read')) return null;
-    if (ctx.auth.allowedOperations?.length && !ctx.auth.allowedOperations.includes('get_page')) return null;
+    if (ctx.auth.allowedOperations?.length && !readOps.some(op => ctx.auth!.allowedOperations!.includes(op))) return null;
   }
   let readAccess = access;
   let remotePolicy = access.remotePolicy;
@@ -261,7 +262,7 @@ async function resolveAdvisoryReadContext(
   }
   if (ctx.remote !== false && !access.actor && typeof ctx.engine.executeRaw === 'function') {
     // Match dispatch.ts: resolve the member bound to the credential (not access.identity, which is empty
-    // for multi-member on_behalf_of audiences) so other members' personal sources are always dropped.
+    // for multi-member on_behalf_of audiences) and pass the audience, so other people's personal sources are always dropped.
     const narrowed = await memberFloorScope(
       ctx.engine,
       {
@@ -271,6 +272,7 @@ async function resolveAdvisoryReadContext(
         explicitReadBinding: ctx.explicitReadBinding,
       },
       async () => boundMemberId(await boundIdentity(ctx.engine, ctx.auth, ctx.transport, ctx.transport === 'stdio' && !ctx.auth ? ctx.stdioMember : undefined)),
+      access.audience,
     );
     return { readCtx: { ...ctx, ...narrowed }, readAccess };
   }

@@ -20,6 +20,8 @@ public struct Row {
 
     public func int(_ index: Int32) -> Int64 { sqlite3_column_int64(statement, index) }
 
+    public func isNull(_ index: Int32) -> Bool { sqlite3_column_type(statement, index) == SQLITE_NULL }
+
     public func text(_ index: Int32) -> String? {
         guard sqlite3_column_type(statement, index) != SQLITE_NULL, let pointer = sqlite3_column_text(statement, index) else { return nil }
         let count = Int(sqlite3_column_bytes(statement, index))
@@ -42,6 +44,7 @@ public final class ChatDB {
         "chat_message_join": ["chat_id", "message_id"],
         "chat_handle_join": ["chat_id", "handle_id"],
     ]
+    static let optional = ["attachment", "message_attachment_join"]
     static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     let handle: OpaquePointer
@@ -80,7 +83,7 @@ public final class ChatDB {
     }
 
     func loadColumns() throws {
-        for table in Self.required.keys {
+        for table in Array(Self.required.keys) + Self.optional {
             var names = Set<String>()
             try query("PRAGMA table_info(\(table))", []) { row in
                 if let name = row.text(1) { names.insert(name) }

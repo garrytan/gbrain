@@ -27,6 +27,7 @@
  * logged, or echoed.
  */
 
+import { noteDatabaseWasEmpty } from './usage-counts.ts';
 import { randomBytes } from 'node:crypto';
 
 import { effectiveEnvDatabaseUrl, isThinClient, loadConfigFileOnly } from '../core/config.ts';
@@ -43,6 +44,7 @@ import {
 } from '../core/docker-postgres.ts';
 import { redactPgUrl, redactUrlsInText } from '../core/url-redact.ts';
 import { classifyPgAccessError } from '../core/pg-access-classify.ts';
+import { OperationError } from '../core/ops/contract.ts';
 
 export interface PreferPostgresOpts {
   jsonOutput: boolean;
@@ -146,8 +148,10 @@ async function initPostgresRung(
     return rung;
   } catch (e) {
     const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
-    if (e instanceof InitPostgresFailure || isForeignDatabaseError(e)) {
-      note(`${rung}: init failed (${e instanceof InitPostgresFailure ? e.reason : 'foreign_database'}) — falling through`);
+    const taken = e instanceof OperationError && e.code === 'foreign_table';
+    if (taken) note(`${rung}: ${e.message}`);
+    if (e instanceof InitPostgresFailure || taken || isForeignDatabaseError(e)) {
+      note(`${rung}: init failed (${e instanceof InitPostgresFailure ? e.reason : taken ? 'foreign_table' : 'foreign_database'}) — falling through`);
       return null;
     }
     const d = classifyPgAccessError(e, { url: databaseUrl });
@@ -163,6 +167,7 @@ export async function runPreferPostgresLadder(o: PreferPostgresOpts): Promise<vo
   // Postgres brain whose server is temporarily down falls through every rung
   // and the PGLite floor overwrites config.json, orphaning the whole brain
   // because of an OUTAGE. Outages are db-repair's lane, not init's.
+  noteDatabaseWasEmpty(false); // a rung may meet an earlier brain and move on, so this init never counts as new
   const existing = loadConfigFileOnly();
   if (existing && (existing.engine || existing.database_url || existing.database_path || isThinClient(existing))) {
     console.error(
