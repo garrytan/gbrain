@@ -43,6 +43,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { hasRequestConfigSnapshot } from '../config-snapshot.ts';
 
 export type QueryIntent = 'entity' | 'temporal' | 'event' | 'concept' | 'general';
 
@@ -441,7 +442,8 @@ export async function loadEngineIntentPatterns(
 ): Promise<EngineIntentPatternState> {
   const now = Date.now();
   let state = engineIntentStates.get(engine);
-  if (state && now - state.fetchedAt < INTENT_PATTERN_TTL_MS) return state;
+  // Inside a request's config snapshot the read costs nothing, so a changed row applies to this request.
+  if (state && now - state.fetchedAt < INTENT_PATTERN_TTL_MS && !hasRequestConfigSnapshot(engine)) return state;
   if (!state) {
     state = { banks: emptyBankSet(), fingerprint: 'none', errors: [], raw: undefined, fetchedAt: now };
     engineIntentStates.set(engine, state);

@@ -25,6 +25,8 @@ import {
   type ConfiguredLocalPath,
   type MacOsVolumeProbeOpts,
 } from '../../../core/macos-removable-volume.ts';
+import { runtimeInstallRoot } from '../../../core/runtime-build.ts';
+import { cloneRecovery, unfinishedCloneUpgrade } from '../../upgrade-clone.ts';
 import { assessHostMacOsLaunchAgentUpgradeRisk } from '../../macos-removable-volume-host.ts';
 
 /**
@@ -281,8 +283,12 @@ export function checkSelfUpgradeHealth(
  */
 export async function checkUpgradeErrors(
   engine: Pick<BrainEngine, 'getConfig'> | null,
+  root: string | null = runtimeInstallRoot(),
 ): Promise<Check | null> {
   try {
+    // #13327: a clone runs the new version before its packages are installed, so neither the version nor the schema resolves this.
+    const unfinished = root ? unfinishedCloneUpgrade(root) : null;
+    if (unfinished) return { name: 'upgrade_errors', status: 'warn', message: `The upgrade of the clone at ${root} from gbrain ${unfinished.from_version} did not get to its end. Recovery: ${cloneRecovery(root!)}` };
     const errPath = gbrainPath('upgrade-errors.jsonl');
     if (!existsSync(errPath)) return null;
     const lines = readFileSync(errPath, 'utf-8').split('\n').filter(l => l.trim());

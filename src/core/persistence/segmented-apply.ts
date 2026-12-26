@@ -147,8 +147,9 @@ export interface SegmentedApplyInput {
   requestId?: string | null;
 }
 
-/** `complete`: every occurrence has chunks and no retired occurrence's row is still stored, so the caller seals as its last step (`sealSegmentedPage`). */
-export interface SegmentedApplied { pageId: number; complete: boolean; retireDeferred: boolean }
+/** `complete`: every occurrence has chunks and no retired occurrence's row is still stored, so the caller seals as its last step (`sealAppliedPage`).
+ * `rebuildOwed` (#13556): a kept or staged occurrence can hold a facts row as it was before its state changed, so the seal queues a rebuild. */
+export interface SegmentedApplied { pageId: number; complete: boolean; retireDeferred: boolean; rebuildOwed: boolean }
 
 /**
  * Seal a segmented page's text projection at its current revision through the engine's `sealSegmentedPage` (chunks
@@ -157,6 +158,28 @@ export interface SegmentedApplied { pageId: number; complete: boolean; retireDef
  */
 export async function sealSegmentedPage(tx: Pick<BrainEngine, 'sealSegmentedPage'>, pageId: number, timelineLead?: string): Promise<void> {
   await tx.sealSegmentedPage(pageId, timelineLead === undefined ? undefined : { timelineLead });
+}
+
+/** Seals the page a write applied, when it is complete, and queues the rebuild it owes: that keeps the page served and its job queued. */
+export async function sealAppliedPage(tx: BrainEngine, pageId: number, applied: { complete: boolean; rebuildOwed?: boolean }): Promise<void> {
+  if (!applied.complete) return;
+  await sealSegmentedPage(tx, pageId);
+  if (applied.rebuildOwed) await queueSegmentedRebuild(tx, pageId);
+}
+
+async function queueSegmentedRebuild(tx: BrainEngine, pageId: number): Promise<void> {
+  const [page] = await tx.executeRaw<{ source_id: string; slug: string }>('SELECT source_id, slug FROM pages WHERE id=$1', [pageId]);
+  if (page) await tx.queuePageProjectionJob(page.source_id, page.slug, 'facts_row_changed');
+}
+
+/**
+ * #13556: whether a write that keeps this segmented page's chunks owes it a rebuild, read under the page lock before the
+ * write's first change (a new revision clears the column). The page's queued rebuild has not happened, or the page is
+ * deleted, where a facts row changes without queueing one. A page without protected regions holds no facts fence.
+ */
+export async function segmentedRebuildOwed(tx: Pick<BrainEngine, 'executeRaw'>, pageId: number): Promise<boolean> {
+  return (await tx.executeRaw(`SELECT 1 FROM pages WHERE id=$1 AND body_storage='segmented' AND body_flags->>'has_protected' IS DISTINCT FROM 'false'
+    AND (deleted_at IS NOT NULL OR text_projection_revision IS DISTINCT FROM knowledge_revision)`, [pageId])).length > 0;
 }
 
 /** The segmented branch of a page write's apply, inside the publication transaction. */
@@ -173,6 +196,7 @@ export async function applySegmentedBody(tx: BrainEngine, input: SegmentedApplyI
     await tx.stageManifestRows(prepared.createRows.map(row => ({ ...row, pageId: pageId! })));
   }
   if (pageId === null) throw new Error(`Segmented replace of ${input.slug} has no page id.`);
+  const rebuildOwed = !prepared.createRows && (await segmentedRebuildOwed(tx, pageId) || await prepared.fencesChanged?.(tx) === true);
   const flip = await tx.flipBodyGeneration({ pageId, expectedGeneration: prepared.expectedGeneration, newGeneration: prepared.newGeneration,
     stagingId: prepared.stagingId, closeOccurrences: prepared.closeOccurrences, retireChunkOccurrences: prepared.retireChunkOccurrences,
     retireInlineChunks: input.promotion, retireMaxRows: input.retireMaxRows, body: prepared.body, meta: input.meta, textUnchanged: prepared.textUnchanged });
@@ -187,7 +211,7 @@ export async function applySegmentedBody(tx: BrainEngine, input: SegmentedApplyI
   // unsealed. Preparation read them (`priorStale`); while the generation it read is live no stale row is added, since a
   // projection chunks only occurrences without rows and this flip retires every occurrence the preparation chunked again.
   const complete = chunked && !flip.retireDeferred && !prepared.priorStale;
-  return { pageId, complete, retireDeferred: flip.retireDeferred };
+  return { pageId, complete, retireDeferred: flip.retireDeferred, rebuildOwed };
 }
 
 /**
@@ -267,7 +291,7 @@ export async function stageSegmentedImport(engine: BrainEngine, input: { slug: s
     },
     afterCommit: async target => {
       if (!staged.applied) return undefined;
-      if (!staged.applied.complete) await buildSegmentedProjection(target, { sourceId: input.sourceId, slug: input.slug }).catch(() => undefined);
+      if (!staged.applied.complete || staged.applied.rebuildOwed) await buildSegmentedProjection(target, { sourceId: input.sourceId, slug: input.slug }).catch(() => undefined);
       const pageId = staged.applied.pageId;
       await segmentWriteScope(target, input.sourceId).then(writes => writes(exec => exec.sweepSegments({ pageId }))).catch(() => undefined);
       return input.chunking.quarantined ? false : segmentedPageSearchable(target, input.sourceId, input.slug);

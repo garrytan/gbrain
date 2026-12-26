@@ -9,7 +9,7 @@
  * Stored checks carry `Action`; `finalizeCheckFixes` renders them for the
  * report's transport (CLI `gbrain doctor --json`, MCP `run_doctor`).
  */
-import { cliRenderContext, redactForTransport, renderAction, type Action, type RenderContext, type RenderedAction } from '../../core/agent-output.ts';
+import { cliRenderContext, onThisBrain, redactForTransport, renderAction, type Action, type RenderContext, type RenderedAction } from '../../core/agent-output.ts';
 import { embeddingEnablement, type ReadinessEntry, type ReadinessState } from '../../core/readiness.ts';
 import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { classifyPgAccessError } from '../../core/pg-access-classify.ts';
@@ -137,6 +137,20 @@ function isRendered(fix: Action | RenderedAction): fix is RenderedAction {
   return typeof (fix as RenderedAction).next === 'string';
 }
 
+const PROPOSAL_COMMAND = /\bgbrain decide proposals (?:accept r(?:\d+\b|<id>)|list \S+ accepting\b)(?! --brain)/g;
+
+/**
+ * The proposal commands in a decide_health text, naming the brain of this run. Done here and never in the check: its result
+ * is stored in the brain's database, and another machine that reads it back may know that brain by another name.
+ */
+function namingBrain<T extends CheckLike>(check: T): T {
+  if (check.name !== 'decide_health') return check;
+  const name = (text: string) => text.replace(PROPOSAL_COMMAND, command => onThisBrain(command.split(' ')).join(' '));
+  const warnings = check.details?.warnings;
+  return { ...check, message: name(check.message),
+    ...(Array.isArray(warnings) ? { details: { ...check.details, warnings: warnings.map(w => typeof w === 'string' ? name(w) : w) } } : {}) };
+}
+
 /**
  * Report-time pass: render every stored `fix` for the caller's transport
  * (redacted on http: no local paths, PIDs or key names) and
@@ -145,7 +159,7 @@ function isRendered(fix: Action | RenderedAction): fix is RenderedAction {
  */
 export function finalizeCheckFixes<T extends CheckLike>(checks: readonly T[], render: RenderContext = cliRenderContext()): T[] {
   return checks.map((check) => {
-    const c = render.transport === 'cli' ? withRepairPreviewFix(check) : check;
+    const c = render.transport === 'cli' ? withRepairPreviewFix(namingBrain(check)) : check;
     if (c.fix) return isRendered(c.fix) ? c : { ...c, fix: redactForTransport(renderAction(c.fix, render), render.transport) };
     if (c.status === 'ok' || c.fix_unavailable_reason) return c;
     return { ...c, fix_unavailable_reason: 'unstructured' as const };
@@ -175,10 +189,15 @@ export function fixLine(fix: CheckAgentFields['fix']): string | null {
 
 /**
  * E10: categories whose score is not evidence because their checks never ran.
- * When the `connection` check is present and not ok, no database check ran, so
- * a `brain` score of 100 would read as "healthy" — it is unknown.
+ * When the `connection` check is present and did not reach the database, no
+ * database check ran, so a `brain` score of 100 would read as "healthy" — it is unknown.
  */
 export function unknownScoreCategories(checks: readonly CheckLike[]): Array<'brain'> {
   const conn = checks.find((c) => c.name === 'connection');
-  return conn && conn.status !== 'ok' ? ['brain'] : [];
+  return conn && !reachedDatabase(conn) ? ['brain'] : [];
+}
+
+/** Whether a `connection` check proves the database checks ran: ok, or a warning stamped `details.database_reached` (#13330). */
+export function reachedDatabase(conn: Pick<CheckLike, 'status' | 'details'>): boolean {
+  return conn.status === 'ok' || (conn.status === 'warn' && conn.details?.database_reached === true);
 }

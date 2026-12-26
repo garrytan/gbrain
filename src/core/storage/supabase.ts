@@ -438,11 +438,12 @@ export class SupabaseStorage implements StorageBackend {
     return items.map(i => `${prefix}/${i.name}`);
   }
 
-  async listWithMeta(prefix: string): Promise<StorageObjectMeta[]> {
+  async listWithMeta(prefix: string, { maxPages = Infinity }: { maxPages?: number } = {}): Promise<StorageObjectMeta[]> {
     const rootPrefix = prefix.replace(/\/+$/, '');
     const results: StorageObjectMeta[] = [];
     const queue: string[] = [rootPrefix];
     const visited = new Set<string>();
+    let pages = 0;
 
     while (queue.length > 0) {
       const currentPrefix = queue.shift()!;
@@ -453,6 +454,7 @@ export class SupabaseStorage implements StorageBackend {
       const seenFolderNames = new Set<string>();
       const seenFileNames = new Set<string>();
       while (true) {
+        if (++pages > maxPages) throw new Error(`Supabase listWithMeta passed its limit of ${maxPages} pages for prefix: ${prefix}`);
         const res = await this.fetchImpl(`${this.projectUrl}/storage/v1/object/list/${this.bucket}`, {
           method: 'POST',
           headers: { ...this.headers(), 'Content-Type': 'application/json' },

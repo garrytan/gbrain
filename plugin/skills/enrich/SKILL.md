@@ -27,6 +27,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"enrich\", \"create person page\", \"update company page\", \"who is this person\", \"look up this company\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Enrich Skill
 
 Enrich person and company pages from external sources. Scale effort to importance.

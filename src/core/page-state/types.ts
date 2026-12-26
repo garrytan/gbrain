@@ -108,7 +108,7 @@ export class PageRevisionConflictError extends Error {
   }
 }
 
-export type ProjectionConflictField = 'text_projection_revision' | 'chunk_digest' | 'indexing_context';
+export type ProjectionConflictField = 'text_projection_revision' | 'chunk_digest' | 'indexing_context' | 'fence_overlay';
 
 /** Canonical state can stay unchanged while another worker replaces its projection. */
 export class PageProjectionConflictError extends PageRevisionConflictError {

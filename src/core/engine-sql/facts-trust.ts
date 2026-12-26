@@ -514,7 +514,7 @@ export interface CaptureDuplicateCandidateRow {
 const CAPTURE_DUP_HEAD = `SELECT id,entity_slug,source,source_session,created_at FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
       AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())
       AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)
-      AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
+      AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%' OR COALESCE(facts.trust_tier, '') = 'user_confirmed')
       AND NOT `;
 const CAPTURE_DUP_ORDER = `
       ORDER BY created_at DESC, id DESC LIMIT `;

@@ -20,8 +20,13 @@ import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { callerMember, factOriginAllowedOnTargetSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
+import { oldKey } from '../entities/name-key.ts';
+import { storedContentOrigin } from '../trust/tier.ts';
+import { normalizeLoweredClaim } from './withdrawal-schema.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
+/** Whether two claims are one text, whatever their case and spacing. */
+export const sameClaimText = (a: string, b: string): boolean => normalizeLoweredClaim(a) === normalizeLoweredClaim(b);
 export interface FactDecision { status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null; }
 export interface SingleFactIntent {
   fact: string; kind: FactRow['kind']; visibility: FactRow['visibility']; entity_slug: string | null;
@@ -80,6 +85,12 @@ function withdrawnRefusal(row: WithdrawalRow | undefined): OperationError {
   return error;
 }
 
+/** GST-7207: a claim withdrawn under the key its name had before counts too, so `read` runs for that key when the entity's own finds nothing. */
+async function underEitherKey(entity: string | null, read: (key: string | null) => Promise<WithdrawalRow | null>): Promise<WithdrawalRow | null> {
+  const before = oldKey(entity);
+  return await read(entity) ?? (before === null ? null : await read(before));
+}
+
 /**
  * GST-2346: the withdrawal a remote save onto member page `page` meets, or null. What the member gets back never depends
  * on a claim it could not read, so the save meets the page's own withdrawals and a withdrawal of another subject only
@@ -94,8 +105,8 @@ async function memberPageWithdrawal(engine: BrainEngine, sourceId: string, input
   const identity = (await memberIdentity(engine, memberId).catch(() => null))?.identity ?? [];
   const satisfied = identity.length ? (await folderAccessForAll(engine, [identity])).satisfiedRuleIds : [];
   const owner = identity.length > 0 && await ownerMemberId(engine) === memberId;
-  const row = await withEngineScope(engine, () => engine.readMemberPageWithdrawal({ sourceId, visibility: input.visibility, fact: input.fact, entitySlug: input.entity_slug, page, owner, identity, satisfied }));
-  return row ?? null;
+  return underEitherKey(input.entity_slug, async entitySlug =>
+    await withEngineScope(engine, () => engine.readMemberPageWithdrawal({ sourceId, visibility: input.visibility, fact: input.fact, entitySlug, page, owner, identity, satisfied })) ?? null);
 }
 
 /**
@@ -109,11 +120,11 @@ export async function factWithdrawnRefusal(engine: BrainEngine, sourceId: string
   // A caller that cannot read private pages gets the same plain refusal for every withdrawal (see assertFactNotWithdrawn).
   // A remote caller gets no detail, even where an operator relaxed remote page privacy (excludePrivate off).
   if (opts.excludePrivate === true || opts.remote === true) return withdrawnRefusal(undefined);
-  const met = await engine.readClaimWithdrawal({
-    sourceId, visibility: input.visibility, fact: input.fact, entitySlug: input.entity_slug,
+  const row = await underEitherKey(input.entity_slug, async entitySlug => (await engine.readClaimWithdrawal({
+    sourceId, visibility: input.visibility, fact: input.fact, entitySlug,
     ownPage: ownedPageWithdrawalSubject(input.page_slug), excludePrivate: false,
-  });
-  return withdrawnRefusal(met.row ?? undefined);
+  })).row);
+  return withdrawnRefusal(row ?? undefined);
 }
 export const CANDIDATE_FUSION_KEY = 'facts.candidate_fusion';
 export type CandidateFusion = 'rrf_free' | 'interleave';
@@ -256,7 +267,7 @@ export async function replacementVisibility(engine: BrainEngine, sourceId: strin
  * duplicate. `lock` takes the target row lock inside the publishing transaction.
  */
 export async function decideReplacement(engine: BrainEngine, sourceId: string, input: SingleFactIntent, targetId: number,
-  opts: { pageSlug: string; remote: boolean; lock?: boolean; excludePrivate?: boolean; slugPrefixes?: string[] | null }): Promise<FactDecision> {
+  opts: { pageSlug: string; remote: boolean; lock?: boolean; excludePrivate?: boolean; slugPrefixes?: string[] | null; /** The user states the new claim: a copy an agent saved first does not stop the correction. */ userSaid?: boolean }): Promise<FactDecision> {
   // GST-359: a member's write may replace a fact on its own member page (the page this write goes to), private or not.
   const ownPage = input.page_slug && input.page_slug === opts.pageSlug && input.page_slug.startsWith(MEMBER_PAGE_PREFIX) ? input.page_slug : null;
   const notFound = () => verbError('not_found', `No fact with id "${targetId}" to replace.`,
@@ -287,7 +298,7 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
       'Remember the new claim without replaces.');
   }
   // R1: replacing a fact saved without an entity by the same claim with an entity links it (supersession, no withdrawal).
-  if (target.entity_slug != null && target.entity_slug !== (input.entity_slug ?? null)) {
+  if (target.entity_slug != null && target.entity_slug !== (input.entity_slug ?? null) && target.entity_slug !== oldKey(input.entity_slug)) {
     throw verbError('invalid_params', `replaces_entity_mismatch: fact #${targetId} is about ${target.entity_slug ?? 'no entity'}, not ${input.entity_slug ?? 'no entity'}.`,
       'Pass the same entity as the fact being replaced, or forget the old fact and remember the new one separately.');
   }
@@ -302,6 +313,7 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
   const exact = await decideSingleFact(engine, sourceId, input, null, undefined, undefined, { excludePrivate: opts.excludePrivate });
   if (exact.status === 'duplicate') {
     if (exact.candidate!.id === candidate.id) return { status: 'duplicate', candidate };
+    if (opts.userSaid && storedContentOrigin(exact.candidate!.write_origin) !== 'user_said') return { status: 'superseded', candidate };
     throw verbError('invalid_params', `replaces_duplicate: an active fact (#${exact.candidate!.id}) already states this claim.`,
       `Forget fact #${targetId} if it is no longer true; the existing fact #${exact.candidate!.id} already says the new claim.`);
   }

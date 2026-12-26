@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { installerTurnHook, verifyTurnHook } from '../src/core/setup/turn-hook-check.ts';
+import { installerTurnHook, turnHookFix, verifyTurnHook } from '../src/core/setup/turn-hook-check.ts';
 import { TURN_RULE_LANE_TOKEN, TURN_RULE_MARKER } from '../src/core/setup/turn-hook.ts';
 import { syncHermesTurnHook } from '../src/core/setup/hermes-turn-hook.ts';
 import { BRAIN_FIRST_BEGIN, brainFirstTurnRule, openclawConfigPath, openclawStateDir } from '../src/core/setup/brain-first.ts';
@@ -252,6 +252,8 @@ describe('OpenClaw and Hermes verify with their own inspect commands', () => {
       expect(verifyTurnHook('hermes', { which, run: doctor('✓ allowlisted, script present') })).toMatchObject({ ok: true, reason: 'ran' });
       expect(verifyTurnHook('hermes', { which, run: doctor('✗ not allowlisted') })).toMatchObject({ ok: false, reason: 'not_loaded' });
       expect(verifyTurnHook('hermes', { which: () => null })).toMatchObject({ ok: true, reason: 'native_unavailable' });
+      expect(turnHookFix('hermes', [], 'not_loaded').verify).toEqual({ argv: ['hermes', 'hooks', 'doctor'] });
+      expect(turnHookFix('hermes', [], 'hook_failed').verify).toEqual({ argv: ['gbrain', 'doctor', '--only', 'harness_wiring', '--json'] });
     });
   });
 

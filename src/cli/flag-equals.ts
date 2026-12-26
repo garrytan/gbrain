@@ -58,6 +58,7 @@
 import type { OperationError } from '../core/ops/contract.ts';
 import { CLI_FLAG_REGISTRY } from '../core/cli-flag-registry.generated.ts';
 import { unknownFlagError, usageError } from './cli-error.ts';
+import { dryRunRefusal, previewArgs } from './dry-run-policy.ts';
 import { loadCuratedHelp } from './help/render.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { SYNC_FLAGS } from '../core/sync-flags.ts';
@@ -79,7 +80,7 @@ export const READER_ALIASES: Readonly<Record<string, string>> = { repos: 'source
  * exact tokens.
  */
 export const OWN_EQUALS_PARSERS: ReadonlySet<string> = new Set([
-  'append', 'auth local-writer', 'creds set', 'creds status', 'eval longmemeval', 'git', 'google attachments', 'migrate embeddings', 'repair', 'retrieval-upgrade', 'schema add-type', 'skillpack remove',
+  'append', 'auth local-writer', 'creds set', 'creds status', 'custody', 'eval longmemeval', 'git', 'google attachments', 'migrate embeddings', 'repair', 'retrieval-upgrade', 'schema add-type', 'skillpack remove',
   'sources connect', 'sources inspect', 'sources reconcile', 'sources reset-upstream', 'sources writer',
   'takes add', 'takes remove', 'takes resolve', 'takes supersede', 'takes update', 'transcripts audit-unwritten', 'usage',
 ]);
@@ -244,8 +245,11 @@ export function findUnknownFlag(args: string[], legal: ReadonlySet<string>): str
 
 /** auth.ts's direct `bun run` entry, in main's order: global flags stripped and applied, the `=` rule (`command sub` own `=` parsers pass through; auth has no whole-command own parser, strict spec or exempt path), and main's unknown-flag check with its envelope (legacy keys included). */
 export async function directEntryArgs(command: string, raw: string[]): Promise<{ args: string[] } | { refusal: OperationError; legacy?: Record<string, string> }> {
-  const { cliOpts, rest } = parseGlobalFlags(raw);
+  const { cliOpts, rest: typed } = parseGlobalFlags(raw);
   setCliOptions(cliOpts);
+  const rest = previewArgs(command, typed);
+  const ignoredDryRun = dryRunRefusal(command, rest);
+  if (ignoredDryRun) return { refusal: ignoredDryRun };
   const split = OWN_EQUALS_PARSERS.has(`${command} ${rest[0]}`) ? { args: rest } : await splitFlagEquals(command, rest);
   if ('refusal' in split) return split;
   const unknown = findUnknownFlag(split.args, new Set(CLI_FLAG_REGISTRY[command]));

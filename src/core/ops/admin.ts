@@ -35,37 +35,9 @@ import { segmentedReadDocument } from '../page-window/segmented.ts';
 import { getVersionsKnownAsOf, KNOWN_AS_OF_PARAM, VERSIONS_DIFF_PARAM } from './known-as-of.ts';
 import type { GetVersionsOpts, PageVersionRows } from '../page-state/version-types.ts';
 import { scopedRawRead } from './scoped-raw-read.ts';
-import { STATS_BY_PARAMS, statsBy, wantsStatsBy } from './stats-by.ts';
+import { diagnosticScope } from './stats.ts';
 
 // --- Admin ---
-
-/**
- * #4592: the #4433 ladder, shared by the three diagnostic aggregates
- * (get_stats / get_health / get_brain_identity). Trusted local CLI keeps the
- * brain-wide view; every remote caller is confined to sourceScopeOpts(ctx)
- * (federated array > scalar > the unmatchable __all__ sentinel, which
- * fail-closes to zeros). Aggregates leak by subtraction, so they scope like
- * reads.
- */
-function diagnosticScope(ctx: OperationContext): { sourceId?: string; sourceIds?: string[] } {
-  return !appliesRemoteReadPolicy(ctx.remote) ? {} : ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
-}
-
-const get_stats: Operation = {
-  name: 'get_stats',
-  mutating: false,
-  idempotent: true,
-  outputRedaction: 'no_stored_text',
-  description: 'Brain statistics (page count, chunk count, etc.) — remote callers see counters confined to their source grant. ' +
-    'Pass by (source, type or source,type), since or collapse_aliases for live page counts per group instead, with distinct-slug totals so cross-source twins are not double counted.',
-  params: STATS_BY_PARAMS,
-  handler: async (ctx, p) => {
-    if (wantsStatsBy(p)) return statsBy(ctx, p, diagnosticScope(ctx));
-    return ctx.engine.getStats(diagnosticScope(ctx));
-  },
-  scope: 'admin',
-  cliHints: { name: 'stats' },
-};
 
 /**
  * GBRA-431: most_connected names pages, so a remote caller sees only the ones its get_page would show (a live page
@@ -484,6 +456,6 @@ const get_brain_health: Operation = {
 
 // Ops in EXACTLY the canonical `operations` array order.
 export const adminOperations: Operation[] = [
-  get_stats, get_health, run_doctor, get_brain_health, get_versions, revert_version,
+  get_health, run_doctor, get_brain_health, get_versions, revert_version,
   get_brain_identity, quarantine_list,
 ];

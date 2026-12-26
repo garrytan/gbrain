@@ -13,13 +13,14 @@ import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { PgliteBusyError } from '../core/pglite-lock.ts';
 import { inspectRemoteInitState, isFreshInitHome, preserveConversionConfig, readInitConfigState, printInAgentReady } from '../core/agent-install/init-state.ts';
 import { prepareInitPglitePath, warnEnvDatabaseOverride } from './init-env-override.ts';
-import { isNewContentDatabase, setupSharedBrainContent, type SharedContentOptions } from '../core/shared-skills/setup.ts';
+import { contentSetupSourceId, isNewContentDatabase, setupSharedBrainContent, type SharedContentOptions } from '../core/shared-skills/setup.ts';
 import { ensureSoloDeclaredAudience } from '../core/facts/writeback-audience.ts';
-import { resolveSourceId } from '../core/source-resolver.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
+import { noteDatabaseWasEmpty, saveUsageCounts, SHOWN_BY_SETUP, showUsageCounts, usageCounts } from './usage-counts.ts';
+import { takeFirstRunNote } from '../core/telemetry/new-install.ts';
 import { keptEngineConfig, refuseKeptRustBrain } from './init-existing-engine.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
@@ -31,10 +32,15 @@ import type { McpSurface } from '../mcp/surface.ts';
 /** D2: `--json` writes exactly one document, after whichever branch ran (see init-json.ts). */
 export async function runInit(args: string[]) {
   const fresh = isFreshInitHome();
+  takeFirstRunNote();
   await runInitBranches(args);
   await (await import('./init-first-value.ts')).finishFirstRun(args.includes('--json'));
+  const usage = usageCounts();
+  if (usage && args.includes('--json')) setInitJsonResult({ usage_counts: usage });
+  else if (usage) await showUsageCounts(usage);
   if (fresh && existsSync(configPath())) (await import('../core/funnel.ts')).recordFunnelEvent('clean_install');
   if (args.includes('--json')) await flushInitJsonResult();
+  if (process.env[SHOWN_BY_SETUP] !== '1') saveUsageCounts(usage);
 }
 
 async function runInitBranches(args: string[]) {
@@ -883,7 +889,7 @@ async function initMigrateOnly(opts: { jsonOutput: boolean }) {
     }
   } catch (e) {
     // Preserve the CLI's shared retryable busy envelope for migration callers.
-    if (e instanceof PgliteBusyError || (e as { code?: unknown }).code === 'client_behind' || (e as { reason?: unknown }).reason === 'foreign_database') throw e;
+    if (e instanceof PgliteBusyError || (e as { code?: unknown }).code === 'client_behind' || (e as { code?: unknown }).code === 'foreign_table' || (e as { reason?: unknown }).reason === 'foreign_database') throw e;
     const isNoConfig = e instanceof MigrateOnlyError && e.message.startsWith('No brain configured');
     const msg = e instanceof Error ? e.message : String(e);
     if (opts.jsonOutput) process.exit(initJsonError({ status: 'error', reason: isNoConfig ? 'no_config' : 'migrate_failed', message: msg },
@@ -1163,7 +1169,9 @@ export async function initPGLite(opts: {
   const engine = await createEngine({ engine: 'pglite' });
   try {
     await engine.connect({ database_path: dbPath, engine: 'pglite' });
-    const freshContentDatabase = await isNewContentDatabase(engine);
+    await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('pglite', engine); // #13352
+    noteDatabaseWasEmpty(await engine.readFreshContentDatabase());
+    const freshContentDatabase = await isNewContentDatabase(engine, opts.content?.root);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);
     if (opts.aiOpts?.implicitKeyless) console.log(kept ? keptEmbeddingNotice(kept) : deferredEmbeddingHint({ engine: 'pglite', database_path: dbPath, embedding_disabled: true }));
@@ -1274,7 +1282,7 @@ export async function initPGLite(opts: {
     warnEnvDatabaseOverride(config, { source: 'init' });
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
     if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
-    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, {
+    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await contentSetupSourceId(engine, freshContentDatabase), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, {
       ...opts.content, fresh: freshContentDatabase,
       ...(process.env.GBRAIN_IN_AGENT_SETUP === '1' && !opts.content?.root ? { root: join(dirname(configPath()), '..', 'memory') } : {}),
     });
@@ -1449,7 +1457,9 @@ export async function initPostgresCore(opts: {
     }
 
     await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(engine, { source: opts.urlSource ?? null });
-    const freshContentDatabase = await isNewContentDatabase(engine);
+    await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('postgres', engine); // #13352
+    noteDatabaseWasEmpty(await engine.readFreshContentDatabase());
+    const freshContentDatabase = await isNewContentDatabase(engine, opts.content?.root);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);
     if (opts.aiOpts?.implicitKeyless) console.log(kept ? keptEmbeddingNotice(kept) : deferredEmbeddingHint({ engine: 'postgres', database_url: databaseUrl, embedding_disabled: true }));
@@ -1587,7 +1597,7 @@ export async function initPostgresCore(opts: {
     warnEnvDatabaseOverride(config, { source: 'init' });
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
     if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
-    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, { ...opts.content, fresh: freshContentDatabase });
+    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await contentSetupSourceId(engine, freshContentDatabase), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, { ...opts.content, fresh: freshContentDatabase });
     if (!opts.jsonOutput) console.error(`[init] Content: ${contentReceipt.root ?? contentReceipt.repository_kind} (${contentReceipt.repository_kind}; ${contentReceipt.status}). ${contentReceipt.pending_actions.join(' ')}`);
     console.log('Config saved to ~/.gbrain/config.json');
     if (opts.schemaPack) {
@@ -1677,12 +1687,12 @@ async function supabaseWizard(): Promise<string> {
     console.error('Non-interactive: pass --url <connection_string>, or set GBRAIN_DATABASE_URL and use --non-interactive.');
     process.exit(1);
   }
-  try {
-    execSync('bunx supabase --version', { stdio: 'pipe' });
+  // Only look for it on PATH: `bunx supabase` runs whatever a node_modules in or above this folder holds.
+  if (Bun.which('supabase')) {
     console.log('Supabase CLI detected.');
-    console.log('To auto-provision, run: bunx supabase login && bunx supabase projects create');
+    console.log('To auto-provision, run: supabase login && supabase projects create');
     console.log('Then use: gbrain init --url <your-connection-string>');
-  } catch {
+  } else {
     console.log('Supabase CLI not found.');
   }
 

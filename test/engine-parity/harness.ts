@@ -77,6 +77,13 @@ export interface ParityCaseOpts {
 
 export type ParityScenario<T> = (engine: BrainEngine, backend: ParityBackend, ctx: ParityContext) => Promise<T>;
 
+/** `archived_page_count` is checked here and left out, so the other stats fields compare across arms. */
+export function comparableStats<T extends { archived_page_count: number }>(stats: T): Record<string, unknown> {
+  expect(stats.archived_page_count).toBe(0);
+  const { archived_page_count: _archived, ...rest } = stats;
+  return rest as Record<string, unknown>;
+}
+
 function assertNever(value: never): never {
   throw new Error(`engine-parity: unhandled test backend ${String(value)}`);
 }

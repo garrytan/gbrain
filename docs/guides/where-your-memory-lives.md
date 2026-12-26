@@ -17,7 +17,7 @@ and what follows from it.
 |---|---|---|
 | Markdown files in a source folder | Every file-backed page: frontmatter, compiled truth, timeline, and the facts and takes tables ([anatomy of a page](page-anatomy.md)). | It is the record. Git, when the folder is a repository, holds its history. |
 | The index in Postgres | Pages, chunks with embeddings, the keyword (full-text) index, links, timeline rows, and facts and takes parsed from the files. | Yes, from the files: `gbrain sync`, then `gbrain extract all`. Embeddings cost a provider call again. |
-| Database-only records | Pages that have no file on purpose (private pages on a strict source, `storage.db_only` folders, a brain or source with write-through off), facts saved with no page to hold them, page revision history, receipts and other operational state. | No. Back up the database. |
+| Database-only records | Pages that have no file on purpose (private pages on a strict source, `storage.db_only` folders, a brain or source with write-through off), facts saved with no page to hold them, [facts about a page a connector writes](entity-scoped-facts.md#facts-about-connector-pages), page revision history, receipts and other operational state. | No. Back up the database. |
 
 Recall reads the index: hybrid search ranks keyword and vector matches
 together, optionally reranked, and `recall` reads saved facts. Nothing is

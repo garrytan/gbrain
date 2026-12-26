@@ -18,8 +18,9 @@
  *       blocklist, ported from scripts/check-no-pii-in-agent-voice.sh
  *       (the MECHANISM — pipe-separated case-insensitive word-boundary
  *       alternation — not that script's loosened POSIX-ERE shape regexes);
- *   (d) the operator pattern file via `loadImportRedactionPatterns`
- *       (transcripts/render.ts — user file + shipped defaults).
+ *   (d) the operator pattern file plus the shipped harvest defaults via
+ *       `loadPatterns` (skillpack/harvest-lint.ts), without the channel
+ *       pattern, which also matches issue and PR numbers.
  *
  * UNIFORM ESCAPE HATCH: every family's findings carry a
  * `sha256:<hex16>` fingerprint of the matched value, honored by the same
@@ -47,7 +48,8 @@ import {
   valueAllowlisted,
 } from '../secret-scan.ts';
 import type { ImportRedactionPattern } from '../transcripts/render.ts';
-import { loadImportRedactionPatterns } from '../transcripts/render.ts';
+import { loadPatterns } from '../skillpack/harvest-lint.ts';
+import { defaultUserPatternsPath } from '../transcripts/render.ts';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -162,7 +164,7 @@ export function loadSensitivityConfig(
     // Malformed regex in the operator pattern file throws at load time
     // (harvest-lint.ts PrivacyLintConfigError) — rewrapped into this
     // module's single typed error.
-    patterns = loadImportRedactionPatterns(opts.userPatternsPath);
+    patterns = loadPatterns(opts.userPatternsPath ?? defaultUserPatternsPath()).filter(p => !p.source.includes('(?:^|\\s)#'));
   } catch (err) {
     throw new SensitivityScanConfigError(
       `Operator pattern file failed to load: ${(err as Error).message}`,

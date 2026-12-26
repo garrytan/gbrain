@@ -4,7 +4,7 @@
 <!-- Regenerate: bun run scripts/generate-tool-catalog.ts -->
 <!-- Freshness-guarded by scripts/check-tool-catalog-fresh.sh (bun run verify). -->
 
-Every non-localOnly operation on the MCP surface: 202 tools across 34 areas. **Starter** marks membership in the ~35-op `starter` surface (`src/mcp/surface.ts`); **Gate** names the config key that must be true before remote callers see/call the op (`gbrain config set <key> true`). What a given token actually sees is further filtered per request by scope, bound-client fence, publish gates, and the per-client surface — see `docs/operations/mcp-surface-runbook.md`. Area names are non-contractual groupings.
+Every non-localOnly operation on the MCP surface: 205 tools across 35 areas. **Starter** marks membership in the ~37-op `starter` surface (`src/mcp/surface.ts`); **Gate** names the config key that must be true before remote callers see/call the op (`gbrain config set <key> true`). What a given token actually sees is further filtered per request by scope, bound-client fence, publish gates, and the per-client surface — see `docs/operations/mcp-surface-runbook.md`. Area names are non-contractual groupings.
 
 ## action-ledger
 
@@ -159,6 +159,13 @@ Every non-localOnly operation on the MCP surface: 202 tools across 34 areas. **S
 | `watch_job` | This tool notifies you: it has gbrain wake this conversation through Wakeshift when job id finishes (completed, failed, dead or cancelled), so you can stop polling. | admin |  | `mcp.publish_wakeshift` |
 | `watch_write_request` | This tool notifies you: it has gbrain wake this conversation through Wakeshift when your write request settles (committed, failed, conflict or cancelled), so you can stop polling get_write_request after write_pending. | write |  | `mcp.publish_wakeshift` |
 
+## libraries
+
+| Tool | Description | Scope | Starter | Gate |
+|---|---|---|---|---|
+| `library_cite` | Reopen and cryptographically verify a cit:v1 reference-library citation from read-only storage or local cache. | read | yes |  |
+| `library_list` | List attached external reference libraries authorized for this caller (read-only). | read | yes |  |
+
 ## links
 
 | Tool | Description | Scope | Starter | Gate |
@@ -209,8 +216,9 @@ Every non-localOnly operation on the MCP surface: 202 tools across 34 areas. **S
 | `delta` | Pages, facts, thread events changed since a cursor, zero LLM. | read | yes |  |
 | `entity` | Entity card, zero LLM. | read | yes |  |
 | `forget` | Expire a fact by fact_id (not slug). | write | yes |  |
-| `recall` | Facts by entity, since or session_id; `query` also searches pages. | read | yes |  |
+| `recall` | Facts by entity, since or session_id; `query` also searches pages; for a period: since + until. | read | yes |  |
 | `remember` | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. | write | yes |  |
+| `save_scoped_correction` | Propose a correction the user should never have to repeat. | write |  |  |
 | `synthesize` | [EXPENSIVE / SLOW: LLM calls] Cited answer to a broad question across pages. | read | yes |  |
 
 ## onboarding

@@ -3,6 +3,7 @@
  * service behind `gbrain mcp expose`. Everything runs in a tmpdir against a
  * recording fake runner: no launchctl, no systemctl, no process.env writes.
  */
+import { BUN_START_FLAGS } from '../src/core/bun-start-flags.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -61,7 +62,7 @@ describe('paths + target detection', () => {
     expect(resolveServeGbrainCommand({ which: () => null, execPath: '/opt/gbrain/bin/gbrain', argv1: '' })).toEqual(['/opt/gbrain/bin/gbrain']);
     const viaBun = resolveServeGbrainCommand({ which: () => null, execPath: '/home/u/.bun/bin/bun', argv1: '/repo/src/cli.ts', metaUrl: 'file:///repo/src/core/serve-service.ts', fileExists: p => p === '/repo/src/cli.ts' });
     expect(viaBun[0]).toBe('/home/u/.bun/bin/bun');
-    expect(viaBun[1]).toBe('/repo/src/cli.ts');
+    expect(viaBun.slice(1)).toEqual([...BUN_START_FLAGS, '/repo/src/cli.ts']);
   });
   test('resolveServeGbrainCommand: a compiled binary is [execPath] whatever its basename; dev mode needs cli.ts on disk, else [execPath]', () => {
     const devMeta = 'file:///repo/src/core/serve-service.ts';
@@ -73,13 +74,13 @@ describe('paths + target detection', () => {
       .toEqual(['/opt/bin/gbrain-darwin-arm64']);
     // dev mode: bun + the cli.ts next to this module's parent, only when it exists
     expect(resolveServeGbrainCommand({ which: () => null, execPath: '/home/u/.bun/bin/bun', argv1: '/repo/src/cli.ts', metaUrl: devMeta, fileExists: p => p === '/repo/src/cli.ts' }))
-      .toEqual(['/home/u/.bun/bin/bun', '/repo/src/cli.ts']);
+      .toEqual(['/home/u/.bun/bin/bun', ...BUN_START_FLAGS, '/repo/src/cli.ts']);
     // cli.ts gone (a packed install without sources) → never bake a path that cannot run
     expect(resolveServeGbrainCommand({ which: () => null, execPath: '/home/u/.bun/bin/bun', argv1: '/repo/src/cli.ts', metaUrl: devMeta, fileExists: () => false }))
       .toEqual(['/home/u/.bun/bin/bun']);
     // the bun runtime itself is never mistaken for a compiled gbrain (bun-profile, bun.exe)
     expect(resolveServeGbrainCommand({ which: () => null, execPath: '/usr/local/bin/bun-profile', argv1: '', metaUrl: devMeta, fileExists: p => p === '/repo/src/cli.ts' }))
-      .toEqual(['/usr/local/bin/bun-profile', '/repo/src/cli.ts']);
+      .toEqual(['/usr/local/bin/bun-profile', ...BUN_START_FLAGS, '/repo/src/cli.ts']);
   });
 });
 

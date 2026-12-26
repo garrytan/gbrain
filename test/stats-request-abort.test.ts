@@ -15,7 +15,7 @@ import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import { makeFakeSql, type RecordedStatement } from './helpers/fake-postgres-sql.ts';
 
-const AGGREGATE = { page_count: '3', chunk_count: '4', embedded_count: '1', link_count: '2', tag_count: '5', timeline_entry_count: '6' };
+const AGGREGATE = { page_count: '3', archived_page_count: '0', chunk_count: '4', embedded_count: '1', link_count: '2', tag_count: '5', timeline_entry_count: '6' };
 const kind = (stmt: RecordedStatement) => /search_embedding_column/.test(stmt.text) ? 'registry' : /GROUP BY type/.test(stmt.text) ? 'types' : /page_count/.test(stmt.text) ? 'aggregate' : 'other';
 
 /** The engine on a fake that answers each of the three statements; `onStatement` runs as one is sent. */
@@ -63,7 +63,7 @@ test('an uncancelled request sends its three statements and answers the counts',
   const { engine, sent } = engineWith();
   const stats = await withRequestSignal(new AbortController().signal, () => engine.getStats({ sourceId: 'default' }));
   expect(sent()).toEqual(['registry', 'aggregate', 'types']);
-  expect(stats).toEqual({ page_count: 3, chunk_count: 4, embedded_count: 1, link_count: 2, tag_count: 5, timeline_entry_count: 6, pages_by_type: { note: 3 } });
+  expect(stats).toEqual({ page_count: 3, archived_page_count: 0, chunk_count: 4, embedded_count: 1, link_count: 2, tag_count: 5, timeline_entry_count: 6, pages_by_type: { note: 3 } });
   // No request at all (the CLI, the doctor) is not a cancelled one.
   const plain = engineWith();
   expect((await plain.engine.getStats()).page_count).toBe(3);

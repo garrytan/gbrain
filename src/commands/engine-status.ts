@@ -25,6 +25,7 @@ import { existsSync } from 'node:fs';
 import { OperationError } from '../core/ops/contract.ts';
 
 import {
+  dotenvValuesForKey,
   envShadowDetected,
   getDbUrlSource,
   gbrainPath,
@@ -55,6 +56,7 @@ import {
   type PgAccessDiagnosis,
   type PgDbUrlSource,
 } from '../core/pg-access-classify.ts';
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 class UnknownFlagError extends Error {}
 
@@ -285,6 +287,13 @@ async function runProbe(
   }
 }
 
+/** A URL from a folder's .env, for display: scheme, host, port and database only, and nothing it can't tell apart from a password. */
+function shownEnvUrl(url: string): string {
+  if (!/^postgres(?:ql)?:\/\//i.test(url)) return '<redacted-url>';
+  const shown = redactDisplayDatabasePath(url);
+  return url.includes('@') ? shown.replace('://', '://***@') : shown;
+}
+
 export async function runEngineStatus(args: string[]): Promise<number> {
   let opts: EngineStatusOpts;
   try {
@@ -300,6 +309,8 @@ export async function runEngineStatus(args: string[]): Promise<number> {
 
   const brainId = resolveBrainId(opts.brain);
   const shadowed = envShadowDetected();
+  // gbrain does not load a folder's DATABASE_URL, so the one it set aside comes from the file.
+  const seenUrl = process.env.DATABASE_URL || (shadowed ? [...dotenvValuesForKey('DATABASE_URL')][0] : undefined);
 
   let report: EngineStatusReport;
 
@@ -347,6 +358,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
           engine: mount.engine,
           database_url: mount.database_url,
           database_path: mount.database_path,
+          mounted: true,
         }, mount.database_path ?? null, mount.database_url ?? null, 'config-file', brainId);
       }
     }
@@ -376,7 +388,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         shadowed,
         gbrain_database_url: process.env.GBRAIN_DATABASE_URL ? redactPgUrl(process.env.GBRAIN_DATABASE_URL) : null,
         gbrain_direct_database_url: process.env.GBRAIN_DIRECT_DATABASE_URL ? redactPgUrl(process.env.GBRAIN_DIRECT_DATABASE_URL) : null,
-        database_url: process.env.DATABASE_URL ? redactPgUrl(process.env.DATABASE_URL) : null,
+        database_url: seenUrl ? shownEnvUrl(seenUrl) : null,
         note:
           process.env.GBRAIN_DATABASE_URL && process.env.DATABASE_URL
             ? 'both env URLs set — GBRAIN_DATABASE_URL wins'
@@ -427,7 +439,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         try {
           engCfg = toEngineConfig(cfg);
         } catch (err) {
-          report.probe = { ok: false, note: 'config_unreadable', refusal: { code: 'config_error', reason: 'config_unreadable', message: err instanceof Error ? err.message : String(err) } };
+          report.probe = { ok: false, note: 'config_unreadable', refusal: { code: 'config_error', reason: 'config_unreadable', message: redactedErrorMessage(err) } };
           engCfg = null as never;
         }
         if (engCfg) report.probe = await probeSafely(cfg.engine ?? 'postgres', engCfg, dataDir, url, source, brainId);

@@ -334,12 +334,14 @@ export async function scenarioLinkValidityFinding1AclAndYear0001(engine: BrainEn
   const temporalFilterSql = getTemporalFilterFn();
   const src = 'lv-acl-src';
   await ensureSource(engine, src);
-  // Finding #6: dateLiteral handles years 0001..0999 safely without TypeError, rejects invalid/injection dates
-  const p0 = [] as unknown[];
-  const sql500 = temporalFilterSql('l', { status: 'live', asOf: '0500-06-15', beforeDate: '0500-06-15T23:59:59Z', beforeDateInclusive: true }, p0);
-  expect(sql500).toContain("DATE '0500-06-15'");
-  expect(temporalFilterSql('l', { status: 'live', asOf: '0400-02-29', beforeDate: '0400-02-29T23:59:59Z', beforeDateInclusive: true }, [])).toContain("DATE '0400-02-29'");
-  expect(temporalFilterSql('l', { status: 'live', asOf: '0001-01-01', beforeDate: '0001-01-01T23:59:59Z', beforeDateInclusive: true }, [])).toContain("DATE '0001-01-01'");
+  // Finding #6: years 0001..0999 are bound as written without TypeError (#12516: never in the text), invalid/injection dates rejected
+  for (const asOf of ['0500-06-15', '0400-02-29', '0001-01-01']) {
+    const params: unknown[] = [];
+    const sql = temporalFilterSql('l', { status: 'live', asOf, beforeDate: `${asOf}T23:59:59Z`, beforeDateInclusive: true }, params);
+    expect(params).toContain(asOf);
+    expect(sql).toContain(`$${params.indexOf(asOf) + 1}::text::date`);
+    expect(sql).not.toContain(asOf);
+  }
   expect(() => temporalFilterSql('l', { status: 'live', asOf: '0000-01-01', beforeDate: CUTOFF }, [])).toThrow(TypeError);
   expect(() => temporalFilterSql('l', { status: 'live', asOf: '0500-02-29', beforeDate: CUTOFF }, [])).toThrow(TypeError);
   expect(() => temporalFilterSql('l', { status: 'live', asOf: "0500-01-01'; DROP TABLE links; --", beforeDate: CUTOFF }, [])).toThrow(TypeError);

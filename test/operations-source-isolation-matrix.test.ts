@@ -209,7 +209,7 @@ const MATRIX: Row[] = [
   { name: 'takes_list', mode: 'isolated', args: { limit: 50 } },
   { name: 'takes_search', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
   { name: 'get_recent_salience', mode: 'isolated', args: { limit: 50 } },
-  { name: 'find_anomalies', mode: 'isolated', args: {} },
+  { name: 'find_anomalies', mode: 'isolated', args: { since: TODAY } },
   { name: 'recall', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
   { name: 'memory_recall', mode: 'isolated', args: { query: 'BETAMARKER works' } },
   { name: 'find_contradictions', mode: 'isolated', args: {} },
@@ -247,6 +247,8 @@ const MATRIX: Row[] = [
   { name: 'sources_resolve_path', mode: 'skip', reason: 'needs a Git checkout of the source; the not_found confinement of an out-of-scope id (assertSourceInCallerScope, as sources_status) is pinned in test/sources-resolve-path.test.ts' },
   { name: 'schema_stats', mode: 'isolated', args: {} },
   { name: 'schema_review_orphans', mode: 'isolated', args: { limit: 50 } },
+  { name: 'library_list', mode: 'skip', reason: 'external reference libraries use per-library grants and live disconnect_epoch rather than page source_id; test/libraries/d3-revocation-isolation.test.ts pins cross-principal isolation and zero-oracle denial' },
+  { name: 'library_cite', mode: 'skip', reason: 'external reference library citations are scoped by live per-library grants and disconnect_epoch rather than page source_id; test/libraries/d3-revocation-isolation.test.ts pins cross-principal revocation and zero-oracle denial' },
 
 ];
 
@@ -340,6 +342,9 @@ beforeAll(async () => {
       }], { sourceId: src });
     }
   }
+  // find_anomalies reads the pages changed on one UTC day, TODAY above; these were saved at the real time.
+  await engine.executeRaw('UPDATE pages SET updated_at = $1::timestamptz', [new Date(CAPTURED_NOW_MS).toISOString()]);
+
   // Contradictions probe report (both-endpoints-beta finding).
   await (engine as any).writeContradictionsRun({
     run_id: 'matrix-run-1', judge_model: 'test', prompt_version: 'v1',

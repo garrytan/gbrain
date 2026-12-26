@@ -499,7 +499,7 @@ const chronicle_backfill: Operation = {
     limit: { type: 'number', description: 'Max pages queued in this run, across all types and sources (default 1000).' },
     dry_run: { type: 'boolean', description: 'Count candidates, estimate cost and report skip reasons without queuing.' },
     yes: { type: 'boolean', description: 'Consent to queue paid extraction (one chat call per page). Ask the user first.' },
-    max_usd: { type: 'number', description: 'Hard spend bound in USD for everything this run queues, retries included; pages beyond it are not queued (cap_reached).' },
+    max_usd: { type: 'number', description: 'Hard spend bound in USD for everything this run queues, retries included; pages beyond it are not queued (cap_reached). From a release on or after 2027-01-12 on, GBrain passes it to the owner\'s spend.hook program instead of keeping it, and refuses it when there is none.' },
   },
   handler: async (ctx, p) => {
     const { runChronicleBackfill } = await import('../chronicle/backfill.ts');

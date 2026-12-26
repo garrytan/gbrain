@@ -18,11 +18,11 @@ import { isAmbiguousModalityQuery } from '../query-intent.ts';
 import { isDbAccessFailure } from '../../pg-access-classify.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
-import { isTimeoutError, pushDegraded } from './degraded.ts';
+import { failureReason, isTimeoutError, pushDegraded } from './degraded.ts';
 import { markKeywordHits } from '../evidence.ts';
 import { resolveEffectiveRecency, resolveEffectiveSalience } from './effective-modes.ts';
 import { searchSalvageEnabled } from '../token-budget.ts';
-import { isDatetimeInputError, warnOncePerProcess } from '../../utils.ts';
+import { isDatetimeInputError, warnOncePerMinute, warnOncePerProcess } from '../../utils.ts';
 import { withUrgentSearchConnections } from '../connection-budget.ts';
 import { hasCJK } from '../../cjk.ts';
 import { compileVariantWebsearchQuery, filterExcludedRows } from '../query-operators.ts';
@@ -41,15 +41,23 @@ export interface LexicalArms {
  * The modality the lexical arms and the keyword-only gate read: the per-call
  * override, else the regex suggestion. Pure regex via classifyQuery, so it is
  * cheap. An inferred image/both modality on a brain with no image embeddings
- * is text: the image arm has nothing to search and would only fail open (and
- * 'image' would drop the keyword arm). Later stages read the same suggestion.
+ * is text: the image arm has nothing to search and would only fail open. With
+ * image embeddings, an inferred 'image' is 'both': the words may also name a
+ * text page ("photo from <person>, <date>"), so the text arms always run and
+ * the pictures come beside them. Only an explicit `crossModal: 'image'` is
+ * image-only. Later stages read the same suggestion.
  */
 export async function resolveEarlyModality(req: HybridRequest): Promise<ModalityMode> {
   const { engine, opts, suggestions } = req;
-  if (!(opts?.crossModal && opts.crossModal !== 'auto') && (suggestions.suggestedModality ?? 'text') !== 'text' && !await brainHasImageVectors(engine)) suggestions.suggestedModality = 'text';
-  return (opts?.crossModal && opts.crossModal !== 'auto')
-    ? opts.crossModal
-    : (suggestions.suggestedModality ?? 'text');
+  if (!explicitCrossModal(opts) && (suggestions.suggestedModality ?? 'text') !== 'text') {
+    suggestions.suggestedModality = await brainHasImageVectors(engine) ? 'both' : 'text';
+  }
+  return explicitCrossModal(opts) ?? suggestions.suggestedModality ?? 'text';
+}
+
+/** The per-call modality override; unset and 'auto' leave the modality to the query. */
+export function explicitCrossModal(opts: HybridRequest['opts']): ModalityMode | undefined {
+  return opts?.crossModal && opts.crossModal !== 'auto' ? opts.crossModal : undefined;
 }
 
 /** Keyword + title FTS arms, fetched concurrently (fail-open per arm, rethrow when both hit a dead database). */
@@ -99,22 +107,22 @@ export async function runLexicalArms(
             if (isKeywordSkippedAfterTimeout(err)) {
               pushDegraded(degraded, 'keyword_arm_failed', 'skipped_after_timeout');
               // Warnings in this file print the failure class only: an error's message or code can carry a connection string or password.
-              warnOncePerProcess('search-keyword-arm-skipped', '[gbrain] searchKeyword arm skipped (fail-open): skipped_after_timeout');
+              warnOncePerMinute('search-keyword-arm-skipped', '[gbrain] searchKeyword arm skipped (fail-open): skipped_after_timeout');
               return [] as SearchResult[];
             }
             if (isDbAccessFailure(err)) keywordAccessError = err;
-            const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
+            const reason = failureReason(err);
             pushDegraded(degraded, 'keyword_arm_failed', reason);
-            warnOncePerProcess('search-keyword-arm-failed', `[gbrain] searchKeyword arm failed (fail-open, keyword candidates skipped): ${reason}`);
+            warnOncePerMinute('search-keyword-arm-failed', `[gbrain] searchKeyword arm failed (fail-open, keyword candidates skipped): ${reason}`);
             return [] as SearchResult[];
           }),
           req.timer.overlap('title_arm', trackSearchArm('title', () => engine.searchTitles(lexicalQuery, searchOpts))).catch((err: unknown) => {
             if (isDatetimeInputError(err)) throw err;
             rethrowCapabilityRefusal(err);
             if (isDbAccessFailure(err)) titleAccessError = err;
-            const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
+            const reason = failureReason(err);
             pushDegraded(degraded, 'title_arm_failed', reason);
-            warnOncePerProcess('search-titles-arm-failed', `[gbrain] searchTitles arm failed (fail-open, title candidates skipped): ${reason}`);
+            warnOncePerMinute('search-titles-arm-failed', `[gbrain] searchTitles arm failed (fail-open, title candidates skipped): ${reason}`);
             return [] as SearchResult[];
           }),
         ]);
@@ -134,7 +142,7 @@ export async function runLexicalArms(
             .catch((err: unknown) => {
               if (isDatetimeInputError(err)) throw err;
               rethrowCapabilityRefusal(err);
-              const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
+              const reason = failureReason(err);
               pushDegraded(degraded, 'keyword_arm_failed', reason);
               return [] as SearchResult[];
             })
@@ -145,7 +153,7 @@ export async function runLexicalArms(
             .catch((err: unknown) => {
               if (isDatetimeInputError(err)) throw err;
               rethrowCapabilityRefusal(err);
-              const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
+              const reason = failureReason(err);
               pushDegraded(degraded, 'title_arm_failed', reason);
               return [] as SearchResult[];
             })
@@ -279,8 +287,7 @@ export async function buildRelationalList(req: HybridRequest): Promise<SearchRes
 /** Modality routing (with the opt-in LLM tie-break) and query expansion. */
 export async function resolveModalityAndQueries(req: HybridRequest) {
   const { query, opts, resolvedMode, suggestions, degraded } = req;
-  const explicitModality =
-    opts?.crossModal && opts.crossModal !== 'auto' ? opts.crossModal : undefined;
+  const explicitModality = explicitCrossModal(opts);
   let regexModality = explicitModality ?? suggestions.suggestedModality ?? 'text';
   // LLM tie-break fires ONLY when:
   //   - no explicit per-call override
@@ -301,8 +308,8 @@ export async function resolveModalityAndQueries(req: HybridRequest) {
       // Fail-open: regex result stands.
     }
   }
-  // The tie-break may still pick image/both; a brain with no image embeddings has nothing for that arm.
-  if (explicitModality === undefined && regexModality !== 'text' && !await brainHasImageVectors(req.engine)) regexModality = 'text';
+  // The tie-break may still pick image/both; same rule as resolveEarlyModality.
+  if (explicitModality === undefined && regexModality !== 'text') regexModality = await brainHasImageVectors(req.engine) ? 'both' : 'text';
   const effectiveModality = regexModality;
   const unifiedRouting = resolvedMode.unified_multimodal === true;
 
@@ -331,7 +338,7 @@ export async function resolveModalityAndQueries(req: HybridRequest) {
     } catch (err) {
       // Expansion failure is non-fatal — original query proceeds alone,
       // stamped so the consumer knows the multi-query recall arm was lost.
-      pushDegraded(degraded, 'expansion_failed', isTimeoutError(err) ? 'timeout' : 'provider_error');
+      pushDegraded(degraded, 'expansion_failed', failureReason(err));
     }
   }
   return { effectiveModality, unifiedRouting, queries };
@@ -499,13 +506,13 @@ export async function runVectorArms(
         req.imageArmRan = true;
       }
     } catch (err) {
-      const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
+      const reason = failureReason(err);
       console.error(
         `[cross-modal] unified_multimodal embed failed; falling back to dual-column path. reason=${reason}`,
       );
       crossModalFellOpen = true;
       // WP2/T3 — the configured unified arm fell over; dual-column carried it.
-      pushDegraded(degraded, 'vector_arm_failed', isTimeoutError(err) ? 'timeout' : 'provider_error');
+      pushDegraded(degraded, 'vector_arm_failed', failureReason(err));
     }
   }
 
@@ -545,14 +552,14 @@ export async function runVectorArms(
       }
     } catch (err) {
       // Fail-open per behavioral invariant 2.
-      const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
+      const reason = failureReason(err);
       console.error(
         `[cross-modal] image-side embed failed for modality=${effectiveModality}; falling back to text-only. reason=${reason}`,
       );
       crossModalFellOpen = true;
       // WP2/T3 — the image-search branch is no silent bypass: the fell-open
       // arm is named in the meta the surviving text path emits.
-      pushDegraded(degraded, 'vector_arm_failed', isTimeoutError(err) ? 'timeout' : 'provider_error');
+      pushDegraded(degraded, 'vector_arm_failed', failureReason(err));
     }
   }
 
@@ -604,7 +611,7 @@ export async function runVectorArms(
         const textTimedOut = textOutcomes.filter(o => o.timedOutEmpty).length;
         if (textTimedOut > 0) {
           pushDegraded(degraded, 'vector_arm_failed', 'timeout');
-          warnOncePerProcess('search-vector-arm-failed', `[gbrain] ${textTimedOut}/${textOutcomes.length} searchVector arms timed out empty (keyword fallback): timeout`);
+          warnOncePerMinute('search-vector-arm-failed', `[gbrain] ${textTimedOut}/${textOutcomes.length} searchVector arms timed out empty (keyword fallback): timeout`);
         } else {
           for (const { list } of textOutcomes) {
             for (const r of list) {
@@ -624,8 +631,8 @@ export async function runVectorArms(
         // Embedding failure is non-fatal, fall back to keyword-only —
         // stamped with an enumerated code; stderr names the class only (D6).
         const timedOut = isTimeoutError(err);
-        pushDegraded(degraded, timedOut ? 'embed_timeout' : 'embed_unavailable', timedOut ? 'timeout' : 'provider_error');
-        warnOncePerProcess('search-embed-fanout-failed', `[gbrain] query embed/vector fan-out failed (keyword fallback): ${timedOut ? 'timeout' : 'provider_error'}`);
+        pushDegraded(degraded, timedOut ? 'embed_timeout' : 'embed_unavailable', failureReason(err));
+        warnOncePerProcess('search-embed-fanout-failed', `[gbrain] query embed/vector fan-out failed (keyword fallback): ${failureReason(err)}`);
       }
     } else {
       // WP2/T3 (ENG-15) salvage fan-outs: allSettled on BOTH the embed
@@ -642,13 +649,13 @@ export async function runVectorArms(
       if (embedFailures.length > 0) {
         warnOncePerProcess(
           'search-embed-fanout-failed',
-          `[gbrain] ${embedFailures.length}/${settled.length} query embeds failed (salvaging survivors): ${isTimeoutError(embedFailures[0]) ? 'timeout' : 'provider_error'}`,
+          `[gbrain] ${embedFailures.length}/${settled.length} query embeds failed (salvaging survivors): ${failureReason(embedFailures[0])}`,
         );
       }
       if (okEmbeds.length === 0) {
         // Every embed failed → keyword-only fallback below, honestly staged.
         const allTimeouts = embedFailures.every(isTimeoutError);
-        pushDegraded(degraded, allTimeouts ? 'embed_timeout' : 'embed_unavailable', allTimeouts ? 'timeout' : 'provider_error');
+        pushDegraded(degraded, allTimeouts ? 'embed_timeout' : 'embed_unavailable', allTimeouts ? 'timeout' : failureReason(embedFailures[0]));
       } else {
         const originalOk = settled[0].status === 'fulfilled';
         if (embedFailures.length > 0) {
@@ -692,7 +699,7 @@ export async function runVectorArms(
             ? (isTimeoutError(vFirstErr) ? 'timeout' : 'provider_error')
             : 'timeout';
           pushDegraded(degraded, 'vector_arm_failed', reason);
-          warnOncePerProcess('search-vector-arm-failed', `[gbrain] ${vFailed + vTimedOutEmpty}/${vSettled.length} searchVector arms failed (salvaging survivors): ${reason}`);
+          warnOncePerMinute('search-vector-arm-failed', `[gbrain] ${vFailed + vTimedOutEmpty}/${vSettled.length} searchVector arms failed (salvaging survivors): ${reason}`);
         }
         for (const list of okLists) {
           for (const r of list) {
@@ -708,6 +715,10 @@ export async function runVectorArms(
         }
       }
     }
+  }
+  // A failed text arm does not take the pictures of an inferred image query with it.
+  if (effectiveModality === 'both' && !explicitCrossModal(opts) && imageVectorList !== null && !vectorArms.some(arm => arm.role === 'image')) {
+    pushVectorList(vectorArms, imageVectorList, 'image');
   }
   const filteredArms = req.operators?.hasExclusions
     ? vectorArms.map(arm => ({ ...arm, list: filterExcludedRows(arm.list, req.operators) }))

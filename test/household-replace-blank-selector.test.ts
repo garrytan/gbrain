@@ -59,6 +59,11 @@ interface SeededBrain {
 
 async function createSeededBrain(backend: TestBackend, pglite?: PGLiteEngine): Promise<SeededBrain> {
   const home = mkdtempSync(join(tmpdir(), `gbrain-household-replace-blank-${backend}-`));
+  const priorHome = process.env.GBRAIN_HOME;
+  // Hold GBRAIN_HOME at this brain's home until cleanup: a write the CLI child admits is queued in the brain's
+  // shared queue, and this process may prepare it (host id comes from the process's current GBRAIN_HOME), so the
+  // test process must never prepare it under another home.
+  process.env.GBRAIN_HOME = home;
   let close: (() => Promise<void>) | undefined;
   let pg: BrainEngine | undefined;
   let ownerToken = '';
@@ -211,6 +216,8 @@ async function createSeededBrain(backend: TestBackend, pglite?: PGLiteEngine): P
   } catch (err) {
     await close?.();
     rmSync(home, { recursive: true, force: true });
+    if (priorHome === undefined) delete process.env.GBRAIN_HOME;
+    else process.env.GBRAIN_HOME = priorHome;
     throw err;
   }
 
@@ -222,6 +229,8 @@ async function createSeededBrain(backend: TestBackend, pglite?: PGLiteEngine): P
     cleanup: async () => {
       await close?.();
       rmSync(home, { recursive: true, force: true });
+      if (priorHome === undefined) delete process.env.GBRAIN_HOME;
+      else process.env.GBRAIN_HOME = priorHome;
     },
   };
 }

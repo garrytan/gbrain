@@ -29,6 +29,7 @@
  * provider and ignores the option.
  */
 import type postgres from '#postgres';
+import type { ReservedConnection } from '../engine.ts';
 import { requestSignal } from '../request-signal.ts';
 import { runBoundedStatement, type RunStatement } from './bounded-statement.ts';
 
@@ -210,4 +211,20 @@ export async function runJitOffStatement<T>(conn: Sql, nested: boolean, sql: str
     if (state.nestedTurn === turn) state.nestedTurn = undefined;
     releaseTurn();
   }
+}
+
+/**
+ * A read on the consumer's reserved lane with JIT off (#13704). The idle check costs more than `jit_optimize_above_cost` once
+ * tens of thousands of effects wait, and Postgres then compiled it for 5 s to run it for 8 ms. The three statements are sent
+ * together, so the lane pays one round trip; the promise settles after `COMMIT`, which rolls a failed read back.
+ */
+// engine-sql-ok: jit is a Postgres server setting; PGLite has no JIT provider
+export async function readReservedJitOff<T>(lane: ReservedConnection, sql: string, params: unknown[]): Promise<T[]> {
+  const [open, read, close] = await Promise.allSettled([
+    lane.executeRaw('BEGIN READ ONLY; SET LOCAL jit = off'), lane.executeRaw<T>(sql, params), lane.executeRaw('COMMIT'),
+  ]);
+  if (open.status === 'rejected') throw open.reason;
+  if (read.status === 'rejected') throw read.reason;
+  if (close.status === 'rejected') throw close.reason;
+  return read.value;
 }

@@ -70,7 +70,7 @@ function listFilesRecursive(dir: string, base = dir): string[] {
 }
 
 describe('slim standalone plugins/gbrain-context-engine/ artifact', () => {
-  it('stays under 1 MB and under 20 files with zero forbidden imports or embedded VERSION', () => {
+  it('stays under its size cap and under 20 files with zero forbidden imports or embedded VERSION', () => {
     expect(existsSync(SLIM_DIR)).toBe(true);
     const files = listFilesRecursive(SLIM_DIR);
     expect(files).toEqual(['index.js', 'openclaw.plugin.json', 'package.json']);
@@ -81,6 +81,10 @@ describe('slim standalone plugins/gbrain-context-engine/ artifact', () => {
     expect(totalBytes).toBeLessThan(SLIM_PLUGIN_MAX_BYTES);
 
     const indexJs = readFileSync(join(ROOT, SLIM_INDEX_PATH), 'utf8');
+    // One statement per line lets Git merge two branches that both rebuilt the bundle.
+    expect(indexJs.length / indexJs.split('\n').length).toBeLessThan(80);
+    // Module headings name repository paths only, so every checkout builds the same bytes.
+    expect(indexJs.match(/^\/\/ (?:\.\.|\/).*$/gm) ?? []).toEqual([]);
     const scanned = new Bun.Transpiler({ loader: 'js' }).scanImports(indexJs);
     const specs = [...new Set(scanned.map((s) => s.path))].sort();
     for (const spec of specs) {
@@ -666,7 +670,7 @@ console.log(JSON.stringify({
     const gitattrs = readFileSync(join(ROOT, '.gitattributes'), 'utf8');
     const line = gitattrs.split('\n').find((l) => l.startsWith('plugins/gbrain-context-engine/index.js '));
     expect(line).toBeDefined();
-    expect(line).toContain('-merge');
+    expect(line).not.toContain('-merge');
     expect(line).toContain('linguist-generated=true');
     expect(line).not.toContain('-diff');
   });

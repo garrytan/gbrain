@@ -354,8 +354,8 @@ env UI or CLI.
 
 For short deterministic scripts on a fixed schedule where you don't need
 a persistent worker between runs. Each cron run brings its own temporary
-worker. `--follow` starts one on the queue and blocks until the
-just-submitted job reaches a terminal state (`completed` / `failed` /
+worker. `--follow` starts one for the just-submitted job (it leaves other
+waiting jobs alone) and blocks until that job reaches a terminal state (`completed` / `failed` /
 `dead` / `cancelled`). 2-3 s startup overhead per job; negligible vs job
 duration for scheduled work.
 
@@ -369,8 +369,7 @@ GBRAIN_ALLOW_SHELL_JOBS=1 gbrain jobs submit shell \
 
 Replace `gbrain embed --stale` with whichever gbrain subcommand you're
 scheduling (`sync`, `extract`, `orphans`, `doctor`, `check-backlinks`,
-`lint`, `autopilot`). For strict single-job semantics on shared queues,
-use a dedicated queue name like `nightly-enrich` above.
+`lint`, `autopilot`).
 
 ## Upgrading from an older deployment
 

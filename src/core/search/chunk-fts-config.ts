@@ -116,6 +116,8 @@ export interface ChunkFtsRouting {
   candidateCap: number;
   reason: string;
   legacyFtsIndexValid?: boolean;
+  /** Planner estimate of the chunks in the projection; 0 or less when unknown. */
+  chunkEstimate?: number;
 }
 
 export interface ChunkFtsFileConfig {

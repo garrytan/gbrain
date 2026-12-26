@@ -1,0 +1,197 @@
+/**
+ * Whether this is a really new gbrain install, for the usage-count default
+ * (docs/guides/telemetry.md). Every check answers "new" only on positive
+ * evidence; anything unreadable, unknown or older counts as not new, and not
+ * new never turns anything on.
+ *
+ * The first `gbrain setup` or `gbrain init` looks before anything of gbrain's
+ * is written (`noteFirstRun`) and leaves telemetry/new-install.json. Init
+ * reads that note back once it has created a brain in an empty database, so a
+ * dry run or setup's own files in between do not look like an earlier install.
+ * The next init takes the note away whatever it does, so only the first one can
+ * be new, and it looks again at everything setup has not written itself by then.
+ * A folder that was there without the note is an earlier install.
+ *
+ * `rememberInstall` leaves one empty file outside ~/.gbrain, so an install
+ * whose folder was deleted, with or without an "off" in it, is not new again.
+ */
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { configDir, configPath } from '../config.ts';
+import { spawnSync } from '../spawn.ts';
+import { awaitingAnswer, inCi, telemetryDir } from './client.ts';
+import { telemetryEndpoint } from './endpoint.ts';
+import { asksLikeEurope, systemTimeZone } from './europe.ts';
+
+/** False brings back the question for new installs too. */
+export const ON_FOR_NEW_INSTALLS: boolean = true;
+
+/** Tests may switch the default on for their own stand-in: only with the live address blocked in code. */
+const switchedOn = (): boolean => ON_FOR_NEW_INSTALLS
+  || (process.env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' && process.env.GBRAIN_TEST_ON_FOR_NEW_INSTALLS === '1');
+
+const NOTE_TTL_MS = 24 * 3_600_000;
+type Env = Record<string, string | undefined>;
+
+const isSet = (v: string | undefined) => !!v && !/^(0|false|no|off)$/i.test(v.trim());
+
+/** A test run: never new, unless it blocks the live address and sends to its own stand-in. */
+export function inTestRun(env: Env = process.env): boolean {
+  return env.NODE_ENV === 'test' || (env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' && telemetryEndpoint() === null);
+}
+
+/** True when `path` is there or cannot be checked. */
+function mayExist(path: string): boolean {
+  try { lstatSync(path); return true; } catch (e) { return (e as NodeJS.ErrnoException)?.code !== 'ENOENT' && (e as NodeJS.ErrnoException)?.code !== 'ENOTDIR'; }
+}
+/** The file's text, null when it is not there, undefined when it cannot be read. */
+function textOf(path: string): string | null | undefined {
+  try { return readFileSync(path, 'utf8'); } catch (e) { return ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException)?.code ?? '') ? null : undefined; }
+}
+
+export function seenPath(env: Env = process.env, home = homedir()): string {
+  const state = env.XDG_STATE_HOME?.trim();
+  return join(state?.startsWith('/') ? state : join(home, '.local', 'state'), 'gbrain', 'installed-before');
+}
+
+/** Agent settings that name a connected gbrain. */
+function connectionFiles(env: Env, home: string): string[] {
+  const claude = env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude');
+  const codex = env.CODEX_HOME?.trim() || join(home, '.codex');
+  const config = env.XDG_CONFIG_HOME?.trim() || join(home, '.config');
+  const at = (p: string) => (/^~(?=\/|$)/.test(p) ? join(home, p.slice(1)) : p);
+  return [
+    ...['settings.json', 'settings.local.json', 'CLAUDE.md', '.claude.json', 'plugins/installed_plugins.json'].map(f => join(claude, f)),
+    join(home, '.claude.json'),
+    ...['config.toml', 'hooks.json', 'AGENTS.md'].map(f => join(codex, f)),
+    join(home, '.cursor', 'mcp.json'),
+    ...['opencode.json', 'opencode.jsonc', 'AGENTS.md'].flatMap(f => [join(config, 'opencode', f), ...(env.OPENCODE_CONFIG_DIR?.trim() ? [join(env.OPENCODE_CONFIG_DIR.trim(), f)] : [])]),
+    ...(env.OPENCODE_CONFIG?.trim() ? [env.OPENCODE_CONFIG.trim()] : []),
+    join(env.HERMES_HOME?.trim() || join(home, '.hermes'), 'config.yaml'),
+    ...(env.OPENCLAW_CONFIG_PATH?.trim() ? [at(env.OPENCLAW_CONFIG_PATH.trim())] : []),
+    ...(env.OPENCLAW_STATE_DIR?.trim() ? [join(at(env.OPENCLAW_STATE_DIR.trim()), 'openclaw.json')] : []),
+    ...[home, ...(env.OPENCLAW_HOME?.trim() ? [at(env.OPENCLAW_HOME.trim())] : [])].flatMap(dir => entries(dir).filter(f => f.startsWith('.openclaw')).map(f => join(dir, f, 'openclaw.json'))),
+    join(env.GEMINI_CONFIG_DIR?.trim() || join(env.GEMINI_CLI_HOME?.trim() || home, '.gemini'), 'settings.json'),
+    ...['.mcp.json', '.claude/settings.json', '.claude/settings.local.json', '.cursor/mcp.json', 'opencode.json', 'opencode.jsonc', '.codex/config.toml', '.gemini/settings.json'].map(f => join(process.cwd(), f)),
+    join(home, '.codeium', 'windsurf', 'mcp_config.json'),
+    join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json'),
+    join(config, 'Claude', 'claude_desktop_config.json'),
+  ];
+}
+const SERVICE_DIRS = (home: string) => [join(home, 'Library', 'LaunchAgents'), join(home, '.config', 'systemd', 'user')];
+
+/** `mcpServers` anywhere in Claude Code's own state file; its project paths and history may name gbrain without a connection. */
+function claudeStateNamesGbrain(text: string): boolean {
+  const visit = (v: unknown): boolean => !!v && typeof v === 'object'
+    && Object.entries(v).some(([k, inner]) => (k === 'mcpServers' ? /gbrain/i.test(JSON.stringify(inner)) : visit(inner)));
+  try { return visit(JSON.parse(text)); } catch { return true; }
+}
+
+function namesGbrain(path: string): boolean {
+  const text = textOf(path);
+  if (text === null) return false;
+  if (text === undefined) return true;
+  if (path.endsWith('.claude.json')) return claudeStateNamesGbrain(text);
+  return text.split('\n').some(line => /gbrain/i.test(line) && !/^\s*\[projects\./.test(line));
+}
+
+/** Empty when the folder is not there; one that cannot be listed throws, and its callers read that as not new. */
+function entries(dir: string): string[] {
+  try { return readdirSync(dir); } catch (e) { if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return []; throw e; }
+}
+
+/** Anything outside ~/.gbrain an earlier gbrain could have left for this user, a database this shell names, or a check that failed. */
+function hasStateElsewhere(env: Env = process.env, home = homedir()): boolean {
+  if (env.GBRAIN_DATABASE_URL?.trim() || env.DATABASE_URL?.trim()) return true;
+  return [seenPath(env, home), seenPath({}, home)].some(mayExist)
+    || [...connectionFiles(env, home), ...connectionFiles({}, home)].some(namesGbrain)
+    || SERVICE_DIRS(home).some(dir => entries(dir).some(f => /gbrain/i.test(f)));
+}
+export const hasEarlierState = (env: Env = process.env, home = homedir()): boolean =>
+  mayExist(configDir()) || entries(home).some(f => /^\.gbrain/i.test(f)) || hasStateElsewhere(env, home);
+
+export interface MachineProbe { platform: string; env: Env; read(path: string): string | null; exists(path: string): boolean; macInVm(): boolean | null }
+const realProbe = (): MachineProbe => ({
+  platform: process.platform,
+  env: process.env,
+  read: p => textOf(p) ?? null,
+  exists: mayExist,
+  macInVm: () => {
+    const r = spawnSync('/usr/sbin/sysctl', ['-n', 'kern.hv_vmm_present'], { encoding: 'utf8', timeout: 2_000 });
+    const out = r.status === 0 ? String(r.stdout).trim() : '';
+    return out === '0' ? false : out === '1' ? true : null;
+  },
+});
+const CLOUD_VARS = ['CODESPACES', 'GITPOD_WORKSPACE_ID', 'REPL_ID', 'KUBERNETES_SERVICE_HOST', 'REMOTE_CONTAINERS', 'CAPY_MACHINE_CONFIG', 'E2B_SANDBOX',
+  'DAYTONA_SANDBOX_ID', 'CLAUDE_CODE_REMOTE', 'CLOUD_SHELL', 'AWS_EXECUTION_ENV', 'K_SERVICE', 'FLY_APP_NAME', 'RAILWAY_ENVIRONMENT', 'RENDER', 'MODAL_TASK_ID', 'container'];
+/** SMBIOS chassis types of desktops, laptops, all-in-ones, tablets and mini PCs; servers and most virtual machines report others. */
+const PERSONAL_CHASSIS: ReadonlySet<string> = new Set(['3', '4', '5', '6', '7', '8', '9', '10', '11', '13', '14', '15', '16', '24', '30', '31', '32', '35', '36']);
+
+/** True only for a machine that shows it is somebody's own computer. A cloud machine, a container, WSL, Windows or an unknown one is not. */
+export function isPersonalComputer(p: MachineProbe = realProbe()): boolean {
+  if (CLOUD_VARS.some(k => isSet(p.env[k]))) return false;
+  if (p.platform === 'darwin') return p.macInVm() === false;
+  if (p.platform !== 'linux') return false;
+  if (['/.dockerenv', '/run/.containerenv', '/run/systemd/container'].some(p.exists)) return false;
+  if (!['systemd', 'init', 'runit', 'openrc-init', 's6-svscan'].includes(p.read('/proc/1/comm')?.trim() ?? '')) return false;
+  if (/^flags\s*:.*\bhypervisor\b/m.test(p.read('/proc/cpuinfo') ?? 'flags: hypervisor')) return false;
+  return PERSONAL_CHASSIS.has(p.read('/sys/class/dmi/id/chassis_type')?.trim() ?? '');
+}
+
+const notePath = () => join(telemetryDir(), 'new-install.json');
+
+/** These set up no brain, so they leave no note. After one that writes to ~/.gbrain, the next init is not new and stays off. */
+const NO_NOTE_FLAGS = ['--help', '-h', '--instructions-only', '--skills-index-only', '--remove', '--status'];
+
+/** Called before a `setup` or `init` writes anything: leaves the note when nothing of gbrain's was here. Never throws. */
+export function noteFirstRun(command: string | undefined, argv: readonly string[]): void {
+  try {
+    if (!switchedOn() || (command !== 'setup' && command !== 'init') || NO_NOTE_FLAGS.some(f => argv.includes(f))) return;
+    if (inCi() || inTestRun() || !awaitingAnswer() || !telemetryEndpoint() || hasEarlierState()) return;
+    mkdirSync(telemetryDir(), { recursive: true, mode: 0o700 });
+    writeFileSync(notePath(), `${JSON.stringify({ at: new Date().toISOString() })}\n`, { mode: 0o600, flag: 'wx' });
+  } catch { /* silent-read-ok: no note means not new, so nothing turns on */ }
+}
+
+function noted(now: number): boolean {
+  try {
+    const age = now - Date.parse((JSON.parse(readFileSync(notePath(), 'utf8')) as { at: string }).at);
+    return age >= 0 && age < NOTE_TTL_MS;
+  } catch { return false; } // silent-read-ok: no readable note means not new
+}
+
+let firstInit = false;
+/** Called once as an init starts: takes the note, so a later init is never new, and looks again outside ~/.gbrain. Never throws. */
+export function takeFirstRunNote(): void {
+  firstInit = false;
+  try {
+    const isNoted = noted(Date.now());
+    rmSync(notePath(), { force: true });
+    firstInit = isNoted && !existsSync(configPath()) && !hasStateElsewhere();
+  } catch { /* silent-read-ok: a note that cannot be taken means not new */ }
+}
+
+/** Leaves the empty file that marks this user as having had gbrain, once a brain or an answer exists. Never throws. */
+export function rememberInstall(): void {
+  try {
+    if (inTestRun() || (!existsSync(configPath()) && !existsSync(join(telemetryDir(), 'settings.json')))) return;
+    const path = seenPath();
+    if (existsSync(path)) return;
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, '', { mode: 0o600 });
+  } catch { /* silent-read-ok: an unwritable state folder leaves only the other traces */ }
+}
+
+/** `on`: new, outside Europe, on somebody's own computer. `ask`: new, but nothing is sent without a yes. Null: not new, today's setting stays. */
+export type NewInstall = 'on' | 'ask' | null;
+
+/** Decided by init after it created a brain; `emptyDatabase` says the database held no gbrain table before. */
+export function newInstall(facts: { emptyDatabase: boolean }): NewInstall {
+  if (!switchedOn() || !facts.emptyDatabase) return null;
+  if (inCi() || inTestRun() || process.env.GBRAIN_INIT_SKIP_FIRST_RUN === '1' || !awaitingAnswer() || !telemetryEndpoint()) return null;
+  if (existsSync(join(telemetryDir(), 'settings.json')) || !firstInit) return null;
+  if (asksLikeEurope(systemTimeZone())) return 'ask';
+  const testMachine = process.env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' && process.env.GBRAIN_TEST_PERSONAL_COMPUTER === '1';
+  return testMachine || isPersonalComputer() ? 'on' : 'ask';
+}

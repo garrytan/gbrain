@@ -1314,6 +1314,29 @@ for (const backend of testBackends()) {
       });
     }, 120_000);
 
+    test('a new facts.extraction_model finishes a half-read page without reading its first segments again', async () => {
+      await withUnmanagedBrain(async (engine) => {
+        for (const [prefix, prior] of [['MCA', false], ['MCB', true]] as const) {
+          const slug = `conversations/model-change-${prefix.toLowerCase()}`;
+          await engine.setConfig('facts.extraction_model', MODEL);
+          await engine.putPage(slug, { type: 'conversation', title: 'Model Change Chat', compiled_truth: multiSegmentConversation(4, { prefix }), timeline: '', frontmatter: {} });
+          const run = async (extra: { maxCostUsd?: number; force?: boolean }) => {
+            const stub = makeStubState({ outputTokens: extra.maxCostUsd ? 32_000 : 2_000 });
+            installChatStub(stub);
+            await runExtractConversationFactsCore(engine, { sourceId: 'default', slug, sleepMs: 0, noEmbed: true, ...extra });
+            return stub.seenTags;
+          };
+          // The second page has standing facts of an earlier full read, so its new ones are staged off-table.
+          if (prior) expect((await run({})).length).toBe(4);
+          expect(await run({ maxCostUsd: 0.95, force: prior })).toEqual([`${prefix}-01`, `${prefix}-02`]);
+          await engine.setConfig('facts.extraction_model', 'anthropic:claude-opus-5-5');
+          expect(await run({})).toEqual([`${prefix}-03`, `${prefix}-04`]);
+          expect(await progressRowsForSlug(engine, slug)).toHaveLength(0);
+          expect(new Set((await activeFactsForSlug(engine, slug)).filter(f => f.fact.startsWith('Acme Example')).map(f => f.fact)).size).toBe(4);
+        }
+      });
+    }, 120_000);
+
     test('--segment-limit advances saved progress, contextHash invalidates on visibility change, >24 MiB priorFacts excludes in-flight progress, and validators/multi-source telemetry stay strict', async () => {
       await withUnmanagedBrain(async (engine) => {
         const slug = 'conversations/seglimit-and-invalidation';

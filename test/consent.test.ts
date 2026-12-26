@@ -15,7 +15,6 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  DEFAULT_PAID_CAP_USD,
   NON_INTERACTIVE_AUTHORIZES,
   PREAPPROVE_PAID_MAX_USD_PER_RUN,
   PREAPPROVE_PERSISTENT_INSTALL,
@@ -76,10 +75,11 @@ describe('consent matrix: paid', () => {
     expect(await requireConsent(req([], []), env())).toEqual({ consented_effects: [], cap_usd: null, cap_source: null, via: 'yes' });
   });
 
-  test('--yes with an estimate: derived cap = estimate x1.5, printed', async () => {
+  test('--yes with an estimate: no cap, and the estimate is printed', async () => {
     const auth = await inHome(() => requireConsent(req(['paid'], ['--yes']), env()));
-    expect(auth).toEqual({ consented_effects: ['paid'], cap_usd: 0.6, cap_source: 'derived', via: 'yes' });
-    expect(notes.join('\n')).toContain('cost cap $0.60');
+    expect(auth).toEqual({ consented_effects: ['paid'], cap_usd: null, cap_source: null, via: 'yes' });
+    expect(notes.join('\n')).toContain('the estimate is $0.40, and no limit is set');
+    expect(notes.join('\n')).toContain('--max-usd <usd>');
   });
 
   test('derived cap floor is $0.25', () => {
@@ -87,14 +87,13 @@ describe('consent matrix: paid', () => {
     expect(derivedCapUsd(1)).toBe(1.5);
   });
 
-  test('--yes with a null estimate: the default cap applies and is printed (never no cap)', async () => {
+  test('--yes with a null estimate: no cap, and the unknown cost is printed', async () => {
     const auth = await inHome(() => requireConsent(req(['paid'], ['--yes'], { est_usd: null }), env()));
-    expect(auth.cap_usd).toBe(DEFAULT_PAID_CAP_USD);
-    expect(auth.cap_source).toBe('default');
-    expect(notes.join('\n')).toContain(`default $${DEFAULT_PAID_CAP_USD.toFixed(2)} cap applies`);
+    expect(auth).toMatchObject({ cap_usd: null, cap_source: null, via: 'yes' });
+    expect(notes.join('\n')).toContain('the cost is unknown in advance, and no limit is set');
   });
 
-  test('--yes with a configured cap: user cap wins over derived', async () => {
+  test('--yes with a configured cap: that cap applies', async () => {
     const auth = await inHome(() => requireConsent(req(['paid'], ['--yes']), env({ configuredCapUsd: 3 })));
     expect(auth).toMatchObject({ cap_usd: 3, cap_source: 'user', via: 'yes' });
   });
@@ -111,7 +110,7 @@ describe('consent matrix: paid', () => {
 
   test('spend.posture=tokenmax authorizes paid work', async () => {
     const auth = await inHome(() => requireConsent(req(['paid'], []), env({ getConfig: async k => (k === 'spend.posture' ? 'tokenmax' : null) })));
-    expect(auth).toMatchObject({ via: 'tokenmax', cap_usd: 0.6, cap_source: 'derived' });
+    expect(auth).toMatchObject({ via: 'tokenmax', cap_usd: null, cap_source: null });
   });
 
   test('spend.posture=gated (or a failing config read) does not', async () => {
@@ -201,9 +200,9 @@ describe('--non-interactive maps explicitly to effects', () => {
 });
 
 describe('TTY prompt (EOF/timeout = decline)', () => {
-  test('a "y" answer authorizes via tty_prompt with the derived cap', async () => {
+  test('a "y" answer authorizes via tty_prompt without a cap', async () => {
     const auth = await inHome(() => requireConsent(req(['paid'], []), env({ interactive: true, readLine: async () => ({ kind: 'line', text: 'y' }) })));
-    expect(auth).toMatchObject({ via: 'tty_prompt', cap_usd: 0.6, cap_source: 'derived' });
+    expect(auth).toMatchObject({ via: 'tty_prompt', cap_usd: null, cap_source: null });
   });
 
   test.each([{ kind: 'eof' }, { kind: 'timeout' }, { kind: 'line', text: 'n' }, { kind: 'line', text: '' }] as const)('%o declines with exit-3 refusal', async (answer) => {

@@ -27,6 +27,8 @@ mutating: true
 when_to_use: "Use when the user asks: \"research\", \"track\", \"extract from email\", \"investor updates\", \"donations\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Data Research
 
 Structured research pipeline: search sources, extract structured data,

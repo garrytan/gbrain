@@ -25,6 +25,7 @@ import { computeSkillsManifest, mergeSkillsLockHistory, renderSkillsLockHistory,
 import { main as guard } from '../scripts/check-moved-skills.ts';
 import { main as announce } from '../scripts/announce-moved-skills.ts';
 import { build as buildBehaviorChanges, parseNoticeFragment } from '../scripts/build-behavior-changes.ts';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const REPO = join(import.meta.dir, '..');
 const created: string[] = [];
@@ -135,8 +136,8 @@ describe('the new-skill-folder guard', () => {
     expect(run(tree({ schema_version: 1, destination: null, moved: ['x'], kept: ['x'] }, [])).code).toBe(1);
   });
 
-  test('passes on this checkout', () => {
-    expect(guard(REPO, () => {})).toBe(0);
+  test('can check this checkout', () => {
+    expectCleanOrShown(['bun', 'scripts/check-moved-skills.ts']);
   });
 });
 

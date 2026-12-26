@@ -106,7 +106,7 @@ There's already a production-grade RAG system (Ruby on Rails, Postgres + pgvecto
 |   Engine }        |     |                   |     |                   |
 |                   |     |                   |     |                   |
 | WHO: OpenClaw,    |     | WHO: Humans       |     | WHO: Claude Code,  |
-| AlphaClaw         |     |                   |     | Cursor, etc.      |
+| other harnesses   |     |                   |     | Cursor, etc.      |
 +-------------------+     +-------------------+     +-------------------+
          |                         |                         |
          +-------------------------+-------------------------+

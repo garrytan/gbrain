@@ -770,7 +770,6 @@ describe('Config parsers & KNOWN_CONFIG_KEYS registration', () => {
     // Fix #2: shadow mode never reopens noise_scrubbed-only outcomes (only off does); shadow still reopens noise_skipped
     expect(shouldReopenNoiseOutcome(`noise_scrubbed_windows=2;nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`, 'shadow')).toBe(false);
     expect(shouldReopenNoiseOutcome(`noise_scrubbed_windows=2;nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`, 'off')).toBe(true);
-    // pregate-literal: AGENT_NOISE_SCRUBBER_RULES_VERSION=1 noise_skipped_windows=1 is a window count; nsv interpolates AGENT_NOISE_SCRUBBER_RULES_VERSION
     expect(shouldReopenNoiseOutcome(`noise_skipped_windows=1;nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`, 'shadow')).toBe(true);
 
     // Fix #3: 23-char truncated-hyphen legacy archive slug without cron_job frontmatter is treated as ambiguous (null)
