@@ -12,7 +12,7 @@ import { load as loadYaml } from 'js-yaml';
 
 const ROOT = join(import.meta.dir, '../..');
 const WORKFLOW = '.github/workflows/fix-wave-gate.yml';
-const SCRIPTS = ['scripts/fix-wave-gate.ts', 'scripts/ci-doc-deletion-guard.ts', 'scripts/check-master-preserved.ts'];
+const SCRIPTS = ['scripts/fix-wave-gate.ts', 'scripts/ci-doc-deletion-guard.ts'];
 type Step = { id?: string; name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
 type Job = { permissions: Record<string, string>; env?: unknown; steps: Step[] };
 const workflow = loadYaml(readFileSync(join(ROOT, WORKFLOW), 'utf8')) as { permissions: unknown; env?: unknown; jobs: Record<string, Job> };
@@ -139,37 +139,34 @@ describe('contributor-gate', () => {
     expect(job.steps.filter(s => JSON.stringify(s).includes('github.token')).map(s => s.name)).toEqual(['Decide', 'Refuse a large CHANGELOG.md deletion or move']);
   });
 
-  test('an ordinary pull request passes all three checks', () => {
+  test('an ordinary pull request passes both checks', () => {
     const r = runJob({ files: { 'part.txt': 'part' } });
     expect(r.failed, r.log).toBe(false);
-    expect(r.outcome).toEqual({ checkout: 'success', decide: 'success', history: 'success', rust: 'success', changelog: 'success' });
+    expect(r.outcome).toEqual({ checkout: 'success', decide: 'success', history: 'success', changelog: 'success' });
     expect(r.named).toEqual([]);
   }, 60_000);
 
-  test('an outside pull request that replaces every script and setting runs none of them, and all three checks still fail and are named', () => {
+  test('an outside pull request that replaces every script and setting runs none of them, and both checks still fail and are named', () => {
     const r = runJob({ fork: true, branch: 'rust-engine/example', files: { ...planted(), 'keep.txt': 'one', 'CHANGELOG.md': 'entry\n' } });
     expect(existsSync(ran), r.log).toBe(false);
     expect(r.files).toEqual(['scripts/ci-doc-deletion-guard.ts', 'scripts/fix-wave-gate.ts']);
     expect(r.failed).toBe(true);
-    expect(r.outcome, r.log).toEqual({ checkout: 'success', decide: 'failure', history: 'success', rust: 'failure', changelog: 'failure' });
+    expect(r.outcome, r.log).toEqual({ checkout: 'success', decide: 'failure', history: 'success', changelog: 'failure' });
     expect(r.named.map(line => line.replace(/ \(docs.*\)/, ''))).toEqual([
       '::error title=contributor-gate::Outside contribution decision: failure',
-      '::error title=contributor-gate::Rust master preservation: failure',
       '::error title=contributor-gate::CHANGELOG.md deletion or move: failure',
     ]);
-    expect(r.log).toContain('STALE_COPY "keep.txt"');
     expect(r.log).toContain('FAIL: doc-deletion-guard blocked');
   }, 60_000);
 
   for (const [id, pr] of Object.entries<Parameters<typeof runJob>[0]>({
     decide: { fork: true, files: { 'part.txt': 'part' } },
-    rust: { branch: 'rust-engine/example', files: { 'keep.txt': 'one' } },
     changelog: { files: { 'CHANGELOG.md': 'entry\n' } },
   })) {
-    test(`when only ${id} fails, the other two still run and only ${id} is named`, () => {
+    test(`when only ${id} fails, the other still runs and only ${id} is named`, () => {
       const r = runJob(pr);
       expect(r.failed).toBe(true);
-      expect(r.outcome, r.log).toEqual({ checkout: 'success', decide: 'success', history: 'success', rust: 'success', changelog: 'success', [id]: 'failure' });
+      expect(r.outcome, r.log).toEqual({ checkout: 'success', decide: 'success', history: 'success', changelog: 'success', [id]: 'failure' });
       expect(r.named).toHaveLength(1);
     }, 60_000);
   }
@@ -217,7 +214,7 @@ describe('contributor-gate', () => {
   test('a pull request whose commits cannot be fetched as named fails instead of passing unchecked', () => {
     const r = runJob({ files: { 'part.txt': 'part' }, missingRef: true });
     expect(r.failed).toBe(true);
-    expect(r.outcome).toEqual({ checkout: 'success', decide: 'success', history: 'failure', rust: 'skipped', changelog: 'skipped' });
-    expect(r.named).toHaveLength(3);
+    expect(r.outcome).toEqual({ checkout: 'success', decide: 'success', history: 'failure', changelog: 'skipped' });
+    expect(r.named).toHaveLength(2);
   }, 60_000);
 });
