@@ -14,7 +14,7 @@ import { emitVectorCascadeEvent, VECTOR_TOTAL_DEADLINE_MS, type VectorCascadeSta
 import { INDEX_WALK_WIDEN_FACTOR, POOL_MAX_SCAN_TUPLES, recordPartialWalkRows, type VectorPoolAttempt, type VectorPoolBatch } from './vector-pool.ts';
 import { DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS, FILTERED_WALK_MIN_SHARE, hasFilteredWalkShape, scopeSourceIds, type VectorSearchStatement } from './vector-statement.ts';
 
-/** Rows of the index the first, quick walk orders, about 3,000 blocks with a cold cache; also the walk after a joined statement that ran out of time. */
+/** Rows of the index the first, quick walk orders: about 3,000 blocks with a cold cache. */
 export const FILTERED_WALK_NEAR_ROWS = 500;
 
 const SAMPLE_BLOCKS = 200;
@@ -22,7 +22,7 @@ const SAMPLE_REFRESH_MS = 600_000;
 const SAMPLE_RETRY_MS = 30_000;
 /** How long a search waits for the first sample; the read itself may take FILTER_SAMPLE_TIMEOUT_MS. */
 const SAMPLE_WAIT_MS = 1_000;
-export const FILTER_SAMPLE_TIMEOUT_MS = 10_000;
+export const FILTER_SAMPLE_TIMEOUT_MS = 30_000;
 
 /**
  * The pages behind the chunks of a few hundred random blocks, none on a brain below the walk's size. Chunks, not
@@ -85,33 +85,32 @@ export function filteredWalkRunsFirst(stmt: Pick<VectorSearchStatement, 'filtere
   return !!stmt.filteredWalkSql && (stmt.filterShare ?? 0) >= FILTERED_WALK_MIN_SHARE;
 }
 
-/** The walk after a joined statement that ran out of time: a few nearest pages instead of none. */
-export function lastFilteredWalk(stmt: Pick<VectorSearchStatement, 'indexWalkOverfetch'>, remainingMs: number): VectorPoolAttempt {
-  return walkAttempt(Math.ceil(FILTERED_WALK_NEAR_ROWS / stmt.indexWalkOverfetch), remainingMs);
-}
-
 /**
- * Runs the statement's filtered walk before the pool, for a filter wide enough. Quick walks over the nearest rows come
- * first, each twice as far as the last over blocks that one loaded, and their pages are kept in case nothing else
- * finishes in time. Then the walk goes on until the search's whole window is full, and once more over a wider one when the window held too few pages (long pages crowd it). A full window that
- * fills the limit is the answer. Null leaves the rest of the shared deadline to the joined statement; with none left the
- * pool returns the kept pages and reports them as incomplete.
- * The walk cooldown stays out of it: it protects the unfiltered walk, and these timeouts say nothing about that one.
+ * Runs the filtered walk. Quick walks over the nearest rows come first, each twice as far as the last over blocks that
+ * one loaded, and their pages are kept in case nothing else finishes in time. Then the walk goes on until the search's
+ * whole window is full, and once more over a wider one when the window held too few pages (long pages crowd it). A full
+ * window that fills the limit is `complete`. Otherwise `rows` holds the most pages a walk found, for the caller to
+ * improve on or to return as incomplete.
+ *
+ * Before the joined statement (`cascade` given) the walk has the search's shared deadline, and the pool falls back on
+ * the pages kept here. After one that ran out of time it has `budgetMs`. The walk cooldown stays out of it: it protects
+ * the unfiltered walk, and these timeouts say nothing about that one.
  */
 export async function searchFilteredWalk(
-  stmt: Pick<VectorSearchStatement, 'filteredWalkSql' | 'filterShare' | 'innerLimit' | 'indexWalkOverfetch'>,
+  stmt: Pick<VectorSearchStatement, 'filterShare' | 'innerLimit'>,
   limit: number,
   run: (attempt: VectorPoolAttempt) => Promise<VectorPoolBatch>,
   cascade?: VectorCascadeState,
-): Promise<Record<string, unknown>[] | null> {
-  if (!filteredWalkRunsFirst(stmt)) return null;
-  const deadline = cascade?.deadline ?? performance.now() + VECTOR_TOTAL_DEADLINE_MS;
-  const windows = [stmt.innerLimit, stmt.innerLimit * INDEX_WALK_WIDEN_FACTOR];
-  const near: number[] = [];
-  for (let window = Math.ceil(FILTERED_WALK_NEAR_ROWS * stmt.filterShare!); window * 2 <= stmt.innerLimit; window *= 2) near.push(window);
-  for (const innerLimit of [...near, ...windows]) {
+  budgetMs = VECTOR_TOTAL_DEADLINE_MS,
+): Promise<{ rows: Record<string, unknown>[]; complete: boolean }> {
+  const deadline = cascade?.deadline ?? performance.now() + budgetMs;
+  const windows: number[] = [];
+  for (let window = Math.ceil(FILTERED_WALK_NEAR_ROWS * (stmt.filterShare ?? 1)); window * 2 <= stmt.innerLimit; window *= 2) windows.push(window);
+  windows.push(stmt.innerLimit, stmt.innerLimit * INDEX_WALK_WIDEN_FACTOR);
+  let rows: Record<string, unknown>[] = [];
+  for (const innerLimit of windows) {
     const remainingMs = Math.floor(deadline - performance.now());
-    if (remainingMs <= 0) return null;
+    if (remainingMs <= 0) break;
     recordSearchArmAttempt('vector_index_walk');
     emitVectorCascadeEvent(cascade, { kind: 'walk_start', innerLimit, remainingMs });
     const startedAt = performance.now();
@@ -123,16 +122,17 @@ export async function searchFilteredWalk(
       if ((error as { code?: string }).code !== '57014') throw error;
       recordSpeculativeVectorTimeout('index_walk');
       emitVectorCascadeEvent(cascade, { kind: 'walk_timeout', innerLimit, remainingMs, elapsedMs: elapsedMs(), bypassArmed: false });
-      return null;
+      break;
     }
     emitVectorCascadeEvent(cascade, { kind: 'walk_ok', innerLimit, rows: batch.rows.length, candidatePool: batch.candidatePool, elapsedMs: elapsedMs() });
     recordPartialWalkRows(cascade, batch, innerLimit);
+    if (batch.rows.length >= rows.length) rows = batch.rows;
     if (innerLimit < stmt.innerLimit) continue;
-    if (batch.candidatePool < stmt.innerLimit) return null;
+    if (batch.candidatePool < stmt.innerLimit) break;
     if (batch.rows.length >= limit) {
       recordSearchArmSuccess('vector');
-      return batch.rows;
+      return { rows, complete: true };
     }
   }
-  return null;
+  return { rows, complete: false };
 }

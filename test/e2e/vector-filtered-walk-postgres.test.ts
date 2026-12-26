@@ -97,7 +97,8 @@ import { hasDatabase } from './helpers.ts';
       expect(answered.kinds).toEqual(['pool 100']);
       expect(answered.rows.map(row => row.slug)).toEqual(await exact(opts));
       const late = await search(opts, attempt => !attempt.filteredWalk);
-      expect(late.kinds).toEqual(['pool 100', 'walk 3']);
+      expect(late.kinds.slice(0, 2)).toEqual(['pool 100', 'walk 10']);
+      expect(late.kinds.slice(1).every(kind => kind.startsWith('walk '))).toBe(true);
       expect(late.rows.length).toBeGreaterThan(0);
       expect(late.meta).toMatchObject({ incomplete: true, reason: 'deadline' });
     } finally { share = SHARE; }

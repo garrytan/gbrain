@@ -66,43 +66,42 @@ describe('#14551 which filtered searches walk', () => {
 });
 
 describe('#14551 what a walk answers', () => {
-  const stmt = { filteredWalkSql: 'x', filterShare: 0.1, innerLimit: 250, indexWalkOverfetch: 20 };
+  const stmt = { filterShare: 0.1, innerLimit: 250 };
   const run = async (outcomes: Array<VectorPoolBatch | Error>, over: Partial<typeof stmt> = {}) => {
     const attempts: VectorPoolAttempt[] = [];
     const cascade = createVectorCascadeState(new VectorFallbackAdmission());
-    const rows = await searchFilteredWalk({ ...stmt, ...over }, 50, async attempt => {
+    const { rows, complete } = await searchFilteredWalk({ ...stmt, ...over }, 50, async attempt => {
       attempts.push(attempt);
       const next = outcomes.shift()!;
       if (next instanceof Error) throw next;
       return next;
     }, cascade);
-    return { rows: rows?.length ?? null, windows: attempts.map(a => a.innerLimit), kept: cascade.partialRows.length, cascade };
+    return { rows: rows.length, complete, windows: attempts.map(a => a.innerLimit), kept: cascade.partialRows.length, cascade };
   };
 
   test('the quick walks come first, and a full window that fills the limit is the answer', async () => {
-    expect(await run([batch(20, 50), batch(40, 100), batch(50, 250)])).toMatchObject({ rows: 50, windows: [50, 100, 250] });
-    expect(await run([batch(50, 250)], { filterShare: 0.5 })).toMatchObject({ rows: 50, windows: [250] });
+    expect(await run([batch(20, 50), batch(40, 100), batch(50, 250)])).toMatchObject({ rows: 50, complete: true, windows: [50, 100, 250] });
+    expect(await run([batch(50, 250)], { filterShare: 0.5 })).toMatchObject({ rows: 50, complete: true, windows: [250] });
   });
 
   test('a window crowded by long pages widens once', async () => {
-    expect(await run([batch(9, 50), batch(12, 100), batch(30, 250), batch(50, 700)])).toMatchObject({ rows: 50, windows: [50, 100, 250, 1000] });
-    expect(await run([batch(9, 50), batch(12, 100), batch(30, 250), batch(42, 1000)])).toMatchObject({ rows: null, windows: [50, 100, 250, 1000], kept: 42 });
+    expect(await run([batch(9, 50), batch(12, 100), batch(30, 250), batch(50, 700)])).toMatchObject({ rows: 50, complete: true, windows: [50, 100, 250, 1000] });
+    expect(await run([batch(9, 50), batch(12, 100), batch(30, 250), batch(42, 1000)])).toMatchObject({ rows: 42, complete: false, windows: [50, 100, 250, 1000], kept: 42 });
   });
 
   test('a short window goes on to the joined statement', async () => {
-    expect(await run([batch(20, 50), batch(40, 80), batch(50, 249)])).toMatchObject({ rows: null, windows: [50, 100, 250] });
+    expect(await run([batch(20, 50), batch(40, 80), batch(50, 249)])).toMatchObject({ rows: 50, complete: false, windows: [50, 100, 250] });
   });
 
   test('a timeout keeps the quick walks\' pages and never arms the unfiltered walk\'s cooldown', async () => {
     const late = await run([batch(20, 50), batch(40, 100), timeout()]);
-    expect(late).toMatchObject({ rows: null, windows: [50, 100, 250], kept: 40 });
+    expect(late).toMatchObject({ rows: 40, complete: false, windows: [50, 100, 250], kept: 40 });
     expect(late.cascade.walkTimedOut).toBeFalsy();
     expect(late.cascade.admission.isWalkBypassActive()).toBe(false);
-    expect(await run([timeout()])).toMatchObject({ rows: null, windows: [50], kept: 0 });
+    expect(await run([timeout()])).toMatchObject({ rows: 0, complete: false, windows: [50], kept: 0 });
   });
 
-  test('a narrow filter runs no walk here, and any other error is the caller\'s', async () => {
-    expect(await run([], { filterShare: 0.01 })).toMatchObject({ rows: null, windows: [] });
+  test('any other error is the caller\'s', async () => {
     await expect(run([new Error('connection lost')])).rejects.toThrow('connection lost');
   });
 });
