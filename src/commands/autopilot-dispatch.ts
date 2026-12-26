@@ -256,7 +256,7 @@ export async function dispatchAutopilotTick(
       // the remediation slot forever (#4046).
       // maxWaiting:1 per submit per codex #17 bounds the cross-window
       // backlog if a targeted handler runs longer than one interval.
-      for (const step of autopilotTargetedSteps(plan)) {
+      for (const step of plan) {
         try {
           const isProtected = !!step.protected;
           const submitOpts = {
@@ -952,7 +952,9 @@ async function computeAutopilotPlan(engine: BrainEngine, repoPath: string, jsonM
       `[autopilot] onboard checks failed (fail-open per A19): ${err instanceof Error ? err.message : String(err)}\n`,
     );
   }
-  const plan = computeRecommendations(health, ctx, extraRemediations).filter((r) => r.status === 'remediable');
+  // A full cycle cannot perform a manual-only step either. Size the plan from the jobs this tick can submit.
+  const remediable = computeRecommendations(health, ctx, extraRemediations).filter((r) => r.status === 'remediable');
+  const plan = autopilotTargetedSteps(remediable);
   const estTotal = plan.reduce((s, r) => s + r.est_seconds, 0);
   return { health, score, plan, estTotal };
 }
