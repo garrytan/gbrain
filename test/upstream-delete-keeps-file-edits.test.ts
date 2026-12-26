@@ -328,6 +328,24 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
     expect(await recalled()).toBe(true);
   });
 
+  for (const kind of Object.keys(kinds).filter(k => k !== MAIL)) on('an item that comes back within 72 hours has the fact saved on its page', kind, async b => {
+    await saveFact(b);
+    b.item.gone();
+    await b.item.sync();
+    b.item.back!();
+    await b.item.sync();
+    expect({ live: await live(b), file: readFileSync(b.file, 'utf8').includes(FACT) }).toEqual({ live: true, file: true });
+    expect(JSON.stringify(await op('recall').handler(local(b), { entity: b.slug }))).toContain(FACT);
+  });
+
+  on('a fact read from another page is not in the copy, so a purge of that page leaves none', CONTACT, async b => {
+    await b.engine.executeRaw("INSERT INTO facts (source_id, entity_slug, fact, kind, source, context) VALUES ($1, $2, $3, 'commitment', 'sync:import', 'notes/call-example')", [b.source, b.slug, FACT]);
+    b.item.gone();
+    await b.item.sync();
+    const [copy] = await night(b);
+    expect(await b.engine.executeRaw("SELECT data->>'fact' AS fact FROM kept_page_rows WHERE kept_id=$1 AND tbl='facts'", [copy])).toEqual([]);
+  });
+
   on('a fact saved about the item and written on no page is in the copy', CONTACT, async b => {
     await b.engine.executeRaw("INSERT INTO facts (source_id, entity_slug, fact, kind, source) VALUES ($1, $2, $3, 'commitment', 'chat (synthetic)')", [b.source, b.slug, FACT]);
     b.item.gone();

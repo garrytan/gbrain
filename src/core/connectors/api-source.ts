@@ -356,7 +356,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   } else if (ctx.stagedGit) {
     const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} staged connector publish`);
     const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing ?? await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector fence carry`, true), labelled, `${ctx.tag} connector fence carry`);
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
     const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
@@ -442,7 +442,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   } else {
     const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector publish`);
     const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing ?? await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector fence carry`, true), labelled, `${ctx.tag} connector fence carry`);
     const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);

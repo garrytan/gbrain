@@ -4,7 +4,7 @@ import { isValidRepoName } from './github-source-config.ts';
 import { connectorRender } from './connectors/connector-text.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from './connectors/connector-hold-session.ts';
 import { connectorDryRunResult } from './connectors/api-source.ts';
-import { carryStoredFences } from './connectors/fence-carry.ts';
+import { carryStoredFences, storedConnectorPage } from './connectors/fence-carry.ts';
 import { gitHubStateFile, parseGitHubState, SweepLedger, type GitHubState } from './github-sweep-state.ts';
 export { isValidRepoName, parseGitHubSourceConfig } from './github-source-config.ts';
 export { AppTokenProvider, mintAppInstallationToken } from './github-app-token.ts';
@@ -952,7 +952,7 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   const slug = slugifyPath(rel);
   content = await withStoredLabels(deps.engine, deps.sourceId, content, slug);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
-  content = await carryStoredFences(deps.sourceId, slug, rel, existing, content, 'GitHub connector materialization');
+  content = await carryStoredFences(deps.sourceId, slug, rel, existing ?? await storedConnectorPage(deps.engine, deps.sourceId, slug, 'GitHub connector materialization', true), content, 'GitHub connector materialization');
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
   if (databaseOnly) return { ...await importPage(deps, filePath, activePack, rel, content), created: !existing };
   const guard = await (existing ? replaceableFile : replaceableFileWithoutPage)(deps.engine, deps.sourceId, slug, filePath);
