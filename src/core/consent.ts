@@ -106,7 +106,7 @@ export const NON_INTERACTIVE_AUTHORIZES: Readonly<Record<string, readonly Effect
 
 export interface ConsentFlags {
   yes: boolean;
-  /** Finite positive `--max-usd` / `--max-cost`; anything else is not an authorization. */
+  /** Finite positive `--max-usd` / `--max-cost` / `--max-cost-usd`; anything else is not an authorization. */
   maxUsd: number | null;
   /** A cap flag that is present but names no amount above 0 and no off word (`1,50`, `$1`, `0`, nothing), or an amount beside an off word. */
   unreadableCap: { flag: string; value: string } | null;
@@ -115,7 +115,13 @@ export interface ConsentFlags {
   nonInteractive: boolean;
 }
 
-const CAP_FLAGS = ['--max-usd', '--max-cost'] as const;
+/** Every spelling of the cap; a command that reads its arguments itself takes the list from here. */
+export const CAP_FLAGS: readonly string[] = ['--max-usd', '--max-cost', '--max-cost-usd'];
+
+/** `args` without the cap flags and their amounts. */
+export function withoutCaps(args: readonly string[]): string[] {
+  return args.filter((a, i) => !CAP_FLAGS.includes(a.split('=')[0]!) && !CAP_FLAGS.includes(args[i - 1] ?? ''));
+}
 
 function flagValue(args: readonly string[], names: readonly string[]): string | null {
   for (let i = 0; i < args.length; i++) {
@@ -460,13 +466,7 @@ export function resumeMaxUsd(capUsd: number): number {
  * report.
  */
 export function derivedCapExhaustedError(opts: { command: string; argv: readonly string[]; spentUsd: number; capUsd: number; checkpoint?: string }): OperationError {
-  const argv: string[] = [];
-  for (let i = 0; i < opts.argv.length; i++) {
-    const a = opts.argv[i];
-    if (a === '--max-usd' || a === '--max-cost') { i++; continue; }
-    if (a.startsWith('--max-usd=') || a.startsWith('--max-cost=')) continue;
-    argv.push(a);
-  }
+  const argv = withoutCaps(opts.argv);
   const n = resumeMaxUsd(opts.capUsd);
   argv.push('--max-usd', n.toFixed(2));
   const where = opts.checkpoint ? ` Progress is checkpointed (${opts.checkpoint}).` : '';

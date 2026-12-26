@@ -477,16 +477,15 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
   if (cap?.usd === null) maxCostOff = true;
   const pricingOverrides = await loadPricingOverrides(engine) ?? {};
   const route = noEmbed ? 'no embeddings' : describeModelRate(getEmbeddingModel(), pricingOverrides);
-  const consentArgs = args.map(a => a.replace(/^--max-cost-usd(?==|$)/, '--max-usd'));
   if (dryRun) {
     const result = await runReindexCode(engine, { sourceId, dryRun: true, yes, json, force, noEmbed, maxCostUsd, workers, pricingOverrides });
     if (json) {
-      console.log(JSON.stringify({ ...result, route, cap: maxCostOff ? 'off' : previewCap(consentArgs) }));
+      console.log(JSON.stringify({ ...result, route, cap: maxCostOff ? 'off' : previewCap(args) }));
     } else {
       console.log(
         `reindex-code preview: ${result.codePages} code page(s), ` +
           `~${result.totalTokens.toLocaleString()} tokens, ` +
-          `est. ${showCost(result.costUsd)} on ${route}, ${maxCostOff ? 'cap off' : previewCap(consentArgs)}.`,
+          `est. ${showCost(result.costUsd)} on ${route}, ${maxCostOff ? 'cap off' : previewCap(args)}.`,
       );
       console.log('--dry-run: exit without reindexing.');
     }
@@ -500,7 +499,7 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
     const previewMsg =
       `reindex-code: ${preview.totalPages} code page(s), ` +
       `~${preview.totalTokens.toLocaleString()} tokens, ` +
-      `est. ${showCost(costUsd)} on ${route}, ${maxCostOff ? 'cap off' : previewCap(consentArgs)}.`;
+      `est. ${showCost(costUsd)} on ${route}, ${maxCostOff ? 'cap off' : previewCap(args)}.`;
 
     if (preview.totalPages === 0) {
       if (json) {
@@ -533,7 +532,7 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
         argv: ['gbrain', 'reindex-code', ...args.filter(a => a !== '--yes' && a !== '-y')],
         preview_argv: ['gbrain', 'reindex-code', ...args.filter(a => a !== '--yes' && a !== '-y' && a !== '--json'), '--dry-run', '--json'],
         est_usd: costUsd,
-        args: consentArgs,
+        args: args,
       }, { json, env: engineConsentEnv(engine) });
       if (!auth) return;
       if (auth.via === 'tokenmax' && json) {
