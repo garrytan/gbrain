@@ -291,9 +291,9 @@ export function cjkMatchTerms(query: string): string[] {
   return Array.from(new Set(cjkMatchGroups(query).flat()));
 }
 
-// A question mark is optional in chat. Also recognize a request like 告诉我明天的会议时间.
 let zhSegmenter: Intl.Segmenter | undefined;
-const ZH_QUESTION = /[?？]|[为為]?什[么麼](?:[时時]候)?|怎[么麼样樣]|如何|多少|哪[个個里裡些天年月位家儿兒次一]|何[时時地]|[谁誰]|[吗嗎哪呢]$|^(?:[请請][问問]|告[诉訴]我|[查找搜]一下)/u;
+// A question mark is optional in chat. Also recognize a request like 告诉我明天的会议时间.
+const ZH_QUESTION = /[?？]|[为為]?[什甚][么麼](?:[时時]候)?|怎[么麼样樣]|如何|多少|哪一?[个個里裡些天年月位家儿兒次种種]|哪一|何[时時地处處]|[为為]何|[几幾][点點年月天日]|[谁誰]|[吗嗎哪呢]$|^(?:[请請][问問]|告[诉訴]我|[查找搜]一下)/u;
 
 /**
  * #13824: only relax a single unquoted Chinese question. Return literal
@@ -306,13 +306,13 @@ export function chineseQuestionWords(query: string): string[] {
   const parts = query.split(ZH_QUESTION);
   if (parts.length === 1) return [];
   const words = new Set<string>();
-  const segmenter = (zhSegmenter ??= new Intl.Segmenter('zh', { granularity: 'word' }));
+  zhSegmenter ??= new Intl.Segmenter('zh', { granularity: 'word' });
   for (const run of parts.flatMap(part => part.split(/[了的在是有与及于於到被把]|[^一-鿿a-zA-Z0-9]/u))) {
     if (run.length < 2) continue;
     if (run.length <= 3) words.add(run); // e.g. 王小明, even if ICU splits off the surname.
     // Keep adjacent singletons together when ICU splits an unfamiliar word (复盘).
     let previous = '';
-    for (const { segment } of segmenter.segment(run)) {
+    for (const { segment } of zhSegmenter.segment(run)) {
       if (segment.length > 1) words.add(segment);
       else if (previous) words.add(previous + segment);
       previous = segment.length === 1 ? segment : '';

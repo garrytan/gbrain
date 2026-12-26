@@ -27,6 +27,8 @@ for (const backend of testBackends()) describe(`Chinese questions (${backend})`,
     meeting: '明天的会议时间改到中午。',
     owner: '合同的跟进由财务负责。',
     othermeeting: '会议'.repeat(20),
+    stone: '青石的合同已签，预算由两家平分。',
+    generic: '项目合同预算清单，预算另计。',
     mixed: 'API配额用完了吗？先查看账户。',
     mixedanswer: 'api的配额可以申请上调。',
   };
@@ -61,6 +63,7 @@ for (const backend of testBackends()) describe(`Chinese questions (${backend})`,
       ['雾港下次项目复盘安排在哪天？', 'review'],
       ['灯塔项目什么时候复盘', 'other'],
       ['藍橋展覽的預算是多少？', 'traditional'],
+      ['藍橋展覽的預算是甚麼', 'traditional'],
       ['明年的预算定为多少？', 'budget'],
       ['牙医的预约是什么时候？', 'dentist'],
       ['告诉我明天的会议时间', 'meeting'],
@@ -69,6 +72,11 @@ for (const backend of testBackends()) describe(`Chinese questions (${backend})`,
       const hits = await operationsByName.query!.handler(ctx, { query: q, expand: false, limit: 5 }) as SearchResult[];
       expect([q, hits[0]?.slug, hits[0]?.evidence]).toEqual([q, expected, 'weak_keyword']);
     }
+  });
+
+  test('when overlap ties, a repeated generic term does not crowd out the subject', async () => {
+    const rows = await engine.searchKeyword('青石项目的合同预算如何分配', { orFallback: true });
+    expect(rows.slice(0, 2).map(r => r.slug)).toEqual(['stone', 'generic']);
   });
 
   test('a single common word does not fill the candidate cap on a longer question', async () => {

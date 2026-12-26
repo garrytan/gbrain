@@ -115,7 +115,11 @@ export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: C
 
   const frequency = (idx: number) =>
     `((LENGTH(cc.chunk_text) - LENGTH(REPLACE(cc.chunk_text, $${idx}, ''))) / NULLIF(LENGTH($${idx}), 0)::real)`;
-  const termFreqExpr = rawTermIndices.map(frequency).join(' + ');
+  // Within a partial tier, damp repeated words and give earlier mentions
+  // (often the subject) more weight. Every word is a substring of qRaw.
+  const termFreqExpr = rawTermIndices.map((idx, i) => words
+    ? `(LN(1 + ${frequency(idx)}) / SQRT(${1 + qRaw.indexOf(words[i]!)}))`
+    : frequency(idx)).join(' + ');
   const qRawBonusExpr = !words && terms.length > 1 ? ` + ${frequency(qRawIndex)}` : '';
   const positionExpr = `COALESCE(1.0 / NULLIF(POSITION($${qRawIndex} IN cc.chunk_text), 0)::real, 0.0)`;
 
