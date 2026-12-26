@@ -697,6 +697,22 @@ function rowFitsBatch(row: Row): boolean {
   return 2 + Buffer.byteLength(JSON.stringify(row)) + 1 <= MAX_BATCH_BYTES;
 }
 
+/**
+ * What the usage notice names (src/commands/usage-counts.ts), plus the envelope
+ * (event_type, source, rollup_day, answer). The anonymous tier sends nothing else.
+ */
+const ANONYMOUS_FIELDS = new Set([
+  'event_type', 'source', 'rollup_day', 'answer', 'gbrain_version', 'from_version', 'to_version', 'install_method', 'os', 'arch',
+  'step', 'outcome', 'duration_s', 'harness', 'error_code', 'brain_size_band', 'command_counts', 'operation_counts', 'error_code_counts',
+]);
+
+function forTier(clean: Row, tier: Tier): Row {
+  if (tier !== 'anonymous') return clean;
+  const row = Object.fromEntries(Object.entries(clean).filter(([k]) => ANONYMOUS_FIELDS.has(k)));
+  if (clean.event_type === 'doctor') row.outcome = clean.failing_checks ? 'error' : 'success';
+  return row;
+}
+
 function buildRollupRow(day: string, bucketKey: string, counts: Bucket, settings: Settings, stamp: (ts: unknown, row: Row) => Row): Row | null {
   if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return null;
   if (rowEpoch(counts) !== epochOf(settings)) return null;
@@ -705,16 +721,18 @@ function buildRollupRow(day: string, bucketKey: string, counts: Bucket, settings
   const [transport, version, source] = parts as [Transport, string, string];
   if (!TRANSPORTS.includes(transport) || !version || !source) return null;
   const clean = sanitize({ ...environmentFields(transport), gbrain_version: version, source, ...counts, event_type: 'daily_rollup', rollup_day: day, transport });
-  if (!clean || clean.gbrain_version !== version || clean.source !== source || !COUNT_KEYS.some(k => clean[k])) return null;
-  const stamped = stamp(`${day}T12:00:00.000Z`, clean);
+  if (!clean || clean.gbrain_version !== version || clean.source !== source) return null;
+  const row = forTier(clean, settings.tier);
+  if (!COUNT_KEYS.some(k => row[k])) return null;
+  const stamped = stamp(`${day}T12:00:00.000Z`, row);
   return rowFitsBatch(stamped) ? stamped : null;
 }
 
-function buildEventRow(e: Row, now: number, activeEpoch: number, stamp: (ts: unknown, row: Row) => Row): Row | null {
-  if (!freshAt(now)(e) || rowEpoch(e) !== activeEpoch) return null;
+function buildEventRow(e: Row, now: number, settings: Settings, stamp: (ts: unknown, row: Row) => Row): Row | null {
+  if (!freshAt(now)(e) || rowEpoch(e) !== epochOf(settings)) return null;
   const clean = sanitize(e);
   if (!clean) return null;
-  const stamped = stamp(e.ts, clean);
+  const stamped = stamp(e.ts, forTier(clean, settings.tier));
   return rowFitsBatch(stamped) ? stamped : null;
 }
 
@@ -722,11 +740,10 @@ function buildEventRow(e: Row, now: number, activeEpoch: number, stamp: (ts: unk
 export function buildBatch(settings: Settings = readSettings(), now = Date.now(), canon?: string | null): Batch {
   const today = dayOf(now);
   const oldest = dayOf(now - EVENT_TTL_MS);
-  const activeEpoch = epochOf(settings);
   const stamp = makeStamper(settings, canon);
   const candidates: Array<{ row: Row; qid?: string; bucket?: [string, string] }> = [];
   for (const e of readQueue()) {
-    const row = buildEventRow(e, now, activeEpoch, stamp);
+    const row = buildEventRow(e, now, settings, stamp);
     if (row) candidates.push({ row, qid: String(e.qid) });
   }
   for (const day of countDays().filter(d => d < today && d > oldest)) {
@@ -757,7 +774,7 @@ function removeSent(batch: Batch, now: number, settings: Settings, sentWith?: nu
     if (!stillConsented(epoch)) return;
     if (sentWith) recordSent(batch.events, sentWith, now);
     const sent = new Set(batch.qids);
-    const keptEvents = readQueue().filter(e => !sent.has(String(e.qid)) && buildEventRow(e, now, epoch, stamp) !== null);
+    const keptEvents = readQueue().filter(e => !sent.has(String(e.qid)) && buildEventRow(e, now, settings, stamp) !== null);
     if (existsSync(file('events.jsonl')) || keptEvents.length > 0) writeQueue(keptEvents);
     const today = dayOf(now);
     const oldest = dayOf(now - EVENT_TTL_MS);

@@ -25,6 +25,7 @@ import { slackFetch, slackTs, type FakeSlack, slackTestToken } from './helpers/s
 import { withEnv } from './helpers/with-env.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { operations } from '../src/core/operations.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { slackApi } from '../src/core/slack/client.ts';
@@ -238,6 +239,24 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     expect(rows.map(r => r.slug)).toEqual([daySlug('CGENERAL01', 2), daySlug('CGENERAL01', 1), daySlug('CPRIVATE01', 1)].sort());
     expect(rows.map(r => r.visibility)).toEqual(['private', 'private', 'private']);
     expect(rows.find(r => r.slug === daySlug('CGENERAL01', 2))!.body).toContain('Pricing stays monthly for now.');
+  });
+
+  test('a day hidden before its channel became private is private too, also for an agent that asks for deleted pages', async () => {
+    const fake = workspace();
+    const { id, cfg } = await slackSource(fake);
+    await run(id, cfg, fake);
+    const general = fake.channels[0]!, slug = daySlug('CGENERAL01', 2);
+    general.messages = general.messages.filter(m => !m.ts.startsWith(String(at(2, 9) / 1000)) && !m.ts.startsWith(String(at(2, 15) / 1000)));
+    await run(id, cfg, fake, { now: NOW + 60_000 });
+    const hidden = () => engine.executeRaw('SELECT frontmatter->>$3 AS visibility, deleted_at IS NOT NULL AS hidden FROM pages WHERE source_id=$1 AND slug=$2', [id, slug, 'visibility']);
+    expect(await hidden()).toEqual([{ visibility: null, hidden: true }]);
+    general.isPrivate = true;
+    await run(id, cfg, fake, { now: NOW + 120_000 });
+    expect(await hidden()).toEqual([{ visibility: 'private', hidden: true }]);
+    const get = operations.find(o => o.name === 'get_page')!;
+    const asked = await Promise.resolve(get.handler({ engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: id, remote: true, dryRun: false, logger: { info() {}, warn() {}, error() {} },
+      auth: { clientId: 'agent-example', scopes: ['read'], sourceId: id } } as never, { slug, source_id: id, include_deleted: true })).catch(error => (error as { code?: string }).code);
+    expect(asked).toBe('page_not_found');
   });
 
   test('switching the source to private re-stamps pages older than the history window', async () => {

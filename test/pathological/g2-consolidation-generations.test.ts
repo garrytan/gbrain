@@ -91,7 +91,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         expect(closed.map(row => [row.valid_until !== null, row.consolidated])).toEqual([[true, true], [true, true], [false, true]]);
         const selection: GenerationsSelection = { kind: 'consolidation', mode: 'restore', key: `entity:${SLUG}:cluster:${ids.join(',')}` };
         const preview = await repair(engine, selection);
-        expect(preview.listing).toEqual([{ item: `default:${selection.key}`, class: 'restore', detail: 'generation 2 back to 1: revive 3, retire 0' }]);
+        expect(preview.listing).toEqual([{ item: `default:${selection.key}`, class: 'restore', detail: `generation 2 back to 1: revive 3, retire 0; brings back: ${['board deck', 'investor letter', 'call notes'].map(where => `"${claim(where)}"`).join(', ')}; ends: nothing` }]);
         expect((await repair(engine, selection, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
         expect(await facts(engine)).toEqual(ids.map(id => ({ id, valid_until: null, consolidated: false, into: null })));
         await runPhaseConsolidate(engine, {});

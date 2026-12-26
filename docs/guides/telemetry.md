@@ -87,7 +87,7 @@ never reach somebody who deleted `~/.gbrain`.
 |---|---|
 | `off` | Nothing. |
 | `community` (recommended) | Setup, upgrade and doctor results and daily counts, plus a random install id, so a setup and a later upgrade on one machine can be linked. |
-| `anonymous` (on by default for a new install outside Europe) | The same usage results and daily counts, with no install id. |
+| `anonymous` (on by default for a new install outside Europe) | Only what the notice names: whether setup, upgrades and checkups worked, how long setup took, command, tool and error-code counts, the connected agent, the page count as a band, versions, how gbrain is installed, OS and CPU. No install id. |
 
 `GBRAIN_TELEMETRY=off` or `DO_NOT_TRACK=1` in the environment forces `off`
 whatever the setting says.
@@ -116,6 +116,11 @@ hour.
 - **daily counts:** how often each gbrain command and MCP operation ran, which
   error codes were shown, and crash counts by JavaScript error class. Only names
   from gbrain's own command, operation and error-code lists are counted.
+
+At `anonymous`, these stay on your machine: Bun's version, the kind of brain, whether
+an embedding model is configured, the release channel, the health score, the names of
+failing checks, which connection a tool ran over, and crash counts. A checkup is sent
+only as worked (no failing check) or not.
 
 It never sends page names, slugs, titles, page text, queries, fact text, file
 paths, source names, hostnames or error messages.

@@ -9,18 +9,21 @@ import { isInteractive, promptLineStderr } from '../core/interaction.ts';
 import { setTier, turnOnForNewInstall } from '../core/telemetry/client.ts';
 import { newInstall, type NewInstall } from '../core/telemetry/new-install.ts';
 
+const OPENING = 'gbrain is open source. Garry Tan is constantly gardening it, and this helps him make it better:\n';
 const COUNTED = '  Sent, at most every 6 hours: whether setup, upgrades and checkups worked and how long\n'
   + '    setup took, which gbrain commands and tools ran and how often, error codes, which agent\n'
   + '    you connected, roughly how many pages you have, your gbrain version and how it is\n'
   + '    installed, and your kind of system.\n'
   + '  Never sent: your pages, searches, file or folder names, or the text of errors.\n';
 
-export const USAGE_NOTICE = "gbrain counts how it's used, without your name or any ID, so we can fix what breaks.\n"
+export const USAGE_NOTICE = OPENING
+  + "gbrain counts how it's used, without your name or any ID.\n"
   + COUNTED
   + 'Nothing has been sent yet. The first counts go out tomorrow at the earliest.\n'
   + 'Turn it off: gbrain telemetry off      See what is sent: gbrain telemetry show';
 
-export const USAGE_QUESTION = "May gbrain count how it's used, without your name or any ID, so we can fix what breaks?\n"
+export const USAGE_QUESTION = OPENING
+  + "May gbrain count how it's used, without your name or any ID?\n"
   + COUNTED
   + 'Nothing is sent unless you say yes. You can change it later with gbrain telemetry off.\n'
   + 'Send these counts? [y/N]';

@@ -141,10 +141,13 @@ export function isPersonalComputer(p: MachineProbe = realProbe()): boolean {
 
 const notePath = () => join(telemetryDir(), 'new-install.json');
 
+/** These set up no brain, so they leave no note. After one that writes to ~/.gbrain, the next init is not new and stays off. */
+const NO_NOTE_FLAGS = ['--help', '-h', '--instructions-only', '--skills-index-only', '--remove', '--status'];
+
 /** Called before a `setup` or `init` writes anything: leaves the note when nothing of gbrain's was here. Never throws. */
-export function noteFirstRun(command: string | undefined): void {
+export function noteFirstRun(command: string | undefined, argv: readonly string[]): void {
   try {
-    if (!switchedOn() || (command !== 'setup' && command !== 'init')) return;
+    if (!switchedOn() || (command !== 'setup' && command !== 'init') || NO_NOTE_FLAGS.some(f => argv.includes(f))) return;
     if (inCi() || inTestRun() || !awaitingAnswer() || !telemetryEndpoint() || hasEarlierState()) return;
     mkdirSync(telemetryDir(), { recursive: true, mode: 0o700 });
     writeFileSync(notePath(), `${JSON.stringify({ at: new Date().toISOString() })}\n`, { mode: 0o600, flag: 'wx' });

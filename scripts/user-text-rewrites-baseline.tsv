@@ -32,7 +32,6 @@ src/core/bootstrap/instructions-block.ts	text_rewrite	2	to move: step 4 (another
 src/core/bootstrap/repo.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/core/brain-repo-durability.ts	text_rewrite	6	to move: step 4 (git's exclude file and hooks); the helper script and the credential store are gbrain's own
 src/core/config.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
-src/core/connectors/api-source.ts	page_erase	1	to move: step 3 (a page whose item is gone at its source is kept when its owner added something)
 src/core/connectors/item-holds-store.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/core/context/hook-heartbeat.ts	text_rewrite	2	own state: gbrain writes this file and no one edits it
 src/core/context/resolve-ipc.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
@@ -47,11 +46,8 @@ src/core/facts/forget.ts	text_rewrite	3	to move: step 5 (facts, takes and timeli
 src/core/facts/proposal-supersede.ts	text_rewrite	3	to move: step 5 (facts, takes and timeline lines in notes)
 src/core/facts/unfenced-facts.ts	text_rewrite	3	to move: step 5 (facts, takes and timeline lines in notes)
 src/core/git/commit-guard.ts	text_rewrite	3	to move: step 4 (another tool's settings, skills, hooks or instruction file)
-src/core/github-source.ts	page_erase	2	to move: step 3 (a page whose item is gone at its source is kept when its owner added something)
 src/core/github-source.ts	text_rewrite	1	to move: step 7 (note files the connectors write)
 src/core/google-socket/ledger.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
-src/core/google/google-source.ts	page_erase	1	to move: step 3b (items deleted at Google are hidden instead)
-src/core/google/sweep-shared.ts	page_erase	1	to move: step 3b (items deleted at Google are hidden instead)
 src/core/google/sweep-shared.ts	text_rewrite	1	to move: step 7 (note files the connectors write)
 src/core/harness/install.ts	text_rewrite	9	to move: step 4 (the connection's settings file); the receipt is gbrain's own
 src/core/notifier/resident.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
