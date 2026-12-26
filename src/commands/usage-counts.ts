@@ -9,9 +9,10 @@ import { isInteractive, promptLineStderr } from '../core/interaction.ts';
 import { setTier, turnOnForNewInstall } from '../core/telemetry/client.ts';
 import { newInstall, type NewInstall } from '../core/telemetry/new-install.ts';
 
-const COUNTED = '  Sent, at most every 6 hours: whether setup, upgrades and checkups worked, which gbrain\n'
-  + '    commands and tools ran and how often, error codes, which agent you connected,\n'
-  + '    roughly how many pages you have, your gbrain version and your kind of system.\n'
+const COUNTED = '  Sent, at most every 6 hours: whether setup, upgrades and checkups worked and how long\n'
+  + '    setup took, which gbrain commands and tools ran and how often, error codes, which agent\n'
+  + '    you connected, roughly how many pages you have, your gbrain version and how it is\n'
+  + '    installed, and your kind of system.\n'
   + '  Never sent: your pages, searches, file or folder names, or the text of errors.\n';
 
 export const USAGE_NOTICE = "gbrain counts how it's used, without your name or any ID, so we can fix what breaks.\n"
@@ -31,16 +32,16 @@ const AGENT_LINE = {
 
 export interface UsageCounts { state: 'on' | 'off_until_yes'; text: string; agent: string }
 
-let emptyDatabase = false;
+let emptyDatabase: boolean | undefined;
 let decided: NewInstall | undefined;
 
-/** Init's two engines report here, before they create a table. */
+/** Init's two engines report here, before they create a table. One database that was not empty settles it for the run. */
 export function noteDatabaseWasEmpty(empty: boolean): void {
-  emptyDatabase = empty;
+  emptyDatabase = empty && emptyDatabase !== false;
   decided = undefined;
 }
 
-export const usageCountsState = (): NewInstall => (decided ??= newInstall({ emptyDatabase }));
+export const usageCountsState = (): NewInstall => (decided ??= newInstall({ emptyDatabase: emptyDatabase === true }));
 
 export function usageCounts(state = usageCountsState()): UsageCounts | null {
   if (!state) return null;
@@ -60,6 +61,9 @@ export async function showUsageCounts(u: UsageCounts, write: (text: string) => v
   }
   write(`\n${u.text}\n${person ? '' : `\n${u.agent}\n`}`);
 }
+
+/** Set for the init that setup runs: setup shows the text, so setup saves the default. */
+export const SHOWN_BY_SETUP = 'GBRAIN_USAGE_COUNTS_SHOWN_BY_SETUP';
 
 /** After the notice went out: saves the default of a new install outside Europe. */
 export function saveUsageCounts(u: UsageCounts | null): void {

@@ -19,7 +19,8 @@ import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
-import { noteDatabaseWasEmpty, saveUsageCounts, showUsageCounts, usageCounts } from './usage-counts.ts';
+import { noteDatabaseWasEmpty, saveUsageCounts, SHOWN_BY_SETUP, showUsageCounts, usageCounts } from './usage-counts.ts';
+import { takeFirstRunNote } from '../core/telemetry/new-install.ts';
 import { keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
@@ -31,6 +32,7 @@ import type { McpSurface } from '../mcp/surface.ts';
 /** D2: `--json` writes exactly one document, after whichever branch ran (see init-json.ts). */
 export async function runInit(args: string[]) {
   const fresh = isFreshInitHome();
+  takeFirstRunNote();
   await runInitBranches(args);
   await (await import('./init-first-value.ts')).finishFirstRun(args.includes('--json'));
   const usage = usageCounts();
@@ -38,7 +40,7 @@ export async function runInit(args: string[]) {
   else if (usage) await showUsageCounts(usage);
   if (fresh && existsSync(configPath())) (await import('../core/funnel.ts')).recordFunnelEvent('clean_install');
   if (args.includes('--json')) await flushInitJsonResult();
-  saveUsageCounts(usage);
+  if (process.env[SHOWN_BY_SETUP] !== '1') saveUsageCounts(usage);
 }
 
 async function runInitBranches(args: string[]) {

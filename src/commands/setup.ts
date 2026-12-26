@@ -39,7 +39,7 @@ import { writeCliNotices } from '../core/interop-notices.ts';
 import { BOT_HARNESSES, renderedExposure, sharedTokenNotice, writeExposureNotice, type ExposureServes } from '../core/grants/shared-exposure.ts';
 import { claudeCodeChannelPlugins, exposureServesVia } from './shared-exposure-local.ts';
 import { setupFirstRunNotices } from './init-first-run.ts';
-import { showUsageCounts, type UsageCounts } from './usage-counts.ts';
+import { saveUsageCounts, SHOWN_BY_SETUP, showUsageCounts, type UsageCounts } from './usage-counts.ts';
 import { detectHarnessBinary, harnessFinishLines, harnessUnchangedLine, rewriteMissingHarnessNotices, type HarnessBinaryCheck } from './setup-harness-binary.ts';
 import { wakeshiftPublished } from '../core/wakeshift/config.ts';
 import { findOpenclawBin, installWakeshiftOpenclaw, networkHooksQuestion, openclawGatewayBind, wakeshiftOpenclawInstallArgv, WAKESHIFT_OPENCLAW_PACKAGE, WAKESHIFT_OPENCLAW_VERSION, type OpenclawRun } from './setup-openclaw-wakeshift.ts';
@@ -494,13 +494,14 @@ function describeConsent(c: SetupConsent, events: string[], out: Out, harness: S
 /** The value flags setup reads in --flag=value form too (EQUALS_READERS setup); the CLI entry refuses the = form of every other one. */
 const EQUALS_FLAGS = ['--members-file', '--members'] as const;
 
-/** What init's child said about usage counts, shown last; a setup that fails after creating the brain still shows it. */
+/** What init's child said about usage counts, shown last; a --json setup that failed before its document shows nothing and turns nothing on. */
 let usageCounts: UsageCounts | null = null;
 async function relayUsageCounts(json: boolean): Promise<void> {
   const u = usageCounts;
   usageCounts = null;
-  if (u && json) process.stderr.write(`\n${u.text}\n\n${u.agent}\n`);
-  else if (u) await showUsageCounts(u);
+  if (!u || json) return;
+  await showUsageCounts(u);
+  saveUsageCounts(u);
 }
 
 export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string | null; run?: OpenclawRun } } = {}): Promise<number> {
@@ -815,7 +816,7 @@ const teamOnOneServer = (flags: SetupFlags, cfg: GBrainConfig | null): boolean =
 /** Run the `gbrain init --json` child that creates a new keyless brain; returns setup's form of its first-run bundle. */
 function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId, harnessBinary?: HarnessBinaryCheck, skipAudience = false): Notice[] {
   say(out, `Creating the brain: ${initArgv.join(' ')}`);
-  const child = Bun.spawnSync(initArgv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: skipAudience ? { ...process.env, GBRAIN_SETUP_SKIP_AUDIENCE: '1' } : process.env });
+  const child = Bun.spawnSync(initArgv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, [SHOWN_BY_SETUP]: '1', ...(skipAudience ? { GBRAIN_SETUP_SKIP_AUDIENCE: '1' } : {}) } });
   const initOut = child.stdout?.toString() ?? '';
   const initErr = child.stderr?.toString() ?? '';
   if (child.exitCode !== 0) {
@@ -1550,6 +1551,7 @@ async function finish(out: Out, doc: {
       capability: capabilityRows(harness)[0], capability_table_version: SETUP_CAPABILITY_TABLE_VERSION,
       notes: doc.notes, notices: notices.map((n) => renderNotice(n, cliRenderContext())), ...(usageCounts ? { usage_counts: usageCounts } : {}),
     }, null, 2)}\n`, (t) => process.stdout.write(t));
+    saveUsageCounts(usageCounts);
     usageCounts = null;
     return code;
   }

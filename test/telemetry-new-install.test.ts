@@ -62,7 +62,7 @@ describe('a new install', () => {
 
     writeFileSync(telemetry(home), JSON.stringify({ ...settings(home), first_send_after: new Date(Date.now() - 1000).toISOString() }));
     expect((await cli(home, ['telemetry', 'sync', '--force'], { DO_NOT_TRACK: '1' })).stdout).toContain('off');
-    expect((await cli(home, ['telemetry', 'sync', '--force'], { CI: 'true' })).stdout).toContain('off');
+    expect((await cli(home, ['telemetry', 'sync', '--force'], { JENKINS_URL: 'http://ci' })).stdout).toContain('off');
     expect(posts.length).toBe(before);
 
     const shown = JSON.parse((await cli(home, ['telemetry', 'show', '--json'])).stdout);
@@ -71,6 +71,9 @@ describe('a new install', () => {
     expect(sent.length).toBeGreaterThan(0);
     const wire = sent.map(p => p.body).join('\n');
     expect(wire).not.toContain('installation_id');
+    const rows = sent.flatMap(p => JSON.parse(p.body) as Array<Record<string, unknown>>);
+    expect(rows).toEqual(shown.next_send);
+    expect(rows.map(r => Object.keys(r).sort())).toEqual([['arch', 'bun_version', 'deployment', 'duration_s', 'embedding', 'event_type', 'gbrain_version', 'install_method', 'os', 'outcome', 'source', 'step', 'tier', 'v', ...('ts' in rows[0]! ? ['ts'] : [])].sort()]);
     expect(wire).not.toContain(home);
     expect(JSON.stringify(shown)).not.toContain(home);
 
@@ -168,6 +171,7 @@ describe('nobody from before', () => {
     ['a remote brain in Claude Code', h => put(join(h, '.claude.json'), JSON.stringify({ projects: { '/x': { mcpServers: { gbrain: { url: 'https://brain.example.com/mcp' } } } } }))],
     ['a brain in Codex', h => put(join(h, '.codex', 'config.toml'), '[mcp_servers.gbrain]\ncommand = "gbrain"\n')],
     ['a brain in Cursor', h => put(join(h, '.cursor', 'mcp.json'), '{"mcpServers":{"gbrain":{}}}')],
+    ['a brain in an OpenClaw profile', h => put(join(h, '.openclaw-work', 'openclaw.json'), '{"mcp":{"gbrain":{}}}')],
     ['a gbrain service', h => put(join(h, '.config', 'systemd', 'user', 'gbrain-serve.service'), '')],
     ['a connection receipt', h => put(join(h, '.gbrain-connection-claude-code-gbrain.json'), '{}')],
     ['settings that cannot be read', h => { mkdirSync(join(h, '.cursor', 'mcp.json'), { recursive: true }); }],
@@ -190,6 +194,31 @@ describe('nobody from before', () => {
     put(join(home, '.claude.json'), JSON.stringify({ projects: { '/code/gbrain': { history: ['gbrain'] } } }));
     expect(await noted(home)).toBe(true);
   }, 60_000);
+
+  test('only the first init can be new: joining a remote brain or falling back from Postgres settles it', async () => {
+    const remote = freshHome('mcp-only');
+    await cli(remote, ['init', '--mcp-only', '--issuer-url', 'http://127.0.0.1:1', '--mcp-url', 'http://127.0.0.1:1/mcp', '--oauth-client-id', 'x', '--oauth-client-secret', 'x']);
+    expect(existsSync(telemetry(remote, 'new-install.json'))).toBe(false);
+    await cli(remote, [...INIT, '--force']);
+    expect(settings(remote)?.tier ?? 'off').toBe('off');
+
+    const wired = freshHome('wired-later');
+    expect(await noted(wired)).toBe(true);
+    put(join(wired, '.codex', 'config.toml'), '[mcp_servers.gbrain]\nurl = "https://brain.example.com/mcp"\n');
+    expect((await cli(wired, INIT)).stdout).not.toContain(USAGE_NOTICE);
+    expect(settings(wired)?.tier ?? 'off').toBe('off');
+
+    const fallback = freshHome('fallback');
+    await cli(fallback, ['init', '--prefer-postgres', '--no-embedding']);
+    expect(settings(fallback)?.tier ?? 'off').toBe('off');
+  }, 300_000);
+
+  test('an init run by setup leaves the default to setup, which shows the notice', async () => {
+    const home = freshHome('by-setup');
+    const doc = JSON.parse((await cli(home, [...INIT, '--json'], { GBRAIN_USAGE_COUNTS_SHOWN_BY_SETUP: '1' })).stdout);
+    expect(doc.usage_counts.state).toBe('on');
+    expect(settings(home)).toBeNull();
+  }, 300_000);
 
   test('CI, DO_NOT_TRACK, GBRAIN_TELEMETRY=off and test runs are never new', async () => {
     for (const extra of [{ CI: 'true' }, { GITHUB_ACTIONS: 'true' }, { DO_NOT_TRACK: '1' }, { GBRAIN_TELEMETRY: 'off' }, { NODE_ENV: 'test' }]) {

@@ -8,17 +8,19 @@
  * is written (`noteFirstRun`) and leaves telemetry/new-install.json. Init
  * reads that note back once it has created a brain in an empty database, so a
  * dry run or setup's own files in between do not look like an earlier install.
+ * The next init takes the note away whatever it does, so only the first one can
+ * be new, and it looks again for everything outside ~/.gbrain.
  * A folder that was there without the note is an earlier install.
  *
  * `rememberInstall` leaves one empty file outside ~/.gbrain, so an install
  * whose folder was deleted, with or without an "off" in it, is not new again.
  */
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { configDir, configPath } from '../config.ts';
 import { spawnSync } from '../spawn.ts';
-import { awaitingAnswer, telemetryDir } from './client.ts';
+import { awaitingAnswer, inCi, telemetryDir } from './client.ts';
 import { telemetryEndpoint } from './endpoint.ts';
 import { asksLikeEurope, systemTimeZone } from './europe.ts';
 
@@ -33,8 +35,6 @@ const NOTE_TTL_MS = 24 * 3_600_000;
 type Env = Record<string, string | undefined>;
 
 const isSet = (v: string | undefined) => !!v && !/^(0|false|no|off)$/i.test(v.trim());
-const CI_VARS = ['CI', 'CONTINUOUS_INTEGRATION', 'GITHUB_ACTIONS', 'GITLAB_CI', 'BUILDKITE', 'JENKINS_URL', 'TEAMCITY_VERSION', 'TF_BUILD'];
-export const inCi = (env: Env = process.env): boolean => CI_VARS.some(k => isSet(env[k]));
 
 /** A test run: never new, unless it blocks the live address and sends to its own stand-in. */
 export function inTestRun(env: Env = process.env): boolean {
@@ -60,15 +60,20 @@ function connectionFiles(env: Env, home: string): string[] {
   const claude = env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude');
   const codex = env.CODEX_HOME?.trim() || join(home, '.codex');
   const config = env.XDG_CONFIG_HOME?.trim() || join(home, '.config');
+  const at = (p: string) => (/^~(?=\/|$)/.test(p) ? join(home, p.slice(1)) : p);
   return [
     ...['settings.json', 'settings.local.json', 'CLAUDE.md', '.claude.json', 'plugins/installed_plugins.json'].map(f => join(claude, f)),
     join(home, '.claude.json'),
     ...['config.toml', 'hooks.json', 'AGENTS.md'].map(f => join(codex, f)),
     join(home, '.cursor', 'mcp.json'),
-    ...['opencode.json', 'opencode.jsonc', 'AGENTS.md'].map(f => join(config, 'opencode', f)),
+    ...['opencode.json', 'opencode.jsonc', 'AGENTS.md'].flatMap(f => [join(config, 'opencode', f), ...(env.OPENCODE_CONFIG_DIR?.trim() ? [join(env.OPENCODE_CONFIG_DIR.trim(), f)] : [])]),
+    ...(env.OPENCODE_CONFIG?.trim() ? [env.OPENCODE_CONFIG.trim()] : []),
     join(env.HERMES_HOME?.trim() || join(home, '.hermes'), 'config.yaml'),
-    join(home, '.openclaw', 'openclaw.json'),
-    join(home, '.gemini', 'settings.json'),
+    ...(env.OPENCLAW_CONFIG_PATH?.trim() ? [at(env.OPENCLAW_CONFIG_PATH.trim())] : []),
+    ...(env.OPENCLAW_STATE_DIR?.trim() ? [join(at(env.OPENCLAW_STATE_DIR.trim()), 'openclaw.json')] : []),
+    ...[home, ...(env.OPENCLAW_HOME?.trim() ? [at(env.OPENCLAW_HOME.trim())] : [])].flatMap(dir => entries(dir).filter(f => f.startsWith('.openclaw')).map(f => join(dir, f, 'openclaw.json'))),
+    join(env.GEMINI_CONFIG_DIR?.trim() || join(env.GEMINI_CLI_HOME?.trim() || home, '.gemini'), 'settings.json'),
+    ...['.mcp.json', '.claude/settings.json', '.claude/settings.local.json', '.cursor/mcp.json', 'opencode.json', 'opencode.jsonc', '.codex/config.toml', '.gemini/settings.json'].map(f => join(process.cwd(), f)),
     join(home, '.codeium', 'windsurf', 'mcp_config.json'),
     join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json'),
     join(config, 'Claude', 'claude_desktop_config.json'),
@@ -91,18 +96,21 @@ function namesGbrain(path: string): boolean {
   return text.split('\n').some(line => /gbrain/i.test(line) && !/^\s*\[projects\./.test(line));
 }
 
-function hasEntry(dir: string, name: RegExp): boolean {
-  try { return readdirSync(dir).some(f => name.test(f)); } catch (e) { return (e as NodeJS.ErrnoException)?.code !== 'ENOENT'; }
+/** Empty when the folder is not there; one that cannot be listed throws, and its callers read that as not new. */
+function entries(dir: string): string[] {
+  try { return readdirSync(dir); } catch (e) { if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return []; throw e; }
 }
 
-/** Anything an earlier gbrain could have left for this user, a database this shell names, or a check that failed. */
-export function hasEarlierState(env: Env = process.env, home = homedir()): boolean {
+/** Anything outside ~/.gbrain an earlier gbrain could have left for this user, a database this shell names, or a check that failed. */
+function hasStateElsewhere(env: Env = process.env, home = homedir()): boolean {
   if (env.GBRAIN_DATABASE_URL?.trim() || env.DATABASE_URL?.trim()) return true;
-  return [configDir(), join(home, '.gbrain'), seenPath(env, home), seenPath({}, home)].some(mayExist)
+  return [seenPath(env, home), seenPath({}, home)].some(mayExist)
     || [...connectionFiles(env, home), ...connectionFiles({}, home)].some(namesGbrain)
-    || SERVICE_DIRS(home).some(dir => hasEntry(dir, /gbrain/i))
-    || hasEntry(home, /^\.gbrain/i);
+    || SERVICE_DIRS(home).some(dir => entries(dir).some(f => /gbrain/i.test(f)))
+    || entries(home).some(f => /^\.gbrain./i.test(f));
 }
+export const hasEarlierState = (env: Env = process.env, home = homedir()): boolean =>
+  [configDir(), join(home, '.gbrain')].some(mayExist) || hasStateElsewhere(env, home);
 
 export interface MachineProbe { platform: string; env: Env; read(path: string): string | null; exists(path: string): boolean; macInVm(): boolean | null }
 const realProbe = (): MachineProbe => ({
@@ -151,6 +159,17 @@ function noted(now: number): boolean {
   } catch { return false; } // silent-read-ok: no readable note means not new
 }
 
+let firstInit = false;
+/** Called once as an init starts: takes the note, so a later init is never new, and looks again outside ~/.gbrain. Never throws. */
+export function takeFirstRunNote(): void {
+  firstInit = false;
+  try {
+    const isNoted = noted(Date.now());
+    rmSync(notePath(), { force: true });
+    firstInit = isNoted && !existsSync(configPath()) && !hasStateElsewhere();
+  } catch { /* silent-read-ok: a note that cannot be taken means not new */ }
+}
+
 /** Leaves the empty file that marks this user as having had gbrain, once a brain or an answer exists. Never throws. */
 export function rememberInstall(): void {
   try {
@@ -165,15 +184,12 @@ export function rememberInstall(): void {
 /** `on`: new, outside Europe, on somebody's own computer. `ask`: new, but nothing is sent without a yes. Null: not new, today's setting stays. */
 export type NewInstall = 'on' | 'ask' | null;
 
-export interface NewInstallFacts { emptyDatabase: boolean; now?: number; zone?: string | undefined }
-
 /** Decided by init after it created a brain; `emptyDatabase` says the database held no gbrain table before. */
-export function newInstall(facts: NewInstallFacts): NewInstall {
+export function newInstall(facts: { emptyDatabase: boolean }): NewInstall {
   if (!switchedOn() || !facts.emptyDatabase) return null;
   if (inCi() || inTestRun() || process.env.GBRAIN_INIT_SKIP_FIRST_RUN === '1' || !awaitingAnswer() || !telemetryEndpoint()) return null;
-  if (existsSync(join(telemetryDir(), 'settings.json')) || !noted(facts.now ?? Date.now())) return null;
-  const zone = 'zone' in facts ? facts.zone : systemTimeZone();
-  if (asksLikeEurope(zone)) return 'ask';
+  if (existsSync(join(telemetryDir(), 'settings.json')) || !firstInit) return null;
+  if (asksLikeEurope(systemTimeZone())) return 'ask';
   const testMachine = process.env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' && process.env.GBRAIN_TEST_PERSONAL_COMPUTER === '1';
   return testMachine || isPersonalComputer() ? 'on' : 'ask';
 }
