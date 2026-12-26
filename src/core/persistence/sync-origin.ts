@@ -115,7 +115,8 @@ export async function assertSyncPageOrigin(engine: BrainEngine, sourceId: string
   const pages = rows.filter(page => legacy === null || key(page.source_path) !== key(legacy) || sameSyncOrigin(page.source_path, origin, context, page.slug));
   const { winner, ambiguous } = selectOriginClaimant(pages);
   if (ambiguous || requireOrigin && pageId !== null && !winner ||
-      winner && (winner.id !== pageId || !sameSyncOrigin(winner.source_path, origin, context, winner.slug))) {
+      // The expected page at a spelling the platform's lookup folds to this origin (a Windows case-only rename) is the same file.
+      winner && (winner.id !== pageId || !sameSyncOrigin(winner.source_path, origin, context, winner.slug) && key(winner.source_path) !== key(origin))) {
     throw opError('page_identity_changed', 'The imported origin no longer identifies exactly the accepted page.',
       `${JSON.stringify(sourcePath)} in source ${sourceId} now maps to a different page or to several pages, so this import was refused. `
       + (ambiguous === 'several_live' ? sharedOriginExit(sourceId, pages.filter(page => page.deleted_at == null).map(page => page.slug)) + ' Then sync again.'
