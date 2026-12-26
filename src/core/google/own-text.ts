@@ -68,7 +68,8 @@ function addedFields(page: Rendered, known: Rendered[]): string {
 async function lastRender(engine: BrainEngine, page: Page): Promise<{ sure: boolean; text: Rendered } | 'page' | null> {
   const sameMessages = ['message_ids', 'message_id', 'message_count'].map(key => `v.frontmatter->'${key}' IS NOT DISTINCT FROM p.frontmatter->'${key}'`).join(' AND ');
   const [row] = await engine.executeRaw<{ rendered: boolean; no_origin: boolean; id: number | null; sure: boolean; compiled_truth: string | null; title: string | null; frontmatter: unknown; segmented: boolean; body_generation: number | string | null }>(
-    `SELECT ${connectorTextSql('p')} AS rendered,
+    `SELECT ${connectorTextSql('p')} OR ${connectorOriginSql('p')} AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM page_versions WHERE page_id = p.id ORDER BY id DESC LIMIT 1) h
+          WHERE h.compiled_truth = p.compiled_truth AND NOT ${connectorOriginSql('h')}) AS rendered,
         p.write_origin IS NULL AND p.version_history_gap_at IS NULL AS no_origin, v.id, ${connectorOriginSql('v')} AS sure, v.compiled_truth, v.title, v.frontmatter, v.body_storage = 'segmented' AS segmented, v.body_generation
       FROM pages p LEFT JOIN page_versions v ON v.page_id = p.id AND (${connectorOriginSql('v')} OR p.version_history_gap_at IS NULL AND ${sameMessages})
       WHERE p.id = $1 ORDER BY ${connectorOriginSql('v')} DESC, CASE WHEN ${connectorOriginSql('v')} THEN -v.id ELSE v.id END LIMIT 1`, [page.id]);
@@ -96,12 +97,12 @@ async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered): Pro
 /**
  * `body`, the text `render` is about to give the page at `slug`, with what somebody wrote on the page stored there. An item
  * that gets a new address, as an event does with its day or title and a contact with its name, takes the text along from
- * the page it leaves, which is deleted next.
+ * the page it leaves, which is deleted next. An item that comes back takes it from its hidden page.
  */
 export async function carryOwnText(engine: BrainEngine, sourceId: string, slug: string, stored: Page | null | undefined, render: Rendered, body: string): Promise<string> {
-  const pages = stored ? [stored] : [];
-  if (!stored) for (const left of await pagesLeftFor(engine, sourceId, render.frontmatter, slug)) {
-    const page = await engine.getPage(left, { sourceId });
+  const pages = stored && !stored.deleted_at ? [stored] : [];
+  if (!pages.length) for (const left of await pagesLeftFor(engine, sourceId, render.frontmatter, slug)) {
+    const page = await engine.getPage(left, { sourceId, includeDeleted: true });
     if (page) pages.push(page);
   }
   const own: string[] = [];

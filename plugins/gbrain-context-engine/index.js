@@ -6162,7 +6162,7 @@ function withdrawalCoversRowSplitSql(w, f) {
     subjectReachesUnbacked: `(NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`
   };
 }
-var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
+var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, claimChunkKeySql = (text) => `(CASE WHEN strpos(${text},'|')>0 AND ${text} ~ '\\|[^\\n]*\\|' THEN '' ELSE ${claimKeySql(`left(pg_catalog.lower(${text}),150)`)} END COLLATE "C")`, claimKeySql = (norm) => `left(regexp_replace(${norm},'[^[:alnum:]]+|·','','g'),32)`, holdsFactsFenceSql = (page) => `(strpos(${page}compiled_truth,'gbrain:facts:')>0 OR strpos(${page}timeline,'gbrain:facts:')>0)`, WITHDRAWAL_DISCOVERY_INDEXES, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
 var init_withdrawal_schema = __esm(() => {
   init_derived_state_maintainers();
   NORMALIZE_CLAIM_SQL = `pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '${FINGERPRINT_PUNCTUATION.replace(/'/g, "''")}', '${" ".repeat([...FINGERPRINT_PUNCTUATION].length)}'), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|$)', ' ', 'g'), ' +', ' ', 'g'), ' ')`;
@@ -6210,6 +6210,10 @@ var init_withdrawal_schema = __esm(() => {
     `DROP TRIGGER IF EXISTS facts_preserve_withdrawal ON facts`,
     `CREATE TRIGGER facts_preserve_withdrawal BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON facts
     FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`
+  ];
+  WITHDRAWAL_DISCOVERY_INDEXES = [
+    { name: "idx_content_chunks_claim_key", table: "content_chunks", sql: `CREATE INDEX IF NOT EXISTS idx_content_chunks_claim_key ON content_chunks ((${claimChunkKeySql("chunk_text")}), id)` },
+    { name: "idx_pages_facts_fence", table: "pages", sql: `CREATE INDEX IF NOT EXISTS idx_pages_facts_fence ON pages (source_id, id) WHERE ${holdsFactsFenceSql("")}` }
   ];
   FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(`;
 `) + `;
@@ -12164,7 +12168,7 @@ var init_withdrawal_overlay = __esm(() => {
   init_fence_shared();
   init_contract();
   init_withdrawal_schema();
-  WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 1e4, batch: 128, matchRows: 16384, matchBytes: 8 * 1024 * 1024 };
+  WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 1e4, batch: 128, smallSourceChunks: 20000, matchRows: 16384, matchBytes: 8 * 1024 * 1024 };
   READER = { reader: true };
 });
 

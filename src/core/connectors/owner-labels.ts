@@ -10,7 +10,6 @@ import { normalizeReaders } from '../access/principals.ts';
 import type { BrainEngine } from '../engine.ts';
 import { personSlugFromContact } from '../google/google-render.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { noncanonicalPrivateRequest } from '../persistence/visibility-request.ts';
 import { PRIVACY_ALIASES } from '../search/private-visibility.ts';
@@ -123,7 +122,7 @@ async function itemKeys(engine: BrainEngine, sourceId: string, render: Frontmatt
 }
 
 /** A stored page and who made it: `text`, it is as a connector wrote it; `outside`, it was made over a connection; `local`, this machine wrote it last. */
-type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; text: boolean; outside: boolean; local: boolean };
+type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; hidden_at: number | null; text: boolean; outside: boolean; local: boolean };
 
 const lastPart = (slug: string) => slug.slice(slug.lastIndexOf('/') + 1);
 /** Connectors end the name of a page with a hash of its item's id where the rest of the name can change. */
@@ -155,7 +154,7 @@ export function isPageOfItem(page: { slug: string; type: string; title: string; 
 async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string) {
   const ids = await itemKeys(engine, sourceId, render);
   const found = await engine.executeRaw<StoredPage>(
-    `SELECT slug, type, title, frontmatter, deleted_at IS NULL AS live, ${connectorTextSql('pages')} AS text, COALESCE(ingested_via NOT IN ('put_page', 'capture-cli'), false) AS outside,
+    `SELECT slug, type, title, frontmatter, deleted_at IS NULL AS live, EXTRACT(EPOCH FROM deleted_at)::float8 AS hidden_at, ${connectorTextSql('pages')} AS text, COALESCE(ingested_via NOT IN ('put_page', 'capture-cli'), false) AS outside,
       COALESCE(revision_principal_kind = 'local_cli', true) AS local FROM pages WHERE source_id=$1 AND (slug=$2${ids.map((_, i) => ` OR frontmatter @> $${i + 3}::text::jsonb`).join('')}) ORDER BY slug=$2 DESC, slug`,
     [sourceId, slug, ...ids]);
   // The Gmail sweep removes every email page that names the thread, so what each of them says counts.
@@ -174,10 +173,12 @@ async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontm
   return { pages, sure, known };
 }
 
-/** The live pages at other addresses that a render at `slug` replaces. */
+/** The pages a render at `slug` takes over from while no live page is there: those the item leaves at other addresses, or for an item that comes back the one that was hidden last. */
 export const pagesLeftFor = async (engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string): Promise<string[]> => {
   const { pages, known } = await pagesOfItem(engine, sourceId, render, slug);
-  return pages.filter(page => page.live && page.slug !== slug && known(page)).map(page => page.slug);
+  const items = pages.filter(known);
+  const live = items.filter(page => page.live);
+  return (live.length ? live : items.sort((a, b) => b.hidden_at! - a.hidden_at!).slice(0, 1)).map(page => page.slug);
 };
 
 /**
@@ -208,18 +209,4 @@ export async function withStoredLabels(engine: BrainEngine, sourceId: string, ma
   };
   const labels = strictest(pages.map(page => ({ labels: taken(page), readers: rules.filter(rule => left(page, rule.prefix)).map(rule => rule.readable_by) })));
   return setLabels(markdown, frontmatter => keptLabels(frontmatter, labels));
-}
-
-/**
- * Before a connector removes pages the provider no longer has: those with labels of their owner's, or under an access
- * rule, are only marked as deleted until the purge, so an item that comes back, also under another name, gets them again.
- * Answers the pages left to remove.
- */
-export async function setAsideLabelledPages(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<string[]> {
-  const rows = await engine.executeRaw<{ slug: string; frontmatter: unknown }>('SELECT slug, frontmatter FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])', [sourceId, slugs]);
-  const [state] = await engine.executeRaw<{ unreadable: boolean }>('SELECT gbrain_access_state_unreadable() AS unreadable');
-  const rules = [...await appliedRules(engine, sourceId), ...await coverageRows(engine, sourceId)];
-  const labelled = rows.filter(row => state?.unreadable || rules.some(rule => rule.prefix === '' || ruleCovers(row.slug, rule.prefix)) || Object.keys(ownLabels(row.frontmatter)).length).map(row => row.slug);
-  if (labelled.length) await maintenanceTransaction(engine, tx => tx.softDeletePages(labelled, { sourceId }));
-  return slugs.filter(slug => !labelled.includes(slug));
 }

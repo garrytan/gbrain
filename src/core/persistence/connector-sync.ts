@@ -51,7 +51,7 @@ import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/conce
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { readJournalLimits } from './limits.ts';
-import { withCoordinatedWrite } from './context.ts';
+import { withCoordinatedWrite, withTrustKeep } from './context.ts';
 import { maintenanceAttribution, suppliedTrustMarkerView } from './attribution.ts';
 import { readConnectorV2Cutoff } from './connector-checkpoint-migration.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
@@ -1383,7 +1383,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await tx.softDeletePage(row.slug, { sourceId: row.source_id });
+        await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, { sourceId: row.source_id }));
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };

@@ -15,14 +15,14 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { fileWithoutPage, planPageFileRemovals, replaceableFileWithoutPage } from '../connectors/page-file-removal.ts';
-import { carryStoredFences, withStoredFactsFence } from '../connectors/fence-carry.ts';
+import { carryStoredFences, storedConnectorPage, withStoredFactsFence } from '../connectors/fence-carry.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
 import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
-import { keepDeletedPages } from '../persistence/sync-delete-tombstones.ts';
+import { hideGonePages } from '../persistence/sync-delete-tombstones.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { carryOwnText, markRendered } from './own-text.ts';
@@ -36,7 +36,7 @@ import { parsePrivateSenders, type PrivateSenders } from './ingest-tiers.ts';
 import { CredentialError } from '../creds/errors.ts';
 import { jsonbSafeJson, truncateUtf8 } from '../text-safe.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
-import { setAsideLabelledPages, withStoredLabels } from '../connectors/owner-labels.ts';
+import { withStoredLabels } from '../connectors/owner-labels.ts';
 
 export function googleStateFile(dir: string): string {
   return join(dir, '.google-source.json');
@@ -288,7 +288,7 @@ export async function importRendered(
   assertContained(deps.cfg.dir, filePath);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (existing) assertInlineBody(existing, 'Google connector materialization');
-  markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
+  markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing ?? await storedConnectorPage(deps.engine, deps.sourceId, slug, 'Google connector fence carry', true), markdown, 'Google connector fence carry');
   const parsed = parseMarkdown(markdown, relPath);
   const text = await carryOwnText(deps.engine, deps.sourceId, slug, existing, parsed, parsed.compiled_truth);
   const ownText = text !== parsed.compiled_truth;
@@ -365,7 +365,7 @@ export async function deletePageByRelPath(
     [{ relPath, slugs: rows.length ? rows.map((r) => r.slug) : [slugifyPath(relPath)] }]);
   if (rows.length > 0) {
     const slugs = rows.map((r) => r.slug);
-    if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(await setAsideLabelledPages(deps.engine, deps.sourceId, slugs), { sourceId: deps.sourceId });
+    await hideGonePages(deps.engine, deps.sourceId, slugs);
     summary.deleted += rows.length;
   }
   removeFile();

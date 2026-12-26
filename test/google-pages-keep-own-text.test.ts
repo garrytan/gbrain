@@ -30,8 +30,8 @@ const OWNER = 'owner@example.invalid';
 const HEADING = '## Notes added to this page';
 const NOTE = 'She prefers mornings.\n\n- Ask about the harbor trip\n- Door code 4512';
 
-/** One item of the provider: `say` changes its text, `move` gives its page another address, `shorten` takes a part of it away. */
-interface Item { services: string; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; shorten?(): void }
+/** One item of the provider: `say` changes its text, `move` gives its page another address, `shorten` takes a part of it away, `gone` deletes it or brings it back. */
+interface Item { services: string; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; gone(isGone: boolean): void; shorten?(): void }
 
 const items: Record<string, () => Item> = {
   gmail: () => {
@@ -44,6 +44,7 @@ const items: Record<string, () => Item> = {
     return { services: 'gmail', fetch: gmailFetch(fake) as never,
       say: text => { thread.messages.push({ ...thread.messages[0]!, id: `19bb0000000c1${String(thread.messages.length).padStart(3, '0')}`, ms: NOW - 48 * HOUR + edits * HOUR, body: text }); changed(); },
       move: () => { thread.messages[0]!.subject = 'Beta planning'; changed(); },
+      gone: isGone => { if (isGone) fake.threads.delete(id); else fake.threads.set(id, thread); changed(); },
       shorten: () => { thread.messages.splice(1, 1); changed(); } };
   },
   calendar: () => {
@@ -52,14 +53,16 @@ const items: Record<string, () => Item> = {
       start: { dateTime: new Date(NOW + 24 * HOUR).toISOString() }, end: { dateTime: new Date(NOW + 25 * HOUR).toISOString() } };
     return { services: 'calendar', fetch: async () => json({ items: [event], nextSyncToken: `next-${edits}` }),
       say: text => { Object.assign(event, { description: text, etag: String(++edits), updated: new Date(NOW + edits * HOUR).toISOString() }); },
-      move: () => { Object.assign(event, { summary: 'Gamma review', start: { dateTime: new Date(NOW + 72 * HOUR).toISOString() }, end: { dateTime: new Date(NOW + 73 * HOUR).toISOString() } }); } };
+      move: () => { Object.assign(event, { summary: 'Gamma review', start: { dateTime: new Date(NOW + 72 * HOUR).toISOString() }, end: { dateTime: new Date(NOW + 73 * HOUR).toISOString() } }); },
+      gone: isGone => { Object.assign(event, { status: isGone ? 'cancelled' : 'confirmed', etag: String(++edits), updated: new Date(NOW + edits * HOUR).toISOString() }); } };
   },
   contacts: () => {
     const contact: Record<string, unknown> = { resourceName: 'people/c1', names: [{ displayName: 'Bob Example' }], emailAddresses: [{ value: 'bob@example.invalid' }] };
     return { services: 'contacts', fetch: async url => {
       const path = new URL(url).pathname;
       return json(path.endsWith('/people/me/connections') ? { connections: [contact], nextSyncToken: 'next' } : { contactGroups: [] });
-    }, say: text => { contact.organizations = [{ name: text }]; }, move: () => { contact.names = [{ displayName: 'Bob Sample' }]; } };
+    }, say: text => { contact.organizations = [{ name: text }]; }, move: () => { contact.names = [{ displayName: 'Bob Sample' }]; },
+    gone: isGone => { contact.metadata = { deleted: isGone }; } };
   },
 };
 
@@ -105,12 +108,19 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       expect(more).toEqual([]);
       return { ...stored, provided: text!, notes: notes ?? null };
     };
-    const sync = (change?: () => void) => quietly(async () => {
+    const run = (change?: () => void, full = false) => quietly(async () => {
       change?.();
-      await runGoogleSync(engine, id, parseGoogleSourceConfig(config, dir), { ...options, sourceId: id } as never, withGoogleAccount(item.fetch as never, OWNER));
+      await runGoogleSync(engine, id, parseGoogleSourceConfig(config, dir), { ...options, sourceId: id, ...(full ? { full } : {}) } as never, withGoogleAccount(item.fetch as never, OWNER));
       if (managed) await settleConnectorWrites(engine, id);
-      return page();
     });
+    const sync = async (change?: () => void) => { await run(change); return page(); };
+    /** The item is deleted. Without managed writes its file, which a page write changed, stays for the user to move away. */
+    const remove = async () => {
+      const { slug } = await page();
+      await run(() => item.gone(true), true);
+      expect(await engine.executeRaw('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id])).toEqual([]);
+      if (!managed) rmSync(join(dir, `${slug}.md`), { force: true });
+    };
     const agent = async () => {
       const minted = await mintLegacyToken(engine, { name: `agent-example-${++n}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [id] });
       const oauth = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
@@ -131,7 +141,7 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       await call('put_page', { slug, expected_revision: read.revision, content: change(read.content) });
       if (managed) await settleConnectorWrites(engine, id);
     });
-    return { id, dir, page, sync, write, file: async () => { const path = join(dir, `${(await page()).slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; } };
+    return { id, dir, page, sync, remove, write, file: async () => { const path = join(dir, `${(await page()).slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; } };
   }
   const append = (text: string) => (content: string) => `${content.trimEnd()}\n\n${text}\n`;
 
@@ -178,6 +188,37 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
         expect((await s.sync(() => item.say('zebracorn four'))).notes).toContain(NOTE);
       }, 60_000);
     }
+
+    for (const [when, change, moves] of [['', false, false], [', after another change', true, false], [', with another address', true, true]] as const) {
+      test(`a note is on the page again when its item was deleted and comes back${when}, and the page stays private`, async () => {
+        const item = make();
+        const s = await start(item, managed);
+        await s.sync(() => item.say('zebracorn one'));
+        await s.write(true, append(NOTE));
+        await s.write(false, content => content.replace('---\n', '---\nvisibility: private\n'));
+        if (change) await s.sync(() => item.say('zebracorn two'));
+        for (const text of ['zebracorn three', 'zebracorn four']) {
+          await s.remove();
+          const back = await s.sync(() => { item.gone(false); item.say(text); if (moves) item.move(); });
+          expect(back.provided).toContain(text);
+          expect(back.notes!.replace(/<!---.*?-->/g, '').trim()).toBe(NOTE);
+          expect(back.frontmatter.visibility).toBe('private');
+        }
+        expect((await s.sync(() => item.say('zebracorn five'))).notes!.replace(/<!---.*?-->/g, '').trim()).toBe(NOTE);
+      }, 60_000);
+    }
+
+    test('a page that was hidden before the update, when hiding it counted as the last writer, brings its note back too', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      await s.sync(() => item.say('zebracorn one'));
+      await s.write(false, append(NOTE));
+      const { slug } = await s.page();
+      await maintenanceTransaction(engine, tx => tx.createVersion(slug, { sourceId: s.id }));
+      await s.remove();
+      await maintenanceTransaction(engine, tx => tx.executeRaw(`UPDATE pages SET write_origin='{"channel":"connector:google"}'::jsonb WHERE source_id=$1`, [s.id]));
+      expect((await s.sync(() => { item.gone(false); item.say('zebracorn two'); })).notes!.replace(/<!---.*?-->/g, '').trim()).toBe(NOTE);
+    }, 60_000);
 
     test('a page nobody wrote on gets no notes, and its fields and line edits are kept when somebody did', async () => {
       const item = make();
