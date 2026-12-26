@@ -13,7 +13,8 @@
 import type { BrainEngine } from '../engine.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql, extractedFromPageSql } from '../facts/gone-page-facts.ts';
-import { privacyPartSql } from '../search/private-visibility.ts';
+import { factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
+import { privacyPartSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { resealPageOriginals } from '../secret-store/store.ts';
 import { claimContextFacts, closeDoubtfulFacts } from './context-facts.ts';
 import { LIMITED_SQL } from './kept-pages.ts';
@@ -33,8 +34,9 @@ function bind(sql: string, keys: MoveKeys): [string, unknown[]] {
   return [text, params];
 }
 
-/** GBrain read the fact out of a page other than this one, and it is filed on none. */
-const fromAnotherPageSql = (f: string) => `(${f}.source IN (${PAGE_EXTRACTION_SOURCE_LIST.map(source => `'${source}'`).join(', ')}) AND COALESCE(${contextHeadSql(f)}, '') NOT IN ('', :slug))`;
+/** GBrain read the fact out of a page other than this one, and it is filed on none. A name some lanes record counts only while a page has it: it can be a session's. */
+const fromAnotherPageSql = (f: string) => `((${f}.source IN (${PAGE_EXTRACTION_SOURCE_LIST.map(source => `'${source}'`).join(', ')}) AND COALESCE(${contextHeadSql(f)}, '') NOT IN ('', :slug))
+  OR EXISTS (SELECT 1 FROM pages o WHERE o.source_id = ${f}.source_id AND o.slug = ${factProvenanceSlugSql(f)} AND o.slug <> :slug))`;
 /**
  * A fact that lives on the page: written in its facts table, read out of its text, or saved about it with no page of its
  * own. A page that is opened on purpose doesn't take the last kind: opening a page says nothing about what the private
@@ -45,6 +47,10 @@ const ownFactSql = (f: string, opens: boolean, source = ':from') => `(${f}.sourc
 const aboutSql = (f: string) => `${f}.source_id = :from AND (${f}.entity_slug = :slug OR (:slug IN (${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${f}.entity_slug`).join(', ')}) AND strpos(${f}.entity_slug, '/') = 0))`;
 /** What another page, or the private source itself, holds about this page: it stays. */
 const foreignFactSql = (f: string, opens: boolean) => `(${aboutSql(f)} AND NOT COALESCE(${ownFactSql(f, opens)}, false))`;
+/** A fact made from the page, under its name or one it had before, wherever it is filed. */
+const madeFromSql = (f: string) => `(${f}.source_id = :from AND (${factProvenanceSlugSql(f)} IN (SELECT :slug UNION SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = :from AND a.canonical_slug = :slug
+    UNION SELECT h.old_slug FROM slug_rename_history h WHERE h.source_id = :from AND h.new_slug = :slug)
+  OR ${f}.id::text IN (SELECT d.derived_id FROM derivation_inputs d WHERE d.derived_table = 'facts' AND d.input_table = 'pages' AND d.input_id IN (:page_id::text, :from || ':' || :slug))))`;
 const GENERATION_KEYS = "ARRAY['source_slug:' || :slug, 'depth:' || :slug, 'page:' || :slug || ':conversation']";
 
 const bySlug = (table: string, column = 'slug', free = '') => `UPDATE ${table} t SET source_id = :to WHERE t.source_id = :from AND t.${column} = :slug${free}`;
@@ -156,13 +162,14 @@ export async function rehomeRows(tx: BrainEngine, keys: MoveKeys): Promise<{ fac
   // Facts read out of the page under a name it had before take the present one and go along; where that can't be told, they stay and close.
   await claimContextFacts(tx, keys.from, [keys.slug]);
   await closeDoubtfulFacts(tx, [keys.page_id]);
-  // The target doesn't have the page such a fact is about, so if that one is hidden the fact needs a mark of its own.
+  // The target doesn't have the other pages such a fact is about or was made from, so if one of them is hidden the fact needs a mark of its own.
+  const open = `EXISTS (SELECT 1 FROM pages p WHERE p.id = pp.id AND ${privatePagesFilterFragment('p')} AND NOT ${LIMITED_SQL})`;
   await run(`UPDATE facts t SET visibility = 'private' WHERE ${ownFactSql('t', keys.opens)} AND t.source_markdown_slug IS NULL AND t.visibility = 'world'
-    AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = :from AND p.id <> :page_id AND (NOT ${privacyPartSql('p')} OR ${LIMITED_SQL})
-      AND (p.slug = t.entity_slug OR (strpos(t.entity_slug, '/') = 0 AND p.slug IN (${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || t.entity_slug`).join(', ')}))))`);
-  // A fact is hidden while the page it is about is private in the fact's own source. With the page gone, only its own mark hides it.
+    AND (NOT ${factProvenancePagesAllowedSql('t', `pp.id = :page_id OR ${open}`)} OR EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = :from AND pp.id <> :page_id AND NOT ${open}
+      AND (pp.slug = t.entity_slug OR (strpos(t.entity_slug, '/') = 0 AND pp.slug IN (${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || t.entity_slug`).join(', ')})))))`);
+  // A fact is hidden while the page it is about is private in the fact's own source. With the page gone, only its own mark hides it; the same goes for one that was made from the page.
   const [page] = await run(`SELECT NOT ${privacyPartSql('p')} AS hidden FROM pages p WHERE p.id = :page_id`);
-  if (page!.hidden === true) await run(`UPDATE facts t SET visibility = 'private' WHERE ${foreignFactSql('t', keys.opens)} AND t.visibility = 'world'`);
+  if (page!.hidden === true) await run(`UPDATE facts t SET visibility = 'private' WHERE (${foreignFactSql('t', keys.opens)} OR (${madeFromSql('t')} AND NOT COALESCE(${ownFactSql('t', keys.opens)}, false))) AND t.visibility = 'world'`);
   for (const [, sql] of copies(keys.opens)) await run(sql);
   // A trigger forgets that the page was already read for atoms when its source changes, and reading it again costs money.
   const scanned = await run('SELECT to_jsonb(s) AS state FROM extract_atoms_page_state s WHERE s.page_id = :page_id');

@@ -19,6 +19,8 @@ import { runPages } from '../src/commands/pages.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/operations.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { dropReplayedCopies } from '../src/core/persistence/kept-pages.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -36,8 +38,8 @@ const night = (engine: BrainEngine, root: string, sourceId: string) => withEnv({
 const body = async (engine: BrainEngine, slug: string) => engine.executeRaw<{ source_id: string; text: string }>('SELECT source_id, compiled_truth AS text FROM pages WHERE slug=$1 AND deleted_at IS NULL', [slug]);
 
 /** A fact GBrain read out of `from` and filed on no page. */
-async function readOut(engine: BrainEngine, from: string, about: string, fact: string, source = 'default'): Promise<number> {
-  const { id } = await unmanagedWhile(engine, true, () => engine.insertFact({ fact, kind: 'fact', source: 'mcp:put_page', source_session: `put_page:${from}`, entity_slug: about, context: from, visibility: 'world' } as never, { source_id: source }));
+async function readOut(engine: BrainEngine, from: string, about: string, fact: string, how: Record<string, unknown> = {}): Promise<number> {
+  const { id } = await unmanagedWhile(engine, true, () => engine.insertFact({ fact, kind: 'fact', source: 'mcp:put_page', source_session: `put_page:${from}`, entity_slug: about, context: from, visibility: 'world', ...how } as never, { source_id: 'default' }));
   return Number(id);
 }
 const facts = async (engine: BrainEngine, ids: number[]) => (await engine.executeRaw<{ source_id: string; visibility: string; context: string }>(
@@ -145,6 +147,40 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move, 
       ['private', 'private', 'notes/plan'], ['private', 'private', 'notes/plan'], ['default', 'world', 'notes/diary'], ['default', 'private', 'notes/diary']]);
   }), 240_000);
 
+  test('nor does a fact open that was saved another way, or is about a page limited to some readers', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    await engine.updateSourceConfig('private', { private_to: null });
+    await put('default', 'notes/plan', page('Plan', 'The plan.'));
+    await put('default', 'people/named-example', page('Named', 'Someone.', "readable_by: ['member:alice-example']\n"));
+    await put('default', 'notes/diary', page('Diary', 'My diary.', PRIVATE));
+    await put('default', 'notes/closed', page('Closed', 'Closed.', PRIVATE));
+    await settle(engine);
+    const saved = { source: 'mcp:extract_facts', source_session: null };
+    const aboutNamed = await readOut(engine, 'notes/plan', 'people/named-example', 'Named Example is ill.');
+    const fromDiary = await readOut(engine, 'notes/diary', 'notes/plan', 'The plan is a bluff.', saved);
+    const fromClosed = await readOut(engine, 'notes/closed', 'people/open-example', 'It closed in May.', saved);
+    const fromSession = await readOut(engine, 'chat-7', 'notes/plan', 'The plan has two parts.', saved);
+    await move(engine, ['notes/plan', 'notes/closed'], 'default', 'private');
+    expect(await facts(engine, [aboutNamed, fromDiary, fromClosed, fromSession])).toEqual([
+      ['private', 'private', 'notes/plan'], ['default', 'world', 'notes/diary'], ['default', 'private', 'notes/closed'], ['private', 'world', 'chat-7']]);
+  }), 240_000);
+
+  test('a move of what was made from a page, cut off, is finished by the command for that page', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    await put('default', 'notes/plan', page('Plan', 'The plan.'));
+    await put('default', 'atoms/part', `---\ntype: atom\ntitle: Part\nsource_slug: notes/plan\n---\n\nA part.\n`);
+    await settle(engine);
+    await move(engine, ['notes/plan'], 'default', 'private');
+    expect((await where(engine, 'atoms/part')).map(row => row.source_id)).toEqual(['private']);
+    await move(engine, ['atoms/part'], 'private', 'default');
+    // The request of the atom's move, as a process leaves it that dies right after it was accepted.
+    const again = await cli(engine, 'atoms/part', '--from', 'default', '--to', 'private');
+    expect(again.doc.blocked).toEqual([]);
+    installFaultHook(async (name, detail) => { if (name === 'publication:before_publication' && detail.sourceId === 'private') throw new Error('stub: the process is gone'); });
+    try { await cli(engine, 'atoms/part', '--from', 'default', '--to', 'private', '--apply', '--expect', again.doc.hash); } finally { installFaultHook(undefined); }
+    await engine.transaction(async tx => { await declarePersistenceProtocol(tx); await tx.executeRaw("UPDATE persistence_requests SET state='queued', completed_at=NULL, error_code=NULL, error_message=NULL WHERE intent->>'kind'='managed_maintenance_page_move' AND state<>'committed'"); });
+    const seen = await cli(engine, 'notes/plan', '--from', 'default', '--to', 'private');
+    expect([seen.doc.unfinished.map((move: { slug: string }) => move.slug), seen.doc.pages, seen.doc.blocked]).toEqual([['atoms/part'], [], []]);
+  }), 240_000);
+
   test('a purge of the moved page erases the copy kept of it in the old source', () => twoSources(databaseUrl, async ({ engine, ctx, root, put }) => {
     const call = async (name: string, source: string, params: Record<string, unknown> = {}) => op(name).handler({ ...ctx, remote: false, sourceId: source, viaSubagent: false } as OperationContext, { slug: 'notes/plan', source_id: source, request_id: randomUUID(),
       expected_revision: (await engine.readPageSnapshot('notes/plan', { sourceId: source, includeDeleted: true }))!.revision, ...params });
@@ -159,6 +195,13 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move, 
     await settle(engine);
     await move(engine, ['notes/plan'], 'default', 'private');
     expect(await engine.executeRaw('SELECT source_id, slug FROM kept_pages')).toEqual([{ source_id: 'default', slug: 'notes/plan' }]);
+    // In a restored backup the same purge is replayed from its record, which names the copy.
+    const [named] = await engine.executeRaw<{ key: string }>(`SELECT source_id || '/' || slug || ' ' || to_char(deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS key FROM kept_pages`);
+    await engine.transaction(async tx => {
+      expect((await dropReplayedCopies(tx, 'private', { slug: 'notes/plan', existedBy: null, backup: null, copies: [named!.key], cut: [], hashes: [] })).gone).toEqual([Number(copy!.id)]);
+      expect(await tx.executeRaw('SELECT 1 FROM kept_pages')).toEqual([]);
+      throw new Error('back');
+    }).catch(error => { if ((error as Error).message !== 'back') throw error; });
     await call('delete_page', 'private', { purge: true });
     expect(await engine.executeRaw('SELECT source_id, slug FROM kept_pages')).toEqual([]);
     expect(await engine.executeRaw("SELECT 1 FROM kept_page_rows WHERE data::text LIKE '%QX7731%'")).toEqual([]);

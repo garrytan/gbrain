@@ -267,7 +267,9 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
     // A run that stopped after the page left what was made from it behind, so those are looked for again.
     // One whose move is unfinished gets them on the next run: they follow a page that has arrived.
     if (!await add(slug, null) && !plan.already_moved.includes(slug)) continue;
-    for (const child of await madeOnlyFrom(engine, from.id, to.id, slug)) if (!slugs.includes(child)) await add(child, slug);
+    const children = (await madeOnlyFrom(engine, from.id, to.id, slug)).filter(child => !slugs.includes(child));
+    for (const [child, row] of await unfinishedMoves(engine, from.id, to.id, children)) unfinished.set(child, row);
+    for (const child of children) await add(child, slug);
   }
   const pageNamed = new Map((await namesOf(engine, from.id, to.id, plan.pages.map(page => page.slug))).map(row => [row.name, row.page]));
   for (const page of plan.pages) page.origins = [...new Set(page.origins.flatMap(name => pageNamed.get(name) ?? []))].filter(slug => slug !== page.slug);
