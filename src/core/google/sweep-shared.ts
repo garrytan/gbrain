@@ -22,7 +22,7 @@ import { slugifyPath } from '../sync.ts';
 import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
-import { keepDeletedPages } from '../persistence/sync-delete-tombstones.ts';
+import { hideGonePages } from '../persistence/sync-delete-tombstones.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import type { ParseOpts } from '../markdown.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
@@ -34,7 +34,7 @@ import { parsePrivateSenders, type PrivateSenders } from './ingest-tiers.ts';
 import { CredentialError } from '../creds/errors.ts';
 import { jsonbSafeJson, truncateUtf8 } from '../text-safe.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
-import { setAsideLabelledPages, withStoredLabels } from '../connectors/owner-labels.ts';
+import { withStoredLabels } from '../connectors/owner-labels.ts';
 
 export function googleStateFile(dir: string): string {
   return join(dir, '.google-source.json');
@@ -358,7 +358,7 @@ export async function deletePageByRelPath(
     [{ relPath, slugs: rows.length ? rows.map((r) => r.slug) : [slugifyPath(relPath)] }]);
   if (rows.length > 0) {
     const slugs = rows.map((r) => r.slug);
-    if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(await setAsideLabelledPages(deps.engine, deps.sourceId, slugs), { sourceId: deps.sourceId });
+    await hideGonePages(deps.engine, deps.sourceId, slugs);
     summary.deleted += rows.length;
   }
   removeFile();

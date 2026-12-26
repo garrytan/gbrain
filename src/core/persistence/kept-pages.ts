@@ -32,7 +32,8 @@ type Sql = Pick<BrainEngine, 'executeRaw'>;
 /** Copies the owner can still be told about: `restored_at` is set once the page came back from this one. */
 export interface KeptPage { id: number; source_id: string; slug: string; page_id: number; deleted_at: string; kept_at: string; closed: boolean; limited: boolean; restored_at: string | null }
 
-const PAGE_FACTS = `(t.source_markdown_slug = k.slug OR ${readFromPageAloneSql('t', 'k.slug')})`;
+/** The page's facts, with those saved about it that no page holds: the cleanup ends these with the page (gone-page-facts.ts). */
+const PAGE_FACTS = `(t.source_markdown_slug = k.slug OR (t.source_markdown_slug IS NULL AND t.entity_slug = k.slug) OR ${readFromPageAloneSql('t', 'k.slug')})`;
 
 /** Those pages as source/slug: ids change when the brain moves to another engine. */
 const named = (tbl: string) => `jsonb_build_object('named', jsonb_build_object(${OTHER_PAGES[tbl]!.map(column => `'${column}', (SELECT n.source_id || '/' || n.slug FROM pages n WHERE n.id = t.${column})`).join(', ')}))`;
