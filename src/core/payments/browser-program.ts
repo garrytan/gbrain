@@ -145,24 +145,7 @@ async function settled(page: Page, wanted: string, form: CurrencyForm, tag: stri
   return seen;
 }
 
-const picture = async (page: Page, fine: () => Promise<boolean> = async () => true): Promise<void> => { const image = await quietly(() => page.screenshot({ type: 'jpeg', quality: 60 })); if (image && await fine()) await quietly(async () => display(image)); };
-/** Runs in a frame of another site inside the checkout: `clear` empties it, and the answer says whether it is empty. */
-function inForeignFrame({ allowed, clear }: { allowed: string[]; clear: boolean }): boolean {
-  if (allowed.includes(location.origin)) return true;
-  if (clear) document.documentElement?.replaceChildren();
-  return !document.documentElement?.hasChildNodes() || document.body?.childElementCount === 0 && !document.body.innerText.trim();
-}
-/** Before the yes, whoever asked can see the picture too. So it shows the checkout, but no other site that the page put into a frame. */
-async function checkoutPicture(page: Page, origin: string): Promise<void> {
-  const allowed = [origin, ...CARD_FRAME_ORIGINS], main = page.mainFrame();
-  const foreign = async (clear: boolean): Promise<boolean> => {
-    let empty = true;
-    for (const frame of page.frames()) if (frame !== main && !await quietly(() => frame.evaluate(inForeignFrame, { allowed, clear }))) empty = false;
-    return empty;
-  };
-  await foreign(true);
-  await picture(page, () => foreign(false));
-}
+const picture = async (page: Page): Promise<void> => { const image = await quietly(() => page.screenshot({ type: 'jpeg', quality: 60 })); if (image) await quietly(async () => display(image)); };
 const close = async (page: Page): Promise<void> => { await quietly(() => closeTab(page)); };
 
 const store = globalThis as unknown as { gbrainPay?: { runs: Map<string, Run>; prepare: typeof prepare; pay: typeof pay; lookAgain: typeof lookAgain; drop: typeof drop } };
@@ -178,7 +161,7 @@ async function prepare(input: PrepareInput): Promise<Record<string, unknown>> {
   const seen = await settled(page, input.button, input.form, newTag());
   // A picture only of a checkout. Any other page, a signed-in one for instance, is nobody's business here.
   if (!seen.ok) { await close(page); return { code: seen.code }; }
-  await checkoutPicture(page, seen.origin);
+  await picture(page);
   if (seen.amounts.length !== 1 || seen.amounts[0] !== input.amount_minor) { await close(page); return { code: seen.amounts.length === 0 ? 'no_total' : 'other_total', amount_minor: seen.amounts[0] ?? null }; }
   // Two halves, so that neither the shop's page nor whoever carries this call knows the key.
   const half = await quietly(() => page.evaluate(() => Array.from(crypto.getRandomValues(new Uint8Array(32))), null));

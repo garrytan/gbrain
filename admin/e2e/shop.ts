@@ -36,7 +36,6 @@ export class Shop {
     if (path === '/stolen') { void bodyOf(req).then(body => { this.stolen.push(body); res.end(); }); return; }
     if (path === '/order' && req.method === 'POST') { void bodyOf(req).then(body => { this.orders.push({ ...JSON.parse(body), total: this.total }); res.end('{}'); }); return; }
     if (path === '/done' || (this.orders.length > 0 && this.afterPay === 'nothing_but_paid')) return void res.setHeader('Content-Type', 'text/html').end(`<title>Thanks</title><h1>Thank you for your order</h1><p>1 paper lamp</p><p>Total $${this.total}</p>`);
-    if (path === '/other-site') return void res.setHeader('Content-Type', 'text/html').end('<body style="margin:0;background:#f00">Private</body>');
     if (path === '/bank') return void res.setHeader('Content-Type', 'text/html').end('<h1>Your bank</h1><p>Type the code we sent you</p>');
     this.loads++;
     res.setHeader('Content-Type', 'text/html').end(this.page());

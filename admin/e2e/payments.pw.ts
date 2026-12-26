@@ -161,35 +161,26 @@ test('a shop that swaps the card form for its own while GBrain fills it gets not
   expect(shop.orders).toHaveLength(1);
 });
 
-test('a page that is no checkout leaves no picture for whoever has the link', async ({ brain, shop, agent }) => {
+test('a page that is no checkout leaves no picture', async ({ shop, agent }) => {
   shop.frame = 'about:blank';
   const asked = await ask(agent, shop);
   await phone.goto(local(asked.approve_url));
   await ends('Not paid');
-  expect((await fetch(`${brain.url}/pay/${asked.purchase_id}/picture/before`)).status).toBe(404);
+  expect(await phone.evaluate(async url => (await fetch(url)).status, `/pay/${asked.purchase_id}/picture/before`)).toBe(404);
 });
 
-test('the picture before the yes shows no other site the checkout has in a frame', async ({ brain, shop, agent }) => {
-  const other = await new Shop().start();
-  shop.extra = `<iframe id="other" src="${other.url.replace('checkout', 'other-site')}" style="width:300px;height:200px;border:0"></iframe>`;
-  const red = async (): Promise<number> => {
-    const asked = await ask(agent, shop);
-    await phone.goto(local(asked.approve_url));
-    await expect(phone.getByRole('heading', { name: 'Pay this?', exact: true })).toBeVisible({ timeout: 20_000 });
-    if ((await fetch(`${brain.url}/pay/${asked.purchase_id}/picture/before`)).status === 404) return 0;
-    return phone.getByAltText('The checkout as GBrain sees it now').evaluate(async (el: HTMLImageElement) => {
-      await el.decode();
-      const canvas = document.createElement('canvas'); canvas.width = el.naturalWidth; canvas.height = el.naturalHeight;
-      const area = canvas.getContext('2d')!; area.drawImage(el, 0, 0);
-      const { data } = area.getImageData(0, 0, canvas.width, canvas.height);
-      let count = 0; for (let i = 0; i < data.length; i += 4) if (data[i]! > 200 && data[i + 1]! < 60 && data[i + 2]! < 60) count++;
-      return count;
-    });
-  };
-  expect(await red()).toBe(0);
-  shop.extra += "<script>setInterval(()=>{const f=document.getElementById('other');f.src=f.src},400)</script>";
-  expect(await red()).toBe(0);
-  other.stop();
+test('only the browser in which the card was saved sees the pictures', async ({ brain, shop, agent }) => {
+  const asked = await ask(agent, shop), picture = `${brain.url}/pay/${asked.purchase_id}/picture/before`;
+  await phone.goto(local(asked.approve_url));
+  const shown = phone.getByAltText('The checkout as GBrain sees it now');
+  await expect.poll(() => shown.evaluate((el: HTMLImageElement) => el.naturalWidth), { timeout: 20_000 }).toBeGreaterThan(100);
+  expect((await fetch(picture)).status).toBe(404);
+  const cookies = await phone.context().cookies(local(picture));
+  expect(cookies.map(({ httpOnly, sameSite, path }) => ({ httpOnly, sameSite, path }))).toContainEqual({ httpOnly: true, sameSite: 'Strict', path: '/pay' });
+  const other = await (await phone.context().browser()!.newContext()).newPage();
+  await other.goto(local(asked.approve_url));
+  await expect(other.getByText('only the browser in which you saved the card shows it')).toBeVisible();
+  await other.context().close();
 });
 
 test('a no while the checkout still opens closes its tab too', async ({ brain, shop, aside, agent }) => {

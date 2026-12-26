@@ -12,6 +12,8 @@ import type { PurchaseSnapshot } from './shared.ts';
 
 export interface SavedCard {
   version: 1; last4: string; credential_id: string; public_key: string; origin: string; prf_salt: string; iv: string; data: string; saved_at: string;
+  /** The SHA-256 of a cookie in the browser that saved the card. Only that browser sees the pictures. */
+  viewer_sha256: string;
 }
 export interface PaymentSettings { version: 1; enabled: boolean; browser_url: string | null }
 /** `requested` waits for the owner, `paying` has used his yes up. Everything after that is an end, except `bank` and `unknown`, which can still turn into `paid`. */

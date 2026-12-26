@@ -70,7 +70,7 @@ So the real protection is the card's own limit. Use a card where losing the whol
 
 - `request_purchase` needs the `write` scope and returns `approve_url`. Send that link to the owner as it is. It never takes a card, a code or a yes.
 - The checkout has to open ready to pay at that address, in the same Aside browser.
-- `purchase_status` shows only what your own connection asked for. Whoever has `approve_url` can see that purchase and the picture of its checkout, so send it only to the owner. After `unknown` or `bank`, never ask for the same thing again before the owner has checked.
+- `purchase_status` shows only what your own connection asked for. Whoever has `approve_url` can see that purchase and say no to it, so send it only to the owner. The pictures only show in the browser in which the card was saved. After `unknown` or `bank`, never ask for the same thing again before the owner has checked.
 - `payments_not_ready` means that something above is missing or switched off. Only the owner can change it.
 
 ## Turn it off or remove it

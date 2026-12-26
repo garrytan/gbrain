@@ -29,7 +29,7 @@ const dirs: string[] = [];
 const folder = (): string => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-payments-')); dirs.push(dir); return dir; };
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const saveCard = (files: PaymentFiles): void => {
-  files.saveCard({ version: 1, last4: '4242', ...passkey, prf_salt: 'x', iv: 'x', data: 'x', saved_at: '2026-01-01T00:00:00.000Z' });
+  files.saveCard({ version: 1, last4: '4242', ...passkey, prf_salt: 'x', iv: 'x', data: 'x', saved_at: '2026-01-01T00:00:00.000Z', viewer_sha256: 'x' });
   files.saveSettings({ version: 1, enabled: true, browser_url: 'http://127.0.0.1:1/mcp' });
 };
 const request = { url: 'https://shop.example/checkout', item: '1 paper lamp', amount_minor: 2000, currency: 'USD', pay_button: 'Pay', requested_by: 'client:a' };
