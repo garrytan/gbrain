@@ -114,7 +114,7 @@ describe('a provider that bills nothing (ollama)', () => {
     expect((await budgetRows(brain)).map(r => [r.state, r.embedded])).toEqual([['held', 0], ['held', 0]]);
     const run = await gbrain(brain, ['embed', '--held', '--source', 'alpha', '--yes']);
     expect(run.exitCode, run.stderr).toBe(0);
-    expect(run.stdout).toContain('Approved without an amount: releasing 1 page(s) for at most $0.01.');
+    expect(run.stdout).toContain('Approved without an amount: releasing 1 page(s) for about $0.0');
     expect((await budgetRows(brain)).map(r => [r.slug, r.state, r.embedded])).toEqual([['archive/day-a', 'held', 0], ['archive/day-b', 'open', 2]]);
   }, 180_000);
 
@@ -183,7 +183,7 @@ describe('a paid provider on dense text (one token per character)', () => {
     expect(await verify(brain, fix)).toMatchObject({ held: 0, capped: 0 });
   }, 240_000);
 
-  test('--held asks with the listing\'s estimate, and --yes finishes the page within the amount it printed', async () => {
+  test('--held asks with the listing\'s estimate, and --yes finishes the page', async () => {
     const { est_usd, max_usd } = (await partial(brain)).details!.by_source[0]!;
     const asked = await gbrain(brain, ['embed', '--held', '--source', 'default', '--json']);
     expect(asked.exitCode, asked.stderr).toBe(3);
@@ -192,7 +192,7 @@ describe('a paid provider on dense text (one token per character)', () => {
     expect(dense.calls).toBe(0);
     const run = await gbrain(brain, argvOf(json(asked.stdout).fix.command));
     expect(run.exitCode, run.stderr).toBe(0);
-    expect(run.stdout + run.stderr).toContain(`for at most $${max_usd.toFixed(2)}`);
+    expect(run.stdout + run.stderr).toContain(`for about $${est_usd.toFixed(2)}. Each page keeps a limit of its own.`);
     expect(await row(brain, 'archive/dense')).toMatchObject({ state: 'open', embedded: CHUNKS });
     expect(dense.tokens * 0.13 / 1e6).toBeLessThanOrEqual(max_usd);
   }, 240_000);

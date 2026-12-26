@@ -61,7 +61,7 @@ export async function maybeDelegateReindexCode(hostConfig: GBrainConfig | null, 
     if (config.embedding_disabled === true) options.noEmbed = true;
     if (!options.noEmbed && !options.dryRun) {
       // A4: paid. The owner holds the brain, so no estimate is available here: the cap is
-      // --max-cost when given, else the printed default cap. The owner re-checks `yes`.
+      // --max-cost when given, else the default: this command can neither show what the owner spends nor stop it. The owner re-checks `yes`.
       const auth = await consentGate({
         command: 'reindex-code', effects: ['paid'], actor: 'agent',
         what: 'Re-embed the code pages through the running gbrain serve',
@@ -79,7 +79,7 @@ export async function maybeDelegateReindexCode(hostConfig: GBrainConfig | null, 
           }),
           ...(options.maxCostUsd !== undefined ? ['--max-usd', String(options.maxCostUsd)] : []),
         ],
-      }, { json: options.json === true });
+      }, { json: options.json === true, env: { configuredCapUsd: DEFAULT_PAID_CAP_USD } });
       if (!auth) return true;
       options.yes = true;
       if (options.maxCostUsd === undefined && auth.cap_usd !== null) options.maxCostUsd = auth.cap_usd;

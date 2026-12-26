@@ -10,8 +10,8 @@
  * deliberate and listed in the behavior table.
  *
  * Part 2 pins the cap matrix against the real BudgetTracker (derived /
- * default / user cap × priced / unpriced model), the null-estimate default
- * cap, per-run preapproval, the `--non-interactive` mapping, and a library
+ * default / user cap × priced / unpriced model), a null estimate,
+ * per-run preapproval, the `--non-interactive` mapping, and a library
  * path (brainstorm) proceeding unattended under its printed cap.
  *
  * Serial: spawns the CLI and writes GBRAIN_HOME.
@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { BudgetExhausted, BudgetTracker } from '../src/core/budget/budget-tracker.ts';
-import { DEFAULT_PAID_CAP_USD, isConsentRefusal, requireConsent, type ConsentRequest } from '../src/core/consent.ts';
+import { isConsentRefusal, requireConsent, type ConsentRequest } from '../src/core/consent.ts';
 import { previewCostAndWait } from '../src/core/brainstorm/orchestrator.ts';
 import { fileURLToPath } from 'node:url';
 
@@ -150,12 +150,14 @@ const req = (effects: ConsentRequest['effects'], args: string[], extra: Partial<
 const quiet = { interactive: false, preapprovals: {}, note: () => {} };
 
 describe('C9 part 2: caps against the real BudgetTracker', () => {
-  test('--yes with an estimate → derived cap (x1.5, floor $0.25); a priced overrun stops the run', async () => {
+  test('--yes with an estimate → no cap: a run that costs more than estimated goes on; --max-usd stops it', async () => {
     const auth = await requireConsent(req(['paid'], ['--yes'], { est_usd: 0.4 }), quiet);
-    expect(auth).toMatchObject({ via: 'yes', cap_usd: 0.6, cap_source: 'derived' });
-    const tracker = new BudgetTracker({ label: 'table', maxCostUsd: auth.cap_usd!, capSource: auth.cap_source! });
-    expect(() => tracker.reserve({ modelId: 'anthropic:claude-sonnet-4-6', estimatedInputTokens: 2_000_000, maxOutputTokens: 0, kind: 'chat' }))
-      .toThrow(BudgetExhausted);
+    expect(auth).toMatchObject({ via: 'yes', cap_usd: null, cap_source: null });
+    const typed = await requireConsent(req(['paid'], ['--yes', '--max-usd', '0.60'], { est_usd: 0.4 }), quiet);
+    const reserve = (cap_usd: number | null) => new BudgetTracker({ label: 'table', maxCostUsd: cap_usd ?? undefined, capSource: 'user' })
+      .reserve({ modelId: 'anthropic:claude-sonnet-4-6', estimatedInputTokens: 2_000_000, maxOutputTokens: 0, kind: 'chat' });
+    expect(() => reserve(auth.cap_usd)).not.toThrow();
+    expect(() => reserve(typed.cap_usd)).toThrow(BudgetExhausted);
   });
 
   test('derived cap × unpriced model warns and runs; user cap × unpriced model refuses (no_pricing)', async () => {
@@ -165,11 +167,11 @@ describe('C9 part 2: caps against the real BudgetTracker', () => {
     expect(() => user.reserve({ modelId: 'example:unpriced-model-x', estimatedInputTokens: 1000, maxOutputTokens: 100, kind: 'chat' })).toThrow(BudgetExhausted);
   });
 
-  test('null estimate → the printed default cap; explicit --max-usd → user cap', async () => {
+  test('null estimate → no cap, and it says the cost is unknown; explicit --max-usd → user cap', async () => {
     const notes: string[] = [];
     const def = await requireConsent(req(['paid'], ['--yes'], { est_usd: null }), { ...quiet, note: l => notes.push(l) });
-    expect(def).toMatchObject({ cap_usd: DEFAULT_PAID_CAP_USD, cap_source: 'default' });
-    expect(notes.join('\n')).toContain('default');
+    expect(def).toMatchObject({ cap_usd: null, cap_source: null });
+    expect(notes.join('\n')).toContain('the cost is unknown in advance');
     expect(await requireConsent(req(['paid'], ['--max-usd', '2'], { est_usd: 1 }), quiet)).toMatchObject({ via: 'max_usd', cap_usd: 2, cap_source: 'user' });
   });
 

@@ -20,10 +20,11 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { SPEND_HOOK_ENDED } from '../core/spend-hook/setting.ts';
 import type { CliDispatchContext } from '../cli/command-table.ts';
-import { approvedRunCapUsd, computeRemediationPlan, runRemediation } from '../core/remediation/index.ts';
+import { computeRemediationPlan, runRemediation } from '../core/remediation/index.ts';
 import { runAllOnboardChecks } from '../core/onboard/checks.ts';
 import { buildOnboardReport, renderHuman } from '../core/onboard/render.ts';
 import { parseConsentFlags } from '../core/consent.ts';
+import { unpricedPlan } from '../core/unpriced-work.ts';
 import { CapFlagError, mergeCapFlag, parseCapFlag, type CapFlag } from '../core/budget/cap-flag.ts';
 
 function parseInt10(args: string[], flag: string): number | null {
@@ -149,6 +150,8 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
       return;
     }
     process.stdout.write(renderHuman(report) + '\n');
+    const unpriced = await unpricedPlan(engine, plan);
+    if (unpriced) process.stdout.write(`${unpriced}\n`);
     if (muted) (await import('../core/interop-notices.ts')).writeCliNotices([muted]);
     // v0.42 (T16): --explain extension. Per-cluster narrative for the
     // pack_upgrade_available recommendation. Runs unify-types in dry-run
@@ -161,8 +164,9 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
   }
 
   if (approvedByYes) {
-    maxUsd = approvedRunCapUsd(await computeRemediationPlan(engine, { targetScore, extraRemediations }));
-    process.stderr.write(`[onboard] --yes: running the plan. This process stops once it has spent $${maxUsd.toFixed(2)} (1.5 times the plan's estimate, at least $0.25); a step that a separate worker runs isn't counted. Set your own amount with --max-usd N.\n`);
+    const plan = await computeRemediationPlan(engine, { targetScore, extraRemediations });
+    const unpriced = await unpricedPlan(engine, plan);
+    process.stderr.write(`[onboard] --yes: running the plan, ${unpriced ? `whose cost is unknown. ${unpriced}` : `estimated at $${plan.est_total_usd_cost.toFixed(2)}.`} No limit is set. Set one with --max-usd N.\n`);
   }
 
   // --auto path: runs through the T2 library orchestrator. Hooks emit CLI
@@ -174,7 +178,7 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
   // a manual-only step; it returns them as `manual_only_skipped`.
   const result = await runRemediation(
     engine,
-    { targetScore, maxUsd, extraRemediations },
+    { targetScore, maxUsd, extraRemediations, showSpend: true },
     {
       onTargetUnreachable: (target, ceiling) => {
         process.stderr.write(

@@ -7,9 +7,7 @@
  * the observational (probe-only) engine, before any migration or work runs:
  *
  * - `paid`: `--yes`, `--max-usd`, `spend.posture=tokenmax` or a per-run
- *   preapproval authorizes it. `--yes` without `--max-usd` runs under a
- *   derived cap (estimate × 1.5, floor $0.25; the default cap when there is
- *   no estimate), never uncapped.
+ *   preapproval authorizes it. `--yes` without `--max-usd` has no limit.
  * - `destructive` (repairs): `--yes --expect <plan_hash>`, where plan_hash
  *   binds the brain, the repair kinds and their pending counts, the job
  *   steps and the parameters. A changed plan re-asks (`preview_changed`).
@@ -28,6 +26,7 @@ import { brainRoutingArgs } from '../../core/brain-resolver.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import type { RemediationPlan } from '../../core/remediation/types.ts';
 import { repairSpec } from '../../core/repair/registry.ts';
+import { unpricedPlan } from '../../core/unpriced-work.ts';
 
 export interface RemediateFlags {
   targetScore: number;
@@ -125,7 +124,8 @@ export async function remediationPlanHash(engine: BrainEngine, args: readonly st
  */
 export async function remediateConsent(engine: BrainEngine, args: readonly string[], flags: RemediateFlags, plan: RemediationPlan | null): Promise<Authorization | null> {
   const effects: Effect[] = flags.includeRepairs ? ['paid', 'destructive'] : ['paid'];
-  const estUsd = remediationEstimateUsd(plan, flags.includeRepairs);
+  const unpriced = await unpricedPlan(engine, plan);
+  const estUsd = unpriced ? null : remediationEstimateUsd(plan, flags.includeRepairs);
   const selection = flags.includeRepairs && !flags.resumeMode ? await boundSelection(engine, plan, flags) : undefined;
   const planHash = selection ? computePlanHash(selection) : undefined;
   const summary = planSummary(plan, flags, estUsd);
@@ -137,10 +137,10 @@ export async function remediateConsent(engine: BrainEngine, args: readonly strin
     what: flags.resumeMode ? 'Resume brain remediation' : 'Run brain remediation',
     why: `doctor --remediate runs ${summary} to raise the brain's health score.`
       + (flags.includeRepairs ? ' Repair steps rewrite stored records (re-seal chunks, restamp metadata) on this brain.' : ''),
-    risk: (estUsd === null ? 'Paid steps have no price estimate, so the default cost cap applies. ' : `Spends up to the cost cap (estimate $${estUsd.toFixed(2)}). `)
+    risk: (estUsd === null ? `${unpriced ?? 'Paid steps have no price estimate.'} ` : `Spends about $${estUsd.toFixed(2)}. `)
       + (flags.includeRepairs ? 'Repairs change stored records in place; there is no automatic undo, so take a backup first if one matters (gbrain backup). ' : '')
       + 'Job steps run model calls and may queue embeddings.',
-    user_message: `Run the brain remediation now (${summary})?`
+    user_message: `Run the brain remediation now (${summary})?${unpriced ? ` ${unpriced}` : ''}`
       + (flags.includeRepairs ? ' It includes repairs that rewrite stored records.' : ''),
     argv: remediateArgv(args),
     preview_argv: preview,

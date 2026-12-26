@@ -714,7 +714,7 @@ per-token price), obtain each value as `how` describes and substitute it for
 
 | Effect | Means | What authorizes it |
 |---|---|---|
-| `paid` | spends money with a provider | `--yes` (cap derived from the estimate × 1.5, floor $0.25), `--max-usd`/`--max-cost`, `spend.posture=tokenmax`, or the user's per-run preapproval |
+| `paid` | spends money with a provider | `--yes` (no cap), `--max-usd`/`--max-cost`, `spend.posture=tokenmax`, or the user's per-run preapproval |
 | `destructive` | deletes or rewrites data | `--yes --expect <plan_hash>` only; never preapprovable |
 | `credentials` | creates, stores or sends a credential | `--yes` (or the command's `--apply`/`--trust`) |
 | `egress` | sends brain content off the machine. A model the user already set up needs no approval for this, only for its cost (`paid`) | `--yes` (or `--apply`/`--trust`) |
@@ -1026,10 +1026,9 @@ Paid consent payloads include `preapprove_argv`, the exact command, as an
 option to offer the user; destructive ones never do. Honoured preapprovals are
 printed and logged. `gbrain config unset <key>` removes one.
 
-**Caps.** `--yes` on paid work without `--max-usd` derives a cap from the
-estimate (× 1.5, floor $0.25). With no estimate, the configured or default
-cap applies and is printed. When a derived cap runs out, the command exits 1
-with a checkpoint and the exact resume command. Under a cap the user set, an
+**Caps.** `--yes` on paid work without `--max-usd` runs to the end and prints
+the estimate, or that the cost is unknown. Offer the user `--max-usd <usd>`
+when they want a limit. A model with no known price runs. Under a cap the user set, an
 unpriced model refuses with a fix whose `inputs` ask you to look up the
 model's per-token rates (for example by web search) and register them with
 `gbrain pricing set`, then retry.
@@ -1071,18 +1070,17 @@ model's per-token rates (for example by web search) and register them with
 `gbrain jobs submit enrich|subagent` ask for consent before they queue
 anything (exit 3 with the consent payload; `--dry-run` queues nothing and
 needs none). The approval is stored on every job the command queues, never
-in job data, and all of them share one approved total (a spend group). The
-`enrich --background` payload's `fix` already carries `--yes --max-usd
-<derived cap>`, so it runs verbatim once the user agrees.
+in job data, and all of them share one approved total (a spend group). Without
+`--max-usd` there is no total and nothing below stops a job.
 
-The worker enforces the group's total on every provider attempt. What you
+With a total, the worker enforces it on every provider attempt. What you
 see:
 
 | Situation | Outcome |
 |---|---|
 | Sibling jobs' calls in flight fill the group | the job is delayed (no attempt burned) and retried; after 6 retries it dies like exhaustion |
-| The group's settled spend reaches its cap | the job dies with `derived_cap_exhausted` (derived cap) or `cost_cap_exceeded`; its `result.spend_refusal` envelope carries the group's spent, reserved and remaining amounts and a `fix` that reruns the command with twice the cap (`next: ask_user`) |
-| A model with no known price, derived or default cap | runs, but gbrain cannot price its calls, so they add nothing to the group's spend and the cap does not limit them; it warns `BUDGET_TRACKER_NO_PRICING` once per job. Register the rate with `gbrain pricing set` to meter it |
+| The group's settled spend reaches its cap | the job dies with `derived_cap_exhausted` (an older job whose cap came from the estimate) or `cost_cap_exceeded`; its `result.spend_refusal` envelope carries the group's spent, reserved and remaining amounts and a `fix` that reruns the command with twice the cap (`next: ask_user`) |
+| A model with no known price, no cap set by the user | runs, but gbrain cannot price its calls, so they add nothing to the group's spend and the cap does not limit them; it warns `BUDGET_TRACKER_NO_PRICING` once per job. Register the rate with `gbrain pricing set` to meter it |
 | A model with no known price, user cap | dies with `no_pricing` before the provider call; register the rate with `gbrain pricing set` and rerun |
 
 A rerun queues the unfinished work under a new group: completed jobs are

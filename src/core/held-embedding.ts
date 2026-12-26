@@ -226,8 +226,9 @@ export async function heldEmbedArgv(engine: BrainEngine, args: readonly string[]
   let rest = args.filter((a, i) => a !== '--held' && a !== '--source' && args[i - 1] !== '--source');
   const { maxUsd, unreadableCap } = parseConsentFlags(args);
   if (approvedUsd !== undefined && maxUsd === null && !unreadableCap) {
-    const usd = approvedUsd === 'auto' ? approvalAmount(limited.reduce((sum, row) => sum + row.pending_chars, 0), await approvalBasis()).max_usd : approvedUsd;
-    say(`[embed] Approved without an amount: releasing ${limited.length} page(s) for at most $${usd.toFixed(2)}.`);
+    const approval = approvalAmount(limited.reduce((sum, row) => sum + row.pending_chars, 0), await approvalBasis());
+    const usd = approvedUsd === 'auto' ? approval.max_usd : approvedUsd;
+    say(`[embed] Approved without an amount: releasing ${limited.length} page(s) for about $${approval.est_usd.toFixed(2)}. Each page keeps a limit of its own.`);
     rest = [...rest.filter((a, i) => !/^--max-(usd|cost)(=|$)/.test(a) && !/^--max-(usd|cost)$/.test(rest[i - 1] ?? '')), '--max-usd', String(usd)];
   }
   return { argv: [...rest, '--source', sources[0]!, '--slugs', ...limited.map(row => row.slug)] };

@@ -49,8 +49,8 @@ plus one combined command. Read-only.
 --remediate runs job steps; with --include-repairs it also runs the repair
 steps (the user's agreement; local brain host only). Without it, repair steps
 are listed as skipped. It asks before any work (and before schema migrations):
-  --yes              Authorizes the paid job steps. Without --max-usd the run is
-                     capped at the estimate x1.5 (floor $0.25; $5 with no estimate).
+  --yes              Authorizes the paid job steps. Without --max-usd
+                     nothing stops the run at an amount.
   --expect <hash>    With --include-repairs, --yes must name the plan the user
                      approved (plan_hash from --remediation-plan or the refusal);
                      a changed plan re-asks.
@@ -430,7 +430,7 @@ export async function runRemediate(engine: BrainEngine, args: string[], complete
   const before = dryRun ? [] : await runWaveChecks(engine);
 
   const result = await runRemediation(engine,
-    { targetScore, maxJobs, maxUsd, capSource, dryRun, resume: resumeMode, resumePlanHash, inlineJobs: true, repairs: { include: includeRepairs, remote: false, noEmbed } },
+    { targetScore, maxJobs, maxUsd, capSource, dryRun, resume: resumeMode, resumePlanHash, inlineJobs: true, showSpend: true, repairs: { include: includeRepairs, remote: false, noEmbed } },
     {
       onTargetUnreachable: (target, ceiling) => {
         console.error(`[remediate] target ${target} unreachable; max autonomous = ${ceiling}/100. `

@@ -74,7 +74,7 @@ export async function requireReindexConsent(engine: BrainEngine, opts: {
   if (opts.target <= 0 || !(await embedWouldSpend(engine, { pricingOverrides }))) return null;
   const plan = await estimateReindexSpend(engine, opts, pricingOverrides);
   const cost = plan.est_usd === null ? 'cost unknown in advance' : `about ${formatUsdAmount(plan.est_usd)}`;
-  const quote = `${plan.pages} page(s) with ${plan.model ?? 'the configured provider'}, ${cost}, ${previewCap(opts.args, plan.est_usd)}`;
+  const quote = `${plan.pages} page(s) with ${plan.model ?? 'the configured provider'}, ${cost}, ${previewCap(opts.args)}`;
   const base = ['gbrain', 'reindex', ...opts.args.filter((a) => a !== '--yes' && a !== '--json')];
   const plain: string[] = [];
   for (let i = 0; i < opts.args.length; i++) {
