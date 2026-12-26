@@ -648,7 +648,7 @@ export async function countUnconsolidatedFacts(exec: LegacyUnscopedRead, source_
  * applies this to them in that order until k have passed. It reads all of them only when fewer than k pass. The inner
  * LIMIT and the CASE keep the planner on that plan (see readableFactsInOrder).
  */
-const duplicateCandidateAdmitted = (alias: 'facts' | 'f'): SqlFragment =>
+const duplicateCandidateAdmitted = (alias: 'facts' | 'f') =>
   trustedSql(`CASE WHEN ${projectionEligibleSql('facts', alias, undefined)} THEN TRUE ELSE FALSE END`);
 
 export async function findCandidateDuplicates(
