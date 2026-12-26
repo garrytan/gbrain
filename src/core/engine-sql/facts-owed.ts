@@ -36,6 +36,12 @@ export async function listOwedFactsSql(raw: Raw, sourceId: string, limit: number
     WHERE c.op=$1 AND s.id=$2 ORDER BY c.updated_at, c.fingerprint LIMIT $3::integer`, [FACTS_OWED_OP, sourceId, limit]);
 }
 
+/** The update of `run` has settled the page's old facts: a later run only reads the page and withdraws nothing. */
+export async function settleOwedRetirementSql(raw: Raw, run: string, slug: string): Promise<void> {
+  await raw.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,retire}','null'::jsonb)
+    WHERE op=$1 AND completed_keys->0->>'run'=$2 AND completed_keys->0->>'slug'=$3`, [FACTS_OWED_OP, run, slug]);
+}
+
 /** Drops what `run` recorded: one page, the pages named by `slugs`, or all of them. Another run's record of the same page stays. Returns how many went. */
 export async function clearOwedFactsSql(raw: Raw, run: string, only: { pageId?: string; slugs?: readonly string[] } = {}): Promise<number> {
   const rows = await raw.executeRaw(`DELETE FROM op_checkpoints WHERE op=$1 AND completed_keys->0->>'run'=$2

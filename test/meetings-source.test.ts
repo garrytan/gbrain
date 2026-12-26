@@ -117,7 +117,7 @@ describe('repo-less brain (record: database)', () => {
 
   test('an edit upstream updates the page and retires its facts; a deletion removes the page and retires its facts', async () => {
     const fake: Fake = { userId: 'u-2', email: OWNER, calls: [], meetings: [
-      { id: 'mtg-ccc333', title: 'Pricing review', date: NOW - 1 * DAY },
+      { id: 'mtg-ccc333', title: 'Pricing review', date: NOW - 1 * DAY, summary: 'Pricing moves to annual plans.' },
       { id: 'mtg-ddd444', title: 'Hiring sync', date: NOW - 1 * DAY + 3_600_000 },
     ] };
     const { id, cfg } = await meetingsSource();

@@ -488,7 +488,7 @@ src/core/extract-timeline-from-meetings.ts	execute_raw	4
 src/core/extract/receipt-writer.ts	execute_raw	2
 src/core/extract/rollup-writer.ts	execute_raw	3
 src/core/extraction-lag.ts	execute_raw	2
-src/core/extraction-watermark.ts	execute_raw	5
+src/core/extraction-watermark.ts	execute_raw	6	#13176: moves a page's fact watermark to the first changed line after a connector update; one plain UPDATE both engines share, next to this file's other page_extraction_state statements
 src/core/facts/absorb-log.ts	execute_raw	1
 src/core/facts/bulk-days.ts	execute_raw	1
 src/core/facts/capture-dedup.ts	execute_raw	4
