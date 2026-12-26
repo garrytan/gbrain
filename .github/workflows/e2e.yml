@@ -1071,7 +1071,8 @@ jobs:
     needs: [prepare-e2e]
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
     runs-on: ubicloud-standard-4-ubuntu-2404
-    timeout-minutes: 30
+    # Same room as test.yml's unit jobs: a machine twice as slow still finishes (test/scripts/unit-shard-budget.test.ts).
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

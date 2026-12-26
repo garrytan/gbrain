@@ -205,6 +205,7 @@ test/embedding-disabled-no-provider-9715.test.ts
 test/embedding-disabled-rechecks-9715.test.ts
 test/embeddings-paid-once-12110.serial.test.ts
 test/enforced-member-commit-push.serial.test.ts
+test/enforced-member-link-unlink.serial.test.ts
 test/enforced-member-receipts.serial.test.ts
 test/enforced-member-refusals.serial.test.ts
 test/enforced-member-writes-setting.serial.test.ts
