@@ -41,15 +41,23 @@ export interface LexicalArms {
  * The modality the lexical arms and the keyword-only gate read: the per-call
  * override, else the regex suggestion. Pure regex via classifyQuery, so it is
  * cheap. An inferred image/both modality on a brain with no image embeddings
- * is text: the image arm has nothing to search and would only fail open (and
- * 'image' would drop the keyword arm). Later stages read the same suggestion.
+ * is text: the image arm has nothing to search and would only fail open. With
+ * image embeddings, an inferred 'image' is 'both': the words may also name a
+ * text page ("photo from <person>, <date>"), so the text arms always run and
+ * the pictures come beside them. Only an explicit `crossModal: 'image'` is
+ * image-only. Later stages read the same suggestion.
  */
 export async function resolveEarlyModality(req: HybridRequest): Promise<ModalityMode> {
   const { engine, opts, suggestions } = req;
-  if (!(opts?.crossModal && opts.crossModal !== 'auto') && (suggestions.suggestedModality ?? 'text') !== 'text' && !await brainHasImageVectors(engine)) suggestions.suggestedModality = 'text';
-  return (opts?.crossModal && opts.crossModal !== 'auto')
-    ? opts.crossModal
-    : (suggestions.suggestedModality ?? 'text');
+  if (!explicitCrossModal(opts) && (suggestions.suggestedModality ?? 'text') !== 'text') {
+    suggestions.suggestedModality = await brainHasImageVectors(engine) ? 'both' : 'text';
+  }
+  return explicitCrossModal(opts) ?? suggestions.suggestedModality ?? 'text';
+}
+
+/** The per-call modality override; unset and 'auto' leave the modality to the query. */
+export function explicitCrossModal(opts: HybridRequest['opts']): ModalityMode | undefined {
+  return opts?.crossModal && opts.crossModal !== 'auto' ? opts.crossModal : undefined;
 }
 
 /** Keyword + title FTS arms, fetched concurrently (fail-open per arm, rethrow when both hit a dead database). */
@@ -279,8 +287,7 @@ export async function buildRelationalList(req: HybridRequest): Promise<SearchRes
 /** Modality routing (with the opt-in LLM tie-break) and query expansion. */
 export async function resolveModalityAndQueries(req: HybridRequest) {
   const { query, opts, resolvedMode, suggestions, degraded } = req;
-  const explicitModality =
-    opts?.crossModal && opts.crossModal !== 'auto' ? opts.crossModal : undefined;
+  const explicitModality = explicitCrossModal(opts);
   let regexModality = explicitModality ?? suggestions.suggestedModality ?? 'text';
   // LLM tie-break fires ONLY when:
   //   - no explicit per-call override
@@ -301,8 +308,8 @@ export async function resolveModalityAndQueries(req: HybridRequest) {
       // Fail-open: regex result stands.
     }
   }
-  // The tie-break may still pick image/both; a brain with no image embeddings has nothing for that arm.
-  if (explicitModality === undefined && regexModality !== 'text' && !await brainHasImageVectors(req.engine)) regexModality = 'text';
+  // The tie-break may still pick image/both; same rule as resolveEarlyModality.
+  if (explicitModality === undefined && regexModality !== 'text') regexModality = await brainHasImageVectors(req.engine) ? 'both' : 'text';
   const effectiveModality = regexModality;
   const unifiedRouting = resolvedMode.unified_multimodal === true;
 
@@ -708,6 +715,10 @@ export async function runVectorArms(
         }
       }
     }
+  }
+  // A failed text arm does not take the pictures of an inferred image query with it.
+  if (effectiveModality === 'both' && !explicitCrossModal(opts) && imageVectorList !== null && !vectorArms.some(arm => arm.role === 'image')) {
+    pushVectorList(vectorArms, imageVectorList, 'image');
   }
   const filteredArms = req.operators?.hasExclusions
     ? vectorArms.map(arm => ({ ...arm, list: filterExcludedRows(arm.list, req.operators) }))

@@ -127,6 +127,8 @@ for (const backend of testBackends()) {
       } }) as BrainEngine;
       return db;
     };
+    /** The statement that withdraws the old facts of a changed day (src/core/facts/retire.ts). */
+    const WITHDRAW_SQL = 'source_session=$2 AND source=';
     const paid = () => calls.flat().sort((a, b) => a - b);
 
     async function connectorSource(config: Record<string, unknown>): Promise<string> {
@@ -298,10 +300,12 @@ for (const backend of testBackends()) {
         await slackRun(id, fake);
         await work();
         fake.channels[0]!.messages[0]!.text = decision(200);
-        await slackRun(id, fake, {}, null, { db: beside('source_session=$2 OR context=$3', 'before', backgroundPass) });
+        let interleaved = 0;
+        await slackRun(id, fake, {}, null, { db: beside(WITHDRAW_SQL, 'before', async db => { interleaved++; await backgroundPass(db); }) });
         await work();
         await slackRun(id, fake);
         await work();
+        expect(interleaved).toBe(1);
         expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
       }, 60_000);
 
@@ -311,8 +315,10 @@ for (const backend of testBackends()) {
         await work();
         fake.channels[0]!.messages[0]!.text = decision(200);
         const other = async () => { await slackRun(id, fake); await work(); };
-        await slackRun(id, fake, {}, null, { db: beside('source_session=$2 OR context=$3', 'before', other) });
+        let interleaved = 0;
+        await slackRun(id, fake, {}, null, { db: beside(WITHDRAW_SQL, 'before', async db => { interleaved++; await other(); }) });
         await other();
+        expect(interleaved).toBe(1);
         expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
       }, 60_000);
 
@@ -322,8 +328,10 @@ for (const backend of testBackends()) {
         await work();
         fake.channels[0]!.messages[0]!.text = `${decision(100)} ${decision(200)}`;
         const other = async () => { await slackRun(id, fake); await work(); };
-        await slackRun(id, fake, {}, null, { db: beside('source_session=$2 OR context=$3', 'before', other) });
+        let interleaved = 0;
+        await slackRun(id, fake, {}, null, { db: beside(WITHDRAW_SQL, 'before', async db => { interleaved++; await other(); }) });
         await other();
+        expect(interleaved).toBe(1);
         expect([await orders(id), calls]).toEqual([[100, 200], [[100], [100, 200]]]);
       }, 60_000);
 
@@ -332,13 +340,15 @@ for (const backend of testBackends()) {
         await slackRun(id, fake);
         await work();
         fake.channels[0]!.messages[0]!.text = decision(200);
+        let withdrawSqlSeen = false;
         const db = new Proxy(engine, { get: (target, key, receiver) => key !== 'executeRaw' ? Reflect.get(target, key, receiver) : async (text: string, params?: unknown[]) => {
-          if (text.includes('source_session=$2 OR context=$3')) throw new LockStolenError('gbrain-sync');
+          if (text.includes(WITHDRAW_SQL)) { withdrawSqlSeen = true; throw new LockStolenError('gbrain-sync'); }
           return (Reflect.get(target, key, receiver) as BrainEngine['executeRaw']).call(receiver, text, params);
         } }) as BrainEngine;
         await slackRun(id, fake, {}, null, { db }).catch(() => undefined);
         await work();
         for (let run = 0; run < 2; run++) { await slackRun(id, fake); await work(); }
+        expect(withdrawSqlSeen).toBe(true);
         expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
       }, 60_000);
 
@@ -350,8 +360,10 @@ for (const backend of testBackends()) {
         const later = structuredClone(fake);
         later.channels[0]!.messages[0]!.text = decision(300);
         const other = async () => { await slackRun(id, later); await work(); };
-        await slackRun(id, fake, { noExtract: true }, null, { db: beside('source_session=$2 OR context=$3', 'before', other) });
+        let interleaved = 0;
+        await slackRun(id, fake, { noExtract: true }, null, { db: beside(WITHDRAW_SQL, 'before', async db => { interleaved++; await other(); }) });
         await other();
+        expect(interleaved).toBe(1);
         expect([await orders(id), paid()]).toEqual([[300], [100, 300]]);
       }, 60_000);
 
