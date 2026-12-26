@@ -181,6 +181,33 @@ for (const backend of testBackends()) describe(`[${backend}] a remembered fact i
     expect(head(root, NEW)).not.toContain(former);
   }), 240_000);
 
+  test('a fact kept under a file name or a name with signs is offered only the page that name means, and not once another page had the slug', () => managed(async ({ engine, ctx, root }) => {
+    const file = 'The onboarding notes are kept by Dana.', oneWord = 'The house rules are read every morning.', signed = 'Acme C++ ships in May.', reused = 'The travel notes list two hotels.', again = 'Birch C++ ships in June.';
+    const keys = new Map<string, string>();
+    for (const [text, name] of [[file, 'dana-example.md'], [oneWord, 'claude.md'], [signed, 'Acme C++'], [reused, 'erin-example.md'], [again, 'Birch C++']] as const) keys.set(text, (await remember(ctx, text, name)).entity_slug);
+    expect([...keys.values()]).toEqual(['dana-example.md', 'claude.md', 'acme-c--plus--plus', 'erin-example.md', 'birch-c--plus--plus']);
+    for (const slug of ['dana-example', 'claude', 'erin-example']) await call(ctx, 'put_page', { slug: `people/${slug}`, content: person(slug, 'Notes.') });
+    await call(ctx, 'put_page', { slug: 'companies/acme-c', content: '---\ntype: company\ntitle: Acme C\n---\n\nNotes.\n' });
+    await remove(ctx, 'people/erin-example', true);
+    await call(ctx, 'put_page', { slug: 'people/erin-example', content: person('erin-example', 'Another Erin.') });
+    const birch = { slug: 'companies/birch-c-plus-plus', content: '---\ntype: company\ntitle: Birch C++\n---\n\nNotes.\n' };
+    await call(ctx, 'put_page', birch);
+    await remove(ctx, birch.slug, true);
+    await call(ctx, 'put_page', { ...birch, content: birch.content.replace('Notes.', 'Another Birch.') });
+    const classes = async () => { const listed = await rehomePreview(engine); return [...keys.values()].map(key => listed.find(e => e.item === `default:${key}`)?.class); };
+    expect(await classes()).toEqual(['rehome', 'unresolved', 'unresolved', 'old_slug_reused', 'old_slug_reused']);
+    await call(ctx, 'put_page', { slug: 'companies/acme-c-plus-plus', content: '---\ntype: company\ntitle: Acme C++\n---\n\nNotes.\n' });
+    expect(await classes()).toEqual(['rehome', 'unresolved', 'rehome', 'old_slug_reused', 'old_slug_reused']);
+    await rehomeAgreed(engine);
+    expect(await fact(engine, file)).toMatchObject({ entity_slug: 'people/dana-example', fenced: true });
+    expect(await fact(engine, signed)).toMatchObject({ entity_slug: 'companies/acme-c-plus-plus', fenced: true });
+    for (const text of [oneWord, reused, again]) {
+      expect(await fact(engine, text)).toMatchObject({ entity_slug: keys.get(text), fenced: false });
+      expect(await recalls(ctx, keys.get(text)!)).toContain(text);
+    }
+    expect(head(root, 'companies/acme-c')).not.toContain(signed);
+  }), 240_000);
+
   test('a remote caller that may not read the renamed page never learns its new slug, and its fact is kept', () => managed(async ({ engine, ctx, root }) => {
     await renamedPage(engine, root, 'visibility: private\n');
     const remote = { ...ctx, remote: true, transport: 'stdio', takesHoldersAllowList: ['world'] } as OperationContext;

@@ -35,6 +35,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
+import { isOneWordFileKey, oldKey } from '../entities/name-key.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
 import { countKeyedFacts, listPagelessKeys, listReusedSlugPages, readReusedSlugFacts, readSlugRedirect } from '../engine-sql/old-slug-facts.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
@@ -75,7 +76,10 @@ export async function classifyPagelessEntities(engine: BrainEngine, sourceIds: s
     const ids = (row.ids ?? []).map(Number);
     const base = { source_id: row.source_id, slug: row.slug, ids, fenced: Number(row.fenced) };
     if (!ids.length) { out.push({ ...base, class: 'fence_owned', target: null }); continue; }
-    const resolved = await resolveStrictEntityReference(engine, row.source_id, row.slug);
+    if (isOneWordFileKey(row.slug)) { out.push({ ...base, class: 'unresolved', target: null }); continue; }
+    // GST-7207: such a key carries the name's signs, so a page answers to it by its title too, as for a held fact (heldFactTarget).
+    const named = oldKey(row.slug) !== null;
+    const resolved = await resolveStrictEntityReference(engine, row.source_id, row.slug, { sameName: named, forSave: named });
     if (resolved.slug !== null && resolved.slug !== row.slug) {
       const reused = (await readReusedSlugFacts(engine, row.source_id, resolved.slug, ids)).size > 0;
       out.push({ ...base, class: reused ? 'old_slug_reused' : 'rehome', target: resolved.slug });

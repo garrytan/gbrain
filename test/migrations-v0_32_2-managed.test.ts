@@ -13,7 +13,8 @@
  * of keeping the legacy ids and vectors, or when it expires a
  * conversation-extractor row on the same page, or when verify counts every
  * fence row against the index although extract_facts indexes a duplicate once.
- * Seams: none; `managedBrain` and the migration's exported `__testing` phases.
+ * Seams: `embedding_disabled` is set in the first case, because saving a page also embeds its facts that have no
+ * vector (the extractor fact here) where provider keys exist; `managedBrain` and the migration's exported `__testing` phases.
  *
  * #6278 (2.1, 2.6): a page whose timeline repeats the facts fence marker is
  * skipped before submission with the fence reason (no request is admitted,
@@ -103,6 +104,7 @@ for (const backend of testBackends()) {
       expect(await factRows(engine, [...adopted, seed.extractorFactId])).toEqual(after);
     }, { databaseUrl, setup: async ({ engine, root }) => {
       seed = await seedLegacyManagedContent(engine, root);
+      await engine.setConfig('embedding_disabled', 'true');
       // A take graded only in the database, as a pre-activation grader left it.
       const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [LEGACY_FILE_SLUG]);
       await engine.addTakesBatch([{ page_id: id, row_num: 1, claim: 'Acme example raised a seed round', kind: 'fact', holder: 'world',

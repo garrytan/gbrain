@@ -56,7 +56,7 @@ const digest = (text: string): string => createHash('sha256').update(text).diges
  */
 const PINNED = {
   pages: '3753a42a2aea882a712dfadb7028bd3d60a3bcee151ba78d8ecdd01db42182e9',
-  facts: '8ff9f143653b6b436d2a78c98a03494effc6bec2e04b846cbd6947cfb1b00a96',
+  facts: 'e31839fa2a3a00ea3f93e6e66db30af0d9ab27639a4f8b15f0f8ec96cc500263',
   ownerOnlyLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id))`),
   ownerOnlyFactLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('facts', facts.id))`),
   ownerOnlyModeLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id, (SELECT gbrain_owner_only_read_mode())))`),

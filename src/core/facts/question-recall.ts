@@ -253,10 +253,11 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
   try {
     if (input.entity) {
       const { resolveEntityForCaller } = await import('../entities/resolve.ts');
+      const { savedNameSlugs } = await import('../entities/name-key.ts');
       // #13121: a page's facts saved under its old slugs are its facts, so the namesake check reads them as the page's.
       const named = await Promise.all(input.factSources.map(async src => {
         const slug = (await resolveEntityForCaller(ctx.engine, src, input.entity!, { excludePrivate: scope.excludePrivate }))?.slug ?? input.entity!;
-        return { src, slug, held: [slug, ...await readOldSlugs(ctx.engine, src, slug, scope.excludePrivate)] };
+        return { src, slug, held: [slug, ...await readOldSlugs(ctx.engine, src, slug, scope.excludePrivate), ...await savedNameSlugs(ctx.engine, src, input.entity, { excludePrivate: scope.excludePrivate })] };
       }));
       filters.entities = named.flatMap(n => n.held.map(slug => ({ sourceId: n.src, slug })));
       const pairs = (await poolEntityPairs(ctx.engine, scope, filters)).map(p => ({ ...p, entity_slug: named.find(n => n.src === p.source_id)?.slug ?? p.entity_slug }));

@@ -378,16 +378,17 @@ fn hidden_by_entity_policy_sources(
     }
     // GBRA-574: a bare name key reads as the page later written at `<dir>/<key>`, so that page's
     // privacy covers the fact too (`privateEntityFilterForCaller`'s `keyed`).
-    if let Some(entity) = row.entity_slug.as_deref()
-        && !entity.contains('/')
+    for slug in row
+        .entity_slug
+        .as_deref()
+        .map(name_key_pages)
+        .unwrap_or_default()
     {
-        for dir in NAME_KEY_PAGE_DIRS {
-            let Some(page) = read_page(read, &row.source_id, &format!("{dir}/{entity}"))? else {
-                continue;
-            };
-            if page_hidden_parts(read, &page, policy, owner_only, None)? {
-                return Ok(true);
-            }
+        let Some(page) = read_page(read, &row.source_id, &slug)? else {
+            continue;
+        };
+        if page_hidden_parts(read, &page, policy, owner_only, None)? {
+            return Ok(true);
         }
     }
     // `sharedHeldRuledSql`: a held fact is hidden when its entity sits under a folder rule (live,
@@ -396,7 +397,8 @@ fn hidden_by_entity_policy_sources(
 }
 
 /// `sharedHeldRuledSql` / `heldEntityRuledSql`: true when `row` sits on a holding page and its
-/// `entity_slug` is covered by a folder rule not in `satisfied` or by a pending prefix.
+/// `entity_slug`, or the key that name had before ([`old_key`]), is covered by a folder rule not in
+/// `satisfied` or by a pending prefix (`factKeyRuledSql`).
 pub(crate) fn held_entity_access_denied(
     read: &dyn KvRead,
     row: &FactRecord,
@@ -404,11 +406,19 @@ pub(crate) fn held_entity_access_denied(
 ) -> Result<bool> {
     match (&row.entity_slug, &row.source_markdown_slug) {
         (Some(entity), Some(slug)) if holding_slug(slug) => {
-            let unsatisfied = folder_rules(read, &row.source_id, entity)?.iter().any(|r| {
-                let id = format!("{}:{}", r.source_id, r.rule_id);
-                !satisfied.contains(&id)
-            });
-            Ok(unsatisfied || pending_covers(read, &row.source_id, entity)?)
+            for key in [Some(entity.clone()), old_key(entity)]
+                .into_iter()
+                .flatten()
+            {
+                let unsatisfied = folder_rules(read, &row.source_id, &key)?.iter().any(|r| {
+                    let id = format!("{}:{}", r.source_id, r.rule_id);
+                    !satisfied.contains(&id)
+                });
+                if unsatisfied || pending_covers(read, &row.source_id, &key)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         }
         _ => Ok(false),
     }
@@ -487,11 +497,9 @@ pub(crate) fn hidden_for_member_withdrawal(
             if read_page(read, &row.source_id, entity)?.is_some() {
                 return Ok(true);
             }
-            if !entity.contains('/') {
-                for dir in NAME_KEY_PAGE_DIRS {
-                    if read_page(read, &row.source_id, &format!("{dir}/{entity}"))?.is_some() {
-                        return Ok(true);
-                    }
+            for slug in name_key_pages(entity) {
+                if read_page(read, &row.source_id, &slug)?.is_some() {
+                    return Ok(true);
                 }
             }
         }
@@ -517,6 +525,71 @@ pub(crate) const NAME_KEY_PAGE_DIRS: [&str; 13] = [
     "services",
     "vendors",
 ];
+
+/// `key` without the signs GST-7207 writes into it (`c--plus--plus` is `c`): each `--plus` or
+/// `--sharp` that `-`, `.` or the end of the key follows.
+fn without_signs(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    let mut rest = key;
+    while let Some(at) = rest.find("--") {
+        let (head, tail) = rest.split_at(at);
+        out.push_str(head);
+        let after = ["--plus", "--sharp"]
+            .iter()
+            .find_map(|sign| tail.strip_prefix(sign))
+            .filter(|after| after.is_empty() || after.starts_with(['-', '.']));
+        match after {
+            Some(after) => rest = after,
+            None => {
+                out.push('-');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `oldKeySql` where `isRenamedKeySql` holds (src/core/entities/basename-dirs.ts): the key a name had
+/// before GST-7207, for a bare key that is a Markdown file name or holds a written sign.
+pub(crate) fn old_key(key: &str) -> Option<String> {
+    if key.contains('/') {
+        return None;
+    }
+    let unsigned = without_signs(key);
+    let old = [".md", ".mdx"]
+        .iter()
+        .find_map(|ext| Some(format!("{}-{}", unsigned.strip_suffix(ext)?, &ext[1..])));
+    old.or_else(|| (unsigned != key).then_some(unsigned))
+}
+
+/// `nameKeyPagesSql`: the pages a bare name key's facts are about. `<dir>/<key>` under
+/// [`NAME_KEY_PAGE_DIRS`]; a key GST-7207 writes also stands for the pages of the key the name had
+/// before and, for a file name of two or more words, of the page that file holds. Empty for a key with a folder.
+pub(crate) fn name_key_pages(key: &str) -> Vec<String> {
+    if key.contains('/') {
+        return Vec::new();
+    }
+    let in_dirs = |slug: &str| NAME_KEY_PAGE_DIRS.map(|dir| format!("{dir}/{slug}"));
+    let mut pages = in_dirs(key).to_vec();
+    if let Some(old) = old_key(key) {
+        let unsigned = without_signs(key);
+        let file = unsigned
+            .strip_suffix(".md")
+            .or_else(|| unsigned.strip_suffix(".mdx"))
+            .unwrap_or(&unsigned)
+            .to_string();
+        // A one-word file (`CLAUDE.md`) is no page called Claude.
+        for slug in [Some(old), file.contains('-').then_some(file)]
+            .into_iter()
+            .flatten()
+        {
+            pages.extend(in_dirs(&slug));
+            pages.push(slug);
+        }
+    }
+    pages
+}
 
 /// Whether the row's provenance page (`source_markdown_slug`) fails the page policy: the
 /// provenance half of the policy above, and by itself `privateProvenanceFilterFragment` (the
@@ -1077,26 +1150,28 @@ pub(crate) fn fact_origin_allowed_on_target_full(
                 }
             }
             None => {
-                if (entity_slug.starts_with(super::MEMBER_PAGE_PREFIX)
-                    && target_slug != entity_slug)
-                    || folder_rules(read, &row.source_id, entity_slug)?
-                        .iter()
-                        .any(|r| {
-                            !target_rules.contains(&format!("{}:{}", row.source_id, r.rule_id))
-                        })
-                    || pending_covers(read, &row.source_id, entity_slug)?
+                if entity_slug.starts_with(super::MEMBER_PAGE_PREFIX) && target_slug != entity_slug
                 {
                     return Ok(false);
+                }
+                for key in [Some(entity_slug.to_string()), old_key(entity_slug)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if folder_rules(read, &row.source_id, &key)?.iter().any(|r| {
+                        !target_rules.contains(&format!("{}:{}", row.source_id, r.rule_id))
+                    }) || pending_covers(read, &row.source_id, &key)?
+                    {
+                        return Ok(false);
+                    }
                 }
             }
         }
-        if !entity_slug.contains('/') {
-            for dir in NAME_KEY_PAGE_DIRS {
-                if let Some(ep) = read_page(read, &row.source_id, &format!("{dir}/{entity_slug}"))?
-                    && !origin_page_ok(&ep)?
-                {
-                    return Ok(false);
-                }
+        for slug in name_key_pages(entity_slug) {
+            if let Some(ep) = read_page(read, &row.source_id, &slug)?
+                && !origin_page_ok(&ep)?
+            {
+                return Ok(false);
             }
         }
     }
@@ -2692,6 +2767,46 @@ mod tests {
         // Only the name-key directories cover a bare key; a slugged key is judged by its own page only.
         assert!(!hidden(&fact("bob-example")));
         assert!(!hidden(&fact("notes/bob-example")));
+        // GST-7207: so do the pages of the key a name had before, and of the page a file name holds.
+        put("projects/c", json!({ "visibility": "private" }));
+        put("teams/guide-md", json!({ "visibility": "private" }));
+        put("people/claude", json!({ "visibility": "private" }));
+        for key in ["c--plus--plus", "c--sharp", "guide.md", "alice-example.md"] {
+            assert!(hidden(&fact(key)), "{key}");
+        }
+        for key in [
+            "c-plus-plus",
+            "acme-example.md",
+            "projects/c--plus",
+            "claude.md",
+        ] {
+            assert!(!hidden(&fact(key)), "{key}");
+        }
+    }
+
+    /// The `before` column of the table both engines follow (test/fixtures/entity-name-keys.json).
+    #[test]
+    fn a_key_gives_back_the_key_its_name_had_before() {
+        for (key, before) in [
+            ("dana-example.md", "dana-example-md"),
+            ("changelog.mdx", "changelog-mdx"),
+            ("c--plus--plus", "c"),
+            ("c--sharp", "c"),
+            ("c--sharp-example", "c-example"),
+            ("c--plus--plus.md", "c-md"),
+            ("моя_фирма--plus", "моя_фирма"),
+        ] {
+            assert_eq!(old_key(key).as_deref(), Some(before));
+        }
+        for key in [
+            "c",
+            "c-plus-plus",
+            "guide-md",
+            "a--plusone",
+            "projects/c--plus",
+        ] {
+            assert_eq!(old_key(key), None, "{key}");
+        }
     }
 
     /// `ownerReadPolicyFragment` and `readPolicyFragment` for an owner bound to `member:alice-example` (`owner_reads_page`):

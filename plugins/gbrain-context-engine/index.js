@@ -5948,7 +5948,12 @@ var init_facts_fence = __esm(() => {
 });
 
 // src/core/entities/basename-dirs.ts
-var PREFIX_EXPANSION_DIRS, BASENAME_DIRS, NAME_KEY_PAGE_DIRS;
+function nameKeyPagesSql(key) {
+  const inDirs = (slug) => NAME_KEY_PAGE_DIRS.map((dir) => `'${dir}/' || ${slug}`).join(", ");
+  const file = `regexp_replace(${unsignedSql(key)}, '[.]mdx?$', '')`;
+  return `ARRAY[${inDirs(key)}] || CASE WHEN ${isRenamedKeySql(key)} THEN ARRAY[${oldKeySql(key)}, ${inDirs(oldKeySql(key))}] || CASE WHEN strpos(${file}, '-') > 0 THEN ARRAY[${file}, ${inDirs(file)}] ELSE ARRAY[]::text[] END ELSE ARRAY[]::text[] END`;
+}
+var PREFIX_EXPANSION_DIRS, BASENAME_DIRS, NAME_KEY_PAGE_DIRS, isRenamedKeySql = (key) => `(strpos(${key}, '/') = 0 AND ${key} ~ '([.]mdx?$|--(plus|sharp)([-./]|$))')`, unsignedSql = (key) => `regexp_replace(${key}, '--(plus|sharp)(?=[-./]|$)', '', 'g')`, oldKeySql = (key) => `regexp_replace(${unsignedSql(key)}, '[.](mdx?)$', '-\\1')`;
 var init_basename_dirs = __esm(() => {
   PREFIX_EXPANSION_DIRS = ["people", "companies", "hosts", "projects"];
   BASENAME_DIRS = [...PREFIX_EXPANSION_DIRS, "concepts"];
@@ -6026,8 +6031,14 @@ function factRenamedOriginPageArmsSql(factAlias, pageAlias, pageCond, prefix = "
     `SELECT 1 FROM slug_rename_history ${prefix}h JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}h.source_id AND ${pageAlias}.slug = ${prefix}h.new_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_rename_history ${prefix}h_any LIMIT 1) AND ${prefix}h.source_id = ${factAlias}.source_id AND ${prefix}h.old_slug = ${prov} AND ${pageCond}`
   ];
 }
+function factKeyRuledSql(f, satisfiedArraySql) {
+  const ruled = (key) => `NOT COALESCE(gbrain_access_folder_rules(${f}.source_id, ${key}) <@ ${satisfiedArraySql}, true) OR gbrain_access_pending_covers(${f}.source_id, ${key})`;
+  const key = `${f}.entity_slug`;
+  return `${ruled(key)} OR CASE WHEN ${isRenamedKeySql(key)} THEN ${ruled(oldKeySql(key))} ELSE FALSE END`;
+}
 var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
 var init_provenance_slug_sql = __esm(() => {
+  init_basename_dirs();
   PAGES_READABLE_SQL = tableReadableUnderRlsSql("pages", "elig_pg", { allowRestrictive: true });
   FACTS_READABLE_SQL = tableReadableUnderRlsSql("facts", "elig_ft", { allowRestrictive: true });
   SOURCES_READABLE_SQL = tableReadableUnderRlsSql("sources", "elig_src", { allowRestrictive: true });
@@ -9784,6 +9795,9 @@ var init_link_ranking_policy = __esm(() => {
   NON_RANKING_LINK_TYPES = Object.freeze(["amends"]);
 });
 
+// src/core/entities/name-signs.ts
+var init_name_signs = () => {};
+
 // src/core/entities/resolve.ts
 function slugify(raw) {
   return foldForSlug(raw).replace(/[^a-z0-9]+/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
@@ -9805,6 +9819,7 @@ var init_resolve = __esm(() => {
   init_private_visibility();
   init_link_ranking_policy();
   init_facts_fence();
+  init_name_signs();
   init_basename_dirs();
   IDENTITY_TYPES = new Set(["person", "company", "fund", "organization"]);
   NAME_NOISE_TOKENS = new Set(["the", "inc", "llc", "ltd", "co", "corp", "corporation", "plc", "gmbh"]);
@@ -14705,8 +14720,8 @@ function factOriginAllowedOnTargetSql(f, t, opts) {
   const purgedSlugClosed = (slugExpr) => `(${slugExpr} IS NOT NULL${prospective ? "" : ` AND ${slugExpr} IS DISTINCT FROM ${t}.slug`} AND NOT EXISTS (SELECT 1 FROM pages fact_page WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug = ${slugExpr})` + ` AND ((starts_with(${slugExpr}, '${MEMBER_PAGE_PREFIX}') AND ${t}.slug IS DISTINCT FROM ${slugExpr})` + ` OR (EXISTS (SELECT 1 FROM access_rules LIMIT 1) AND NOT COALESCE(gbrain_access_lineage_rules(${f}.source_id, gbrain_access_folder_rules(${f}.source_id, ${slugExpr})) <@ COALESCE(${t}.folder_rule_ids, ARRAY[]::text[]), true))` + ` OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${f}.source_id, ${slugExpr}))))`;
   const targetNonPrivate = opts?.requireTargetNonPrivate === true ? ` AND (${prospective ? `${t}.id = -1 OR ` : ""}(${privacyPartSql(t)} AND ${originAllowedSql(t)}))` : "";
   const pageOk = (p) => pageReadsToReadersOfSql(p, t, false, prospective, skipOwnerOnly);
-  const keyedSlugs = `ARRAY[${NAME_KEY_PAGE_DIRS.map((dir) => `'${dir}/' || ${f}.entity_slug`).join(", ")}]`;
-  const entityWithinTarget = opts?.requireEntityWithinTarget === true ? ` AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ${f}.entity_slug AND NOT ${pageOk("ep")})` + ` AND CASE WHEN strpos(${f}.entity_slug, '/') = 0 THEN NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ANY(${keyedSlugs}) AND NOT ${pageOk("ep")}) ELSE TRUE END` + ` AND (${f}.entity_slug IS NULL OR EXISTS (SELECT 1 FROM pages ep_live WHERE ep_live.source_id = ${f}.source_id AND ep_live.slug = ${f}.entity_slug) OR NOT ((starts_with(${f}.entity_slug, '${MEMBER_PAGE_PREFIX}') AND ${t}.slug IS DISTINCT FROM ${f}.entity_slug) OR (EXISTS (SELECT 1 FROM access_rules LIMIT 1) AND NOT COALESCE(gbrain_access_folder_rules(${f}.source_id, ${f}.entity_slug) <@ COALESCE(${t}.folder_rule_ids, ARRAY[]::text[]), true)) OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${f}.source_id, ${f}.entity_slug))))` : "";
+  const keyedSlugs = nameKeyPagesSql(`${f}.entity_slug`);
+  const entityWithinTarget = opts?.requireEntityWithinTarget === true ? ` AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ${f}.entity_slug AND NOT ${pageOk("ep")})` + ` AND CASE WHEN strpos(${f}.entity_slug, '/') = 0 THEN NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ANY(${keyedSlugs}) AND NOT ${pageOk("ep")}) ELSE TRUE END` + ` AND (${f}.entity_slug IS NULL OR EXISTS (SELECT 1 FROM pages ep_live WHERE ep_live.source_id = ${f}.source_id AND ep_live.slug = ${f}.entity_slug) OR NOT ((starts_with(${f}.entity_slug, '${MEMBER_PAGE_PREFIX}') AND ${t}.slug IS DISTINCT FROM ${f}.entity_slug) OR ((EXISTS (SELECT 1 FROM access_rules LIMIT 1) OR EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1)) AND (${factKeyRuledSql(f, `COALESCE(${t}.folder_rule_ids, ARRAY[]::text[])`)}))))` : "";
   const originSlugA = prospective ? `${f}.source_markdown_slug` : `CASE WHEN ${f}.source_markdown_slug IS DISTINCT FROM ${t}.slug THEN ${f}.source_markdown_slug END`;
   const originSlugB = prospective ? prov : `CASE WHEN ${prov} IS DISTINCT FROM ${t}.slug THEN ${prov} END`;
   const cols = pagePolicyColsSql("fact_page");
