@@ -147,11 +147,21 @@ impl<T: Tables> Reader<T> {
         // Deleted, and the file is back or was never gone: it's the same page. The one that was there last.
         let mut last = None;
         for (p, how) in all {
-            if how == Called::Deleted
-                && let Some(row) = self.get::<Page>(p, 0)?.filter(|r| !r.words_purged)
+            let Some(row) = self.get::<Page>(p, 0)? else {
+                continue;
+            };
+            // Another text is another page: that one was private, and this one is open. What a save of ours said is no other one.
+            if f.save <= 1
+                && row.is_private()
+                && let Some(now) = &f.now
+                && !now.page.is_private()
+                && !self.was_private_text(source, &f.slug, &now.page, &now.body)?
             {
+                continue;
+            }
+            if how == Called::Deleted && !row.words_purged {
                 last = last.max(Some((row.updated_lsn, p)));
-            } else if f.save != 0 && self.waits(p)? > f.save {
+            } else if f.save != 0 && row.waits > f.save {
                 // A newer save gave it another name.
                 return Ok(Some(p));
             }

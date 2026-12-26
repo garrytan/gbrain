@@ -10,7 +10,7 @@ A brain whose pages are files in Git repositories, one for each source: a save i
 | `in_git` | With its commit, and whether that was pushed |
 | `private` | About a private page, so it stays out of Git |
 | `conflict` | Somebody changed the same lines in Git. Git's version is live until a new save settles it |
-| `undone` | A copy of what a save said, under a number of its own, also if the branch goes the same way twice: it was in Git, and somebody put back what was there before, or a Git command took it out without having seen it |
+| `undone` | A copy of what a save said, under a number of its own, also if the branch goes the same way twice: it was in Git, and somebody put back what was there before, or a Git command took it out without having seen it. Or a private page that was deleted said it, and Git has another page of that name now |
 | `taken_out` | It was in Git, and somebody took its commit out of the branch, for example with `git reset`. Git's version is live. `git rebase --abort` and `git stash` can do that to a save that was committed while they ran. Then what it said is kept as `undone` as well |
 | `over` | A later save took its place, or it had nothing for Git |
 
@@ -42,7 +42,11 @@ A brain whose pages are files in Git repositories, one for each source: a save i
 - Refused if the name is taken. If somebody makes a file of that name in Git meanwhile, both saves are held as `conflict` and the page is back where it was. If somebody changes the old file meanwhile, it stays, and `<id>:out` is held.
 - A link that finds no page in its own source finds one in the reader's private source, and the other way round. Whoever may not read that page sees no link.
 
-**A deleted private page keeps its name** until its owner purges it, because the queue has the only copy. Another page of that name is refused as `name_taken`.
+**A name is free again once its private page is gone.** Another text of that name in Git is another page, and as open as it says. What only the queue had of the deleted one is kept as `undone`.
+
+- What a private page of a name has said stays private there, also after the store was made again: a text without the mark that has at least half of its lines is private too, and a save of one is refused as `mark_missing`. With `visibility: world` its owner opens it.
+- A private page that saves have deleted and Git never had keeps its name in the queue until Git has another page of that name or its owner purges it, because the queue has the only copy. Until then, a save of another page is refused as `name_taken`.
+- If the store is lost at the moment when Git gets another text in place of a private page that Git has too, the two can't be told apart from an edit. The page stays private until its owner opens it.
 
 **When a person moves a file in Git,** its page keeps what only the store knows about it: that it's private, what was withdrawn or purged from it, and its earlier names. That also holds if he changes the text on the way, as long as half of its lines are the same. A private page that he splits into two files without the mark stays private in the one that is more like it.
 
