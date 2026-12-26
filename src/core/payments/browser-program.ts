@@ -148,7 +148,7 @@ async function settled(page: Page, wanted: string, form: CurrencyForm, tag: stri
 const picture = async (page: Page): Promise<void> => { const image = await quietly(() => page.screenshot({ type: 'jpeg', quality: 60 })); if (image) await quietly(async () => display(image)); };
 const close = async (page: Page): Promise<void> => { await quietly(() => closeTab(page)); };
 
-const store = globalThis as unknown as { gbrainPay?: { runs: Map<string, Run>; prepare: typeof prepare; pay: typeof pay; lookAgain: typeof lookAgain } };
+const store = globalThis as unknown as { gbrainPay?: { runs: Map<string, Run>; prepare: typeof prepare; pay: typeof pay; lookAgain: typeof lookAgain; drop: typeof drop } };
 const runs: Map<string, Run> = store.gbrainPay?.runs ?? new Map();
 
 /** Opens the checkout, reads it and makes the one-time key. Nothing is filled in. */
@@ -282,6 +282,12 @@ async function lookAgain(input: LookInput): Promise<Record<string, unknown>> {
   return { code: now === 'other_window' || now === 'elsewhere' ? 'bank' : 'unknown' };
 }
 
+/** Closes the tab of a purchase that is not going to be paid. After a yes it stays, because the bank may be asking there. */
+async function drop({ id }: { id: string }): Promise<Record<string, unknown>> {
+  const run = runs.get(id);
+  if (run && !run.used) { runs.delete(id); await close(run.page); }
+  return { code: 'dropped' };
+}
 
 const answering = <A>(run: (input: A) => Promise<Record<string, unknown>>) => async (input: A): Promise<Record<string, unknown>> => {
   let answer: Record<string, unknown>;
@@ -289,4 +295,4 @@ const answering = <A>(run: (input: A) => Promise<Record<string, unknown>>) => as
   console.log(ANSWER + JSON.stringify(answer));
   return answer;
 };
-store.gbrainPay = { runs, prepare: answering(prepare), pay: answering(pay), lookAgain: answering(lookAgain) };
+store.gbrainPay = { runs, prepare: answering(prepare), pay: answering(pay), lookAgain: answering(lookAgain), drop: answering(drop) };

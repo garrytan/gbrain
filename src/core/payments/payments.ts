@@ -58,21 +58,23 @@ export class CardPayments {
       throw new PaymentRefused('browser_offline');
     }
     await this.letGo(id);
-    const timer = setTimeout(() => void this.letGo(id), KEEP_OPEN_MS);
+    const timer = setTimeout(() => void this.letGo(id, true), KEEP_OPEN_MS);
     timer.unref?.();
     this.open.set(id, { browser, timer });
     return browser;
   }
-  private async letGo(id: string): Promise<void> {
+  /** `drop` also closes the checkout's tab, for a purchase that nobody said yes to. */
+  private async letGo(id: string, drop = false): Promise<void> {
     const held = this.open.get(id);
     if (!held) return;
     this.open.delete(id);
     clearTimeout(held.timer);
+    if (drop) await this.call(held.browser, 'drop', { id });
     await held.browser.close();
   }
   async close(): Promise<void> { await Promise.all([...this.open.keys()].map(id => this.letGo(id))); }
 
-  private call(browser: PaymentBrowser, name: 'prepare' | 'pay' | 'lookAgain', input: unknown): Promise<BrowserAnswer> {
+  private call(browser: PaymentBrowser, name: 'prepare' | 'pay' | 'lookAgain' | 'drop', input: unknown): Promise<BrowserAnswer> {
     return browser.run(`${BROWSER_PROGRAM}\nawait globalThis.gbrainPay.${name}(${JSON.stringify(input)});`);
   }
   private find(id: string): Purchase {
@@ -97,11 +99,12 @@ export class CardPayments {
     if (!files.settings().enabled) return back('payments_off');
     if (!files.card()) return back('no_card');
     files.change(id, { status: 'opening', code: null, snapshot: null });
+    if (over) await this.letGo(id, true);
     let browser: PaymentBrowser;
     try { browser = await this.browserFor(id); } catch (error) { return back(error instanceof PaymentRefused ? error.code : 'browser_offline'); }
     const found = await this.call(browser, 'prepare', { id, url: purchase.url, button: purchase.pay_button, amount_minor: purchase.amount_minor, form: currencyForm(purchase.currency), seed: randomBytes(32).toString('base64url') });
     if (found.picture) files.savePicture(id, 'before', found.picture);
-    if (this.find(id).status !== 'opening') { await this.letGo(id); return this.find(id); } // he said no meanwhile
+    if (this.find(id).status !== 'opening') { await this.letGo(id, true); return this.find(id); } // he said no meanwhile
     if (found.code === 'no_answer' || found.code === 'browser_failed') { await this.letGo(id); return back(found.code === 'no_answer' ? 'browser_offline' : 'browser_failed'); }
     const shop = text(found.shop, 300), page = text(found.page, 4000), button = text(found.button, 300), browser_key = text(found.browser_key, 60), text_sha256 = text(found.text_sha256, 60), frames = found.card_frames;
     if (found.code !== 'ready' || !shop || !page || !button || !browser_key || !text_sha256 || !Array.isArray(frames) || !checkoutUrl(page) || new URL(page).origin !== shop) {
@@ -163,7 +166,7 @@ export class CardPayments {
   async decline(id: string): Promise<Purchase> {
     const purchase = this.find(id);
     if (!['requested', 'opening', 'ready'].includes(purchase.status) || this.deps.files.claimed(id)) return purchase;
-    await this.letGo(id);
+    void this.letGo(id, true);
     return this.deps.files.change(id, { status: 'declined', code: null, snapshot: null });
   }
 }

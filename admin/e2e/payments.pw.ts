@@ -303,7 +303,7 @@ test('switched off, no new payment starts, not even with a yes', async ({ brain,
 });
 
 // Last, because Chromium's stand-in passkey stays locked once it was used without a face.
-test('a passkey without Face ID or the phone’s code is no yes, and the owner can still say no', async ({ shop, agent }) => {
+test('a passkey without Face ID or the phone’s code is no yes, and the owner can still say no', async ({ shop, aside, agent }) => {
   const asked = await ask(agent, shop);
   await passkeys.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false });
   await phone.goto(local(asked.approve_url));
@@ -312,5 +312,6 @@ test('a passkey without Face ID or the phone’s code is no yes, and the owner c
   await expect(phone.getByRole('alert')).toBeVisible();
   await phone.getByRole('button', { name: 'No, don’t pay', exact: true }).click();
   await ends('Not paid');
+  await expect.poll(() => aside.tabs.size).toBe(0);
   expect(shop.orders).toEqual([]);
 });
