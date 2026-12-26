@@ -24,6 +24,7 @@ import { asAgentToolError } from '../../mcp/dispatch.ts';
 import { operations, type OperationContext } from '../operations.ts';
 import { loadConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
+import { ALL_SOURCES, localFederatedSourceIds, resolveSourceWithTier, SourceTargetError } from '../source-resolver.ts';
 import { SKILLOPT_PURPOSE, type BenchmarkTask, type Trajectory } from './types.ts';
 import { sharedSkillToolAccess } from '../shared-skills/tool-access.ts';
 import { authorizeSkillRead } from '../shared-skills/policy.ts';
@@ -92,16 +93,17 @@ export async function runRollout(opts: RolloutOpts): Promise<Trajectory> {
   // in the virtual-write registry (read-only base + virtual put_page /
   // submit_job / file_upload). Default: read-only allowlist only (D13).
   const original = opts.operationContext;
-  const ctx = original ? { ...original, remote: true } : buildOpContext(engine);
+  const ctx = original ?? (() => localSkillOptContext(engine));
   if (original && original.engine !== engine) throw new Error('Optimizer context engine mismatch');
+  const allowed = original && original.remote !== false ? new Set(await sharedSkillToolAccess(original)) : undefined;
   let defs, handlers;
   if (opts.writeCapture) {
     const { buildWriteCaptureRegistry } = await import('./write-capture.ts');
-    const registry = buildWriteCaptureRegistry(engine);
+    const registry = buildWriteCaptureRegistry(engine, buildReadOnlyToolRegistry(ctx, READ_ONLY_BRAIN_TOOLS, allowed));
     defs = registry.defs;
     handlers = registry.handlers;
   } else {
-    const r = buildReadOnlyToolRegistry(ctx, opts.allowedTools ?? rolloutToolsForSkill(skillText), original ? new Set(await sharedSkillToolAccess(original)) : undefined, original);
+    const r = buildReadOnlyToolRegistry(ctx, opts.allowedTools ?? rolloutToolsForSkill(skillText), allowed);
     defs = r.defs;
     handlers = r.handlers;
   }
@@ -181,21 +183,20 @@ export async function runRollout(opts: RolloutOpts): Promise<Trajectory> {
 
 // ─── Tool registry construction ──────────────────────────────────────────
 
-function buildOpContext(engine: BrainEngine): OperationContext {
-  const cfg = loadConfig();
+/** Bind the local caller's read scope before scoring. Model-chosen tool calls still execute as remote. */
+export async function localSkillOptContext(engine: BrainEngine, config = loadConfig()): Promise<OperationContext> {
+  const { source_id: sourceId, tier } = await resolveSourceWithTier(engine, null);
+  if (sourceId === ALL_SOURCES) {
+    throw new SourceTargetError('SkillOpt rollouts require a bound source. Set GBRAIN_SOURCE to a source id or unset it to use the local default.');
+  }
   return {
     engine,
-    config: cfg ?? ({} as never),
-    logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as never,
+    config: config ?? { engine: engine.kind },
+    logger: { info() {}, warn() {}, error() {} },
     dryRun: false,
-    // SkillOpt rollouts ARE remote-equivalent (the optimizer chose what to call,
-    // not the user) → set remote: true. Per-op trust gates that check `remote`
-    // see this and apply remote-tightening rules. Read-only ops aren't affected.
-    remote: true,
-    // v0.34 D4: sourceId is required on OperationContext. SkillOpt rollouts
-    // operate on the default source — the agent under test reads the brain
-    // it would normally read.
-    sourceId: 'default',
+    remote: false,
+    sourceId,
+    localFederatedSourceIds: await localFederatedSourceIds(engine, sourceId, tier),
   };
 }
 
@@ -210,7 +211,9 @@ interface ToolRegistry {
  * Tool names are prefixed `brain_` for Anthropic-name compliance (same
  * convention as the subagent handler's buildBrainTools).
  */
-function buildReadOnlyToolRegistry(ctx: OperationContext, offered: ReadonlySet<string>, allowed?: ReadonlySet<string>, original?: OperationContext): ToolRegistry {
+export function buildReadOnlyToolRegistry(context: OperationContext | (() => Promise<OperationContext>), offered = READ_ONLY_BRAIN_TOOLS, allowed?: ReadonlySet<string>): ToolRegistry {
+  // Standalone registries can be inspected without a brain read. Bind once if a tool actually runs.
+  let local: Promise<OperationContext> | undefined;
   const defs: ChatToolDef[] = [];
   const handlers = new Map<string, ToolHandler>();
   const ops = operations.filter(op => offered.has(op.name) && !op.mutating && !op.localOnly && (!allowed || allowed.has(op.name)));
@@ -225,15 +228,16 @@ function buildReadOnlyToolRegistry(ctx: OperationContext, offered: ReadonlySet<s
     handlers.set(toolName, {
       idempotent: true, // All read-only ops are idempotent by construction.
       execute: async (input: unknown) => {
-        let active = ctx;
+        let active: OperationContext | undefined;
         try {
-          if (original?.remote !== false && original) active = await authorizeSkillRead(original, op.name);
+          active = typeof context === 'function' ? await (local ??= context()) : context;
+          if (active.remote !== false) active = await authorizeSkillRead(active, op.name);
           const params = normalizeOptionalParams(op, (input as Record<string, unknown>) ?? {});
           const failure = findInvalidParam(op, params);
           if (failure) throw schemaInvalidParams(op, failure, { remote: true }, params);
           return await op.handler({ ...active, remote: true }, params);
         } catch (e) {
-          throw asAgentToolError(e, op.name, active, opNames);
+          throw asAgentToolError(e, op.name, active ?? { sourceId: '' }, opNames);
         }
       },
     });

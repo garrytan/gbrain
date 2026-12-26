@@ -21,12 +21,8 @@
  */
 
 import type { ChatToolDef, ToolHandler } from '../ai/gateway.ts';
-import { operations, type OperationContext, type ParamDef } from '../operations.ts';
-import { paramDefToSchema } from '../../mcp/tool-defs.ts';
-import { findInvalidParam, normalizeOptionalParams, schemaInvalidParams } from '../../mcp/validate-params.ts';
-import { asAgentToolError } from '../../mcp/dispatch.ts';
 import { loadConfig } from '../config.ts';
-import { BRAIN_TOOL_ALLOWLIST } from '../minions/tools/brain-allowlist.ts';
+import { buildReadOnlyToolRegistry, localSkillOptContext } from './rollout.ts';
 import type { BrainEngine } from '../engine.ts';
 
 /**
@@ -58,46 +54,18 @@ export interface WriteCaptureRegistry {
   getVirtualPages(): ReadonlyMap<string, CapturedWrite>;
 }
 
-const WRITE_OPS: ReadonlySet<string> = new Set(['put_page', 'submit_job', 'file_upload']);
-
 /**
  * Build a write-capture registry. Each call returns a FRESH capture set;
  * the orchestrator should create one per rollout so writes don't leak
  * across tasks within the same batch.
  */
-export function buildWriteCaptureRegistry(engine: BrainEngine): WriteCaptureRegistry {
+export function buildWriteCaptureRegistry(engine: BrainEngine, base?: ReturnType<typeof buildReadOnlyToolRegistry>): WriteCaptureRegistry {
   const writes: CapturedWrite[] = [];
   const virtualPages = new Map<string, CapturedWrite>();
   let nextOrdinal = 0;
 
-  const ctx = buildOpContext(engine);
-  const baseDefs: ChatToolDef[] = [];
-  const baseHandlers = new Map<string, ToolHandler>();
-
-  // Build the read-only base (same shape as rollout.ts uses); write ops get virtual versions below.
-  const readOps = operations.filter(op => BRAIN_TOOL_ALLOWLIST.has(op.name) && !op.mutating && !op.localOnly && !WRITE_OPS.has(op.name));
-  const readOpNames = new Set(readOps.map(op => op.name));
-  for (const op of readOps) {
-    const toolName = `brain_${op.name}`;
-    baseDefs.push({
-      name: toolName,
-      description: op.description,
-      inputSchema: paramsToSchema(op.params),
-    });
-    baseHandlers.set(toolName, {
-      idempotent: true,
-      execute: async (input: unknown) => {
-        try {
-          const params = normalizeOptionalParams(op, (input as Record<string, unknown>) ?? {});
-          const failure = findInvalidParam(op, params);
-          if (failure) throw schemaInvalidParams(op, failure, { remote: true }, params);
-          return await op.handler(ctx, params);
-        } catch (e) {
-          throw asAgentToolError(e, op.name, ctx, readOpNames);
-        }
-      },
-    });
-  }
+  const { defs: baseDefs, handlers: baseHandlers } = base
+    ?? buildReadOnlyToolRegistry(() => localSkillOptContext(engine, loadConfig()));
 
   // Virtual put_page. Captures the write; returns the slug + 'virtual: true'
   // so the agent's loop knows the write succeeded (or thinks it did) AND
@@ -199,29 +167,5 @@ export function buildWriteCaptureRegistry(engine: BrainEngine): WriteCaptureRegi
     handlers,
     getWrites: () => writes,
     getVirtualPages: () => virtualPages,
-  };
-}
-
-function buildOpContext(engine: BrainEngine): OperationContext {
-  const cfg = loadConfig();
-  return {
-    engine,
-    config: cfg ?? ({} as never),
-    logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as never,
-    dryRun: false,
-    remote: true,
-    sourceId: 'default',
-  };
-}
-
-function paramsToSchema(params: Record<string, ParamDef>): Record<string, unknown> {
-  return {
-    type: 'object' as const,
-    properties: Object.fromEntries(
-      // Canonical ParamDef→JSON Schema mapper (shared with subagent + MCP + HTTP)
-      // so enum/default/items survive. Prior {type,description}-only map dropped them.
-      Object.entries(params).map(([k, v]) => [k, paramDefToSchema(v)]),
-    ),
-    required: Object.entries(params).filter(([, v]) => v.required).map(([k]) => k),
   };
 }

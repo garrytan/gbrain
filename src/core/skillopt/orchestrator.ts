@@ -160,6 +160,7 @@ import {
   writeProposed,
 } from './version-store.ts';
 import { runValidationGate } from './validate-gate.ts';
+import { localSkillOptContext } from './rollout.ts';
 import { ROLLOUT_SUCCESS_THRESHOLD, VALIDATION_RUNS_PER_TASK } from './types.ts';
 import type { SkillOptOpts, EditOp, RunReceipt, BenchmarkTask, GateResult, RolloutPhase } from './types.ts';
 
@@ -437,7 +438,6 @@ async function runOptimizationLoop(
 ): Promise<RunSkillOptResult> {
   const { skillName, skillsDir } = opts;
   const { reflectCap, modelsPlan } = resolved;
-  const skillFile = skillPath(skillsDir, skillName);
 
   // Plain-English success criteria fed to the optimizer so it targets WHAT the
   // scorer rewards instead of guessing from a bare pass/fail score. Without
@@ -446,15 +446,16 @@ async function runOptimizationLoop(
   // arguments (answer keys) redacted (B1.4, defect 3): selection and test
   // judges never reach the proposer. A caller's criteriaText replaces it.
   const benchmarkCriteria = opts.criteriaText ?? describeJudges(split.train);
+  const local = opts.operationContext || opts.rolloutHook ? undefined : await localSkillOptContext(opts.engine);
+  if (local) opts = { ...opts, operationContext: local };
 
   // Crash-recovery sweep (D8): revert any pending rows from a prior crashed run.
   revertAllPending(skillsDir, skillName);
-
-  // Load baseline skill text.
-  const baselineText = fs.readFileSync(skillFile, 'utf8');
+  const baselineText = fs.readFileSync(skillPath(skillsDir, skillName), 'utf8');
   const baselineSha8 = sha8(baselineText);
 
   const runSpec: RunSpec = {
+    local_read_scope: local && [local.sourceId, ...(local.localFederatedSourceIds ?? []).filter(id => id !== local.sourceId).sort()],
     skills_dir: skillsDir,
     benchmark_path: opts.benchmarkPath ?? bench.source_path,
     benchmark_sha8: bench.benchmark_sha8,
