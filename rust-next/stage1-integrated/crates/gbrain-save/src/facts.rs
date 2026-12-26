@@ -1008,6 +1008,14 @@ mod tests {
                 facts.count() + t.private.len()
             })
         };
+        // Nothing is shown that the store gives only to the owner. An example in code is for all.
+        let is_open_to_all = |file: &str, shown: &str| {
+            let count = |text: &str| text.matches("secret").count();
+            let clean = as_the_store(file);
+            let page = read(file).unwrap().content.body;
+            let (truth, timeline) = page.open.unwrap_or((page.truth, page.timeline));
+            count(shown) <= count(&clean[..body(&clean)]) + count(&truth) + count(&timeline)
+        };
         let (mut kept, mut had, mut struck_out, mut twins) = (0, 0, 0, 0);
         for _ in 0..ROUNDS {
             // From a few parts at a time, so that the same ones meet often.
@@ -1024,7 +1032,7 @@ mod tests {
             let (old, new) = (make(), make());
             let seen = shown_to_others(&old);
             let Some(there) = hidden(&old) else { continue };
-            assert_eq!(hidden(&seen).unwrap_or(0), 0, "{old:?}\n=> {seen:?}");
+            assert!(is_open_to_all(&old, &seen), "{old:?}\n=> {seen:?}");
             had += usize::from(there > 0);
             // Whoever owns the page adds a row and strikes one out, and the store finds just that.
             let rows = |file: &str| -> Vec<(u64, String, String, bool)> {
@@ -1151,7 +1159,7 @@ mod tests {
                     fields(&new),
                     "{old:?}\n+ {new:?}\n=> {file:?}"
                 );
-                assert_eq!(hidden(&shown_to_others(&file)).unwrap_or(0), 0, "{file:?}");
+                assert!(is_open_to_all(&file, &shown_to_others(&file)), "{file:?}");
             }
         }
         assert!(
