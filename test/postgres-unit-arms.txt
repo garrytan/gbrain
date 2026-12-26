@@ -1135,6 +1135,7 @@ test/purge-fact-unseen-and-restored.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts
 test/purge-keeps-own-lines-13031.test.ts
+test/purge-keeps-restored-file.test.ts
 test/purge-mirror-fact-replay-12501.test.ts
 test/purge-missing-cache-6911.test.ts
 test/purge-name-stores-9068.test.ts
