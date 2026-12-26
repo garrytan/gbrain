@@ -575,6 +575,7 @@ test/fts-language-stamp.serial.test.ts
 test/full-sync-follows-renames-13399.test.ts
 test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
+test/gate-evidence-index-14573.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
 test/gbev267-fixes-gst6435.test.ts
 test/generation-release-held-owner-edits-13265.test.ts
