@@ -14,6 +14,9 @@ import { MinionQueue } from '../src/core/minions/queue.ts';
 import { hasAIInvocationGuard, invokeAI } from '../src/core/ai/invocation-guard.ts';
 import { readGroupSpend } from '../src/core/minions/budget-meter.ts';
 import { chatInvocation } from '../src/core/ai/guarded-generation.ts';
+import { __setGenerateTextTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { MinionWorker } from '../src/core/minions/worker.ts';
+import { makeSubagentHandler } from '../src/core/minions/handlers/subagent.ts';
 import {
   jobSpendAuthorization, parseSpendAuthorization, runWithJobSpend, spendBasis, spendSubmitSummary, SpendGroupRefusedError,
   type SpendAuthorization,
@@ -205,6 +208,42 @@ describe('uncapped records', () => {
 // Protect registered operator pricing in a user-capped worker, which canonical-only
 // tests do not cover. Reverting override loading refuses before IO or fails settlement.
 // Uses the existing production invocation guard and isolated PGLite, no new seam.
+test('a guarded subagent job that gives the model tools runs, under a cap and without one', async () => {
+  configureGateway({ chat_model: 'anthropic:claude-sonnet-5', env: { ANTHROPIC_API_KEY: 'stub' } });
+  await engine.setConfig('agent.use_gateway_loop', 'true');
+  const sent: string[][] = [];
+  __setGenerateTextTransportForTests((async (args: { tools?: object }) => {
+    sent.push(Object.keys(args.tools ?? {}));
+    return { text: 'ok', content: [{ type: 'text', text: 'ok' }], finishReason: 'stop', usage: { inputTokens: 40, outputTokens: 4 } };
+  }) as never);
+  const worker = new MinionWorker(engine, { pollInterval: 25 });
+  worker.register('subagent', makeSubagentHandler({ engine, toolRegistry: [
+    { name: 'search', description: 'search notes', input_schema: { type: 'object' }, idempotent: true, execute: async () => ({ results: [] }) },
+  ] }));
+  const uncapped = jobSpendAuthorization({ uncapped: true, via: 'max_usd' }, { command: 'jobs submit subagent', of: 1 });
+  const jobs: MinionJob[] = [];
+  for (const spend of [record(), uncapped]) {
+    jobs.push(await queue.add('subagent', { prompt: spend.group_id, model: 'anthropic:claude-sonnet-5' }, {},
+      { allowProtectedSubmit: true, spendAuthorization: spend }));
+  }
+  const running = worker.start();
+  try {
+    const finished = async () => Promise.all(jobs.map(async job => (await queue.getJob(job.id))!));
+    for (let i = 0; i < 400 && !(await finished()).every(job => job.status === 'completed' || job.error_text); i++) await Bun.sleep(25);
+    expect((await finished()).map(job => [job.status, job.error_text])).toEqual([['completed', null], ['completed', null]]);
+    expect(sent).toEqual([['search'], ['search']]);
+    const [capped, free] = jobs.map(job => `group:${job.spend_authorization!.group_id}`);
+    expect(await engine.executeRaw('SELECT budget_key, status FROM mcp_spend_reservations')).toEqual([{ budget_key: capped, status: 'settled' }]);
+    expect((await readGroupSpend(engine, free!)).committedCents).toBeGreaterThan(0);
+  } finally {
+    worker.stop();
+    await running;
+    __setGenerateTextTransportForTests(null);
+    resetGateway();
+    await engine.unsetConfig('agent.use_gateway_loop');
+  }
+}, 30_000);
+
 test('a user-capped job admits and settles a registered zero-price local model', async () => {
   const previous = await engine.getConfig('pricing.overrides');
   await engine.setConfig('pricing.overrides', JSON.stringify({ 'litellm:local-test': { input: 0, output: 0 }, 'llama-server-reranker:local-test': 0 }));

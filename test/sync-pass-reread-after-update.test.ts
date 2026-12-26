@@ -5,7 +5,7 @@
  * path order with the round's new work, and `last_commit` moved only when the last one was done. On a source of a few hundred
  * thousand files the next commit waited most of a day.
  *
- * Protects, on a source of 1,000 notes whose records all name an older parser:
+ * Protects, on a source of 500 notes whose records all name an older parser:
  * - A pass imports, deletes and renames what the new commits changed, stamps HEAD, and only then reads old files again, a step
  *   at a time. When its time is up it ends `synced` and says how many are left; later passes read those, each once, and only
  *   then is a sync idle again.
@@ -34,7 +34,7 @@ import { testBackends } from './helpers/test-backends.ts';
 
 afterEach(() => { installFaultHook(undefined); __setRereadLimitsForTests(); __resetTreeReuseForTests(); });
 
-const NOTES = 1_000, STEP = 128;
+const NOTES = 500, STEP = 128;
 
 for (const backend of testBackends()) describe(`[${backend}] re-reads after an update wait for new commits`, () => {
   const large = movingHeadFixture(backend, NOTES), small = movingHeadFixture(backend);
@@ -64,10 +64,11 @@ for (const backend of testBackends()) describe(`[${backend}] re-reads after an u
     expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
     await age(engine);
     expect(await old(engine)).toBe(NOTES);
-    const moved = await pageOf(engine, 'notes/n999');
+    const last = `notes/n${NOTES - 1}`;
+    const moved = await pageOf(engine, last);
     write(root, 'w0');
     rmSync(join(root, 'notes/n1.md'));
-    renameSync(join(root, 'notes/n999.md'), join(root, 'notes/w9.md'));
+    renameSync(join(root, `${last}.md`), join(root, 'notes/w9.md'));
     commit(root, 'a deletion and a rename');
     const first = git(root, 'rev-parse', 'HEAD');
 

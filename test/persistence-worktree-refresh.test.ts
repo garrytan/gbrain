@@ -721,13 +721,13 @@ test('7r. GST-1457: a recovery_required refresh whose member synced to the targe
   expect((await f.refreshRows()).map(r => r.state)).toEqual(['recovery_required']);
   expect(resume.error?.code).toBe('refresh_recovery_required');
   expect(resume.error!.suggestion).not.toContain('--abandon');
-  expect(resume.error!.suggestion).toContain(`merge --ff-only ${target}`);
+  expect(resume.error!.suggestion).toContain(`--ff-only --no-overwrite-ignore ${target}`);
   expect(abandon.error?.code).toBe('refresh_recovery_required');
   expect(abandon.error!.message).toContain(f.alpha);
-  expect(abandon.error!.suggestion).toContain(`merge --ff-only ${target}`);
+  expect(abandon.error!.suggestion).toContain(`--ff-only --no-overwrite-ignore ${target}`);
   expect(abandon.error!.suggestion).not.toContain(old);
   for (const refusal of [resume.error!, abandon.error!]) {
-    expect(refusal.fix).toMatchObject({ ask_user: true, argv: ['git', '-C', f.root, 'merge', '--ff-only', target],
+    expect(refusal.fix).toMatchObject({ ask_user: true, argv: ['git', '-C', f.root, 'merge', '--ff-only', '--no-overwrite-ignore', target],
       preview_argv: ['git', '-C', f.root, 'status', '--short'], then: { argv: ['gbrain', 'sources', 'refresh', f.alpha, '--resume'] } });
     expect(refusal.fix!.user_message).toContain(f.alpha);
   }
@@ -802,8 +802,8 @@ test('7u. GST-1457 review: a member a cycle sync carried past the target keeps i
   expect(synced.some(slug => slug.endsWith('three'))).toBe(true);
   git(f.root, 'reset', '-q', '--hard', old);
   const resume = await refusedWith(refreshWorktree(f.engine, f.alpha, { resume: true }), 'refresh_recovery_required') as { suggestion?: string; fix?: Record<string, any> };
-  expect(resume.fix).toMatchObject({ argv: ['git', '-C', f.root, 'merge', '--ff-only', past] });
-  expect(resume.suggestion).not.toContain(`merge --ff-only ${target}`);
+  expect(resume.fix).toMatchObject({ argv: ['git', '-C', f.root, 'merge', '--ff-only', '--no-overwrite-ignore', past] });
+  expect(resume.suggestion).not.toContain(`--no-overwrite-ignore ${target}`);
   await refusedWith(refreshWorktree(f.engine, f.alpha, { abandon: true }), 'refresh_recovery_required');
   git(f.root, 'merge', '-q', '--ff-only', past);
   expect(await refreshWorktree(f.engine, f.alpha, { resume: true })).toMatchObject({ refresh_id: orphan.id, status: 'completed' });
@@ -825,7 +825,7 @@ test('7v. GST-1457 review: at an unrelated HEAD with a member synced, writer sta
   git(f.root, 'commit', '-q', '--allow-empty', '-m', 'unrelated');
   const resume = await refusedWith(refreshWorktree(f.engine, f.alpha, { resume: true }), 'refresh_recovery_required');
   expect(resume.message).toContain(f.alpha);
-  expect(resume.suggestion).toContain(`merge --ff-only ${target}`);
+  expect(resume.suggestion).toContain(`--ff-only --no-overwrite-ignore ${target}`);
   expect(resume.suggestion).toContain(`reset --hard ${target}`);
   expect(resume.suggestion).not.toContain('--abandon');
   const status = await writerStatusRow(f);

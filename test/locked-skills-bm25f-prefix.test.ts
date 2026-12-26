@@ -132,7 +132,7 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
     boundBodySha256: '58c49a02c5e664993c9566961982ba00b0a1be2b5148ac4f442d84d9df24bd88',
   },
   'voice-note-ingest': {
-    bm25FmSha256: '564914a083097437b596bbca5fdbb3688bc57b3c57b5ac7715ef06dc3eecbe95',
+    bm25FmSha256: '6c413d1348e57492eb3d504c491d3bbe0aa82565cf4a23fd273c3010f29ac5a1',
     boundBodySha256: 'fb63f903ea3bff774e8118388eb3e7836ce71006b41d26d409b6586f6f5d0034',
   },
   'webhook-transforms': {
