@@ -13,7 +13,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { isLostAnswer, throughConnectionLoss } from '../settled-transaction.ts';
 
-export type PaidCallPhase = 'chronicle' | 'enrich';
+export type PaidCallPhase = 'chronicle';
 export interface PaidCallKey {
   phase: PaidCallPhase;
   sourceId: string;
@@ -30,7 +30,6 @@ const params = (key: PaidCallKey): unknown[] => [key.phase, key.sourceId, String
 
 const ASK_AGAIN: Record<PaidCallPhase, string[]> = {
   chronicle: ['gbrain', 'chronicle-backfill', '--dry-run'],
-  enrich: ['gbrain', 'enrich', '--thin', '--force'],
 };
 
 /** Whether the call was paid for is unknown: asking again could pay twice, so only a person starts it again. */
@@ -39,7 +38,7 @@ export function paidCallUnknown(key: PaidCallKey, slug: string): OperationError 
   return opError('write_outcome_unknown', `The model was asked about ${slug}, but the result never reached the database, so whether the call was paid for is unknown.`,
     `gbrain does not ask again by itself, because that could pay twice. If the user agrees to one more paid call, run ${argv.join(' ')}.`,
     { reason: 'paid_call_unanswered', retryable: false,
-      fix: { argv, consent: key.phase === 'enrich' ? ['paid'] : [], actor: 'agent', requires_exclusive: false,
+      fix: { argv, consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Asks the model again about pages whose earlier call has no known result, so the user agrees to that cost first.' } });
 }
 
@@ -143,8 +142,8 @@ export async function forgetUnansweredCalls(engine: BrainEngine, phase: PaidCall
 }
 
 /**
- * After 7 days a timeline answer nothing used loses its text but stays known as asked, so it is not bought again, and a
- * page `enrich` found nothing to say about may be asked again. Records of pages that no longer exist go.
+ * After 7 days a timeline answer nothing used loses its text but stays known as asked, so it is not bought again. Answers
+ * the removed `enrich` command left go too, and so do records of pages that no longer exist.
  */
 export async function sweepPaidCalls(engine: BrainEngine): Promise<void> {
   await engine.executeRaw(
