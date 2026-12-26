@@ -565,6 +565,7 @@ test/folder-holding-page-gst2492.test.ts
 test/forecast-journal.test.ts
 test/foreign-database-refusal-12629.test.ts
 test/forget-door-landed-gst2517.test.ts
+test/forget-large-source-13271.test.ts
 test/forget-one-id-9738.test.ts
 test/frontmatter-reserved-keys-6454.test.ts
 test/fts-language-stamp.serial.test.ts
@@ -643,6 +644,7 @@ test/hold-page-id-migration.test.ts
 test/hold-page-id-postgres.test.ts
 test/holding-page-saves-gst2497.test.ts
 test/holding-read-transient-gst2667.test.ts
+test/hook-long-sessions.serial.test.ts
 test/hosted-repo-g7b2.test.ts
 test/household-replace-blank-selector.test.ts
 test/identity-backfill-gst3216.test.ts

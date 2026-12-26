@@ -4,7 +4,7 @@
  *
  * 1. Protects: (a) a deferred eval capture (the query response went out before the insert ran) that lands after the
  *    page purge stores only slugs whose page still exists, and on Postgres one that runs while the purge is still open
- *    waits on the page row and drops the slug; (b) the connector delete (deleteConnectorPage -> deletePages) scrubs
+ *    waits on the page row and drops the slug; (b) the purge of a page its connector hid (deleteConnectorPage) scrubs
  *    retrieval logs, ratings, weights, the volunteer log, the gazetteer and the eval candidates' captured slugs for
  *    that source in the delete's transaction, and so does the transcript stale-part delete, which now calls it;
  *    (c) removing a source (unmanaged removeSource -> deleteSourceRow, and the managed lifecycle remove) drops every
@@ -39,6 +39,7 @@ import { scrubPurgedNameStores } from '../src/core/persistence/purge-name-stores
 import { captureEvalCandidate } from '../src/core/eval-capture.ts';
 import { withResponseDeferral } from '../src/core/background-work.ts';
 import { deleteConnectorPage } from '../src/core/connectors/api-source.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { removeSource } from '../src/core/sources-ops.ts';
 import { deleteSourceRow } from '../src/core/source-delete.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
@@ -225,7 +226,7 @@ describe('#9068 a late volunteer-log write does not restore a purged page', () =
 });
 
 describe('#9068 the batch hard delete scrubs what names the page', () => {
-  test('the connector delete (deletePages) scrubs the source\'s rows and leaves other sources and pages', () => withEnv({ GBRAIN_HOME: home }, async () => {
+  test('the purge of a page its connector hid scrubs the source\'s rows and leaves other sources and pages', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const engine of engines) {
       const slug = 'notes/connector-item';
       for (const sourceId of ['default', 'source-b']) await traced(engine, sourceId, slug);
@@ -236,6 +237,7 @@ describe('#9068 the batch hard delete scrubs what names the page', () => {
       await deleteConnectorPage({ engine, sourceId: 'default', managed: null, summary, label: 'Meetings', tag: 'meetings', record: 'database', dir: null },
         `${slug}.md`, 'delete', 'deleted upstream');
       expect(summary.deleted).toBe(1);
+      expect((await purgeDeletedPagesCoordinated(engine, 0)).slugs).toContain(slug);
       expect({ engine: engine.kind, residue: await residue(engine, 'default', slug) }).toEqual({ engine: engine.kind, residue: NONE });
       expect(await residue(engine, 'source-b', slug)).toEqual({ retrieval_event_pages: 1, retrieval_event_links: 1, retrieval_feedback: 2, retrieval_weights: 2,
         context_volunteer_events: 1, mention_gazetteer_entries: 1 });

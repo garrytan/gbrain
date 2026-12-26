@@ -10,7 +10,7 @@ A brain whose pages are files in Git repositories, one for each source: a save i
 | `in_git` | With its commit, and whether that was pushed |
 | `private` | About a private page, so it stays out of Git |
 | `conflict` | Somebody changed the same lines in Git. Git's version is live until a new save settles it |
-| `undone` | A copy of what a save said, under a number of its own: it was in Git, and somebody put back what was there before, or a Git command took it out without having seen it |
+| `undone` | A copy of what a save said, under a number of its own, also if the branch goes the same way twice: it was in Git, and somebody put back what was there before, or a Git command took it out without having seen it |
 | `taken_out` | It was in Git, and somebody took its commit out of the branch, for example with `git reset`. Git's version is live. `git rebase --abort` and `git stash` can do that to a save that was committed while they ran. Then what it said is kept as `undone` as well |
 | `over` | A later save took its place, or it had nothing for Git |
 

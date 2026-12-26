@@ -566,3 +566,4 @@ test/sync-no-embed-14120.serial.test.ts	global-state	global-state: process-wide 
 test/whoknows-clear-matches.serial.test.ts	global-state	global-state: configures the module-level AI gateway and replaces its embedding and rerank transports, and sets GBRAIN_SOURCE via withEnv
 test/stop-approved-run.serial.test.ts	global-state	global-state: spawns a real gbrain CLI child that opens one on-disk PGLite brain in a temp GBRAIN_HOME, then signals it and counts the calls a slow HTTP listener in this process receives; the timing needs the machine to itself
 test/keep-ignored-files.serial.test.ts	global-state	global-state: replaces console.error and the process-wide CLI exit verdict around a real gbrain upgrade of a clone; restored in finally
+test/hook-long-sessions.serial.test.ts	R1	R1: the hooks read GBRAIN_HOME, GBRAIN_SOURCE and the database variables from process.env, and the chat transport override is process-wide
