@@ -13,7 +13,8 @@ async function unpriced(engine: BrainEngine, kind: BudgetKind, model: () => stri
   configureGatewayIfUninitialized();
   let id: string;
   try { id = model(); } catch { return null; } // no gateway: the command stops before it spends
-  return isModelPriceable(id, kind, await loadPricingOverrides(engine)) ? null : `GBrain has no price for ${id}, so it can't say what this costs.`;
+  if (isModelPriceable(id, kind) || isModelPriceable(id, kind, await loadPricingOverrides(engine))) return null;
+  return `GBrain has no price for ${id}, so it can't say what this costs.`;
 }
 
 /** For work on `model`, or on the configured chat model. */
