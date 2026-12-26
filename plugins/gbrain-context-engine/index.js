@@ -9772,9 +9772,9 @@ var init_engine_capabilities = __esm(() => {
   RAW_SQL_ONLY = Object.freeze(["raw_sql"]);
 });
 
-// src/core/rust-engine/errors.ts
+// src/core/engine-capability-errors.ts
 var NAMED_REFUSAL;
-var init_errors2 = __esm(() => {
+var init_engine_capability_errors = __esm(() => {
   init_contract();
   NAMED_REFUSAL = Symbol("gbrain.namedRefusal");
 });
@@ -9784,7 +9784,7 @@ function isSqlEngineKind(kind) {
   return kind === "pglite" || kind === "postgres";
 }
 var init_sql_engine_kind = __esm(() => {
-  init_errors2();
+  init_engine_capability_errors();
 });
 
 // src/core/legacy-part5-surface.ts
@@ -18635,7 +18635,7 @@ function notSupported(x) {
   return error;
 }
 var PostgresError, Errors;
-var init_errors3 = __esm(() => {
+var init_errors2 = __esm(() => {
   PostgresError = class PostgresError extends Error {
     constructor(x) {
       super(x.message);
@@ -18812,7 +18812,7 @@ var types2, Identifier, Parameter, Builder, defaultHandlers, builders, serialize
 }, toKebab = (x) => x.replace(/_/g, "-"), fromCamel = (x) => x.replace(/([A-Z])/g, "_$1").toLowerCase(), fromPascal = (x) => (x.slice(0, 1) + x.slice(1).replace(/([A-Z])/g, "_$1")).toLowerCase(), fromKebab = (x) => x.replace(/-/g, "_"), camel, pascal, kebab;
 var init_types5 = __esm(() => {
   init_query();
-  init_errors3();
+  init_errors2();
   types2 = {
     string: {
       to: 25,
@@ -20227,7 +20227,7 @@ function timer(fn, seconds) {
 var connection_default, uid2 = 1, Sync, Flush, SSLRequest, ExecuteUnnamed, DescribeUnnamed, Unbuildable, noop = () => {}, retryRoutines, planGeneration = 0, errorFields, budgetSyntax;
 var init_connection = __esm(() => {
   init_types5();
-  init_errors3();
+  init_errors2();
   init_result();
   init_queue();
   init_query();
@@ -21322,7 +21322,7 @@ var init_src = __esm(() => {
   init_connection();
   init_query();
   init_queue();
-  init_errors3();
+  init_errors2();
   init_large();
   Object.assign(Postgres, {
     PostgresError,
