@@ -59,7 +59,7 @@ export { priceChatUsage, normalizeChatSdkUsage } from './chat-pricing.ts';
 export { isModelPriceable } from './reservation-cost.ts';
 export type { BudgetKind, PricingOverrides, NoPricingGuidance };
 
-export type BudgetReason = 'cost' | 'runtime' | 'no_pricing';
+export type BudgetReason = 'cost' | 'runtime' | 'no_pricing' | 'hook';
 
 export interface BudgetEstimate {
   cacheWriteTtl?: CacheWriteTtl;

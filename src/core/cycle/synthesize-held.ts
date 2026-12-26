@@ -103,10 +103,10 @@ async function drainRounds(held: HeldSynthesis, concurrency: number, start: numb
 }
 
 /**
- * The submitted children that end this run without an outcome: all a refresh stopped, and the once-held ones the run's
- * deadline left unclaimed, which go back to being held before the deadline pass cancels what is still queued.
+ * The submitted children that end this run without an outcome: all a refresh or the spending hook stopped, and the once-held
+ * ones the run's deadline left unclaimed, which go back to being held before the deadline pass cancels what is still queued.
  */
-export async function childrenWithoutOutcome(engine: BrainEngine, queueName: string, refusal: OperationError | null, ids: number[]): Promise<Set<number>> {
+export async function childrenWithoutOutcome(engine: BrainEngine, queueName: string, refusal: Error | null, ids: number[]): Promise<Set<number>> {
   const givenBack = await giveBackHeldSynthesis(engine, queueName);
   return new Set(refusal ? await unfinishedJobIds(engine, ids) : givenBack.filter(id => ids.includes(id)));
 }

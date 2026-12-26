@@ -9410,10 +9410,20 @@ var init_activation = __esm(() => {
 // src/core/model-id.ts
 var init_model_id = () => {};
 
+// src/core/spend-hook/setting.ts
+import { AsyncLocalStorage as AsyncLocalStorage7 } from "node:async_hooks";
+var SPEND_HOOK_RETRY_MS, runs;
+var init_setting = __esm(() => {
+  init_config();
+  SPEND_HOOK_RETRY_MS = 60 * 60 * 1000;
+  runs = new AsyncLocalStorage7;
+});
+
 // src/core/ai/errors.ts
 var CONTENT_POLICY_400_CODES, PER_ITEM_HTTP_STATUSES, BILLING_ERROR_CODES, UNBILLED_REJECTION_PROVIDERS;
 var init_errors = __esm(() => {
   init_model_id();
+  init_setting();
   CONTENT_POLICY_400_CODES = new Set(["invalid_prompt", "content_policy_violation", "content_filter", "ResponsibleAIPolicyViolation"]);
   PER_ITEM_HTTP_STATUSES = new Set([400, 408, 413, 422]);
   BILLING_ERROR_CODES = new Set(["insufficient_quota", "credit_balance_exhausted", "billing_not_active"]);
@@ -11684,13 +11694,13 @@ async function preferEntityTitleMatches(engine, resolved, rowFor, eligible, slug
 var init_title_matches = () => {};
 
 // src/core/background-work.ts
-import { AsyncLocalStorage as AsyncLocalStorage7 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage8 } from "node:async_hooks";
 function registerBackgroundWorkDrainer(d) {
   drainers.set(d.name, d);
 }
 var responseDeferral, MAX_TIMER_DELAY_MS, drainers, warnedOnce;
 var init_background_work = __esm(() => {
-  responseDeferral = new AsyncLocalStorage7;
+  responseDeferral = new AsyncLocalStorage8;
   MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
   drainers = new Map;
   warnedOnce = new Set;
@@ -12152,10 +12162,10 @@ var init_purge_overlay = __esm(() => {
 });
 
 // src/core/page-state/transactions.ts
-import { AsyncLocalStorage as AsyncLocalStorage8, AsyncResource } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage9, AsyncResource } from "node:async_hooks";
 var callerScope, SCOPE, SELF, PGLITE_STATEMENTS, memos;
 var init_transactions = __esm(() => {
-  callerScope = new AsyncLocalStorage8;
+  callerScope = new AsyncLocalStorage9;
   SCOPE = Symbol("transactionScope");
   SELF = Symbol("composableTransaction");
   PGLITE_STATEMENTS = new Set(["query", "exec", "sql", "listen"]);
@@ -12340,7 +12350,7 @@ var init_preimages = __esm(() => {
 });
 
 // src/core/belief/ledger.ts
-import { AsyncLocalStorage as AsyncLocalStorage9 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage10 } from "node:async_hooks";
 var store2, OWNER_EDIT_OPERATIONS;
 var init_ledger = __esm(() => {
   init_guards();
@@ -12351,7 +12361,7 @@ var init_ledger = __esm(() => {
   init_lifetimes();
   init_append();
   init_preimages();
-  store2 = new AsyncLocalStorage9;
+  store2 = new AsyncLocalStorage10;
   OWNER_EDIT_OPERATIONS = new Set(["put_page", "edit_page", "takes_update", "takes_resolve"]);
 });
 
@@ -14754,7 +14764,7 @@ function holdReachCte(h) {
 }
 
 // src/core/eligibility/fence-overlay.ts
-import { AsyncLocalStorage as AsyncLocalStorage10 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage11 } from "node:async_hooks";
 function fenceTrustMarker(tier, unconfirmed = false) {
   return compactTrustLabel({ trust_tier: tier, origin: FENCE_TRUST_ORIGIN, ...unconfirmed ? { unconfirmed: true } : {} });
 }
@@ -14851,7 +14861,7 @@ var init_fence_overlay = __esm(() => {
   init_remote_body();
   init_links_fence();
   MARKERS = new Map(TRUST_TIERS.flatMap((tier) => [false, true].map((unconfirmed) => [fenceTrustMarker(tier, unconfirmed), { tier, unconfirmed }])));
-  pendingRows = new AsyncLocalStorage10;
+  pendingRows = new AsyncLocalStorage11;
   factHoldFingerprint = gateHoldFingerprint;
   OVERLAY_SQL_WITH_HOLDS = OVERLAY_SQL(true);
   OVERLAY_SQL_WITHOUT_HOLDS = OVERLAY_SQL(false);
@@ -16701,7 +16711,7 @@ var init_sync_dispatch = __esm(() => {
 });
 
 // src/core/sync-dispatch-read.ts
-import { AsyncLocalStorage as AsyncLocalStorage11 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage12 } from "node:async_hooks";
 function syncDispatchRow(engine, sourceId) {
   const store = scope.getStore();
   if (!store || store.ended || store.engine !== engine)
@@ -16719,7 +16729,7 @@ var scope;
 var init_sync_dispatch_read = __esm(() => {
   init_managed_mode();
   init_sync_dispatch();
-  scope = new AsyncLocalStorage11;
+  scope = new AsyncLocalStorage12;
 });
 
 // src/core/cli-flag-registry.generated.ts
@@ -22656,7 +22666,7 @@ var init_cancellation = __esm(() => {
   init_configuration_error();
 });
 // src/core/request-signal.ts
-import { AsyncLocalStorage as AsyncLocalStorage12 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage13 } from "node:async_hooks";
 function throwIfRequestAborted() {
   const signal = store3.getStore();
   if (!signal?.aborted)
@@ -22666,11 +22676,11 @@ function throwIfRequestAborted() {
 }
 var store3;
 var init_request_signal = __esm(() => {
-  store3 = new AsyncLocalStorage12;
+  store3 = new AsyncLocalStorage13;
 });
 
 // src/core/search/connection-budget.ts
-import { AsyncLocalStorage as AsyncLocalStorage13 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage14 } from "node:async_hooks";
 async function holdSearchConnection(fn, signal) {
   const budget = budgets.getStore();
   if (!budget)
@@ -22708,8 +22718,8 @@ async function holdSearchConnection(fn, signal) {
 var budgets, urgency;
 var init_connection_budget = __esm(() => {
   init_request_signal();
-  budgets = new AsyncLocalStorage13;
-  urgency = new AsyncLocalStorage13;
+  budgets = new AsyncLocalStorage14;
+  urgency = new AsyncLocalStorage14;
 });
 
 // src/core/postgres-engine/bounded-statement.ts

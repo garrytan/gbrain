@@ -88,6 +88,7 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
   const tally = { candidates: candidates.length, refreshed: 0, blocked: tooLong.length, failed: 0, conflicts: 0, in_progress: 0, pages_synced: pagesSynced };
   const outcomes: Array<{ id: string; status: string }> = tooLong.map(id => ({ id, status: 'blocked:answer_too_long' }));
   let budgetExhaustedSeen = false;
+  let stopped = '';
   for (const { pin, needsFull } of candidates.slice(0, maxPerCycle)) {
     opts.signal?.throwIfAborted();
     if (opts.dryRun) { outcomes.push({ id: pinId(pin), status: 'dry_run' }); continue; }
@@ -103,6 +104,7 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
       ...(opts.chat ? { chat: opts.chat } : {}), ...(opts.hooks ? { hooks: opts.hooks } : {}),
     });
     outcomes.push({ id: pinId(pin), status: outcome.status === 'blocked' ? `blocked:${outcome.blocked_reason}` : outcome.status });
+    if (outcome.status === 'failed' && outcome.error === 'spend_hook_stop') { stopped = '; the spending hook stopped the rest'; break; }
     if (outcome.status === 'published') tally.refreshed++;
     else if (outcome.status === 'blocked') {
       tally.blocked++;
@@ -112,11 +114,11 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
     else if (outcome.status === 'in_progress') tally.in_progress++;
   }
   if (!opts.dryRun) await engine.setConfig(LAST_PHASE_RUN_KEY, new Date().toISOString());
-  const status = tally.failed > 0 || tally.blocked > 0 ? 'warn' : candidates.length === 0 && pagesSynced === 0 ? 'skipped' : 'ok';
+  const status = stopped || tally.failed > 0 || tally.blocked > 0 ? 'warn' : candidates.length === 0 && pagesSynced === 0 ? 'skipped' : 'ok';
   return {
     phase: 'standing_questions', status, duration_ms: 0,
     summary: `${tally.refreshed} refreshed, ${tally.blocked} blocked, ${tally.failed} failed, ${tally.conflicts} conflicts of ${candidates.length} due; ` +
-      `$${meter.totalSpent.toFixed(4)} / $${budgetUsd.toFixed(2)}`,
+      `$${meter.totalSpent.toFixed(4)} / $${budgetUsd.toFixed(2)}${stopped}`,
     details: { ...tally, spend_usd: meter.totalSpent, budget_usd: budgetUsd, max_per_cycle: maxPerCycle, max_output_tokens: maxTokens, outcomes },
   };
 }

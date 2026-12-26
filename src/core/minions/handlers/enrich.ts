@@ -52,7 +52,7 @@ export function makeEnrichHandler(engine: BrainEngine): MinionHandler {
         'gbrain does not ask the model about these pages again by itself, because that could pay twice. If the user agrees to pay again, run gbrain enrich --thin --force.',
         { reason: 'paid_call_unanswered', retryable: false });
     }
-    if (job.spend && result.budget_exhausted) {
+    if (job.spend && result.budget_exhausted && result.budget_exhausted_reason !== 'hook') {
       const { spendRefusal } = await import('../spend-authorization.ts');
       throw await spendRefusal(engine, job, job.spend.record, result.budget_exhausted_reason === 'no_pricing' && result.budget_exhausted_model
         ? { kind: 'no_pricing', model: result.budget_exhausted_model }

@@ -678,6 +678,10 @@ const ROWS: Row[] = [
     }),
   },
   {
+    match: e => e instanceof Error && (e as { code?: unknown }).code === 'spend_hook_stop',
+    map: (e: Error) => ({ error: 'spend_hook_stop', code: 'spend_hook_stop', message: e.message, suggestion: codeEntry('spend_hook_stop')?.suggestion }),
+  },
+  {
     match: e => e instanceof Error && (e as { tag?: unknown }).tag === 'BUDGET_EXHAUSTED',
     map: (e: Error & { reason: string; cap: number; pricing?: { model: string; units: string[]; lookup: string; register_command: string } }, ctx) => {
       if (e.reason !== 'no_pricing' || !e.pricing) {

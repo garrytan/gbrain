@@ -722,6 +722,13 @@ src/core/skills/candidates.ts	fs_import	1	W7: filesystem boundary moves to the l
 src/core/skills/save-hooks.ts	fs_import	1	W7: filesystem boundary moves to the local app (the skill-saved hook folder and its outcomes are files under GBRAIN_HOME)
 src/core/skills/save-hooks.ts	spawn_import	1	W7: process boundary moves to the local app (running the owner's skill-saved hooks is a local CLI action; no MCP or operation path reaches it)
 src/core/skills/tree-fingerprint.ts	fs_import	1	W7: filesystem boundary moves to the local app (a skill folder's content identity reads the folder)
+src/core/spend-hook/hook.ts	fs_import	1	W7: filesystem boundary moves to the local app (what the hook stopped, one small local file per feature)
+src/core/spend-hook/hook.ts	module_collection	1	W6: per-engine state, or mark as a constant table (each reason is said once per process)
+src/core/spend-hook/hook.ts	process_env	2	W6: settings plane out of the core (the short list of variables the user's program inherits)
+src/core/spend-hook/hook.ts	spawn_import	1	W7: process-wide effects move to src/cli (the user's own program)
+src/core/spend-hook/move-caps.ts	fs_import	1	W7: filesystem boundary moves to the local app (the user's own program and its limits file)
+src/core/spend-hook/setting.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (the command, job or call the hook sees as one run)
+src/core/spend-hook/setting.ts	fs_import	1	W6: settings plane out of the core (spend.hook is read from this machine's config.json only)
 src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
 src/core/output/post-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/oversized-backfill.ts	load_config	2	W6: settings plane out of the core

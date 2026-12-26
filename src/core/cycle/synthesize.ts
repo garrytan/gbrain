@@ -1,4 +1,5 @@
 import { observationDateLine, observationDateRule } from '../ai/date-grounding.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { reportFileHolds, reverseWriteDreamRefs, writeDreamPageFile } from './derived-write-through.ts';
@@ -546,8 +547,13 @@ async function runPhaseSynthesizeInner(
       childQueueName, privateQueueOwnerToken, opts.yieldDuringPhase,
     );
     // #13989: a refresh of this source's checkout refuses every save, so the run waits for it before it pays, once.
-    const drainChildren = (concurrency: number) => runSubagentsInline(engine, queue, childQueueName, renewPrivateQueueLease,
-      undefined, undefined, concurrency, opts.deadlineAtMs ?? null, opts.signal ?? null);
+    let stopped: Error | undefined; // the spending hook's stop, from any drain of this run
+    const drainChildren = async (concurrency: number) => {
+      const drained = await runSubagentsInline(engine, queue, childQueueName, renewPrivateQueueLease,
+        undefined, undefined, concurrency, opts.deadlineAtMs ?? null, opts.signal ?? null);
+      stopped ??= drained?.stopped;
+      return drained;
+    };
     const held = maintenance && !discoveryOnly ? heldSynthesis(engine, maintenance, drainChildren,
       { ...opts, queueName: childQueueName, ownerToken: privateQueueOwnerToken, renew: renewPrivateQueueLease }) : null;
     const stillHeld = held && await resumeHeldSynthesis(held, explicitTarget ? transcripts.map(t => t.filePath) : null);
@@ -1077,7 +1083,7 @@ async function runPhaseSynthesizeInner(
     // not inflate the #4194 drain observability number.
     const drainMs = Date.now() - drainStartedAt;
 
-    const refreshHeldIds = await childrenWithoutOutcome(engine, childQueueName, refreshHold, children.map(c => c.id));
+    const refreshHeldIds = await childrenWithoutOutcome(engine, childQueueName, refreshHold ?? stopped ?? null, children.map(c => c.id));
     // #4168 adversarial: children the deadline-gated drain never claimed
     // would strand in this per-run private queue forever (no worker claims
     // it). Cancel them and defer their transcripts to the next cycle.
@@ -1142,6 +1148,7 @@ async function runPhaseSynthesizeInner(
     const childIds = childOutcomes.map(outcome => outcome.jobId);
     if (held && refreshHold && refreshHeldIds.size === childIds.length) return await refreshPutOff(refreshHold, held, { transcripts_discovered: transcripts.length });
     if (childIds.length === 0) return noSynthesisResult();
+    if (stopped && !childOutcomes.some(o => o.status === 'completed')) return skipped('spend_hook', stopped.message);
 
     // Collect slugs from put_page tool executions across the children
     // (codex finding #2: deterministic provenance, NOT pages.updated_at).
@@ -1449,6 +1456,7 @@ async function runPhaseSynthesizeInner(
       },
     }), postprocessDeferral)), fileHolds, 'page'));
   } catch (e) {
+    if (isSpendHookStop(e)) throw e;
     return failed(makeError('InternalError', 'SYNTH_PHASE_FAIL', e instanceof Error ? (e.message || 'synthesize phase threw') : String(e),
       e instanceof OperationError ? e.suggestion : undefined), e instanceof OperationError ? { error_code: e.code } : {});
   } finally {

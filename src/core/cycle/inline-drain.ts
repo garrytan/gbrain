@@ -34,6 +34,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { spendHookStopIn } from '../spend-hook/setting.ts';
 import type { BrainEngine } from '../engine.ts';
 import { MinionQueue } from '../minions/queue.ts';
 import type { MinionHandler, MinionJob, MinionJobContext } from '../minions/types.ts';
@@ -59,8 +60,11 @@ const MIN_CHILD_BUDGET_MS = 2 * 60 * 1000;
 
 export const INLINE_LOCK_MS = 30_000;
 
-/** `refreshHeld`: the checkout refresh that stopped a child, so the drain ended early with its children held or still queued. */
-export interface InlineDrainResult { refreshHeld: OperationError | null }
+/**
+ * `refreshHeld`: the checkout refresh that stopped a child, so the drain ended early with its children held or still queued.
+ * `stopped`: the user's spending hook refused a child's paid call. Its children are cancelled, and the next cycle queues them again.
+ */
+export interface InlineDrainResult { refreshHeld: OperationError | null; stopped?: Error }
 
 /**
  * One lock-renewal tick with a per-call timeout + cancellation. The renewal
@@ -424,6 +428,14 @@ async function drainLoop(
           if (released) return;
           // Lock-token mismatch (stall sweep won) — fall through to failJob,
           // which no-ops under the same fence.
+        }
+        const stop = spendHookStopIn(handlerErr);
+        if (stop) {
+          drained.stopped ??= stop;
+          // A once-held synthesis child is already paid for: it is held again, never cancelled.
+          if (job.stacktrace.includes(HELD_MARK)) await holdPaidSynthesis(engine, job.id, lockToken, stop.message);
+          else await queue.cancelJob(job.id);
+          return;
         }
         if (handlerErr instanceof JobDeferredError) return deferChild(engine, queue, job, lockToken, handlerErr, drained);
         await failChild(queue, job, lockToken, handlerErr, abort.signal.aborted);

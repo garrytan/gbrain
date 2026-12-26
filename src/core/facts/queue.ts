@@ -19,6 +19,8 @@
  */
 
 import { withoutCallerAccess } from '../search/private-visibility.ts';
+import { randomUUID } from 'node:crypto';
+import { currentSpendRun, withSpendRun, type SpendRun } from '../spend-hook/setting.ts';
 import { withoutPaidCallsOff } from '../paid-calls-off.ts';
 import { currentAIAttribution, withAIAttribution, type AIAttribution } from '../ai/invocation-guard.ts';
 import { registerBackgroundWorkDrainer } from '../background-work.ts';
@@ -52,6 +54,8 @@ interface QueueEntry {
   enqueuedAt: number;
   /** Model calls the job makes are attributed to whoever enqueued it. */
   attribution: AIAttribution;
+  /** Who caused the entry, for the spending hook. */
+  spendRun: Pick<SpendRun, 'command' | 'job' | 'source' | 'remote' | 'client' | 'engine'>;
   /** The pump runs in whichever caller's async context started it, so each job resumes its own enqueuer's engine scope. */
   engine: object | undefined;
 }
@@ -108,7 +112,7 @@ export class FactsQueue {
       this.pending.shift();
       this.counters.dropped_overflow += 1;
     }
-    this.pending.push({ job, sessionId, enqueuedAt: Date.now(), attribution: { ...currentAIAttribution(), effect: 'facts-queue' }, engine: currentEngineScope() });
+    this.pending.push({ job, sessionId, enqueuedAt: Date.now(), attribution: { ...currentAIAttribution(), effect: 'facts-queue' }, engine: currentEngineScope(), spendRun: { ...currentSpendRun() } });
     this.counters.enqueued += 1;
     // Non-blocking pump: schedule on microtask so callers stay sync. GBRA-218: outside the enqueuing caller's access record.
     withoutPaidCallsOff(() => withoutCallerAccess(() => queueMicrotask(() => { void this.pump(); })));
@@ -221,8 +225,9 @@ export class FactsQueue {
   }
 
   private async runEntry(entry: QueueEntry): Promise<void> {
+    const caller = entry.spendRun;
     try {
-      await runInEngineScope(entry.engine, () => withAIAttribution(entry.attribution, () => entry.job(this.internalAbort.signal)));
+      await runInEngineScope(entry.engine, () => withSpendRun({ command: caller.command, job: caller.job, source: caller.source, remote: caller.remote, client: caller.client, engine: caller.engine, id: `facts:${randomUUID()}` }, () => withAIAttribution(entry.attribution, () => entry.job(this.internalAbort.signal))));
       this.counters.completed += 1;
     } catch (err) {
       // Don't propagate; caller sees nothing — the queue surface is fire-and-

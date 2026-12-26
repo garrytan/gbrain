@@ -3670,7 +3670,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
   };
   if (_chatTransport && !lane) {
     try {
-      const res = await invokeAI({ ...chatInvocation('gateway.chat', modelStrEarly, maxOutputTokens), cacheWriteTtl },
+      const res = await invokeAI({ ...chatInvocation('gateway.chat', modelStrEarly, maxOutputTokens, opts), cacheWriteTtl },
         () => _chatTransport!(opts), sdkInvocationUsage);
       const usage = res.usage;
       settle(res.model ?? modelStrEarly, res.providerId, usage?.cache_creation_tokens !== undefined
