@@ -302,14 +302,21 @@ const ZH_QUESTION = /[?？]|[为為]?[什甚][么麼](?:[时時]候)?|怎[么麼
  */
 export function chineseQuestionWords(query: string): string[] {
   if (query.length > 256 || !/[一-鿿]/u.test(query)
-    || /[\s"“”%_\\/:\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(query)) return [];
+    || /[\s"“”_\\/:\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(query)) return [];
   const parts = query.split(ZH_QUESTION);
   if (parts.length === 1) return [];
   const words = new Set<string>();
   zhSegmenter ??= new Intl.Segmenter('zh', { granularity: 'word' });
-  for (const run of parts.flatMap(part => part.split(/[了的在是有与及于於到被把]|[^一-鿿a-zA-Z0-9]/u))) {
-    if (run.length < 2) continue;
-    if (run.length <= 3) words.add(run); // e.g. 王小明, even if ICU splits off the surname.
+  // Keep percentages intact so 20% cannot pick up 200 in the substring scan.
+  const runs = parts.flatMap(part => part.split(/(\d+(?:\.\d+)?[%％])|[了的在是有与及于於到被把]|[^一-鿿a-zA-Z0-9]/u));
+  for (const run of runs) {
+    if (!run || run.length < 2) continue;
+    // A short name is one vote. Counting both 服务费 and 服务 would
+    // let a page match the two-word floor with just one mention.
+    if (run.length <= 3 || /[%％]$/.test(run)) {
+      words.add(run);
+      continue;
+    }
     // Keep adjacent singletons together when ICU splits an unfamiliar word (复盘).
     let previous = '';
     for (const { segment } of zhSegmenter.segment(run)) {

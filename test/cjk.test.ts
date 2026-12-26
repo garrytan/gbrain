@@ -212,6 +212,8 @@ test('chineseQuestionWords returns at most six distinct literal words, never sin
   expect(words).toContain('华为');
   expect(new Set(words).size).toBe(6);
   expect(words.every(w => w.length >= 2 && q.includes(w))).toBe(true);
+  expect(chineseQuestionWords('王小明在哪里工作')).toEqual(['王小明', '工作']);
+  expect(chineseQuestionWords('利率何时降至1.5％？')).toContain('1.5％');
   expect(chineseQuestionWords('预算'.repeat(130) + '？')).toEqual([]);
 });
 

@@ -29,6 +29,8 @@ for (const backend of testBackends()) describe(`Chinese questions (${backend})`,
     othermeeting: '会议'.repeat(20),
     stone: '青石的合同已签，预算由两家平分。',
     generic: '项目合同预算清单，预算另计。',
+    fee: '服务费调整至20%，合同已签。',
+    fixed: '服务费调整至200元。',
     mixed: 'API配额用完了吗？先查看账户。',
     mixedanswer: 'api的配额可以申请上调。',
   };
@@ -90,6 +92,13 @@ for (const backend of testBackends()) describe(`Chinese questions (${backend})`,
     });
     expect(incomplete).toBe(false);
     expect(rows.map(r => r.slug)).toEqual(['meeting']);
+  });
+
+  test('a percentage is a literal word, never a wildcard', async () => {
+    const q = '服务费为什么变成20%？';
+    expect(await engine.countKeywordPages(q)).toBe(0);
+    const rows = await engine.searchKeyword(q, { orFallback: true });
+    expect(rows.map(r => r.slug)).toEqual(['fee']);
   });
 
   test('literal matching still folds ASCII case and only the partial row is relaxed', async () => {
