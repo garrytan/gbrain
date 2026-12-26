@@ -24,7 +24,7 @@
  * history), lowered to the trust tier the expired row had; a restored take's earlier tier is in no record.
  */
 import type { BrainEngine } from '../engine.ts';
-import { factsFenceSection, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
+import { factsFenceSection, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { heldFenceFactRows } from '../facts/unfenced-facts.ts';
 import { isFactWithdrawn } from '../facts/withdrawal.ts';
@@ -161,7 +161,7 @@ export async function plannedLostRows(engine: BrainEngine, entry: { source_id: s
   const facts = entry.rows.filter(row => row.kind === 'fact');
   if (facts.length) {
     const section = factsFenceSection(halves);
-    const parsed = parseFactsFence(halves[section]);
+    const parsed = parseFactsFenceFor(halves[section], { slug: entry.slug });
     if (fenceRewriteWarnings(parsed).length) return 'fence_unreadable';
     const current = hasFence(halves, 'facts') ? parsed.facts : await heldFenceFactRows(engine, entry.source_id, entry.slug);
     const stored = (await engine.executeRaw<{ n: number }>('SELECT row_num AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL', [entry.source_id, entry.slug])).map(r => Number(r.n));

@@ -15,15 +15,16 @@
 import type { BrainEngine } from '../engine.ts';
 import { fenceRowOf, heldEntityCell, type FenceRowInput } from '../facts/unfenced-facts.ts';
 import { isFactWithdrawn } from '../facts/withdrawal.ts';
+import { materializedSnapshot, segmentedOverCeiling } from '../persistence/segmented-apply.ts';
 import { storedTakeFenceRow, type StoredTakeCells } from '../persistence/takes-prepare.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { plannedLostRows, republishLostRows, type LostRow } from '../repair/lost-fence-rows.ts';
 import { repairRequestId, type RepairItem, type RepairItemOutcome } from '../repair/core.ts';
 import { parseTakesFence } from '../takes-fence.ts';
-import { FACT_FENCE_KIND, factRowIdentity, fenceRowKey, fenceSlugOf, takeRowIdentity, type FenceGenerationKind } from './fence.ts';
+import { FACT_FENCE_KIND, factRowIdentity, fenceRowKey, fenceSlugOf, takeRowIdentity, type FenceBlocks, type FenceGenerationKind } from './fence.ts';
 
 type Preimage = Record<string, unknown>;
-interface GenerationRow { id: number; source_id: string; owner_key: string; generation: number; prev_id: number | null; prev_generation: number | null; created_at: string }
+interface GenerationRow { id: number; source_id: string; owner_key: string; generation: number; prev_id: number | null; prev_generation: number | null; created_at: string; fence?: FenceBlocks | null }
 interface RetiredRow { generation_id: number; item_key: string; lost: boolean; withdrawn: boolean; preimage: Preimage; fact: (FenceRowInput & { entity_slug: string | null; trust_tier: string | null }) | null }
 
 /** A page whose live fence generation lost rows, with the cells that bring them back. */
@@ -71,7 +72,7 @@ function lostRowOf(kind: FenceGenerationKind, slug: string, retiredAt: string, r
 
 /** The live fence generations `where` selects (over `g`, its parameters after $1 sources and $2 kind) that lost rows, or reworded some. */
 export async function scanLostFenceGenerations(db: BrainEngine, kind: FenceGenerationKind, sources: readonly string[], where: string, params: readonly unknown[]): Promise<LostFenceGeneration[]> {
-  const generations = await db.executeRaw<GenerationRow>(`SELECT g.id, g.source_id, g.owner_key, g.generation, p.id AS prev_id, p.generation AS prev_generation, g.created_at::text AS created_at
+  const generations = await db.executeRaw<GenerationRow>(`SELECT g.id, g.source_id, g.owner_key, g.generation, p.id AS prev_id, p.generation AS prev_generation, g.created_at::text AS created_at, g.completeness->'fence' AS fence
       FROM derived_generations g LEFT JOIN derived_generations p ON p.superseded_by=g.id AND p.state='superseded'
      WHERE g.source_id=ANY($1::text[]) AND g.kind=$2 AND g.state='live' AND left(g.owner_key, 5)='page:' AND COALESCE(g.completeness->>'proof','') <> 'originGone'
        AND EXISTS (SELECT 1 FROM pages d WHERE d.source_id=g.source_id AND d.slug=substr(g.owner_key, 6) AND d.deleted_at IS NULL)
@@ -84,7 +85,7 @@ export async function scanLostFenceGenerations(db: BrainEngine, kind: FenceGener
   for (const generation of generations) {
     const retired = byGeneration.get(Number(generation.id)) ?? [];
     const slug = fenceSlugOf(generation.owner_key)!;
-    const reserved = kind !== FACT_FENCE_KIND && retired.some(row => row.lost) ? await reservedTakeRows(db, generation.source_id, slug) : new Set<number>();
+    const reserved = kind !== FACT_FENCE_KIND && retired.some(row => row.lost) ? await reservedTakeRows(db, generation, slug) : new Set<number>();
     const keys = (held.get(Number(generation.id)) ?? []).map(row => row.item_key);
     const rows: LostFenceGeneration['rows'] = [];
     let reworded = 0;
@@ -102,11 +103,11 @@ export async function scanLostFenceGenerations(db: BrainEngine, kind: FenceGener
   return out;
 }
 
-/** The numbers `takes remove` reserved on the page; none for a segmented page, whose restore is refused anyway. */
-async function reservedTakeRows(db: BrainEngine, sourceId: string, slug: string): Promise<Set<number>> {
-  const snapshot = await db.readPageSnapshot(slug, { sourceId });
-  if (!snapshot || snapshot.page.body_storage === 'segmented') return new Set();
-  return new Set(parseTakesFence(`${snapshot.page.compiled_truth}\n${snapshot.page.timeline ?? ''}`).reservedRowNums);
+/** The numbers `takes remove` reserved, in the fence the generation recorded or on the page now; a page too large to read whole is refused later (`plannedLostRows`). */
+async function reservedTakeRows(db: BrainEngine, generation: GenerationRow, slug: string): Promise<Set<number>> {
+  const raw = await db.readPageSnapshot(slug, { sourceId: generation.source_id });
+  const page = raw && !segmentedOverCeiling(raw.page as never) ? (await materializedSnapshot(db, raw))!.page : null;
+  return new Set([generation.fence?.body, generation.fence?.timeline, page?.compiled_truth, page?.timeline].flatMap(text => text ? parseTakesFence(text).reservedRowNums : []));
 }
 
 /** What an approved restore of lost rows is bound to: ledger keys and row numbers, never the claims (a purge must not have to find them here). */

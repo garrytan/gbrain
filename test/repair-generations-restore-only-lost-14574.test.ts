@@ -111,12 +111,36 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     expect(await facts(b, BOB)).toEqual(['Has 12 engineers']);
   });
 
+  brain('the preview names every fact it ends: in a second table below the timeline, and on the page for facts without a page', async b => {
+    const row = (n: number, claim: string, entity?: string) => `| ${n} | ${claim} | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |${entity === undefined ? '' : ` ${entity} |`}`;
+    const table = (rows: string[], entity = false) => `<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |${entity ? ' entity |' : ''}\n|---|---|---|---|---|---|---|---|---|---|${entity ? '---|' : ''}\n${rows.join('\n')}\n<!--- gbrain:facts:end -->`;
+    const split = (below: string[]) => `# Example\n\n## Facts\n\n${table([row(1, 'Has 12 engineers')])}\n\n<!-- timeline -->\n\n${table(below)}\n`;
+    const holding = (rows: string[]) => `# Unattributed\n\n## Facts\n\n${table(rows, true)}\n`;
+    const HOLDING = 'memory/unattributed';
+    for (const [slug, before, after] of [
+      [ALICE, split([row(2, 'Runs the yard')]), split([row(2, 'Runs the yard'), row(3, 'Added below')])],
+      [HOLDING, holding([row(1, 'Runs the yard', 'dana-example')]), holding([row(1, 'Runs the yard', 'dana-example'), row(2, 'Added below', 'dana-example')])],
+    ] as const) {
+      await call(b, 'put_page', { slug, content: before });
+      const { revision } = (await b.engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await call(b, 'put_page', { slug, content: after, expected_revision: revision });
+      expect(await facts(b, slug)).toContain('Added below');
+      expect((await repair(b, { key: `page:${slug}` })).listing![0]!.detail).toContain('brings back: nothing; ends: "Added below"');
+    }
+    await edit(b, HOLDING, without('Added below'));
+    const preview = await repair(b, { since: SINCE });
+    expect((await repair(b, { since: SINCE }, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
+    expect(await b.engine.executeRaw("SELECT fact, entity_slug FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL ORDER BY fact", [HOLDING]))
+      .toEqual([{ fact: 'Added below', entity_slug: 'dana-example' }, { fact: 'Runs the yard', entity_slug: 'dana-example' }]);
+  });
+
   brain('a lost take comes back with renumbered rows kept; a removed take stays removed', async b => {
     const table = (claims: string[], prose: string) => `# Example\n\n${prose}\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|\n${
       claims.map((claim, i) => `| ${i + 1} | ${claim} | bet | brain | 0.5 | 2024-01 | chat |`).join('\n')}\n<!--- gbrain:takes:end -->\n`;
     for (const slug of [ALICE, BOB]) await call(b, 'put_page', { slug, content: table(['Yard doubles', 'Prices fall', 'Rents rise'], 'First.') });
     await edit(b, ALICE, () => table(['Prices fall', 'Rents rise'], 'First.'));
     await call(b, 'takes_remove', { slug: BOB, row_num: 2 });
+    await edit(b, BOB, text => text.split('\n').filter(line => !line.startsWith('| 2 |')).join('\n'));
     const preview = await repair(b, { kind: 'take_fence', since: SINCE });
     expect(preview.listing!.map(row => [row.item, row.detail])).toEqual([[`default:page:${ALICE}`, expect.stringContaining('brings back: "Yard doubles"; ends: nothing')]]);
     expect((await repair(b, { kind: 'take_fence', since: SINCE }, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
