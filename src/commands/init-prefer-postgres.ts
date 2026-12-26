@@ -27,6 +27,7 @@
  * logged, or echoed.
  */
 
+import { noteDatabaseWasEmpty } from './usage-counts.ts';
 import { randomBytes } from 'node:crypto';
 
 import { effectiveEnvDatabaseUrl, isThinClient, loadConfigFileOnly } from '../core/config.ts';
@@ -166,6 +167,7 @@ export async function runPreferPostgresLadder(o: PreferPostgresOpts): Promise<vo
   // Postgres brain whose server is temporarily down falls through every rung
   // and the PGLite floor overwrites config.json, orphaning the whole brain
   // because of an OUTAGE. Outages are db-repair's lane, not init's.
+  noteDatabaseWasEmpty(false); // a rung may meet an earlier brain and move on, so this init never counts as new
   const existing = loadConfigFileOnly();
   if (existing && (existing.engine || existing.database_url || existing.database_path || isThinClient(existing))) {
     console.error(
