@@ -56,25 +56,32 @@ async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[
   const applyRemote = appliesRemoteReadPolicy(opts.remote);
   const visibility = applyRemote ? `${worldOnlyFacts(opts.remote) ? `AND (f.visibility = 'world' OR ${grantedPrivateFactSql('f')})` : ''} AND ${privateFactFilterForReader('f')}` : '';
   const params: unknown[] = [sourceId, slugs, [...AUDIT_ROW_SOURCES]];
-  let lifecycleSql = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
+  let activeSql = 'AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
+  let cutoffSql = '';
   let orderRefSql = 'now()';
   if (opts.beforeDate) {
     params.push(opts.beforeDate);
     const p = `$${params.length}::text::timestamptz`;
-    lifecycleSql = cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive, includeValidUntil: true });
+    activeSql = '';
+    cutoffSql = `AND ${cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive, includeValidUntil: true })}`;
     orderRefSql = `LEAST(now(), ${p})`;
   }
+  // #13172: the entity's facts are ordered first and the read policy is checked from the newest on, until the window is
+  // full. In one WHERE Postgres checked it on every fact of the entity (readableFactsInOrder explains the LIMIT and the CASE).
   const rows = await engine.executeRaw<EntityFact & CollapseColumns>(
     `SELECT f.id, f.fact, f.entity_slug, f.kind, f.valid_from::text AS valid_from, f.source, ${SAVED_FACT_COLLAPSE_COLUMNS}
-       FROM facts f
-      WHERE f.source_id = $1 AND f.entity_slug = ANY($2::text[])
-        AND ${lifecycleSql}
-        AND f.source != ALL($3::text[])
-        ${visibility}
-        AND ${projectionEligibleSql('facts', 'f', { floor: opts.minTrust })}
-      ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > ${orderRefSql} THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC
+       FROM (
+         SELECT f.*, CASE WHEN f.valid_from IS NULL OR f.valid_from > ${orderRefSql} THEN f.created_at ELSE f.valid_from END AS listed_at
+           FROM facts f
+          WHERE f.source_id = $1 AND f.entity_slug = ANY($2::text[]) ${activeSql}
+            AND f.source != ALL($3::text[])
+          ORDER BY listed_at DESC, f.id DESC LIMIT 9223372036854775807
+       ) f
+      WHERE CASE WHEN TRUE ${cutoffSql} ${visibility}
+        AND ${projectionEligibleSql('facts', 'f', { floor: opts.minTrust })} THEN TRUE ELSE FALSE END
+      ORDER BY f.listed_at DESC, f.id DESC
       LIMIT ${SAVED_FACTS_COLLAPSE_WINDOW}`,
-    params);
+    params, { jitOff: true });
   // GST-3170: a slot value a later one ended at read time is no longer current (slot-ends.ts).
   const rawCurrent = await applySlotEnds(engine, { sourceId, worldOnly: worldOnlyFacts(opts.remote), excludePrivate: applyRemote || opts.excludePrivate, minTrust: opts.minTrust },
     rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true, entities: [{ source_id: sourceId, slugs }], beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive });
