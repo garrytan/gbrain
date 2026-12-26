@@ -32,7 +32,7 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
-import { blockedFiles, blockedReason, FAST_FORWARD, moveKeepingLocalFiles, type BlockedFiles } from './fast-forward.ts';
+import { blockedFiles, blockedReason, behindTarget, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
 export type { SkippedPath } from './skipped-paths.ts';
 import { assertNoUnmergedPaths, buildSparseSkippedError, withoutUnmergedPaths, checkoutBehindStrayGitfile, directoryStatus, expandSparseSpecs, isTrackedPathModifiedVsHead, worktreeOfGitdir, flaggedChanges, sparseExcludedPaths, SPARSE_OUT_OF_CONE_WHY, stagedRemovals, STAGED_FOR_REMOVAL_WHY, unindexedFiles, unstagedPaths, type SkippedPath } from './skipped-paths.ts';
@@ -92,6 +92,8 @@ export interface CommitPushResult {
   lagging_reason?: string;
   /** The files that keep the checkout from advancing. */
   blocked_files?: BlockedFiles;
+  /** With blocked_files: how far the checkout is behind what is on the remote. */
+  behind?: Behind;
   /** Opt-in quarantine (git config gbrain.quarantine): the local versions of conflicting files, parked under a ref; the remote's version was published. */
   quarantined?: QuarantineEntry;
   /** The checkout has no Git remote: the paths were committed locally (or were already committed) and nothing was pushed. */
@@ -118,6 +120,8 @@ export interface PullResult {
   reason?: string;
   /** The files that keep the checkout from advancing. */
   blocked_files?: BlockedFiles;
+  /** With blocked_files: how far the checkout is behind what is on the remote. */
+  behind?: Behind;
 }
 
 export interface CommitPushOptions {
@@ -1299,7 +1303,7 @@ function assertNoSecretsInRange(ctx: Ctx, target: string, clean?: Set<string>): 
   for (const commit of listed) clean?.add(commit);
 }
 
-interface Moved { checkout: CheckoutState; reason?: string; blocked_files?: BlockedFiles }
+interface Moved { checkout: CheckoutState; reason?: string; blocked_files?: BlockedFiles; behind?: Behind }
 
 /** Advance the shared checkout (caller holds the commit lock) with a real compare-and-swap: fast-forward only, hooks off, never autostash. */
 function advanceLocked(root: string, target: string, expectedHead: string): Moved {
@@ -1314,7 +1318,7 @@ function advanceLocked(root: string, target: string, expectedHead: string): Move
   const r = moveKeepingLocalFiles(root, target, () => withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', ...FAST_FORWARD, '--quiet', target], 'checkout advance'));
   if (r.code === 0) return { checkout: 'advanced' };
   const blocked = blockedFiles(root, r.stderr, target);
-  if (blocked) return { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked };
+  if (blocked) return { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, behind: behindTarget(root, target) };
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,
     `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. Nothing in the working tree changed; run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
 }
@@ -1582,7 +1586,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
   const result: CommitPushResult = {
     outcome: moved.checkout === 'lagging' ? 'pushed_checkout_lagging' : committed || opts.pushOnly ? 'pushed' : 'nothing_to_commit',
     sha: published.sha, committed, branch: ctx.branch, remote: ctx.remote, paths: rel,
-    integrated: published.integrated, confirmed: published.confirmed, checkout: moved.checkout, ...(moved.reason ? { lagging_reason: moved.reason } : {}), ...(moved.blocked_files ? { blocked_files: moved.blocked_files } : {}),
+    integrated: published.integrated, confirmed: published.confirmed, checkout: moved.checkout, ...(moved.reason ? { lagging_reason: moved.reason } : {}), ...(moved.blocked_files ? { blocked_files: moved.blocked_files, behind: moved.behind } : {}),
     ...(published.quarantined ? { quarantined: published.quarantined } : {}),
     ...(published.superseded ? { superseded_remote_paths: published.superseded } : {}),
     ...(redaction ? { redaction: { values: redaction.values, rebuilt: redaction.rebuilt, old_head: redaction.old_head, new_head: redaction.new_head, push_target: redaction.push_target, backup_ref: redaction.backup_ref,
@@ -1625,7 +1629,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
       merged = true;
     }
     const moved = advanceLocked(root, target, head);
-    if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason, ...(moved.blocked_files ? { blocked_files: moved.blocked_files } : {}) };
+    if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason, ...(moved.blocked_files ? { blocked_files: moved.blocked_files, behind: moved.behind } : {}) };
     return { status: 'advanced', from: head, to: target, merged };
   } finally {
     lock.release();

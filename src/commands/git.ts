@@ -35,7 +35,7 @@ import { managedFilesystemRootFor, refreshVerifiedLegacyManagedRoots, staleEnclo
 import { rangeSecretRefusal, scanRange } from '../core/git/range-secret-scan.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, registeredManagedRootRecords, type RegisteredManagedRootRecord } from '../core/persistence/root-registry.ts';
 import { git } from '../core/git/git-run.ts';
-import { blockedNextStep } from '../core/git/fast-forward.ts';
+import { blockedNextStep, staysBehind } from '../core/git/fast-forward.ts';
 import { CHECKOUT_BLOCKED_EXIT_CODE } from '../core/exit-codes.ts';
 import { findCanonicalDuplicateOrigins, overlappingProtectedPaths, protectedBrainSubtreesForDuplicates, unpushedCommitsTouchingSubtrees, type DuplicateOriginMatch } from '../core/git/remote-origin.ts';
 
@@ -582,7 +582,7 @@ export async function runGit(args: string[]): Promise<number> {
       emit(json, { ...r, repo }, r.status === 'advanced' ? `advanced ${r.from!.slice(0, 7)}→${r.to!.slice(0, 7)}${r.merged ? ' (merged)' : ''}`
         : r.status === 'lagging' ? `not advanced: ${r.reason}` : r.status === 'skipped_dirty' ? 'skipped: the checkout has local edits (--require-clean)' : r.status.replace('_', ' '));
       const blocked = !!r.blocked_files?.local_only.length;
-      if (r.status === 'lagging' && !json) process.stderr.write(`[gbrain notice] checkout not advanced: ${r.reason}. ${blocked ? `${blockedNextStep(r.blocked_files!)} Then rerun --pull.` : 'Rerun --pull once those edits are committed.'}\n`);
+      if (r.status === 'lagging' && !json) process.stderr.write(`[gbrain notice] checkout not advanced: ${r.reason}. ${r.blocked_files ? `${staysBehind(r.blocked_files, r.behind!)} ${blockedNextStep(r.blocked_files)} Then rerun --pull.` : 'Rerun --pull to try again.'}\n`);
       return blocked ? CHECKOUT_BLOCKED_EXIT_CODE : 0;
     }
 
@@ -634,7 +634,7 @@ export async function runGit(args: string[]): Promise<number> {
     }
     const blocked = !!result.blocked_files?.local_only.length;
     if (result.outcome === 'pushed_checkout_lagging' && !json) {
-      process.stderr.write(`[gbrain notice] the push landed but this checkout was not advanced: ${result.lagging_reason}. ${blocked ? `${blockedNextStep(result.blocked_files!)} Then run gbrain git commit-push --pull.` : 'The next commit-push or --pull catches it up.'}\n`);
+      process.stderr.write(`[gbrain notice] the push landed but this checkout was not advanced: ${result.lagging_reason}. ${result.blocked_files ? `${staysBehind(result.blocked_files, result.behind!)} ${blockedNextStep(result.blocked_files)} Then run gbrain git commit-push --pull.` : 'The next commit-push or --pull tries again.'}\n`);
     }
     return blocked ? CHECKOUT_BLOCKED_EXIT_CODE : 0;
   } catch (e) {

@@ -52,7 +52,7 @@ import { join } from 'node:path';
 import { DEFAULT_BYTES_WARN } from '../content-sanity.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, trailingDanglingLabel, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import type { DanglingForm } from '../secret-scan-labeled.ts';
-import { loadPatterns } from '../skillpack/harvest-lint.ts';
+import { loadUserPatterns } from '../skillpack/harvest-lint.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { ensureWellFormed } from '../text-safe.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
@@ -170,16 +170,14 @@ export function scanOnly(session: ParsedSession, text: string | null | undefined
 }
 
 /**
- * Compile the import-lane redaction pattern set ONCE per run. The harvest
- * defaults include a slack-channel pattern that also matches issue/PR refs
- * (a token like a hash-prefixed number) — ubiquitous in coding transcripts
- * and NOT private — so it is excluded; the other defaults (private names,
- * emails) plus every user-file pattern stay.
+ * Compile the import-lane redaction pattern set ONCE per run: the patterns
+ * the user put in their file, nothing else. The harvest defaults (emails, a
+ * private name, channel names) are for skills that get published; in the
+ * user's own saved conversations those words stay as they were said.
+ * Passwords and keys are found by the secret scan in `redactSession`.
  */
 export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRedactionPattern[] {
-  return loadPatterns(userPatternsPath ?? defaultUserPatternsPath()).filter(
-    (p) => !p.source.includes('(?:^|\\s)#'),
-  );
+  return loadUserPatterns(userPatternsPath ?? defaultUserPatternsPath());
 }
 
 /**

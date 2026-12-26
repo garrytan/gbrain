@@ -83,6 +83,7 @@ src/core/apple/contacts-write-client.ts	fs_import	1	W7: filesystem boundary move
 src/core/apple/direct-fetch.ts	spawn_import	1	W7: process-wide effects move to src/cli (GST-7218: asks lsof which program listens at the helper's address)
 src/core/archive-crawler-config.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/atomic-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/attendance-lookup.ts	module_collection	1	W6: per-engine state, or mark as a constant table (#12202: which open brains have the person keys index)
 src/core/attendance-repair.ts	process_env	1	W6: settings plane out of the core
 src/core/audit-quality-probe.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/audit-skill-brain-first.ts	fs_import	1	W7: filesystem boundary moves to the local app
