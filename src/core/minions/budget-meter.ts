@@ -84,7 +84,6 @@ export async function reserve(
 
   const reservationId = randomUUIDv7();
   const lockKey = clientLockKey(opts.clientId);
-  const expiresAt = new Date(Date.now() + RESERVATION_TTL_MS);
   const todayStart = todayStartIso();
 
   await engine.transaction(async (tx) => {
@@ -147,13 +146,15 @@ export async function reserve(
       );
     }
 
-    // Step 4: INSERT reservation before releasing the client lock.
+    // Start the TTL at insertion. The transaction may already have waited for the client lock.
     await sql`
       INSERT INTO mcp_spend_reservations
-        (reservation_id, client_id, job_id, estimated_cents, model, provider, status, expires_at, estimate_known, usage_unknown_reason)
-      VALUES
-        (${reservationId}, ${opts.clientId}, ${opts.jobId ?? null},
-         ${opts.estimatedCents}, ${opts.model}, ${opts.provider}, 'pending', ${expiresAt}, ${opts.estimateKnown !== false}, ${opts.estimateKnown === false ? 'pricing_or_bound_unknown' : null})
+        (reservation_id, client_id, job_id, estimated_cents, model, provider, status, created_at, expires_at, estimate_known, usage_unknown_reason)
+      SELECT ${reservationId}, ${opts.clientId}, ${opts.jobId ?? null},
+             ${opts.estimatedCents}, ${opts.model}, ${opts.provider}, 'pending', inserted_at,
+             inserted_at + ${RESERVATION_TTL_MS}::double precision * interval '1 millisecond',
+             ${opts.estimateKnown !== false}, ${opts.estimateKnown === false ? 'pricing_or_bound_unknown' : null}
+        FROM clock_timestamp() AS inserted_at
     `;
   });
 
@@ -246,7 +247,6 @@ export async function reserveGroup(engine: BrainEngine, opts: GroupReserveOpts):
     throw new TypeError('jobId must be a positive safe integer when provided');
   }
   const reservationId = randomUUIDv7();
-  const expiresAt = new Date(Date.now() + RESERVATION_TTL_MS);
   let estimated = opts.estimatedCents;
   await engine.transaction(async (tx) => {
     const sql = sqlQueryForEngine(tx);
@@ -270,10 +270,12 @@ export async function reserveGroup(engine: BrainEngine, opts: GroupReserveOpts):
     }
     await sql`
       INSERT INTO mcp_spend_reservations
-        (reservation_id, client_id, budget_key, job_id, estimated_cents, model, provider, status, expires_at, estimate_known, usage_unknown_reason)
-      VALUES
-        (${reservationId}, ${null}, ${key}, ${opts.jobId ?? null},
-         ${estimated}, ${opts.model}, ${opts.provider}, 'pending', ${expiresAt}, ${opts.estimateKnown !== false}, ${opts.estimateKnown === false ? 'pricing_or_bound_unknown' : null})
+        (reservation_id, client_id, budget_key, job_id, estimated_cents, model, provider, status, created_at, expires_at, estimate_known, usage_unknown_reason)
+      SELECT ${reservationId}, ${null}, ${key}, ${opts.jobId ?? null},
+             ${estimated}, ${opts.model}, ${opts.provider}, 'pending', inserted_at,
+             inserted_at + ${RESERVATION_TTL_MS}::double precision * interval '1 millisecond',
+             ${opts.estimateKnown !== false}, ${opts.estimateKnown === false ? 'pricing_or_bound_unknown' : null}
+        FROM clock_timestamp() AS inserted_at
     `;
   });
   return { reservationId, estimatedCents: estimated, ttlMs: RESERVATION_TTL_MS };
