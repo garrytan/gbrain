@@ -5,7 +5,7 @@
  * seam that works only while the live address is blocked.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { runCli } from './helpers/cli-spawn.ts';
@@ -211,6 +211,16 @@ describe('nobody from before', () => {
     const fallback = freshHome('fallback');
     await cli(fallback, ['init', '--prefer-postgres', '--no-embedding']);
     expect(settings(fallback)?.tier ?? 'off').toBe('off');
+  }, 300_000);
+
+  test('a whole gbrain setup: on, with the notice in its document', async () => {
+    const home = freshHome('setup');
+    const bin = join(home, 'bin', 'gbrain');
+    put(bin, `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${join(import.meta.dir, '../src/cli.ts')}" "$@"\n`);
+    chmodSync(bin, 0o755);
+    const r = await cli(home, ['setup', 'claude-code', '--gbrain-bin', bin, '--json']);
+    expect(JSON.parse(r.stdout).usage_counts).toMatchObject({ state: 'on', text: USAGE_NOTICE });
+    expect(settings(home)).toMatchObject({ tier: 'anonymous' });
   }, 300_000);
 
   test('an init run by setup leaves the default to setup, which shows the notice', async () => {

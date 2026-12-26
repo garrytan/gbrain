@@ -9,7 +9,7 @@
  * reads that note back once it has created a brain in an empty database, so a
  * dry run or setup's own files in between do not look like an earlier install.
  * The next init takes the note away whatever it does, so only the first one can
- * be new, and it looks again for everything outside ~/.gbrain.
+ * be new, and it looks again at everything setup has not written itself by then.
  * A folder that was there without the note is an earlier install.
  *
  * `rememberInstall` leaves one empty file outside ~/.gbrain, so an install
@@ -106,11 +106,10 @@ function hasStateElsewhere(env: Env = process.env, home = homedir()): boolean {
   if (env.GBRAIN_DATABASE_URL?.trim() || env.DATABASE_URL?.trim()) return true;
   return [seenPath(env, home), seenPath({}, home)].some(mayExist)
     || [...connectionFiles(env, home), ...connectionFiles({}, home)].some(namesGbrain)
-    || SERVICE_DIRS(home).some(dir => entries(dir).some(f => /gbrain/i.test(f)))
-    || entries(home).some(f => /^\.gbrain./i.test(f));
+    || SERVICE_DIRS(home).some(dir => entries(dir).some(f => /gbrain/i.test(f)));
 }
 export const hasEarlierState = (env: Env = process.env, home = homedir()): boolean =>
-  [configDir(), join(home, '.gbrain')].some(mayExist) || hasStateElsewhere(env, home);
+  mayExist(configDir()) || entries(home).some(f => /^\.gbrain/i.test(f)) || hasStateElsewhere(env, home);
 
 export interface MachineProbe { platform: string; env: Env; read(path: string): string | null; exists(path: string): boolean; macInVm(): boolean | null }
 const realProbe = (): MachineProbe => ({
