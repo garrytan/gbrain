@@ -29,8 +29,8 @@ Repo: https://github.com/garrytan/gbrain
 
 ## Core entry points
 
-- [AGENTS.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/AGENTS.md): Canonical agent contract: hosted/self-hosted install pointer, lookup table, memory operating protocol, shared-checkout Git rules, operator error contract, trust boundary, and on-demand task index.
-- [CLAUDE.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/CLAUDE.md): Claude Code and contributor delta built on AGENTS.md: North Star, two axes, architecture invariants, on-demand reference map, and inline ship IRON RULES.
+- [AGENTS.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/AGENTS.md): Rules for every agent: install pointer, build and test, landing, what never to commit, data protection, memory operating protocol, shared-checkout Git rules, and operator error contract.
+- [CLAUDE.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/CLAUDE.md): Claude Code entry point: imports AGENTS.md.
 - [docs/architecture/KEY_FILES.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/architecture/KEY_FILES.md): Bounded navigation index for subsystem references: find a source file's current behavior, invariants, and test evidence without loading the entire reference corpus.
 - [docs/architecture/thin-client.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/architecture/thin-client.md): The thin-client / remote-MCP / cross-modal routing seam: isThinClient detection, callRemoteTool, SSRF-hardened URL validation, per-command routing.
 - [docs/architecture/brains-and-sources.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/architecture/brains-and-sources.md): The two axes: a brain is which database, a source is which repo inside it. Resolution precedence for --brain and --source, topologies, Git as the parent of a source with a checkout (mixed, strict, mirror, database-only), entity identity across sources, cross-source links and what confines remote callers.
@@ -115,7 +115,7 @@ Repo: https://github.com/garrytan/gbrain
 
 - [docs/guides/reporting-bugs-with-an-agent.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/guides/reporting-bugs-with-an-agent.md): How to report and fix GBrain bugs with a coding agent: what to check before filing, how to validate a fix, report order, and follow-up.
 - [docs/TESTING.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/TESTING.md): Test command tiers, the test-isolation lint (R1-R4), the canonical PGLite block, withEnv, the E2E DB lifecycle, and the file taxonomy. Maintainer-facing.
-- [docs/RELEASING.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/RELEASING.md): Full release + contributor process: pre-ship test requirements, the CHANGELOG voice + release-summary template, the 'To take advantage of vX' block, version migrations, GitHub Actions SHA refresh, PR conventions, community-PR-wave. (Ship IRON RULES stay inline in CLAUDE.md.)
+- [docs/RELEASING.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/RELEASING.md): Full release + contributor process: pre-ship test requirements, the CHANGELOG voice + release-summary template, the 'To take advantage of vX' block, version migrations, GitHub Actions SHA refresh, PR conventions, community-PR-wave. (The rules for an ordinary change are in AGENTS.md.)
 
 ## Philosophy
 
