@@ -39,7 +39,7 @@ import * as path from 'node:path';
 
 import type { BrainEngine } from '../engine.ts';
 import { contentHash } from '../utils.ts';
-import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
+import { assertInlineBody } from '../page-body/page-shape.ts';
 import type { Page } from '../types.ts';
 import {
   resolvePhantomCanonical,
@@ -196,8 +196,10 @@ function withoutFactsBlock(body: string): string {
     let headingStart = beginIdx;
     // Skip whitespace-only lines before the marker.
     while (headingStart > 0 && working[headingStart - 1] !== '\n') headingStart--;
+    const besideMarker = working.slice(headingStart, beginIdx).trim() !== '';
+    if (besideMarker) headingStart = beginIdx;
     // Walk back over the blank line(s).
-    while (headingStart > 0) {
+    while (!besideMarker && headingStart > 0) {
       const prevLineEnd = headingStart - 1;
       const prevLineStart = working.lastIndexOf('\n', prevLineEnd - 1) + 1;
       const prevLine = working.slice(prevLineStart, prevLineEnd);
@@ -217,14 +219,14 @@ function withoutFactsBlock(body: string): string {
 }
 
 /**
- * What the title and the first heading of a page say that its name does not and `canonical` does not say either: a
- * redirect would delete it with the page (`# Alice moved out, door code 4512` in `alice.md`).
+ * The title and first heading of a page that are more than its own name or the canonical page's: a redirect would
+ * delete them with the page (`# Alice moved out, door code 4512` in `alice.md`).
  */
 function ownHeadline(page: Page, canonical: Page | null): string[] {
-  const plain = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim();
-  const there = canonical && !isSegmentedPage(canonical) ? plain([canonical.title, canonical.compiled_truth, canonical.timeline].join('\n')) : '';
+  const names = [page.slug, canonical?.slug.split('/').pop() ?? '', canonical?.title ?? ''].map(slugifySegment);
+  const isName = (text: string) => names.includes(slugifySegment(text)) && !/[^\p{L}\p{M}\p{N}\s'’.,_-]/u.test(text);
   return [page.title ?? '', LEADING_H1_RE.exec(withoutFactsBlock(page.compiled_truth ?? ''))?.[1] ?? '']
-    .filter(text => text.trim() && slugifySegment(text) !== slugifySegment(page.slug) && !there.includes(plain(text)));
+    .filter(text => text.trim() && !isName(text) && text.trim() !== canonical?.title.trim());
 }
 
 /**
@@ -884,7 +886,7 @@ export async function tryRedirectPhantom(
 
   if (ownHeadline(page, await engine.getPage(canonical, { sourceId })).length > 0) {
     logPhantomEvent({ phantom_slug: page.slug, canonical_slug: canonical, outcome: 'not_phantom_has_residue', source_id: sourceId,
-      reason: `its title or heading says something ${canonical} does not` });
+      reason: 'its title or heading says more than a name' });
     return { outcome: 'not_phantom' };
   }
 

@@ -67,12 +67,18 @@ for (const backend of testBackends()) describe(`a note that is only a heading [$
       'its heading': '# Alice moved out, door code 4512\n',
       'its heading, above facts': `# Alice moved out, door code 4512\n\n${FACTS}`,
       'the title in its header': '---\ntitle: Alice moved out, door code 4512\n---\n\n# alice\n',
+      'the line its facts start on': `# alice\n\n${FACTS.replace('<!--- gbrain:facts:begin', 'door code 4512 <!--- gbrain:facts:begin')}`,
       'the heading of its facts': `# alice\n\n${FACTS.replace('## Facts', '## Facts from the visit, door code 4512')}`,
-    })) test(`stays when ${name} says something the other page does not`, async () => {
+    })) test(`stays when ${name} says more than a name`, async () => {
       const after = await afterCycle(text, managed);
       expect(after.merged).toBe(0);
       expect(`${after.page?.title}\n${after.page?.compiled_truth}`).toContain('door code 4512');
       expect(after.file).toBe(text);
+    }, 60_000);
+
+    for (const text of ['# harbor project\n', '# Alice ❌\n', '# Alice?\n']) test(`stays when its heading is ${text.trim()}`, async () => {
+      const after = await afterCycle(text, managed);
+      expect([after.merged, after.page?.compiled_truth.trim(), after.file]).toEqual([0, text.trim(), text]);
     }, 60_000);
 
     for (const [name, text] of Object.entries({
