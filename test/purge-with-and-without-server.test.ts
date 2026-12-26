@@ -153,9 +153,13 @@ describe.each(testBackends())('purges with and without a server (%s)', kind => {
     const storesOf = (steps: unknown[], step: string) => ((steps as Array<{ step: string; stdout: Outcome }>).find(s => s.step === step)!.stdout.receipt as { stores: PurgeStores }).stores;
     for (const step of ['page purge', 'page purge after a plain delete']) {
       const [mine, theirs] = [storesOf(same(aloneText, false), step), storesOf(same(servedText, true), step)];
+      const unprobedOf = (stores: PurgeStores) => stores.filter(e => e.store === 'source_prose' && e.reason === 'prose_probe_unavailable');
+      // A receipt the command built has its claims: both lists are compared in full.
+      if (!unprobedOf(theirs).length) { expect(theirs).toEqual(mine); continue; }
+      expect(unprobedOf(theirs)).toEqual([unprobed]);
       const names = (stores: PurgeStores) => [...new Set(stores.filter(e => e.store !== 'source_prose').map(e => e.store))].sort();
-      expect({ unprobed: theirs.filter(e => e.store === 'source_prose'), names: names(theirs) })
-        .toEqual({ unprobed: theirs.some(e => e.store === 'source_prose') ? [unprobed] : [], names: names(mine) });
+      expect(names(theirs)).toEqual(names(mine));
+      expect(theirs.filter(e => e.status === 'incomplete')).toEqual([]);
     }
   }, 600_000);
 

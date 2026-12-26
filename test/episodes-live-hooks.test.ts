@@ -633,7 +633,7 @@ describe('Personal-brain live runtime producer hooks & scheduled expiry wake (PG
       }
       expect(timeoutRuns.map(r => r.exitCode)).toContain(124);
       expect(timeoutRuns.filter(r => r.exitCode === 124).every(r => r.stderr.includes('timed out'))).toBe(true);
-      expect(timeoutRuns.filter(r => r.exitCode !== 124).every(r => r.exitCode === 1 && r.stderr.includes('page_not_found'))).toBe(true);
+      expect(timeoutRuns.filter(r => r.exitCode !== 124).every(r => r.exitCode === 1 && r.stderr.includes('page_not_found') && !r.stderr.includes('timed out'))).toBe(true);
     });
   });
 
