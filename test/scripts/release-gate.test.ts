@@ -1,7 +1,7 @@
 /**
  * scripts/release-gate.ts + release.yml wiring: publication and the
  * latest-stable move wait for Test and E2E Tests success on the release
- * commit; a failed or cancelled run publishes nothing with the next step (no
+ * commit and for a green macOS run on its code; a failed or cancelled run publishes nothing with the next step (no
  * later commit is published in its place); dispatch backfills through the
  * same gate; non-master refs are refused.
  */
@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { load } from 'js-yaml';
-import { apiDeps, dispatchTarget, evaluate, gate, GATED, reuseOutputs, type CommitDeps, type GateDeps, type GateRun, type Provenance } from '../../scripts/release-gate.ts';
+import { apiDeps, dispatchTarget, evaluate, gate, GATED, MACOS, reuseOutputs, type CommitDeps, type GateDeps, type GateRun, type MacosResult, type Provenance } from '../../scripts/release-gate.ts';
 import type { GitHubClient } from '../../scripts/lib/gh-issue.ts';
 
 const A = 'a'.repeat(40);
@@ -18,12 +18,15 @@ const B = 'b'.repeat(40);
 const C = 'c'.repeat(40);
 const run = (id: number, n: number, sha: string, status: string, conclusion: string | null, attempt = 1): GateRun => ({ id, run_number: n, run_attempt: attempt, status, conclusion, head_sha: sha, head_branch: 'master', event: 'push' });
 
-function deps(runs: Record<string, GateRun[]>, reused: Record<number, Provenance> = {}): GateDeps & { calls: string[] } {
+/** The macOS run passed unless a test says otherwise. */
+const macRun = (status = 'completed', conclusion: string | null = 'success'): GateRun => ({ ...run(3, 30, B, status, conclusion), event: 'workflow_dispatch', head_branch: 'release/0.60.70.0' });
+function deps(runs: Record<string, GateRun[]>, reused: Record<number, Provenance> = {}, mac: MacosResult = { state: 'passed', run: macRun() }): GateDeps & { calls: string[] } {
   const calls: string[] = [];
   return {
     calls,
     async runsFor(file, sha) { calls.push(`runs ${file} ${sha.slice(0, 1)}`); return (runs[file] ?? []).filter(r => r.head_sha === sha); },
     async provenance(_file, r) { return reused[r.id] ?? { reused: false }; },
+    async macos() { return mac; },
   };
 }
 
@@ -36,6 +39,55 @@ describe('release gate', () => {
     expect(await evaluate(pending, A, '0.60.70.0')).toMatchObject({ kind: 'wait' });
     const missing = deps({ 'e2e.yml': [run(2, 20, A, 'completed', 'success')] });
     expect((await evaluate(missing, A, '0.60.70.0')).why).toContain('Test has no push run yet');
+  });
+
+  test('publishes only with a macOS run of the release\'s code; a machine that never came free reads differently from a failure', async () => {
+    const green = { 'test.yml': [run(1, 10, A, 'completed', 'success')], 'e2e.yml': [run(2, 20, A, 'completed', 'success')] };
+    const mac = (result: MacosResult) => evaluate(deps(green, {}, result), A, '0.60.70.0');
+    const passed = await mac({ state: 'passed', run: macRun() });
+    expect(passed.kind).toBe('publish');
+    expect(passed.why).toContain('macOS 26 validation passed on the same code in run 3');
+    expect(await mac({ state: 'running', run: macRun('queued', null) })).toMatchObject({ kind: 'wait', why: 'macOS 26 validation run 3 is queued, waiting for a free Mac' });
+    const missing = await mac({ state: 'missing' });
+    expect(missing.kind).toBe('fail');
+    if (missing.kind === 'fail') expect(missing.next).toContain('gh workflow run macos-validation.yml');
+    const failed = await mac({ state: 'failed', run: macRun('completed', 'cancelled') });
+    expect(failed.kind).toBe('fail');
+    if (failed.kind === 'fail') { expect(failed.why).toContain('did not pass both macOS jobs (cancelled)'); expect(failed.next).toContain('gh run rerun 3 --failed'); }
+    let t = 0;
+    const noMac = await gate(deps(green, {}, { state: 'running', run: macRun('queued', null) }), { sha: A, version: '0.60.70.0', timeoutMs: 3 * 60_000, pollMs: 60_000, log: () => {}, sleep: async ms => { t += ms; }, now: () => t });
+    expect(noMac.why).toContain('No check failed');
+    expect(noMac.why).toContain('waiting for a free Mac');
+  });
+
+  test('a macOS run counts when it tested the release commit\'s files but for notes, with both jobs green, and never from a pull request event', async () => {
+    const code = [['src/a.ts', '1'], ['package.json', '2'], ['CHANGELOG.md', '3'], ['docs/x.md', '4']];
+    const macos = async (runs: GateRun[], trees: Record<string, string[][]>, jobs: Array<[string, string]> = MACOS.jobs.map(name => [name, 'success'])) => {
+      const client = { async request(_method: string, path: string) {
+        if (path.includes(`/workflows/${MACOS.file}/runs`)) return { workflow_runs: runs };
+        const commit = /git\/trees\/(\w+)\?recursive=1$/.exec(path)?.[1];
+        if (commit) return { truncated: false, tree: trees[commit]!.map(([file, sha]) => ({ path: file, sha, mode: '100644', type: 'blob' })) };
+        if (path.includes('/jobs?')) return { total_count: jobs.length, jobs: jobs.map(([name, conclusion]) => ({ name, conclusion })) };
+        throw new Error(path);
+      } } as unknown as GitHubClient;
+      return apiDeps(client).macos(A);
+    };
+    const same = { [A]: code, [B]: code };
+    expect(await macos([macRun()], same)).toMatchObject({ state: 'passed', run: { id: 3 } });
+    expect((await macos([macRun()], { [A]: code, [B]: [['src/a.ts', '1'], ['package.json', '2'], ['CHANGELOG.md', '9']] })).state).toBe('passed');
+    expect((await macos([macRun()], { [A]: code, [B]: [['src/a.ts', '9'], ...code.slice(1)] })).state).toBe('missing');
+    expect((await macos([macRun()], { [A]: code, [B]: [...code, ['src/b.ts', '5']] })).state).toBe('missing');
+    expect((await macos([macRun()], { [A]: code, [B]: code.slice(1) })).state).toBe('missing');
+    expect((await macos([{ ...macRun(), event: 'pull_request' }], same)).state).toBe('missing');
+    expect((await macos([{ ...macRun(), event: 'schedule', head_branch: 'master' }], same)).state).toBe('passed');
+    expect((await macos([macRun('in_progress', null)], same)).state).toBe('running');
+    expect((await macos([macRun('completed', 'failure')], same)).state).toBe('failed');
+    expect((await macos([macRun()], same, [[MACOS.jobs[0], 'success'], [MACOS.jobs[1], 'skipped']])).state).toBe('failed');
+    // An earlier green run of the same code still counts after a newer one froze.
+    expect(await macos([{ ...macRun('completed', 'cancelled'), id: 4 }, macRun()], same)).toMatchObject({ state: 'passed', run: { id: 3 } });
+    const workflow = load(readFileSync(join(import.meta.dir, '../../.github/workflows', MACOS.file), 'utf8')) as { name: string; jobs: Record<string, { name: string }> };
+    expect(workflow.name).toBe(MACOS.name);
+    expect(Object.values(workflow.jobs).map(job => job.name)).toEqual([...MACOS.jobs]);
   });
 
   test('a failed run publishes nothing and names the repair and the re-run of the Release run', async () => {
@@ -97,6 +149,7 @@ describe('release gate', () => {
     const d: GateDeps = {
       async runsFor(file) { return file === 'test.yml' ? [states[Math.min(i++, 2)]!] : [run(2, 20, A, 'completed', 'success')]; },
       async provenance() { return { reused: false }; },
+      async macos() { return { state: 'passed', run: macRun() }; },
     };
     const v = await gate(d, { sha: A, version: '0.60.70.0', timeoutMs: 10 * 60_000, pollMs: 60_000, log: l => lines.push(l), sleep: async ms => { t += ms; }, now: () => t });
     expect(v.kind).toBe('publish');

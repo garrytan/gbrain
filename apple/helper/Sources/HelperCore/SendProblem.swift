@@ -17,7 +17,7 @@ extension Problem {
         return copy
     }
 
-    static let setupFix = "At the Mac, run: gbrain-apple-helper send-setup"
+    static let setupFix = "At the Mac, run: \(HelperIdentity.executable) send-setup"
 
     public static let idempotencyKeyRequired = Problem(code: "idempotency_key_required", status: 400, title: "Idempotency-Key required",
                                                       detail: "A send needs an Idempotency-Key header of 8 to 128 characters from A-Z, a-z, 0-9, dot, underscore and hyphen.")
@@ -28,9 +28,9 @@ extension Problem {
                                               retryable: true, retryAfter: 5)
     public static let auditUnavailable = Problem(code: "audit_unavailable", status: 503, title: "Send log unavailable",
                                                 detail: "The helper could not write its send log, so it sent nothing.",
-                                                fix: "Check that ~/Library/Application Support/GBrain Helper/send-audit is writable and the disk isn't full.")
+                                                fix: "Check that ~/Library/Application Support/\(HelperIdentity.appName)/send-audit is writable and the disk isn't full.")
     public static let automationDenied = Problem(code: "automation_denied", status: 503, title: "No permission to control Messages",
-                                                detail: "macOS hasn't given GBrain Helper permission to control Messages. Nothing was sent.",
+                                                detail: "macOS hasn't given \(HelperIdentity.appName) permission to control Messages. Nothing was sent.",
                                                 fix: setupFix + ", and click Allow when macOS asks.")
     public static let messagesSignedOut = Problem(code: "messages_signed_out", status: 503, title: "Messages is not signed in",
                                                  detail: "Messages on the Mac has no iMessage account turned on. Nothing was sent.",
@@ -69,13 +69,13 @@ extension Problem {
                                              retryable: true)
     public static let unknownSendKey = Problem(code: "unknown_send_key", status: 401, title: "Unknown send key",
                                               detail: "The helper has no send key with that name.",
-                                              fix: "At the Mac, add the key's public half with: gbrain-apple-helper send-key add --name <name> --public-key-file -")
+                                              fix: "At the Mac, add the key's public half with: \(HelperIdentity.executable) send-key add --name <name> --public-key-file -")
     public static let sendKeysUnreadable = Problem(code: "send_keys_unreadable", status: 503, title: "Send keys unreadable",
-                                                  detail: "macOS would not let the helper read its send keys, usually because the helper was re-signed with a new identity.",
-                                                  fix: "Reinstall GBrain Helper with the signing identity it was first installed with, then run: gbrain-apple-helper send-setup")
+                                                  detail: "macOS does not let the helper read its send keys, usually because the helper was updated. Nothing was sent.",
+                                                  fix: "At the Mac, run: \(HelperIdentity.executable) send-key allow. Then type the login password and click Always Allow.")
     public static let sendKeysTampered = Problem(code: "send_keys_tampered", status: 503, title: "Send keys failed a check",
-                                                detail: "The keychain item holding the send keys can be read or changed by programs other than GBrain Helper, so the helper refuses to trust it.",
-                                                fix: "Delete the io.gbrain.apple-helper send-keys item in Keychain Access, then run: gbrain-apple-helper send-setup")
+                                                detail: "The keychain item holding the send keys can be read or changed by programs other than \(HelperIdentity.appName), so the helper refuses to trust it.",
+                                                fix: "Delete the \(HelperIdentity.bundleId) send-keys item in Keychain Access, then run: \(HelperIdentity.executable) send-setup")
     public static let ownerPresenceUnavailable = Problem(code: "owner_presence_unavailable", status: 503, title: "Nobody to confirm at the Mac",
                                                         detail: "This change needs Touch ID or the login password, and nobody confirmed it at the Mac.",
                                                         fix: "Someone logged in at the Mac must confirm with Touch ID.")

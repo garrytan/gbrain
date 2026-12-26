@@ -261,7 +261,8 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         const slugs = [slugifyPath(`${contactSlug(c1)}.md`), slugifyPath(eventRelPath(e1))];
         const refusing = new Proxy(engine, { get(target_, key) {
           const value = (target_ as unknown as Record<string | symbol, unknown>)[key];
-          if (key === 'deletePages') return async () => { throw new OperationError('page_identity_changed', 'refused by the probe', 'none'); };
+          if (key === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>) => target_.transaction(tx => fn(Object.assign(Object.create(tx) as BrainEngine,
+            { softDeletePages: async () => { throw new OperationError('page_identity_changed', 'refused by the probe', 'none'); } })));
           return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target_) : value;
         } });
         await retryHeld(engine, f.id);

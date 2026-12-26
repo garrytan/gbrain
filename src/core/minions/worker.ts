@@ -26,7 +26,6 @@ import {
   ABORT_REASON_LOCK_LOST,
 } from './types.ts';
 import { MinionQueue } from './queue.ts';
-import { startFactsReconcileTimer } from './facts-reconcile-timer.ts';
 import { runWaitingTtlTick, ttlNoticeGraceMs } from './admission.ts';
 import { withChatPhase } from '../ai/chat-usage.ts';
 import { calculateBackoff } from './backoff.ts';
@@ -266,7 +265,7 @@ export class MinionWorker extends EventEmitter {
   private _consecutiveChildSpawnFailures = 0;
   private static readonly CHILD_SPAWN_FAIL_EXIT_AFTER = 3;
 
-  private opts: Required<MinionWorkerOpts>;
+  private opts: Required<Omit<MinionWorkerOpts, 'onlyJobTree'>> & Pick<MinionWorkerOpts, 'onlyJobTree'>;
 
   /**
    * Event-loop-delay histogram (CDX-1/R2-9, issue #4145): the DIRECT
@@ -327,6 +326,7 @@ export class MinionWorker extends EventEmitter {
       shortJobReservedSlots: opts?.shortJobReservedSlots ?? DEFAULT_SHORT_JOB_RESERVED_SLOTS,
       watchdogSuspectWaitMs: opts?.watchdogSuspectWaitMs ?? 60_000,
       onJobSettled: opts?.onJobSettled ?? (() => {}),
+      onlyJobTree: opts?.onlyJobTree,
     };
     // Process isolation contract: 'process' without a resolved child CLI
     // invocation would silently execute handlers INLINE while the evict path
@@ -806,7 +806,6 @@ export class MinionWorker extends EventEmitter {
       healthTimer = setTimeout(runHealthCheck, this.opts.healthCheckInterval);
     }
 
-    const factsReconcile = startFactsReconcileTimer(this.engine, { queue: this.opts.queue, hasFactsAbsorb: this.handlers.has('facts-absorb'), isRunning: () => this.running && this.configurationError === null && this.gracefulShutdownReason === null, onConfigError: (e) => this.blockForConfiguration(e), onConnError: (e) => this.reconnectAfterConnectionError('factsReconcile', e) });
     const runLoop = async () => {
       while (this.running) {
         // Promote delayed jobs
@@ -862,7 +861,7 @@ export class MinionWorker extends EventEmitter {
               this.opts.lockDuration,
               this.opts.queue,
               this.registeredNames,
-              { excludeWatchdogSuspects: this.inFlight.size > 0, suspectWaitMs: this.suspectOverdue ? this.opts.watchdogSuspectWaitMs : undefined, excludeNames: claimExclusions(this.opts, [...this.inFlight.values()].map(f => f.job.name)) },
+              { excludeWatchdogSuspects: this.inFlight.size > 0, suspectWaitMs: this.suspectOverdue ? this.opts.watchdogSuspectWaitMs : undefined, excludeNames: claimExclusions(this.opts, [...this.inFlight.values()].map(f => f.job.name)), onlyTree: this.opts.onlyJobTree },
             ).catch(error => recoverClaimAfterError(
               this.engine, this.opts.queue, lockToken, this.opts.lockDuration, error,
               () => this.reconnectAfterConnectionError('claim', error),
@@ -922,8 +921,8 @@ export class MinionWorker extends EventEmitter {
               this.launchJob(job, lockToken);
             }
           } else if (this.inFlight.size === 0) {
-            // No jobs and nothing in flight, poll (a sync-queue wake ends the wait early)
-            await this.idleWaiter.wait(this.opts.pollInterval);
+            // No jobs and nothing in flight, poll (a sync-queue wake ends the wait early; a stop during the claim skips it)
+            if (this.running) await this.idleWaiter.wait(this.opts.pollInterval);
           } else {
             // Jobs are running but no new ones available, brief pause before re-checking
             await new Promise(resolve => setTimeout(resolve, 100));
@@ -940,8 +939,11 @@ export class MinionWorker extends EventEmitter {
     try {
       await Promise.race([runLoop(), blocked]);
     } finally {
-      clearInterval(stalledTimer); if (rssTimer) clearInterval(rssTimer); if (healthTimer) clearTimeout(healthTimer);
-      const stopReconcile = factsReconcile?.stop(); process.removeListener('SIGTERM', shutdown); process.removeListener('SIGINT', shutdown);
+      clearInterval(stalledTimer);
+      if (rssTimer) clearInterval(rssTimer);
+      if (healthTimer) clearTimeout(healthTimer); // recursive setTimeout pattern
+      process.removeListener('SIGTERM', shutdown);
+      process.removeListener('SIGINT', shutdown);
 
       // Graceful shutdown: wait for all in-flight jobs with timeout
       if (this.configurationError) {
@@ -956,7 +958,6 @@ export class MinionWorker extends EventEmitter {
         if (this.configurationError) await this.drainConfiguration();
         else if (this.shutdownAbort.signal.aborted) this.drainForced = await releaseUndrainedClaims(this.engine, this.executions.values(), this.opts.jobIsolation === 'process');
       }
-      if (stopReconcile) await Promise.race([stopReconcile, new Promise(resolve => setTimeout(resolve, 2_000))]);
 
       // The worker does NOT disconnect the engine: it doesn't own the
       // engine's lifecycle. The caller (CLI handler at src/commands/jobs.ts

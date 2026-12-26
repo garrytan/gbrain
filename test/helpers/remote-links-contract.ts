@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { addMember, disableMember } from '../../src/core/access/members.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { submissionAuthority } from '../../src/core/persistence/authority.ts';
 import { admitWrite, claimNextWrite } from '../../src/core/persistence/journal.ts';
@@ -20,7 +21,7 @@ import { withEnv } from './with-env.ts';
  * test and the PostgreSQL E2E wrapper. Each scenario owns its own source and
  * OAuth client, so scenarios can share one database.
  */
-export const remoteLinksCases = ['links', 'other_producers', 'confined', 'config_off', 'superseded', 'restart', 'revoked', 'trusted_local', 'reconcile', 'wanted'] as const;
+export const remoteLinksCases = ['links', 'other_producers', 'confined', 'config_off', 'superseded', 'restart', 'revoked', 'member_disabled', 'trusted_local', 'reconcile', 'wanted', 'renamed'] as const;
 export type RemoteLinksCase = typeof remoteLinksCases[number];
 
 const config = { engine: 'pglite' as const, embedding_disabled: true };
@@ -123,6 +124,25 @@ export async function exerciseRemoteLinks(engine: BrainEngine, scenario: RemoteL
         return;
       }
 
+      if (scenario === 'renamed') {
+        // A rename moves the page and leaves its old slug as an alias (#13723).
+        for (const [from, to] of [['people/alice-example', 'people/alice-renamed'], ['people/secret-example', 'people/secret-renamed']]) {
+          await engine.executeRaw('UPDATE pages SET slug=$3 WHERE source_id=$1 AND slug=$2', [sourceId, from, to]);
+          await engine.executeRaw("INSERT INTO slug_aliases(source_id,alias_slug,canonical_slug,notes) VALUES($1,$2,$3,'rename')", [sourceId, from, to]);
+        }
+        const first = await write(MENTIONS(sourceId));
+        await runLinks();
+        // The old name leads to the renamed page; a renamed page this writer cannot see still gets no link.
+        expect(await links()).toEqual([mention('companies/acme-example'), mention('people/alice-renamed')]);
+        expect((await effect(first)).outcome).toMatchObject({ links: 'committed', added: 2, removed: 0 });
+        const second = await write(`${MENTIONS(sourceId)}\nAnother paragraph.\n`);
+        await runLinks();
+        expect(await links()).toEqual([mention('companies/acme-example'), mention('people/alice-renamed')]);
+        expect((await effect(second)).outcome).toMatchObject({ links: 'committed', added: 0, removed: 0 });
+        expect(await engine.executeRaw("SELECT target_ref FROM wanted_links w JOIN pages p ON p.id=w.origin_page_id WHERE p.source_id=$1 AND target_ref LIKE 'people/alice%'", [sourceId])).toEqual([]);
+        return;
+      }
+
       if (scenario === 'other_producers') {
         await write(MENTIONS(sourceId));
         await runLinks();
@@ -200,6 +220,23 @@ export async function exerciseRemoteLinks(engine: BrainEngine, scenario: RemoteL
         await engine.executeRaw('UPDATE oauth_clients SET deleted_at=now() WHERE client_id=$1', [clientId]);
         await runLinks();
         expect(await effect(row)).toMatchObject({ state: 'committed', outcome: { links: 'skipped', reason: 'permission_denied' } });
+        expect(await links()).toEqual([]);
+        return;
+      }
+
+      // A page a named stdio member saved before it was disabled: the follow-up work settles as skipped, like a revoked writer's.
+      if (scenario === 'member_disabled') {
+        await registerLocalWriter(engine, 'stdio');
+        await addMember(engine, 'carol-example');
+        const row = await write(MENTIONS(sourceId), 'notes/example', { remote: true, transport: 'stdio', stdioMember: 'carol-example' });
+        await disableMember(engine, 'carol-example');
+        await runLinks();
+        await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=now() WHERE request_id=$1::uuid AND kind='facts-backstop'", [row.id]);
+        await runPersistenceEffects(engine, config, { hostId: localHostId() });
+        expect(await effect(row)).toMatchObject({ state: 'committed', outcome: { links: 'skipped', reason: 'access_member_disabled' } });
+        const [facts] = await engine.executeRaw<{ state: string; outcome: Record<string, unknown> | null }>(
+          "SELECT state,outcome FROM persistence_effects WHERE request_id=$1::uuid AND kind='facts-backstop'", [row.id]);
+        expect(facts).toMatchObject({ outcome: { reason: 'access_member_disabled' } });
         expect(await links()).toEqual([]);
         return;
       }

@@ -100,17 +100,7 @@ describe('put_page facts backstop', () => {
       'note/substantive',
       `---\ntype: note\ntitle: Substantive\n---\n${'this is some real content with meaningful claims. '.repeat(10)}`,
     );
-    // Either queued (gateway configured) or skipped due to gateway absence
-    // is acceptable; we only insist the gating doesn't reject on the
-    // happy path.
-    expect(result).toBeDefined();
-    const r = result!;
-    if ('queued' in r) {
-      expect(r.queued).toBe(true);
-    } else {
-      // 'backstop_error' or 'queue_shutdown' would be a real failure.
-      expect(r.skipped).toMatch(/^(queue_shutdown|backstop_error)?$/);
-    }
+    expect(result).toEqual({ queued: true });
   });
 
   test('skipped on non-eligible page kind', async () => {
@@ -118,11 +108,6 @@ describe('put_page facts backstop', () => {
       'guides/eg',
       `---\ntype: guide\ntitle: Guide\n---\n${'guide content here. '.repeat(20)}`,
     );
-    expect(result).toBeDefined();
-    const r = result!;
-    if ('skipped' in r) {
-      // 'kind:guide' or any other skipped reason is the expected shape.
-      expect(r.skipped.startsWith('kind:') || r.skipped === 'too_short').toBe(true);
-    }
+    expect(result).toEqual({ skipped: 'kind:guide' });
   });
 });

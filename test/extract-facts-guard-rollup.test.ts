@@ -1,86 +1,60 @@
 /**
- * #3683 — the empty-fence guard's early return skipped the facts.fence
- * rollup write entirely, so `halt_count` could never increment and doctor
- * extract_health / extract status / extract --explain were structurally
- * blind to a jammed phase (halt_rate pinned at 0 while the phase refused
- * to reconcile).
- *
- * Stub-engine repro from the issue: no database, no filesystem. The guard
- * path must book exactly one rollup UPSERT. Since GBRA-190 G4 a held page no
- * longer halts the phase (the other pages reconcile), so both the guard path
- * and the healthy path book completed=1 / halt=0; doctor fence_integrity
- * names the held rows.
+ * #3683: the empty-fence guard's early return skipped the facts.fence rollup, so doctor extract_health and extract
+ * status could not see a phase that held pages. Since GBRA-190 G4 a held page is skipped while the others reconcile, so
+ * a held run and a healthy run each book one completed round and no halt. Reads the stored rollup row on a real brain.
  */
-
-import { describe, test, expect } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
-import type { BrainEngine } from '../src/core/engine.ts';
 
-interface CapturedCall {
-  sql: string;
-  params: unknown[];
-}
+let engine: PGLiteEngine;
 
-function mkEngine(legacyCount: number): { calls: CapturedCall[]; engine: BrainEngine } {
-  const calls: CapturedCall[] = [];
-  const engine = {
-    async executeRaw(sql: string, params: unknown[] = []) {
-      calls.push({ sql: sql.trim().replace(/\s+/g, ' '), params });
-      if (/COUNT\(\*\) AS n/.test(sql)) return [{ n: String(legacyCount) }];
-      if (sql.includes('FROM persistence_brain')) return [{ enabled: false }]; // #6482: the strict mode reader needs one well-formed unmanaged row.
-      return [];
-    },
-    // The guest-source read moved off executeRaw onto the typed listGuestSourceIds; the raw stub answered it with no rows.
-    async listGuestSourceIds() { return []; },
-    async getAllSlugs() { return []; },
-    async getPage() { return null; },
-    async deleteFactsForPage() { return { deleted: 0 }; },
-    async insertFacts() { return { inserted: 0, ids: [], warnings: [], deleted: 0 }; },
-    // Unmanaged fact expiry runs in a maintenance transaction; the stub is its own transaction engine.
-    async transaction<T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> { return fn(engine); },
-  } as unknown as BrainEngine;
-  return { calls, engine };
-}
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  await engine.executeRaw(`UPDATE sources SET local_path = '/tmp/gbrain-extract-facts-rollup-test' WHERE id = 'default'`);
+  await engine.putPage('people/alice', {
+    title: 'people/alice', type: 'person', timeline: '', frontmatter: {},
+    compiled_truth: `# Page
 
-function rollupCalls(calls: CapturedCall[]): CapturedCall[] {
-  return calls.filter((c) => c.sql.includes('INSERT INTO extract_rollup_7d'));
-}
+## Facts
+
+<!--- gbrain:facts:begin -->
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|
+| 1 | A1 | fact | 1.0 | world | medium | 2026-01-01 |  | s |  |
+<!--- gbrain:facts:end -->
+`,
+  });
+});
+
+afterAll(async () => {
+  await engine.disconnect();
+});
+
+beforeEach(async () => {
+  await engine.executeRaw('DELETE FROM facts');
+  await engine.executeRaw('DELETE FROM extract_rollup_7d');
+});
 
 describe('extract_facts rollup telemetry (#3683)', () => {
-  // GBRA-190 G4: a page the empty-fence guard holds is skipped while every other page reconciles, so the run still
-  // books its one rollup (the #3683 fix) as a completed round, not an integrity_guard halt.
-  test('guard-triggered run books one completed-round rollup for facts.fence', async () => {
-    const { calls, engine } = mkEngine(3);
-    const r = await runExtractFacts(engine, { slugs: [], sourceId: 'default' });
-    expect(r.guardTriggered).toBe(true);
+  const rollups = () => engine.executeRaw<{ source_id: string; rounds: number; halts: number }>(
+    `SELECT source_id, round_completed_count::int AS rounds, halt_count::int AS halts FROM extract_rollup_7d WHERE kind = 'facts.fence'`);
+  const holdPage = () => engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence)
+    VALUES ('default', 'people/alice', 'legacy claim', 'fact', 'private', 'medium', now(), 'mcp:put_page', 1.0)`);
 
-    const rollups = rollupCalls(calls);
-    expect(rollups.length).toBe(1);
-    // Param order: kind, source_id, day, cost, halts, evalFails, evalPasses, completed, failures.
-    const p = rollups[0]!.params;
-    expect(p[0]).toBe('facts.fence');
-    expect(p[1]).toBe('default');
-    expect(p[4]).toBe(0); // halt_delta
-    expect(p[7]).toBe(1); // round_completed_delta
+  test('a run whose guard holds a page, and a healthy run, each book one completed round and no halt', async () => {
+    expect((await runExtractFacts(engine, { slugs: ['people/alice'] })).guardTriggered).toBe(false);
+    expect(await rollups()).toEqual([{ source_id: 'default', rounds: 1, halts: 0 }]);
+    await holdPage();
+    expect((await runExtractFacts(engine, { slugs: ['people/alice'] })).guardTriggered).toBe(true);
+    expect(await rollups()).toEqual([{ source_id: 'default', rounds: 2, halts: 0 }]);
   });
 
-  test('healthy run books round_completed_delta=1, halt_delta=0', async () => {
-    const { calls, engine } = mkEngine(0);
-    const r = await runExtractFacts(engine, { slugs: [], sourceId: 'default' });
-    expect(r.guardTriggered).toBe(false);
-
-    const rollups = rollupCalls(calls);
-    expect(rollups.length).toBe(1);
-    const p = rollups[0]!.params;
-    expect(p[0]).toBe('facts.fence');
-    expect(p[4]).toBe(0); // halt_delta
-    expect(p[7]).toBe(1); // round_completed_delta
-  });
-
-  test('dry-run guard trigger books nothing', async () => {
-    const { calls, engine } = mkEngine(3);
-    const r = await runExtractFacts(engine, { slugs: [], sourceId: 'default', dryRun: true });
-    expect(r.guardTriggered).toBe(true);
-    expect(rollupCalls(calls).length).toBe(0);
+  test('a dry run books nothing', async () => {
+    await holdPage();
+    expect((await runExtractFacts(engine, { slugs: ['people/alice'], dryRun: true })).guardTriggered).toBe(true);
+    expect(await rollups()).toEqual([]);
   });
 });

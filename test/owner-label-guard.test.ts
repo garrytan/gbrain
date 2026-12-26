@@ -319,9 +319,13 @@ for (const backend of testBackends()) describe('[' + backend + '] owner-set labe
     await repairVisibility(b.engine, ['--source', SRC, '--slug', slug, '--readers', 'none']);
     expect((await pageRow(b.engine, SRC, slug)).frontmatter.readable_by).toBeUndefined();
     await put(b, slug, file(slug, ['visibility: private'], canary, 'The agent made it private.'));
-    const dropped = await put(b, slug, file(slug, [], canary, 'The agent opened it again.'));
+    const kept = await put(b, slug, file(slug, [], canary, 'The agent left it out.'));
+    expect(kept.privacy_labels_kept).toBeUndefined();
+    expect(kept.labels_kept).toEqual(['visibility']);
+    expect((await pageRow(b.engine, SRC, slug)).frontmatter.visibility).toBe('private');
+    const dropped = await put(b, slug, file(slug, ['visibility: world'], canary, 'The agent opened it again.'));
     expect(dropped.privacy_labels_kept).toBeUndefined();
-    expect((await pageRow(b.engine, SRC, slug)).frontmatter.visibility).toBeUndefined();
+    expect((await pageRow(b.engine, SRC, slug)).frontmatter.visibility).toBe('world');
   }), 120_000);
 
   test('nothing is held that should not be: an agent narrowing that keeps the owner, the owner\'s readers setter, the owner opt-in', () => repoless(async (b, reads) => {

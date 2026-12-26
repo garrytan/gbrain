@@ -47,6 +47,13 @@ gbrain relay catalog-refresh \
 
 `gbrain relay listen` routes parent-approval intents (`youtube.channel_request`, `chore.checkin`, `reward.redeem`, `watch_digest.submit`, `crisis.alert`, and inert plain-text `ask_dad.note`) into `binary_decision` triage cards tagged `untrusted_external: true` with server-minted `queue_id: "bobochang:<op_id>"`.
 
+When you pass `--openclaw-bin <program>`, a card counts as delivered only once that program exits 0:
+
+- **Failed hand-off:** the message stays `dispatched` and the card is handed over again about every minute until the program takes it, the child cancels it, or it expires (7 days by default). The one exception is the audit card of an instant video approval: if it can't be handed over, the video is refused.
+- **Slow program:** the listener waits 2 seconds, then goes on with other messages while the program finishes. A late exit 0 still counts, so the card is sent once. A program still running after 2 minutes is stopped and the card is tried again. If it had already shown the card, or the listener itself was killed during the hand-off, the parent can get that card twice, with the same file name and `op_id`.
+- **Safety alerts first:** `crisis.alert` cards go ahead of every other card, and hung programs for other cards never hold them up.
+- **Undelivered cards:** `gbrain doctor` fails `relay_parent_cards` when a safety alert has waited more than 5 minutes or never arrived, and warns about other cards that never arrived in the last 7 days. The child's device sees such a message as `expired`; nothing else tells the parent.
+
 Because parent triage supports a 10-minute undo window (`undoable_until`) and non-fatal sync callbacks:
 
 - Resolutions observed inside `undoable_until` stay `awaiting_parent` until the undo window expires and a fresh read confirms the decision was not undone.

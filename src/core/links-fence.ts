@@ -184,27 +184,51 @@ function rewritableRows(body: string): LinksFenceRow[] {
   return parsed.rows;
 }
 
+/** `row` with its empty context and dates filled from `other`, or null when `other` states something the result would not. */
+function absorbRow(row: LinksFenceRow, other: LinksFenceRow): LinksFenceRow | null {
+  const context = row.context || other.context, validFrom = row.validFrom ?? other.validFrom, validUntil = row.validUntil ?? other.validUntil;
+  if ((other.context && other.context !== context) || (other.validFrom && other.validFrom !== validFrom) || (other.validUntil && other.validUntil !== validUntil)) return null;
+  const merged = { ...row, context, ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) };
+  return linksFenceRowProblem(merged) ? null : merged;
+}
+
+/** Whether a row under one of the target's old names is a link to the target (`oldNameLinks`), not to a later page of that name. */
+type SameLink = (row: LinksFenceRow) => boolean;
+
 /**
  * Add the row keyed (to, type, source), or update it: an empty context or an omitted date keeps the stored one.
+ * A row under one of the target's old names (`aliases`) is the same link: it takes the new values when no row has the
+ * current name, and is folded into the written row, as long as that row then states everything it did. One that states
+ * another period or note stays as it is, beside the row this writes.
  * An identical row leaves the body unchanged (`changed` false).
  */
-export function upsertLinksFenceRow(body: string, row: LinksFenceRow): { body: string; changed: boolean; row: LinksFenceRow } {
+export function upsertLinksFenceRow(body: string, row: LinksFenceRow, aliases: readonly string[] = [], sameLink: SameLink = () => true): { body: string; changed: boolean; row: LinksFenceRow } {
   const rows = rewritableRows(body);
-  const existing = rows.find(r => linksFenceKey(r) === linksFenceKey(row));
-  const next: LinksFenceRow = existing ? { ...existing, context: row.context || existing.context,
-    ...(row.validFrom ? { validFrom: row.validFrom } : {}), ...(row.validUntil ? { validUntil: row.validUntil } : {}) } : row;
+  const matches = rows.filter(r => (r.to === row.to || (aliases.includes(r.to) && sameLink(r))) && r.type === row.type && r.source === row.source);
+  const existing = matches.find(r => r.to === row.to) ?? matches.find(r => absorbRow(row, r));
+  const validFrom = row.validFrom ?? existing?.validFrom;
+  const validUntil = row.validUntil ?? existing?.validUntil;
+  let next: LinksFenceRow = { to: row.to, type: row.type, source: row.source, context: row.context || existing?.context || '',
+    ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) };
   const problem = linksFenceRowProblem(next);
   if (problem) throw new LinksFenceRewriteRefusal([`LINKS_ROW_INVALID: ${problem}`]);
-  if (existing && renderLinksFence([existing]) === renderLinksFence([next])) return { body, changed: false, row: next };
-  const updated = existing ? rows.map(r => r === existing ? next : r) : [...rows, next];
+  const folded = new Set<LinksFenceRow>();
+  for (const other of matches) {
+    const merged = other === existing ? null : absorbRow(next, other);
+    if (!merged) continue;
+    next = merged;
+    folded.add(other);
+  }
+  if (existing && !folded.size && renderLinksFence([existing]) === renderLinksFence([next])) return { body, changed: false, row: next };
+  const updated = existing ? rows.flatMap(r => (r === existing ? [next] : folded.has(r) ? [] : [r])) : [...rows, next];
   return { body: replaceOrInsertLinksFence(body, renderLinksFence(updated)), changed: true, row: next };
 }
 
-/** Remove the rows to `to` (optionally only one type and/or source). The fence stays, empty, when no row is left. */
-export function removeLinksFenceRows(body: string, match: { to: string; type?: string; source?: string }): { body: string; removed: LinksFenceRow[] } {
+/** Remove the rows to `to` (or its unshadowed `aliases`, optionally only one type and/or source). The fence stays, empty, when no row is left. */
+export function removeLinksFenceRows(body: string, match: { to: string; aliases?: readonly string[]; type?: string; source?: string }, sameLink: SameLink = () => true): { body: string; removed: LinksFenceRow[] } {
   if (parseLinksFence(body).state === 'absent') return { body, removed: [] };
   const rows = rewritableRows(body);
-  const hit = (r: LinksFenceRow) => r.to === match.to && (match.type === undefined || r.type === match.type)
+  const hit = (r: LinksFenceRow) => (r.to === match.to || (!!match.aliases?.includes(r.to) && sameLink(r))) && (match.type === undefined || r.type === match.type)
     && (match.source === undefined || r.source === match.source);
   const removed = rows.filter(hit);
   if (!removed.length) return { body, removed };

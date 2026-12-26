@@ -70,14 +70,17 @@ describe('the archive never shrinks a day page (pglite)', () => {
   }, 60_000);
 
   test('reset in place, then as many new messages the same day: the day page keeps the earlier messages', async () => {
-    const before = await seed();
+    await seed();
     const after: Turn[] = [
       ['user', '2026-11-10T20:00:00.000Z', 'new a'], ['assistant', '2026-11-10T20:01:00.000Z', 'new b'],
       ['user', '2026-11-10T20:02:00.000Z', 'new c'], ['assistant', '2026-11-10T20:03:00.000Z', 'new d'],
     ];
     const result = await run([staticReader('openclaw', [conversation('openclaw', KEY, after)])]);
-    expect(result.days.map(d => [d.day, d.status])).toEqual([['2026-11-10', 'kept']]);
-    expect(await snapshot()).toEqual(before);
+    expect(result.days.map(d => [d.day, d.status])).toEqual([['2026-11-10', 'written']]);
+    const tuesday = (await snapshot()).find(p => p.slug.startsWith('conversations/openclaw/2026-11-10'))!;
+    const at = [...FULL.slice(2), ...after].map(([, , text]) => tuesday.body.indexOf(text));
+    expect(at).not.toContain(-1);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
   }, 60_000);
 
   test('the same reset with the reset file still on disk: the run merges both and the day grows', async () => {

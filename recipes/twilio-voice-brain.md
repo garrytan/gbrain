@@ -28,7 +28,7 @@ health_checks:
     auth_token: "$OPENAI_API_KEY"
     label: "OpenAI API"
 setup_time: 30 min
-cost_estimate: "$15-25/mo (Twilio number $1-2 + voice $0.01/min, OpenAI Realtime $0.06/min input + $0.24/min output)"
+cost_estimate: "about $10/mo for 100 min of calls (Twilio number $1-2 + voice $0.01/min, OpenAI Realtime audio $0.02/min in + $0.08/min out, plus text tokens)"
 ---
 
 # Voice-to-Brain: Phone Calls That Create Brain Pages
@@ -310,7 +310,7 @@ The voice server needs these components in `server.mjs`:
 
 2. **WebSocket handler** at `/ws` that:
    - Accepts Twilio media stream (g711_ulaw audio)
-   - Opens a second WebSocket to `wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview`
+   - Opens a second WebSocket to `wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1`
    - Bridges audio bidirectionally (no transcoding — both sides use g711_ulaw)
    - Handles `response.function_call_arguments.done` events from OpenAI (tool execution)
    - Sends tool results back via `conversation.item.create` with type `function_call_output`
@@ -348,8 +348,8 @@ The voice server needs these components in `server.mjs`:
 
      sessionConfig = JSON.stringify({
        type: 'realtime',
-       model: 'gpt-4o-realtime-preview',
-       audio: { output: { voice: VOICE } },
+       model: 'gpt-realtime-2.1',
+       audio: { output: { voice: VOICE } },  // an OpenAI voice, such as marin or cedar
        instructions: buildPrompt(null),
        tools: TOOL_SETS.unauthenticated,
      })
@@ -502,10 +502,11 @@ The watchdog restarts the server if it crashes."
 |-----------|-------------|--------|
 | Twilio phone number | $1-2/mo | [Twilio pricing](https://www.twilio.com/en-us/voice/pricing) |
 | Twilio voice minutes (100 min) | $1-2/mo | $0.0085-0.015/min depending on direction |
-| OpenAI Realtime input (100 min) | $6/mo | [$0.06/min](https://openai.com/api/pricing/) |
-| OpenAI Realtime output (50 min) | $12/mo | [$0.24/min](https://openai.com/api/pricing/) |
+| OpenAI Realtime audio in (100 min) | $2/mo | [$0.02/min](https://developers.openai.com/api/docs/pricing) (`gpt-realtime-2.1`, $32 per million audio tokens) |
+| OpenAI Realtime audio out (50 min) | $4/mo | [$0.08/min](https://developers.openai.com/api/docs/pricing) ($64 per million audio tokens) |
+| OpenAI Realtime text | varies | Every reply also reads your prompt, tools and the call so far: $4 per million text tokens, $0.40 when cached; written and reasoning tokens $24 per million |
 | ngrok (free tier) | $0 | Static domain: $8/mo |
-| **Total estimate** | **$20-22/mo** | For ~100 min of calls |
+| **Total estimate** | **$8-10/mo plus text tokens** | For ~100 min of calls |
 
 ## Troubleshooting
 

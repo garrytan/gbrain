@@ -1,46 +1,30 @@
 /**
- * PR 3 of "nightly learning you can see": the owner-contact enrich order, its
- * default for the enrich_thin phase, and the phase's daily caps. Repo-less
+ * The owner-contact order of listEnrichCandidates, which ranks thin person and
+ * company pages for the morning note, and possible duplicate people. Repo-less
  * brains on PGLite, and on Postgres when DATABASE_URL is set.
  *
- * 1. Protects: listEnrichCandidates' owner-contact ranking (recent meetings,
- *    conversations, email and chronicle events that link to or mention the
- *    page, open loops, one hop from the owner's page, divided by fullness),
- *    the phase's default order (owner-contact only when the owner resolves),
- *    the keyless run (ranks, spends nothing), the daily cost and page caps
- *    across every run in the owner's day, and the Rust store's refusal.
- * 2. Fails when: a page with many old links outranks a page the owner met
- *    this week, an owner conflict or a missing owner page still picks
- *    owner-contact, an explicit order is overridden, a keyless run calls the
- *    enrich core or writes spend, a day of hourly runs spends past either
- *    daily cap, or the Rust store answers owner-contact with another order.
+ * 1. Protects: the ranking (recent meetings, conversations, email and chronicle
+ *    events that link to or mention the page, open loops, one hop from the
+ *    owner's page, divided by fullness), who counts as the owner, and the Rust
+ *    store's refusal.
+ * 2. Fails when: a page with many old links outranks a page the owner met this
+ *    week, an owner conflict or a missing owner page still names an owner, or
+ *    the Rust store answers owner-contact with another order.
  * 3. Existing coverage: test/salience-enrich-parity.test.ts pins the other
- *    three orders; test/enrich-cycle-phase.test.ts pins the per-tick caps.
- * 4. Real seams: the engines' listEnrichCandidates, runPhaseEnrichThin with
- *    its enrichCore and clock seams, runEnrich's dry-run output, the Rust
- *    store member.
+ *    three orders.
+ * 4. Real seams: the engines' listEnrichCandidates and the Rust store member.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { EnrichCandidatesOpts } from '../src/core/types.ts';
-import { __setChatTransportForTests, resetGateway } from '../src/core/ai/gateway.ts';
 import { resolveOwnerContactAnchor } from '../src/core/enrich/owner-contact.ts';
-import { ENRICH_THIN_DAILY_SPEND_KEY, readEnrichThinDailySpend, runPhaseEnrichThin } from '../src/core/cycle/enrich-thin.ts';
-import { runEnrich, type EnrichCoreOpts, type EnrichResult } from '../src/commands/enrich.ts';
 import { listEnrichCandidates as rustListEnrichCandidates } from '../src/core/rust-engine/store-members/stats.ts';
 import type { StoreBrain } from '../src/core/rust-engine/store.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 const OWNER_MAIL = 'owner@example.com';
-
-function emptyResult(over: Partial<EnrichResult> = {}): EnrichResult {
-  return {
-    candidates_considered: 0, pages_enriched: 0, pages_skipped_insufficient: 0,
-    pages_skipped_lock: 0, pages_skipped_disappeared: 0, pages_failed: 0, ...over,
-  };
-}
 
 for (const kind of testBackends()) {
   describe(`owner-contact enrich order (${kind}, repo-less)`, () => {
@@ -71,10 +55,9 @@ for (const kind of testBackends()) {
         'DELETE FROM open_loops', 'DELETE FROM links',
         'DELETE FROM access_member_links', 'DELETE FROM access_member_sources', 'DELETE FROM access_group_members', 'DELETE FROM access_members',
         'DELETE FROM pages', "DELETE FROM sources WHERE id <> 'default'",
-        "DELETE FROM config WHERE key LIKE 'cycle.enrich_thin.%' OR key IN ('access.owner_member', 'brain.timezone', 'enrich_thin.daily_spend')",
+        "DELETE FROM config WHERE key = 'access.owner_member'",
       ]) await raw(sql);
     });
-    afterEach(() => { resetGateway(); });
 
     /** alice-example: three meetings this week. bob-example: 200 inbound links from meetings two years old. */
     const seedAliceAndBob = async () => {
@@ -139,147 +122,19 @@ for (const kind of testBackends()) {
       expect(noOwner.indexOf('people/carol-example')).toBeLessThan(noOwner.indexOf('people/dave-example'));
     });
 
-    test('the owner resolves only without a conflict and with a live page; the phase default follows it', async () => {
+    test('the owner resolves only without a conflict and with a live page', async () => {
       await seedAliceAndBob();
-      await engine.setConfig('cycle.enrich_thin.enabled', 'true');
-      const phaseOrder = async () => {
-        const r = await runPhaseEnrichThin(engine, { dryRun: true });
-        return { order: r.details.order, reason: r.details.order_reason };
-      };
-
       expect(await resolveOwnerContactAnchor(engine)).toEqual({ owner: null, reason: 'no_owner_page' });
-      expect(await phaseOrder()).toEqual({ order: 'inbound-links', reason: 'no_owner_page' });
 
       await page('memory/owner', 'person', 'The owner.');
       expect(await resolveOwnerContactAnchor(engine)).toEqual({ owner: { slug: 'memory/owner', source_id: 'default' } });
-      expect(await phaseOrder()).toEqual({ order: 'owner-contact', reason: 'owner_resolved' });
-      const run = await runPhaseEnrichThin(engine, { dryRun: true });
-      const perSource = run.details.per_source as Record<string, EnrichResult>;
-      expect(perSource.default!.candidate_slugs!.slice(0, 2)).toEqual(['people/alice-example', 'people/bob-example']);
 
-      // An explicit order wins over the default.
-      await engine.setConfig('cycle.enrich_thin.order', 'updated');
-      expect(await phaseOrder()).toEqual({ order: 'updated', reason: 'configured' });
-      await engine.unsetConfig('cycle.enrich_thin.order');
-
-      // Two person pages carrying the owner's mailbox address: a conflict, so inbound-links.
+      // Two person pages carrying the owner's mailbox address: a conflict, so no owner.
       await raw("INSERT INTO sources (id, name, config) VALUES ('mail-a', 'mail-a', jsonb_build_object('kind', 'google', 'g_account', $1::text))", [OWNER_MAIL]);
       for (const slug of ['people/owner-example', 'people/owner-example-work']) await page(slug, 'person', 'A person.', undefined, { email: OWNER_MAIL });
       expect(await resolveOwnerContactAnchor(engine)).toEqual({ owner: null, reason: 'owner_conflict' });
-      expect(await phaseOrder()).toEqual({ order: 'inbound-links', reason: 'owner_conflict' });
-
-      // An engine with no raw SQL (the Rust engine) cannot list candidates in any order, so the phase skips before any SQL.
-      await engine.unsetConfig('cycle.enrich_thin.order');
       await raw("DELETE FROM pages WHERE slug LIKE 'people/owner-example%'");
       expect(await resolveOwnerContactAnchor(engine)).toEqual({ owner: { slug: 'memory/owner', source_id: 'default' } });
-      const noSql = new Proxy(engine, { get: (t, p) => p === 'capabilities' ? new Set([...t.capabilities].filter(c => c !== 'raw_sql'))
-        : p === 'executeRaw' ? () => { throw new Error('no raw SQL on this engine'); }
-        : (v => typeof v === 'function' ? v.bind(t) : v)(Reflect.get(t, p)) }) as typeof engine;
-      for (const set of [null, 'owner-contact']) {
-        if (set) await engine.setConfig('cycle.enrich_thin.order', set); else await engine.unsetConfig('cycle.enrich_thin.order');
-        const noSqlRun = await runPhaseEnrichThin(noSql, { dryRun: true });
-        expect({ status: noSqlRun.status, reason: noSqlRun.details.reason }).toEqual({ status: 'skipped', reason: 'engine_capability_missing' });
-      }
-
-      // Explicit owner-contact still wins when the owner does not resolve.
-      await engine.setConfig('cycle.enrich_thin.order', 'owner-contact');
-      expect(await phaseOrder()).toEqual({ order: 'owner-contact', reason: 'configured' });
-    });
-
-    test('keyless: the run calls no enrich core and records no spend; dry-run still ranks', async () => {
-      await seedAliceAndBob();
-      await page('memory/owner', 'person', 'The owner.');
-      await engine.setConfig('cycle.enrich_thin.enabled', 'true');
-      resetGateway();
-      let calls = 0;
-      const enrichCore = async () => { calls++; return emptyResult({ spent_usd: 1 }); };
-
-      const live = await runPhaseEnrichThin(engine, { enrichCore });
-      expect(live.status).toBe('skipped');
-      expect(live.details).toMatchObject({ reason: 'no_chat_gateway', order: 'owner-contact', spent_usd: 0 });
-      expect(calls).toBe(0);
-      expect(await engine.getConfig(ENRICH_THIN_DAILY_SPEND_KEY)).toBeNull();
-
-      const dry = await runPhaseEnrichThin(engine, { dryRun: true });
-      expect(dry.status).toBe('ok');
-      expect(dry.details.spent_usd).toBe(0);
-      expect((dry.details.per_source as Record<string, EnrichResult>).default!.candidate_slugs![0]).toBe('people/alice-example');
-      expect(await engine.getConfig(ENRICH_THIN_DAILY_SPEND_KEY)).toBeNull();
-    });
-
-    test('gbrain enrich --thin --dry-run prints the order and the ranked candidates', async () => {
-      await seedAliceAndBob();
-      resetGateway();
-      const lines: string[] = [];
-      const log = console.log;
-      console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
-      try {
-        await runEnrich(engine, ['--thin', '--dry-run', '--order', 'owner-contact', '--source', 'default']);
-      } finally {
-        console.log = log;
-      }
-      const out = lines.join('\n');
-      expect(out).toContain('(dry run) order: owner-contact');
-      expect(out).toContain('default: people/alice-example, people/bob-example');
-    });
-
-    test('24 hourly runs in one owner day stay at or under both daily caps, and the next day starts fresh', async () => {
-      await raw("INSERT INTO sources (id, name) VALUES ('source-a', 'source-a')");
-      for (const [k, v] of Object.entries({
-        'cycle.enrich_thin.enabled': 'true', 'cycle.enrich_thin.max_daily_cost_usd': '0.50', 'cycle.enrich_thin.max_daily_pages': '5',
-        'cycle.enrich_thin.max_cost_usd': '0.30', 'cycle.enrich_thin.max_pages_per_tick': '3', 'brain.timezone': 'America/Los_Angeles',
-      })) await engine.setConfig(k, v);
-      __setChatTransportForTests(async () => { throw new Error('the enrich core is stubbed; no chat call expected'); });
-      const calls: EnrichCoreOpts[] = [];
-      // Spends every cent and every page it is allowed, the worst case for the caps.
-      const enrichCore = async (_e: BrainEngine, o: EnrichCoreOpts) => {
-        calls.push(o);
-        return emptyResult({ pages_enriched: o.limit ?? 0, spent_usd: o.maxCostUsd ?? 0 });
-      };
-      // 00:10 PDT on 2026-03-10, then every 55 minutes: 24 runs to 21:15 PDT, across two UTC dates.
-      const start = Date.parse('2026-03-10T07:10:00Z');
-      const statuses: string[] = [];
-      for (let i = 0; i < 24; i++) {
-        const r = await runPhaseEnrichThin(engine, { enrichCore, now: () => new Date(start + i * 55 * 60_000) });
-        statuses.push(r.status === 'skipped' ? String(r.details.reason) : r.status);
-      }
-      const spent = calls.reduce((s, c) => s + (c.maxCostUsd ?? 0), 0);
-      const pages = calls.reduce((s, c) => s + (c.limit ?? 0), 0);
-      expect(spent).toBeGreaterThan(0);
-      expect(spent).toBeLessThanOrEqual(0.5 + 1e-9);
-      expect(pages).toBeLessThanOrEqual(5);
-      expect(calls.map((c) => c.sourceId)).toEqual(['default', 'source-a']);
-      expect(statuses[0]).toBe('ok');
-      expect(statuses.slice(1).every((s) => s === 'daily_cap_reached')).toBe(true);
-      expect(await readEnrichThinDailySpend(engine, '2026-03-10')).toEqual({ day: '2026-03-10', spent_usd: 0.5, pages: 5 });
-
-      // 01:00 PDT on 2026-03-11: a new owner day.
-      const next = await runPhaseEnrichThin(engine, { enrichCore, now: () => new Date('2026-03-11T08:00:00Z') });
-      expect(next.status).toBe('ok');
-      expect(calls.length).toBe(4);
-      expect((next.details.daily as { day: string }).day).toBe('2026-03-11');
-    });
-
-    test('a daily cap set to something that is not a number spends nothing', async () => {
-      for (const [k, v] of Object.entries({ 'cycle.enrich_thin.enabled': 'true', 'cycle.enrich_thin.max_daily_cost_usd': '$5' })) await engine.setConfig(k, v);
-      __setChatTransportForTests(async () => { throw new Error('unused'); });
-      let calls = 0;
-      const enrichCore = async () => { calls++; return emptyResult({ spent_usd: 1 }); };
-      const r = await runPhaseEnrichThin(engine, { enrichCore, now: () => new Date('2026-03-10T12:00:00Z') });
-      expect({ status: r.status, reason: r.details.reason, keys: r.details.keys }).toEqual({ status: 'skipped', reason: 'daily_cap_invalid', keys: ['cycle.enrich_thin.max_daily_cost_usd'] });
-      expect(calls).toBe(0);
-    });
-
-    test('a source that dies mid-run stays charged its full cap for the day', async () => {
-      for (const [k, v] of Object.entries({
-        'cycle.enrich_thin.enabled': 'true', 'cycle.enrich_thin.max_daily_cost_usd': '0.50', 'cycle.enrich_thin.max_cost_usd': '0.20',
-      })) await engine.setConfig(k, v);
-      __setChatTransportForTests(async () => { throw new Error('unused'); });
-      const now = () => new Date('2026-03-10T12:00:00Z');
-      const dies = async (): Promise<EnrichResult> => { throw new Error('worker lost'); };
-      const r = await runPhaseEnrichThin(engine, { enrichCore: dies, now });
-      expect(r.status).toBe('warn');
-      expect(await readEnrichThinDailySpend(engine, '2026-03-10')).toEqual({ day: '2026-03-10', spent_usd: 0.2, pages: 3 });
     });
   });
 }

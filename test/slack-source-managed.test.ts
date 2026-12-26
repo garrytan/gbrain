@@ -54,6 +54,24 @@ test('managed repo-less: each day page is written through the journal with a rec
   }
 }), 120_000);
 
+test('managed: the days of a channel that becomes private are private, also while an emptied day of it is hidden', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'database', federated: false };
+    await managedSource(engine, 'slack-managed-hidden', config);
+    const cfg = parseSlackSourceConfig(config, '');
+    const fake = workspace(), channel = fake.channels[0]!;
+    const sync = async () => { await runSlackSync(engine, 'slack-managed-hidden', cfg, options, { api: api(fake) }); await settleConnectorWrites(engine, 'slack-managed-hidden'); };
+    await sync();
+    channel.messages = channel.messages.slice(0, 1);
+    await sync();
+    expect((await livePages(engine, 'slack-managed-hidden')).map(r => r.visibility)).toEqual([null]);
+    expect(await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL', ['slack-managed-hidden'])).toHaveLength(1);
+    channel.isPrivate = true;
+    await sync();
+    expect((await livePages(engine, 'slack-managed-hidden')).map(r => r.visibility)).toEqual(['private']);
+  }
+}), 120_000);
+
 test('managed Git-recorded source without a bound checkout refuses the day; nothing is written database-only', async () => withEnv(env, async () => {
   for (const engine of engines) {
     const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'git', s_dir: '/nonexistent/slack', canonical: 'git', federated: false };

@@ -1,4 +1,4 @@
 jobs:
   build:
     steps:
-      - run: bun build --compile --no-compile-autoload-bunfig --target=${{ matrix.target }} --outfile bin/${{ matrix.artifact }} src/cli.ts
+      - run: bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --target=${{ matrix.target }} --outfile bin/${{ matrix.artifact }} src/cli.ts

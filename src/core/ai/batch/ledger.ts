@@ -202,6 +202,28 @@ export async function discardOrigin(db: Raw, sourceId: string, origin: BatchOrig
   return rows.length;
 }
 
+/** Hard-deleted pages take their stored answers with them; a text-free marker keeps a batch attempt's accounting until its batch settles. */
+export async function discardAnswersOfPages(db: Raw, sourceId: string, pageIds: readonly number[]): Promise<number> {
+  if (!pageIds.length) return 0;
+  return (await db.executeRaw(`UPDATE model_batch_items SET state=CASE WHEN state='applied' THEN state ELSE 'discarded' END, result_body=NULL, updated_at=now()
+    WHERE source_id=$1 AND origin_kind='page' AND origin_key=ANY($2::text[]) AND (result_body IS NOT NULL OR state IN ('queued','in_batch','succeeded','publishing','asked')) RETURNING 1`,
+  [sourceId, pageIds.map(String)])).length;
+}
+
+/**
+ * A purged claim takes the stored answers of the pages that held it, and every stored answer quoting it, with it. A
+ * timeline answer stays known as asked, so the page is not paid for again; `enrich` records hold no page text.
+ */
+export async function discardAnswersOfClaim(db: Raw, sourceId: string, claim: string, pageIds: readonly number[]): Promise<number> {
+  if (!(await ledgerPresent(db))) return 0; // a restored archive from before v346
+  const needle = claim.toLowerCase();
+  return (await db.executeRaw(
+    `UPDATE model_batch_items SET state=CASE WHEN state='applied' THEN state WHEN phase='chronicle' THEN 'asked' ELSE 'discarded' END, result_body=NULL, updated_at=now()
+      WHERE source_id=$1 AND phase<>'enrich' AND ((origin_kind='page' AND origin_key=ANY($2::text[]) AND state IN ('queued','in_batch','succeeded','publishing'))
+        OR ($3<>'' AND (strpos(lower(result_body), $3)>0 OR strpos(lower(result_body), $4)>0))) RETURNING 1`,
+    [sourceId, pageIds.map(String), needle, JSON.stringify(needle).slice(1, -1)])).length;
+}
+
 /** Answers stored but unapplied for 7 days lose their text; the item is asked again later. */
 export async function expireStaleAnswers(db: Raw, phase: BatchPhase, sourceId: string): Promise<number> {
   const rows = await db.executeRaw(
@@ -276,6 +298,6 @@ export async function stuckBatches(db: Raw): Promise<{ batches: BatchRow[]; unap
       ORDER BY created_at`)).map(batchRow);
   const unapplied = (await db.executeRaw<{ source_id: string; items: number }>(
     `SELECT source_id, count(*)::int AS items FROM model_batch_items
-      WHERE state IN ('succeeded','publishing') AND updated_at < now() - interval '3 days' GROUP BY source_id ORDER BY source_id`)).map(r => ({ source_id: r.source_id, items: num(r.items) }));
+      WHERE phase='extract_atoms' AND state IN ('succeeded','publishing') AND updated_at < now() - interval '3 days' GROUP BY source_id ORDER BY source_id`)).map(r => ({ source_id: r.source_id, items: num(r.items) }));
   return { batches, unapplied };
 }

@@ -32,7 +32,8 @@ export async function relationExists(tx: Raw, table: string): Promise<boolean> {
   return row?.present === true;
 }
 
-export interface DerivationSweepOptions { first?: string; retry?: string; inline?: boolean }
+/** `only`: the sweep of request `first` and no other. */
+export interface DerivationSweepOptions { first?: string; only?: boolean; retry?: string; inline?: boolean }
 
 export interface DerivationSweepLimits { batchRows: number; totalMs: number; statementMs: number; inlineMs: number; finalizeWaitMs: number }
 

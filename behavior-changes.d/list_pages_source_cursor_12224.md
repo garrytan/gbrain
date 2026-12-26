@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+list_pages paging with sort updated_asc over several sources no longer skips a page when two sources hold the same slug with the same updated_at. The continuation now also carries updated_after_source_id, a new optional parameter of list_pages. A call that passes only updated_after and updated_after_slug behaves as before.

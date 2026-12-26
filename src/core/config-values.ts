@@ -21,6 +21,9 @@ import type { BrainEngine } from './engine.ts';
 import { ReadDeadlineError, withReadDeadline } from './read-deadline.ts';
 import { currentStatementDeadline, deadlineFailure, StatementDeadlineError } from './statement-deadline.ts';
 
+/** The paid-calls switch (`paid-calls-off.ts`), here so the request's read policy can read it without an import cycle. */
+export const PAID_CALLS_OFF_KEY = 'mcp.paid_calls_off';
+
 /** The statement `getConfigValues` runs on PGLite and Postgres (engine-sql/config.ts), for a handle without it. */
 const CONFIG_VALUES_SQL = 'SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C"';
 

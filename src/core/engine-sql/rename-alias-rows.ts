@@ -19,8 +19,8 @@ export async function recordRenameAliasRows(
   if (oldSlug === newSlug) return;
   try {
     await tx.transaction(async savepoint => {
-      await savepoint.executeRaw(`INSERT INTO slug_rename_history (source_id, old_slug, new_slug)
-        SELECT source_id, alias_slug, canonical_slug FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2
+      await savepoint.executeRaw(`INSERT INTO slug_rename_history (source_id, old_slug, new_slug, created_at)
+        SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2
         ON CONFLICT DO NOTHING`, [sourceId, newSlug]);
       await savepoint.executeRaw(`DELETE FROM slug_rename_history h WHERE h.source_id = $1 AND h.new_slug = $2
         AND EXISTS (SELECT 1 FROM slug_rename_history o WHERE o.source_id = $1 AND o.old_slug = h.old_slug AND o.new_slug = $3)`, [sourceId, oldSlug, newSlug]);

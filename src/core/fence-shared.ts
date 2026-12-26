@@ -103,6 +103,29 @@ export function isSeparatorRow(cells: string[]): boolean {
 }
 
 /**
+ * The text between a fence's markers with each table row numbered in `rowNums` replaced by `replacement`, or removed
+ * without one; every other line stays as it is. `numberAt` finds the row number's column from the header. Only for a
+ * table whose parse has no warnings: its first table line is then the header, and each later one a row or a separator.
+ */
+export function editTableRows(inner: string, rowNums: ReadonlySet<number>, numberAt: (header: readonly string[]) => number,
+  replacement?: (rowNum: number, columns: number) => string): string {
+  const lines = inner.split('\n');
+  let header: string[] | undefined;
+  return lines.flatMap((line, i) => {
+    const cells = parseRowCells(line);
+    if (!cells || isSeparatorRow(cells)) return [line];
+    if (!header) {
+      header = cells;
+      return [line];
+    }
+    const rowNum = parseInt(cells[numberAt(header)] ?? '', 10);
+    if (!rowNums.has(rowNum)) return [line];
+    if (replacement) return [replacement(rowNum, header.length) + (line.endsWith('\r') ? '\r' : '')];
+    return i === lines.length - 1 ? [''] : [];
+  }).join('\n');
+}
+
+/**
  * Detect strikethrough wrapping on a cell.
  *
  * `~~text~~` → `{ text: 'text', struck: true }`

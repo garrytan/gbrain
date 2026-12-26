@@ -23,7 +23,7 @@ const CHOICE_TEXT: Record<KeepChoice, string> = {
   prior: 'discard the edit: write the recorded prior bytes back (unlink the file when the prior was a create; every file of a skill bundle); the owner then finishes the recovery '
     + 'by its own rule, so a request with no recorded failure is requeued and its write publishes again, and one with a failure ends with it',
   disk: 'keep the edit and abandon the write: every file stays as it is on disk (every file of a skill bundle), the request ends conflict (source_changed), or with the failure it '
-    + 'already recorded, and its recovery record is cleared; the database page keeps the content before the write, so reconcile the page afterwards (a managed sync import is '
+    + 'already recorded, and its recovery record is cleared; its request is kept in the backup directory; the database page keeps the content before the write, so reconcile the page afterwards (a managed sync import is '
     + 'retried by the next sync instead)',
   withdrawn: 'finish the withdrawal: write the recorded post-withdrawal bytes over the edited file (the only choice for a withdrawal-mirror effect: keeping the edit would keep the '
     + 'forgotten fact on disk for the next sync to import again); the effect then finishes forward and the writes behind it resume',
@@ -126,7 +126,7 @@ export const stuckRecoveryRepair: RepairHandler = {
     return { applied: result.outcome === 'resolved' && !result.replayed, outcome: result.replayed ? 'replayed' : result.outcome,
       ...(result.blocked_reason ? { reason: result.blocked_reason } : {}),
       detail: { request_id: recovery.request_id, ...(recovery.effect_id ? { effect_id: recovery.effect_id } : {}), keep, request_state: result.request_state,
-        finished_by: result.finished_by, backup_dir: result.backup_dir, next: result.next, ...(result.fix ? { fix: result.fix } : {}) } };
+        finished_by: result.finished_by, backup_dir: result.backup_dir, ...(result.write_text_path !== undefined ? { write_text_path: result.write_text_path } : {}), next: result.next, ...(result.fix ? { fix: result.fix } : {}) } };
   },
   render(details) {
     const recoveries = (details.recoveries ?? []) as StuckRecovery[];
@@ -137,6 +137,8 @@ export const stuckRecoveryRepair: RepairHandler = {
     for (const found of recoveries) {
       lines.push(...headerLines(found));
       for (const file of found.files) lines.push(...fileLines(file));
+      if (found.write_text_path) lines.push(`    what the write was given: ${found.write_text_path}`);
+      else if (found.write_text_path === null) lines.push('    what the write was given: its text could not be read back whole from its upload; the backup holds the request and what was readable (write.partial.md)');
     }
     for (const refused of (details.refused ?? []) as RefusedRecovery[]) {
       lines.push(`  refused ${refused.effect_id ? `effect ${refused.effect_id} of ` : ''}${refused.request_id} (${refused.source_id}:${refused.slug}, ${refused.state}${refused.blocked_reason ? `, ${refused.blocked_reason}` : ''}) ${refused.code}: ${refused.reason}`);
@@ -144,7 +146,7 @@ export const stuckRecoveryRepair: RepairHandler = {
     }
     if (recoveries.length && !choices.length) lines.push('  no choice is available for every listed record: narrow the preview with --request-id, or resolve the files listed above by hand, then rerun the preview');
     for (const choice of choices) lines.push(`  --keep ${choice.keep}: ${choice.what}.`, `    apply (after the user picks it): ${choice.apply_command}`);
-    if (choices.length) lines.push('  every choice first backs up the disk and recorded bytes beside the diff above');
+    if (choices.length) lines.push('  every choice first backs up the disk and recorded bytes, and the write\'s request, beside the diff above');
     return lines;
   },
 };

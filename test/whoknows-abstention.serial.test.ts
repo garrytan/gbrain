@@ -21,7 +21,13 @@ function unitVec(indices: Array<[number, number]>, dim: number): Float32Array {
   return vec;
 }
 
-describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence', () => {
+const NO_RERANKER_ROWS = [
+  { name: 'found by meaning alone', topic: 'helping clinics pass safety inspections', slug: 'people/dana-example', cosine: 0.56 },
+  { name: 'topic words in different chunks', topic: 'payments licensing', slug: 'people/bob-example', cosine: 0.45 },
+  { name: 'topic asked as a question', topic: 'who should I talk to about greenhouse robotics', slug: 'people/carol-example', cosine: 0.48 },
+];
+
+describe('whoknows recommendations and expect_no_match grading', () => {
   let engine: PGLiteEngine;
   let dir: string;
   let schemaDim: number;
@@ -56,6 +62,24 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
       },
     ];
     await installFixtureChunks(engine, 'people/alice-example', chunks);
+
+    const people = [
+      { slug: 'people/dana-example', title: 'Dana Example', texts: ['Prepares hospital wards for the regulator and closes the gaps before the visit.'] },
+      { slug: 'people/bob-example', title: 'Bob Example', texts: ['Founder of a payments startup that issues cards.', 'Before that, six years running licensing at a bank.'] },
+      { slug: 'people/carol-example', title: 'Carol Example', texts: ['Leads greenhouse robotics and crop imaging at Acme Farms.'] },
+    ];
+    for (const [i, { slug, title, texts }] of people.entries()) {
+      const { cosine } = NO_RERANKER_ROWS[i]!;
+      await engine.putPage(slug, { type: 'person', title, compiled_truth: texts.join('\n\n') });
+      await installFixtureChunks(engine, slug, texts.map((chunk_text, chunk_index): ChunkInput => ({
+        chunk_index,
+        chunk_text,
+        chunk_source: 'compiled_truth',
+        embedding: unitVec([[10 + i, cosine], [20 + i, Math.sqrt(1 - cosine * cosine)]], schemaDim),
+        model: 'openai:text-embedding-3-small',
+        token_count: 12,
+      })));
+    }
   }, 120_000);
 
   afterAll(async () => {
@@ -64,34 +88,25 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test('abstains on uncorroborated relaxed lexical hit while keeping evidence-backed matches', async () => {
-    // 1. Evidence-backed lexical match returns Alice Example
+  test('returns the expert whose page holds the topic words', async () => {
     const supported = await findExperts(engine, { topic: 'robotics hardware', limit: 5 });
     expect(supported.map(r => r.slug)).toContain('people/alice-example');
-
-    // 2. Uncorroborated OR-relaxed lexical hit (only 'hardware' matches, two other terms absent) abstains
-    const weakRelaxed = await findExperts(engine, { topic: 'medieval pottery hardware', limit: 5 });
-    expect(weakRelaxed).toEqual([]);
   });
 
-  test('abstains on weak vector-only nearest-neighbor hit', async () => {
-    // 3. Weak vector-only nearest-neighbor hit (cosine ~0.30, zero lexical match) via local mock embedding server abstains
-    const queryVec = Array.from(unitVec([[0, 1.0]], schemaDim));
+  test.each(NO_RERANKER_ROWS)('#13246: without a reranker score, recommends the right person first ($name)', async ({ topic, slug, cosine }) => {
+    const queryVec = Array.from(unitVec([[10 + NO_RERANKER_ROWS.findIndex(r => r.topic === topic), 1]], schemaDim));
     let embedHits = 0;
     const server = Bun.serve({
       hostname: '127.0.0.1',
       port: 0,
       fetch: () => {
         embedHits++;
-        return new Response(
-          JSON.stringify({
-            object: 'list',
-            data: [{ object: 'embedding', index: 0, embedding: queryVec }],
-            model: 'text-embedding-3-small',
-            usage: { prompt_tokens: 3, total_tokens: 3 },
-          }),
-          { headers: { 'content-type': 'application/json' } },
-        );
+        return Response.json({
+          object: 'list',
+          data: [{ object: 'embedding', index: 0, embedding: queryVec }],
+          model: 'text-embedding-3-small',
+          usage: { prompt_tokens: 3, total_tokens: 3 },
+        });
       },
     });
     try {
@@ -105,11 +120,13 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
         },
         async () => {
           configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: schemaDim, env: { ...process.env } });
-          const raw = await hybridSearch(engine, 'medieval pottery restoration', { types: ['person', 'company'], limit: 50, salience: 'off', recency: 'off' });
-          expect(raw.map(r => r.slug)).toContain('people/alice-example');
-          const weakVec = await findExperts(engine, { topic: 'medieval pottery restoration', limit: 5 });
+          const raw = await hybridSearch(engine, topic, { types: ['person', 'company'], limit: 50, salience: 'off', recency: 'off' });
+          const hit = raw.find(r => r.slug === slug);
+          expect(hit?.cosine).toBeCloseTo(cosine, 4);
+          expect(raw.every(r => r.rerank_score == null)).toBe(true);
+          const experts = await findExperts(engine, { topic, limit: 5 });
           expect(embedHits).toBeGreaterThan(0);
-          expect(weakVec).toEqual([]);
+          expect(experts[0]?.slug).toBe(slug);
         },
       );
     } finally {
@@ -175,7 +192,7 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
       fixturePath,
       [
         JSON.stringify({ query: 'robotics hardware', expected_top_3_slugs: ['people/alice-example'] }),
-        JSON.stringify({ query: 'medieval pottery hardware', expected_top_3_slugs: [], expect_no_match: true }),
+        JSON.stringify({ query: 'medieval pottery restoration', expected_top_3_slugs: [], expect_no_match: true }),
       ].join('\n') + '\n',
     );
     const lines: string[] = [];

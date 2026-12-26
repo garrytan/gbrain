@@ -75,6 +75,16 @@ async function pipelinedPair(exec: AdmissionRead, calls: ReadonlyArray<() => Pro
   return settled.map(s => (s as PromiseFulfilledResult<unknown[]>).value);
 }
 
+/** The active refresh that admission would refuse a write to this source's checkout for, or null; read without a lock, so a caller can wait before paid work. */
+export async function readRefreshHoldingSource(exec: AdmissionRead, sourceId: string): Promise<{ id: string; state: string } | null> {
+  const [row] = await exec.executeRaw<{ id: string; state: string }>(`SELECT f.id::text AS id, f.state
+      FROM persistence_source_bindings b JOIN persistence_worktree_refreshes f ON f.worktree_id=b.worktree_id
+     WHERE b.source_id=$1 AND f.state IN ('draining','fenced','merged','syncing','recovery_required')
+       AND (f.state<>'syncing' OR EXISTS (SELECT 1 FROM sources s WHERE s.id=ANY(f.source_ids) AND s.last_commit IS DISTINCT FROM f.target_head))
+     LIMIT 1`, [sourceId]);
+  return row ?? null;
+}
+
 /** A `syncing` refresh whose member sources all reached its target head is completed (a later cycle converges a crashed refresh). */
 export const COMPLETE_SYNCED_REFRESH_SQL = `UPDATE persistence_worktree_refreshes f SET state='completed',completed_at=now(),updated_at=now()
       WHERE f.id=$1::uuid AND f.state='syncing' AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id=ANY(f.source_ids)

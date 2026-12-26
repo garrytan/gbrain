@@ -24,7 +24,11 @@
  *  - a run with at least 5 distinct attempted items is a source outage, and
  *    counts no item failure, when at least half of the attempted items failed
  *    transiently, or when at least 5 items and at least half of the attempted
- *    items failed with the same error code.
+ *    items failed with the same error code. Pre-submission local-file edit
+ *    refusals (`file_database_drift` / `revision_conflict` without a write
+ *    request) say nothing about the provider: they are left out of the breaker
+ *    sum and count toward their own hold whenever the remaining items do not
+ *    trip the breaker.
  *
  * A run's failures and successes are merged into the stored holds only by
  * `finish()`; checkpoints saved during the run carry the holds the run began
@@ -53,6 +57,8 @@ export interface ClassifiedConnectorError {
   scope: HoldErrorScope;
   class: HoldClass;
   message: string;
+  /** Per-file local-edit refusals must never trip the source outage breaker. */
+  outageExempt?: boolean;
 }
 
 export interface ItemHoldMeta {
@@ -103,29 +109,13 @@ const SOURCE_CODES = new Set([
 ]);
 const CONTENT_CODES = new Set([
   'invalid_params', 'invalid_connector_text', 'request_too_large', 'page_identity_changed', 'take_row_collision',
-  'connector_fence_below_timeline', 'malformed', 'http_4xx', 'file_database_drift', 'canonical_file_missing',
-  'page_body_segmented', 'connector_shape_drift', 'connector_item_too_large', 'connector_response_too_large',
-  'contact_page_owned',
+  'connector_fence_below_timeline', 'malformed', 'http_4xx', 'file_database_drift', 'page_body_segmented',
+  'connector_shape_drift', 'connector_item_too_large', 'connector_response_too_large', 'contact_page_owned',
 ]);
 const POSTGRES_SOURCE_CODES: Record<string, string> = {
   '57014': 'statement_timeout', '55P03': 'lock_timeout', '40001': 'database_contention', '40P01': 'database_contention',
   '53300': 'database_contention', '57P01': 'database_contention', '08006': 'database_contention', '08003': 'database_contention',
 };
-const OWNER_FILE_REFUSAL_DETAILS: ReadonlySet<string> = new Set(['file_database_drift', 'canonical_file_missing']);
-
-/**
- * True when a managed connector write was refused before submission because the
- * owner edited, committed, moved, or deleted that single page's canonical file.
- * Post-submission conflicts (which carry a `writeRequest`) and source-level
- * `source_changed` refusals return false and remain source-scoped.
- */
-export function isOwnerFileRefusal(error: unknown): boolean {
-  return error instanceof OperationError
-    && error.code === 'source_changed'
-    && !error.writeRequest
-    && typeof error.detail === 'string'
-    && OWNER_FILE_REFUSAL_DETAILS.has(error.detail);
-}
 
 /**
  * The one classification table: normalizes an error raised while processing a
@@ -147,11 +137,17 @@ export function classifyConnectorError(error: unknown): ClassifiedConnectorError
     return { code: Number.isFinite(status) ? 'http_5xx' : 'network', scope: 'item', class: 'transient', message };
   }
   if (error instanceof OperationError) {
-    if (isOwnerFileRefusal(error)) return { code: error.detail!, scope: 'item', class: 'content', message };
     const code = String(error.writeError && error.code === 'storage_error' ? error.writeError : error.code);
     if (code === 'rate_limited') return { code, scope: 'rate_limit', class: 'transient', message };
     if (SOURCE_CODES.has(code)) return { code, scope: 'source', class: 'transient', message };
-    return { code, scope: 'item', class: CONTENT_CODES.has(code) ? 'content' : 'transient', message };
+    const localEditConflict = (code === 'file_database_drift' || code === 'revision_conflict') && !error.writeRequest;
+    return {
+      code,
+      scope: 'item',
+      class: CONTENT_CODES.has(code) ? 'content' : 'transient',
+      ...(localEditConflict ? { outageExempt: true } : {}),
+      message,
+    };
   }
   const pgCode = (error as { code?: unknown } | null)?.code;
   if (typeof pgCode === 'string' && pgCode.startsWith('connector_') && CONTENT_CODES.has(pgCode)) return { code: pgCode, scope: 'item', class: 'content', message };
@@ -175,6 +171,11 @@ function normalizeHolds(value: unknown): ItemHoldsState {
   const stored = value as Partial<ItemHoldsState> | null | undefined;
   if (!stored || stored.version !== 1 || typeof stored.items !== 'object' || stored.items === null) return emptyItemHolds();
   return { version: 1, items: structuredClone(stored.items) };
+}
+
+/** True when `key` is held in `state`. */
+export function isHeldInState(state: ItemHoldsState, key: string): boolean {
+  return state.items[clean(key)]?.state === 'held';
 }
 
 /** Held records only (not items still counting toward the threshold). */
@@ -304,13 +305,15 @@ export class ItemHoldsRun {
     const nowMs = this.now();
     const nowIso = new Date(nowMs).toISOString();
     for (const key of this.succeeded) delete state.items[key];
-    const attempted = this.attempted.size;
     const failures = [...this.failures.entries()];
-    const transient = failures.filter(([, failure]) => failure.classified.class === 'transient').length;
+    const breakerFailures = failures.filter(([, failure]) => !failure.classified.outageExempt);
+    const breakerAttempted = this.attempted.size - (failures.length - breakerFailures.length);
+    const transient = breakerFailures.filter(([, failure]) => failure.classified.class === 'transient').length;
     const byCode = new Map<string, number>();
-    for (const [, failure] of failures) byCode.set(failure.classified.code, (byCode.get(failure.classified.code) ?? 0) + 1);
+    for (const [, failure] of breakerFailures) byCode.set(failure.classified.code, (byCode.get(failure.classified.code) ?? 0) + 1);
     const sameCode = Math.max(0, ...byCode.values());
-    const outage = attempted >= HOLD_BREAKER_MIN_ITEMS && (transient * 2 >= attempted || sameCode >= HOLD_BREAKER_MIN_ITEMS && sameCode * 2 >= attempted);
+    const outage = breakerAttempted >= HOLD_BREAKER_MIN_ITEMS
+      && (transient * 2 >= breakerAttempted || sameCode >= HOLD_BREAKER_MIN_ITEMS && sameCode * 2 >= breakerAttempted);
     if (outage) return { state, outage, newlyHeld: [], exhausted: false };
     const newlyHeld: string[] = [];
     let heldCount = Object.values(state.items).filter(record => record.state === 'held').length;

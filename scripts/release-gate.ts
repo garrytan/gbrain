@@ -6,7 +6,10 @@
  *        [--timeout-minutes 110] [--poll-seconds 60] [--output <file>] [--event push|workflow_dispatch]
  *
  * release.yml publishes a release, and moves `latest-stable`, only for a
- * commit whose push-to-master runs of Test and E2E Tests both succeeded.
+ * commit whose push-to-master runs of Test and E2E Tests both succeeded, and
+ * whose code passed both macOS jobs (macos-validation.yml). Those run nightly,
+ * not on a push, so the release branch is dispatched before it lands; that run
+ * counts when its files equal the release commit's but for notes (NOTES).
  * The gate polls those runs for the release SHA:
  *
  * - both green: publish that SHA;
@@ -43,6 +46,11 @@ import { attemptJobs, checkRecord, REUSE_ARTIFACT, REUSE_FILE, REUSE_JOB } from 
 import { fetchArtifactJson, restClient, type GitHubClient } from './lib/gh-issue.ts';
 
 export const GATED = [{ file: 'test.yml', name: 'Test', key: 'test' }, { file: 'e2e.yml', name: 'E2E Tests', key: 'e2e' }] as const;
+export const MACOS = { file: 'macos-validation.yml', name: 'macOS 26 validation', jobs: ['macOS 26 validation', 'macOS 26 typecheck'] } as const;
+/** Files that may differ between the commit macOS tested and the release commit. */
+export const NOTES = /^(CHANGELOG\.md$|changelog\.d\/|docs\/.*\.md$)/;
+/** How many recent macOS runs are compared with the release commit file by file. */
+const MACOS_LOOKBACK = 10;
 export const DOCS = 'docs/RELEASING.md#release-ci-gate';
 const RED = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);
 const RERUN = `re-run this Release run (gh run rerun ${process.env.GITHUB_RUN_ID ?? '<this Release run id>'}), which gates the same release commit; a dispatch on master refuses once master HEAD has moved past it`;
@@ -51,6 +59,8 @@ export interface GateRun { id: number; run_number: number; run_attempt: number; 
 export interface ReusedRun { run_id: number; run_attempt: number; sha: string }
 /** Whether a green push run reused a pull request run's full suite (`problem`: it did, but its record cannot name the run). */
 export type Provenance = { reused: false } | ({ reused: true } & ReusedRun) | { problem: string };
+/** The macOS result for a commit's code: `run` is the passed, running or failed run. */
+export type MacosResult = { state: 'passed' | 'running' | 'failed'; run: GateRun } | { state: 'missing' };
 export interface Source { workflow: string; key: string; run_id: number; reused?: ReusedRun }
 export type Verdict =
   | { kind: 'publish'; sha: string; why: string; sources: Source[] }
@@ -60,6 +70,7 @@ export type Verdict =
 export interface GateDeps {
   runsFor(file: string, sha: string): Promise<GateRun[]>;
   provenance(file: string, run: GateRun): Promise<Provenance>;
+  macos(sha: string): Promise<MacosResult>;
 }
 export interface CommitDeps {
   firstParent(sha: string): Promise<string | null>;
@@ -105,8 +116,22 @@ export async function evaluate(deps: GateDeps, sha: string, version: string): Pr
       next: `Re-run it (gh run rerun ${cancelled.run!.id}); once Test and E2E Tests are green on ${sha.slice(0, 12)}, ${RERUN}`,
     };
   }
-  const pending = runs.filter(r => !r.run || r.run.status !== 'completed');
-  if (pending.length) return { kind: 'wait', sha, why: pending.map(r => `${r.wf.name} ${r.run ? `run ${r.run.id} is ${r.run.status}` : 'has no push run yet'} on ${sha.slice(0, 12)}`).join('; ') };
+  const mac = await deps.macos(sha);
+  if (mac.state === 'missing' || mac.state === 'failed') {
+    const start = `gh workflow run ${MACOS.file} --ref master (while master HEAD is still this commit, else a branch at it)`;
+    return {
+      kind: 'fail', sha,
+      why: mac.state === 'missing'
+        ? `no ${MACOS.name} run tested the code of ${sha.slice(0, 12)}, so v${version} is not published. The macOS jobs run nightly, not on a merge, so a release needs its own run.`
+        : `${MACOS.name} run ${mac.run.id} (${mac.run.html_url ?? `run ${mac.run.run_number}`}) on the code of ${sha.slice(0, 12)} did not pass both macOS jobs (${mac.run.conclusion}), so v${version} is not published.`,
+      next: mac.state === 'missing'
+        ? `Start one: ${start}. When it is green, ${RERUN}`
+        : `Read that run. If a machine froze or never became free (cancelled or timed out, no failing test), re-run it: gh run rerun ${mac.run.id} --failed. When it is green, ${RERUN}. If a test or the typecheck failed, land the repair and open the next release.`,
+    };
+  }
+  const pending = runs.filter(r => !r.run || r.run.status !== 'completed').map(r => `${r.wf.name} ${r.run ? `run ${r.run.id} is ${r.run.status}` : 'has no push run yet'} on ${sha.slice(0, 12)}`);
+  if (mac.state === 'running') pending.push(`${MACOS.name} run ${mac.run.id} is ${mac.run.status === 'queued' ? 'queued, waiting for a free Mac' : mac.run.status}`);
+  if (pending.length) return { kind: 'wait', sha, why: pending.join('; ') };
   const proven = await Promise.all(runs.map(async r => ({ wf: r.wf, run: r.run!, prov: await deps.provenance(r.wf.file, r.run!) })));
   const unproven = proven.find(p => 'problem' in p.prov);
   if (unproven && 'problem' in unproven.prov) {
@@ -118,10 +143,21 @@ export async function evaluate(deps: GateDeps, sha: string, version: string): Pr
   }
   const sources: Source[] = proven.map(p => ({ workflow: p.wf.name, key: p.wf.key, run_id: p.run.id, ...('run_id' in p.prov ? { reused: { run_id: p.prov.run_id, run_attempt: p.prov.run_attempt, sha: p.prov.sha } } : {}) }));
   const how = sources.map(s => s.reused ? `${s.workflow} reused full-suite run ${s.reused.run_id} attempt ${s.reused.run_attempt} (pull request head ${s.reused.sha.slice(0, 12)}, identical tree)` : `${s.workflow} ran in full in run ${s.run_id}`).join('; ');
-  return { kind: 'publish', sha, sources, why: `Test and E2E Tests both succeeded on ${sha.slice(0, 12)}: ${how}` };
+  return { kind: 'publish', sha, sources, why: `Test and E2E Tests both succeeded on ${sha.slice(0, 12)}: ${how}; ${MACOS.name} passed on the same code in run ${mac.run.id}` };
 }
 
 export function apiDeps(client: GitHubClient): GateDeps & CommitDeps {
+  /** Every file of a commit but the notes, by path; kept, since the gate polls and a commit never changes. */
+  const read = new Map<string, Map<string, string>>();
+  const files = async (commit: string) => {
+    const known = read.get(commit);
+    if (known) return known;
+    const { tree, truncated } = await client.request<{ tree: Array<{ path: string; type: string; mode: string; sha: string }>; truncated: boolean }>('GET', `repos/{repo}/git/trees/${commit}?recursive=1`);
+    if (truncated) throw new Error(`the file list of ${commit} is truncated`);
+    const listed = new Map(tree.filter(e => e.type !== 'tree' && !NOTES.test(e.path)).map(e => [e.path, `${e.mode} ${e.sha}`]));
+    read.set(commit, listed);
+    return listed;
+  };
   return {
     async firstParent(sha) {
       return (await client.request<{ parents: Array<{ sha: string }> }>('GET', `repos/{repo}/commits/${sha}`)).parents[0]?.sha ?? null;
@@ -131,6 +167,22 @@ export function apiDeps(client: GitHubClient): GateDeps & CommitDeps {
     },
     async runsFor(file, sha) {
       return (await client.request<{ workflow_runs: GateRun[] }>('GET', `repos/{repo}/actions/workflows/${file}/runs?head_sha=${sha}&event=push&per_page=20`)).workflow_runs;
+    },
+    async macos(sha) {
+      const { workflow_runs } = await client.request<{ workflow_runs: GateRun[] }>('GET', `repos/{repo}/actions/workflows/${MACOS.file}/runs?per_page=50`);
+      // A pull request run tests a merge commit, not the code of its head.
+      const recent = workflow_runs.filter(r => r.event === 'workflow_dispatch' || r.event === 'schedule').slice(0, MACOS_LOOKBACK);
+      const want = await files(sha);
+      let best: MacosResult = { state: 'missing' };
+      for (const run of recent) {
+        const got = await files(run.head_sha);
+        if (got.size !== want.size || [...want].some(([path, blob]) => got.get(path) !== blob)) continue;
+        if (run.status !== 'completed') { best = { state: 'running', run }; continue; }
+        const jobs = run.conclusion === 'success' ? await attemptJobs(client, run.id, run.run_attempt) : [];
+        if (MACOS.jobs.every(name => jobs.some(j => j.name === name && j.conclusion === 'success'))) return { state: 'passed', run };
+        if (best.state === 'missing') best = { state: 'failed', run };
+      }
+      return best;
     },
     async provenance(file, run) {
       const name = GATED.find(g => g.file === file)?.name ?? file;
@@ -158,7 +210,7 @@ export async function gate(deps: GateDeps, opts: { sha: string; version: string;
     const v = await evaluate(deps, opts.sha, opts.version);
     if (v.kind !== 'wait') return v;
     if (now() >= deadline) {
-      return { kind: 'fail', sha: v.sha, why: `Test and E2E Tests did not finish on ${v.sha.slice(0, 12)} within ${Math.round(opts.timeoutMs / 60_000)} minutes (${v.why})`, next: `When they finish green, ${RERUN}` };
+      return { kind: 'fail', sha: v.sha, why: `No check failed, but the runs did not all finish on ${v.sha.slice(0, 12)} within ${Math.round(opts.timeoutMs / 60_000)} minutes (${v.why})`, next: `When they finish green, ${RERUN}` };
     }
     opts.log(`[release-gate] waiting: ${v.why}`);
     await sleep(opts.pollMs);
@@ -206,7 +258,7 @@ if (import.meta.main) {
       process.exit(1);
     }
   } catch (e) {
-    console.log(`::error::Release v${version} not published: the CI gate could not read the actions API (${e instanceof Error ? e.message : String(e)}). Why: publication waits for Test and E2E Tests success on the release commit. Fix: ${RERUN}. Docs: ${DOCS}`);
+    console.log(`::error::Release v${version} not published: the CI gate could not read the actions API (${e instanceof Error ? e.message : String(e)}). Why: publication waits for Test, E2E Tests and macOS success on the release commit. Fix: ${RERUN}. Docs: ${DOCS}`);
     write(false, sha);
     process.exit(1);
   }

@@ -40,6 +40,7 @@ import { registerPersistenceConsumerConfig } from '../embedding-disabled.ts';
 import { sharedFileAudienceReason } from './publication-failure.ts';
 import { storedEditRefusal } from './page-edit.ts';
 import { storedTrustLoweringRefusal } from '../trust/page-write.ts';
+import { withPaidCallsOff } from '../paid-calls-off.ts';
 import { TIMELINE_OMISSION_CODE, storedTimelineOmissionRefusal } from './timeline-omission.ts';
 import { storedLargePageRefusal } from './large-page-guard.ts';
 
@@ -91,7 +92,9 @@ export function registerMutationPreparer(operation: string, prepare: PrepareMuta
  */
 export async function preparePersistedMutation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
   // GST-1601 / GST-5715: a write prepared again after local-edit adoption or inline fast-import names it on its receipt.
-  return await withFastImportedHead(e, row, withAdoptedLocalEdit(row, await prepareByOperation(e, row, cfg, signal, clock)));
+  // A client whose paid model calls are off (paid-calls-off.ts) gets a preparation that makes none, whoever runs it.
+  const prepared = await withPaidCallsOff(row.authority?.paidCallsOff ? { touched: false } : null, () => prepareByOperation(e, row, cfg, signal, clock));
+  return await withFastImportedHead(e, row, withAdoptedLocalEdit(row, prepared));
 }
 async function prepareByOperation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
   assertMutationProtocol(row);
@@ -177,6 +180,11 @@ export function startPersistenceConsumer(engine: BrainEngine, config: GBrainConf
   // The consumer's publications (embeddings included) run in its engine's scope (engine-scope.ts).
   withEngineScope(engine, () => consumer.start());
   return consumer;
+}
+/** #13794: `finishCliTeardown` calls this before it disconnects: with no process that keeps running, nobody else would commit what the command wrote. */
+export async function commitBeforeCliExit(engine: object): Promise<void> {
+  const service = services.get(engine as BrainEngine);
+  if (service && !service.stopping && service.consumer instanceof PersistenceConsumer) await service.consumer.commitBeforeExit();
 }
 export async function stopPersistenceConsumer(engine: BrainEngine): Promise<void> {
   const service = services.get(engine);

@@ -1,16 +1,15 @@
 /**
  * v0.31 Phase 6 — anti-loop on dream_generated marker.
  *
- * Pins both code paths that must respect the v0.23.2 marker:
- *   - extractFactsFromTurn(isDreamGenerated:true) → []
- *   - put_page backstop on dream_generated:true frontmatter → skipped:dream_generated
+ * Pins the put_page backstop on dream_generated:true frontmatter →
+ * skipped:dream_generated. The extractor's own guard is pinned in
+ * facts-extract.test.ts.
  *
  * The two `put_page` cases drive `dispatchToolCall → put_page`, whose
  * importFromContent embeds by design (embed failure PROPAGATES — Codex C2).
  * A sibling shard file that left the gateway configured with a fake/
  * non-legacy key makes put_page's embed step 401 and throw (isError), which
- * is what failed these two tests in CI shard 2 while the engine-free
- * extractFactsFromTurn cases passed. We don't want embedding here at all,
+ * is what failed these two tests in CI shard 2. We don't want embedding here at all,
  * so resetGateway() before each test → empty gateway → embedBatch is a
  * graceful no-op → put_page succeeds regardless of sibling pollution.
  */
@@ -18,7 +17,6 @@
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
-import { extractFactsFromTurn } from '../src/core/facts/extract.ts';
 import { resetGateway } from '../src/core/ai/gateway.ts';
 
 let engine: PGLiteEngine;
@@ -41,27 +39,6 @@ afterAll(async () => {
 }, 60_000);
 
 describe('anti-loop dream_generated marker', () => {
-  test('extractFactsFromTurn skips when isDreamGenerated:true', async () => {
-    const r = await extractFactsFromTurn({
-      turnText: 'This would normally produce facts about Sam.',
-      source: 'test',
-      isDreamGenerated: true,
-    });
-    expect(r).toEqual([]);
-  });
-
-  test('extractFactsFromTurn does NOT skip on isDreamGenerated:false', async () => {
-    const r = await extractFactsFromTurn({
-      turnText: '',
-      source: 'test',
-      isDreamGenerated: false,
-    });
-    // Empty turn returns [] for a different reason (no content). Just
-    // confirms the false branch doesn't short-circuit before the empty
-    // check.
-    expect(r).toEqual([]);
-  });
-
   test('put_page backstop skips on dream_generated:true', async () => {
     const result = await dispatchToolCall(engine, 'put_page', {
       slug: 'note/anti-loop-dream',

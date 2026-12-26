@@ -169,6 +169,7 @@ fn slug_title(slug: &str) -> String {
 /// context that the other tests do not rule out), which the `NOT (...)` of `STATED_SQL` keeps NULL, so the row is out.
 fn extracted_from_page(f: &crate::facts::FactRecord, slug: &str) -> Option<bool> {
     if f.source_markdown_slug.is_some()
+        || f.expired_at_us.is_none() && f.owner_held()
         || !crate::facts::repair::PAGE_EXTRACTION_SOURCES.contains(&f.source.as_str())
     {
         return Some(false);

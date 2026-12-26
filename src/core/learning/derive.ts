@@ -7,14 +7,15 @@
  *   fact_added      machine-extracted facts (facts.source names an extractor) created in the window
  *   you_wrote       facts reconciled from a Facts fence row with no source cell (fence:reconcile); shown, never counted
  *   conflict_found  pending claim_conflicts proposals created in the window; older proposals stay a count
- *   page_filled     pages enrich wrote in the window, pointing at the page version that holds the prior revision; a page
+ *   page_filled     pages an older version filled in the window (`gbrain enrich` and the enrich_thin step are gone),
+ *                   pointing at the page version that holds the prior revision, so the owner can still undo one; a page
  *                   whose enriched_at an older version already carries is a restored version (a revert), not a new fill
  *   promise_found   open loops of kind commitment_owed_to_me created in the window
  *   duplicate_to_confirm  the top five person groups of the dedupe preview, by owner contact (duplicates.ts)
  *
- * On a keyless brain whose owner resolves it also counts the thin pages the owner has recent contact with
- * (keylessThinContacts) into KEYLESS_THIN_CONTACTS_KEY, so learned can say a chat key would fill them; otherwise the
- * key is cleared.
+ * When the owner resolves it also lists the thin person and company pages the owner has recent contact with
+ * (thinContacts) into THIN_CONTACTS_KEY, so learned can suggest that the owner's agent fills them in; otherwise the key
+ * is cleared.
  *
  * The window starts an hour before the previous pass (learning.derive.watermark), at most seven days back. Each kind
  * inserts at most MAX_PER_KIND rows per pass; a truncated pass keeps the old watermark, so the next pass continues.
@@ -30,11 +31,10 @@ import { hasCapability } from '../engine-capabilities.ts';
 import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import { CAPTURE_LANES } from '../facts/capture-dedup.ts';
 import { FENCE_SOURCE_DEFAULT } from '../facts/extract-from-fence.ts';
-import { ENRICHED_BY } from '../../commands/enrich.ts';
-import { CLAIM_CONFLICT_SWEEP_SQL, CONFLICT_BACKLOG_SQL, KEYLESS_THIN_CONTACTS_KEY, LEARNING_KINDS, learningTablePresent, notRecordedSql, type LearningKind } from './kinds.ts';
+import { CLAIM_CONFLICT_SWEEP_SQL, CONFLICT_BACKLOG_SQL, THIN_CONTACTS_KEY, LEARNING_KINDS, learningTablePresent, notRecordedSql, type LearningKind } from './kinds.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { recordDuplicateQuestions } from './duplicates.ts';
-import { keylessThinContacts } from '../cycle/enrich-thin.ts';
+import { resolveOwnerContactAnchor } from '../enrich/owner-contact.ts';
 
 export const LEARNING_WATERMARK_KEY = 'learning.derive.watermark';
 export const LEARNING_WINDOW_MAX_MS = 7 * 86_400_000;
@@ -77,7 +77,7 @@ const PRODUCERS: Array<{ kinds: LearningKind[]; select: string }> = [
                      WHERE pv.page_id = p.id AND pv.frontmatter->>'enriched_at' IS DISTINCT FROM p.frontmatter->>'enriched_at'
                        AND pv.snapshot_at >= ${ENRICHED_AT_SQL} - interval '5 minutes'
                      ORDER BY pv.id DESC LIMIT 1) v ON TRUE
-     WHERE p.updated_at >= $1::timestamptz AND p.deleted_at IS NULL AND p.frontmatter->>'enriched_by' = '${ENRICHED_BY}'
+     WHERE p.updated_at >= $1::timestamptz AND p.deleted_at IS NULL AND p.frontmatter->>'enriched_by' = 'cli:enrich'
        AND ${ENRICHED_AT_SQL} >= $1::timestamptz
        AND NOT EXISTS (SELECT 1 FROM page_versions o WHERE o.page_id = p.id AND o.id < v.id AND o.frontmatter->>'enriched_at' = p.frontmatter->>'enriched_at')
        AND ${notRecordedSql("'page_filled'", 'page_versions', 'v.id')}
@@ -109,6 +109,25 @@ const EXPIRE_SQL = `UPDATE learning_items SET state = 'expired', decided_at = no
 const ANSWERED_CONFLICTS_SQL = `UPDATE learning_items li SET state = 'answered', decided_at = now(), decided_by = 'decide'
   FROM decide_proposals d WHERE li.kind = 'conflict_found' AND li.state = 'pending' AND li.target_table = 'decide_proposals'
     AND d.id = li.target_id AND d.status <> 'pending' RETURNING li.id`;
+
+/** A page whose body is shorter than this counts as thin. */
+const THIN_BODY_CHARS = 400;
+/** Thin pages ranked per pass, and how many of them are stored: the note names the first ones its reader can read. */
+const THIN_CONTACTS_MAX = 5000;
+const THIN_CONTACTS_STORED = 50;
+
+/** The thin person and company pages the owner has recent contact with, best contact first. Null when the owner does not resolve. SQL only. */
+async function thinContacts(engine: BrainEngine): Promise<{ count: number; by_source: Record<string, number>; pages: Array<{ source_id: string; slug: string }> } | null> {
+  const { owner } = await resolveOwnerContactAnchor(engine);
+  if (!owner) return null;
+  const ranked = (await engine.listEnrichCandidates({
+    order: 'owner-contact', types: ['person', 'company'], thinThreshold: THIN_BODY_CHARS, limit: THIN_CONTACTS_MAX,
+    ownerSlug: owner.slug, ownerSourceId: owner.source_id,
+  })).filter(c => (c.contact_score ?? 0) > 0);
+  const bySource: Record<string, number> = {};
+  for (const c of ranked) bySource[c.source_id] = (bySource[c.source_id] ?? 0) + 1;
+  return { count: ranked.length, by_source: bySource, pages: ranked.slice(0, THIN_CONTACTS_STORED).map(({ source_id, slug }) => ({ source_id, slug })) };
+}
 
 /** The learning_derive phase. `runId` is the cycle's run id (src/core/cycle.ts mints one per cycle). */
 export async function runPhaseLearningDerive(engine: BrainEngine, opts: { runId: string; dryRun: boolean; now?: Date; maxPerKind?: number }): Promise<PhaseResult> {
@@ -153,16 +172,16 @@ export async function runPhaseLearningDerive(engine: BrainEngine, opts: { runId:
       rethrowCapabilityRefusal(e);
       failed.push({ kinds: ['duplicate_to_confirm'], error: e instanceof Error ? e.message : String(e) });
     }
-    let thinContacts: Awaited<ReturnType<typeof keylessThinContacts>> = null;
+    let thin: Awaited<ReturnType<typeof thinContacts>> = null;
     try {
-      thinContacts = await keylessThinContacts(engine);
+      thin = await thinContacts(engine);
       if (!opts.dryRun) {
-        if (thinContacts?.count) await engine.setConfig(KEYLESS_THIN_CONTACTS_KEY, JSON.stringify({ ...thinContacts, recorded_at: now.toISOString() }));
-        else await engine.unsetConfig(KEYLESS_THIN_CONTACTS_KEY);
+        if (thin?.count) await engine.setConfig(THIN_CONTACTS_KEY, JSON.stringify({ ...thin, recorded_at: now.toISOString() }));
+        else await engine.unsetConfig(THIN_CONTACTS_KEY);
       }
     } catch (e) {
       rethrowCapabilityRefusal(e);
-      console.warn('[learning_derive] the keyless thin-contact count was not updated: ' + (e instanceof Error ? e.message : String(e)));
+      console.warn('[learning_derive] the list of thin contacts was not updated: ' + (e instanceof Error ? e.message : String(e)));
     }
     const total = Object.values(counts).reduce((a, b) => a + b, 0);
     const conflictBacklog = Number(backlog?.n ?? 0);
@@ -170,7 +189,7 @@ export async function runPhaseLearningDerive(engine: BrainEngine, opts: { runId:
     return {
       phase: 'learning_derive', status: failed.length ? 'warn' : 'ok', duration_ms: 0,
       summary: `${opts.dryRun ? 'dry-run: would record' : 'recorded'} ${total} learning item(s)${duplicates?.recorded ? ` and ${duplicates.recorded} possible duplicate person group(s) to confirm` : ''}${conflictBacklog ? `; ${conflictBacklog} older claim conflict(s) wait as a count` : ''}${failed.length ? `; not recorded: ${failed.flatMap(f => f.kinds).join(', ')}` : ''}`,
-      details: { run_id: opts.runId, since, dry_run: opts.dryRun, recorded: counts, conflict_backlog: conflictBacklog, pruned, expired, answered, truncated, ...(duplicates ? { duplicates } : {}), ...(thinContacts ? { thin_contacts: thinContacts } : {}), ...(failed.length ? { failed } : {}) },
+      details: { run_id: opts.runId, since, dry_run: opts.dryRun, recorded: counts, conflict_backlog: conflictBacklog, pruned, expired, answered, truncated, ...(duplicates ? { duplicates } : {}), ...(thin ? { thin_contacts: thin } : {}), ...(failed.length ? { failed } : {}) },
     };
   } catch (e) {
     rethrowCapabilityRefusal(e);

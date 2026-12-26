@@ -3,10 +3,10 @@ import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } f
 import { redirectUriMatches } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
 import type { AuthorizationParams } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import type { OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
-import { InvalidClientError, InvalidGrantError, InvalidRequestError, InvalidTargetError, ServerError, TooManyRequestsError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidClientError, InvalidGrantError, InvalidRequestError, InvalidScopeError, InvalidTargetError, ServerError, TooManyRequestsError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { SqlQuery } from './sql-query.ts';
 import { generateToken, hashToken } from './utils.ts';
-import { hasScope, parseScopeString } from './scope.ts';
+import { hasAnyWorkScope, hasScope, parseScopeString } from './scope.ts';
 import { TOKEN_TTL_MAX_SECONDS, intersectGrantedScopes } from './grants/model.ts';
 import { safeHexEqual } from './timing-safe.ts';
 import { isStalePlanError } from './retry-matcher.ts';
@@ -14,6 +14,9 @@ import { clientHoldsAuthorization, GrantError, recordFirstConsentInTransaction }
 
 export type OAuthTransaction = <T>(fn: (sql: SqlQuery) => Promise<T>) => Promise<T>;
 type ClientRow = Record<string, unknown>;
+/** Every access token this server issues starts with it; access_tokens keys are `gbrain_` and hex, so they never do. */
+export const OAUTH_ACCESS_TOKEN_PREFIX = 'gbrain_at_';
+
 export function oauthPgArray(values: string[]): string {
   return `{${values.map(s => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(',')}}`;
 }
@@ -487,6 +490,9 @@ export class OAuthGrants {
    */
   private async issue(sql: SqlQuery, client: ClientRow, scopes: string[], resource: URL | undefined, refresh: boolean, grant: 'authorization_code' | 'refresh_token' | 'client_credentials', family?: string): Promise<OAuthTokens> {
     const clientId = client.client_id as string;
+    if (scopes.length === 0 && hasAnyWorkScope(parseScopeString(client.scope as string | undefined))) {
+      throw new InvalidScopeError('This client holds a work scope, so it can only be granted work scopes');
+    }
     const override = Number(client.token_ttl);
     const ttl = Math.min(Number.isFinite(override) && override > 0 ? override : this.options.tokenTtl, TOKEN_TTL_MAX_SECONDS);
     const now = Math.floor(this.now() / 1000);
@@ -499,7 +505,7 @@ export class OAuthGrants {
           VALUES (${hashToken(token)}, ${type}, ${clientId}, ${oauthPgArray(scopes)}, ${expiresAt}, ${resource?.toString() ?? null}, to_timestamp(${now}), ${grant})`
       : sql`INSERT INTO oauth_tokens (token_hash, token_type, client_id, scopes, expires_at, resource, created_at)
           VALUES (${hashToken(token)}, ${type}, ${clientId}, ${oauthPgArray(scopes)}, ${expiresAt}, ${resource?.toString() ?? null}, to_timestamp(${now}))`;
-    const access = generateToken('gbrain_at_');
+    const access = generateToken(OAUTH_ACCESS_TOKEN_PREFIX);
     await insert(access, 'access', now + ttl);
     const result: OAuthTokens = { access_token: access, token_type: 'bearer', expires_in: ttl, scope: scopes.join(' ') };
     if (refresh) {

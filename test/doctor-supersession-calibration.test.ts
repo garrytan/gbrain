@@ -43,7 +43,7 @@ describe('supersession_calibration', () => {
       expect(check).toMatchObject({ status: 'ok', severity: 'info', readiness_state: 'degraded', details: { key: 'openai:text-embedding-3-large@1536', threshold: null, source: 'uncalibrated' } });
       expect(check.message).toContain('openai:text-embedding-3-large@1536 has no calibrated fact supersession threshold');
       const fix = check.fix as Action;
-      expect(fix.consent).toEqual(['paid', 'egress']);
+      expect(fix.consent).toEqual(['paid']);
       expect(fix.user_message).toContain('about a cent');
       expect(fix.argv!.slice(2, 5)).toEqual(['calibrate', 'openai:text-embedding-3-large', '1536']);
       expect(fix.argv![1]).toMatch(/scripts\/eval-c2-candidate-fusion\.ts$/);

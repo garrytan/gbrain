@@ -482,13 +482,13 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       // Drop belief_events to simulate a pre-ledger (v248) archive that has derivation_inputs.
       await b.engine.executeRaw('DROP TABLE belief_events CASCADE');
       const reqId = randomUUID();
-      const nowIso = new Date().toISOString();
+      const archivedAt = new Date().toISOString(), purgedAt = new Date(Date.now() + 1_000).toISOString();
       const lines: PurgeMirrorLine[] = [
         { kind: 'intent', request: reqId, request_id: randomUUID(), source_id: b.sourceId, source_incarnation: inputRow!.incarnation, scope: 'page',
-          slug: inputSlug, purge_epoch: 1, content_hashes: [inputRow!.content_hash], facts: [], takes: [], lifetimes: [], recorded_at: nowIso },
-        { kind: 'committed', request: reqId, recorded_at: nowIso },
+          slug: inputSlug, purge_epoch: 1, content_hashes: [inputRow!.content_hash], facts: [], takes: [], lifetimes: [], recorded_at: purgedAt },
+        { kind: 'committed', request: reqId, recorded_at: purgedAt },
       ];
-      const replay = await replayPurges(b.engine, { lines, archivedAt: new Date(Date.now() - 60_000).toISOString(), apply: true });
+      const replay = await replayPurges(b.engine, { lines, archivedAt, apply: true });
       expect(replay.ledger).toBe('absent');
       expect(replay.replays.length).toBe(1);
       const [mark] = await b.engine.executeRaw<{ n: number }>(

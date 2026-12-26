@@ -14,16 +14,16 @@ import { HNSW_ORDERED_POOL_SETTINGS, INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTI
  */
 
 /**
- * Which statement a Postgres attempt runs and which settings it adds: `walk` runs `indexWalkSql`; `joined` (the
+ * Which statement a Postgres attempt runs and which settings it adds: `walk` runs `indexWalkSql` or `filteredWalkSql`; `joined` (the
  * joined statement's ANN attempt behind an index walk) adds HNSW_ORDERED_POOL_SETTINGS; `materialOff` adds
  * JOINED_STATEMENT_SETTINGS on those attempts and on the joined ANN attempts of a statement with
  * `dateFilterMaterialOff`. Scope scans and the exact fallback add neither.
  */
 export function vectorAttemptFlags(
-  shape: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'dateFilterMaterialOff'>,
-  { exact, indexWalk, scopeScan }: Pick<VectorPoolAttempt, 'exact' | 'indexWalk' | 'scopeScan'>,
+  shape: Pick<VectorSearchStatement, 'indexWalkSql' | 'filteredWalkSql' | 'scopeScanSql' | 'dateFilterMaterialOff'>,
+  { exact, indexWalk, filteredWalk, scopeScan }: Pick<VectorPoolAttempt, 'exact' | 'indexWalk' | 'filteredWalk' | 'scopeScan'>,
 ): { walk: boolean; joined: boolean; materialOff: boolean } {
-  const walk = !!indexWalk && !!shape.indexWalkSql;
+  const walk = (!!indexWalk && !!shape.indexWalkSql) || (!!filteredWalk && !!shape.filteredWalkSql);
   const joinedAnn = !walk && !(scopeScan && shape.scopeScanSql) && !exact;
   const joined = joinedAnn && !!shape.indexWalkSql;
   return { walk, joined, materialOff: joined || (joinedAnn && shape.dateFilterMaterialOff) };

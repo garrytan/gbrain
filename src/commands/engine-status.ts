@@ -27,6 +27,7 @@ import { OperationError } from '../core/ops/contract.ts';
 import type { RustAddonStatus } from '../core/rust-engine/addon-install.ts';
 
 import {
+  dotenvValuesForKey,
   envShadowDetected,
   getDbUrlSource,
   gbrainPath,
@@ -57,6 +58,7 @@ import {
   type PgAccessDiagnosis,
   type PgDbUrlSource,
 } from '../core/pg-access-classify.ts';
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 class UnknownFlagError extends Error {}
 
@@ -146,6 +148,7 @@ interface EngineStatusReport {
   env: {
     shadowed: boolean;
     gbrain_database_url: string | null; // redacted
+    gbrain_direct_database_url: string | null; // redacted
     database_url: string | null; // redacted
     note?: string;
   };
@@ -271,11 +274,28 @@ async function runProbe(
       const mgr = (engine as unknown as {
         connectionManager?: {
           describeMode?: () => unknown;
+          hasDirectDdlRoute?: () => boolean;
+          verifyDirectRoute?: () => Promise<void>;
           healthCheck?: () => Promise<{ read: number | null; direct: number | null }>;
         };
       }).connectionManager;
+      result.mode = mgr?.describeMode?.();
+      if (mgr?.hasDirectDdlRoute?.() && mgr.verifyDirectRoute) {
+        try {
+          await mgr.verifyDirectRoute();
+        } catch (err) {
+          if (err instanceof OperationError && err.code === 'direct_database_mismatch') {
+            return {
+              ok: false,
+              note: err.code,
+              latency_ms: Date.now() - started,
+              mode: result.mode,
+              refusal: { code: err.code, message: err.message },
+            };
+          }
+        }
+      }
       try {
-        result.mode = mgr?.describeMode?.();
         const health = await mgr?.healthCheck?.();
         if (health) result.pool_latency_ms = health;
       } catch { /* introspection is best-effort */ }
@@ -284,6 +304,13 @@ async function runProbe(
   } finally {
     try { await engine.disconnect(); } catch { /* probe cleanup is best-effort */ }
   }
+}
+
+/** A URL from a folder's .env, for display: scheme, host, port and database only, and nothing it can't tell apart from a password. */
+function shownEnvUrl(url: string): string {
+  if (!/^postgres(?:ql)?:\/\//i.test(url)) return '<redacted-url>';
+  const shown = redactDisplayDatabasePath(url);
+  return url.includes('@') ? shown.replace('://', '://***@') : shown;
 }
 
 export async function runEngineStatus(args: string[]): Promise<number> {
@@ -301,6 +328,8 @@ export async function runEngineStatus(args: string[]): Promise<number> {
 
   const brainId = resolveBrainId(opts.brain);
   const shadowed = envShadowDetected();
+  // gbrain does not load a folder's DATABASE_URL, so the one it set aside comes from the file.
+  const seenUrl = process.env.DATABASE_URL || (shadowed ? [...dotenvValuesForKey('DATABASE_URL')][0] : undefined);
 
   let report: EngineStatusReport;
 
@@ -317,7 +346,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
       database_url: mount?.database_url ? redactPgUrl(mount.database_url) : null,
       database_path: sanitizeDisplayDatabasePath(mount?.database_path),
       thin_client: false,
-      env: { shadowed: false, gbrain_database_url: null, database_url: null },
+      env: { shadowed: false, gbrain_database_url: null, gbrain_direct_database_url: null, database_url: null },
     };
     if (!mount) {
       report.config_diagnosis = {
@@ -348,6 +377,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
           engine: mount.engine,
           database_url: mount.database_url,
           database_path: mount.database_path,
+          mounted: true,
         }, mount.database_path ?? null, mount.database_url ?? null, 'config-file', brainId);
       }
     }
@@ -376,7 +406,8 @@ export async function runEngineStatus(args: string[]): Promise<number> {
       env: {
         shadowed,
         gbrain_database_url: process.env.GBRAIN_DATABASE_URL ? redactPgUrl(process.env.GBRAIN_DATABASE_URL) : null,
-        database_url: process.env.DATABASE_URL ? redactPgUrl(process.env.DATABASE_URL) : null,
+        gbrain_direct_database_url: process.env.GBRAIN_DIRECT_DATABASE_URL ? redactPgUrl(process.env.GBRAIN_DIRECT_DATABASE_URL) : null,
+        database_url: seenUrl ? shownEnvUrl(seenUrl) : null,
         note:
           process.env.GBRAIN_DATABASE_URL && process.env.DATABASE_URL
             ? 'both env URLs set — GBRAIN_DATABASE_URL wins'
@@ -432,7 +463,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         try {
           engCfg = toEngineConfig(cfg);
         } catch (err) {
-          report.probe = { ok: false, note: 'config_unreadable', refusal: { code: 'config_error', reason: 'config_unreadable', message: err instanceof Error ? err.message : String(err) } };
+          report.probe = { ok: false, note: 'config_unreadable', refusal: { code: 'config_error', reason: 'config_unreadable', message: redactedErrorMessage(err) } };
           engCfg = null as never;
         }
         if (engCfg) report.probe = await probeSafely(cfg.engine ?? 'postgres', engCfg, dataDir, url, source, brainId);
@@ -494,6 +525,12 @@ function printHuman(r: EngineStatusReport): void {
   lines.push(`Engine:  ${r.effective_engine ?? '(not configured)'}${r.config_file_engine && r.config_file_engine !== r.effective_engine ? ` (config file says ${r.config_file_engine} — an env URL is overriding it)` : ''}`);
   lines.push(`Source:  ${r.db_url_source ?? '(none)'}${r.thin_client ? ' [thin client]' : ''}`);
   if (r.database_url) lines.push(`URL:     ${r.database_url}`);
+  const probeMode = r.probe?.mode as { mode?: string; direct_host?: string } | undefined;
+  if (r.env.gbrain_direct_database_url) {
+    lines.push(`Direct:  ${r.env.gbrain_direct_database_url} (env: GBRAIN_DIRECT_DATABASE_URL${probeMode?.mode ? `, ${probeMode.mode}` : ''})`);
+  } else if (probeMode?.direct_host) {
+    lines.push(`Direct:  ${probeMode.direct_host} (${probeMode.mode ?? 'derived'})`);
+  }
   if (r.database_path) lines.push(`Path:    ${r.database_path}`);
   if (r.env.note) lines.push(`Env:     ${r.env.note}`);
   if (r.pooler) {

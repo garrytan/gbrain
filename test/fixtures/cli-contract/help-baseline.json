@@ -17,7 +17,6 @@
   "reindex-code:stub",
   "reindex-frontmatter:missing_yes",
   "reindex-frontmatter:stub",
-  "reindex-search-vector:missing_yes",
   "reindex-search-vector:stub",
   "repair-jsonb:stub",
   "report:stub",

@@ -37,6 +37,8 @@ export interface GenerationAdapter<C = unknown> {
   modelProduced: boolean;
   /** The result is a ranked cut: every item carries a distinct `order`, and a tie (or a missing rank) holds the result (`tie`). */
   strictOrder?: boolean;
+  /** It only ever changes its items in place and never retires one, so what a period can bring back is what it overwrote. */
+  replacesOnly?: boolean;
   /** A canonical fence kind (generations/fence.ts): it publishes through `publishFenceGeneration` and restores by transplanting the fence. */
   fence?: 'facts' | 'takes';
   /**
@@ -50,6 +52,11 @@ export interface GenerationAdapter<C = unknown> {
    * them where they are and never writes one; a managed plan keeps them without members and only retires (managed-retire.ts).
    */
   publishesInPlace?: boolean;
+  /**
+   * #13265: an operator release retires or overwrites only items that still say what the ledger recorded. Every other live
+   * item, one the ledger never recorded included, stays as it is and is named in the outcome. Page kinds a person may edit.
+   */
+  releaseKeepsEdited?: boolean;
   /** Page keys locked before the ledger row, in slug order with the input guard (D7). */
   lockKeys(key: GenerationKey, itemKeys: readonly string[]): Array<{ sourceId: string; slug: string }>;
   /** The input as stored now, or null when it is gone. `context` carries an input the database does not hold (a transcript). */
