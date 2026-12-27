@@ -6,6 +6,7 @@
 pub mod commands;
 pub mod facts;
 pub mod host;
+mod kept;
 mod memory;
 pub mod page;
 mod pages;

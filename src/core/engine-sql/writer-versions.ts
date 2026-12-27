@@ -18,7 +18,7 @@ export interface WriterVersionRow {
 
 type RawRow = Omit<WriterVersionRow, 'last_seen'> & { last_seen: unknown; requests?: unknown };
 
-/** A timestamp column as ISO text (a Date on Postgres and PGLite, ISO text on Rust); null stays null. */
+/** A timestamp column as ISO text; null stays null. */
 export function isoTime(value: unknown): string | null {
   return value === null || value === undefined ? null : new Date(value as string).toISOString();
 }
@@ -29,7 +29,7 @@ export function writerVersionRow(row: RawRow): WriterVersionRow {
 }
 
 /** `listWriterVersions`: the text persistence/writer-versions.ts `listWriterVersions` always sent. */
-// DISTINCT ON keeps the newest row per group by created_at or publication time; the final sort, over both arms, is last_seen, then the group keys by byte, so rows with one last_seen keep one order (the Rust store's newest_first).
+// DISTINCT ON keeps the newest row per group by created_at or publication time; the final sort, over both arms, is last_seen, then the group keys by byte, so rows with one last_seen keep one order.
 export const LIST_WRITER_VERSIONS_SQL = `SELECT * FROM (SELECT * FROM (
       SELECT DISTINCT ON (admitter_host_id,principal_kind,principal_id) 'admitter' AS role,admitter_host_id::text AS host_id,
         principal_kind||':'||principal_id AS principal,admitter_version AS version,created_at AS last_seen

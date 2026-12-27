@@ -4,8 +4,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: config reads/writes, brain stats/health counters and the
  *    ingest log return the same observable result on every engine arm
- *    (PGLite always; Postgres with DATABASE_URL; a Rust arm later through
- *    test/engine-parity/harness.ts).
+ *    (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine that drifts on config upsert/unset/prefix-listing
  *    (LIKE escaping), on counter arithmetic in getStats/getHealth, or on
  *    ingest-log scoping — the surfaces `gbrain stats`, `doctor` and every
@@ -165,7 +164,7 @@ describe('engine parity: stats + ingest log', () => {
       expect(stats.tag_count).toBe(2); // distinct tags
       expect(stats.timeline_entry_count).toBe(1);
       expect(stats.pages_by_type).toEqual({ person: 1, company: 1, note: 1 });
-      return { empty: comparableStats(empty, backend), stats: comparableStats(stats, backend) };
+      return { empty: comparableStats(empty), stats: comparableStats(stats) };
     },
   );
 
@@ -195,10 +194,10 @@ describe('engine parity: stats + ingest log', () => {
       expect(healthOther.page_count).toBe(2);
       const healthKeys = ['page_count', 'embed_coverage', 'missing_embeddings', 'orphan_pages', 'dead_links', 'entity_page_count'] as const;
       return {
-        whole: comparableStats(whole, backend),
-        def: comparableStats(def, backend),
-        other: comparableStats(other, backend),
-        both: comparableStats(both, backend),
+        whole: comparableStats(whole),
+        def: comparableStats(def),
+        other: comparableStats(other),
+        both: comparableStats(both),
         healthDefault: pick(healthDefault, healthKeys),
         healthOther: pick(healthOther, healthKeys),
       };

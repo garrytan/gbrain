@@ -71,8 +71,6 @@ describe("guard registration ⇒ execution coverage", () => {
   // (via a package.json script that invokes its file), or be explicitly
   // exempted HERE with the reason it runs elsewhere / deliberately not.
   const EXECUTION_EXEMPT: Record<string, string> = {
-    "check-master-preserved.ts":
-      "runs directly in fix-wave-gate.yml against committed PR history; not a worktree verify check",
     "check-bun-test-timeout.sh":
       "runs directly as a test.yml verify-job step (not via CHECKS — avoids a package.json edit)",
     "check-bash32.sh":
@@ -458,7 +456,7 @@ exit 0
     "windows-hide", "engine-sql-ratchet", "engine-raw-sql-ratchet", "engine-kind-branches", "core-world-reads",
     "retired-phrases", "behavior-since", "changelog-headings", "readme-append", "structural-manifest", "regen-all",
     // Mixed checks: their scripts decide per run (test/scripts/check-shown-mixed.test.ts).
-    "public-surface", "rust-engine-status", "agent-contract", "test-env-opt-ins", "install-ref", "skill-refs", "layering",
+    "public-surface", "agent-contract", "test-env-opt-ins", "install-ref", "skill-refs", "layering",
     "bootstrap-templates", "compile-autoload", "guard-self-test",
   ].map((n) => `check:${n}`);
 

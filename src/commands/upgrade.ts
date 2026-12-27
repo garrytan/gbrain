@@ -955,10 +955,11 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   (await import('../core/post-upgrade-notice.ts')).writePostUpgradeCliNotice(); // F7: safety notice ([AGENT] block for agents)
   const rustWarning = (await import('./rust-addon-upgrade.ts')).warnRustEngineRetiredAfterUpgrade(); // Rust brain or shadow on only
   if (rustWarning) report.warnings.push(rustWarning);
+  const brainCanOpen = loadConfig()?.engine !== 'rust';
   // Mechanical: run every outstanding migration. Idempotent; exits 0 quickly
   // when nothing is pending. Stays inside the same process so a long Phase F
   // (autopilot install) doesn't hit a subprocess boundary.
-  try {
+  if (brainCanOpen) try {
     const { applyMigrations } = await import('./apply-migrations.ts');
     const { exitCode, failure } = await applyMigrations(['--yes', '--non-interactive', ...(noAutopilotInstall ? ['--no-autopilot-install'] : [])]);
     report.apply_migrations = { exit_code: exitCode ?? 0 };
@@ -988,7 +989,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     const cfgSchema = lcSchema();
     if (cfgSchema && isThinSchema(cfgSchema)) {
       report.schema = 'skipped_thin_client';
-    } else if (cfgSchema) {
+    } else if (cfgSchema && brainCanOpen) {
       const engine = await createEngine(toCfgSchema(cfgSchema));
       (await import('../core/published-config.ts')).FILE_CONFIG_BY_ENGINE.set(engine, cfgSchema);
       try {

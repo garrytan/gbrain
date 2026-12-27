@@ -1,8 +1,7 @@
 /**
  * The retrieval reflex's page reads (context/retrieval-reflex.ts) and the proactive brief's entity-page read
  * (context/proactive-brief.ts `entityPages`), which both ran raw SQL through `engine.executeRaw`
- * (docs/designs/RUST_REFLEX_READS.md). One SQL implementation for both engines, so the callers name typed engine
- * members and a Rust brain can answer them. Each statement is the text its call site sent at efeb078093, with the
+ * (docs/designs/RUST_REFLEX_READS.md). Each statement is the text its call site sent at efeb078093, with the
  * same parameters in the same order; the privacy predicate renders inside the engine call, in the caller's async
  * context, as it did. The call sites keep their own fallbacks.
  */

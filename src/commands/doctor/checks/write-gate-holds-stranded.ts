@@ -21,8 +21,8 @@
  * checked before anything is read. The page lookup reaches `pages` by its primary key (a bound or candidate page) or by
  * its `(source_id, slug)` key for the slugs the hold's own slug leads to, resolved first.
  *
- * A refusal from an engine without raw SQL (`engine_capability_missing`, the optional Rust engine) is reported
- * as a named unknown. The scan itself does not catch anything; this entry classifies what the scan throws.
+ * A refusal from an engine without raw SQL is reported as a named unknown. The scan itself does not catch
+ * anything; this entry classifies what the scan throws.
  */
 import type { Check } from '../../doctor.ts';
 import { agentFix, checkError } from '../check-fix.ts';

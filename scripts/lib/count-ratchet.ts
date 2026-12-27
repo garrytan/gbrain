@@ -1,5 +1,5 @@
 /**
- * Shared runner for per-file count ratchets (D6 of docs/designs/RUST_ENGINE.md):
+ * Shared runner for per-file count ratchets (D6):
  * scripts/check-engine-raw-sql-ratchet.ts and scripts/check-engine-kind-branches.ts.
  *
  * A guard supplies a scanner that returns `path<TAB>metric -> count` for the

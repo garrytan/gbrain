@@ -7,17 +7,12 @@
  * depth-1 indexed reads. Deliberately NOT the recursive-CTE traversal
  * (traversePaths) — the card is a latency contract, not a graph walk.
  *
- * Resolution precedence (frozen): alias > exact slug > exact title >
- * slug-suffix. Exact-title collisions prefer entity-shaped pages over
- * transcript/note containers; otherwise ties break on GREATEST(updated_at,
- * last_retrieved_at) — "last_touched" is the card's OUTPUT name, not a
- * column. Multi-hit → best match wins, runners-up land in `suggestions`.
- * Miss → `found: false` + keyword near-misses with create_safety hints. A
- * missing name never throws; a pre-page_aliases brain still resolves via arm 2
- * (same posture as the shipped reflex). A lookup read that FAILS is never read
- * as a miss: it reports `entity_lookup_failed` (a DegradedStageEntry, the
- * shape search uses) beside whatever the remaining arms found, and the Rust
- * engine's typed capability refusal passes through untouched.
+ * Resolution precedence (frozen): alias > exact slug > exact title > slug-suffix. Exact-title
+ * collisions prefer entity-shaped pages over transcript/note containers; otherwise ties break on
+ * GREATEST(updated_at, last_retrieved_at) — "last_touched" is the card's OUTPUT name, not a
+ * column. Multi-hit → best match wins, runners-up land in `suggestions`. Miss → `found: false` +
+ * keyword near-misses with create_safety hints. A missing name never throws; a pre-page_aliases
+ * brain still resolves via arm 2 (same posture as the shipped reflex).
  *
  * Privacy: `summary` runs through safeSynopsis (the get_page fence boundary);
  * facts respect visibility for remote callers (world-only).

@@ -1,8 +1,7 @@
 /**
  * Terminal-failure classification constants (#6650), in a leaf module with no runtime imports.
  *
- * `terminal-classify.ts` re-exports them. The Rust store member (`src/core/rust-engine/store-members/doctor-terminal.ts`)
- * imports them from here, so the engine's import closure does not pull in the persistence and sync modules.
+ * `terminal-classify.ts` re-exports them.
  */
 import type { TerminalCategory } from './terminal-classify.ts';
 

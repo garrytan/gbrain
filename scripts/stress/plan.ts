@@ -261,7 +261,7 @@ export function replacementsFor(root: string, changedTests: string[], helpers: H
   const setup = (file: string) => profileFor(file, { armed: armMode(root, file).armed, postgres: true });
   const out = new Map<string, string[]>();
   for (const h of helpers) {
-    const spares = h.spares.filter(f => !stressed.has(f) && !stressNeedsAddon(f) && !setup(f).prereq && fits(f));
+    const spares = h.spares.filter(f => !stressed.has(f) && !setup(f).prereq && fits(f));
     h.sample.forEach((file, i) => {
       if (required.has(file) || out.has(file)) return;
       const same = spares.filter(f => setup(f).env === setup(file).env);
@@ -270,29 +270,6 @@ export function replacementsFor(root: string, changedTests: string[], helpers: H
   }
   return out;
 }
-
-/** Files whose stress coverage requires the compiled addon, not an incidental shard neighbour. */
-export function stressNeedsAddon(file: string): boolean {
-  return /^test\/e2e\/shadow-write-compare(?:-[\w-]+)?\.test\.ts$/.test(file) || new Set([
-    'test/backup-rust-restore-format7-seed.test.ts', 'test/e2e/shadow-en-us-purge-readiness.test.ts',
-    'test/e2e/shadow-owner-only-marks-lock.test.ts', 'test/e2e/shadow-seed-state.test.ts',
-    'test/engine-parity/part7-seeded-embedding-withdrawal.test.ts',
-    'test/rust-engine-shadow-reseed-refusal.test.ts', 'test/rust-engine-store.test.ts',
-    'test/shadow-seed-command.test.ts', 'test/shadow-seed-pieces.test.ts', 'test/shadow-seed-state.test.ts',
-    'test/shadow-seed.test.ts', 'test/shadow-store-admission-format7.test.ts',
-    'test/shadow-store-admission.test.ts', 'test/shadow-write-compare.test.ts',
-  ]).has(file);
-}
-
-/** CI run 48275478930 addon-enabled maxima, rounded up; stale no-addon cache values must not win. */
-const ADDON_ITERATION_FLOORS: Record<string, number> = {
-  'test/shadow-seed-pieces.test.ts': 111_000,
-  'test/shadow-seed.test.ts': 53_000,
-  'test/shadow-seed-command.test.ts': 32_000,
-  'test/e2e/shadow-owner-only-marks-lock.test.ts': 47_000,
-  'test/shadow-write-compare.test.ts': 96_000,
-  'test/shadow-seed-state.test.ts': 10_000,
-};
 
 export interface WorkItem { file: string; first: number; count: number; estimateMs: number; spares?: string[] }
 export interface Shard { index: number; items: WorkItem[]; estimateMs: number }
@@ -311,17 +288,12 @@ export interface PlanShardsOptions {
  * runners queue. `f.runs` overrides `iterations` for one file.
  */
 export function planShards(
-  files: Array<{ file: string; perIterationMs: number; setupMs?: number; addon?: boolean; maxIterations?: number; runs?: number }>,
+  files: Array<{ file: string; perIterationMs: number; setupMs?: number; maxIterations?: number; runs?: number }>,
   iterations: number,
   budgetMs: number,
   firstIteration = 1,
   opts?: PlanShardsOptions,
 ): Shard[] {
-  // Different addon availability means different coverage and timings. Never mix the two profiles.
-  if (files.some(f => f.addon) && files.some(f => !f.addon)) {
-    return [false, true].flatMap(addon => planShards(files.filter(f => !!f.addon === addon), iterations, budgetMs, firstIteration, opts))
-      .map((shard, index) => ({ ...shard, index: index + 1 }));
-  }
   const chunkCap = typeof opts?.maxIterationsPerChunk === 'number' && Number.isFinite(opts.maxIterationsPerChunk) && opts.maxIterationsPerChunk >= 1
     ? Math.floor(opts.maxIterationsPerChunk)
     : undefined;
@@ -424,12 +396,6 @@ export function mineStressIterations(logs: string[]): Map<string, number> {
  * weight, else the lane's `unmeasured` quantile (p75 unless the caller asks for a more conservative one).
  */
 export function iterationEstimateMs(file: string, profile: ProfileName, w: Weights, unmeasured = 0.75): number {
-  if (stressNeedsAddon(file)) {
-    // Split E2E suites retain the 180-second file bound. Reserve that bound until measured separately.
-    const floor = ADDON_ITERATION_FLOORS[file] ?? (file.startsWith('test/e2e/shadow-write-compare') ? 180_000 : 0);
-    const cached = w.stress?.get(file) ?? (profile === 'e2e' ? w.e2e.get(file) : w.unit.get(file)) ?? 30_000;
-    return Math.max(floor, cached);
-  }
   const stressed = w.stress?.get(file);
   if (stressed !== undefined) return stressed;
   switch (profile) {

@@ -180,7 +180,8 @@ fn whoever_loses_a_source_while_she_saves_changes_nothing_private_in_it() {
         ),
         (
             "put_page",
-            |_| json!({ "slug": "p", "content": "x\n", "force": true }),
+            // From its owner, this takes the hidden row away.
+            |_| json!({ "slug": "p", "content": page(OPEN), "force": true }),
         ),
         (
             "put_page",

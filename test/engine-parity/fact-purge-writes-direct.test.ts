@@ -4,15 +4,10 @@
  * These cases use typed engine members only and local throwaway brains.
  */
 import { expect } from 'bun:test';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { AUDIT_ROW_SOURCES } from '../../src/core/facts/audit-sources.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
-async function refusal(run: () => Promise<unknown>): Promise<never> {
-  try { await run(); } catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
-  throw new Error('expected engine_capability_missing');
-}
 parityTest('purge writes remove populated rows and retain other sources', {
   methods: ['planFactPurgeIds', 'lockPurgeSource', 'deletePurgedTakes', 'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'deletePurgedFacts', 'deletePurgedChunks'],
 }, async (engine, backend) => {
@@ -32,17 +27,13 @@ parityTest('purge writes remove populated rows and retain other sources', {
   await engine.addTakesBatch([{ page_id: Number(page.id), row_num: 1, claim, kind: 'belief', holder: 'world' }, { page_id: Number(otherPage.id), row_num: 1, claim, kind: 'belief', holder: 'world' }]);
   const targetTake = (await engine.listTakes({ page_id: Number(page.id) }))[0]!;
   const otherTake = (await engine.listTakes({ page_id: Number(otherPage.id) }))[0]!;
-  const proposals = backend === 'rust'
-    ? (engine as RustEngine).openStore('deletePurgeTrustProposals').brain
-    : engine;
+  const proposals = engine;
   await proposals.insertTrustProposal({ action: 'confirm', sourceId: 'default', target: { table: 'facts', id: Number(target.id) }, related: { table: 'takes', id: targetTake.id }, before: {}, proposer: 'fixture' });
   await proposals.insertTrustProposal({ action: 'confirm', sourceId: other, target: { table: 'facts', id: Number(crossSource.id) }, related: { table: 'takes', id: otherTake.id }, before: {}, proposer: 'fixture' });
   await engine.upsertOpenLoop({ sourceId: 'default', dedupKey: 'purge-target', loopType: 'decision_pending', summary: 'target', evidence: [], detector: 'manual', factId: Number(target.id), openedAt: '2026-01-01T00:00:00.000Z', lastActivityAt: '2026-01-01T00:00:00.000Z' });
   await engine.upsertOpenLoop({ sourceId: other, dedupKey: 'purge-other', loopType: 'decision_pending', summary: 'other', evidence: [], detector: 'manual', factId: Number(crossSource.id), openedAt: '2026-01-02T00:00:00.000Z', lastActivityAt: '2026-01-02T00:00:00.000Z' });
   await engine.upsertChunks('notes/purge', [{ chunk_index: 0, chunk_text: claim, chunk_source: 'compiled_truth' }]);
-  const gated = backend === 'rust'
-    ? (engine as RustEngine).openStore('deletePurgeWriteGateHolds').brain
-    : engine as unknown as { upsertWriteGateHold: (input: Record<string, unknown>) => Promise<number>; upsertWriteGateReceipt: (input: Record<string, unknown>) => Promise<number> };
+  const gated = engine as unknown as { upsertWriteGateHold: (input: Record<string, unknown>) => Promise<number>; upsertWriteGateReceipt: (input: Record<string, unknown>) => Promise<number> };
   const hold = await gated.upsertWriteGateHold({ kind: 'fact', source_id: 'default', slug: 'notes/purge', fingerprint: 'fixture-hold', detector_version: 1, tier: 'unknown', reason_families: [], reasons: [], detector_error: false, payload: { fact: claim }, write_origin: null, request_id: null });
   await gated.upsertWriteGateHold({ kind: 'fact', source_id: other, slug: 'notes/purge', fingerprint: 'fixture-other-hold', detector_version: 1, tier: 'unknown', reason_families: [], reasons: [], detector_error: false, payload: { fact: claim }, write_origin: null, request_id: null });
   for (const [table, id, source, content] of [['facts', String(target.id), 'default', 'fact'], ['takes', String(targetTake.id), 'default', 'take'], ['write_gate_holds', String(hold), 'default', 'hold'], ['facts', String(crossSource.id), other, 'other']] as const) await gated.upsertWriteGateReceipt({ target_table: table, target_id: id, source_id: source, content_hash: content, tier: 'unknown', detector_version: 1, verdict: 'flag', reason_families: [], reasons: [], detector_error: false, request_id: null });
@@ -64,8 +55,7 @@ parityTest('purge writes remove populated rows and retain other sources', {
 });
 parityTest('core edit notice cleanup has no Rust store representation', {
   methods: ['blankPurgeCoreEditNotices'],
-}, async (engine, backend) => {
-  if (backend === 'rust') return refusal(() => engine.blankPurgeCoreEditNotices('default', 'fixture'));
+}, async (engine) => {
   expect(await engine.blankPurgeCoreEditNotices('default', 'fixture')).toBe(0);
   return 0;
 });

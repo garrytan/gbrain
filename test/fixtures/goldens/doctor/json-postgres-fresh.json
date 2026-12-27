@@ -539,16 +539,6 @@
         {
           "category": "ops",
           "elapsed_ms": "<volatile>",
-          "message": "Not applicable: Rust engine shadow mode is off for this brain.",
-          "name": "rust_engine_addon",
-          "priority": "hygiene",
-          "readiness_state": "not_applicable",
-          "severity": "info",
-          "status": "ok"
-        },
-        {
-          "category": "ops",
-          "elapsed_ms": "<volatile>",
           "message": "Connected, 0 pages",
           "name": "connection",
           "priority": "p0",
@@ -1413,6 +1403,14 @@
           "message": "Every owner-only delete trigger exists, so rows derived from a removed owner-only source stay owner-only",
           "name": "owner_only_marks_triggers",
           "priority": "p0",
+          "status": "ok"
+        },
+        {
+          "category": "ops",
+          "elapsed_ms": "<volatile>",
+          "message": "Nothing left of shadow mode here",
+          "name": "shadow_leftovers",
+          "priority": "hygiene",
           "status": "ok"
         },
         {

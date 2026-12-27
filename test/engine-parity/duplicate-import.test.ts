@@ -4,7 +4,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: for a directory a brain already imported, `findPriorDirectoryImport` names the same prior source, count and
  *    sample slugs, and `duplicateImportRefusal` the same refusal text, on every engine arm (PGLite always; Postgres with
- *    DATABASE_URL; Rust with GBRAIN_TEST_RUST_ARM=1). A folder never imported matches nothing. The post-sync overlap advisory
+ *    DATABASE_URL). A folder never imported matches nothing. The post-sync overlap advisory
  *    (`findDuplicateSourceOverlap`) and the first-sync notice (`maybeDuplicateImportNotice`) print the same warning lines,
  *    including the legacy-default `content_hash` fallback (an unsynced `default` source holding pages with no origin).
  *  - Regression: a Rust brain refused these reads with `engine_capability_missing` (raw_sql), because they ran through

@@ -108,7 +108,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain edit` | `--edits`, `--expected-revision`, `--reason`, `--refuse-lowering`, `--request-id`, `--section`, `--slug`, `--source-id`, `--wait-ms`, `--within` | Small changes: prefer this over put_page. |
 | `gbrain embed` | — | Generate/refresh embeddings |
 | `gbrain embeddings` | — | Subcommands: enable, prewarm. |
-| `gbrain engine` | — | Subcommands: status, swap. |
+| `gbrain engine` | — | Subcommands: status — Which engine + URL source, engine-free |
 | `gbrain entity` | `--include-meta`, `--name`, `--names`, `--prefer-source-id`, `--source-id`, `--variants` | Entity card, zero LLM. |
 | `gbrain entity-identity-link` | `--canonical`, `--confidence`, `--entity-id`, `--slug`, `--source-id` | Link a page into a cross-source entity identity group (v1 manual-only; no auto-matching). |
 | `gbrain entity-identity-list` | `--entity-id`, `--slug` | List cross-source entity identity groups and their member pages. |

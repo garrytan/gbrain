@@ -5,22 +5,18 @@
  *
  * 1. Protects: the ranking (recent meetings, conversations, email and chronicle
  *    events that link to or mention the page, open loops, one hop from the
- *    owner's page, divided by fullness), who counts as the owner, and the Rust
- *    store's refusal.
+ *    owner's page, divided by fullness) and who counts as the owner.
  * 2. Fails when: a page with many old links outranks a page the owner met this
- *    week, an owner conflict or a missing owner page still names an owner, or
- *    the Rust store answers owner-contact with another order.
+ *    week, an owner conflict or a missing owner page still names an owner.
  * 3. Existing coverage: test/salience-enrich-parity.test.ts pins the other
  *    three orders.
- * 4. Real seams: the engines' listEnrichCandidates and the Rust store member.
+ * 4. Real seams: the engines' listEnrichCandidates.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { EnrichCandidatesOpts } from '../src/core/types.ts';
 import { resolveOwnerContactAnchor } from '../src/core/enrich/owner-contact.ts';
-import { listEnrichCandidates as rustListEnrichCandidates } from '../src/core/rust-engine/store-members/stats.ts';
-import type { StoreBrain } from '../src/core/rust-engine/store.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
@@ -139,14 +135,3 @@ for (const kind of testBackends()) {
   });
 }
 
-describe('Rust engine store', () => {
-  test('refuses owner-contact with engine_capability_missing and never asks the store', async () => {
-    let asked = false;
-    const brain = { listEnrichCandidates: async () => { asked = true; return []; } } as unknown as StoreBrain;
-    const err = await rustListEnrichCandidates(brain, { types: ['person'], thinThreshold: 500, order: 'owner-contact', limit: 5, ownerSlug: 'memory/owner', ownerSourceId: 'default' })
-      .then(() => null, (e: unknown) => e as { code?: string; message?: string });
-    expect(err?.code).toBe('engine_capability_missing');
-    expect(err?.message).toContain('owner-contact');
-    expect(asked).toBe(false);
-  });
-});

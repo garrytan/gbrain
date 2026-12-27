@@ -17,7 +17,7 @@ export interface SegmentedRechunkPageRow {
   corpus_generation: string | null; knowledge_revision: string; sealed: boolean; updated_us: string; deleted_at: string | null;
   content_hash: string; body_bytes: number | string; truth_bytes: number | string; body_lines: number | string; segment_count: number;
   segmenter_version: number; truth_lead: string | null; timeline_lead: string | null;
-  /** GST-4056: the author the page's text is attributed to, while it is still the text that author wrote (absent from the Rust store, which keeps no authorship). */
+  /** GST-4056: the author the page's text is attributed to, while it is still the text that author wrote. */
   content_author?: string | null;
 }
 

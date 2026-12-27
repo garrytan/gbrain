@@ -377,6 +377,10 @@ Older gbrain releases load the same pack, but they rank amends edges like any
 typed link and hide future-dated ones, so set the pack's `gbrain_min_version` to
 the release that adds this policy (the example does).
 
+Every rebuild reads the dates again from the whole page, frontmatter included, and finds a renamed page under the slug
+the text still has for it. If people came back to a company they left after an older release rebuilt links, run
+`gbrain extract links --source db` once: the dates return.
+
 ## Turning it off
 
 - `gbrain config set graph.edge_validity off`: graph reads return every edge, as

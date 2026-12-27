@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -6,17 +6,7 @@ import { MinionQueue } from '../src/core/minions/queue.ts';
 import { queueFamilyStats } from '../src/core/minions/queue-families.ts';
 import { releaseWatchdogClaim } from '../src/core/minions/watchdog-attribution.ts';
 import { partitionCompletedSynthesis, recentSynthesisCompletions } from '../src/core/cycle/synthesize-completion.ts';
-import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
-import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
-
-const productRequested = process.env.PART5_REFUSAL_JOBS_PRODUCT === '1';
-if (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' && !productRequested) {
-  throw new Error('Required jobs lane needs PART5_REFUSAL_JOBS_PRODUCT=1; refusing to skip');
-}
-const postgresUrl = productRequested ? requirePostgresTestDatabase() : null;
-if (productRequested && !rustArmRequested()) {
-  throw new Error('PART5_REFUSAL_JOBS_PRODUCT=1 requires GBRAIN_TEST_RUST_ARM=1; requested product arms never skip');
-}
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
 type Call = {
   name: string;
@@ -124,87 +114,27 @@ async function assertRepresentativeSqlWrites(engine: BrainEngine): Promise<void>
   expect((await queue.getJob(timeout.id))?.status).toBe('dead');
 }
 
-async function assertRustWritesRefuseBeforeWork(rust: RustBrainDir): Promise<void> {
-  const brain = (rust.engine as unknown as { openStore(member: string): { brain: {
-    admitJob(spec: object): Promise<{ row: { id: number } }>;
-    getJob(id: number): Promise<{ status: string } | null>;
-    listJobAttachmentNames(id: number): Promise<string[] | null>;
-  } } }).openStore('listJobAttachmentNames').brain;
-  const insert = (name: string) => brain.admitJob({ maxSpawnDepth: 5, insert: {
-    name, queue: 'default', status: 'waiting', priority: 0, data: {}, max_attempts: 3,
-    backoff_type: 'fixed', backoff_delay: 1000, backoff_jitter: 0, on_child_fail: 'fail_parent',
-    remove_on_complete: false, remove_on_fail: false, submission_authority: { version: 1, kind: 'application' },
-  } });
-  const [attachment, deferred, parent, child] = await Promise.all([
-    insert('part5-rust-attachment'), insert('part5-rust-defer'), insert('part5-rust-parent'), insert('part5-rust-child'),
-  ]);
-  const attachmentId = Number(attachment.row.id);
-  const deferredId = Number(deferred.row.id);
-  const parentId = Number(parent.row.id);
-  const childId = Number(child.row.id);
-  const queue = new MinionQueue(rust.engine);
-  await expect(queue.addAttachment(attachmentId, { filename: 'proof.txt', content_type: 'text/plain', content_base64: 'cHJvb2Y=' })).rejects.toMatchObject({ code: 'engine_capability_missing', reason: 'raw_sql', detail: 'member=listJobAttachmentNames capability=raw_sql outcome=none written=nothing' });
-  await expect(queue.deferJob(deferredId, 'missing', 'deferred', 1)).rejects.toMatchObject({ detail: 'member=delayActiveJob capability=raw_sql outcome=none written=nothing' });
-  await expect(queue.failParent(parentId, childId, 'failed')).rejects.toMatchObject({ detail: 'member=failParentJob capability=raw_sql outcome=none written=nothing' });
-  await expect(queue.handleTimeouts()).rejects.toMatchObject({ detail: 'member=killTimedOutJobs capability=raw_sql outcome=none written=nothing' });
-  expect(await brain.listJobAttachmentNames(attachmentId)).toEqual([]);
-  await expect(brain.getJob(deferredId)).resolves.toMatchObject({ status: 'waiting' });
-  await expect(brain.getJob(parentId)).resolves.toMatchObject({ status: 'waiting' });
-}
-
-describe('Part 5 historical jobs product boundaries', () => {
-  let pglite: PGLiteEngine;
-  let postgres: PostgresEngine;
-  let rust: RustBrainDir;
+for (const backend of testBackends()) describe(`Part 5 historical jobs product boundaries (${backend})`, () => {
+  let engine: BrainEngine;
 
   beforeAll(async () => {
-    pglite = new PGLiteEngine();
-    await pglite.connect({});
-    await pglite.initSchema();
-    if (productRequested) {
-      postgres = new PostgresEngine();
-      await postgres.connect({ database_url: postgresUrl! });
-      await postgres.initSchema();
-    }
-    await resetQueueTables(pglite);
-    if (postgres) await resetQueueTables(postgres);
-    if (productRequested) rust = await openRustBrain();
+    engine = backend === 'pglite' ? new PGLiteEngine() : new PostgresEngine();
+    await engine.connect(backend === 'pglite' ? {} : { database_url: requirePostgresTestDatabase() });
+    await engine.initSchema();
   }, 120_000);
 
-  afterAll(async () => {
-    await pglite?.disconnect();
-    await postgres?.disconnect();
-    await rust?.engine.disconnect();
-    if (rust) removeBrainDir(rust.dir);
-  });
+  beforeEach(() => resetQueueTables(engine));
+
+  afterAll(async () => { await engine?.disconnect(); });
 
   for (const call of calls) {
-    test(`${call.name}: SQL returns its explicit empty-fixture master result and Rust names its refusal`, async () => {
-      await resetQueueTables(pglite);
-      if (postgres) await resetQueueTables(postgres);
-      if (call.name === 'listJobAttachmentNames') {
-        await expect(call.invoke(pglite)).rejects.toThrow('job 999999 not found');
-        if (postgres) await expect(call.invoke(postgres)).rejects.toThrow('job 999999 not found');
-      } else {
-        assertEmptyMasterResult(call.name, await call.invoke(pglite));
-        if (postgres) assertEmptyMasterResult(call.name, await call.invoke(postgres));
-      }
-      if (rust) await expect(call.invoke(rust.engine)).rejects.toMatchObject({
-        code: 'engine_capability_missing', reason: 'raw_sql',
-        detail: `member=${call.name} capability=raw_sql outcome=none written=nothing`,
-      });
+    test(`${call.name}: SQL returns its explicit empty-fixture master result`, async () => {
+      if (call.name === 'listJobAttachmentNames') await expect(call.invoke(engine)).rejects.toThrow('job 999999 not found');
+      else assertEmptyMasterResult(call.name, await call.invoke(engine));
     }, 60_000);
   }
 
-  for (const backend of (productRequested ? ['pglite', 'postgres'] : ['pglite']) as Array<'pglite' | 'postgres'>) {
-    test(`populated ${backend} attachment, queue, parent, and timeout mutations retain SQL behavior`, async () => {
-      const engine = backend === 'pglite' ? pglite : postgres;
-      await resetQueueTables(engine);
-      await assertRepresentativeSqlWrites(engine);
-    }, 60_000);
-  }
-
-  if (productRequested) test('populated Rust jobs refuse representative mutations before any write', async () => {
-    await assertRustWritesRefuseBeforeWork(rust);
+  test('populated attachment, queue, parent, and timeout mutations retain SQL behavior', async () => {
+    await assertRepresentativeSqlWrites(engine);
   }, 60_000);
 });

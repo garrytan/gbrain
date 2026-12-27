@@ -2,8 +2,7 @@
  * The single-source sync routing read src/core/sync-dispatch-read.ts ran through `executeRaw`: the source row, its
  * claim and company-brain receipt, and the brain's persistence mode, in one round trip. The statement text is the
  * caller's, with the managed-mode scalar fragment (engine-sql/persistence-state.ts) written through, so PGLite and Postgres answer
- * exactly as before. The Rust engine builds the same row from its source members
- * (src/core/rust-engine/store-members/cli-reads-import.ts).
+ * exactly as before.
  */
 import { SYNC_DISPATCH_SQL as PERSISTENCE_SYNC_DISPATCH_SQL } from './persistence-state.ts';
 

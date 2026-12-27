@@ -7,7 +7,7 @@
  *    the pages and facts that are only in the database.
  * 2. Fails when: a file or a row is missing after the restore, or a file is left out without being named.
  * 3. Real seams: the CLI in child processes on a new brain and on one the previous release made, a real archive, and the
- *    original home is gone before the restore. The Rust arm needs the addon.
+ *    original home is gone before the restore.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -18,15 +18,12 @@ import { checkedRelativePath, writeInstallReceipt } from '../src/core/agent-inst
 import { extractFromBackup, readBackupManifest, writeBackupArchive } from '../src/core/backup/archive.ts';
 import { leaveOutActingFiles } from '../src/core/backup/restored-files.ts';
 import { collectOutsideFiles, giveBackNames, publishWithOutside, type BackupSize, type SkippedSources } from '../src/core/backup/source-files.ts';
-import { createBackup, restoreBackup } from '../src/core/backup/rust-snapshot.ts';
+import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import { PHYSICAL_ROOT_MARKER } from '../src/core/persistence/root-metadata.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
-import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { runCli, type CliResult } from './helpers/cli-spawn.ts';
 import { PROVIDER_ENV_KEYS } from './helpers/provider-env.ts';
 import { previousReleaseBrain } from './helpers/upgrade-from-previous-release.ts';
-import { makeHome, seedBrain } from './helpers/rust-backup-fixture.ts';
 
 let temporary: string;
 beforeAll(() => { temporary = mkdtempSync(join(tmpdir(), 'gbrain-source-files-')); });
@@ -388,22 +385,22 @@ describe('backup after backup on PGLite', () => {
     put(at('folder'), { 'a.md': 'a', 'picture.bin': 'p', ...(process.platform === 'win32' ? {} : { 'What now?.md': 'odd' }) });
     const files = tree(at('folder'));
     await brain(first, at('folder'), installed);
-    await createBackup({ output: `${first}.bak`, root: first });
-    await restoreBackup({ archive: `${first}.bak`, into: second });
+    await createPgliteBackup({ output: `${first}.bak`, root: first });
+    await restorePgliteBackup({ archive: `${first}.bak`, into: second });
     // Not connected yet.
-    await createBackup({ output: `${second}.bak`, root: second });
+    await createPgliteBackup({ output: `${second}.bak`, root: second });
     expect(archived(`${second}.bak`)).toEqual(archived(`${first}.bak`));
     // Connected to the restored folder, then restored again.
     await withEngine(second, engine => engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'notes'`, [join(second, 'restored-sources', 'notes')]));
-    await createBackup({ output: `${second}-connected.bak`, root: second });
-    await restoreBackup({ archive: `${second}-connected.bak`, into: third });
+    await createPgliteBackup({ output: `${second}-connected.bak`, root: second });
+    await restorePgliteBackup({ archive: `${second}-connected.bak`, into: third });
     expect(tree(join(third, 'restored-sources-2', 'notes'))).toEqual(files);
-    const last = await createBackup({ output: `${third}.bak`, root: third });
+    const last = await createPgliteBackup({ output: `${third}.bak`, root: third });
     expect(archived(`${third}.bak`)).toHaveLength(Object.keys(files).length);
     expect((last.manifest.sources as Array<Record<string, unknown>>).find(s => s.id === 'notes')!.archived_files).toBe('restored-sources/notes');
     // The folder can go once its files are elsewhere.
     rmSync(join(third, 'restored-sources-2'), { recursive: true });
-    const gone = await createBackup({ output: `${third}-gone.bak`, root: third });
+    const gone = await createPgliteBackup({ output: `${third}-gone.bak`, root: third });
     expect((gone.manifest.omitted as string[]).join()).toContain('External source notes: ');
   }, 180_000);
 });
@@ -463,33 +460,10 @@ test.skipIf(process.platform === 'win32')('a source file with a very long path d
     await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('notes', 'notes', $1, '{}')`, [folder]);
   });
   writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(root, '.gbrain', 'brain.pglite'), embedding_disabled: true }));
-  await createBackup({ output: `${root}.bak`, root });
+  await createPgliteBackup({ output: `${root}.bak`, root });
   const into = join(temporary, `long-restored-${'r'.repeat(100)}`);
-  await restoreBackup({ archive: `${root}.bak`, into });
+  await restorePgliteBackup({ archive: `${root}.bak`, into });
   expect(readFileSync(join(into, 'restored-sources', 'notes', 'a.md'), 'utf8')).toBe('a');
   const kept = [join(into, 'restored-names'), join(into, 'restored-sources')].filter(existsSync).flatMap(at => Object.values(tree(at)));
   expect(kept.sort()).toEqual(Object.values(tree(folder)).sort());
 }, 180_000);
-
-const TARGET = detectAddonTarget();
-const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
-const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
-
-test.skipIf(!HAVE_ADDON)('a Rust brain brings the files back too', async () => {
-  const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
-  const root = join(temporary, 'rust-home'), vault = join(temporary, 'rust-vault'), into = join(temporary, 'rust-restored');
-  makeHome(root);
-  put(vault, { 'a.md': '# On disk only\n', 'What now?.md': '# Odd name\n' });
-  await seedBrain(addon, root, brain => brain.upsertSource({ id: 'vault', name: 'vault', local_path: vault, config: {} }));
-  await createBackup({ output: `${root}.gbrain-backup`, root, addon });
-  rmSync(root, { recursive: true });
-  const files = tree(vault);
-  rmSync(vault, { recursive: true });
-  const result = await restoreBackup({ archive: `${root}.gbrain-backup`, into, mode: 'new_brain', addon });
-  expect(tree(join(into, 'restored-sources', 'vault'))).toEqual(files);
-  expect(result.reconnect_required.join('\n')).toContain('Source vault: its files from the backup are in ');
-  expect(result.reconnect_required.join('\n')).toContain('External source ext: /somewhere/else (its files are not in this backup');
-  const again = await createBackup({ output: `${into}.gbrain-backup`, root: into, addon });
-  expect(again.manifest.entries.filter(e => e.path.startsWith('files/restored'))).toHaveLength(2);
-});

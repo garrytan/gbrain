@@ -1,15 +1,12 @@
 /**
- * The statements `gbrain trust scan` (eligibility/scan.ts) ran through `executeRaw`: SQL once for both engines, so a
- * store that is not SQL serves the same members (rust/docs/store/trust.md, "Trust scan state").
+ * The statements `gbrain trust scan` (eligibility/scan.ts) ran through `executeRaw`:
  *
  * - `readTrustScanCursor` / `writeTrustScanCursor`: the scan's resumable cursor, the `op_checkpoints` row
  *   (`trust_scan`, `v1`). The texts are the ones scan.ts ran. They are not lane 9's `readOpCheckpointKeys` /
- *   `writeOpCheckpointKeys` (engine-sql/write-misc.ts, op-checkpoint.ts): those read the child paths too, return
- *   strings, and stamp `updated_at` in the insert. A Rust brain keeps the row under the same store key as those
- *   members (rust/crates/gbrain-store/src/persistence/trust_scan_cursor.rs).
- * - `listClaimPendingSourceIds`: the claimed sources whose lift has not finished (trust/claim-state.ts), which the
- *   scan refuses to run past. Ordered by `s.id COLLATE "C"` (bytes): scan.ts ran a bare `ORDER BY s.id`,
- *   which a database with a linguistic collation (en_US) ordered past hyphens, unlike PGLite and the Rust store.
+ *   `writeOpCheckpointKeys` (engine-sql/write-misc.ts, op-checkpoint.ts): those read the child paths too,
+ *   return strings, and stamp `updated_at` in the insert.
+ * - `listClaimPendingSourceIds`: the claimed sources whose lift has not finished (trust/claim-state.ts), which
+ *   the scan refuses to run past.
  * - `readTrustScanCeilings`: each scanned table's max id, the ceiling a first run records when the write gate has no
  *   baseline for the current detector.
  *

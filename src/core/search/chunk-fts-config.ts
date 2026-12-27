@@ -7,7 +7,7 @@
  * `src/core/postgres-engine/chunk-fts-readiness.ts` so this module stays
  * pure (zero raw SQL, zero module-level caches).
  */
-import type { EngineKind } from '../sql-engine-kind.ts';
+import type { BrainEngine } from '../engine.ts';
 import { KEYWORD_RANK_CANDIDATES } from './keyword-chunk-match.ts';
 
 /** Binary operator routing kill switch: `on` (default) or `off` (<1 ms routing reversal). */
@@ -55,12 +55,11 @@ export const CHUNK_FTS_NON_MODE_CONFIG_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /** Exhaustive engine-kind guard: returns true only for Postgres engines. */
-export function isPostgresChunkFtsEngine(engine: { kind: EngineKind }): boolean {
+export function isPostgresChunkFtsEngine(engine: Pick<BrainEngine, 'kind'>): boolean {
   switch (engine.kind) {
     case 'postgres':
       return true;
     case 'pglite':
-    case 'rust':
       return false;
     default: {
       const unreachable: never = engine.kind;

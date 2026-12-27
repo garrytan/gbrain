@@ -17,7 +17,7 @@ import { closeSync, fstatSync, openSync, readFileSync, renameSync, statSync, wri
 import { autopilotHeartbeatPath, autopilotLockPath } from './autopilot-paths.ts';
 import { isPidAlive } from './autopilot-lock.ts';
 
-export type AutopilotHeartbeatEngine = 'postgres' | 'pglite' | 'rust';
+export type AutopilotHeartbeatEngine = 'postgres' | 'pglite';
 
 export interface AutopilotHeartbeat {
   pid: number;
@@ -48,7 +48,7 @@ const ROUTING_URL_PARAMS = new Set([
   'hostaddr',
   'port',
 ]);
-const VALID_ENGINES = new Set<AutopilotHeartbeatEngine>(['postgres', 'pglite', 'rust']);
+const VALID_ENGINES = new Set<AutopilotHeartbeatEngine>(['postgres', 'pglite']);
 const SHA256_HEX = /^[0-9a-f]{64}$/i;
 
 function normalizePostgresHostPort(host: string, port: string, defaultPort: string): { host: string; port: string } {

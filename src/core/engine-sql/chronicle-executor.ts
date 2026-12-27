@@ -1,10 +1,8 @@
 /**
  * The chronicle executor's statements (chronicle/execute.ts, chronicle/campaign.ts, cycle/chronicle.ts,
- * chronicle/publish.ts, chronicle/event-identity.ts) as one typed engine member, `chronicleStore()`: SQL once for both
- * SQL engines, each statement with the text and parameters its caller ran through `executeRaw`, so the Rust store
- * serves the same calls over its chronicle records (rust/docs/store/chronicle-ledger.md). Called on a transaction
- * engine, every call runs in that transaction. Rows come back as the SQL engines return them; the callers keep their
- * own coercions (`Number(...)`), so their output is unchanged.
+ * chronicle/publish.ts, chronicle/event-identity.ts) as one typed engine member, `chronicleStore()`. Called on a
+ * transaction engine, every call runs in that transaction. Rows come back as the SQL engines return them; the callers
+ * keep their own coercions (`Number(...)`), so their output is unchanged.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { ChronicleLedgerRow } from '../chronicle/contract.ts';

@@ -80,7 +80,6 @@ export async function openPageEmbeddingHold(exec: SqlExecutor, pageId: number): 
 
 interface LockedRow { state: PageEmbeddingBudgetState; reason: string | null; embedding_signature: string | null; spent_usd: number; reserved_usd: number; stale_reservation: boolean; cap_usd: number | null }
 
-/** The ledger arithmetic of one grant on the locked row: shared by the SQL engines and pinned for the Rust store. */
 export function planGrant(row: LockedRow, input: PageEmbeddingReserveInput): {
   chunkIndexes: number[]; reservedUsd: number; deferred: number; capUsd: number; spent: number; reserved: number; openWindow: boolean;
   state: PageEmbeddingBudgetState; capWritten: number | null;

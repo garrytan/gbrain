@@ -2,6 +2,7 @@
 
 use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, notice};
 use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
+use crate::kept::with_tables_of;
 use crate::page::{
     Mark, body, edited, is_open, mark, revision, with_mark, with_section, with_trust_of,
 };
@@ -253,6 +254,11 @@ impl Ask<'_> {
     fn changed(&self, source: String, slug: &str, old: Option<&Shown>, new: &str) -> Result<Plan> {
         let was = old.map(|o| o.file.as_str());
         let was_private = old.is_some_and(Shown::is_private);
+        let (new, mut notices) = old.map_or_else(
+            || Ok((new.into(), Vec::new())),
+            |o| with_tables_of(&o.seen, new, self.owns(&self.access(), &source)),
+        )?;
+        let new = &*new;
         let kept = with_mark(was_private, new)?;
         let is_kept = mark(&kept) != mark(new);
         let file = match was {
@@ -270,15 +276,18 @@ impl Ask<'_> {
             "visibility": self.visibility(&source, is_private),
         });
         if is_kept {
-            answer["notices"] = json!([notice(
+            notices.push(notice(
                 "visibility_kept",
                 "The page is private and stays private. A text without the mark doesn't lift it: only `visibility: world` between the --- lines does."
-            )]);
+            ));
         } else if is_private && !was_private && old.is_some() && !self.is_whole_private(&source) {
-            answer["notices"] = json!([notice(
+            notices.push(notice(
                 "still_in_git",
                 "From now on the page is private and in no commit. What it said until now stays in Git, where whoever has the repository can read it."
-            )]);
+            ));
+        }
+        if !notices.is_empty() {
+            answer["notices"] = notices.into();
         }
         let path = old.map_or_else(|| self.host.path(&source, slug), |o| Ok(o.path.clone()))?;
         // Saved like this, nobody could read it back.

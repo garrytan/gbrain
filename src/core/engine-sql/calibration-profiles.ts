@@ -2,8 +2,7 @@
  * The `calibration_profiles` table (decide family, group B): the profile `gbrain calibration` and the MCP
  * `get_calibration_profile` op read, the row the `calibration_profile` cycle phase writes (and the "has anything
  * changed" check in front of it), the brainstorm health and orchestrator reads of a profile's bias tags, the
- * calibration freshness and voice-gate doctor reads, and the undo-wave delete. SQL once for both engines, so a store
- * that is not SQL serves the same members (rust/docs/store/calibration-profiles.md).
+ * calibration freshness and voice-gate doctor reads, and the undo-wave delete.
  *
  * Each statement is the one its caller ran through `executeRaw`. Optional filters are `$n IS NULL OR ...` terms of one
  * static statement, never composed text. Two edges the old statements left to the planner are fixed so the engines
