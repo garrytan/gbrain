@@ -121,11 +121,15 @@ fn an_older_program_says_that_the_brain_is_a_newer_ones_and_changes_nothing() {
         it["format"] = json!(it["format"].as_u64().unwrap() + 1);
         it["waiting"] = json!("in another shape");
     });
-    let ways: [(&str, &dyn Fn()); 5] = [
+    let ways: [(&str, &dyn Fn()); 6] = [
         ("its store", &|| store_is(1)),
         ("what is only beside Git", &newer_beside),
         ("the same, and the store is lost", &|| {
             newer_beside();
+            std::fs::remove_file(&records).unwrap();
+        }),
+        ("only its store, and that is lost", &|| {
+            write_beside(dir, |it| it["store"] = json!(it["store"].as_u64().unwrap() + 1));
             std::fs::remove_file(&records).unwrap();
         }),
         ("its list of repositories", &|| {

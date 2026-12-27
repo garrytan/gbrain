@@ -65,7 +65,7 @@ pub(crate) const HAS_NAMES: u8 = 16;
 /// The store itself, as the owner of rows. Pages and facts are numbered from 1.
 pub(crate) const STORE: u64 = 0;
 /// Goes up with every change that an older program mustn't meet: here, in the log, in `not-in-git` or in the indexes. It's looked at first.
-const FORMAT: u64 = 10;
+pub(crate) const FORMAT: u64 = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]

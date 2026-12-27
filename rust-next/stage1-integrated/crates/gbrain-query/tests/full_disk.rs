@@ -178,6 +178,15 @@ fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room(
             std::fs::remove_file(disk.join("filler")).unwrap();
             full.store(false, SeqCst);
         }
+        // Room for a start, and soon none for what follows: it doesn't start over and over, so people can read.
+        let before = ended.load(SeqCst);
+        full.store(true, SeqCst);
+        fill(disk, 5 << 20);
+        wait(disk, &mut child, 15_000, &ended);
+        let again = ended.load(SeqCst) - before;
+        assert!(again <= 2, "started {again} times in 15 seconds");
+        std::fs::remove_file(disk.join("filler")).unwrap();
+        full.store(false, SeqCst);
         wait(disk, &mut child, 5000, &ended);
         drop(ends);
         all.map(|t| t.join().unwrap())
@@ -219,6 +228,7 @@ fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room(
         assert_eq!(found["answer"]["results"][0]["citation"]["slug"], "memory/unattributed", "start {start}: {found}");
     }
     drop(child);
+    assert!(!disk.join("brain/.room").exists());
     assert_eq!(run("git", &repo, &["status", "--porcelain"]), "");
     run("git", &repo, &["fsck", "--full", "--strict"]);
     let facts = run("git", &repo, &["show", "main:memory/unattributed.md"]);
