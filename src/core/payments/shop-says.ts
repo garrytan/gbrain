@@ -172,10 +172,12 @@ const ENDS: Record<string, string> = { '<': '(?<!\\p{L})', '>': '(?!\\p{L})', '~
 // Only the lists in this file come in here.
 // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
 const compile = (words: string, flags = 'u'): RegExp => new RegExp(words.replace(/(?<!\?)<|(?<!\?<[a-z]+)>|~/g, sign => ENDS[sign]!), flags);
+/** Money, where only its absence is told: "We couldn't take the money". */
+const MONEYS = '<money>(?!.back)|<geld>(?!.(zurück|terug))|<(argent|dinero|dinheiro|denaro|transfer)>', MONEY = compile(MONEYS);
 const KNOWN = Object.values(LANGUAGES).map(words => ({ ...Object.fromEntries(Object.entries(words).map(([name, value]) => [name, compile(value)])) as Record<keyof Words, RegExp>,
   /** For example "Not approved" and nothing else. */
   alone: compile(`^(${words.status})$`), undone: compile(`(${words.not})\\p{L}{0,6}( [\\p{L}']+){0,3} ?(${words.happen})`), later: compile(`(${words.doubt}).{0,30}(${words.done})`),
-  noun: compile(`${words.pay}|${words.order}`), wrong: compile(`(${words.order}).{0,20}(${words.failed})`), confirmed: compile(`(${words.pay}|${words.order}).{0,40}(${words.done})|(?!<complete>)(${words.done}) .{0,20}(${words.pay}|${words.order})`) }));
+  noun: compile(`${words.pay}|${words.order}`), wrong: compile(`(${words.order}).{0,20}(${words.failed})|(${MONEYS}).{0,15}(${words.failed})`), confirmed: compile(`(${words.pay}|${words.order}).{0,40}(${words.done})|(?!<complete>)(${words.done}) .{0,20}(${words.pay}|${words.order})`) }));
 
 /** The payment in some more languages. What is said about it there isn't understood here. */
 const PAYMENT_ELSEWHERE = compile('płatno|<kart[ayęou]>|platb|betalning|<kort(et)?>|maksu|kortti|ödeme|<kart(ınız)?>|оплат|плат[её]ж|платіж|<карт|πληρωμ|κάρτα|<plăt|<plata>|fizetés|kártya|plaćanj|plačil|плаћањ|الدفع|البطاقة|תשלום|כרטיס|ชำระ|บัตร|thanh toán|<thẻ>|pembayaran|<kartu>|भुगतान|पेमेंट');
@@ -208,8 +210,6 @@ const owedOrNot = compile(`(?:${OWED})${AMOUNT}`, 'gu'), gotOrNot = compile(`(?:
 const owedAfter = compile('(?:\\p{Sc} ?(?<figure>\\p{Nd}[\\p{Nd}.,]{0,14})|(?<!\\p{Nd}|[.,])(?<earlier>\\p{Nd}[\\p{Nd}.,]{0,14}) ?\\p{Sc}) (?:is |are |still |noch )*<(?:due|owed|outstanding|remaining|unpaid|left to pay|to pay|offen|fällig)>', 'gu');
 /** An amount with its currency or its cents, or a number that has the rest of its line for itself. */
 const isMoney = (money: string, rest: string): boolean => /[\p{Sc}\p{L}]|[.,]\p{Nd}/u.test(money) || /^ *(\n|$)/.test(rest);
-/** Money, where only its absence is told: "We couldn't take the money". */
-const MONEY = compile('<money>(?!.back)|<geld>(?!.(zurück|terug))|<(argent|dinero|dinheiro|denaro|transfer)>');
 const isZero = (figure: string): boolean => !/[^0.,]/.test(figure);
 /** What thank-you pages say beside the payment: free of charge, and not that nothing was charged, how long the shop takes, no returns, and that it hopes you like it. */
 const HARMLESS = compile("<(no|without( any)?) (extra|additional) (charges?|costs?|fees?)>|<free of charge>|^(free )?(shipping|delivery|returns?):? (at )?no charge$|^(order )?processing times?:? (is )?\\p{Nd}{1,3}( ?([–—-]|to) ?\\p{Nd}{1,3})? (business |working )?(hours?|days?|weeks?)$"
@@ -241,11 +241,12 @@ type Said = Verdict | 'order' | 'placed' | 'confirmed' | 'doubtful' | 'handled' 
 /** What one sentence says to someone who knows this language. */
 function judge(sentence: string, is: typeof KNOWN[number]): Said {
   if (sentence.endsWith('?')) return null; // "Payment complete?"
-  if (SPAM.test(sentence) && !is.noun.test(sentence) && !DECLINED.test(sentence)) return BILL.test(sentence) ? 'waiting' : null; // "Check your spam folder or try again"
+  if (SPAM.test(sentence) && !is.noun.test(sentence) && !DECLINED.test(sentence) && !BILL.test(sentence)) return null; // "Check your spam folder or try again"
   if (/^(bestellung|kauf|buchung) widerrufen$/.test(sentence)) return 'waiting'; // a link to withdraw, or an order that was withdrawn
   const certain = sentence.replace(is.maybe, ''), happened = is.needless.test(certain) || SOMETHING_ELSE.test(certain) ? '' : certain;
   if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && (SOMETHING_ELSE.test(certain) || !is.order.test(certain))) return 'broken';
-  if (is.refused.test(certain) || is.alone.test(sentence) || (is.noun.test(happened) || MONEY.test(happened)) && is.undone.test(happened) || (is.pay.test(happened) || MONEY.test(happened)) && is.failed.test(happened) || is.wrong.test(happened)) return 'refused';
+  if (is.refused.test(certain) || is.alone.test(sentence) || (is.noun.test(happened) || MONEY.test(happened)) && is.undone.test(happened) || is.pay.test(happened) && is.failed.test(happened) || is.wrong.test(happened)) return 'refused';
+  if (SPAM.test(sentence) && BILL.test(sentence)) return 'waiting'; // "Invoice unpaid, look in your spam folder"
   // Chinese, Japanese and Korean don't put spaces between all words, so there three letters count as one.
   const words = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]/.test(sentence) ? Math.ceil(sentence.length / 3) : sentence.match(/[\p{L}']+/gu)?.length ?? 0;
   const pays = is.pay.test(sentence), orders = is.order.test(sentence), not = is.not.test(sentence), doubt = not || [is.doubt, is.failed, is.refused].some(sign => sign.test(sentence));
