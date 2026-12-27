@@ -528,7 +528,7 @@ impl Writer<'_> {
         let mut had = BTreeMap::new();
         for id in self.r.facts_of(page)? {
             if let Some(f) = self.r.get::<Fact>(id, 0)?.filter(|f| f.page == page) {
-                had.insert(id, f);
+                had.insert(id, (exactly(&f.text), f));
             }
         }
         let (mut rows, mut replaced, mut hides) = (BTreeMap::new(), Vec::new(), false);
@@ -553,13 +553,13 @@ impl Writer<'_> {
                 hides = true;
             }
             let mut same = None;
-            for (id, f) in &had {
-                if exactly(&f.text) == words && self.r.subject_of(f)?.is(&subject) {
+            for (id, (said, f)) in &had {
+                if *said == words && self.r.subject_of(f)?.is(&subject) {
                     same = Some(*id);
                     break;
                 }
             }
-            let found = same.and_then(|id| had.remove_entry(&id));
+            let found = same.and_then(|id| Some((id, had.remove(&id)?.1)));
             closed |= new.is_private() && found.as_ref().is_none_or(|(_, f)| !f.is_private());
             let id = match &found {
                 Some((id, _)) => *id,
@@ -599,7 +599,7 @@ impl Writer<'_> {
                 self.put(id, 0, &new)?;
             }
         }
-        for (id, _) in had.iter().filter(|(_, f)| f.in_file) {
+        for (id, _) in had.iter().filter(|(_, (_, f))| f.in_file) {
             self.drop_fact(*id)?;
         }
         for (id, by) in replaced {

@@ -147,9 +147,6 @@ impl Save {
                 return Err("moved_and_gone");
             }
         }
-        if paths.is_empty() {
-            return Err("no_files");
-        }
         if !paths.iter().all(|p| is_plain(p)) {
             return Err("bad_path");
         }
