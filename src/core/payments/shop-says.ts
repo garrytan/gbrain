@@ -187,7 +187,7 @@ const ERROR = /went wrong|err(or|eur|o)|fehler|fout|エラー|[错錯][误誤]|�
 const SOMETHING_ELSE = /e-?mail|newsletter|coupon|voucher|gutschein|rabatt|discount|promo|gift|cadeau|remise|cup[óo][nm]|descuento|desconto|correo|buono|sconto|korting|クーポン|メール|[优優]惠|[邮郵]件|쿠폰|이메일|할인/;
 /** An order that is being packed, not a payment that isn't over. */
 const HANDLED = /process(ing|ed)|bearbeit|verarbeit|en cours|en proceso|procesando|processamento|processando|in corso|elaborazione|lavorazione|behandeling|verwerkt|処理|处理|處理|처리/g;
-const HANDLED_ALONE = /^(processing|in progress|in bearbeitung|wird bearbeitet|en cours( de traitement)?|en proceso|procesando|em processamento|processando|in corso|in (e?laborazione|lavorazione)|in behandeling|wordt verwerkt|処理中|处理中|處理中|처리 ?중)$/;
+const HANDLED_ALONE = /^((being )?processing|being processed|in bearbeitung|wird bearbeitet|en cours( de traitement)?|en proceso|procesando|em processamento|processando|in corso|in (e?laborazione|lavorazione)|in behandeling|wordt verwerkt|処理中|处理中|處理中|처리 ?중)$/;
 /** Something is wrong with the payment or still has to happen, and it isn't only "The charge may take a few days to appear". */
 const OPEN = compile("problem|issue|stopped|blocked|<held>|on hold|check(ed|ing)>|review|verif|authori[sz]|investigat|delayed|attempt|remaining|partial|<timed? ?out|abort|abandon|missing|<refunded>|sorry|unfortunately|<(must|still|being|requires?|required|needs|need to)>"
   + '|prüf|gesperrt|blockiert|gestoppt|angehalten|leider|teilweise|<(muss|müssen|noch)>|erforderlich|erstattet|storniert'
@@ -196,7 +196,7 @@ const OPEN = compile("problem|issue|stopped|blocked|<held>|on hold|check(ed|ing)
   + '|controll?|bloccat|rimborsat|parzial|purtroppo|<tentativo|<ancora>|probleem|geblokkeerd|gestopt|terugbetaald|gedeeltelijk|deels|helaas|<(moet|nog|poging)>'
   + '|審査|確認中|問題|停止|返金され|残念|申し訳|まだ|必要|审核|審核|问题|冻结|凍結|已退款|抱歉|[遗遺]憾|尚|正在|검토|문제|차단|환불되|죄송|유감|아직|필요');
 /** Every other footer has it. */
-const OFFER = /\bbuy now,? (and )?pay later\b|\bpay in (\d+|three|four|installments|instalments)\b|^payment method:? pay (by|with) (credit |debit )?card/g;
+const OFFER = /\bbuy now,? (and )?pay later\b|\bpay in (\d+|three|four|installments|instalments)\b|^payment method:? pay (by|with) (credit |debit )?card$/g;
 const CART = compile('<(cart|basket|bag)>|warenkorb|<panier>|<carrito>|<cesta>|<carrinho>|<carrello>|winkelwagen|winkelmand|カート|购物车|購物車|장바구니');
 /** A list of earlier orders, where one of them can be paid and cost the same. */
 const EARLIER = compile('<((my|your|past|previous|recent|earlier|all) (orders|purchases)|(order|purchase|payment|transaction) history|orders|purchases|transactions)>|<bestellungen>|bestell(verlauf|übersicht|historie)|<commandes>|<historique|<pedidos>|<historial|<hist[oó]rico|<compras>|<ordini>|<storico|<acquisti>|<bestellingen>|bestel(geschiedenis|overzicht)|(注文|購入)(履歴|一覧)|(我的|历史|歷史|全部|所有)[订訂][单單]|[订訂][单單]列表|주문 ?(내역|목록|조회)');
