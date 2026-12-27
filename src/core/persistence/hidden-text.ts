@@ -23,7 +23,7 @@ import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { bodyBlocks } from '../page-body/segment-blocks.ts';
-import { openSegmentedBody } from '../page-body/read-range.ts';
+import { openSegmentedBody, projectionWithKeys } from '../page-body/read-range.ts';
 import type { StoredRegion } from '../page-body/segmenter.ts';
 import type { BodyReplacement } from '../page-body/splice.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -35,7 +35,7 @@ import { storedAuthorityView } from './large-page-guard.ts';
 import type { WriteRequest } from './model.ts';
 import { authorizePageVisibility, remoteFactsPreservationOptions } from './page-visibility.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
-import { storedBodyChunks } from './read-quote-guard.ts';
+import { decoded, storedBodyChunks } from './read-quote-guard.ts';
 
 type Sections = [truth: string, timeline: string];
 type WriterRow = Pick<WriteRequest, 'operation' | 'slug' | 'source_id' | 'authority' | 'intent'>;
@@ -271,6 +271,31 @@ async function omittedRows(engine: BrainEngine, page: Page, stored: Sections, re
 
 /** Before a view that starts with the body, so that a body's own first `---` is not read as frontmatter. */
 const EMPTY_HEAD = '---\n---\n\n';
+
+/**
+ * The whole page as get_page shows it to this writer, but with its secrets as stored; a page stored in segments comes a
+ * segment at a time. The brain host's own command line reads the page as stored.
+ */
+export async function* writerView(engine: BrainEngine, row: WriterRow, snapshot: PageSnapshot): AsyncIterable<string> {
+  const keepHidden = row.intent?.keep_hidden_rows === true;
+  if (!row.authority.remote && !keepHidden) return yield* storedMarkdown(engine, snapshot);
+  const { page, tags, revision, bodyGeneration } = snapshot;
+  const { readsHeld, owner, segmentedFull } = await storedAuthorityView(engine, row.authority, keepHidden, isSegmentedPage(page));
+  if (isSegmentedPage(page)) {
+    const body = await openSegmentedBody(engine, { pageId: Number(page.id), pin: { revision, generation: bodyGeneration }, hideHeld: !readsHeld });
+    yield markdownHead(page, tags);
+    return yield* segmentedFull ? decoded((await segmentedMarkdownDocument(engine, body, '', 'trusted')).stream()) : projectionWithKeys(engine, body);
+  }
+  const overlay = await loadFenceChunkOverlay(engine, { sourceId: page.source_id, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline }, { hideHeld: !readsHeld });
+  const shown = (text: string) => sanitizeRemoteBody(text, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows: overlay?.held, owner });
+  yield serializePageToMarkdown({ ...page, compiled_truth: shown(page.compiled_truth), timeline: shown(page.timeline ?? '') }, tags);
+}
+
+/** The whole page as stored, in pieces. */
+export async function* storedMarkdown(engine: BrainEngine, { page, tags }: PageSnapshot): AsyncIterable<string> {
+  yield markdownHead(page, tags);
+  yield* storedBodyChunks(engine, page);
+}
 
 /** The whole page as each of this writer's reads shows it. */
 async function* readViews(engine: BrainEngine, row: WriterRow, { page, tags, revision, bodyGeneration }: PageSnapshot): AsyncIterable<string> {

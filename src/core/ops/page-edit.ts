@@ -73,7 +73,7 @@ const edit_page: Operation = {
       return { dry_run: true, action: 'edit_page', slug: p.slug };
     }
     await guardUnsourcedPutEarly(ctx, sourceId, p, 'edit_page');
-    return submitPageMutation(ctx, { operation: 'edit_page', params: p, unsourcedForkGuard: true, includeDanglingLinks: true }).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error));
+    return submitPageMutation(ctx, { operation: 'edit_page', params: p, sentText: {}, unsourcedForkGuard: true, includeDanglingLinks: true }).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error));
   },
 };
 
