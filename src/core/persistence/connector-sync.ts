@@ -88,6 +88,8 @@ const LEASE_SQL = `SELECT id FROM gbrain_cycle_locks
       WHERE id=$1 AND acquisition_token=$2::uuid AND extract(epoch from acquired_at)::text=$3
         AND ttl_expires_at>now() FOR SHARE`;
 const SOURCE_SQL = 'SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1';
+/** The same row for an import without a live page, which also has to know whether the source has purged pages. */
+const PUBLISHED_SOURCE_SQL = 'SELECT incarnation,archived,local_path,config,EXISTS(SELECT 1 FROM page_purges WHERE source_id=$1) AS purges FROM sources WHERE id=$1';
 /**
  * #9990: plain reads of rows that stay put for a whole run (the lease, the source row, the owner binding, the writer
  * grant, the mirror and slug-root modes), which one connector call (a page read, an import, a delete) used to send up to
@@ -1339,9 +1341,9 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     throw connectorPublicationRefusal('permission_denied', 'Connector database-only authority does not match its binding.', row,
       `The request's database-only authority no longer matches whether ${row.source_id} has a worktree binding (the source was bound or unbound after admission).`);
   }
-  const validate = async (tx: BrainEngine) => {
+  const validateWith = async (tx: BrainEngine, sourceSql: string) => {
     await validateSyncAuthority(tx, p.syncAuthority, row.slug);
-    const [source] = await tx.executeRaw<ConnectorSource & { purges: boolean }>('SELECT incarnation,archived,local_path,config,EXISTS(SELECT 1 FROM page_purges WHERE source_id=$1) AS purges FROM sources WHERE id=$1', [row.source_id]);
+    const [source] = await tx.executeRaw<ConnectorSource & { purges?: boolean }>(sourceSql, [row.source_id]);
     if (!source || source.archived || source.incarnation !== row.source_incarnation || source.config.kind !== p.connector ||
         !connectorIdentityMatches(connectorIdentity(p.connector, source.config, source.local_path), p.configHash) || source.local_path !== p.sourceRoot) {
       throw connectorPublicationRefusal('source_changed', 'The connector configuration changed after admission.', row,
@@ -1370,6 +1372,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     if (purged) throw connectorPublicationRefusal('purged_content', 'The page of this item was purged.', row,
       `The owner purged ${purged} in ${row.source_id}, the page of this item, so the item stays out of the brain. To let it back in: gbrain pages unpurge ${purged} --source ${row.source_id}`);
   };
+  const validate = (tx: BrainEngine) => validateWith(tx, SOURCE_SQL);
   await validate(engine);
   if (p.kind === 'connector_v2_checkpoint') return { observedRevision: null, sourceExclusive: true, validate, apply: async tx => {
     const [current] = await tx.executeRaw<{ completed_keys: unknown[] }>("SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1 FOR UPDATE", [p.checkpointKey]);
@@ -1493,7 +1496,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     `The canonical file of ${row.slug} in ${row.source_id} changed on disk while this connector write was being prepared.`);
   return { observedRevision: ready.observedRevision, sourceExclusive: true,
     validate: async tx => {
-      await validate(tx); await ready.validate(tx); await assertTimelineRowsShown(tx, carried.rows);
+      await validateWith(tx, snapshot && !snapshot.page.deleted_at ? SOURCE_SQL : PUBLISHED_SOURCE_SQL); await ready.validate(tx); await assertTimelineRowsShown(tx, carried.rows);
       if (await withStoredLabels(tx, row.source_id, p.content!, row.slug) !== rendered) throw connectorPublicationRefusal('revision_conflict', 'The connector page changed during preparation.', row,
         `Who may read ${row.slug} in ${row.source_id} changed while this connector write was being prepared.`);
     },
