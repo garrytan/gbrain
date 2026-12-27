@@ -917,6 +917,33 @@ An allowlist entry stops pushes and compiled context from refusing a
 finding. It does not turn off retrieval redaction: search and recall still
 replace an allowlisted value.
 
+<a id="placeholders-in-saved-text"></a>
+### Placeholders in text you save
+
+An agent that reads a note and saves it back sends `<REDACTED:pattern>` where
+the note holds a secret. GBrain keeps the stored secret there: the
+placeholder never overwrites it. This holds for `put_page`, `put_pages`,
+`capture`, `edit_page`, `append_page` and chunked uploads, and for
+`gbrain put`, `gbrain edit`, `gbrain append` and `gbrain capture`. The
+receipt's `secrets_kept: { count, patterns }` says how many were kept, never
+their value.
+
+| The text you send | What is saved |
+| --- | --- |
+| Has the placeholder where the read showed it | The stored secret stays, also when the text around it changed. |
+| Leaves the placeholder out | The secret is deleted. |
+| Has other text or a new secret in its place | That text replaces the secret. |
+| Has a placeholder that could stand for more than one stored secret (labels or headings changed places or several were reworded at once), or one more placeholder than the note has secrets of that kind | Nothing. The write ends with `invalid_params` and one sentence that names the kind of secret and the note. |
+
+After a refusal, make a smaller edit that leaves the secret out, or send the
+placeholder with the lines next to it unchanged. A placeholder on a note that
+holds no such secret is saved as ordinary text. Text too large to compare as
+one string is refused, never restored, when it would lose a secret. Only secrets
+the writer's own reads show count: one in a row or page it can't read is never
+put into the text, and no answer says it is there. To replace
+a secret with a placeholder on purpose, use `edit_page` with the secret itself
+in `old_text`. Sync, imports and repairs save files as they are.
+
 <a id="secret_in_write"></a>
 ### Secrets in remote writes
 

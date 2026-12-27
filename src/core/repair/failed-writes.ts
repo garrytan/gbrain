@@ -64,6 +64,7 @@ import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, DRIFT_REFUSAL_SQL, GUARD_R
 import { isStatementTimeout } from '../persistence/bounded-reads.ts';
 import { readRequestIndexStates } from '../persistence/checkpoint-validation.ts';
 import { PERSISTENCE_REQUEST_REPLAY_ID_INDEX, PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX } from '../persistence/schema.ts';
+import { SENT_TEXT_INTENT_KEY, type SentText } from '../persistence/secret-placeholders.ts';
 import { StatementDeadlineError, withStatementDeadline } from '../statement-deadline.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
 
@@ -615,9 +616,9 @@ async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<Rep
   const { params } = prepared;
   try {
     // #5969 (D3): the Timeline section the first admission read from the caller's content, before normalization.
-    const { timeline_section: timelineSection, ...replayed } = params;
+    const { timeline_section: timelineSection, [SENT_TEXT_INTENT_KEY]: sentText, ...replayed } = params;
     if (live.operation === 'remember') await submitRememberMutation(lane, params);
-    else await submitPageMutation(lane, { operation: live.operation, params: replayed, ...(isTimelineSection(timelineSection) ? { timelineSection } : {}) });
+    else await submitPageMutation(lane, { operation: live.operation, params: replayed, ...(isTimelineSection(timelineSection) ? { timelineSection } : {}), ...(sentText || stored?.authority.remote ? { sentText: (sentText ?? {}) as SentText } : {}) });
   } catch (error) {
     if (error instanceof OperationError && error.code === 'source_changed') {
       return { applied: false, outcome: 'file_database_drift', reason: driftDetail(failed.source_id, failed.slug) };
