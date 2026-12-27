@@ -3,7 +3,6 @@
  * renames with an observed fallback to add + reconcile (#3056), guarded by
  * the tracked-file liveness index (#3583) and `<rename:…>` sentinels.
  */
-import { carryContextFacts } from '../../core/persistence/context-facts.ts';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { softDeleteSyncPages } from '../../core/company-brain/profile.ts';
@@ -12,8 +11,7 @@ import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import { importFile, isImageFilePath as isImageImportPath, importImageFile } from '../../core/import-file.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
-import { renewSlugAlias } from '../../core/engine-sql/links-fence-targets.ts';
-import { movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
+import { carryPageRecords } from '../../core/page-state/carry-records.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
 import {
@@ -374,28 +372,13 @@ async function applyRename(
 
 /**
  * #5431: the stale old row's identity follows the page to the row now live at
- * `newSlug`, in one transaction: `old -> new` is recorded as a slug alias so
- * `[[old]]` keeps resolving, slug-keyed rows (facts, withdrawals, declared
- * aliases) move, and every other record of the page moves (engine-sql/page-move.ts).
+ * `newSlug`, in one transaction (page-state/carry-records.ts).
  * Returns both rows' ids once the records have moved.
  */
 export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string): Promise<{ from: number; to: number } | undefined> {
-  const rows = await engine.executeRaw<{ slug: string; id: number | string }>(
-    'SELECT slug, id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [sourceId, [staleSlug, newSlug]]);
-  const from = rows.find(r => r.slug === staleSlug), to = rows.find(r => r.slug === newSlug);
-  if (!from || !to || from.id === to.id) return;
-  const publication = await maintenanceTransaction(engine, async tx => {
-    await tx.lockPageKeys([{ sourceId, slug: staleSlug }, { sourceId, slug: newSlug }]);
-    return recordFallbackRename(tx, { sourceId, staleSlug, newSlug, fromPageId: Number(from.id), toPageId: Number(to.id) }, async () => {
-      await carryContextFacts(tx, sourceId, staleSlug, newSlug);
-      await renewSlugAlias(tx, sourceId, staleSlug);
-      await recordRenameAlias(tx, sourceId, staleSlug, newSlug);
-      await moveSlugBindings(tx, sourceId, staleSlug, newSlug);
-      await movePageIdReferences(tx, Number(from.id), Number(to.id));
-    });
-  });
-  if (publication) await markBeliefCommits(engine, [publication]).catch(() => undefined);
-  return { from: Number(from.id), to: Number(to.id) };
+  const moved = await maintenanceTransaction(engine, tx => carryPageRecords(tx, sourceId, staleSlug, newSlug));
+  if (moved?.publication) await markBeliefCommits(engine, [moved.publication]).catch(() => undefined);
+  return moved && { from: moved.from, to: moved.to };
 }
 
 /** The reconcile's own "cannot prove the old row stale" verdict: the one throw that keeps the `<rename:…>` sentinel by design. */
