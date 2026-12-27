@@ -1,0 +1,506 @@
+//! `remember` and `forget`: one row of a facts table for each.
+
+use crate::commands::{Ask, Plan, Shown, hash, normal, notice};
+use crate::facts::{Fact, HOLDING, PRIVATE, REPLACED, as_read, facts, struck, with_fact};
+use crate::page::revision;
+use crate::{Result, refuse, time};
+use gbrain_git::{Base, Bytes, File};
+use gbrain_pages::Files;
+use gbrain_pages::text::trim;
+use gbrain_records::files::Pages;
+use gbrain_records::rows::{self, Withdrawal};
+use serde_json::{Value, json};
+
+const KINDS: [&str; 5] = ["fact", "event", "preference", "commitment", "belief"];
+/// Who made a claim, and the note that says so at the end of its row. Without one it would be the user's own once the brain is made again from its
+/// files. Whoever says nothing is an agent, as in today's GBrain.
+const ORIGINS: [(&str, &str); 3] = [
+    ("inferred", "origin: agent"),
+    ("tool_output", "origin: outside text"),
+    ("user_said", "origin: user, told to an agent"),
+];
+const PROVENANCE_MOST: usize = 500;
+const PROTOCOL: u32 = 1;
+
+/// Whom or what a fact is about, as far as the brain knows. It's never guessed from the words.
+struct About {
+    /// The page's name, or how one of the name he gave would be called if there is none or more than one. Empty: nobody.
+    name: String,
+    is_page: bool,
+    /// The pages it could be.
+    could_be: Vec<String>,
+}
+
+/// How a page of this name would be called.
+fn called(given: &str) -> Option<String> {
+    let slug = gbrain_pages::slug(given);
+    let is_part = |p: &str| p.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    (slug.len() <= 255 && slug.split('/').all(is_part)).then_some(slug)
+}
+
+/// A page that holds facts. Nobody has written it by hand.
+fn holding(is_private: bool) -> &'static str {
+    if is_private {
+        "---\ntitle: Private facts\ntype: memory\nvisibility: private\ntrust_tier: agent_written\n---\n\n"
+    } else {
+        "---\ntitle: Facts without a page\ntype: memory\ntrust_tier: agent_written\n---\n\n"
+    }
+}
+
+impl Ask<'_> {
+    /// Only pages of the source the fact goes to: the name of one that others can't read would be written where they can.
+    fn about(&self, source: &str) -> Result<About> {
+        let Some(given) = self
+            .p
+            .entity
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        else {
+            return Ok(About {
+                name: String::new(),
+                is_page: false,
+                could_be: Vec::new(),
+            });
+        };
+        if let Ok(slug) = normal(given)
+            && let Some(p) = self.page_called(source, &slug)?
+        {
+            return Ok(About {
+                name: p.page.slug,
+                is_page: true,
+                could_be: Vec::new(),
+            });
+        }
+        let now = self.host.store().snapshot()?;
+        let mut pages = Vec::new();
+        for number in (self.host.named)(given, &self.who.caller) {
+            pages.extend(
+                now.read_page(&self.who.caller, number)?
+                    .filter(|p| p.source == source)
+                    .map(|p| p.slug),
+            );
+        }
+        Ok(match &pages[..] {
+            [slug] => About {
+                name: slug.clone(),
+                is_page: true,
+                could_be: Vec::new(),
+            },
+            _ => About {
+                name: called(given).unwrap_or_default(),
+                is_page: false,
+                could_be: pages,
+            },
+        })
+    }
+
+    /// The page for a private fact. A file that isn't read as a page would be in Git and in no answer.
+    fn private_page(&self, source: &str, about: &str) -> Result<String> {
+        let Some((folder, _)) = about.rsplit_once('/') else {
+            return Ok(PRIVATE.into());
+        };
+        let on = format!("{folder}/{HOLDING}");
+        let is_page = Files.slug(&format!("{on}.md")).as_ref() == Some(&on);
+        let is_open = self.page(source, &on)?.is_some_and(|p| !p.is_private());
+        Ok(if is_open || !is_page {
+            PRIVATE.into()
+        } else {
+            on
+        })
+    }
+
+    /// Where it goes if he hasn't said that others may read it: to a source of his own.
+    fn where_to(&self) -> Result<String> {
+        if self.p.source_id.is_some() || self.p.share == Some(true) || self.is_unnamed() {
+            return self.target();
+        }
+        match self.own_target()? {
+            Some(source) => Ok(source),
+            None if self.has_own() => refuse(
+                "invalid_params",
+                "It isn't clear which of your sources this goes to. Nothing was saved.",
+                self.where_he_can(&self.access()),
+            ),
+            None => {
+                let shared = self.target()?;
+                refuse(
+                    "invalid_params",
+                    format!(
+                        "You have no source of your own, and everybody who may read the source {shared} would read this. Nothing was saved."
+                    ),
+                    format!(
+                        "Pass share: true to save it in {shared}, if it may be read by all of them. Or pass source_id for another source."
+                    ),
+                )
+            }
+        }
+    }
+
+    pub fn remember(&self) -> Result<Value> {
+        let Some(claim) = as_read(self.need("fact", self.p.fact.as_ref())?) else {
+            return refuse(
+                "invalid_params",
+                "A fact between ~~ and ~~ would be read as one that was struck out. Nothing was saved.",
+                "Leave the ~~ out.",
+            );
+        };
+        let claim = claim.as_str();
+        if claim.is_empty() {
+            return refuse(
+                "invalid_params",
+                "The fact has no words. Nothing was saved.",
+                "Pass fact with the words to remember.",
+            );
+        }
+        let provenance = self.need("provenance", self.p.provenance.as_ref())?.trim();
+        if provenance.chars().count() > PROVENANCE_MOST {
+            return refuse(
+                "invalid_params",
+                format!("provenance is longer than {PROVENANCE_MOST} characters."),
+                "Say in a few words where the fact is from.",
+            );
+        }
+        let kind = self.p.kind.as_deref().unwrap_or("fact");
+        if !KINDS.contains(&kind) {
+            return refuse(
+                "invalid_params",
+                format!("{kind} is no kind of fact."),
+                format!("Use one of {}.", KINDS.join(", ")),
+            );
+        }
+        let origin = self.p.content_origin.as_deref().unwrap_or("inferred");
+        let Some((_, origin)) = ORIGINS.iter().find(|o| o.0 == origin) else {
+            return refuse(
+                "invalid_params",
+                format!("{origin} is no content_origin."),
+                format!(
+                    "Use one of {}, or leave it out.",
+                    ORIGINS.map(|o| o.0).join(", ")
+                ),
+            );
+        };
+        let is_private = match self.p.visibility.as_deref() {
+            None | Some("world") => false,
+            Some("private") if self.p.share != Some(true) => true,
+            Some("private") => {
+                return refuse(
+                    "invalid_params",
+                    "share: true and visibility: private contradict each other. Nothing was saved.",
+                    "Pass one of them.",
+                );
+            }
+            Some(_) => {
+                return refuse(
+                    "invalid_params",
+                    "visibility is private or world.",
+                    "Correct visibility.",
+                );
+            }
+        };
+        let day =
+            |name: &str, given: Option<&String>, read: &dyn Fn(&str) -> Option<String>| match given
+            {
+                None => Ok(String::new()),
+                Some(text) => read(text).map_or_else(
+                    || {
+                        refuse(
+                            "invalid_params",
+                            format!("{name}: {text} is no date or time that can be used."),
+                            "Use 2026-03-01 or 2026-03-01T10:30:00Z. ttl also takes 30d or 12h.",
+                        )
+                    },
+                    Ok,
+                ),
+            };
+        let from = day("valid_from", self.p.valid_from.as_ref(), &time::moment)?;
+        let until = day("ttl", self.p.ttl.as_ref(), &|t| time::end(t, self.who.now))?;
+        if !from.is_empty() && !until.is_empty() && !time::is_after(&until, &from) {
+            return refuse(
+                "invalid_params",
+                format!("The fact would end {until}, before it begins {from}. Nothing was saved."),
+                "ttl counts from now. Pass the end as a date after valid_from.",
+            );
+        }
+        let replaces = self.p.replaces.as_ref().map(given).transpose()?;
+
+        self.save(|| {
+            let source = self.where_to()?;
+            let about = self.about(&source)?;
+            if is_private {
+                self.check_private(&self.access(), &source)?;
+            }
+            // On an open page it would be read by all, and in Git.
+            let apart = is_private && !self.is_whole_private(&source);
+            let own = if about.is_page { self.page(&source, &about.name)? } else { None };
+            let on = match own {
+                Some(p) if !apart || p.is_private() => about.name.clone(),
+                _ if apart => self.private_page(&source, &about.name)?,
+                _ => HOLDING.into(),
+            };
+            let on = on.as_str();
+            let page = self.page(&source, on)?;
+            let path = page.as_ref().map_or_else(|| self.host.path(&source, on), |p| Ok(p.path.clone()))?;
+            let (old, base) = match &page {
+                Some(p) => (p.file.clone(), p.newest.base.clone()),
+                None if self.host.file(&source, &path)?.bytes.is_some() => {
+                    return refuse("page_not_found", format!("{on} can't be used in the source {source}. Nothing was saved."), "Save it in another source.");
+                }
+                None => (holding(apart).to_owned(), Base::Nothing),
+            };
+            if apart && page.as_ref().is_some_and(|p| !p.is_private()) {
+                return refuse("visibility_not_applied", format!("The page {on} should be private and isn't. Nothing was saved."), format!("Set visibility: private on {on} with edit_page, then try again."));
+            }
+            let is_apart = page.as_ref().map_or(apart, Shown::is_private);
+            let entity = if on == about.name || on == PRIVATE { String::new() } else { about.name.clone() };
+            let new = Fact {
+                row: 0,
+                claim: claim.into(),
+                kind: kind.into(),
+                visibility: if is_private { "private" } else { "world" }.into(),
+                valid_from: from.clone(),
+                valid_until: until.clone(),
+                source: provenance.into(),
+                context: (*origin).into(),
+                entity: entity.clone(),
+                active: true,
+            };
+            let mut answer = json!({
+                "id": null, "status": "inserted", "entity_slug": if about.name.is_empty() { Value::Null } else { about.name.clone().into() }, "page": on,
+                "visibility": self.visibility(&source, is_private || is_apart), "valid_until": if until.is_empty() { Value::Null } else { until.clone().into() }, "protocol_version": PROTOCOL,
+            });
+            let said = json!({ "page": on, "claim": claim, "entity": entity });
+            if self.host.store().snapshot()?.unchecked().would_be_withdrawn(&source, if on == PRIVATE { "" } else { &about.name }, readers(&new.visibility, is_apart), claim)? {
+                return refuse(
+                    "invalid_params",
+                    "fact_withdrawn: somebody asked to forget exactly this in this source. Nothing was saved.",
+                    "If it's true after all, say it in other words. Capitals and punctuation make no difference, not even a minus sign. To attach a fact to somebody, don't forget it: call remember with entity, and with its id in replaces.",
+                );
+            }
+            let has_it = |f: &Fact| f.active && f.claim == new.claim && f.entity == new.entity && f.visibility == new.visibility;
+            if replaces.is_none() && page.is_some() && self.unsaid(&source, facts(&old))?.iter().any(has_it) {
+                let id = self.id_of(&source, &said)?;
+                answer["id"] = id.into();
+                answer["status"] = "duplicate".into();
+                answer["status_text"] = "already knew this".into();
+                answer["page_revision"] = revision(&self.seen(&source, &old)).into();
+                return Ok(Plan { source, files: Vec::new(), is_private, answer });
+            }
+            let (mut text, row) = self.unsaid(&source, with_fact(&old, &new))?;
+            let mut files = Vec::new();
+            if let Some(id) = &replaces {
+                let (gone, was) = self.fact(id)?;
+                if was.source != source {
+                    return refuse("invalid_params", format!("Fact {id} is in the source {}, and this one would go to {source}. Nothing was saved.", was.source), format!("Pass source_id: {}.", was.source));
+                }
+                if was.path == path {
+                    text = self.without(&source, &text, id, &gone, Some(row), &format!("{REPLACED}{row}"))?;
+                } else if was.is_private() != is_apart && !self.is_whole_private(&source) {
+                    return refuse(
+                        "invalid_params",
+                        format!("Of fact {id} and this one, only one is private, and what is private goes into no commit. So one save can't change both. Nothing was saved."),
+                        format!("Save it without replaces, then forget {id}."),
+                    );
+                } else {
+                    let text = self.without(&source, &was.file, id, &gone, None, &format!("superseded by a fact on {on}"))?;
+                    files.push(File { path: was.path, bytes: Some(Bytes(text.into_bytes())), base: was.newest.base, from: None });
+                }
+                answer["status"] = "superseded".into();
+                answer["replaced"] = id.clone().into();
+            }
+            answer["page_revision"] = revision(&self.seen(&source, &text)).into();
+            answer["status_text"] = format!("remembered in the source {source}, on {on}").into();
+            answer["fact"] = said;
+            let mut notices = Vec::new();
+            let given = self.p.entity.as_deref().map_or("", str::trim);
+            if given.is_empty() {
+                answer["warnings"] = json!(["NO_ENTITY"]);
+                answer["hint"] = "It's saved, and attached to nobody. Pass entity if it's about a person, a company or a project, so that it's found with them.".into();
+            } else if entity.is_empty() && on != about.name {
+                notices.push(notice("entity_not_attached", &format!("The fact is saved on {on}, and only its own words say that it's about {given}: a private fact is attached only to what is in a folder, such as people/alice-example.")));
+            } else if !about.could_be.is_empty() {
+                notices.push(notice("entity_ambiguous", &format!("More than one page is called {given}: {}. The fact is saved on {on} under that name. To attach it to one of them, call remember again with that page as entity and this fact in replaces.", about.could_be.join(", "))));
+            } else if !about.is_page {
+                notices.push(notice("entity_page_missing", &format!("The source {source} has no page {given} that you can read. The fact is saved on {on} under that name.")));
+            }
+            if !notices.is_empty() {
+                answer["notices"] = notices.into();
+            }
+            files.push(File { path, bytes: Some(Bytes(text.into_bytes())), base, from: None });
+            Ok(Plan { source, files, is_private, answer })
+        })
+    }
+
+    pub fn forget(&self) -> Result<Value> {
+        let id = match (&self.p.fact_id, &self.p.id) {
+            (Some(a), Some(b)) if given(a)? != given(b)? => {
+                return refuse(
+                    "invalid_params",
+                    "fact_id and id name two facts.",
+                    "Pass one of them.",
+                );
+            }
+            (Some(id), _) | (None, Some(id)) => given(id)?,
+            (None, None) => {
+                return refuse(
+                    "invalid_params",
+                    "forget needs fact_id.",
+                    "Pass the id that remember or recall gave.",
+                );
+            }
+        };
+        let reason = self
+            .p
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .unwrap_or("memory withdrawn");
+        self.save(|| {
+            let (fact, page) = self.fact(&id)?;
+            let mut answer = json!({ "id": id, "reason": reason, "expired": true, "page": page.page.slug, "protocol_version": PROTOCOL });
+            let text = if fact.expired_at.is_empty() { self.without(&page.source, &page.file, &id, &fact, None, &format!("forgotten: {reason}"))? } else { page.file.clone() };
+            answer["revision"] = revision(&self.seen(&page.source, &text)).into();
+            let is_private = page.is_private();
+            let mut files = Vec::new();
+            // With a private page's file in it, all of the save stays where that page is.
+            if text != page.file || is_private {
+                files.push(File { path: page.path, bytes: Some(Bytes(text.into_bytes())), base: page.newest.base, from: None });
+            }
+            // Nobody can say whom it was about, so it's taken for everybody.
+            if fact.about == 0 && !fact.subject.contains('/') {
+                answer["notices"] = json!([notice("forgotten_everywhere", &format!("This fact was attached to no page. So the same words are forgotten everywhere in the source {}, also about others.", page.source))]);
+            }
+            // It stays forgotten in every copy of the notes, and in a brain that is made again from them.
+            let about = if fact.subject.is_empty() { "*" } else { &fact.subject };
+            let gone = Withdrawal::of(&page.source, readers(&fact.visibility, is_private), about, &fact.text, &time::today(self.who.now));
+            if !self.host.store().snapshot()?.unchecked().is_withdrawn_in_file(&gone)? {
+                files.push(File { path: gone.path(), bytes: Some(Bytes(gone.text().into_bytes())), base: Base::Nothing, from: None });
+            }
+            Ok(Plan { source: page.source, files, is_private, answer })
+        })
+    }
+
+    /// A fact he may read, and the page it is written on.
+    fn fact(&self, id: &str) -> Result<(rows::Fact, Shown)> {
+        let now = self.host.store().snapshot()?;
+        let number = id
+            .split_once('-')
+            .and_then(|(n, _)| n.parse().ok())
+            .unwrap_or(0);
+        let found = now
+            .read_fact(&self.who.caller, number)?
+            .filter(|f| fact_id(number, f) == id);
+        let on = found
+            .as_ref()
+            .map(|f| now.read_page(&self.who.caller, f.page))
+            .transpose()?
+            .flatten();
+        let Some((fact, page)) = found.zip(on) else {
+            return refuse(
+                "not_found",
+                format!(
+                    "There is no fact {id}: it was forgotten already, or you can't read it. Nothing was changed."
+                ),
+                "Take the id from a fresh answer of remember or recall. After a brain is rebuilt, facts have new ids.",
+            );
+        };
+        match self.page(&page.source, &page.slug)? {
+            Some(shown) => Ok((fact, shown)),
+            None => refuse(
+                "not_found",
+                format!("The page of fact {id} is gone. Nothing was changed."),
+                "Recall it again.",
+            ),
+        }
+    }
+    /// The page with this fact struck out, and every other row that says the same to the same readers, but not the new one.
+    fn without(
+        &self,
+        source: &str,
+        file: &str,
+        id: &str,
+        fact: &rows::Fact,
+        new: Option<u64>,
+        why: &str,
+    ) -> Result<String> {
+        let mut all = self.unsaid(source, facts(file))?;
+        all.retain(|f| {
+            f.active
+                && Some(f.row) != new
+                && f.claim == trim(&fact.text)
+                && f.visibility == fact.visibility
+        });
+        if all.iter().any(|f| f.entity != all[0].entity) {
+            all.retain(|f| gbrain_pages::slug(&f.entity) == fact.subject);
+        }
+        if all.is_empty() {
+            return refuse(
+                "not_found",
+                format!(
+                    "Fact {id} isn't in the facts table of its page any more. Nothing was changed."
+                ),
+                "Read the page, and change its text with edit_page if it still says so.",
+            );
+        }
+        let today = time::today(self.who.now);
+        all.iter()
+            .try_fold(file.to_owned(), |text, f| struck(&text, f.row, &today, why))
+    }
+
+    /// The id of a fact that was saved.
+    pub fn id_of(&self, source: &str, said: &Value) -> Result<Option<String>> {
+        let now = self.host.store().snapshot()?;
+        let text = |name: &str| said[name].as_str().unwrap_or_default();
+        let Some(page) = now.unchecked().page_at(source, text("page"))? else {
+            return Ok(None);
+        };
+        let entity = gbrain_pages::slug(text("entity"));
+        let mut found = None;
+        for id in now.unchecked().facts_of(page)? {
+            let Some(f) = now
+                .read_fact(&self.who.caller, id)?
+                .filter(|f| f.page == page && trim(&f.text) == text("claim"))
+            else {
+                continue;
+            };
+            let about = now.read_page(&self.who.caller, f.about)?.map(|p| p.slug);
+            if entity.is_empty() || f.subject == entity || about.as_ref() == Some(&entity) {
+                found = found.max(Some((f.expired_at.is_empty(), id, fact_id(id, &f))));
+            }
+        }
+        Ok(found.map(|f| f.2))
+    }
+}
+
+/// Who could read a fact, for the withdrawal of it. On a private page that was only its owner, whatever the fact's row says, so nobody else can find out about it.
+fn readers(visibility: &str, is_page_private: bool) -> &str {
+    if is_page_private {
+        "private"
+    } else {
+        visibility
+    }
+}
+/// The store numbers facts anew when it's made again from Git. So an id says too what the fact says, and an old one never hits another.
+pub fn fact_id(number: u64, fact: &rows::Fact) -> String {
+    format!(
+        "{number}-{}",
+        &hash(&[&fact.source, &fact.subject, fact.text.trim()])[..6]
+    )
+}
+fn given(id: &Value) -> Result<String> {
+    let text = id
+        .as_str()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    text.map_or_else(
+        || {
+            refuse(
+                "not_found",
+                format!("{id} is no fact's id. Nothing was changed."),
+                "Pass the id as remember or recall gave it, as text.",
+            )
+        },
+        Ok,
+    )
+}

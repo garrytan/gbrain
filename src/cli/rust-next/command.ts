@@ -1,9 +1,15 @@
-/** `gbrain query` on the opt-in rust-next engine. The command line on the brain's own machine is the local caller; `--as` narrows it to one member. */
+/** `gbrain query`, and the commands that read and save single pages and facts, on the opt-in rust-next engine. The command line on the brain's own machine is the local caller; `--as` narrows it to one member. */
+import { parseArgs } from 'node:util';
 import type { GBrainConfig } from '../../core/config.ts';
+import { getCliOptions } from '../../core/cli-options.ts';
 import { configureGateway } from '../../core/ai/gateway.ts';
 import { buildGatewayConfig } from '../../core/ai/build-gateway-config.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { noticesOf, refuseSourcePin, runRustNextQuery, type QueryRow } from './query.ts';
+import { embedLater, lacksEmbeddings } from './embed.ts';
+import { isCommand, isRead, runRustNextCommand } from './save.ts';
+import { opError } from '../../core/ops/contract.ts';
+import { ALL_SOURCES, resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
 import { searchCostSnapshot, withSearchCost } from '../../core/search/search-cost.ts';
 import { searchTimingsDocument, searchTimingsLine } from '../search-timings.ts';
 import { writeStdoutFinal } from '../../core/cli-force-exit.ts';
@@ -15,11 +21,47 @@ function line(r: QueryRow): string {
   return `[${r.score.toFixed(4)}] [${c.source}] ${r.slug} @${c.revision.slice(0, 12)}${at} -- ${text.length > 100 ? `${text.slice(0, 100)}…` : text}`;
 }
 
-/** Any other operation is refused by name. */
-export async function runRustNextOperation(name: string, config: GBrainConfig, params: Record<string, unknown>, o: { as?: string; room?: string; explain?: boolean }, enforced: boolean): Promise<void> {
-  if (name !== 'query') throw rustNextRefusal(`\`${name}\``);
+/** One of the commands in save.ts. `--source` counts for this call alone, GBRAIN_SOURCE and .gbrain-source say which source is the usual one. */
+async function runCommand(name: string, config: GBrainConfig, given: Record<string, unknown>, as: string | undefined, format: Format): Promise<void> {
+  const { json, source, ...params } = given;
+  if (source !== undefined && params.source_id !== undefined) throw opError('invalid_params', '--source and --source-id name the same thing.', 'Pass one of them.');
+  if (source !== undefined) params.source_id = source;
+  if (as !== undefined && !isRead(name)) throw opError('invalid_params', '--as shows what a member reads. It saves nothing in his name.', 'Leave out --as.');
+  // A page that is printed whole is printed as its file is, so that it can be changed and put back.
+  const whole = name === 'get_page' && !['lines', 'around_chunk_id'].some(k => k in params) && !/#line=/.test(String(params.slug));
+  const usual = resolveSourceIdEngineFree(null) ?? undefined;
+  const answer = await runRustNextCommand(config, as === undefined ? { local: true } : { member: as }, { program: 'gbrain', source: usual === ALL_SOURCES ? undefined : usual, read_only: as !== undefined }, name, whole && json !== true ? { ...params, include_content: true } : params);
+  for (const { code, why } of (json === true ? [] : answer.notices ?? []) as Array<{ code: string; why: string }>) process.stderr.write(`Note [${code}]: ${why}\n`);
+  if (whole && json !== true) {
+    process.stderr.write(`[gbrain] revision ${answer.revision}: put or delete this page with --expected-revision ${answer.revision}.\n`);
+    return writeStdoutFinal(String(answer.content));
+  }
+  await writeStdoutFinal(format(name, answer, given));
+  if (!isRead(name)) embedLater(config);
+}
+
+type Format = (name: string, answer: unknown, params: Record<string, unknown>) => string;
+
+/** `gbrain forget <id>`. An id of this engine isn't only a number, and names its source by itself. */
+export async function runRustNextForget(config: GBrainConfig, args: string[]): Promise<void> {
+  if (args.some(a => /^--(purge|dry-run)(=|$)/.test(a))) throw rustNextRefusal('`gbrain forget --purge`');
+  const usage = 'Usage: gbrain forget <fact-id> [--reason <text>] [--request-id <id>] [--json]';
+  let given;
+  try {
+    given = parseArgs({ args, allowPositionals: true, options: { reason: { type: 'string' }, 'request-id': { type: 'string' }, json: { type: 'boolean' } } });
+  } catch (e) { throw opError('invalid_params', `${(e as Error).message} Nothing was forgotten.`, usage); }
+  const { values: { reason, json, 'request-id': request_id }, positionals: [id, ...more] } = given;
+  if (id === undefined || more.length > 0) throw opError('invalid_params', 'gbrain forget takes one fact id. Nothing was forgotten.', usage);
+  await runRustNextOperation('forget', config, { id, json, ...(reason === undefined ? {} : { reason }), ...(request_id === undefined ? {} : { request_id }) }, getCliOptions(), !!process.env.GBRAIN_ENFORCED_MEMBER,
+    (_, answer) => json ? `${JSON.stringify(answer, null, 2)}\n` : `Forgot fact id=${id}\n`);
+}
+
+/** An operation that this engine doesn't have is refused by name. */
+export async function runRustNextOperation(name: string, config: GBrainConfig, params: Record<string, unknown>, o: { as?: string; room?: string; explain?: boolean }, enforced: boolean, format: Format): Promise<void> {
+  if (name !== 'query' && !isCommand(name)) throw rustNextRefusal(`\`${name}\``);
   if (enforced) throw rustNextRefusal('GBRAIN_ENFORCED_MEMBER');
   if (o.room !== undefined) throw rustNextRefusal('--room');
+  if (name !== 'query') return runCommand(name, config, params, o.as, format);
   refuseSourcePin();
   const { json, ...asked } = params;
   configureGateway(buildGatewayConfig(config));
@@ -28,6 +70,7 @@ export async function runRustNextOperation(name: string, config: GBrainConfig, p
     return { ...got, cost: searchCostSnapshot() };
   });
   const { rows, meta, timings, cost } = answer;
+  if (lacksEmbeddings(meta)) embedLater(config);
   for (const notice of noticesOf(answer)) process.stderr.write(`${notice}\n`);
   if (json === true) {
     // As on the other engines: the bare rows, or with --timings a document that has room for the rest.

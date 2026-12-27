@@ -53,6 +53,7 @@ import { createProgress, startHeartbeat } from './progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
 import { replaceableFile } from './facts/file-body-guard.ts';
 import { withStoredLabels } from './connectors/owner-labels.ts';
+import { purgedItemSkipped, purgedPageOfItem } from './connectors/purged-item.ts';
 import { fileWithoutPage, planPageFileRemovals, replaceableFileWithoutPage } from './connectors/page-file-removal.ts';
 import { OperationError } from './ops/contract.ts';
 import { isWriteThroughDisabled } from './write-through.ts';
@@ -950,6 +951,11 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   content = connectorRender(content, { path: rel });
   if (deps.managed) return deps.managed.importMarkdown(rel, content);
   const slug = slugifyPath(rel);
+  const purged = await purgedPageOfItem(deps.engine, deps.sourceId, content, slug);
+  if (purged) {
+    deps.client.log?.(`[github] ${purgedItemSkipped(deps.sourceId, slug, purged)}`);
+    return { slug, chunks: 0, status: 'skipped' as const, created: false };
+  }
   content = await withStoredLabels(deps.engine, deps.sourceId, content, slug);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   content = await carryStoredFences(deps.sourceId, slug, rel, existing ?? await storedConnectorPage(deps.engine, deps.sourceId, slug, 'GitHub connector materialization', true), content, 'GitHub connector materialization');

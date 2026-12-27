@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * The daily stable check (.github/workflows/stable-daily.yml, twice a day).
+ * The daily stable check (.github/workflows/stable-daily.yml, eight times a day).
  *
  *   bun run scripts/stable-daily.ts          # from the workflow; DAILY_DRY_RUN=true reports and writes nothing
  *

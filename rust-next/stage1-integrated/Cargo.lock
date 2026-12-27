@@ -112,8 +112,11 @@ dependencies = [
 name = "gbrain-query"
 version = "0.1.0"
 dependencies = [
+ "gbrain-pages",
  "gbrain-records",
+ "gbrain-save",
  "gbrain-search",
+ "gbrain-sources",
  "gbrain-steps",
  "redb",
  "roaring",
@@ -131,6 +134,21 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "gbrain-save"
+version = "0.1.0"
+dependencies = [
+ "gbrain-git",
+ "gbrain-pages",
+ "gbrain-records",
+ "gbrain-sources",
+ "gbrain-steps",
+ "serde",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
 ]
 
 [[package]]

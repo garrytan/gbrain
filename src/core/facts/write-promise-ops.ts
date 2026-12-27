@@ -104,6 +104,7 @@ export const NON_MEMORY_MUTATING_OPS: ReadonlySet<string> = new Set([
   'memory_conversation_mode',
   'set_memory_writeback',
   'accept_wakeshift_terms',
+  'request_purchase',
   'request_tools',
   'cancel_write_request',
   'extraction_review',

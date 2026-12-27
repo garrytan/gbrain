@@ -123,6 +123,7 @@ test/consolidate-same-instant-6023.test.ts
 test/consolidate-undated-chain-gst4049.test.ts
 test/contact-rename-keeps-decision-13325.test.ts
 test/contact-rows-drift-8109.test.ts
+test/context-names-and-emails.test.ts
 test/context-pack-entity-text-11552.test.ts
 test/context-pack-facts-first-13257.test.ts
 test/conversation-facts-keep-quiet-gst3170.test.ts
@@ -192,6 +193,7 @@ test/dry-run-sources-files-12321.test.ts
 test/duplicate-check-nearest-first-14121.test.ts
 test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
+test/edit-page-section-add.test.ts
 test/effect-commit-moved-head.test.ts
 test/egress-withdrawals-deleted-facts-12833.test.ts
 test/embed-all-every-page-13396.serial.test.ts
@@ -205,6 +207,7 @@ test/embedding-disabled-no-provider-9715.test.ts
 test/embedding-disabled-rechecks-9715.test.ts
 test/embeddings-paid-once-12110.serial.test.ts
 test/enforced-member-commit-push.serial.test.ts
+test/enforced-member-link-unlink.serial.test.ts
 test/enforced-member-receipts.serial.test.ts
 test/enforced-member-refusals.serial.test.ts
 test/enforced-member-writes-setting.serial.test.ts
@@ -610,6 +613,9 @@ test/git-gap-direction-evidence-d4.test.ts
 test/github-open-pull-keeps-facts-13634.test.ts
 test/google-classic-purged-item-8644.test.ts
 test/google-connector-facts-fence-7292.test.ts
+test/google-moved-item-keeps-records.test.ts
+test/google-pages-keep-own-text.test.ts
+test/google-purged-item-stays-gone.test.ts
 test/google-withdrawn-fence-carry-8645.test.ts
 test/grade-takes-window.test.ts
 test/graduation-copy.test.ts
@@ -892,6 +898,7 @@ test/mount-init-safety-wave-part3.serial.test.ts
 test/mounted-brain-own-direct-route.test.ts
 test/moved-pages-gst2584.test.ts
 test/n3-sql-move-parity.test.ts
+test/named-entity-facts-13172.test.ts
 test/notifier-fair-slice-and-stall-status.serial.test.ts
 test/notifier-passed-freshness-marker-7941.test.ts
 test/notifier-retry-unwatched-gst2515.test.ts
@@ -1474,6 +1481,7 @@ test/timeline-save-matches-get-timeline.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
 test/transcripts-archive-catch-up-12354.test.ts
+test/transcripts-archive-deleted-days.test.ts
 test/transcripts-archive-grok-growth-12639.test.ts
 test/transcripts-archive-left-out-report.test.ts
 test/transcripts-archive-long-sessions.test.ts
@@ -1483,6 +1491,7 @@ test/transcripts-gemini-compression-13408.test.ts
 test/transcripts-gemini-legacy-resume-12640.test.ts
 test/transcripts-keep-emails-and-names.test.ts
 test/transcripts-openclaw-long-messages-13413.test.ts
+test/transcripts-other-agents-words-12768-12725.test.ts
 test/transcripts-reimport-keeps-additions.test.ts
 test/transcripts-resumed-session-pages-12714.test.ts
 test/transcripts-saved-turns-13414.test.ts

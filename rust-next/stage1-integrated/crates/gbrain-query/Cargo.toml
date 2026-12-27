@@ -13,8 +13,11 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+gbrain-pages = { workspace = true }
 gbrain-records = { workspace = true }
+gbrain-save = { workspace = true }
 gbrain-search = { workspace = true }
+gbrain-sources = { workspace = true }
 gbrain-steps = { workspace = true }
 roaring = { workspace = true }
 serde = { workspace = true }

@@ -154,11 +154,11 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
     return emit({ mode: 'preview', plan, coverage });
   }
 
-  const { requireConsent } = await import('../core/consent.ts');
+  const { requireConsent, withoutCaps } = await import('../core/consent.ts');
   const { engineConsentEnv } = await import('../core/consent-cli.ts');
   const { jobSpendAuthorization, spendSubmitSummary } = await import('../core/minions/spend-authorization.ts');
   const argv = ['gbrain', 'reindex', ...args.filter(a => a !== '--yes' && a !== '--json')];
-  const previewArgv = argv.filter((a, i) => a !== '--max-usd' && argv[i - 1] !== '--max-usd' && !a.startsWith('--max-usd='));
+  const previewArgv = withoutCaps(argv);
   const auth = await requireConsent({
     command: 'reindex --synopsis', effects: ['paid'], actor: 'agent',
     what: `Write per-chunk synopses for ${plan.pages.length} page(s) (${plan.chunks} chunk(s)) and re-embed them`,
