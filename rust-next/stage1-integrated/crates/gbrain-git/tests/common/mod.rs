@@ -84,7 +84,12 @@ pub fn start(dir: &Path) {
         put(&dir.join(p), t);
     }
     git(dir, &["add", "."]);
-    git(dir, &["commit", "-q", "-m", "start"]);
+    // Git's housekeeping would go on in the background, while a test copies the repository.
+    let quiet = ["-c", "maintenance.auto=false"];
+    git(
+        dir,
+        &[&quiet[..], &["commit", "-q", "-m", "start"]].concat(),
+    );
 }
 
 pub fn save(id: &str, who: &str, files: &[(&str, Option<&str>, Option<&str>)]) -> Save {
