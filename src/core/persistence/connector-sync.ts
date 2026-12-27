@@ -147,8 +147,9 @@ function callReads(engine: BrainEngine): BrainEngine {
  * rest of the run goes on. Every other failed receipt still fails the run or joins the retry set.
  */
 const purgedRefusal = (row: WriteRequest) => row.state === 'failed' && row.error_code === 'purged_content';
-/** Refused over a table below the timeline of a page that is not live under this name: no repair of that page changes the request, so it is tried again. */
-const movedFenceRefusal = (row: WriteRequest, snapshot: PageSnapshot | null) => row.state === 'failed' && row.error_code === 'connector_fence_below_timeline' && (!snapshot || !!snapshot.page.deleted_at);
+/** Refused over a table below the timeline of a page that is not live under this name, and the table can go along now: no repair of that page changes the request, so it is tried again. One that still can't be read stays refused, on one receipt. */
+const movedFenceRefusal = async (row: WriteRequest, snapshot: PageSnapshot | null) => row.state === 'failed' && row.error_code === 'connector_fence_below_timeline' &&
+  (!snapshot || !!snapshot.page.deleted_at && !conceptPreservationHold({ ...snapshot.page, ...await withFencesInBody(snapshot.page) }));
 interface StoredCheckpoint { fingerprint: string; completed_keys: unknown[]; at: number | string }
 type GoogleCursorEntry = { generation?: number; state?: { gmail_backfill_done?: boolean; gmail_newest_ms?: number | null } | null };
 
@@ -1213,7 +1214,7 @@ export class ManagedConnectorSync {
       if (purged) { this.skipPurged(slug, row, purged.item); return { row: null, pending: false, created: false, purged: true }; }
       this.autoRetry.add(baseRequestId);
     }
-    if (row && movedFenceRefusal(row, snapshot)) this.autoRetry.add(baseRequestId);
+    if (row && await movedFenceRefusal(row, snapshot)) this.autoRetry.add(baseRequestId);
     const automatic = this.autoRetry.has(baseRequestId);
     const mayRetry = (row: WriteRequest | null) => (this.retryFailed || automatic) && row && ['failed', 'conflict'].includes(row.state) &&
       row.request_id === (this.retryApprovals.get(baseRequestId) ?? baseRequestId);

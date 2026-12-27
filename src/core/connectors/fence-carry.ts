@@ -13,11 +13,11 @@ import type { Page } from '../types.ts';
 /** The stored page a connector renders over, its body whole: one stored in segments is read back as strings, up to 24 MiB (#13252), and marked as such; its `body_bytes` still says it was in segments. `hidden`: also a page a sync hid, whose additions go into the render of an item that comes back. */
 export async function storedConnectorPage(engine: BrainEngine, sourceId: string, slug: string, site: string, hidden = false): Promise<Page | null> {
   const page = await engine.getPage(slug, { sourceId, includeDeleted: hidden });
-  if (page?.deleted_at && !isSegmentedPage(page)) return { ...page, ...await withFencesInBody(page) };
-  if (!page || !isSegmentedPage(page)) return page;
+  const movable = async (page: Page) => page.deleted_at ? { ...page, ...await withFencesInBody(page) } : page;
+  if (!page || !isSegmentedPage(page)) return page && movable(page);
   const { wholeBodySnapshot } = await import('../persistence/segmented-apply.ts');
   const whole = (await wholeBodySnapshot(engine, await engine.readPageSnapshot(slug, { sourceId, includeDeleted: hidden }), site))?.page;
-  return whole ? { ...whole, body_storage: 'inline', body_bytes: page.body_bytes } : null;
+  return whole ? movable({ ...whole, body_storage: 'inline', body_bytes: page.body_bytes }) : null;
 }
 
 /**
@@ -57,7 +57,7 @@ export async function canHandOver(engine: BrainEngine, sourceId: string, from: s
   const old = await storedConnectorPage(engine, sourceId, from, 'Google connector hand-over'), now = await storedConnectorPage(engine, sourceId, to, 'Google connector hand-over');
   if (!now) return false;
   if (!old) return true;
-  if (await holdsBackRows(engine, sourceId, old)) return false;
+  if (conceptPreservationHold({ ...old, ...await withFencesInBody(old) }) || await holdsBackRows(engine, sourceId, old)) return false;
   // Compared as text: on a brain that does not manage its writes, the rows of the new text are read into tables later.
   const rows = (page: Page) => {
     const parts = [page.compiled_truth, page.timeline ?? ''].map(text => ({ facts: parseFactsFence(text), takes: parseTakesFence(text) }));
