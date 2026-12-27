@@ -135,6 +135,7 @@ const MATRIX: Row[] = [
   { name: 'get_brain_identity', mode: 'brainwide', args: {}, rationale: 'brain-level identity document by design' },
   { name: 'get_brain_health', mode: 'skip', reason: 'returns count bands with no slug or source identity, so the beta-marker scan here would pass vacuously; test/doctor-ops-remote-6696.test.ts seeds per-source write failures and pins the handler to the scalar and federated grant' },
   { name: 'whoami', mode: 'brainwide', args: {}, rationale: 'caller identity/transport echo, no page data' },
+  { name: 'purchase_status', mode: 'brainwide', args: {}, rationale: 'the purchases this connection asked for, from files outside the database; no page data; test/payments.test.ts pins that another connection sees none of them' },
   { name: 'policy_check', mode: 'brainwide', args: { verb: 'send' }, rationale: 'derived decision from the owner-approved agent policy (rule id, revision, state); no page data from any source' },
   { name: 'agent_policy', mode: 'brainwide', args: {}, rationale: 'the owner-approved agent policy rules (brain-wide by design, company-only for member credentials); no page data from any source' },
   { name: 'policy_snapshot', mode: 'brainwide', args: {}, rationale: 'the served policy snapshot (brain-wide by design, company-only for member credentials); no page data from any source' },

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 371193,
-    "stdoutSha256": "7e17dafa4ef1982015c022038d414bf90d21c2298f3df6a35263b91e3aef3eb5",
+    "stdoutBytes": 373942,
+    "stdoutSha256": "afc46bdf1a47b60c68cf33e6bcaded8805cbce9e069c54e9eee4622192f728a0",
     "toolNames": [
       "remember",
       "entity",
@@ -103,6 +103,8 @@
       "storage_register",
       "storage_update",
       "reveal_secret",
+      "request_purchase",
+      "purchase_status",
       "check_claims",
       "correct",
       "save_scoped_correction",
@@ -5120,6 +5122,86 @@
           "required": [
             "id"
           ],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Ask the owner to pay for one thing with the card saved in GBrain. Get the checkout ready first (cart, address, shipping), then call this with its address, total and pay button. Returns approve_url: send it to the owner. GBrain pays only after their yes on their phone; you never see or type the card.",
+        "idempotent": false,
+        "local_only": false,
+        "mutating": true,
+        "name": "request_purchase",
+        "parameters": {
+          "card_choice": "string?",
+          "currency": "string",
+          "item": "string",
+          "next_button": "string?",
+          "pay_button": "string",
+          "total": "string",
+          "url": "string"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "card_choice": {
+              "description": "Only when the card form is hidden until something is picked: the text of that choice, such as Credit card.",
+              "type": "string"
+            },
+            "currency": {
+              "description": "Three letters, such as USD.",
+              "type": "string"
+            },
+            "item": {
+              "description": "What is being bought, in a few words the owner understands.",
+              "type": "string"
+            },
+            "next_button": {
+              "description": "Only when the button that pays comes on a step after the card form: the text of the button that leads there, such as Review order.",
+              "type": "string"
+            },
+            "pay_button": {
+              "description": "Text on the button that pays, such as Pay now.",
+              "type": "string"
+            },
+            "total": {
+              "description": "Full amount to pay with shipping and tax, digits only, such as 19.99.",
+              "type": "string"
+            },
+            "url": {
+              "description": "Address of the checkout page that has the card form. It must open ready to pay in the browser on the owner’s computer.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url",
+            "item",
+            "total",
+            "currency",
+            "pay_button"
+          ],
+          "type": "object"
+        },
+        "scope": "write"
+      },
+      {
+        "description": "Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, your last ones. A purchase that is not sure must never be repeated before the owner has checked.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "purchase_status",
+        "parameters": {
+          "purchase_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "purchase_id": {
+              "description": "The purchase_id you got when you asked.",
+              "type": "string"
+            }
+          },
+          "required": [],
           "type": "object"
         },
         "scope": "read"

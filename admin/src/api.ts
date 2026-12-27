@@ -126,5 +126,7 @@ export const api = {
   removeKeyFile: (id: string, version: string | null, csrf: string) => savedPost(`key-files/${encodeURIComponent(id)}/remove`, { expected_version: version }, csrf),
   newRecoveryKey: (csrf: string) => savedPost('encryption/new-recovery-key', {}, csrf),
   confirmRecoveryKey: (body: Record<string, unknown>, csrf: string) => savedPost('encryption/confirm', body, csrf),
+  payments: () => apiFetch('/admin/api/v1/payments'),
+  changePayments: (what: 'card' | 'card/remove' | 'switch' | 'browser', body: Record<string, unknown>, csrf: string) => savedPost(`payments/${what}`, body, csrf),
   encryptSaved: (csrf: string) => savedPost('encryption/encrypt', {}, csrf),
 };

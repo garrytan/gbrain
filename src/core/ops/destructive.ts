@@ -93,6 +93,7 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   household_replace: true,
   sync_brain: true,
   submit_job: true,
+  request_purchase: false, // writes a request down; only the owner's yes on their phone pays
   retry_job: true,
   resume_job: true,
   replay_job: true,

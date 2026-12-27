@@ -29,6 +29,7 @@ src/core/behavior-changes.generated.ts
 src/core/cli-flag-registry.generated.ts
 src/core/operation-loaders.generated.ts
 src/core/operation-manifest.generated.ts
+src/core/payments/browser-program.generated.ts
 src/core/pglite-fresh-schema.generated.ts
 src/core/pglite-schema.generated.ts
 src/core/schema-embedded.generated.ts

@@ -214,6 +214,7 @@ const SWEEP: Record<string, Row> = {
   takes_scorecard: { args: {} },
   takes_calibration: { args: {} },
   whoami: { args: {} },
+  purchase_status: { args: {} },
   capabilities: { args: {} },
   onboarding_status: { args: {} },
   propose_jobs: { args: { days: 7 } },

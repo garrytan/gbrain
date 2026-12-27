@@ -1,0 +1,294 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readAnswer, type BrowserAnswer, type PaymentBrowser } from '../src/core/payments/aside.ts';
+import { tell } from '../src/core/payments/messages.ts';
+import { verifyApproval, type Assertion } from '../src/core/payments/passkey.ts';
+import { CardPayments, checkoutUrl, currencyForm, readTotal } from '../src/core/payments/payments.ts';
+import { amountsIn, canonicalSnapshot, brandWords, cardFlaw, codeLength, findTotal, type CurrencyForm } from '../src/core/payments/shared.ts';
+import { PaymentFiles, type Purchase } from '../src/core/payments/store.ts';
+import { paymentsOperations } from '../src/core/ops/payments.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const ORIGIN = 'https://brain.example';
+const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const passkey = { credential_id: 'cred', public_key: keys.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'), origin: ORIGIN };
+const sha = (value: string | Buffer): Buffer => createHash('sha256').update(value).digest();
+
+function yes(canonical: string, change: { client?: object; flags?: number; host?: string; key?: typeof keys.privateKey; id?: string } = {}): Assertion {
+  const client = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: sha(canonical).toString('base64url'), origin: ORIGIN, crossOrigin: false, ...change.client }));
+  const authenticator = Buffer.concat([sha(change.host ?? 'brain.example'), Buffer.from([change.flags ?? 0x05, 0, 0, 0, 1])]);
+  return { credential_id: change.id ?? 'cred', client_data: client.toString('base64url'), authenticator_data: authenticator.toString('base64url'),
+    signature: sign('sha256', Buffer.concat([authenticator, sha(client)]), change.key ?? keys.privateKey).toString('base64url') };
+}
+
+const dirs: string[] = [];
+const folder = (): string => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-payments-')); dirs.push(dir); return dir; };
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const saveCard = (files: PaymentFiles): void => {
+  files.saveCard({ version: 1, last4: '4242', ...passkey, prf_salt: 'x', iv: 'x', data: 'x', saved_at: '2026-01-01T00:00:00.000Z', viewer_sha256: 'x' });
+  files.saveSettings({ version: 1, enabled: true, browser_url: 'http://127.0.0.1:1/mcp' });
+};
+const request = { url: 'https://shop.example/checkout', item: '1 paper lamp', amount_minor: 2000, currency: 'USD', pay_button: 'Pay', next_button: null, card_choice: null, requested_by: 'client:a' };
+
+/** A browser that answers from a list and remembers what it was asked. */
+class FakeBrowser implements PaymentBrowser {
+  asked: string[] = [];
+  constructor(private readonly answers: Partial<Record<'prepare' | 'pay' | 'lookAgain', () => Promise<Partial<BrowserAnswer>>>>) {}
+  async run(program: string): Promise<BrowserAnswer> {
+    const name = /await globalThis\.gbrainPay\.(\w+)\(/.exec(program.slice(program.lastIndexOf('\n')))![1] as 'prepare' | 'pay' | 'lookAgain';
+    this.asked.push(name);
+    return { code: 'no_answer', picture: null, ...await this.answers[name]?.() };
+  }
+  async close(): Promise<void> {}
+}
+const ready = async () => ({ code: 'ready', shop: 'https://shop.example', page: 'https://shop.example/checkout', button: 'Pay $20.00', card_goes_to: ['https://js.stripe.com'], notes: [], filled_sha256: 'abc', browser_key: 'key' });
+async function atTheYes(answers: ConstructorParameters<typeof FakeBrowser>[0], clock = { now: Date.now() }) {
+  const files = new PaymentFiles(folder(), () => clock.now), browser = new FakeBrowser({ prepare: ready, ...answers });
+  saveCard(files);
+  const payments = new CardPayments({ files, connect: async () => browser, token: async () => null, log: () => {} });
+  const { id } = files.create(request), purchase = await payments.prepare(id);
+  expect(purchase.status).toBe('ready');
+  return { files, browser, payments, id, clock, assertion: yes(canonicalSnapshot(purchase.snapshot!)), sealed: { key: 'k', iv: 'i', data: 'd' } };
+}
+
+describe('the yes', () => {
+  test('only the owner’s passkey, on this address, for exactly this purchase, with Face ID', () => {
+    expect(verifyApproval(yes('a'), passkey, 'a')).toBe(true);
+    const stranger = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey;
+    const wrong: [string, Assertion][] = [
+      ['another purchase', yes('b')], ['another key', yes('a', { key: stranger })], ['another passkey', yes('a', { id: 'other' })],
+      ['another address', yes('a', { client: { origin: 'https://evil.example' } })], ['another host', yes('a', { host: 'evil.example' })],
+      ['inside another page', yes('a', { client: { crossOrigin: true } })], ['a sign-up, not a yes', yes('a', { client: { type: 'webauthn.create' } })],
+      ['without Face ID', yes('a', { flags: 0x01 })], ['nobody there', yes('a', { flags: 0x04 })], ['no signature', { ...yes('a'), signature: '' }], ['nothing', { credential_id: 'cred', client_data: '', authenticator_data: '', signature: '' }],
+    ];
+    for (const [name, given] of wrong) expect(verifyApproval(given, passkey, 'a'), name).toBe(false);
+  });
+
+  test('covers every field of the purchase', () => {
+    const base = { id: '1', shop: 's', page: 'p', item: 'i', amount_minor: 1, currency: 'USD', button: 'b', card_goes_to: ['f'], notes: [], filled_sha256: 't', browser_key: 'k', expires_at: 'e' };
+    for (const field of Object.keys(base) as (keyof typeof base)[]) {
+      expect(canonicalSnapshot({ ...base, [field]: field === 'amount_minor' ? 2 : field === 'card_goes_to' ? ['f', 'g'] : field === 'notes' ? ['higher_amounts'] : 'x' } as typeof base), field).not.toBe(canonicalSnapshot(base));
+    }
+  });
+
+  test('pays once, however often it is sent', async () => {
+    const it = await atTheYes({ pay: async () => ({ code: 'paid' }) });
+    const { done } = it.payments.approve(it.id, it.assertion, it.sealed);
+    expect(() => it.payments.approve(it.id, it.assertion, it.sealed)).toThrow('already_used');
+    expect((await done).status).toBe('paid');
+    expect(() => it.payments.approve(it.id, it.assertion, it.sealed)).toThrow('already_used');
+    expect(it.browser.asked).toEqual(['prepare', 'pay']);
+  });
+
+  test('runs out after ten minutes, and a wrong one leaves the purchase untouched', async () => {
+    const it = await atTheYes({ pay: async () => ({ code: 'paid' }) });
+    expect(() => it.payments.approve(it.id, yes('something else'), it.sealed)).toThrow('yes_not_valid');
+    expect(it.files.claimed(it.id)).toBe(false);
+    it.clock.now += 10 * 60_000;
+    expect(() => it.payments.approve(it.id, it.assertion, it.sealed)).toThrow('too_late');
+    expect(it.browser.asked).toEqual(['prepare']);
+  });
+});
+
+describe('when the answer is lost while paying', () => {
+  test('it looks for the order and never pays again', async () => {
+    for (const [found, status] of [['paid', 'paid'], ['unknown', 'unknown'], ['bank', 'bank'], ['no_answer', 'unknown'], ['browser_restarted', 'unknown'], ['page_not_readable', 'unknown']] as const) {
+      const it = await atTheYes({ lookAgain: async () => ({ code: found }) });
+      const end = await it.payments.approve(it.id, it.assertion, it.sealed).done;
+      expect(end.status, found).toBe(status);
+      expect(it.browser.asked).toEqual(['prepare', 'pay', 'lookAgain']);
+    }
+  });
+
+  test('a browser that breaks, or says the yes was used, ends as not sure and not as unpaid', async () => {
+    for (const pay of [async () => { throw new Error('gone'); }, async () => ({ code: 'already_used' }), async () => ({ code: 'browser_failed' }), async () => ({ code: 'something new' })]) {
+      const it = await atTheYes({ pay });
+      expect((await it.payments.approve(it.id, it.assertion, it.sealed).done).status).toBe('unknown');
+    }
+  });
+
+  test('a GBrain that stopped in the middle says not sure after it is back', () => {
+    const clock = { now: Date.now() }, files = new PaymentFiles(folder(), () => clock.now), { id } = files.create(request);
+    expect(files.claim(id)).toBe(true);
+    files.change(id, { status: 'paying' });
+    clock.now += 5 * 60_000;
+    const back = new PaymentFiles(files.dir, () => clock.now);
+    expect(back.purchase(id)).toMatchObject({ status: 'unknown' });
+    expect(back.claim(id)).toBe(false);
+  });
+});
+
+test('a GBrain that stopped between the yes and the payment says that nothing was paid', () => {
+  const clock = { now: Date.now() }, files = new PaymentFiles(folder(), () => clock.now), { id } = files.create(request);
+  files.change(id, { status: 'ready' });
+  expect(files.claim(id)).toBe(true);
+  expect(files.purchase(id)).toMatchObject({ status: 'paying' });
+  clock.now += 2 * 60_000;
+  expect(files.purchase(id)).toMatchObject({ status: 'refused', code: 'stopped_before_paying' });
+  expect(tell(files.purchase(id)!)).toContain('Nothing was paid');
+});
+
+test('a request nobody opens runs out after a day, and its files are only for the owner', () => {
+  const clock = { now: Date.now() }, files = new PaymentFiles(folder(), () => clock.now), { id } = files.create(request);
+  clock.now += 24 * 3_600_000 + 1;
+  expect(files.purchase(id)?.status).toBe('expired');
+  expect(files.purchase('../../etc/passwd')).toBeNull();
+  expect(statSync(join(files.dir, 'purchases', id, 'purchase.json')).mode & 0o777).toBe(0o600);
+});
+
+/** The amounts that are in this currency for certain. */
+const own = (text: string, form: CurrencyForm) => amountsIn(text, form).filter(amount => amount.currency === 'own').map(amount => amount.readings.length === 1 ? amount.readings[0] : amount.readings);
+test('reads amounts as shops write them', () => {
+  const usd = currencyForm('USD'), eur = currencyForm('EUR'), jpy = currencyForm('JPY');
+  expect(own('Pay $1,234.50', usd)).toEqual([123450]);
+  expect(own('Total US$ 20, $4.5', usd)).toEqual([2000, 450]);
+  expect(own('CA$20.00 A$20.00', usd)).toEqual([]);
+  expect(own('Summe 1.234,50 €', eur)).toEqual([123450]);
+  expect(own('1 299,00 € 1\u202f299,00 €, 1.299,- €', eur)).toEqual([129900, 129900, 129900]);
+  expect(own('$1 299.00', usd)).toEqual([129900]);
+  expect(own('1\n299,00 €', eur)).toEqual([29900]);
+  expect(own('JP¥1,200, 1,200 JPY', jpy)).toEqual([1200, 1200]);
+  expect(own('₹1,23,456.00', currencyForm('INR'))).toEqual([12345600]);
+  expect([readTotal('19.99', 'USD'), readTotal('20', 'USD'), readTotal('1200', 'JPY')]).toEqual([1999, 2000, 1200]);
+  for (const bad of ['0', '-5', '19.999', '1,000', '$5', '1e3', '']) expect(readTotal(bad, 'USD'), bad).toBeNull();
+});
+
+test('a sign that several currencies share is never taken for one of them without saying so', () => {
+  const owners = new Map<string, string>();
+  // Cuba's convertible peso, withdrawn in 2021, would share CU$ with the peso.
+  for (const code of Intl.supportedValuesOf('currency').filter(code => code !== 'CUC')) for (const sign of currencyForm(code).signs) {
+    expect(owners.get(sign), `${sign} means ${code} and another currency`).toBeUndefined();
+    owners.set(sign, code);
+  }
+  for (const code of ['COP', 'MXN', 'CLP', 'CAD', 'AUD']) expect(findTotal('Pay $1,000.00', '', currencyForm(code), readTotal('1000', code)!), code).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
+  for (const code of ['CNY', 'JPY']) expect(findTotal('Pay ¥1,000', '', currencyForm(code), readTotal('1000', code)!), code).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
+  expect(findTotal('Pay CO$1,000.00', '', currencyForm('COP'), 100000)).toMatchObject({ notes: [] });
+  // A yes in one currency never covers a total that the shop clearly writes in another.
+  for (const button of ['Pay CA$20.00', 'Pay 20.00 EUR', 'Pay €20.00', 'Pay C$20.00']) expect(findTotal(button, 'Total $20.00', currencyForm('USD'), 2000), button).toMatchObject({ missing: true });
+});
+
+test('finds the total on the button or on the page, and says what it can’t tell', () => {
+  const usd = currencyForm('USD'), kwd = currencyForm('KWD');
+  expect(findTotal('Pay $20.00', 'Lamp $89.00', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
+  expect(findTotal('Pay $25.00', 'Lamp $20.00', usd, 2000)).toEqual({ missing: true, instead: 2500 });
+  expect(findTotal('Pay', 'Lamp $20.00\nTotal $20.00', usd, 2000)).toMatchObject({ on_button: false, times: 2, notes: [] });
+  expect(findTotal('Pay', 'Before $30.00\nTotal $20.00 (€18.00)', usd, 2000)).toMatchObject({ times: 1, higher: [3000], notes: ['higher_amounts', 'other_currency'] });
+  expect(findTotal('Pay', 'Subtotal $20.00\nTotal 25.00', usd, 2000)).toMatchObject({ higher: [2500], notes: ['higher_amounts'] });
+  expect(findTotal('Pay', 'Total $20.00\nRated 4.8 by 1,234 people', usd, 2000)).toMatchObject({ higher: [], notes: [] });
+  expect(findTotal('Pay $20.00', 'Total CAD 20.00', usd, 2000)).toMatchObject({ on_button: true, notes: ['other_currency'] });
+  expect(findTotal('Pay $100.00 (save $20.00)', '', usd, 2000)).toMatchObject({ notes: ['higher_amounts'] });
+  expect(findTotal('Pay €100.00 ($20.00 off)', '', usd, 2000)).toMatchObject({ notes: ['other_currency'] });
+  for (const wanted of [1900, 1999]) expect(findTotal('Pay $19 99', '', usd, wanted)).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
+  for (const page of ['Item $19.00\nTotal $19 99.', 'Item $1,900.00\nTotal $1,900 50']) expect(findTotal('Pay', page, usd, page.includes('1,') ? 190000 : 1900), page).toMatchObject({ times: 2, notes: ['unclear_amount'] });
+  for (const [page, code, wanted] of [['Item KWD 1.20\nTotal 1.200', 'KWD', 1200], ['Item CA$20.00\nTotal $20.00', 'CAD', 2000], ['Item JPY 2,000\nTotal ¥2,000', 'JPY', 2000]] as const) expect(findTotal('Pay', page, currencyForm(code), wanted), page).toMatchObject({ on_button: false, notes: ['unclear_amount'] });
+  expect(findTotal('Pay', 'Lamp 20.00\nTotal $20.00', usd, 2000)).toMatchObject({ notes: [] });
+  expect(findTotal('USD$20.00', '', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
+  expect(findTotal('PAY$20.00', '', usd, 2000)).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
+  expect(findTotal('CAD$20.00', '', usd, 2000)).toMatchObject({ missing: true });
+  for (const text of ['USD\u20ac20.00', 'USD\u00a320.00', 'PAY\u20ac20.00']) expect(findTotal(text, '', usd, 2000), text).toMatchObject({ missing: true });
+  expect(findTotal('JPY$2000', '', currencyForm('JPY'), 2000)).toMatchObject({ notes: ['unclear_amount'] });
+  for (const text of ['CAD $20.00', 'Total (CAD) $20.00', 'Total CAD: $20.00', '$20.00 (CAD)', 'MXN $20.00']) expect(findTotal(text, '', usd, 2000), text).toMatchObject({ missing: true });
+  for (const text of ['USD $20.00', 'Total (USD): $20.00', 'TRY $20.00', 'NOW $20.00', '$20.00 (USD)']) expect(findTotal(text, '', usd, 2000), text).toMatchObject({ on_button: true, notes: [] });
+  const eur = currencyForm('EUR');
+  for (const [text, wanted] of [['Payer 149\u20ac99', 14999], ['Payer 1.299\u20ac00', 129900], ['Payer 15\u20ac10\u20ac', 1000]] as const) expect(findTotal(text, '', eur, wanted), text).toMatchObject({ on_button: true, notes: [] });
+  for (const text of ['Payer 149\u20ac99', 'Payer 149\u20ac99, TVA incluse', 'Payer 149\u20ac99.']) expect(findTotal(text, '', eur, 9900), text).toMatchObject({ missing: true, instead: 14999 });
+  for (const page of ['Total (CAD)\n$20.00', 'Total CAD\n$20.00']) expect(findTotal('Pay', page, usd, 2000), page).toMatchObject({ missing: true });
+  expect(findTotal('Pay', 'Before 27.00 CAD\n$20.00', usd, 2000)).toMatchObject({ times: 1 });
+  for (const [text, code, wanted, notes] of [['Zaplatit 1\u00a0299 K\u010d', 'CZK', 129900, []], ['Zap\u0142a\u0107 99 z\u0142', 'PLN', 9900, []], ['Betala 1 299 kr', 'SEK', 129900, ['unclear_amount']], ['Fizet\u00e9s 9 990 Ft', 'HUF', 999000, []]] as const) expect(findTotal(text, '', currencyForm(code), wanted), text).toMatchObject({ on_button: true, notes: [...notes] });
+  expect(findTotal('Betala 20,00 kr', '', usd, 2000)).toMatchObject({ missing: true });
+  // The quantity in the cell before the currency isn't that currency's amount.
+  expect(findTotal('Pay', '1\nCAD\n$20.00', usd, 2000)).toMatchObject({ missing: true });
+  expect(findTotal('Payer 149\u00a0\u20ac99', '', eur, 14999)).toMatchObject({ on_button: true, notes: [] });
+  expect(findTotal('Payer 149\u00a0\u20ac99', '', eur, 9900)).toMatchObject({ notes: ['higher_amounts'] });
+  for (const text of ['Payer 1.149 \u20ac99', 'Payer 1,149 \u20ac99']) { expect(findTotal(text, '', eur, 114999), text).toMatchObject({ on_button: true, notes: [] }); expect(findTotal(text, '', eur, 9900), text).toMatchObject({ notes: ['higher_amounts'] }); }
+  for (const [text, code, wanted] of [['Pay S$20.00', 'SGD', 2000], ['Pay C$20.00', 'CAD', 2000], ['\uffe5980', 'JPY', 980], ['\uffe5\uff11\uff0c\uff12\uff13\uff14', 'JPY', 1234], ['\u0661\u066c\u0662\u0663\u0664\u066b\u0665\u0666 AED', 'AED', 123456], ['\u06f1\u06f2\u06f3\u066b\u06f4\u06f5', 'AED', 12345]] as const) expect(findTotal(text, text, currencyForm(code), wanted), text).toMatchObject({ on_button: true });
+  // In running text a wide comma or full stop only ends a clause.
+  for (const [text, code, wanted] of [['\u5408\u8a08\uff1aJPY 980\uff0c100\u30dd\u30a4\u30f3\u30c8', 'JPY', 980], ['\u5408\u8a08\uff1aJPY 980\uff0c2\u4ef6', 'JPY', 980], ['2\u4ef6\uff0c1500 JPY', 'JPY', 1500]] as const) expect(findTotal('Pay', text, currencyForm(code), wanted), text).toMatchObject({ times: 1, notes: [] });
+  for (const end of ['', '.', '\uff0e']) expect(findTotal('Pay', `Total $10.00\nList price 12.34${end}`, usd, 1000), end).toMatchObject({ notes: ['higher_amounts'] });
+  // The cents can stand apart, with the point on either side.
+  for (const page of ['Total: $19.\n99', 'Total: $19. 99', 'Total: $19 .99', 'Total: $19\n.\n99']) for (const wanted of [1900, 1999]) expect(findTotal('Pay', page, usd, wanted), page).toMatchObject({ times: 1, notes: ['unclear_amount'] });
+  // A button can name an amount that the page's text leaves out.
+  expect(findTotal('Pay 99.00', 'Subtotal: $10.00', usd, 1000)).toMatchObject({ on_button: false, notes: ['higher_amounts'] });
+  for (const text of ['Pay S$20.00', 'Pay C$20.00']) { expect(findTotal(text, '', usd, 2000), text).toMatchObject({ missing: true }); expect(findTotal(text, '', currencyForm(text.includes('S$') ? 'SGD' : 'CAD'), 2000), text).toMatchObject({ notes: ['unclear_amount'] }); }
+  expect(findTotal('Payer', 'Lampe 2 \u20ac99', eur, 9900)).toMatchObject({ times: 1, notes: [] });
+  for (const [text, code] of [['\u00d6de \u20ba500', 'TRY'], ['500 \u20bd', 'RUB'], ['\u20a6500', 'NGN']] as const) { expect(findTotal(text, '', currencyForm(code), 50000), text).toMatchObject({ on_button: true, notes: [] }); expect(findTotal(text, '$500', usd, 50000), text).toMatchObject({ missing: true }); }
+  for (const wanted of [14900, 14999]) expect(findTotal('Payer 149 \u20ac 99', '', eur, wanted)).toMatchObject({ notes: ['unclear_amount'] });
+  expect(findTotal('Payer 149 \u20ac 99', '', eur, 9900)).toMatchObject({ notes: ['higher_amounts'] });
+  for (const [text, code, wanted] of [['CAD$20.00', 'CAD', 2000], ['JPY\u00a52,000', 'JPY', 2000]] as const) expect(findTotal(text, '', currencyForm(code), wanted), text).toMatchObject({ on_button: true, notes: [] });
+  expect(findTotal('Pay $20 00', '', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
+  expect(findTotal('Pay $999.00 (save $20.00)', 'Before $30.00\nTotal $20.00', usd, 2000)).toMatchObject({ on_button: true, higher: [99900], notes: ['higher_amounts'] });
+  expect(findTotal('Pay USD 20.00', 'Total CAD 27.00', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
+  expect(findTotal('Pay', 'Total (USD) 20.00', usd, 2000)).toMatchObject({ times: 1, notes: ['unclear_amount'] });
+  expect(findTotal('Pay', 'Lamp $15.00, shipping $5.00', usd, 2000)).toEqual({ missing: true, instead: 1500 });
+  expect(findTotal('Pay', 'Quantity 20', usd, 2000)).toEqual({ missing: true, instead: null });
+  expect(findTotal('Pay', '1 299,00 €', currencyForm('EUR'), 29900)).toEqual({ missing: true, instead: 129900 });
+  expect(findTotal('Pay KWD 1.234', '', kwd, 1234)).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
+  expect(own('KWD 1.234, KWD 1,234.500, KWD 1.234,500, 1,234,567 KWD', kwd)).toEqual([[1234, 1234000], 1234500, 1234500, 1234567000]);
+  expect(own('Lamp $20.00, total $1.2.3 or $1,234,56', usd)).toEqual([2000, [], []]);
+});
+
+test('a kind of card GBrain doesn’t know is left to the shop’s own list', () => {
+  const chosen = (number: string) => ['Visa', 'MasterCard', 'Maestro', 'American Express', 'Diners Club', 'JCB', 'Discover', 'UnionPay'].filter(name => brandWords(number) !== '' && new RegExp(brandWords(number), 'i').test(name));
+  for (const [number, name] of [['4242424242424242', 'Visa'], ['2223003122003222', 'MasterCard'], ['378282246310005', 'American Express'], ['3056930009020004', 'Diners Club'], ['3566002020360505', 'JCB'], ['6011111111111117', 'Discover'], ['6200000000000005', 'UnionPay'], ['6759649826438453', 'Maestro']] as const) expect(chosen(number), number).toEqual([name]);
+  for (const other of ['9999999999999995', '2200000000000004']) expect(chosen(other)).toEqual([]);
+});
+
+test('a card is checked as a shop would check it', () => {
+  const now = new Date(2026, 11, 27), flaw = (number: string, exp = '1230') => cardFlaw({ number, exp }, now);
+  for (const good of ['4242424242424242', '5555555555554444', '2223003122003222', '378282246310005', '6011111111111117', '3056930009020004']) expect(flaw(good), good).toBeNull();
+  for (const bad of ['4242424242424241', '424242424242424', '37828224631000', '0000000000000000', '', '42424242x4242424']) expect(flaw(bad), bad).toBe('number');
+  expect(['1226', '1126', '1326', '0030', '123', '1260'].map(exp => flaw('4242424242424242', exp))).toEqual([null, 'over', 'date', 'date', 'date', 'date']);
+  expect([codeLength('378282246310005'), codeLength('4242424242424242')]).toEqual([4, 3]);
+});
+
+test('a page full of separators is read in one pass', () => {
+  const started = performance.now();
+  for (const [text, amounts] of [["1'".repeat(200_000), []], [`$1${"'".repeat(200_000)}1`, [[]]], [`5 \u20ac1${"'".repeat(200_000)}1`, null]] as const) { const found = own(text, currencyForm('USD')); if (amounts) expect(found).toEqual([...amounts] as never); }
+  expect(performance.now() - started).toBeLessThan(2_000);
+});
+
+test('a checkout has to be https unless it is on this computer', () => {
+  expect(checkoutUrl('https://shop.example/c')?.href).toBe('https://shop.example/c');
+  expect(checkoutUrl('http://127.0.0.1:1/c')).not.toBeNull();
+  for (const bad of ['http://shop.example/c', 'file:///etc/passwd', 'javascript:alert(1)', 'https://a:b@shop.example', 'nonsense']) expect(checkoutUrl(bad), bad).toBeNull();
+});
+
+test('what the browser says is only taken in the program’s own words', () => {
+  expect(readAnswer([{ type: 'text', text: 'Error: fill("4242424242424242") failed' }])).toEqual({ code: 'browser_failed', picture: null });
+  expect(readAnswer([{ type: 'text', text: 'noise\ngbrain-pay {"code":"paid"}' }]).code).toBe('paid');
+});
+
+test('an agent can only ask, sees only its own purchases, and hears what is missing', async () => {
+  const home = folder(), op = (name: string) => paymentsOperations.find(entry => entry.name === name)!;
+  const as = (clientId: string) => ({ remote: true, auth: { clientId } }) as unknown as OperationContext;
+  await withEnv({ GBRAIN_HOME: home }, async () => {
+    const ask = { url: request.url, item: request.item, total: '20.00', currency: 'usd', pay_button: 'Pay' };
+    await expect(op('request_purchase').handler(as('a'), ask)).rejects.toMatchObject({ code: 'payments_not_ready' });
+    const files = new PaymentFiles();
+    expect(files.dir.startsWith(home)).toBe(true);
+    saveCard(files);
+    const asked = await op('request_purchase').handler(as('a'), ask) as { purchase_id: string; approve_url: string; status: string };
+    expect(asked).toMatchObject({ status: 'requested', total: '$20.00', card: null });
+    expect(asked.approve_url).toBe(`${ORIGIN}/pay/${asked.purchase_id}`);
+    expect(await op('purchase_status').handler(as('a'), { purchase_id: asked.purchase_id })).toMatchObject({ status: 'requested' });
+    await expect(op('purchase_status').handler(as('b'), { purchase_id: asked.purchase_id })).rejects.toMatchObject({ code: 'not_found' });
+    expect(await op('purchase_status').handler(as('b'), {})).toEqual({ purchases: [] });
+    files.change(asked.purchase_id, { status: 'unknown' });
+    expect(await op('request_purchase').handler(as('a'), ask)).toMatchObject({ earlier_unclear: [{ purchase_id: asked.purchase_id }] });
+    expect(await op('request_purchase').handler(as('b'), ask)).not.toHaveProperty('earlier_unclear');
+    expect(await op('request_purchase').handler({ remote: false } as OperationContext, ask)).toHaveProperty('earlier_unclear');
+    files.saveSettings({ ...files.settings(), enabled: false });
+    await expect(op('request_purchase').handler(as('a'), ask)).rejects.toMatchObject({ code: 'payments_not_ready' });
+  });
+});
+
+test('every end says plainly whether money moved', () => {
+  const say = (status: Purchase['status'], code: string | null = null) => tell({ status, code });
+  for (const status of ['requested', 'opening', 'ready'] as const) expect(say(status)).toContain('Nothing is paid yet');
+  for (const status of ['refused', 'declined', 'expired'] as const) expect(say(status, 'changed_total')).toContain('Nothing was paid');
+  expect(say('unknown')).toContain('Not sure');
+});
