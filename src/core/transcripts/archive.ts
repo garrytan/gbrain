@@ -1310,6 +1310,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     }
     try {
       await (opts.commitPaths ?? defaultCommit)(root, paths, 'gbrain: archive ' + writes.filter(w => w.ledger).length + ' conversation day(s)');
+      for (const w of writes) await releaseOwnerFacts(engine, sourceId, w.parts);
       await (opts.syncSource ?? defaultSync)(engine, sourceId, root);
     } catch (err) {
       const e = err as { code?: string; message?: string };
