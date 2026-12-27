@@ -71,6 +71,8 @@ const CASES: Array<[name: string, stored: string, sent: string, want: string]> =
   ['lines with own words moved to the other section', `## Now\nProd: ${A}\n\n## Old\nTest: ${B}`, `## Now\nTest: ${T}\n\n## Old\nProd: ${T}`, `## Now\nTest: ${B}\n\n## Old\nProd: ${A}`],
   ['a part without a heading deleted and its name put above the other secret', `prod:\n  owner: alice-example\n  token: ${A}\ntest:\n  owner: charlie-example\n  token: ${B}`, `prod:\n  owner: charlie-example\n  token: ${T}`, 'refused'],
   ['a section deleted and its heading put above a very long line', `## Prod\n${'a'.repeat(17000)}\n${A}\n\n## Test\n${'b'.repeat(17000)}\n${B}`, `## Prod\n${'b'.repeat(17000)}\n${T}`, 'refused'],
+  ['a section deleted and its heading put above own words of the other', `## Prod\nowner: alice-example\n${A}\n\n## Test\nowner: charlie-example\ntoken: ${B}`, `## Prod\nowner: alice-example\ntoken: ${T}`, 'refused'],
+  ['a part with many lines deleted and its name put above the other secret', `prod:\n${LINES('a')}\ntoken: ${A}\ntest:\n${LINES('b')}\ntoken: ${B}`, `prod:\n${LINES('b')}\ntoken: ${T}`, 'refused'],
   ['one heading over the same label rewritten', `## Prod\ntoken: ${A}\n\n## Staging\ntoken: ${B}`, `## Prod\ntoken: ${T}\n\n## Stage\ntoken: ${T}`, `## Prod\ntoken: ${A}\n\n## Stage\ntoken: ${B}`],
   ['labels after their secrets rewritten while the notes change places', `Intro\n\n${A} is prod\nnote a\n\n${B} is staging\nnote b\n\n${C} is dev`, `Intro\n\n${T} is stage\nnote b\n\n${T} is production\nnote a\n\n${T} is development`, 'refused'],
   ['the text above two labelled secrets rewritten', `old\nProd: ${A}\nolder\nTest: ${B}`, `new\nProd: ${T}\nnewer\nTest: ${T}`, `new\nProd: ${A}\nnewer\nTest: ${B}`],

@@ -43,7 +43,7 @@ const PLACEHOLDER_FINGERPRINTS = new Set([...KNOWN_RULES].map(rule => `sha256:${
 const CONTEXT_LINES = 512;
 const CONTEXT_CHARS = 262_144;
 /** How many lines only one secret has next to it are looked for again next to its placeholder. */
-const OWN_LINES = 8;
+const OWN_LINES = 64;
 /** The shortest piece of a stored secret an edit's old_text can name it by. */
 const NAMED_PIECE_MIN_CHARS = 12;
 
@@ -238,13 +238,15 @@ function pair(sent: Mark[], candidates: Mark[], kept: Mark[]): ReturnType<typeof
   const heading = (mark: Mark) => mark.before.find(line => HEADING.test(line));
   const headings = new Map(stored.map(one => [one, one.before.filter(line => HEADING.test(line) && holders.before.get(line) === one.value)]));
   const pairs = found.pairs.filter(([mark, one]) => several && !(labelled(one) && mark.label === one.label));
-  const taken = pairs.some(([mark, one]) => {
+  const changedHeading = (mark: Mark, one: Mark, mate: Mark) => headings.get(mate)!.some(line => mark.before.includes(line)) && headings.get(one)!.some(line => !mark.before.includes(line));
+  const gone = new Set(candidates.filter(one => !found.pairs.some(([, paired]) => paired === one)));
+  const taken = found.pairs.some(([mark, one]) => [...gone].some(mate => mate.value !== one.value && changedHeading(mark, one, mate))) || pairs.some(([mark, one]) => {
     const [above, below, title] = [keeps(mark, one, 'before'), keeps(mark, one, 'after'), heading(mark)];
-    const gone = SIDES.filter(side => lost(mark, one, side));
+    const without = SIDES.filter(side => lost(mark, one, side));
     return stored.some(mate => mate.value !== one.value && ((labelled(mate) && mark.label === mate.label)
       || (title !== undefined && heading(one) !== undefined && title !== heading(one) && own(mate, 'before').includes(title))
-      || (headings.get(mate)!.some(line => mark.before.includes(line)) && headings.get(one)!.some(line => !mark.before.includes(line)))
-      || gone.some(side => own(mate, side).some(line => mark[side].includes(line)))
+      || changedHeading(mark, one, mate)
+      || without.some(side => own(mate, side).some(line => mark[side].includes(line)))
       || (!above && (keeps(mark, mate, 'before') || (!below && keeps(mark, mate, 'after'))))));
   });
   const unsure = SIDES.some(side => {
