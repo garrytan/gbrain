@@ -141,13 +141,31 @@ const memberReadsPageSql = (p: string, slug: string, ownerOnly: string) => {
  * The keys above, with one more for a fact on a member's own page that came from a page this member cannot read, or from one in another source, where the member may have no access: a private
  * fact there is the member's to read, and once the page is gone only this record says it is not (`cameFromClosedPageSql`). The member's page may be gone
  * itself, or closed to the member for now: its next fact, or the owner, brings it back with the facts still filed there. A quarantined page reads to nobody.
+ * `closed`: the page row is older than the purge that found it closed, so it does not say who could read it then.
  */
-const readerKeysSql = (ownerOnly: string, key = 'j.page::text') => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p
-        WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND (p.source_id <> f.source_id OR COALESCE(p.frontmatter ? 'quarantine', false)
+const readerKeysSql = (ownerOnly: string, key = 'j.page::text', closed = false) => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p
+        WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND (${closed} OR p.source_id <> f.source_id OR COALESCE(p.frontmatter ? 'quarantine', false)
           OR NOT COALESCE(${memberReadsPageSql('p', 'f.source_markdown_slug', ownerOnly)}, false))`;
 
 /** What `narrowJudgedFacts` reads besides the pages and facts themselves. */
 const NARROWING_TABLES = ['needs_rederive', 'fact_withdrawals', 'fact_purges'] as const;
+
+/**
+ * Makes facts `private` that came from page `pageId`, which a repeated purge found not open to everyone, and records the page as their
+ * input. Returns those that could not take the label, because their claim was purged or withdrawn as `private`.
+ */
+export async function keepFactsPrivate(tx: Pick<BrainEngine, 'executeRaw'>, pageId: number, ids: readonly number[]): Promise<number[]> {
+  if (!ids.length) return [];
+  const params = [[pageId], [...ids]], judged = 'judged AS MATERIALIZED (SELECT kf.id::text AS id, unnest($1::bigint[]) AS page FROM facts kf WHERE kf.id = ANY($2::bigint[]))';
+  const tables = ['derivation_inputs', ...NARROWING_TABLES], found = await tx.executeRaw<{ t: string }>(`SELECT t FROM unnest($1::text[]) AS t WHERE pg_catalog.to_regclass('public.' || t) IS NOT NULL`, [tables]);
+  if (found.length === tables.length) {
+    await narrowJudgedFacts(tx, judged, params, { record: `${recordJudgedSql(`SELECT j.page::text UNION ALL SELECT ${closedInputKeySql('j.page::text')} WHERE starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}')`)} ON CONFLICT DO NOTHING` });
+  } else {
+    const sources = await tx.executeRaw<{ source_id: string }>('SELECT DISTINCT source_id FROM facts WHERE id = ANY($1::bigint[])', [params[1]]);
+    await withSourcesWritable(tx, sources.map(row => row.source_id), () => tx.executeRaw("UPDATE facts SET visibility = 'private' WHERE id = ANY($1::bigint[]) AND visibility = 'world'", [params[1]]));
+  }
+  return (await tx.executeRaw<{ id: number }>("SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND visibility = 'world'", [params[1]])).map(row => Number(row.id));
+}
 
 /**
  * The same on a schema older than the tables the rules above read (a restored archive that replays its purges before its
@@ -205,7 +223,7 @@ export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'execute
   const only = `f.source_id IS DISTINCT FROM $2::text${shared.length ? ' AND f.id <> ALL($3::bigint[])' : ''}`;
   await narrowJudgedFacts(tx, judged, shared.length ? [...params, [...shared]] : params, {
     only: `AND ${only}`, recordParams: retiredKey === undefined ? [] : [retiredKey],
-    record: `${recordJudgedSql(readerKeysSql(ownerOnly, retiredKey === undefined ? undefined : '$3::text'))} WHERE ${only} ON CONFLICT DO NOTHING` });
+    record: `${recordJudgedSql(readerKeysSql(ownerOnly, retiredKey === undefined ? undefined : '$3::text', closed))} WHERE ${only} ON CONFLICT DO NOTHING` });
   const [gone] = await tx.executeRaw<{ closed: boolean }>(`WITH ${judged} SELECT EXISTS (SELECT 1 FROM gone) AS closed WHERE $2::text IS NULL OR true`, params);
   return gone?.closed === true;
 }
