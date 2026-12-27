@@ -52,7 +52,7 @@ import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { readJournalLimits } from './limits.ts';
 import { withCoordinatedWrite, withTrustKeep } from './context.ts';
-import { canHandOver, pageItemLeaves } from '../connectors/fence-carry.ts';
+import { canHandOver, pageItemLeaves, withFencesInBody } from '../connectors/fence-carry.ts';
 import { carryPageRecords } from '../page-state/carry-records.ts';
 import { markMovedOn } from './moved-on.ts';
 import { maintenanceAttribution, suppliedTrustMarkerView } from './attribution.ts';
@@ -147,6 +147,8 @@ function callReads(engine: BrainEngine): BrainEngine {
  * rest of the run goes on. Every other failed receipt still fails the run or joins the retry set.
  */
 const purgedRefusal = (row: WriteRequest) => row.state === 'failed' && row.error_code === 'purged_content';
+/** Refused over a table below the timeline of a page that is not live under this name: no repair of that page changes the request, so it is tried again. */
+const movedFenceRefusal = (row: WriteRequest, snapshot: PageSnapshot | null) => row.state === 'failed' && row.error_code === 'connector_fence_below_timeline' && (!snapshot || !!snapshot.page.deleted_at);
 interface StoredCheckpoint { fingerprint: string; completed_keys: unknown[]; at: number | string }
 type GoogleCursorEntry = { generation?: number; state?: { gmail_backfill_done?: boolean; gmail_newest_ms?: number | null } | null };
 
@@ -1211,6 +1213,7 @@ export class ManagedConnectorSync {
       if (purged) { this.skipPurged(slug, row, purged.item); return { row: null, pending: false, created: false, purged: true }; }
       this.autoRetry.add(baseRequestId);
     }
+    if (row && movedFenceRefusal(row, snapshot)) this.autoRetry.add(baseRequestId);
     const automatic = this.autoRetry.has(baseRequestId);
     const mayRetry = (row: WriteRequest | null) => (this.retryFailed || automatic) && row && ['failed', 'conflict'].includes(row.state) &&
       row.request_id === (this.retryApprovals.get(baseRequestId) ?? baseRequestId);
@@ -1444,6 +1447,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const leaves = await pageItemLeaves(engine, row.source_id, row.slug, leftFor, 'Managed connector fence carry');
   const left = leaves === 'kept' ? null : leaves;
   const leftTags = left?.tags.filter(tag => !parsed.tags.includes(tag)) ?? [];
+  if (snapshot?.page.deleted_at) Object.assign(snapshot.page, await withFencesInBody(snapshot.page));
   const kept = left ?? (leaves === 'kept' ? null : snapshot);
   const storedTimeline = parsed.timeline?.trim() ? '' : kept?.page.timeline?.trim() ?? '';
   const carried = await materializeTimeline(engine, storedTimeline ? { ...parsed, timeline: storedTimeline } : parsed, row.slug, snapshot, 'preserving');

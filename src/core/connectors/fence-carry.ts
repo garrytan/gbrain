@@ -13,6 +13,7 @@ import type { Page } from '../types.ts';
 /** The stored page a connector renders over, its body whole: one stored in segments is read back as strings, up to 24 MiB (#13252), and marked as such; its `body_bytes` still says it was in segments. `hidden`: also a page a sync hid, whose additions go into the render of an item that comes back. */
 export async function storedConnectorPage(engine: BrainEngine, sourceId: string, slug: string, site: string, hidden = false): Promise<Page | null> {
   const page = await engine.getPage(slug, { sourceId, includeDeleted: hidden });
+  if (page?.deleted_at && !isSegmentedPage(page)) return { ...page, ...await withFencesInBody(page) };
   if (!page || !isSegmentedPage(page)) return page;
   const { wholeBodySnapshot } = await import('../persistence/segmented-apply.ts');
   const whole = (await wholeBodySnapshot(engine, await engine.readPageSnapshot(slug, { sourceId, includeDeleted: hidden }), site))?.page;
@@ -22,7 +23,8 @@ export async function storedConnectorPage(engine: BrainEngine, sourceId: string,
 /**
  * The live page an item leaves because `render` gives it another name, body whole, with its tags; null when it leaves none.
  * Its additions go into the render, and its records follow when it is retired (#13087). `'kept'`: it leaves one whose text
- * would show more than readers get there, so that page stays and the render takes no additions, from an older page either.
+ * would show more than readers get there, or whose tables can't be read, so that page stays and the render takes no
+ * additions, from an older page either.
  * `leftFor`: the item's earlier pages (pagesLeftFor), read once for this and carryOwnText.
  */
 export async function pageItemLeaves(engine: BrainEngine, sourceId: string, slug: string, leftFor: readonly string[], site: string): Promise<{ page: Page; tags: string[] } | 'kept' | null> {
@@ -30,10 +32,16 @@ export async function pageItemLeaves(engine: BrainEngine, sourceId: string, slug
   for (const left of leftFor) {
     const page = left === slug ? null : await storedConnectorPage(engine, sourceId, left, site);
     if (!page) continue;
-    if (!await holdsBackRows(engine, sourceId, page)) return { page, tags: await engine.getTags(left, { sourceId }) };
+    Object.assign(page, await withFencesInBody(page));
+    if (!conceptPreservationHold(page) && !await holdsBackRows(engine, sourceId, page)) return { page, tags: await engine.getTags(left, { sourceId }) };
     kept = true;
   }
   return kept ? 'kept' : null;
+}
+
+/** A page's text with its facts and takes tables above the timeline, where a render can carry them: `gbrain takes add` puts a table below a dated entry. Null when it has none there, or none that can be moved whole. No repair reaches a hidden page, so one that comes back needs this too. */
+export async function withFencesInBody(page: Page): Promise<{ compiled_truth: string; timeline: string } | null> {
+  return hasFence(page.timeline) ? (await import('../repair/connector-fences.ts')).relocateTimelineFences(page) : null;
 }
 
 /** Whether readers get less of the page's facts table than its text says; a copy of that text would show them the rest. */
