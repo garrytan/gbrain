@@ -112,17 +112,23 @@ for (const backend of testBackends()) describe(`Chinese questions (${backend})`,
     expect(rows.slice(0, 2).map(r => r.slug)).toEqual(['stone', 'generic']);
   });
 
-  test('a single common word does not fill the candidate cap on a longer question', async () => {
-    let incomplete: boolean | undefined;
-    const rows = await engine.searchKeyword('明天部门会议时间安排在哪天？', {
-      orFallback: true,
-      cjkKeyword: {
-        deadlineMs: 3000, pgliteCappedChunks: 0, candidateCap: 1,
-        onMeta: meta => { incomplete = meta.incomplete; },
-      },
-    });
-    expect(incomplete).toBe(false);
-    expect(rows.map(r => r.slug)).toEqual(['meeting']);
+  test('a modifier or a single common word cannot exhaust the candidate cap', async () => {
+    for (const [query, slug] of [
+      ['明天部门会议时间安排在哪天？', 'meeting'],
+      ['现在有货吗？', 'stock'],
+      ['是否开票？', 'invoice'],
+    ] as const) {
+      let incomplete: boolean | undefined;
+      const rows = await engine.searchKeyword(query, {
+        orFallback: true,
+        cjkKeyword: {
+          deadlineMs: 3000, pgliteCappedChunks: 0, candidateCap: 1,
+          onMeta: meta => { incomplete = meta.incomplete; },
+        },
+      });
+      expect(incomplete).toBe(false);
+      expect(rows.map(r => r.slug)).toEqual([slug]);
+    }
   });
 
   test('a percentage is a literal word, never a wildcard', async () => {

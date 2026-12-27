@@ -224,7 +224,7 @@ test('chineseQuestionWords leaves names, quotes, operators and other scripts alo
 });
 
 test('chineseQuestionWords keeps connecting characters inside words and recognizes 多久', () => {
-  for (const [query, expected] of [
+  const cases: Array<[string, string[]]> = [
     ['目的地是哪里？', ['目的地']],
     ['是否开放？', ['是否', '开放']],
     ['现在的汇率是多少', ['现在', '汇率']],
@@ -244,7 +244,8 @@ test('chineseQuestionWords keeps connecting characters inside words and recogniz
     ['零件有着什么缺陷？', ['零件', '缺陷']],
     ['服务费是多少', ['服务费']],
     ['增长20%的原因是什么', ['20%', '增长', '原因']],
-  ] as const) {
+  ];
+  for (const [query, expected] of cases) {
     expect([query, chineseQuestionWords(query)]).toEqual([query, expected]);
   }
 });
