@@ -202,7 +202,7 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         let next: ArchiveBackfillState | null = state;
         const saveState = async (value: ArchiveBackfillState) => {
           // A day taken back while this pass ran (catchUpFrom) is left for the next one.
-          const through = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null))?.through;
+          const through = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY))?.through;
           next = through && next?.through && through < next.through ? { ...value, through } : value;
           await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify(next));
         };
