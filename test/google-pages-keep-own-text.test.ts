@@ -34,8 +34,8 @@ const OWNER = 'owner@example.invalid';
 const HEADING = '## Notes added to this page';
 const NOTE = 'She prefers mornings.\n\n- Ask about the harbor trip\n- Door code 4512';
 
-/** One item of the provider: `say` changes its text, `move` gives its page another address, `shorten` takes a part of it away, `reply` is a mail the owner sent, `gone` deletes it or brings it back. */
-interface Item { services: string; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; gone(isGone: boolean): void; shorten?(): void; reply?(text: string): void }
+/** One item of the provider: `say` changes its text, `move` gives its page another address, `shorten` takes a part of it away, `reply` is a mail the owner sent, `another` lists somebody else of the same name, `gone` deletes it or brings it back. */
+interface Item { services: string; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; gone(isGone: boolean): void; shorten?(): void; reply?(text: string): void; another?(): void }
 
 const items: Record<string, () => Item> = {
   gmail: () => {
@@ -63,11 +63,13 @@ const items: Record<string, () => Item> = {
   },
   contacts: () => {
     const contact: Record<string, unknown> = { resourceName: 'people/c1', names: [{ displayName: 'Bob Example' }], emailAddresses: [{ value: 'bob@example.invalid' }] };
+    const connections = [contact];
     return { services: 'contacts', fetch: async url => {
       const path = new URL(url).pathname;
-      return json(path.endsWith('/people/me/connections') ? { connections: [contact], nextSyncToken: 'next' } : { contactGroups: [] });
+      return json(path.endsWith('/people/me/connections') ? { connections, nextSyncToken: 'next' } : { contactGroups: [] });
     }, say: text => { contact.organizations = [{ name: text }]; }, move: () => { contact.names = [{ displayName: 'Bob Sample' }]; },
-    gone: isGone => { contact.metadata = { deleted: isGone }; } };
+    gone: isGone => { contact.metadata = { deleted: isGone }; },
+    another: () => { connections.push({ resourceName: 'people/c2', names: [{ displayName: 'Bob Example' }], emailAddresses: [{ value: 'other@example.invalid' }] }); } };
   },
 };
 
@@ -100,10 +102,12 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       await withEnv({ GBRAIN_HOME: home }, () => claimWorktree(engine, id, dir));
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     }
+    const lines: string[] = [];
     const quietly = async <T>(work: () => Promise<T>): Promise<T> => {
-      const error = console.error;
-      console.error = () => {};
-      try { return await withEnv({ GBRAIN_HOME: home, CONNECTOR_TEST_TOKEN: 'synthetic' }, work); } finally { console.error = error; }
+      const error = console.error, write = process.stderr.write;
+      console.error = (...args) => { lines.push(args.join(' ')); };
+      process.stderr.write = ((text: string) => { lines.push(String(text)); return true; }) as never;
+      try { return await withEnv({ GBRAIN_HOME: home, CONNECTOR_TEST_TOKEN: 'synthetic' }, work); } finally { console.error = error; process.stderr.write = write; }
     };
     const page = async () => {
       const rows = await engine.executeRaw<{ id: number; slug: string }>('SELECT id, slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]);
@@ -149,6 +153,16 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       await call('put_page', { slug, expected_revision: read.revision, content: change(read.content) });
       if (managed) await settleConnectorWrites(engine, id);
     });
+    /** Brings the page back to the newest saved version that holds `text`. */
+    const revert = (remote: boolean, text: string) => quietly(async () => {
+      const call = await caller(remote);
+      const { slug } = await page();
+      const [version] = await engine.executeRaw<{ id: number }>('SELECT v.id FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.source_id=$1 AND p.slug=$2 AND strpos(v.compiled_truth, $3) > 0 ORDER BY v.id DESC LIMIT 1', [id, slug, text]);
+      const { revision } = await call('get_page', { slug });
+      await call('revert_version', { slug, version_id: Number(version!.id), expected_revision: revision });
+      if (managed) await settleConnectorWrites(engine, id);
+      expect((await page()).compiled_truth).toContain(text);
+    });
     const slugOf = async () => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]))[0]!.slug;
     /** Text added at the end of the page, also of one stored in several rows. */
     const append = (remote: boolean, text: string) => quietly(async () => {
@@ -176,7 +190,7 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
     };
     const owner = async () => (await readSpeakerOwners(engine, [{ source_id: id, slug: await slugOf() }]))[0]!.status;
     const receipts = () => quietly(() => runGoogleAttachmentBackfill(engine, id, parseGoogleSourceConfig(config, dir), {}, withGoogleAccount(item.fetch as never, OWNER)));
-    return { id, dir, page, extraction, owner, receipts, sync, remove, write, append, whole, file: async () => { const path = join(dir, `${(await page()).slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; } };
+    return { id, dir, lines, page, extraction, owner, receipts, sync, run, remove, write, revert, append, whole, file: async () => { const path = join(dir, `${(await page()).slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; } };
   }
   const append = (text: string) => (content: string) => `${content.trimEnd()}\n\n${text}\n`;
 
@@ -255,6 +269,41 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       expect((await s.sync(() => { item.gone(false); item.say('zebracorn two'); })).notes!.replace(/<!---.*?-->/g, '').trim()).toBe(NOTE);
     }, 60_000);
 
+    for (const remote of [true, false]) test(`a page brought back to an older version ${remote ? 'over a connection' : 'on this machine'} gets no text of the provider as a note, and what somebody writes on it stays`, async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const own = (notes: string | null) => notes?.replace(/<!---.*?-->/g, '').trim() ?? null;
+      const written: Array<string | null> = [];
+      for (const text of ['one', 'two', 'three']) await s.sync(() => item.say(`zebracorn ${text}`));
+      await s.write(remote, content => content.replace(/zebracorn three/g, 'nonsense'));
+      await s.revert(remote, 'zebracorn three');
+      written.push(own((await s.sync(() => item.say('zebracorn four'))).notes));
+      await s.revert(remote, 'zebracorn two');
+      written.push(own((await s.sync(() => item.say('zebracorn five'))).notes));
+      await s.revert(remote, 'zebracorn four');
+      await s.write(remote, append(NOTE));
+      written.push(own((await s.sync(() => item.say('zebracorn six'))).notes));
+      await s.write(remote, content => content.slice(0, content.indexOf(HEADING)));
+      await s.revert(remote, 'Door code 4512');
+      written.push(own((await s.sync(() => item.say('zebracorn seven'))).notes));
+      expect(written).toEqual([null, null, NOTE, NOTE]);
+    }, 60_000);
+
+    for (const remote of [true, false]) test(`a correction ${remote ? 'over a connection' : 'on this machine'} stays when it makes the page equal to an older version`, async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const older = await s.sync(() => item.say('zebracorn one'));
+      const newer = await s.sync(() => { if (item.shorten) item.shorten(); else item.say('zebracorn two'); });
+      expect(newer.compiled_truth).not.toContain('zebracorn one');
+      await s.write(remote, content => content.replace(newer.compiled_truth.trim(), older.compiled_truth.trim()));
+      expect((await s.page()).compiled_truth.trim()).toBe(older.compiled_truth.trim());
+      for (const text of ['zebracorn three', 'zebracorn four']) {
+        const page = await s.sync(() => item.say(text));
+        expect(page.provided).toContain(text);
+        expect(page.notes).toContain('zebracorn one');
+      }
+    }, 60_000);
+
     test('a page nobody wrote on gets no notes, and its fields and line edits are kept when somebody did', async () => {
       const item = make();
       const s = await start(item, managed);
@@ -280,6 +329,27 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       expect(page.notes).toContain(NOTE);
     }, 60_000);
   }
+
+  for (const managed of [true, false]) for (const remote of [true, false]) test(`somebody else of the same name gets no note written ${remote ? 'over a connection' : 'on this machine'} about a deleted contact, managed writes ${managed ? 'on' : 'off'}`, async () => {
+    const item = items.contacts!();
+    const s = await start(item, managed);
+    const first = await s.sync(() => item.say('zebracorn one'));
+    await s.write(remote, content => append(NOTE)(content.replace('---\n', '---\ntags: [bad-payer]\n')));
+    await s.remove();
+    const other = await s.sync(() => item.another!());
+    expect(other.frontmatter.google_contact_id).toBe('people/c2');
+    expect([other.notes, await engine.getTags(other.slug, { sourceId: s.id })]).toEqual([null, expect.not.arrayContaining(['bad-payer'])]);
+    expect(other.compiled_truth).not.toContain('Door code');
+    const named = () => s.lines.filter(line => line.includes(`gbrain get ${first.slug} --source-id ${s.id} --include-deleted`)).length;
+    expect(named()).toBe(1);
+    await s.run(undefined, true);
+    expect(named()).toBe(1);
+    await s.run(() => { item.gone(false); item.say('zebracorn two'); });
+    const back = (await engine.getPage(first.slug, { sourceId: s.id }))!;
+    expect(back.frontmatter.google_contact_id).toBe('people/c1');
+    expect(back.compiled_truth).toContain(NOTE);
+    expect((await engine.getPage(other.slug, { sourceId: s.id }))!.compiled_truth).not.toContain('Door code');
+  }, 60_000);
 
   for (const remote of [true, false]) test(`notes added one after another ${remote ? 'over a connection' : 'on this machine'} to a page too long for one row stay`, async () => {
     const item = items.gmail!();

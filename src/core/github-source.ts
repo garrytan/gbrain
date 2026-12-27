@@ -953,7 +953,7 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   const slug = slugifyPath(rel);
   const purged = await purgedPageOfItem(deps.engine, deps.sourceId, content, slug);
   if (purged) {
-    deps.client.log?.(`[github] ${purgedItemSkipped(deps.sourceId, slug, purged)}`);
+    deps.client.log?.(`[github] ${purgedItemSkipped(deps.sourceId, slug, purged, 'github', false)}`);
     return { slug, chunks: 0, status: 'skipped' as const, created: false };
   }
   content = await withStoredLabels(deps.engine, deps.sourceId, content, slug);
