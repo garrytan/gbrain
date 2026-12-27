@@ -72,13 +72,17 @@ import {
   type RelayV2WorkerTrustTier,
 } from '../relay-session/types.ts';
 
+/** A 32-byte relay public key in base64url (43 characters), which can begin with `--` (about 1 in 4,096). */
+const RELAY_PUBLIC_KEY_ARG = /^[A-Za-z0-9_-]{43}$/;
+const RELAY_PUBLIC_KEY_FLAGS = new Set(['--x25519-pubkey', '--pubkey']);
+
 function readFlagValue(args: string[], flag: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
     const cur = args[i]!;
     if (cur === '--') break;
     if (cur === flag) {
       const next = args[i + 1];
-      if (next === undefined || next.trim().length === 0 || next.startsWith('--')) {
+      if (next === undefined || next.trim().length === 0 || (next.startsWith('--') && !(RELAY_PUBLIC_KEY_FLAGS.has(flag) && RELAY_PUBLIC_KEY_ARG.test(next)))) {
         throw new Error(`Missing or empty value for ${flag}`);
       }
       return next;

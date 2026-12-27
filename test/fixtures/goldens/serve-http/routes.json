@@ -779,6 +779,136 @@
       "handlers": [
         "requireAdmin",
         "connectionsLimit",
+        "answer(overview, true)"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/payments",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/payments/card",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/payments/card/remove",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/payments/switch",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/payments/browser",
+      "when": []
+    },
+    {
+      "handlers": [
+        "pageLimit",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/pay/:id",
+      "when": []
+    },
+    {
+      "handlers": [
+        "pageLimit",
+        "answer(<inline>, true)"
+      ],
+      "method": "get",
+      "path": "/pay/:id/state",
+      "when": []
+    },
+    {
+      "handlers": [
+        "pageLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/pay/:id/open",
+      "when": []
+    },
+    {
+      "handlers": [
+        "pageLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/pay/:id/approve",
+      "when": []
+    },
+    {
+      "handlers": [
+        "pageLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/pay/:id/decline",
+      "when": []
+    },
+    {
+      "handlers": [
+        "pageLimit",
+        "guardMutation",
+        "answer(<inline>)"
+      ],
+      "method": "post",
+      "path": "/pay/:id/look",
+      "when": []
+    },
+    {
+      "handlers": [
+        "pageLimit",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/pay/:id/picture/:which",
+      "when": []
+    },
+    {
+      "handlers": [
+        "pageLimit",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/pay/:id/shop-says",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
         "guardMutation",
         "<inline>"
       ],

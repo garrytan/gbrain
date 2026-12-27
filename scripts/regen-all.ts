@@ -63,6 +63,7 @@ export const ARTIFACTS: Artifact[] = [
   { name: 'lookup table copies', regen: ['bun', 'scripts/build-lookup-table.ts'], check: ['bun', 'scripts/build-lookup-table.ts', '--check'], mayShow: true },
   { name: 'harness adapter reference', regen: ['bun', 'run', 'scripts/build-harness-docs.ts'], check: ['bun', '-e', HARNESS_DOCS_CHECK], mayShow: true },
   { name: 'operation manifest', regen: ['bun', 'run', 'scripts/build-operation-manifest.ts'], check: [...BUN_TEST, 'test/operation-manifest.test.ts'] },
+  { name: 'card payment browser program', regen: ['bun', 'run', 'scripts/build-payment-browser.ts'], check: [...BUN_TEST, 'test/payments-browser-program.test.ts'] },
   { name: 'public surface (docs/contracts/public-surface.json)', regen: ['bun', 'scripts/build-public-surface.ts'], check: ['bun', 'scripts/build-public-surface.ts', '--check'] },
   { name: 'CLI reference (docs/CLI_REFERENCE.md)', regen: ['bun', 'scripts/generate-cli-reference.ts'], check: ['bun', 'scripts/generate-cli-reference.ts', '--check'], mayShow: true },
   { name: 'MCP tool catalog', regen: ['bun', 'run', 'scripts/generate-tool-catalog.ts'], check: ['bash', 'scripts/check-tool-catalog-fresh.sh'], mayShow: true },

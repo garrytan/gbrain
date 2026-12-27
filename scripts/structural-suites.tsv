@@ -310,6 +310,7 @@ test/page-purge-text-sweep-parity.test.ts	(file-level)	3	readFileSync
 test/paid-lanes-switch-5903.test.ts	#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=0	9	readFileSync
 test/part7-exact21-caller-output-capture.test.ts	(file-level)	16	readFileSync
 test/part7-repair33-caller-bytes.test.ts	(file-level)	13	readFileSync
+test/payments-browser-program.test.ts	(file-level)	2	readFileSync
 test/persistence-git-subdir-origin.test.ts	(file-level)	6	readFileSync
 test/persistence-request-indexes.test.ts	(file-level)	4	readFileSync
 test/persistence-sync-options.serial.test.ts	(file-level)	1	readFileSync
@@ -370,7 +371,7 @@ test/scripts/check-core-world-reads.test.ts	check-core-world-reads.ts: the ratch
 test/scripts/check-dynamic-ci.test.ts	check-dynamic-ci.ts	4	exec-scan,readFileSync
 test/scripts/check-function-size.test.ts	check-function-size.ts rules	11	readFileSync
 test/scripts/check-item-allowlist-catches.test.ts	CLI	2	readFileSync
-test/scripts/check-master-preserved.test.ts	(file-level)	86	readFileSync
+test/scripts/check-master-preserved.test.ts	(file-level)	82	readFileSync
 test/scripts/check-public-surface.test.ts	dropped manifest entries	7	bun-file
 test/scripts/check-public-surface.test.ts	the base it compares with	10	bun-file
 test/scripts/check-public-surface.test.ts	the committed manifest	3	bun-file

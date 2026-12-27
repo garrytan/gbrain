@@ -3,7 +3,7 @@
 
 use crate::facts::Subject;
 use crate::files::{Pages, Went};
-use crate::rows::{Fact, OtherName, OtherNames, Page, Saving};
+use crate::rows::{Body, Fact, OtherName, OtherNames, Page, PrivateTexts, Saving};
 use crate::store::{HAS_NAMES, Result, STORE, Writer};
 
 impl Writer<'_> {
@@ -85,14 +85,16 @@ impl Writer<'_> {
         }
         Ok(())
     }
-    pub(crate) fn stays_private(&mut self, source: &str, name: &str) -> Result<()> {
-        self.note_once(&self.r.private_name(source, name), 1)
-    }
     pub(crate) fn may_open(&mut self, source: &str, name: &str) -> Result<()> {
         self.unnote(&self.r.private_name(source, name))
     }
     /// Git's files say what the save that opened these pages said.
-    pub(crate) fn opens_again(&mut self, s: &Saving, pages: &dyn Pages) -> Result<()> {
+    pub(crate) fn opens_again(
+        &mut self,
+        s: &Saving,
+        pages: &dyn Pages,
+        opened: &[PrivateTexts],
+    ) -> Result<()> {
         // Otherwise the page is in another source, and its name stays as it was.
         let source = &s.source;
         for path in s.opens.iter().filter(|_| s.after.is_empty()) {
@@ -100,8 +102,28 @@ impl Writer<'_> {
                 continue;
             };
             let page = self.r.page_at(source, name)?;
+            // Without what Git's files have added since.
+            let was = opened
+                .iter()
+                .find(|t| (&t.source, &t.slug) == (source, name));
+            self.private_texts_again(was.as_slice())?;
+            // Somebody can have put back what is still private.
+            if let Some(id) = page {
+                let (row, body) = (self.loaded(id)?, self.r.get::<Body>(id, 0)?);
+                let body = body.unwrap_or_default();
+                if self.r.is_private_text(source, name, &row, &body)? {
+                    self.said_in_private(source, name, &row, &body)?;
+                    continue;
+                }
+            }
             // Git's file can say by now that it's private again.
             if page.is_some() && !self.stays_no_more(source, path)? {
+                if let Some(id) = page {
+                    let (row, body) = (self.loaded(id)?, self.r.get::<Body>(id, 0)?);
+                    if row.is_private() {
+                        self.said_in_private(source, name, &row, &body.unwrap_or_default())?;
+                    }
+                }
                 continue;
             }
             let row = page.map_or(Ok(None), |p| self.r.get::<Page>(p, 0))?;
@@ -150,7 +172,12 @@ impl Writer<'_> {
     fn knows_its_names(&mut self, id: u64, lsn: u64) -> Result<()> {
         let page = self.loaded(id)?;
         if page.is_private() {
-            self.save_page(id, Some(&page), &page)?;
+            // As if it had got its names just now.
+            let old = Page {
+                other_names: Vec::new(),
+                ..page.clone()
+            };
+            self.save_page(id, Some(&old), &page)?;
         }
         for n in &page.other_names {
             if self.r.page_meant(&page.source, &n.slug, false)? == Some(id) {

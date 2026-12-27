@@ -9,9 +9,17 @@
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
 import A_0_assets_index_BRzx3EBf_css from '../admin/dist/assets/index-BRzx3EBf.css' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
-import A_1_assets_index_Cw2dZbw4_js from '../admin/dist/assets/index-Cw2dZbw4.js' with { type: 'file' };
+import A_1_assets_index_CPtHOMlW_js from '../admin/dist/assets/index-CPtHOMlW.js' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
-import A_2_index_html from '../admin/dist/index.html' with { type: 'file' };
+import A_2_assets_index_gGI_Cq60_js from '../admin/dist/assets/index-gGI_Cq60.js' with { type: 'file' };
+// @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
+import A_3_assets_pay_BNQDHwan_js from '../admin/dist/assets/pay-BNQDHwan.js' with { type: 'file' };
+// @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
+import A_4_assets_pay_CSajqvgI_css from '../admin/dist/assets/pay-CSajqvgI.css' with { type: 'file' };
+// @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
+import A_5_index_html from '../admin/dist/index.html' with { type: 'file' };
+// @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
+import A_6_pay_html from '../admin/dist/pay.html' with { type: 'file' };
 
 export interface AdminAsset {
   path: string;
@@ -20,11 +28,15 @@ export interface AdminAsset {
 
 export const ADMIN_ASSETS: Record<string, AdminAsset> = {
   "/admin/assets/index-BRzx3EBf.css": { path: A_0_assets_index_BRzx3EBf_css as unknown as string, mime: "text/css; charset=utf-8" },
-  "/admin/assets/index-Cw2dZbw4.js": { path: A_1_assets_index_Cw2dZbw4_js as unknown as string, mime: "application/javascript; charset=utf-8" },
-  "/admin/index.html": { path: A_2_index_html as unknown as string, mime: "text/html; charset=utf-8" },
+  "/admin/assets/index-CPtHOMlW.js": { path: A_1_assets_index_CPtHOMlW_js as unknown as string, mime: "application/javascript; charset=utf-8" },
+  "/admin/assets/index-gGI_Cq60.js": { path: A_2_assets_index_gGI_Cq60_js as unknown as string, mime: "application/javascript; charset=utf-8" },
+  "/admin/assets/pay-BNQDHwan.js": { path: A_3_assets_pay_BNQDHwan_js as unknown as string, mime: "application/javascript; charset=utf-8" },
+  "/admin/assets/pay-CSajqvgI.css": { path: A_4_assets_pay_CSajqvgI_css as unknown as string, mime: "text/css; charset=utf-8" },
+  "/admin/index.html": { path: A_5_index_html as unknown as string, mime: "text/html; charset=utf-8" },
+  "/admin/pay.html": { path: A_6_pay_html as unknown as string, mime: "text/html; charset=utf-8" },
 };
 
 /** Index entry point for SPA fallback. */
 export const ADMIN_INDEX_HTML: AdminAsset = ADMIN_ASSETS['/admin/index.html'];
 
-export const ADMIN_ASSET_COUNT = 3;
+export const ADMIN_ASSET_COUNT = 7;

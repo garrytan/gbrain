@@ -1113,8 +1113,10 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
 <a id="daily-stable-check"></a>
 ### Daily stable check
 
-`.github/workflows/stable-daily.yml` (`scripts/stable-daily.ts`) runs at 05:17 and 13:17 UTC
-and keeps stable between one day and one week behind what matters:
+`.github/workflows/stable-daily.yml` (`scripts/stable-daily.ts`) runs at 05:17, 13:17, 15:17,
+16:17, 17:17, 18:17, 19:17 and 21:17 UTC and keeps stable between one day and one week behind
+what matters. The later runs move stable the same day when the last move, made after 13:17,
+still held the 13:17 run back:
 
 - **Reason first.** It acts only when a merged PR labelled `stable:important` is in a
   published release but not in stable, or stable is more than 7 days old and

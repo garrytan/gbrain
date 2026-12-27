@@ -119,6 +119,10 @@ impl Access {
         })
     }
 
+    /// Whether a caller with these rights reads the pages of this source that aren't private.
+    pub fn reads(&self, r: &Rights, source: &str) -> bool {
+        self.may_read(r, source, false)
+    }
     pub(crate) fn may_read(&self, r: &Rights, source: &str, private: bool) -> bool {
         r.local
             || r.sources.as_ref().is_none_or(|s| s.contains(source))
@@ -139,7 +143,11 @@ impl Access {
             members => members,
         }
     }
-    pub(crate) fn is_archived(&self, source: &str) -> bool {
+    /// Whether it belongs to no member.
+    pub fn is_everybodys(&self, source: &str) -> bool {
+        self.bound_to(source).is_empty()
+    }
+    pub fn is_archived(&self, source: &str) -> bool {
         self.source(source).is_some_and(|s| s.archived)
     }
     fn owns(&self, p: &Person, source: &str) -> bool {
@@ -170,7 +178,7 @@ impl Access {
         }
     }
     /// The one person a private source is for.
-    pub(crate) fn private_to(&self, source: &str) -> Option<&String> {
+    pub fn private_to(&self, source: &str) -> Option<&String> {
         let who = &self.source(source)?.private_to;
         match &**who {
             "" => None,

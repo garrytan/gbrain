@@ -1012,7 +1012,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "the diff is the caller's own authorized view of the page it just edited (the get_page boundary), secret-redacted when created because the receipt retains it"
     },
-    "description": "Partial edit: prefer this over put_page for small changes. Pass edits (each old_text matches exactly once, all or none) or section. expected_revision: from get_page. Stale: revision_conflict.",
+    "description": "Small changes: prefer this over put_page. Pass edits (each old_text matches exactly once, all or none) or section. Section append/prepend needs no expected_revision, just request_id. Stale: revision_conflict.",
     "params": {
       "slug": {
         "type": "string",
@@ -1021,7 +1021,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "expected_revision": {
         "type": "string",
-        "required": true,
         "description": "From get_page."
       },
       "edits": {
@@ -4623,6 +4622,79 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "reveal-secret",
       "hidden": true
+    },
+    "effect": "read",
+    "destructive": false
+  },
+  {
+    "name": "request_purchase",
+    "description": "Ask the owner to pay for one thing with the card saved in GBrain. Get the checkout ready first (cart, address, shipping), then call this with its address, total and pay button. Returns approve_url: send it to the owner. GBrain pays only after their yes on their phone; you never see or type the card.",
+    "params": {
+      "url": {
+        "type": "string",
+        "required": true,
+        "description": "Address of the checkout page that has the card form. It must open ready to pay in the browser on the owner’s computer."
+      },
+      "item": {
+        "type": "string",
+        "required": true,
+        "description": "What is being bought, in a few words the owner understands."
+      },
+      "total": {
+        "type": "string",
+        "required": true,
+        "description": "Full amount to pay with shipping and tax, digits only, such as 19.99."
+      },
+      "currency": {
+        "type": "string",
+        "required": true,
+        "description": "Three letters, such as USD."
+      },
+      "pay_button": {
+        "type": "string",
+        "required": true,
+        "description": "Text on the button that pays, such as Pay now."
+      },
+      "card_choice": {
+        "type": "string",
+        "description": "Only when the card form is hidden until something is picked: the text of that choice, such as Credit card."
+      },
+      "next_button": {
+        "type": "string",
+        "description": "Only when the button that pays comes on a step after the card form: the text of the button that leads there, such as Review order."
+      }
+    },
+    "mutating": true,
+    "idempotent": false,
+    "destructive": false,
+    "writeInference": "non_content",
+    "scope": "write",
+    "outputRedaction": "no_stored_text",
+    "area": "payments",
+    "cliHints": {
+      "name": "request-purchase"
+    },
+    "effect": "brain"
+  },
+  {
+    "name": "purchase_status",
+    "description": "Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, your last ones. A purchase that is not sure must never be repeated before the owner has checked.",
+    "params": {
+      "purchase_id": {
+        "type": "string",
+        "description": "The purchase_id you got when you asked."
+      }
+    },
+    "scope": "read",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "no_stored_text",
+    "area": "payments",
+    "cliHints": {
+      "name": "purchase-status",
+      "positional": [
+        "purchase_id"
+      ]
     },
     "effect": "read",
     "destructive": false

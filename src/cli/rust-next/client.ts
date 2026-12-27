@@ -14,10 +14,12 @@ const SOCKET_PATH_MOST = 103;
 const START_MS = 120_000;
 /** What the program exits with when another one has the brain. */
 const BRAIN_IN_USE = 75;
+/** And when the disk is too full to open the brain. Its log is on that disk, so the reason may not be in there. */
+const DISK_FULL = 74;
 /** An engine that is stopping, or was just started, has this long to let go of the brain or to answer. */
 const IN_USE_MS = 30_000;
-/** An engine started by one command stays this long for the next. */
-const IDLE_SECONDS = 60;
+/** An engine started by one command stays this long for the next, and long enough to push what that one saved: it does so once a minute. */
+const IDLE_SECONDS = 90;
 
 export interface RustNextConfig { dir: string; bin: string }
 
@@ -76,6 +78,7 @@ async function connect(config: RustNextConfig): Promise<Socket> {
     }
     await new Promise(r => setTimeout(r, 10));
   }
+  if (ended === DISK_FULL) throw opError('config_error', 'The disk with the rust-next brain is full, so it can\'t be opened. What was saved is safe.', 'Make room on that disk, then try again.');
   const said = lastError(log);
   throw opError('config_error', `The rust-next engine didn't start${said?.message ? `: ${said.message}` : '.'}`, `Read ${log}, and check that rust_next_bin is a gbrain-engine program of this release.`);
 }
@@ -97,15 +100,20 @@ function exchange(socket: Socket, request: object): Promise<Record<string, unkno
   });
 }
 
-/** One request on a connection of its own. A read is asked again if the engine stopped before it answered. */
-export async function ask(config: RustNextConfig, request: { op: 'query' | 'knows' } & Record<string, unknown>): Promise<Record<string, unknown>> {
+function checked(reply: Record<string, unknown>): Record<string, unknown> {
+  const error = reply.error as { code: string; message: string } | undefined;
+  if (error?.code === 'no_such_column') throw opError('config_error', `The brain has no place for this model's embeddings: ${error.message}`, 'Set embedding_model and embedding_dimensions in config.json to the ones the brain was made with.');
+  if (error) throw opError('internal_error', `The rust-next engine refused the request: ${error.message}`, 'Check that gbrain and gbrain-engine are of the same release.', { reason: error.code });
+  return reply;
+}
+
+/** One request on a connection of its own, asked again if the engine stopped before it answered. A save has an id, by which the engine knows it. */
+export async function ask(config: RustNextConfig, request: { op: 'query' | 'knows' | 'do' } & Record<string, unknown>): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt++) {
-    const socket = await connect(config);
+    // After the first attempt nobody knows any more whether the engine did it.
+    const socket = await connect(config).catch(e => { throw attempt === 0 ? e : opError('internal_error', (e as Error).message, (e as { suggestion?: string }).suggestion ?? ''); });
     try {
-      const reply = await exchange(socket, request);
-      const error = reply.error as { code: string; message: string } | undefined;
-      if (error) throw opError('internal_error', `The rust-next engine refused the request: ${error.message}`, 'Check that gbrain and gbrain-engine are of the same release.', { reason: error.code });
-      return reply;
+      return checked(await exchange(socket, request));
     } catch (e) {
       if (attempt === 1 || (e as { contractVersion?: number }).contractVersion === 1) throw e;
     } finally { socket.destroy(); }
@@ -117,4 +125,11 @@ export async function hold(config: RustNextConfig): Promise<() => void> {
   const socket = await connect(config);
   socket.on('error', () => {});
   return () => socket.destroy();
+}
+
+/** Several requests on one connection, one after the other. The engine lets go of what it holds for it when it closes. */
+export interface Conversation { ask: (request: { op: 'left' | 'unembedded' | 'embedded' } & Record<string, unknown>) => Promise<Record<string, unknown>>; close: () => void }
+export async function converse(config: RustNextConfig): Promise<Conversation> {
+  const socket = await connect(config);
+  return { ask: async request => checked(await exchange(socket, request)), close: () => socket.destroy() };
 }

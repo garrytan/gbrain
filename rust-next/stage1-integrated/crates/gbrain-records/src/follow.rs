@@ -147,11 +147,21 @@ impl<T: Tables> Reader<T> {
         // Deleted, and the file is back or was never gone: it's the same page. The one that was there last.
         let mut last = None;
         for (p, how) in all {
-            if how == Called::Deleted
-                && let Some(row) = self.get::<Page>(p, 0)?.filter(|r| !r.words_purged)
+            let Some(row) = self.get::<Page>(p, 0)? else {
+                continue;
+            };
+            // Another text is another page: that one was private, and this one is open. What a save of ours said is no other one.
+            if f.save <= 1
+                && row.is_private()
+                && let Some(now) = &f.now
+                && !now.page.is_private()
+                && !self.was_private_text(source, &f.slug, &now.page, &now.body)?
             {
+                continue;
+            }
+            if how == Called::Deleted && !row.words_purged {
                 last = last.max(Some((row.updated_lsn, p)));
-            } else if f.save != 0 && self.waits(p)? > f.save {
+            } else if f.save != 0 && row.waits > f.save {
                 // A newer save gave it another name.
                 return Ok(Some(p));
             }
@@ -518,7 +528,7 @@ impl Writer<'_> {
         let mut had = BTreeMap::new();
         for id in self.r.facts_of(page)? {
             if let Some(f) = self.r.get::<Fact>(id, 0)?.filter(|f| f.page == page) {
-                had.insert(id, f);
+                had.insert(id, (exactly(&f.text), f));
             }
         }
         let (mut rows, mut replaced, mut hides) = (BTreeMap::new(), Vec::new(), false);
@@ -543,13 +553,13 @@ impl Writer<'_> {
                 hides = true;
             }
             let mut same = None;
-            for (id, f) in &had {
-                if exactly(&f.text) == words && self.r.subject_of(f)?.is(&subject) {
+            for (id, (said, f)) in &had {
+                if *said == words && self.r.subject_of(f)?.is(&subject) {
                     same = Some(*id);
                     break;
                 }
             }
-            let found = same.and_then(|id| had.remove_entry(&id));
+            let found = same.and_then(|id| Some((id, had.remove(&id)?.1)));
             closed |= new.is_private() && found.as_ref().is_none_or(|(_, f)| !f.is_private());
             let id = match &found {
                 Some((id, _)) => *id,
@@ -589,7 +599,7 @@ impl Writer<'_> {
                 self.put(id, 0, &new)?;
             }
         }
-        for (id, _) in had.iter().filter(|(_, f)| f.in_file) {
+        for (id, _) in had.iter().filter(|(_, (_, f))| f.in_file) {
             self.drop_fact(*id)?;
         }
         for (id, by) in replaced {

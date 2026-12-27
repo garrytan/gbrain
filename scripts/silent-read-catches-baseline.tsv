@@ -446,7 +446,7 @@ src/commands/quarantine.ts#runScan	catch_empty	1
 src/commands/reindex-multimodal.ts#loadCheckpoint	catch_empty	1
 src/commands/reindex-multimodal.ts#runReindexMultimodal	promise_catch_empty	1
 src/commands/reindex-synopsis.ts#runReindexSynopsis	catch_empty	1
-src/commands/reindex-synopsis.ts#runReindexSynopsis<anon@7>	capability_refusal_swallowed	1
+src/commands/reindex-synopsis.ts#runReindexSynopsis<anon@6>	capability_refusal_swallowed	1
 src/commands/schema.ts#readDbSchemaPackConfig	catch_empty	1
 src/commands/search-diagnose.ts#runSearchDiagnose	catch_empty	1
 src/commands/self-upgrade.ts#runSelfUpgrade	catch_empty	1

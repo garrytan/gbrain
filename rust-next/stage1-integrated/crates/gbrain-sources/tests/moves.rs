@@ -59,6 +59,7 @@ fn there(from: &str, to: &str) -> Move {
         to: to.into(),
         new_path: PATH.into(),
         opens: false,
+        seen: None,
     }
 }
 fn empty(id: &str) -> Save {
@@ -224,6 +225,75 @@ fn a_page_goes_to_a_private_source_and_back() {
         (in_git(&t, "p", PATH), t.sees("bob", "notes/open-plan")),
         (None, true)
     );
+}
+
+/// Wherever it went and whatever was in Git by then: in the end the newest commit of the source that has it says the same, if it may, and no
+/// other source has it.
+#[test]
+fn a_page_that_goes_to_and_fro_is_in_git_where_it_is_and_nowhere_else() {
+    let mut seed = 0x9e37_79b9_u64;
+    let mut roll = |most: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % most
+    };
+    for turn in 0..12 {
+        let mut t = start(&format!("moves-fro-{turn}"));
+        let (mut from, mut to, mut did) = ("s", "p", Vec::new());
+        for n in 0..2 + roll(5) {
+            for _ in 0..roll(4) {
+                let one = ["s", "p"][usize::try_from(roll(2)).unwrap()];
+                t.round(one).unwrap();
+                did.push(format!("round {one}"));
+            }
+            let text = String::from_utf8(t.file(from, PATH).unwrap().bytes.unwrap()).unwrap();
+            let is_marked = text.contains("visibility: private");
+            let m = Move {
+                opens: !is_marked && roll(2) == 0,
+                ..there(from, to)
+            };
+            did.push(format!("{from} to {to}, open {}", m.opens));
+            go(&t, &format!("m{n}"), &m).unwrap();
+            (from, to) = (to, from);
+        }
+        for _ in 0..3 {
+            rounds(&t);
+        }
+        let text = String::from_utf8(t.file(from, PATH).unwrap().bytes.unwrap()).unwrap();
+        let goes = from == "p" || !text.contains("visibility: private");
+        let there = in_git(&t, from, PATH);
+        // What Git had while the page was open stays there when it gets private, as after any save.
+        let is_older = !goes && there.as_deref() == Some(PLAN);
+        assert!(
+            is_older || there == goes.then_some(text),
+            "{did:?} {}",
+            t.seen()
+        );
+        assert_eq!(in_git(&t, to, PATH), None, "{did:?} {}", t.seen());
+        same(&mut t, from);
+    }
+}
+
+#[test]
+fn only_the_text_that_was_shown_is_moved() {
+    let t = start("moves-seen");
+    let seen = |m: &Move, text: &str| Move {
+        seen: Some(text.into()),
+        ..m.clone()
+    };
+    let m = there("s", "p");
+    let would = t.would_move(&m, empty("look"), &|_| Ok(())).unwrap();
+    assert_eq!(String::from_utf8(would).unwrap(), PLAN);
+    assert!(page(&t, "p").is_none() && t.known("look").unwrap().is_none());
+
+    let newer = PLAN.replace("first", "tomorrow");
+    t.put("s1", PATH, Some(&newer));
+    let no = go(&t, "m1", &seen(&m, PLAN));
+    assert!(refused(no).starts_with("changed_meanwhile"));
+    assert!(page(&t, "p").is_none() && page(&t, "s").is_some());
+    go(&t, "m1", &seen(&m, &newer)).unwrap();
+    assert!(page(&t, "p").is_some() && page(&t, "s").is_none());
 }
 
 #[test]
@@ -499,6 +569,7 @@ fn child(dir: &Path) {
             to: if from == "s" { "p" } else { "s" }.into(),
             new_path: "page.md".into(),
             opens: false,
+            seen: None,
         };
         b.move_page(&m, empty(&format!("{id}-m")), Value::Null, &|_| Ok(()))
             .unwrap();

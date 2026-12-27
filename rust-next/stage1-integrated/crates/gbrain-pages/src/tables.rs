@@ -70,6 +70,8 @@ impl Kind {
 pub struct Row {
     layout: Vec<&'static str>,
     cells: Vec<String>,
+    /// Where they are in its line, from bar to bar.
+    places: Vec<Range<usize>>,
     /// Its line in the text, with the line break.
     pub line: Range<usize>,
 }
@@ -79,6 +81,15 @@ impl Row {
         let at = self.layout.iter().position(|c| *c == column);
         at.and_then(|i| self.cells.get(i))
             .map_or("", String::as_str)
+    }
+    /// Which of its cells has this column, and how many there are. It may have fewer than the table has columns.
+    pub fn place(&self, column: &str) -> (Option<usize>, usize) {
+        let at = self.layout.iter().position(|c| *c == column);
+        (at, self.places.len())
+    }
+    /// Where a cell is in its line, without the bars.
+    pub fn cell(&self, column: &str) -> Option<Range<usize>> {
+        self.places.get(self.place(column).0?).cloned()
     }
     /// The number in its first column, from 1.
     pub fn number(&self) -> Option<u64> {
@@ -141,7 +152,7 @@ fn one(text: &str, inner: Range<usize>, all: Range<usize>, kind: &Kind) -> Resul
         if trim(line).is_empty() {
             continue;
         }
-        let Some(cells) = cells(line) else {
+        let Some((cells, places)) = cells(line) else {
             t.skipped
                 .push((line_at, format!("a line in the {name} table isn't a row")));
             continue;
@@ -185,6 +196,7 @@ fn one(text: &str, inner: Range<usize>, all: Range<usize>, kind: &Kind) -> Resul
             t.rows.push(Row {
                 layout,
                 cells,
+                places,
                 line: line_at,
             });
         }
@@ -221,26 +233,26 @@ fn columns(cells: &[String], kind: &Kind) -> Result<Vec<&'static str>, String> {
     }
 }
 /// `None` if the line isn't a row.
-fn cells(line: &str) -> Option<Vec<String>> {
+fn cells(line: &str) -> Option<(Vec<String>, Vec<Range<usize>>)> {
     let inner = trim(line).strip_prefix('|').filter(|l| l.contains('|'))?;
-    let (mut out, mut ends) = (vec![String::new()], false);
-    let mut all = inner.chars().peekable();
-    while let Some(c) = all.next() {
-        ends = c == '|';
-        match c {
-            '\\' if all.peek() == Some(&'|') => out.last_mut()?.extend(all.next()),
-            '|' => out.push(String::new()),
-            c => out.last_mut()?.push(c),
+    let start = line.find('|')? + 1;
+    let (mut from, to) = (start, start + inner.len());
+    let mut places = Vec::new();
+    for at in inner.match_indices('|').map(|m| start + m.0) {
+        if !line[from..at].ends_with('\\') {
+            places.push(from..at);
+            from = at + 1;
         }
     }
-    if ends {
-        // The bar at the end closes the last cell.
-        out.pop();
+    // A bar at the end closes the last cell.
+    if from < to {
+        places.push(from..to);
     }
-    Some(out.iter().map(|c| shown(trim(c)).into_owned()).collect())
+    let text = |at: &Range<usize>| shown(trim(&line[at.clone()].replace("\\|", "|"))).into_owned();
+    Some((places.iter().map(text).collect(), places))
 }
 /// A cell as it was before it was written: `<br>` is a line break, and `gbrain&#58;facts:begin` one of the markers.
-fn shown(cell: &str) -> Cow<'_, str> {
+pub fn shown(cell: &str) -> Cow<'_, str> {
     if !cell.contains(['<', '&']) {
         return cell.into();
     }

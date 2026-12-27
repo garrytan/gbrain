@@ -51,6 +51,7 @@ import { readRowReferences, referencesUnavailableNotice, type RecordGroupView, t
 import type { Notice } from '../agent-output.ts';
 import { readCardIdentity, type CardIdentity } from './entity-card-identity.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -663,6 +664,12 @@ async function assembleCard(
   };
   // Facts saved about this entity may sit under a sibling page or the bare subject slug (siblings.ts).
   const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(orElse([pageSlug]));
+  const heldSlugs = lacksRawSql(engine) ? factSlugs : await engine
+    .executeRaw<{ entity_slug: string }>(
+      `SELECT DISTINCT entity_slug FROM facts WHERE source_id = $1 AND entity_slug = ANY($2::text[]) AND expired_at IS NULL${worldOnly ? ` AND visibility = 'world'` : ''}`,
+      [sourceId, factSlugs])
+    .then(rs => factSlugs.filter(slug => rs.some(r => r.entity_slug === slug)))
+    .catch(orElse(factSlugs));
   const inboundPrivacy = (strictWorldOnly
     ? ` AND ${remoteReadFloorSql('f')} AND ${privateLinkOriginFilterFragment('l')}`
     : excludePrivate
@@ -718,7 +725,7 @@ async function assembleCard(
       .then(rs => Number(rs[0]?.n ?? 0))
       .catch(orElse(0)),
     engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility }).catch(orElse([])),
-    Promise.all(factSlugs.map(slug => engine.listFactsByEntity(sourceId, slug, {
+    Promise.all(heldSlugs.map(slug => engine.listFactsByEntity(sourceId, slug, {
       activeOnly: true,
       limit: FACT_FETCH_CAP,
       ...(visibility ? { visibility } : {}),
@@ -746,7 +753,7 @@ async function assembleCard(
           WHERE source_id = $1 AND entity_slug = ANY($2::text[])
             AND expired_at IS NULL${worldOnly ? ` AND visibility = 'world'` : ''}${excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}
             AND ${projectionEligibleSql('facts', 'facts', eligibility)}`,
-        [sourceId, factSlugs], excludePrivate ? { jitOff: true } : undefined, // #14549: compiling the read policy took 5 s, running it 0.2 s
+        [sourceId, heldSlugs], excludePrivate ? { jitOff: true } : undefined, // #14549: compiling the read policy took 5 s, running it 0.2 s
       )
       .then(rs => Number(rs[0]?.n ?? 0))
       .catch(orElse(null)),

@@ -339,16 +339,18 @@ export interface LoadCoreBlockOpts {
 }
 
 /** Credential-like PII withholds the page; contact details and private paths are redacted in place. */
-const REDACT_IN_PLACE = new Set(['pii:email', 'pii:phone', 'path']);
+const REDACT_IN_PLACE = new Set(['pii:phone', 'path']);
 
 /**
  * Delivery sensitivity policy (sensitivity-scan.ts, the compile-context
  * detector): a page with a secret, blocklist, operator-pattern or
  * credential-shaped PII hit is withheld with a visible line naming the
- * family; email, phone and private-path hits are redacted in place.
+ * family; phone and private-path hits are redacted in place. An email address
+ * stays as written, unless the operator's pattern or blocklist matches it whole:
+ * then that address is redacted in place.
  */
 export async function applyCoreSensitivity(pages: readonly CorePage[]): Promise<{ pages: CorePage[]; withheld: Array<{ source_id: string; slug: string; family: string }> }> {
-  const { loadSensitivityConfig, scanSensitive, PATH_SHAPE_RES } = await import('./context/sensitivity-scan.ts');
+  const { fingerprintValue, loadSensitivityConfig, scanSensitive, PATH_SHAPE_RES } = await import('./context/sensitivity-scan.ts');
   const { findPii } = await import('./eval-capture-scrub.ts');
   let config: ReturnType<typeof loadSensitivityConfig>;
   // A broken operator pattern file must not switch the secret scan off: fall back to the built-in detectors.
@@ -357,13 +359,18 @@ export async function applyCoreSensitivity(pages: readonly CorePage[]): Promise<
   const withheld: Array<{ source_id: string; slug: string; family: string }> = [];
   for (const page of pages) {
     const findings = scanSensitive(page.rendered, config);
-    // The operator pattern file also matches contact details; the same value found as email/phone is redacted, not withheld.
-    const redactable = new Set(findings.filter(f => REDACT_IN_PLACE.has(f.family)).map(f => f.fingerprint));
+    // The operator's patterns may match contact details; the same value found as email/phone is redacted, not withheld.
+    const found = new Set(findings.map(f => f.fingerprint));
+    const fingerprintIn = (text: string, f: { start: number; end: number }) => fingerprintValue(text.slice(f.start, f.end)).fingerprint;
+    const redactable = new Set([
+      ...findings.filter(f => REDACT_IN_PLACE.has(f.family)).map(f => f.fingerprint),
+      ...findPii(page.rendered).filter(f => f.family === 'email').map(f => fingerprintIn(page.rendered, f)),
+    ]);
     const blocking = findings.find(f => !REDACT_IN_PLACE.has(f.family) && !redactable.has(f.fingerprint));
     if (blocking) { withheld.push({ source_id: page.source_id, slug: page.slug, family: blocking.family }); continue; }
     if (!findings.length) { out.push(page); continue; }
     let text = page.compiled_truth;
-    for (const f of findPii(text).filter(x => x.family === 'email' || x.family === 'phone').sort((a, b) => b.start - a.start)) {
+    for (const f of findPii(text).filter(x => x.family === 'phone' || (x.family === 'email' && found.has(fingerprintIn(page.compiled_truth, x)))).sort((a, b) => b.start - a.start)) {
       text = `${text.slice(0, f.start)}[redacted ${f.family}]${text.slice(f.end)}`;
     }
     for (const re of PATH_SHAPE_RES) text = text.replace(new RegExp(re.source, 'g'), '[redacted path]/');

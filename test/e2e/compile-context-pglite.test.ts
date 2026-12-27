@@ -153,7 +153,7 @@ describe('compile-context e2e (PGLite)', () => {
     await engine.putPage('concepts/leaky', {
       type: 'note',
       title: 'Leaky page',
-      compiled_truth: 'Contact droptest@example.com for access.',
+      compiled_truth: 'Call 555-123-4567 for access.',
     });
 
     const dropped = await run(['--target', 'claude-code', '--stdout', '--json']);
@@ -161,12 +161,12 @@ describe('compile-context e2e (PGLite)', () => {
     const env = JSON.parse(dropped.stdout);
     expect(env.scan_drops.length).toBe(1);
     expect(env.scan_drops[0].slug).toBe('concepts/leaky');
-    expect(env.scan_drops[0].family).toBe('pii:email');
+    expect(env.scan_drops[0].family).toBe('pii:phone');
     expect(env.text).not.toContain('concepts/leaky');
-    expect(env.text).not.toContain('droptest@example.com');
+    expect(env.text).not.toContain('555-123-4567');
     expect(dropped.stderr).toContain('concepts/leaky');
-    expect(dropped.stderr).toContain('pii:email');
-    expect(dropped.stderr).not.toContain('droptest@example.com');
+    expect(dropped.stderr).toContain('pii:phone');
+    expect(dropped.stderr).not.toContain('555-123-4567');
 
     // The uniform escape hatch: allowlist the fingerprint, entry compiles.
     writeFileSync(join(cwd, SCAN_ALLOW_FILENAME), `${env.scan_drops[0].fingerprint}\n`);

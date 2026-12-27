@@ -20,6 +20,8 @@ pub struct Move {
     pub new_path: String,
     /// It's private, and everybody who is in may read it from now on. Whoever owns it says so. Its text can't be marked private then.
     pub opens: bool,
+    /// What the page's file said when he asked. If it says something else now, nothing is moved.
+    pub seen: Option<Vec<u8>>,
 }
 
 impl Inner {
@@ -29,6 +31,23 @@ impl Inner {
         let at = self.followed(source)?;
         let there = at.map(|at| s.repo.read_all(&at, &[path.into()]));
         Ok(there.transpose()?.is_some_and(|b| b[0].is_some()))
+    }
+
+    /// The page's file as `move_page` would write it. Nothing is moved.
+    pub fn would_move(
+        &self,
+        m: &Move,
+        save: Save,
+        check: &dyn Fn(&Access) -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        let from = self.source(&m.from)?;
+        self.ask(check)?;
+        let _one = from.one.lock().unwrap();
+        let at = self.catch_up(from)?;
+        let _locks = self.lock([(&*m.from, &*m.path), (&m.to, &m.new_path)].into_iter());
+        let (it, _) = self.moved(m, save, Value::Null, at.as_deref())?;
+        let file = it.save.files.into_iter().next();
+        Ok(file.and_then(|f| f.bytes).map_or_else(Vec::new, |b| b.0))
     }
 
     /// `save` has no files. Of a page that is private because of where it is, the text says so from now on, unless `opens`. `known` with `id:out` tells
@@ -41,6 +60,31 @@ impl Inner {
         answer: Value,
         check: &dyn Fn(&Access) -> Result<()>,
     ) -> Result<Known> {
+        let from = self.source(&m.from)?;
+        self.ask(check)?;
+        if save.asked.is_empty() {
+            let what = (&m.from, &m.path, &m.to, &m.new_path, m.opens, &save.settles);
+            save.asked = hash(&serde_json::to_vec(&what)?)[..16].into();
+        }
+        // Otherwise a save of the old file could be on its way to Git, or be there and not in the store.
+        let _one = from.one.lock().unwrap();
+        let at = self.catch_up(from)?;
+        let _locks = self.lock([(&*m.from, &*m.path), (&m.to, &m.new_path)].into_iter());
+        if let Some(known) = self.asked_before(&m.to, &save)? {
+            return Ok(known);
+        }
+        let (it, with) = self.moved(m, save, answer, at.as_deref())?;
+        self.write(&it, &with, check)
+    }
+
+    /// The save that puts the page into its new source, and those that go with it. Whoever calls has both files locked.
+    fn moved(
+        &self,
+        m: &Move,
+        mut save: Save,
+        answer: Value,
+        at: Option<&str>,
+    ) -> Result<(Saving, Vec<Saving>)> {
         let (from, to) = (self.source(&m.from)?, self.source(&m.to)?);
         if m.from == m.to || !save.files.is_empty() {
             return refuse("not_a_move: within a source, save the file with its new path");
@@ -49,17 +93,7 @@ impl Inner {
         else {
             return refuse("not_a_page: only pages go to another source");
         };
-        self.ask(check)?;
         self.has_its_own(to)?;
-        let what = (&m.from, &m.path, &m.to, &m.new_path, m.opens, &save.settles);
-        save.asked = hash(&serde_json::to_vec(&what)?)[..16].into();
-        // Otherwise a save of the old file could be on its way to Git, or be there and not in the store.
-        let _one = from.one.lock().unwrap();
-        let at = self.catch_up(from)?;
-        let _locks = self.lock([(&*m.from, &*m.path), (&m.to, &m.new_path)].into_iter());
-        if let Some(known) = self.asked_before(&m.to, &save)? {
-            return Ok(known);
-        }
         let v = self.engine.store.snapshot()?;
         let page = v.unchecked().page_from(&m.from, &slug, &m.path)?;
         let may_read = |p: &(u64, _)| Ok::<_, Error>(v.read_page(&m.by, p.0)?.is_some());
@@ -67,6 +101,9 @@ impl Inner {
         let (true, Some(mut bytes)) = (may_read, self.newest(from, &m.path)?.bytes) else {
             return refuse(format!("no_such_page: {} isn't in {}", m.path, m.from));
         };
+        if m.seen.as_ref().is_some_and(|seen| *seen != bytes) {
+            return refuse("changed_meanwhile");
+        }
         // Whoever owns the new source would read all of the text.
         let id = page.as_ref().map_or(0, |p| p.0);
         let whole = v.unchecked().get::<Body>(id, 0)?.unwrap_or_default();
@@ -109,11 +146,16 @@ impl Inner {
         };
         let (mut is_marked, mut text) = is_private(&bytes)?;
         let of_one = self.for_private();
-        let was_private = of_one.contains(&m.from) || page.is_some_and(|p| p.1.is_private());
+        // The mark may have been taken out of its file by hand. Only its row says so then, and where it goes nobody would know.
+        let has_lost_it = !is_marked && page.is_some_and(|p| p.1.is_private());
+        let leaves = of_one.contains(&m.from) && !of_one.contains(&m.to);
         if m.opens && is_marked {
             return refuse(format!("still_marked: {} says it's private", m.path));
         }
-        if was_private && !is_marked && !m.opens && !of_one.contains(&m.to) {
+        if m.opens && has_lost_it {
+            return refuse("changed_meanwhile");
+        }
+        if !is_marked && !m.opens && (has_lost_it || leaves) {
             let marked = self.pages.marked_private(&bytes);
             bytes = marked.or_else(|why| refuse(format!("mark_missing: {}: {why}", m.path)))?;
             (is_marked, text) = is_private(&bytes)?;
@@ -148,7 +190,7 @@ impl Inner {
         save.check().or_else(refuse)?;
 
         let there = match at {
-            Some(at) => from.repo.read_all(&at, &names)?,
+            Some(at) => from.repo.read_all(at, &names)?,
             None => Vec::new(),
         };
         let gone: Vec<File> = names
@@ -175,8 +217,8 @@ impl Inner {
             answer,
             ..Saving::new(&m.to, save)
         };
-        let apart = self.mark(to, &mut it)?;
+        let apart = self.mark(to, &mut it, &std::collections::BTreeMap::new())?;
         let with: Vec<Saving> = std::iter::once(left).chain(apart).collect();
-        self.write(&it, &with, check)
+        Ok((it, with))
     }
 }

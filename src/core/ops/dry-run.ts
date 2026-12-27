@@ -64,6 +64,7 @@ export const OP_DRY_RUN_POLICY: Readonly<Record<string, DryRunPolicy>> = {
   watch_write_request: 'supported',
   watch_cron: 'supported',
   accept_wakeshift_terms: 'supported',
+  request_purchase: 'supported',
   unwatch: 'supported',
   takes_add: 'supported',
   takes_update: 'supported',

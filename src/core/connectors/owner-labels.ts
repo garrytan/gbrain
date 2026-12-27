@@ -20,14 +20,16 @@ type Frontmatter = Record<string, unknown>;
 /** The item waits: who may read the page it replaces is not settled. */
 export class LabelsUnsettledError extends Error {}
 
-const LABELS = ['visibility', 'readable_by', 'readers', 'private_reason', 'access', 'confidentiality', 'pinned_question'] as const;
+export const LABELS = ['visibility', 'readable_by', 'readers', 'private_reason', 'access', 'confidentiality', 'pinned_question'] as const;
 /** These count as soon as the page has them, also without a value: an empty `readable_by:` names nobody. */
 const COUNT_WHEN_EMPTY: readonly string[] = ['readable_by', 'pinned_question'];
 /** What a render calls the provider's item. */
-const ITEM_IDS = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_id', 'meeting_id'] as const;
+export const ITEM_IDS = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_id', 'meeting_id'] as const;
 
-/** SQL: the live text of page `alias` is a connector's. */
-export const connectorTextSql = (alias: string) => `COALESCE(${alias}.content_author LIKE '${CONNECTOR_AUTHOR_PREFIX}%' AND ${alias}.content_author_hash = ${alias}.content_hash, false)`;
+/** SQL: a connector wrote the text of page or version `alias` last. An attachment-receipt patch changes only the header. */
+export const connectorOriginSql = (alias: string) => `COALESCE(starts_with(${alias}.write_origin->>'channel', '${CONNECTOR_AUTHOR_PREFIX}') AND strpos(${alias}.write_origin->>'channel', 'receipts') = 0, false)`;
+/** SQL: the text of page `alias` is a connector's. One that carries somebody's notes has another author (CONNECTOR_NOTES_AUTHOR_PREFIX) and only the origin, which a deletion by the connector sets too. */
+export const connectorTextSql = (alias: string) => `(COALESCE(${alias}.content_author LIKE '${CONNECTOR_AUTHOR_PREFIX}%' AND ${alias}.content_author_hash = ${alias}.content_hash, false) OR ${alias}.deleted_at IS NULL AND ${connectorOriginSql(alias)})`;
 const has = (frontmatter: Frontmatter, key: string) => frontmatter[key] != null || (COUNT_WHEN_EMPTY.includes(key) && key in frontmatter);
 const labelsOf = (frontmatter: Frontmatter): Frontmatter => Object.fromEntries(LABELS.filter(key => has(frontmatter, key)).map(key => [key, frontmatter[key]]));
 
@@ -101,15 +103,20 @@ export function strictest(pages: Array<{ labels: Frontmatter; readers: string[][
   return together;
 }
 
+/** What names the item in the header of its page. GitHub's items have no id there: a renamed repository keeps their numbers and dates. */
+export function itemIds(render: Frontmatter): Frontmatter[] {
+  const ids: Frontmatter[] = ITEM_IDS.filter(key => typeof render[key] === 'string').map(key => ({ [key]: render[key] }));
+  if (typeof render.repo === 'string' && typeof render.number === 'number' && typeof render.created_at === 'string') ids.push({ number: render.number, created_at: render.created_at });
+  return ids;
+}
+
 /**
  * What the pages of a render's item say, one JSON object per way to know them. GitHub's items carry no id on their
  * pages, but a renamed repository keeps their numbers and dates, and its own page goes with its items.
  */
 async function itemKeys(engine: BrainEngine, sourceId: string, render: Frontmatter): Promise<string[]> {
-  const keys: Frontmatter[] = ITEM_IDS.filter(key => typeof render[key] === 'string').map(key => ({ [key]: render[key] }));
-  if (typeof render.repo !== 'string') return keys.map(key => JSON.stringify(key));
-  if (typeof render.number === 'number' && typeof render.created_at === 'string') keys.push({ number: render.number, created_at: render.created_at });
-  else if (render.kind === 'repo') {
+  const keys = itemIds(render);
+  if (typeof render.repo === 'string' && render.kind === 'repo' && !(typeof render.number === 'number' && typeof render.created_at === 'string')) {
     const names = await engine.executeRaw<{ repo: string }>(`WITH items AS (SELECT frontmatter FROM pages WHERE source_id=$1 AND frontmatter @> $2::text::jsonb AND frontmatter->'number' IS NOT NULL
         AND frontmatter->'created_at' IS NOT NULL ORDER BY frontmatter->>'created_at', slug LIMIT 5)
       SELECT DISTINCT p.frontmatter->>'repo' AS repo FROM items i JOIN pages p ON p.source_id=$1 AND p.frontmatter @> jsonb_build_object('number', i.frontmatter->'number', 'created_at', i.frontmatter->'created_at')
@@ -120,11 +127,11 @@ async function itemKeys(engine: BrainEngine, sourceId: string, render: Frontmatt
 }
 
 /** A stored page and who made it: `text`, it is as a connector wrote it; `outside`, it was made over a connection; `local`, this machine wrote it last. */
-type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; text: boolean; outside: boolean; local: boolean };
+type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; hidden_at: number | null; text: boolean; outside: boolean; local: boolean };
 
 const lastPart = (slug: string) => slug.slice(slug.lastIndexOf('/') + 1);
 /** Connectors end the name of a page with a hash of its item's id where the rest of the name can change. */
-const endsInHashOf = (slug: string, id: unknown) => {
+export const endsInHashOf = (slug: string, id: unknown) => {
   const end = /-([0-9a-f]{8,10})$/.exec(lastPart(slug))?.[1];
   return !!end && typeof id === 'string' && createHash('sha256').update(id).digest('hex').startsWith(end);
 };
@@ -148,19 +155,11 @@ export function isPageOfItem(page: { slug: string; type: string; title: string; 
   return page.slug.startsWith('gh/') && lastPart(page.slug) === (item.number === undefined ? 'index' : String(item.number));
 }
 
-/**
- * The render with the labels of the item's page: the one at `slug` and any the item has under another name, because it
- * was renamed or moved. What is left of deleted pages counts while no page that is surely the item's is there, since the
- * write brings them back. Readers are taken over only from a page that is surely the item's; else nobody but the owner
- * reads the item, who can name them again. An access rule that covers such a page and
- * not `slug` goes along as `readable_by`; while one is not in force yet, or no rule of the source is known (its coverage
- * has the empty prefix), the item waits.
- */
-export async function withStoredLabels(engine: BrainEngine, sourceId: string, markdown: string, slug: string): Promise<string> {
-  const render = parseMarkdown(markdown).frontmatter;
+/** The pages whose limits a render at `slug` keeps, and which of them are surely the item's. */
+async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string) {
   const ids = await itemKeys(engine, sourceId, render);
   const found = await engine.executeRaw<StoredPage>(
-    `SELECT slug, type, title, frontmatter, deleted_at IS NULL AS live, ${connectorTextSql('pages')} AS text, COALESCE(ingested_via NOT IN ('put_page', 'capture-cli'), false) AS outside,
+    `SELECT slug, type, title, frontmatter, deleted_at IS NULL AS live, EXTRACT(EPOCH FROM deleted_at)::float8 AS hidden_at, ${connectorTextSql('pages')} AS text, COALESCE(ingested_via NOT IN ('put_page', 'capture-cli'), false) AS outside,
       COALESCE(revision_principal_kind = 'local_cli', true) AS local FROM pages WHERE source_id=$1 AND (slug=$2${ids.map((_, i) => ` OR frontmatter @> $${i + 3}::text::jsonb`).join('')}) ORDER BY slug=$2 DESC, slug`,
     [sourceId, slug, ...ids]);
   // The Gmail sweep removes every email page that names the thread, so what each of them says counts.
@@ -176,6 +175,28 @@ export async function withStoredLabels(engine: BrainEngine, sourceId: string, ma
   const live = found.filter(page => page.live && known(page) && (page.slug === slug || sure(page) || named(page)));
   // While the item has no sure page, all that may be left of one counts, also a person page with the contact's id: its owner may have given it another name.
   const pages = live.some(sure) ? live : found.filter(page => known(page) || page.slug !== slug && isContact(render) && page.type === 'person');
+  return { pages, sure, known };
+}
+
+/** The pages a render at `slug` takes over from while no live page is there: those the item leaves at other addresses, or for an item that comes back the one that was hidden last. */
+export const pagesLeftFor = async (engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string): Promise<string[]> => {
+  const { pages, known } = await pagesOfItem(engine, sourceId, render, slug);
+  const items = pages.filter(known);
+  const live = items.filter(page => page.live);
+  return (live.length ? live : items.sort((a, b) => b.hidden_at! - a.hidden_at!).slice(0, 1)).map(page => page.slug);
+};
+
+/**
+ * The render with the labels of the item's page: the one at `slug` and any the item has under another name, because it
+ * was renamed or moved. What is left of deleted pages counts while no page that is surely the item's is there, since the
+ * write brings them back. Readers are taken over only from a page that is surely the item's; else nobody but the owner
+ * reads the item, who can name them again. An access rule that covers such a page and
+ * not `slug` goes along as `readable_by`; while one is not in force yet, or no rule of the source is known (its coverage
+ * has the empty prefix), the item waits.
+ */
+export async function withStoredLabels(engine: BrainEngine, sourceId: string, markdown: string, slug: string): Promise<string> {
+  const render = parseMarkdown(markdown).frontmatter;
+  const { pages, sure } = await pagesOfItem(engine, sourceId, render, slug);
   if (!pages.length) return markdown;
   const left = (page: { slug: string }, prefix: string) => ruleCovers(page.slug, prefix) && !ruleCovers(slug, prefix);
   const moved = pages.some(page => page.slug !== slug);

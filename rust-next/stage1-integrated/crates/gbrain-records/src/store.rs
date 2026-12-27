@@ -64,7 +64,8 @@ pub(crate) const HAS_NAMES: u8 = 16;
 
 /// The store itself, as the owner of rows. Pages and facts are numbered from 1.
 pub(crate) const STORE: u64 = 0;
-const FORMAT: u64 = 10;
+/// Goes up with every change that an older program mustn't meet: here, in the log, in `not-in-git` or in the indexes. It's looked at first.
+pub(crate) const FORMAT: u64 = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -661,7 +662,7 @@ impl Newest {
         }
     }
 }
-fn small(page: u64) -> u32 {
+pub(crate) fn small(page: u64) -> u32 {
     u32::try_from(page).expect("fewer than four billion pages")
 }
 
@@ -676,6 +677,8 @@ pub struct Store {
     /// In a brain that follows Git.
     pub(crate) pages: Option<Arc<dyn Pages>>,
     newest: RwLock<Newest>,
+    /// Pages whose text, names or fields have changed since the search indexes last took them.
+    pub changed: Mutex<RoaringBitmap>,
     /// The same access as in `newest`, and its version. A read that holds `newest` can ask for it without waiting for a save.
     access: Mutex<(u64, Arc<Access>)>,
     pub(crate) writer: Mutex<()>,
@@ -778,6 +781,7 @@ pub struct Writer<'t> {
     pub(crate) counters: Table<'t, &'static str, u64>,
     pub(crate) access: Arc<Access>,
     pub(crate) access_changed: bool,
+    pub(crate) changed: RoaringBitmap,
     pub(crate) moved: Vec<Moved>,
     /// Something has been written since this was last set to false.
     pub(crate) wrote: bool,
@@ -1001,6 +1005,11 @@ impl Store {
         let tx = db.begin_read()?;
         let counters = tx.open_table(COUNTERS)?;
         let format = counters.get("format")?.map_or(0, |v| v.value());
+        if format > FORMAT {
+            return refuse(format!(
+                "brain_newer: a newer version of GBrain wrote this brain (format {format}, and this one reads {FORMAT}). Nothing was changed. Open it with that version or a later one"
+            ));
+        }
         if format != FORMAT {
             return refuse(format!(
                 "other_format: this brain's file has format {format}, and this version reads {FORMAT}"
@@ -1034,6 +1043,7 @@ impl Store {
             pages: None,
             access: Mutex::new((version, newest.access.clone())),
             newest: RwLock::new(newest),
+            changed: Mutex::default(),
             writer: Mutex::default(),
             _only: only,
         })
@@ -1113,6 +1123,7 @@ impl Store {
             counters: tx.open_table(COUNTERS)?,
             access: self.access.lock().unwrap().1.clone(),
             access_changed: false,
+            changed: RoaringBitmap::new(),
             moved: Vec::new(),
             wrote: false,
             saving: false,
@@ -1126,11 +1137,15 @@ impl Store {
             None
         };
         let moved = std::mem::take(&mut w.moved);
+        let changed = std::mem::take(&mut w.changed);
         drop(w);
         tx.commit()?;
         // The next writer waits for this, and this change isn't confirmed until it is done, so no confirmed change is missing from a search.
         if access.is_some() || !moved.is_empty() {
             self.update_newest(access, &moved);
+        }
+        if !changed.is_empty() {
+            *self.changed.lock().unwrap() |= changed;
         }
         Ok(out)
     }

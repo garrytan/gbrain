@@ -236,15 +236,29 @@ for (const backend of testBackends()) describe(`context_pack facts and cards (${
     expect(kept.cards?.map((c) => c.entity.title)).toEqual(NAMES.slice(0, 1));
   }, 60_000);
 
-  test('after a compaction with eight banked people, the four without a card are counted, and no name is', async () => {
-    const handler = makeContextPackIpcHandler(engine, 'default', { deadlineMs: 30_000 });
-    const ask = (more: object) => handler({ kind: 'context_pack', protocol: 2, sessionId: 'sess-eight', ...more } as never, undefined);
-    await ask({ bankOnly: true, entities: NAMES });
-    const got = (await ask({ trigger: 'session-start:compact' }))!;
-    expect(got.cards?.map((c) => c.entity.title)).toEqual(NAMES.slice(0, 4));
-    expect(got.facts).toHaveLength(8);
-    expect(gapsOf(got.text)).toEqual([packGapLine({ facts: false, cards: 4, names: 8, mentions: false })]);
-    for (const name of NAMES.slice(4)) expect(gapsOf(got.text)[0]).not.toContain(name);
+  test('after a compaction only the names the pack looks up can be counted as missing, never the other words it banked', async () => {
+    const work = 'The README is out of date.\n\n- Commit the fix\n- Check Safari and Firefox\n- Update the API docs\n- Tag the release';
+    const talks: Array<[object, string[]]> = [
+      [{ entities: NAMES }, NAMES.slice(0, 4)],
+      [{ entities: ['alice example', ...NAMES] }, NAMES.slice(0, 4)],
+      [{ window: [{ role: 'user', text: 'Yes, go ahead and run the tests again.' }] }, []],
+      [{ window: [{ role: 'user', text: 'Can you draft the agenda for my call with Alice Example?' }] }, NAMES.slice(0, 1)],
+      [{ window: [{ role: 'user', text: work }] }, []],
+    ];
+    for (const [i, [bank, titles]] of talks.entries()) {
+      const ask = (e: BrainEngine, more: object, deadlineMs = 30_000) => makeContextPackIpcHandler(e, 'default', { deadlineMs })({ kind: 'context_pack', protocol: 2, sessionId: `sess-talk-${i}`, ...more } as never, undefined);
+      await ask(engine, { bankOnly: true, ...bank });
+      const got = (await ask(engine, { trigger: 'session-start:compact' }))!;
+      expect(got.cards?.map((c) => c.entity.title)).toEqual(titles);
+      expect(got.facts).toHaveLength(8);
+      expect(gapsOf(got.text)).toEqual([]);
+      // Cards it did look up and could not read are still counted, never named.
+      if (titles.length === 4) {
+        const slow = gapsOf((await ask(withReads(engine, CARD_READ, never), { trigger: 'session-start:compact' }, 1500))!.text);
+        expect(slow).toEqual([packGapLine({ facts: false, cards: 4, names: 4, mentions: false })]);
+        for (const name of NAMES) expect(slow[0]).not.toContain(name);
+      }
+    }
   }, 60_000);
 
   test('a complete pack carries no such line', async () => {

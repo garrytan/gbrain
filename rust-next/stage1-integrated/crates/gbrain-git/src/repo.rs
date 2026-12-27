@@ -872,7 +872,23 @@ impl Repo {
         }
         let _ = fs::remove_file(next);
         let is_ours = is_ours();
-        for lock in [self.own.join("HEAD.lock"), branch] {
+        // Git moves the branch, and only then lets go of HEAD. Killed in between, it leaves that lock alone and empty. A person who changes branches
+        // writes the new one into it, and one who commits holds the branch too, or has moved it.
+        let head = self.own.join("HEAD.lock");
+        let moved = || -> Result<bool> {
+            Ok(fs::metadata(&head).is_ok_and(|m| m.len() == 0)
+                && !branch.exists()
+                && !going.is_empty()
+                && self.head()?.is_some_and(|h| h.as_bytes() == going))
+        };
+        let lock = at(&head);
+        if !is_ours && lock.is_some() && moved()? {
+            std::thread::sleep(Duration::from_millis(200));
+            if at(&head) == lock && moved()? {
+                let _ = fs::remove_file(&head);
+            }
+        }
+        for lock in [head, branch] {
             if is_ours || is_old(&lock) {
                 let _ = fs::remove_file(lock);
             }

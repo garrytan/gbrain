@@ -37,6 +37,8 @@ import { managedSourceAddInput } from '../src/core/persistence/managed-sources.t
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
 import { isOwnerOnlySourceConfig } from '../src/core/access/owner-only.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { unpurgePage } from '../src/core/persistence/page-purge.ts';
 
 const ALICE: StubContact = {
   given_name: 'Alice', family_name: 'Example', organization: 'Acme Example', job_title: 'Engineer',
@@ -785,4 +787,23 @@ describe('removing the source (repo-less brain)', () => {
     expect(await ourFacts(id)).toEqual([]);
     expect(await registered()).toBe(0);
   });
+});
+
+test('a contact whose page its owner purged stays gone when it changes or is renamed, until the owner lets it back in', async () => {
+  const s = freshStub();
+  for (let i = 1; i <= 2; i++) s.upsert(`c${i}`, contact(i));
+  const { id, cfg } = await contactsSource(s);
+  await run(id, cfg);
+  const [first, other] = await live(id);
+  const revision = (await engine.readPageSnapshot(first!.slug, { sourceId: id }))!.revision;
+  await withEnv({ GBRAIN_HOME: home }, () => submitPageMutation(ownerCtx(id), { operation: 'delete_page', params: { slug: first!.slug, purge: true, expected_revision: revision } }));
+  for (const changed of [{ organization: 'Widget Co' }, { given_name: 'Renamed' }]) {
+    s.upsert(first!.id, { ...contact(1), ...changed });
+    await run(id, cfg);
+    expect((await live(id)).map(p => p.slug)).toEqual([other!.slug]);
+  }
+  await withEnv({ GBRAIN_HOME: home }, () => unpurgePage(ownerCtx(id), { slug: first!.slug, source_id: id }));
+  s.upsert(first!.id, { ...contact(1), organization: 'Acme Example' });
+  await run(id, cfg);
+  expect((await live(id)).map(p => p.id).sort()).toEqual([first!.id, other!.id].sort());
 });
