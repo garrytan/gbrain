@@ -20,12 +20,12 @@ const PAGE = '---\ntitle:   "Kettle"\n---\nIt whistles.  \n';
 let requests: any[] = [];
 /** How many requests get no answer before one does. */
 let silent = 0;
+/** Whether the engine is gone after the next request, and can't be started again. */
+let dies = false;
 let reply: object;
 let listener: { stop(force?: boolean): void };
 
-beforeAll(() => {
-  mkdirSync(brain, { recursive: true });
-  mkdirSync(join(root, '.gbrain'));
+const listen = () => {
   listener = Bun.listen<{ text: string }>({ unix: join(brain, 'engine.sock'), socket: {
     open(socket) { socket.data = { text: '' }; },
     data(socket, part) {
@@ -33,9 +33,14 @@ beforeAll(() => {
       if (!socket.data.text.endsWith('\n')) return;
       requests.push(JSON.parse(socket.data.text));
       socket.data.text = '';
-      if (silent-- > 0) socket.end(); else socket.write(`${JSON.stringify(reply)}\n`);
+      if (dies) { listener.stop(); rmSync(join(brain, 'engine.sock'), { force: true }); socket.end(); } else if (silent-- > 0) socket.end(); else socket.write(`${JSON.stringify(reply)}\n`);
     },
   } });
+};
+beforeAll(() => {
+  mkdirSync(brain, { recursive: true });
+  mkdirSync(join(root, '.gbrain'));
+  listen();
 });
 afterAll(() => { listener.stop(true); rmSync(root, { recursive: true, force: true }); });
 beforeEach(() => { requests = []; silent = 0; reply = { answer: { slug: 'notes/kettle', status: 'created_or_updated', revision: 'r2' } }; config(); });
@@ -92,6 +97,25 @@ test('a save without an answer is asked again as the same save, and then its id 
     const failed = JSON.parse((await gbrain(['put', 'notes/kettle', '--json'], {}, PAGE)).out);
     expect([failed.message.includes('disk full'), failed.suggestion.includes(requests[0].params.request_id)]).toEqual([true, true]);
   }
+}, 60_000);
+
+test('its id is given out too if the engine is gone and doesn\'t start again', async () => {
+  dies = true;
+  try {
+    const lost = JSON.parse((await gbrain(['put', 'notes/kettle', '--json'], {}, PAGE)).out);
+    expect(requests).toHaveLength(1);
+    expect([lost.code, lost.message.includes("didn't start"), lost.suggestion.includes(requests[0].params.request_id)]).toEqual(['internal_error', true, true]);
+    // Nothing was asked, so nothing was saved.
+    expect(JSON.parse((await gbrain(['put', 'notes/kettle', '--json'], {}, PAGE)).out).code).toBe('config_error');
+  } finally { dies = false; listen(); }
+}, 60_000);
+
+test('a command for another brain doesn\'t reach this one', async () => {
+  for (const [args, more] of [[['--brain', 'work'], {}], [[], { GBRAIN_BRAIN_ID: 'work' }]] as const) {
+    for (const command of [['forget', '812-3fa09c'], ['get', 'notes/kettle']]) expect((await gbrain([...args, ...command], more)).code).not.toBe(0);
+  }
+  expect(requests).toEqual([]);
+  expect((await gbrain(['--brain', 'host', 'forget', '812-3fa09c'])).code).toBe(0);
 }, 60_000);
 
 test('a refusal reaches the caller as the engine said it', async () => {

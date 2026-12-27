@@ -1245,7 +1245,8 @@ function factRowToJson(r: FactRow): Record<string, unknown> {
 
 export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine>), args: string[]): Promise<void> {
   const next = tryLoadConfig();
-  if (isRustNext(next) && !args.includes('--help') && !args.includes('-h')) {
+  // The config is the host's. A mounted brain has an engine of its own.
+  if (isRustNext(next) && !args.includes('--help') && !args.includes('-h') && (await import('../core/brain-resolver.ts')).resolveBrainId((await import('../core/cli-options.ts')).getCliOptions().brain) === 'host') {
     const [{ runRustNextForget }, { exitCliError }] = await Promise.all([import('../cli/rust-next/command.ts'), import('../cli/cli-error.ts')]);
     return runRustNextForget(next!, args).catch(e => exitCliError(e, 'forget'));
   }

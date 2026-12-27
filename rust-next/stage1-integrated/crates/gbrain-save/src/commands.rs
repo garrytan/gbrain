@@ -387,9 +387,12 @@ impl Ask<'_> {
                 "Ask the brain's owner for a key that can write.",
             );
         }
-        let is_his = self.is_unnamed()
-            || self.who.source.as_deref() == Some(source)
-            || self.owns(access, source);
+        // Which sources are open to all was looked up when he asked, and one of them may have been given to somebody since.
+        let is_his = if self.is_unnamed() {
+            access.is_everybodys(source)
+        } else {
+            self.who.source.as_deref() == Some(source) || self.owns(access, source)
+        };
         if !self.who.caller.local && !(is_his && access.reads(&rights, source)) {
             return refuse(
                 "permission_denied",
