@@ -18,7 +18,7 @@ import { stableJson } from '../persistence/digest.ts';
 import { stripTakesFence } from '../takes-fence.ts';
 import type { Page } from '../types.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
-import { connectorOriginSql, connectorTextSql, LABELS, pagesLeftFor } from '../connectors/owner-labels.ts';
+import { connectorOriginSql, connectorTextSql, LABELS } from '../connectors/owner-labels.ts';
 import { OWN_TEXT_BEGIN, OWN_TEXT_END, OWN_TEXT_HEADING, splitOwnText, withoutMarkLines } from './own-text-section.ts';
 
 type Rendered = Pick<ParsedMarkdown, 'compiled_truth' | 'title' | 'frontmatter'>;
@@ -90,11 +90,12 @@ async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered): Pro
 /**
  * `body`, the text `render` is about to give the page at `slug`, with what somebody wrote on the page stored there. An item
  * that gets a new address, as an event does with its day or title and a contact with its name, takes the text along from
- * the page it leaves, which is deleted next. An item that comes back takes it from its hidden page.
+ * the page it leaves, which is deleted next. An item that comes back takes it from its hidden page. `leftFor`: those
+ * pages (pagesLeftFor); not read while a live page is stored here.
  */
-export async function carryOwnText(engine: BrainEngine, sourceId: string, slug: string, stored: Page | null | undefined, render: Rendered, body: string): Promise<string> {
+export async function carryOwnText(engine: BrainEngine, sourceId: string, slug: string, stored: Page | null | undefined, render: Rendered, body: string, leftFor: readonly string[]): Promise<string> {
   const pages = stored && !stored.deleted_at ? [stored] : [];
-  if (!pages.length) for (const left of await pagesLeftFor(engine, sourceId, render.frontmatter, slug)) {
+  if (!pages.length) for (const left of leftFor) {
     const page = await engine.getPage(left, { sourceId, includeDeleted: true });
     if (page) pages.push(page);
   }
