@@ -6,6 +6,7 @@ import { configureGateway } from '../../core/ai/gateway.ts';
 import { buildGatewayConfig } from '../../core/ai/build-gateway-config.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { noticesOf, refuseSourcePin, runRustNextQuery, type QueryRow } from './query.ts';
+import { embedLater, lacksEmbeddings } from './embed.ts';
 import { isCommand, isRead, runRustNextCommand } from './save.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { ALL_SOURCES, resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
@@ -36,6 +37,7 @@ async function runCommand(name: string, config: GBrainConfig, given: Record<stri
     return writeStdoutFinal(String(answer.content));
   }
   await writeStdoutFinal(format(name, answer, given));
+  if (!isRead(name)) embedLater(config);
 }
 
 type Format = (name: string, answer: unknown, params: Record<string, unknown>) => string;
@@ -68,6 +70,7 @@ export async function runRustNextOperation(name: string, config: GBrainConfig, p
     return { ...got, cost: searchCostSnapshot() };
   });
   const { rows, meta, timings, cost } = answer;
+  if (lacksEmbeddings(meta)) embedLater(config);
   for (const notice of noticesOf(answer)) process.stderr.write(`${notice}\n`);
   if (json === true) {
     // As on the other engines: the bare rows, or with --timings a document that has room for the rest.
