@@ -24,6 +24,7 @@ import { trustTiersEntry } from '../src/commands/doctor/checks/trust-tiers.ts';
 import { checkCanonicalContentWrites } from '../src/commands/doctor/checks/canonical-content.ts';
 import { checkSharedSkillsSources } from '../src/commands/doctor/checks/shared-skills.ts';
 import { checkVolunteerChannels } from '../src/commands/doctor/checks/core-health.ts';
+import { crossModalEntry } from '../src/commands/doctor/checks/data-integrity.ts';
 
 let real: PGLiteEngine;
 beforeAll(async () => {
@@ -50,10 +51,27 @@ function failingEngine(error: Error): BrainEngine {
   }) as unknown as BrainEngine;
 }
 
+/** The same failing reads, with config lookups answered from `config`. */
+function failingEngineWithConfig(error: Error, config: Record<string, string>): BrainEngine {
+  const engine = failingEngine(error);
+  return new Proxy(engine, {
+    get(target, prop, receiver) {
+      if (prop === 'getConfig') return async (key: string) => config[key] ?? null;
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as unknown as BrainEngine;
+}
+
 const viaEntry = (entry: DoctorEntry) => async (engine: BrainEngine): Promise<Check> => {
   const checks = await entry.run({ engine, args: [], progress: { heartbeat() {}, finish() {} } } as unknown as DoctorContext) as Check[];
   return checks[0]!;
 };
+
+const crossModalChecks = async (engine: BrainEngine): Promise<Check[]> =>
+  await crossModalEntry.run({ engine, args: [], progress: { heartbeat() {}, finish() {} } } as unknown as DoctorContext) as Check[];
+
+const cancelled = () => Object.assign(new Error('canceling statement due to user request'), { code: '57014' });
 
 type Case = { check: string; run: (engine: BrainEngine) => Promise<Check | null>; named: Error[] };
 const CASES: Case[] = [
@@ -67,6 +85,11 @@ const CASES: Case[] = [
   { check: 'trust_scan', run: viaEntry(trustScanEntry), named: [missingBareColumn('trust_tier'), missingTable('takes')] },
   { check: 'trust_sources_unclaimed', run: viaEntry(trustSourcesUnclaimedEntry), named: [missingBareColumn('trust_tier')] },
   { check: 'trust_tiers', run: viaEntry(trustTiersEntry), named: [missingBareColumn('trust_tier')] },
+  {
+    check: 'cross_modal_modality_backfill',
+    run: viaEntry(crossModalEntry),
+    named: [missingBareColumn('modality'), missingBareColumn('embedding_image')],
+  },
 ];
 
 describe('doctor checks fed an unrelated missing column or table report the real error (1.1)', () => {
@@ -111,5 +134,36 @@ describe('message-only swallows name their objects (1.1)', () => {
     expect(unrelated.message).toContain('volunteer_channels query failed');
     const absent = await checkVolunteerChannels(failingEngine(missingTable('context_volunteer_events')));
     expect(absent.message).toContain('pre-v117 brain');
+  });
+});
+
+describe('cross-modal checks treat cancelled reads as unknown, not schema skips (#11676)', () => {
+  test('a cancelled read reports warn and unknown health for both checks', async () => {
+    const checks = await crossModalChecks(failingEngineWithConfig(cancelled(), { 'search.unified_multimodal': 'true' }));
+    const byName = new Map(checks.map(check => [check.name, check]));
+    for (const name of ['cross_modal_modality_backfill', 'unified_multimodal_coverage']) {
+      const check = byName.get(name)!;
+      expect(check.status).toBe('warn');
+      expect(check.details?.health).toBe('unknown');
+      expect(check.message).toContain('canceling statement');
+    }
+  });
+
+  test('an unrelated missing column is reported by unified coverage', async () => {
+    const checks = await crossModalChecks(failingEngineWithConfig(missingColumn('zz_unrelated'), { 'search.unified_multimodal': 'true' }));
+    const coverage = checks.find(check => check.name === 'unified_multimodal_coverage')!;
+    expect(coverage.status).toBe('warn');
+    expect(coverage.details?.health).toBe('unknown');
+    expect(coverage.message).toContain('zz_unrelated');
+  });
+
+  test('the columns each migration adds still read as a compatibility skip', async () => {
+    for (const column of ['modality', 'embedding_image']) {
+      const checks = await crossModalChecks(failingEngine(missingBareColumn(column)));
+      expect(checks[0]!.status).toBe('ok');
+    }
+    const checks = await crossModalChecks(failingEngineWithConfig(missingBareColumn('embedding_multimodal'), { 'search.unified_multimodal': 'true' }));
+    expect(checks[1]!.status).toBe('ok');
+    expect(checks[1]!.message).toContain('skipped');
   });
 });
