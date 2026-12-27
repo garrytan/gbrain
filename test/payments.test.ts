@@ -189,6 +189,9 @@ test('finds the total on the button or on the page, and says what it can’t tel
   expect(findTotal('USD$20.00', '', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
   expect(findTotal('PAY$20.00', '', usd, 2000)).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
   expect(findTotal('CAD$20.00', '', usd, 2000)).toMatchObject({ missing: true });
+  for (const text of ['USD\u20ac20.00', 'USD\u00a320.00', 'PAY\u20ac20.00']) expect(findTotal(text, '', usd, 2000), text).toMatchObject({ missing: true });
+  expect(findTotal('JPY$2000', '', currencyForm('JPY'), 2000)).toMatchObject({ notes: ['unclear_amount'] });
+  for (const [text, code, wanted] of [['CAD$20.00', 'CAD', 2000], ['JPY\u00a52,000', 'JPY', 2000]] as const) expect(findTotal(text, '', currencyForm(code), wanted), text).toMatchObject({ on_button: true, notes: [] });
   expect(findTotal('Pay $20 00', '', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
   expect(findTotal('Pay $999.00 (save $20.00)', 'Before $30.00\nTotal $20.00', usd, 2000)).toMatchObject({ on_button: true, higher: [99900], notes: ['higher_amounts'] });
   expect(findTotal('Pay USD 20.00', 'Total CAD 27.00', usd, 2000)).toMatchObject({ on_button: true, notes: [] });

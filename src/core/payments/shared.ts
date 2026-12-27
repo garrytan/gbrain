@@ -120,7 +120,9 @@ export function amountsIn(text: string, form: CurrencyForm): Amount[] {
       if (!mark || (!isSign(written) && /[A-Za-z]$/.test(left))) continue;
       // C$20 is another dollar and USD$20 is this one. PAY$20 may be either. Total$20 is a word right before the sign.
       const prefix = isSign(written) ? /(?:^|[^A-Za-z])([A-Z]{1,3})$/.exec(left)?.[1] : undefined;
-      return { mark: !prefix ? mark : prefix.length < 3 ? 'other' : marks.get(prefix) ?? 'unclear', sign: isSign(written) };
+      const named = prefix ? marks.get(prefix) : undefined;
+      const fits = mark !== 'unclear' || (written === '\u00a5' ? /^(JPY|CNY)$/.test(form.code) : form.signs.some(sign => sign.endsWith(written))); // JPY$2,000 is neither
+      return { mark: !prefix || mark === 'other' ? mark : prefix.length < 3 ? 'other' : named === 'own' && !fits ? 'unclear' : named ?? 'unclear', sign: isSign(written) };
     }
     return null;
   };

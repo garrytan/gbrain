@@ -124,11 +124,14 @@ export class AsideStandIn {
   private pictures: { type: 'image'; data: string; mimeType: string }[] = [];
   private scriptArea() {
     const openTab = async (url: string) => { const page = await this.context.newPage(); this.tabs.add(page); page.on('close', () => this.tabs.delete(page)); await page.goto(url).catch(() => undefined);
-      // Aside doesn't know a trial click and presses the button.
-      const locator = page.locator.bind(page);
-      page.locator = (...args) => { const found = locator(...args), click = found.click.bind(found); found.click = async options => { await this.beforePress?.(); await click({ ...options, trial: false }); if (this.pressesTwice) await click({ ...options, trial: false }); }; return found; };
-      return page; };
-    return createContext({ openTab, closeTab: (page: Page) => page.close(), sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)), TextEncoder, TextDecoder, atob, btoa,
+      const likeAside = (part: Page | Frame) => ({
+        evaluate: (run: (arg: unknown) => unknown, arg: unknown) => part.evaluate(run, arg),
+        // Aside doesn't know a trial click and presses the button.
+        locator: (selector: string) => ({ click: async (options?: object) => { const button = part.locator(selector); await this.beforePress?.(); await button.click({ ...options, trial: false }); if (this.pressesTwice) await button.click({ ...options, trial: false }); } }),
+      });
+      // Aside gives out the same frame as another object each time.
+      return { ...likeAside(page), frames: () => page.frames().map(likeAside), goto: (to: string, options?: object) => page.goto(to, options), reload: (options?: object) => page.reload(options), screenshot: (options?: object) => page.screenshot(options), close: () => page.close() }; };
+    return createContext({ openTab, closeTab: (page: { close(): Promise<void> }) => page.close(), sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)), TextEncoder, TextDecoder, atob, btoa,
       console: { log: (text: unknown) => { this.output.push({ type: 'text', text: String(text) }); } }, display: (image: Buffer) => { this.pictures.push({ type: 'image', data: image.toString('base64'), mimeType: 'image/jpeg' }); } });
   }
   private async run(area: ReturnType<typeof createContext>, code: string) {

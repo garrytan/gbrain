@@ -14,7 +14,7 @@ import { amountsIn, brandWords, canonicalSnapshot, cardFlaw, codeLength, findTot
 
 interface Locator { click(o?: object): Promise<unknown> }
 interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>>; locator(selector: string): Locator }
-interface Page extends Frame { frames(): Frame[]; mainFrame(): Frame; goto(url: string, o?: object): Promise<unknown>; reload(o?: object): Promise<unknown>; screenshot(o?: object): Promise<unknown> }
+interface Page extends Frame { frames(): Frame[]; goto(url: string, o?: object): Promise<unknown>; reload(o?: object): Promise<unknown>; screenshot(o?: object): Promise<unknown> }
 declare const openTab: (url: string) => Promise<Page>;
 declare const closeTab: (page: Page) => Promise<void>;
 declare const sleep: (ms: number) => Promise<void>;
@@ -51,7 +51,8 @@ const quietly = async <T>(run: () => Promise<T>): Promise<T | undefined> => { tr
 function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string; wanted: (string | null)[]; put: Put | null; choose: string | null }) {
   // Not `self.origin`: a page can write something else into that, and Adyen's frames do.
   if (put && location.origin !== put.origin) return null;
-  const main = window.parent === window, texts: string[] = [], elements: Element[] = [];
+  // Not `window.parent`: a page can write something else into that too.
+  const main = window.top === window, texts: string[] = [], elements: Element[] = [];
   const walk = (root: Document | ShadowRoot): void => {
     if (root === document) texts.push(document.body?.innerText ?? ''); else for (const child of Array.from(root.children)) texts.push((child as HTMLElement).innerText ?? '');
     for (const el of Array.from(root.querySelectorAll('*'))) { elements.push(el); if (el.shadowRoot) walk(el.shadowRoot); }
@@ -92,7 +93,7 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
       if (all.length === 0) continue;
       const kind = all.includes('month') && all.includes('year') ? 'exp' : all[0]!;
       // A list can't hold a whole date. The one with a number above twelve is the year.
-      return { kind: kind === 'exp' && isSelect(el) ? Array.from(el.options).some(({ text, value }) => /^20\d\d(?!\d)/.test(value) || /^20\d\d(?!\d)/.test(text.trim()) || /^\d+$/.test(text.trim()) && Number(text) > 12) ? 'year' : 'month' : kind, score };
+      return { kind: kind === 'exp' && isSelect(el) ? Array.from(el.options).some(({ text, value }) => /^20\d\d(?!\d)/.test(value) || /^20\d\d(?!\d)/.test(text.trim()) || Number(/^\d\d(?=\D*$)/.exec(text.trim())?.[0]) > 12) ? 'year' : 'month' : kind, score };
     }
     return null;
   };
@@ -154,8 +155,10 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
     const { field, value } = put, digits = (text: string): string => text.replace(/\D/g, ''), hint = words(target).join(' ');
     if (isSelect(target)) {
       const options = Array.from(target.options), called = options.map(option => option.text.trim().toLowerCase().replace(/\.$/, ''));
-      const names = field === 'month' ? [document.documentElement.lang, 'en'].flatMap(lang => { try { return [new Intl.DateTimeFormat(lang || 'en', { month: 'long' }).format(new Date(2000, Number(value) - 1, 1)).toLowerCase()]; } catch { return []; } }) : []; // silent-read-ok: a page can name a language that doesn't exist
-      const named = options.findIndex((option, index) => Number(digits(option.text)) === Number(value) || called[index]!.length > 2 && names.some(name => name.startsWith(called[index]!) || called[index]!.startsWith(name)));
+      const names = field !== 'month' ? [] : [document.documentElement.lang, 'en'].flatMap(lang => (['long', 'short'] as const).flatMap(month => { try { return [new Intl.DateTimeFormat(lang || 'en', { month }).format(new Date(2000, Number(value) - 1, 1)).toLowerCase().replace(/\.$/, '')]; } catch { return []; } })); // silent-read-ok: a page can name a language that doesn't exist
+      // The whole name first: in Czech, July begins with June. A part of it counts only where one option alone has it.
+      const whole = options.findIndex((option, index) => Number(digits(option.text)) === Number(value) || names.includes(called[index]!));
+      const partly = called.flatMap((option, index) => option.length > 2 && names.some(name => name.startsWith(option) || option.startsWith(name)) ? [index] : []), named = whole >= 0 ? whole : partly.length === 1 ? partly[0]! : -1;
       done = pick(target, field === 'month' ? named >= 0 ? named : options.length === 12 || options.length === 13 ? options.length - 13 + Number(value) : options.findIndex(option => Number(digits(option.value)) === Number(value))
         : field === 'year' ? options.findIndex(option => [option.text, option.value].some(text => new RegExp(`^(20)?${value}\\D*$`).test(text.trim())))
         : field === 'type' ? options.findIndex(option => new RegExp(value, 'i').test(`${option.text} ${option.value}`)) : -1);
@@ -203,7 +206,7 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
   const busy = elements.some(el => el.matches('[aria-busy=true], [role=progressbar], progress') && shown(el)) || endless.some(({ el, turns }) => turns && shown(el) || small(el) && endless.some(other => other.el !== el && small(other.el) && other.el.parentElement === el.parentElement));
   const warns = elements.some(el => el.matches('[role=alert]') && shown(el) && squeeze((el as HTMLElement).innerText ?? '') !== '');
   const fields = Object.fromEntries(kinds.flatMap(([kind]) => { const entry = best(kind); return entry ? [[kind, entry.score]] : []; })) as Partial<Record<string, number>>;
-  return { origin: location.origin, page: location.href, visible: main || innerWidth > 30 && innerHeight > 8, text: lines(texts.join('\n')), filled: filled.join('\n'), labels, fields, done, left, digits, holds, busy, warns, choice: matching(choices, wanted[2] ?? null).hits.length > 0,
+  return { origin: location.origin, page: location.href, main, visible: main || innerWidth > 30 && innerHeight > 8, text: lines(texts.join('\n')), filled: filled.join('\n'), labels, fields, done, left, digits, holds, busy, warns, choice: matching(choices, wanted[2] ?? null).hits.length > 0,
     big: elements.filter(el => el.tagName === 'IFRAME' && shown(el, 239, 239)).length };
 }
 type Read = Extract<NonNullable<ReturnType<typeof inFrame>>, { origin: string }>;
@@ -238,16 +241,17 @@ const newTag = (): string => toBase64url(sha256(bytes(`${Math.random()}${Date.no
 
 /** Reads the whole checkout as it is now, with every frame in it. Once GBrain has `begun` to fill it in, the number may be out of sight. */
 async function look(page: Page, { buttons, form }: { buttons: Buttons; form: CurrencyForm }, amount: number, tag: string, begun = false): Promise<Seen | null> {
-  const main = page.mainFrame(), all: { frame: Frame; read: Read }[] = [];
+  const all: { frame: Frame; read: Read }[] = [];
   for (const frame of page.frames()) {
     const read = await quietly(() => frame.evaluate(inFrame, { mark: MARK, tag, wanted: [buttons.pay, buttons.next, buttons.choice], put: null, choose: null }));
-    if (read && 'origin' in read && read.visible) all.push({ frame, read }); else if (frame === main) return null;
+    if (read && 'origin' in read && read.visible) all.push({ frame, read });
   }
-  const top = all.find(({ frame }) => frame === main)?.read;
+  // Aside gives out the same frame as another object each time, so only the frame itself can say that it is the page.
+  const top = all.find(({ read }) => read.main)?.read;
   if (!top) return null;
-  // A label alone is only a card number with an expiry date somewhere.
+  // A label alone is only a card number with an expiry date somewhere, unless the card form is all there is to look for.
   const dated = all.some(({ read }) => read.fields.exp || read.fields.month);
-  const numbers = all.filter(({ read }) => (read.fields.number ?? 0) > 1 || read.fields.number && dated).sort((a, b) => b.read.fields.number! - a.read.fields.number!);
+  const numbers = all.filter(({ read }) => (read.fields.number ?? 0) > 1 || read.fields.number && (dated || !buttons.choice)).sort((a, b) => b.read.fields.number! - a.read.fields.number!);
   const number = numbers.find(({ read }) => read.fields.exp || read.fields.month) ?? numbers[0] ?? (begun ? all.find(({ read }) => read.fields.exp || read.fields.month || read.fields.cvc) : undefined), fields: Partial<Record<Field, Place>> = {};
   if (number) for (const field of ['number', 'type', 'exp', 'month', 'year', 'cvc', 'name', 'first', 'last', 'zip'] as Field[]) {
     const holder = number.read.fields[field] ? number : field === 'number' ? undefined
@@ -260,7 +264,7 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   const button = (index: number): Pressable | null => {
     const lowest = Math.min(9, ...all.map(({ read }) => read.labels[index]!.rank)), hits = all.filter(({ read }) => read.labels[index]!.rank === lowest);
     if (lowest === 9) return null;
-    const best = hits.find(({ frame }) => frame === main) ?? hits[0]!, { label, able } = best.read.labels[index]!;
+    const best = hits.find(({ read }) => read.main) ?? hits[0]!, { label, able } = best.read.labels[index]!;
     if (label === null) same_name = true;
     return label === null ? null : { frame: best.frame, label, able };
   };
@@ -470,10 +474,15 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   if (refused) return stop(refused);
   // Many forms show the date and the code only once the number is in.
   const until = async (there: () => unknown): Promise<void> => {
-    for (const end = Date.now() + 4000; Date.now() < end && !there(); await sleep(400)) { fields = { ...fields, ...(await quietly(() => look(page, input, snapshot.amount_minor, tag, true)))?.fields }; }
+    for (const end = Date.now() + 4000; Date.now() < end && !there(); await sleep(400)) {
+      const now = (await quietly(() => look(page, input, snapshot.amount_minor, tag, true)))?.fields;
+      if (now?.month && !now.exp) delete fields.exp; // some swap one field for two lists once they know the brand
+      if (now?.exp) { delete fields.month; delete fields.year; }
+      fields = { ...fields, ...now };
+    }
   };
-  await until(() => (fields.exp || fields.month && fields.year) && fields.cvc);
-  if (!fields.exp && !(fields.month && fields.year)) return stop('no_date_field');
+  await until(() => (fields.exp || fields.month) && fields.cvc);
+  if (!fields.exp && !fields.month) return stop('no_date_field');
   const grown = await moved();
   if (grown) return stop(grown);
   const names = card.name.split(' '), last = names.length > 1 ? names.pop()! : card.name;
@@ -485,6 +494,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   complete = true;
   for (const [field, value] of [['exp', card.exp], ['month', card.exp.slice(0, 2)], ['year', card.exp.slice(2)], ['cvc', card.cvc]] as [Field, string][]) {
     let failed = await put(field, value);
+    if (field === 'month' && !failed && fields.month && !fields.year) { await until(() => fields.year); failed = fields.year ? await moved() : 'no_date_field'; }
     if (field === 'year' && !failed) { await until(() => fields.cvc); if (fields.cvc) failed = await moved(); } // some show the code only after the date
     if (failed) return stop(failed);
     was_able ||= able;
