@@ -1,6 +1,6 @@
 # Pay with a card
 
-Your agent finds something and gets the checkout ready. You get a link, look at the shop and the total on your phone, and say yes with Face ID. GBrain then fills in the card itself, at any shop whose checkout takes a card number. The agent only ever learns "card ending 1234".
+Your agent finds something and gets the checkout ready. You get a link, look at the shop and the total on your phone, and say yes with Face ID. GBrain then fills in the card itself, at any shop whose checkout takes a card number. GBrain tells the agent only "card ending 1234". For the seconds the card is in the shop's form, though, whatever controls your Aside browser could read it there, and that includes an agent that works in Aside. [What it can't stop](#what-it-cant-stop).
 
 **It works only while the computer with your Aside browser is on and Aside is open.** Nothing changes until you save a card, and one switch stops it all.
 
@@ -69,7 +69,7 @@ Every attempt leaves a receipt on the Credentials page, also one that failed. To
 
 ## What it can't stop
 
-- **A program that controls your Aside browser** can read the form while it is filled in.
+- **A program that controls your Aside browser,** your own agent included, can read the form while it is filled in. GBrain gives the card to no agent, but it can't lock one out of a browser that it controls.
 - **A form on the shop's own page can be read by that shop,** and by everything the shop has loaded into its page. A payment company's form can't. GBrain types only where the page told you the card goes, and checks that again in the moment it types.
 - **A dishonest shop** can take your card, as it could if you typed it in yourself. GBrain doesn't judge shops and has no list of them.
 - **Someone who controls the computer that runs GBrain** can change the page on which you type the card or say yes.

@@ -216,9 +216,9 @@ const HARMLESS = compile("<(no|without( any)?) (extra|additional) (charges?|cost
   + "|<(can't|cannot) wait (for you )?to (see|hear|meet|share|show|send|ship)>|<(do not|don't|cannot|can't) accept (any )?(returns|refunds|exchanges|cancell?ations)>|<esperamos que (l[aeo]s? |te |os )?(disfrut|gust|encant|gost|aproveit)\\p{L}*", 'gu');
 /** Where the shop's email may have ended up. */
 const SPAM = compile('<spam[- ]?(folder|ordner|filter|box|mail|map)|<spams>|<(dossier|courriers?|carpeta|bandeja|cartella|posta|caixa|pasta|map)( de| du)? spam>|<junk ?(e?-?mail|folder)|indésirable|no deseado|indesiderata|lixo eletr|ongewenste|迷惑メール|垃圾[邮郵]件|스팸');
-const BILL = /invoice|rechnung|factu|fattur|unpaid|unbezahlt|impay|impagad|onbetaald|pending|overdue/;
+const BILL = /invoice|rechnung|factu|fattur|unpaid|unbezahlt|impay|impagad|onbetaald|pending|overdue|ausstehend|attente|pendi?ente|attesa|sospeso/;
 /** What a form says about a card that isn't in it any more. */
-const AGAIN = compile('<(try|retry) again>|<versuch(en|e) (sie )?es (\\p{L}+ )?(erneut|noch|später|wieder)( einmal)?|<réessay\\p{L}*|<(vuelv[ae]|vuelvas?) a intentar\\p{L}*|<int[eé]nt\\p{L}* (de nuevo|otra vez|nuevamente|más tarde)>|<tent(e|ar|a) (novamente|de novo|mais tarde)>|<riprov\\p{L}*|<probeer (het )?(later |dan )?(opnieuw|nogmaals|nog)( eens)?>|<opnieuw (te )?prober\\p{L}*|(もう一度|再度)お?(試し|やり直し?て?)(ください)?|[重再][试試]|다시 시도', 'gu');
+const AGAIN = compile('<(try|retry) again>|<versuch(en|e) (sie )?es (\\p{L}+ )?(erneut|noch|später|wieder)( einmal)?|<réessay\\p{L}*|<(vuelv[ae]|vuelvas?) a intentar\\p{L}*|<int[eé]nt\\p{L}* (de nuevo|otra vez|nuevamente|más tarde)>|<tent(e|ar|a) (novamente|de novo|mais tarde)>|<riprov\\p{L}*|<probeer (het )?(later |dan )?(opnieuw|nogmaals|nog)( eens)?>|<opnieuw (te )?prober\\p{L}*|(もう一度|再度)お?(試し|やり直し?て?)(ください)?|[重再][试試]|다시 시도(해 ?(주세요|주십시오|보세요)|하세요)?', 'gu');
 /** Every other footer has it. */
 const OFFER = /\bbuy now,? (and )?pay later\b|\bpay in (\d+|three|four|installments|instalments)\b|^payment method:? pay (by|with) (credit |debit )?card$/g;
 const CARTS = '<(cart|basket|bag)>|warenkorb|<panier>|<carrito>|<cesta>|<carrinho>|<carrello>|winkelwagen|winkelmand|カート|购物车|購物車|장바구니', CART = compile(CARTS);
@@ -241,7 +241,7 @@ type Said = Verdict | 'order' | 'placed' | 'confirmed' | 'doubtful' | 'handled' 
 /** What one sentence says to someone who knows this language. */
 function judge(sentence: string, is: typeof KNOWN[number]): Said {
   if (sentence.endsWith('?')) return null; // "Payment complete?"
-  if (SPAM.test(sentence) && !is.noun.test(sentence) && !DECLINED.test(sentence) && !BILL.test(sentence)) return null; // "Check your spam folder or try again"
+  if (SPAM.test(sentence) && !is.noun.test(sentence) && !DECLINED.test(sentence)) return BILL.test(sentence) ? 'waiting' : null; // "Check your spam folder or try again"
   if (/^(bestellung|kauf|buchung) widerrufen$/.test(sentence)) return 'waiting'; // a link to withdraw, or an order that was withdrawn
   const certain = sentence.replace(is.maybe, ''), happened = is.needless.test(certain) || SOMETHING_ELSE.test(certain) ? '' : certain;
   if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && (SOMETHING_ELSE.test(certain) || !is.order.test(certain))) return 'broken';
