@@ -1170,6 +1170,7 @@ test/purge-replay-source-identity.test.ts
 test/purge-replay-used-brain.test.ts
 test/purge-root-metafile-7613.test.ts
 test/purge-scrub-followups-9068.test.ts
+test/purge-shadow-recordings.test.ts
 test/purge-slug-stores-9146.test.ts
 test/purge-sync-tombstone-hold-7130.test.ts
 test/purge-taken-back.test.ts
@@ -1279,6 +1280,7 @@ test/restore-keeps-page-trust.test.ts
 test/restored-page-survives-sync.test.ts
 test/restored-skills-source.test.ts
 test/retired-fact-history-10055.test.ts
+test/retired-rust-engine-refusals.test.ts
 test/retrieval-coverage-notices.test.ts
 test/rules-approve-rerun-13264.test.ts
 test/run-child-engine-scope.test.ts
