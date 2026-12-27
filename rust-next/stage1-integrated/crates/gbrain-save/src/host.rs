@@ -5,7 +5,7 @@ use crate::{Refusal, Result};
 use gbrain_git::Save;
 use gbrain_records::access::{Access, Caller};
 use gbrain_records::store::{self, Error, Store};
-use gbrain_sources::{Brain, Known, Newest, Now};
+use gbrain_sources::{Brain, Known, Move, Newest, Now};
 use serde_json::Value;
 use std::cell::RefCell;
 
@@ -28,6 +28,9 @@ impl From<Error> for Refusal {
             "changed_meanwhile" => ("changed_meanwhile", String::new(), String::new()),
             "source_not_found" => ("unknown_source", format!("Nothing can be saved or read there: {about}."), "Pass source_id for another source.".into()),
             "name_taken" if about.starts_with("a private page was") => return name_taken::<()>().unwrap_err(),
+            // Of a page that goes to another source.
+            "private_fact" if about.contains("Take the fact out") => ("visibility_not_applied", format!("{about}. Nothing was moved."), "Change the page with put_page, then move it.".into()),
+            "is_held" => ("revision_conflict", format!("A save of this page waits to be merged: {about}. Nothing was moved."), "list_write_conflicts shows it. Merge it into the page and cancel it, then move the page.".into()),
             "private_fact" => (
                 "visibility_not_applied",
                 "The page is open, and its new facts table has a private row, or can't be read. In Git everybody could read that. Nothing was saved.".into(),
@@ -105,6 +108,19 @@ impl Host<'_> {
         check: &Check,
     ) -> Result<Known> {
         checked(check, |ask| self.brain.restore(source, save, answer, ask))
+    }
+    /// The page's file as `move_to` would write it.
+    pub(crate) fn would_move(&self, m: &Move, save: Save) -> Result<Vec<u8>> {
+        Ok(self.brain.would_move(m, save, &|_| Ok(()))?)
+    }
+    pub(crate) fn move_to(
+        &self,
+        m: &Move,
+        save: Save,
+        answer: Value,
+        check: &Check,
+    ) -> Result<Known> {
+        checked(check, |ask| self.brain.move_page(m, save, answer, ask))
     }
     pub(crate) fn purge(
         &self,
