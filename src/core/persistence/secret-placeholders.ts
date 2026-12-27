@@ -70,11 +70,12 @@ export const holdsPlaceholder = (text: string): boolean => text.includes('<REDAC
 
 const secretSpans = (text: string) => redactFields([{ key: 'page', text }], RULES)[0]!.spans;
 
-/** The lines next to a mark, nearest first; blank lines, code fences and lines without a letter or digit say nothing. */
+/** The lines next to a mark, nearest first; blank lines, code fences and lines without a letter or digit say nothing, and a heading below a mark speaks for what follows it. */
 function nearLines(text: string, backwards: boolean): string[] {
   const window = backwards ? text.slice(-16_384) : text.slice(0, 16_384);
   const lines = window.split('\n').map(line => line.trim()).filter(line => /[\p{L}\p{N}]/u.test(line) && !/^(?:```|~~~)/.test(line));
-  return (backwards ? lines.reverse() : lines).slice(0, CONTEXT_LINES);
+  const heading = backwards ? -1 : lines.findIndex(line => /^#{1,6}\s/.test(line));
+  return (backwards ? lines.reverse() : heading === -1 ? lines : lines.slice(0, heading)).slice(0, CONTEXT_LINES);
 }
 
 function marksOf(text: string, spans: Array<{ rule: string; start: number; end: number; literal: boolean }>): Mark[] {
@@ -114,7 +115,7 @@ function clearlyLike(mark: Mark, one: Mark, others: Mark[]): boolean {
 
 /** A secret the text leaves out is known to be the one left out only when a line next to it is next to no other. */
 const recognizable = (mark: Mark, others: Mark[]) => (['before', 'after'] as const)
-  .some(side => mark[side].length > 0 && others.every(other => other[side][0] !== mark[side][0]));
+  .some(side => mark[side].slice(0, OWN_LINES).some(line => others.every(other => !other[side].includes(line))));
 
 /**
  * Pairs one rule's placeholders with its stored secrets; `left` are the placeholders that stand for none of them. Equal
@@ -144,23 +145,25 @@ function likelyPairs(sent: Mark[], stored: Mark[]): { pairs: Array<[Mark, Mark]>
 }
 
 /**
- * likelyPairs, refused when labels rewritten in place can't be told from labels that changed places: when on the same side
- * of two pairs or more a line is gone that only that secret had there. A pair whose own line is still there is known. So is
- * one whose nearest such line on the other side is, if the secret beyond that line is the same too or the gone lines only moved.
+ * likelyPairs, refused when the text speaks for another pairing. A secret is known by the words on its own line, or else by
+ * the lines next to it that no other secret has there. It is refused when a placeholder now has what another secret is
+ * known by, and when two pairs or more lost such words or lines: labels rewritten in place can't be told from labels that
+ * changed places. A pair is sure when its own words, or without any the line right above it, are still there.
  */
 function pair(sent: Mark[], stored: Mark[]): ReturnType<typeof likelyPairs> {
   const found = likelyPairs(sent, stored);
   const mates = (one: Mark) => stored.filter(mate => mate.value !== one.value);
   const own = (one: Mark, side: 'before' | 'after') => { const others = mates(one); return one[side].filter(line => others.every(mate => !mate[side].includes(line))).slice(0, OWN_LINES); };
-  const all = new Set(sent.flatMap(mark => [...mark.before, ...mark.after]));
-  const next = (marks: Mark[], mark: Mark, side: 'before' | 'after') => { const sorted = [...marks].sort((a, b) => a.start - b.start); return sorted[sorted.indexOf(mark) + (side === 'before' ? -1 : 1)]; };
-  const sameNext = (mark: Mark, one: Mark, side: 'before' | 'after') => { const beyond = next(sent, mark, side); return next(stored, one, side) === (beyond && found.pairs.find(([other]) => other === beyond)?.[1]); };
-  const pairs = found.pairs.filter(([mark, one]) => mates(one).length > 0 && !(one.label && mark.label === one.label && mates(one).every(mate => mate.label !== one.label)));
-  for (const [side, other] of [['before', 'after'], ['after', 'before']] as const) {
-    const changed = pairs.filter(([mark, one]) => { const lines = own(one, side); return lines.length ? lines.some(line => !mark[side].includes(line)) : mark[side][0] !== one[side][0]; });
-    const known = ([mark, one]: [Mark, Mark]) => { const [line] = own(one, other); return line !== undefined && mark[other].includes(line) && (sameNext(mark, one, other) || own(one, side).every(gone => all.has(gone))); };
-    if (changed.length > 1 && !changed.every(known)) throw new UnclearPlaceholder(sent[0]!.rule);
-  }
+  const labelled = (one: Mark) => one.label !== '' && mates(one).every(mate => mate.label !== one.label);
+  const keeps = (mark: Mark, one: Mark, side: 'before' | 'after') => { const [line] = own(one, side); return line !== undefined && mark[side].includes(line); };
+  const pairs = found.pairs.filter(([mark, one]) => mates(one).length > 0 && !(labelled(one) && mark.label === one.label));
+  const taken = pairs.some(([mark, one]) => mates(one).some(mate => (labelled(mate) && mark.label === mate.label)
+    || (keeps(mark, mate, 'before') && !keeps(mark, one, 'before')) || (keeps(mark, mate, 'after') && !keeps(mark, one, 'after') && !keeps(mark, one, 'before'))));
+  const unsure = (['before', 'after'] as const).some(side => {
+    const changed = pairs.filter(([mark, one]) => { const lines = own(one, side); return labelled(one) || (lines.length ? lines.some(line => !mark[side].includes(line)) : mark[side][0] !== one[side][0]); });
+    return changed.length > 1 && !changed.every(([mark, one]) => !labelled(one) && one.before[0] !== undefined && own(one, 'before')[0] === one.before[0] && mark.before[0] === one.before[0]);
+  });
+  if (taken || unsure) throw new UnclearPlaceholder(sent[0]!.rule);
   return found;
 }
 
