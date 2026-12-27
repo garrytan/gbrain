@@ -389,7 +389,7 @@ const commit_page_upload: Operation = {
     if (row.mode === 'append') {
       try {
         return await admitPageAppend(ctx, { slug: row.slug, source_id: row.source_id, request_id: row.client_request_id, body_ref: bodyRef,
-          ...(row.base_revision ? { expected_revision: row.base_revision } : {}), ...(p.wait_ms !== undefined ? { wait_ms: p.wait_ms } : {}) }, { stagedBody: true });
+          ...(row.base_revision ? { expected_revision: row.base_revision } : {}), ...(p.wait_ms !== undefined ? { wait_ms: p.wait_ms } : {}) }, { stagedBody: true, sentText: {} });
       } finally {
         await settleCommit(ctx, principal, row).catch(() => undefined);
       }
@@ -408,7 +408,7 @@ const commit_page_upload: Operation = {
     }
     try {
       // pages-02: the source was fixed at begin, so a commit that names none re-checks that a new page was not meanwhile written in one other source.
-      return await submitPageMutation(ctx, { operation: 'put_page', params, stagedBody: true, ...(row.mode === 'create' ? { unsourcedForkGuard: true as const } : {}) });
+      return await submitPageMutation(ctx, { operation: 'put_page', params, stagedBody: true, sentText: {}, ...(row.mode === 'create' ? { unsourcedForkGuard: true as const } : {}) });
     } catch (error) {
       if (row.mode === 'replace' && error instanceof OperationError && error.code === 'revision_conflict') {
         await abortUpload(ctx.engine, row.id);

@@ -12,6 +12,7 @@
  * page bound to a worktree publishes database-only (`db_only`): its canonical file is not written from this path. An
  * always-loaded core page (before or after) refuses: the core guard renders the page whole.
  */
+import { createReadStream } from 'node:fs';
 import { lstat, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +32,7 @@ import { frontmatterBodyOffset } from '../markdown.ts';
 import { fenceTranscriptText, holdsReadQuote } from '../search/transcript-quote.ts';
 import { unquotedPutContent, withoutReadQuotes } from './page-mutations.ts';
 import { assertToolCallsKept, decoded } from './read-quote-guard.ts';
+import { assertUploadKeepsSecrets } from './secret-placeholders.ts';
 import { assertNoHiddenText } from './hidden-text.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
@@ -178,6 +180,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     const stat = await lstat(path);
     if (stat.size !== ref.bytes) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
     if (remote) await assertNoReadText(engine, row, snapshot, path, headText);
+    await assertUploadKeepsSecrets(engine, row, snapshot, () => createReadStream(path));
     stagedUploadWork.streamed++;
     result = await importStreamedMarkdownFile(engine, path, `${row.slug}.md`, { sourceId: row.source_id, noEmbed: true, inferFrontmatter: false,
       // GST-4037 D: a remote replace keeps the stored page's first-ingest record, as edit_page does (#10330). GST-4056: the
