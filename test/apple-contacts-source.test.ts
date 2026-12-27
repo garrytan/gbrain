@@ -618,6 +618,7 @@ describe('identity and person-page facts (repo-less brain)', () => {
     const pages = await contactPages(id);
     expect(pages.find(page => page.slug === first)).toMatchObject({ id: 'c-alice', deleted: true });
     expect(pages.find(page => page.id === 'c-other')).toMatchObject({ deleted: false });
+    expect(lines.join('\n')).toContain(`${first} is the hidden page of an earlier contact who had this name`);
     expect(lines.filter(line => line.includes(`gbrain get ${first} --source-id ${id} --include-deleted`))).toHaveLength(1);
   });
 

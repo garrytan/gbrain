@@ -70,12 +70,12 @@ for (const backend of testBackends()) {
     const pair = async (name: string, extra: string[] = []) => {
       for (const s of SOURCES) await importFromContent(engine, `people/${name}-example`, person(name, s === 'source-b' ? extra : []), { sourceId: s, noEmbed: true });
     };
-    const meet = async (name: string, days: number[]) => {
+    const meet = async (name: string, days: number[], page = `people/${name}-example`) => {
       for (const d of days) {
         const slug = `meetings/standup-${name}-${d}`;
         await importFromContent(engine, slug, `---\ntype: meeting\ntitle: Standup ${d}\n---\nMet ${name}.`, { noEmbed: true });
         await engine.executeRaw('UPDATE pages SET effective_date = now() - make_interval(days => $1) WHERE slug = $2', [d, slug]);
-        await engine.addLink(slug, `people/${name}-example`, '', '');
+        await engine.addLink(slug, page, '', '');
       }
     };
     const cli = async (args: string[]) => {
@@ -250,6 +250,13 @@ for (const backend of testBackends()) {
       for (const name of ['bob', 'carol']) await importFromContent(engine, `people/${name}-example`, person(name) + '\n\n' + 'Runs the pottery studio. '.repeat(20), { noEmbed: true });
       await derive();
       expect((await local()).thin_contacts).toBeNull();
+    });
+
+    test("the owner's own page is never named, also when it is thin and has contact of its own", async () => {
+      await thinContacts();
+      await meet('owner', [1, 2, 3], OWNER_PAGE);
+      await derive();
+      expect((await local()).thin_contacts).toMatchObject({ count: 2, pages: thinPages });
     });
 
     test('with no owner page the line is absent', async () => {
