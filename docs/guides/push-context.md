@@ -25,18 +25,35 @@ serve-side extraction, `memory.auto_writeback`) — is documented in
    merged with recency / frequency / user-role salience. Assistant-introduced
    entities and "what did she invest in?" follow-ups whose antecedent was named
    in the window resolve.
-2. **Resolve** through the alias table, exact titles, surnames, and slug
-   suffixes — each arm carries an honest confidence: alias 0.9, exact title
-   0.8, surname 0.72, slug-suffix 0.6, +0.05 when mentioned in ≥2 turns or the
-   newest turn. Lowercase mentions ("remind me what alice said") probe the
-   alias table only, and only when the alias is unique across every source in
-   play; a surname-only reference ("Did Galewright follow up?") resolves when
-   exactly one person page carries that surname. Ambiguity in either arm
-   injects nothing — silence beats a wrong pointer. Kill switch for both:
-   `retrieval_reflex_lexical_arms` (default on).
-3. **Gate** at `min_confidence` (default 0.7 — slug-suffix matches need an
-   explicit lower gate), suppress pages already surfaced (slug-presence only),
-   cap at 3 pages (hard cap 5).
+2. **Resolve** through the alias table, exact titles, and slug suffixes —
+   each arm carries an honest confidence: alias 0.9, exact title 0.8,
+   slug-suffix 0.6, +0.05 when mentioned in ≥2 turns or the newest turn.
+   Lowercase mentions ("remind me what alice said") probe the alias table
+   only, and only when the alias is unique across every source in play.
+   Ambiguity injects nothing — silence beats a wrong pointer. Kill switch for
+   lowercase mentions and last names: `retrieval_reflex_lexical_arms`
+   (default on).
+3. **Gate** at `min_confidence` (default 0.7 — slug-suffix and last-name
+   matches need an explicit lower gate), suppress pages already surfaced
+   (slug-presence only), cap at 3 pages (hard cap 5).
+
+### A last name alone pushes nothing
+
+"Did Galewright follow up?" no longer pushes the page of the one Galewright
+the brain knows: a last name alone says too little about whom you mean or
+whether you need the page. This holds on every push channel, and the page
+takes no slot from a stronger match. The page is still pushed when something
+else names it: the full name anywhere in the window, or a registered alias. If
+you often use a last name for someone, add it to the page's `aliases`.
+
+Looking someone up by last name works as before: `gbrain entity Galewright`
+finds the page.
+
+To see last-name matches in one call, pass a lower gate, for example
+`min_confidence: 0.5` (they score 0.6, or 0.65 with the boost). To push them
+everywhere again, set `"retrieval_reflex_surname_push": true` in
+`~/.gbrain/config.json` on the machine where GBrain runs; they then score
+0.72 and pass the default gate from the next turn on.
 
 ## CLI
 
@@ -210,6 +227,7 @@ used?"* — your agent runs `gbrain volunteer-context --stats`.
 | `retrieval_reflex_volunteer` | true | the reflex volunteer arm (Arm 2) — the incident kill switch for volunteered pages on the OpenClaw lane (env: `GBRAIN_RETRIEVAL_REFLEX_VOLUNTEER`, env above config) |
 | `retrieval_reflex_max_pointers` | 3 | pointer cap per turn |
 | `retrieval_reflex_lexical_arms` | true | the lowercase-alias + surname recall arms (env: `GBRAIN_RETRIEVAL_REFLEX_LEXICAL_ARMS`); off = disables both arms |
+| `retrieval_reflex_surname_push` | false | push a page when a last name is its only match (config file only) |
 | `context.hot_memory.session_only` | off | hot facts on the turn and session-start hooks come from the current session only, with no fallback to other sessions' recent facts (DB-plane; see [ambient writeback](ambient-writeback.md#hot-memory-and-other-sessions)) |
 | `context.hot_memory.ranking` | `recency_head` | hot-memory ranking mode on `turn_context` and `context_pack`: `recency_head` (default; 90-day session-first backfill, protected 25% newest-first head, and capture-cluster ACT-R tail scoring), `recent` (opt-out legacy 24h-only fallback), or `reinforced` (reserved for persistent reinforcement; DB-plane; see [ambient writeback](ambient-writeback.md#hot-memory-ranking-contexthot_memoryranking)) |
 | `context.proactive_brief` | off | the proactive brief ("Before you start") on the SessionStart and UserPromptSubmit hooks (DB-plane: `gbrain config set context.proactive_brief true`) |

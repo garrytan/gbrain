@@ -33,7 +33,7 @@ interface Fixture {
 
 const HEALTHY_STATS = {
   getStats: async () => ({
-    page_count: 500, chunk_count: 0, embedded_count: 0, link_count: 0, tag_count: 0, timeline_entry_count: 0, pages_by_type: {},
+    page_count: 500, archived_page_count: 0, chunk_count: 0, embedded_count: 0, link_count: 0, tag_count: 0, timeline_entry_count: 0, pages_by_type: {},
   }),
   getHealth: async () => ({
     page_count: 500, linkable_page_count: 500, embed_coverage: 0.99, stale_pages: 0, orphan_pages: 0, missing_embeddings: 0,

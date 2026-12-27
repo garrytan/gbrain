@@ -43,6 +43,9 @@ pub(crate) fn page_facts(
     let mut rows = page_rows(read, source_id, slug)?;
     for f in source_rows(read, source_id)? {
         if f.source_markdown_slug.is_none()
+            && !(f.expired_at_us.is_none()
+                && f.owner_held()
+                && f.entity_slug.as_deref() != Some(slug))
             && PAGE_EXTRACTION_SOURCES.contains(&f.source.as_str())
             && f.context.as_deref().map(context_head) == Some(slug)
         {

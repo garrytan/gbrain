@@ -60,7 +60,7 @@ const MASTER_UPSERT_LOOP = `INSERT INTO open_loops (
                                      ELSE EXCLUDED.counterparty_source_id END,
        counterparty_email = COALESCE(EXCLUDED.counterparty_email, open_loops.counterparty_email),
        summary = EXCLUDED.summary,
-       evidence = EXCLUDED.evidence,
+       evidence = EXCLUDED.evidence || CASE WHEN open_loops.evidence @> '[{"owner_only": true}]'::jsonb THEN '[{"owner_only": true}]'::jsonb ELSE '[]'::jsonb END,
        page_slug = COALESCE(EXCLUDED.page_slug, open_loops.page_slug),
        due_at = COALESCE(EXCLUDED.due_at, open_loops.due_at),
        confidence = EXCLUDED.confidence,
@@ -292,8 +292,8 @@ describe('the strict call sites keep master\'s scope and order', () => {
 
   test('main.ts writes no schema-probe notice for a capability refusal, at both places it wrote one', () => {
     const src = read('src/cli/main.ts');
-    expect(src).toContain("result.status === 'error' && !(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(result.error)");
-    expect(src).toContain("if (!(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(err)) writeCliNotice(migrationsNotice(`Schema probe failed (unexpected)");
+    expect(src).toContain("result.status === 'error' && !(await import('../core/engine-capability-errors.ts')).isCapabilityMissing(result.error)");
+    expect(src).toContain("if (!(await import('../core/engine-capability-errors.ts')).isCapabilityMissing(err)) writeCliNotice(migrationsNotice(`Schema probe failed (unexpected)");
   });
 
   test('loops-store sends every write through the engine\'s members, one call each, and no longer writes open_loops itself', () => {

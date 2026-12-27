@@ -35,6 +35,8 @@ import { managedFilesystemRootFor, refreshVerifiedLegacyManagedRoots, staleEnclo
 import { rangeSecretRefusal, scanRange } from '../core/git/range-secret-scan.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, registeredManagedRootRecords, type RegisteredManagedRootRecord } from '../core/persistence/root-registry.ts';
 import { git } from '../core/git/git-run.ts';
+import { blockedNextStep, staysBehind } from '../core/git/fast-forward.ts';
+import { CHECKOUT_BLOCKED_EXIT_CODE } from '../core/exit-codes.ts';
 import { findCanonicalDuplicateOrigins, overlappingProtectedPaths, protectedBrainSubtreesForDuplicates, unpushedCommitsTouchingSubtrees, type DuplicateOriginMatch } from '../core/git/remote-origin.ts';
 
 const HELP = `Usage: gbrain git commit-push [--path <dir>] -m <msg> [--json] [--] <paths...>
@@ -94,7 +96,9 @@ Flags:
 
 Paths are relative to --path when it is given (like git -C), else to the current
 directory. Exit 0 on pushed, committed_local, nothing_to_commit, push_deferred and
-pushed_checkout_lagging (a notice names the blocking files); 4 when the commit is local but no push was
+pushed_checkout_lagging (a notice names the blocking files); 27 when the checkout stays where it is because the
+incoming commits hold a file this machine has as its own, untracked one (it is never overwritten; a push that was
+asked for has landed); 4 when the commit is local but no push was
 confirmed (push_unconfirmed); 1 on other failures, each with an "Error [<code>]" line. Guide: docs/guides/shared-checkout-git.md
 
 gbrain git guard [--install | --uninstall]: the opt-in commit guard, a local
@@ -577,8 +581,9 @@ export async function runGit(args: string[]): Promise<number> {
       const r = pullShared(repo, { requireClean: p.requireClean });
       emit(json, { ...r, repo }, r.status === 'advanced' ? `advanced ${r.from!.slice(0, 7)}→${r.to!.slice(0, 7)}${r.merged ? ' (merged)' : ''}`
         : r.status === 'lagging' ? `not advanced: ${r.reason}` : r.status === 'skipped_dirty' ? 'skipped: the checkout has local edits (--require-clean)' : r.status.replace('_', ' '));
-      if (r.status === 'lagging' && !json) process.stderr.write(`[gbrain notice] checkout not advanced: ${r.reason}. Rerun --pull once those edits are committed.\n`);
-      return 0;
+      const blocked = !!r.blocked_files?.local_only.length;
+      if (r.status === 'lagging' && !json) process.stderr.write(`[gbrain notice] checkout not advanced: ${r.reason}. ${r.blocked_files ? `${staysBehind(r.blocked_files, r.behind!)} ${blockedNextStep(r.blocked_files)} Then rerun --pull.` : 'Rerun --pull to try again.'}\n`);
+      return blocked ? CHECKOUT_BLOCKED_EXIT_CODE : 0;
     }
 
     const result = commitAndPush({
@@ -627,10 +632,11 @@ export async function runGit(args: string[]): Promise<number> {
     if (result.superseded_remote_paths && !json) {
       process.stderr.write(`[gbrain notice] kept this machine's version of ${result.superseded_remote_paths.join(', ')}: the remote held a version this checkout had already replaced. See docs/guides/shared-checkout-git.md#conflicts.\n`);
     }
+    const blocked = !!result.blocked_files?.local_only.length;
     if (result.outcome === 'pushed_checkout_lagging' && !json) {
-      process.stderr.write(`[gbrain notice] the push landed but this checkout was not advanced: ${result.lagging_reason}. The next commit-push or --pull catches it up.\n`);
+      process.stderr.write(`[gbrain notice] the push landed but this checkout was not advanced: ${result.lagging_reason}. ${result.blocked_files ? `${staysBehind(result.blocked_files, result.behind!)} ${blockedNextStep(result.blocked_files)} Then run gbrain git commit-push --pull.` : 'The next commit-push or --pull tries again.'}\n`);
     }
-    return 0;
+    return blocked ? CHECKOUT_BLOCKED_EXIT_CODE : 0;
   } catch (e) {
     const code = (e as { code?: string }).code;
     let failed = e as { code?: string | null; detail?: string | null };

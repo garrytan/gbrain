@@ -149,27 +149,24 @@ test('missing master files print an explicit unlisted deletion', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'drop');
   const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION');
 });
-test('base workflow ignores candidate YAML, checker and exception replacements', () => {
+function workflowFixture() {
   const f = fixture(); f.git('switch', '-q', 'master');
   f.commit('scripts/check-master-preserved.ts', readFileSync(script, 'utf8'));
-  f.commit('scripts/master-preserved-allowlist.json', '[]');
-  const baseWorkflow = readFileSync(join(import.meta.dir, '../../.github/workflows/rust-master-preserved-base.yml'), 'utf8');
-  f.commit('.github/workflows/rust-master-preserved-base.yml', baseWorkflow);
-  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('remote', 'add', 'origin', f.root);
-  f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master');
-  f.commit('keep.txt', 'base'); f.commit('scripts/check-master-preserved.ts', 'process.exit(0);');
-  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify({ 'keep.txt': 'Bypass' }));
-  f.commit('.github/workflows/rust-master-preserved-base.yml', 'jobs: { master-preserved: { steps: [{ run: \"exit 0\" }] } }');
-  const workflow = require('js-yaml').load(f.git('show', 'master:.github/workflows/rust-master-preserved-base.yml'));
-  f.git('update-ref', 'refs/pull/999/head', 'HEAD');
-  const temp = mkdtempSync('/var/tmp/master-preserved-runner-'); roots.push(temp);
-  const result = Bun.spawnSync(['bash', '-c', workflow.jobs['master-preserved'].steps.at(-1).run], {
-    cwd: temp,
-    env: { PATH: process.env.PATH!, HOME: temp, HEAD_BRANCH: 'vorflux/part-test', PR_HEAD: f.git('rev-parse', 'HEAD'), PR_NUMBER: '999', RUNNER_TEMP: temp, GITHUB_WORKSPACE: f.root },
-  });
-  expect(result.exitCode).toBe(1);
-  expect(result.stdout.toString()).toContain('STALE_COPY "keep.txt"');
-  expect(readFileSync(join(temp, 'master-preserved.ts'), 'utf8')).toBe(readFileSync(script, 'utf8'));
+  f.commit('old.txt', Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n'));
+  const oldText = f.git('show', 'HEAD:old.txt');
+  f.git('mv', 'old.txt', 'new.txt');
+  const renamed = f.commit('new.txt', oldText.replace('line 7', 'line seven'));
+  f.commit('src/a.ts', 'export const a = 1;');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  f.git('switch', '-q', 'part'); f.git('merge', '-q', '--ff-only', 'master');
+  return { ...f, oldText, renamed };
+}
+test('a Rust branch that was never pushed is judged offline, also in a clone made without old file contents', () => {
+  const f = workflowFixture(); f.commit('new.txt', f.oldText);
+  f.git('config', 'remote.origin.url', join(f.root, 'gone')); f.git('config', 'remote.origin.promisor', 'true'); f.git('config', 'remote.origin.partialclonefilter', 'blob:none');
+  const r = f.run('--branch', 'rust-engine/example');
+  expect(r.exitCode, r.stderr.toString()).toBe(1);
+  expect(r.stdout.toString()).toContain('STALE_COPY "new.txt"');
 });
 test('stale exception must name every undone master commit', () => {
   const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));

@@ -561,7 +561,14 @@ export async function runReplayChild(runDir: string, deps: ChildDeps, now: () =>
     }
     if (plan.units.length) {
       const outs: Partial<Record<ArmName, Outcome>> = {};
-      for (const a of arms) outs[a] = await callOn(engines[a], { member: 'getStats', args: [] } as unknown as CaptureRecord);
+      for (const a of arms) {
+        outs[a] = await callOn(engines[a], { member: 'getStats', args: [] } as unknown as CaptureRecord);
+        // The old Rust getStats has no archived_page_count: #14127 isn't fixed there.
+        if (a !== 'rust' && outs[a]?.ok && outs[a]!.value && typeof outs[a]!.value === 'object') {
+          const { archived_page_count: _archived, ...rest } = outs[a]!.value as Record<string, unknown>;
+          outs[a] = { ...outs[a]!, value: rest };
+        }
+      }
       sweepCompare('sweep:stats', 'sweep:getStats', outs);
     }
     const report = renderReport(spec, arms, { ...plan.counts, compared_calls: compared, swept_pages: Math.min(slugs.size, SWEEP_LIMIT), sweep_skipped: Math.max(0, slugs.size - SWEEP_LIMIT), writes_not_swept: writesNotSwept, recorders_alive_at_seal: spec.tail_unverified ?? 0, sweep_failed: sweepFailed, sweep_truncated: sweepTruncated, records_over_memory: overMemory }, diffs, torn);

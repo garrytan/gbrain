@@ -125,6 +125,8 @@ export type PreparationKind = 'foreground' | 'sync' | 'maintenance';
 /** Which budget a request takes: the foreground 30 s, the sync member budget, or the maintenance budget for everything else. */
 export function preparationKind(row: Pick<WriteRequest, 'operation' | 'intent'>): PreparationKind {
   const kind = row.intent?.kind;
+  const bodyRef = (row.intent as { body_ref?: { kind?: unknown } } | null | undefined)?.body_ref;
+  if (row.operation === 'put_page' && bodyRef?.kind === 'staging') return 'maintenance';
   if (row.operation === 'remember' || row.operation === 'forget' || row.operation === 'forget_fact' || (row.operation === 'put_page' || row.operation === 'edit_page') && !kind) return 'foreground';
   return String(kind ?? '').startsWith('managed_sync_') ? 'sync' : 'maintenance';
 }

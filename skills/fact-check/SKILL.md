@@ -166,8 +166,6 @@ for any gbrain error `code`, exit code, `[AGENT]` block, or notice block:
 
 ## Anti-Patterns
 
-- Running hybrid `gbrain search` on private draft names before keyword-first
-  check and privacy consent.
 - Reading only the default 256 KB remote `body: "auto"` outline window
   (instead of `body: "full"` or `body: "window"` cursor pagination) when
   checking a `claims-ledger`.

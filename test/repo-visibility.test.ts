@@ -12,13 +12,18 @@ import {
   anonProbeUrl,
   classifyGh403,
   githubOwnerRepoString,
+  noteRemoteVerdict,
   parseGithubOwnerRepo,
   readCachedPrivateVerdict,
+  remoteIsPublic,
+  UNVERIFIED_REMOTE_HINT,
   verifyRepoVisibility,
+  visibilityCachePath,
   writeVisibilityCache,
   type ExecRunner,
   type RepoVisibilityVerdict,
 } from '../src/core/repo-visibility.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const URL_GH = 'https://github.com/acme-example/widget-co.git';
 
@@ -241,7 +246,7 @@ describe('verifyRepoVisibility — verdict matrix', () => {
       env: { GH_TOKEN: 'proxy-injected' },
     });
     expect(v.verdict).toBe('unverifiable');
-    expect(v.detail).toContain('GBRAIN_ALLOW_UNVERIFIED_REMOTE');
+    expect(v.detail).toContain(UNVERIFIED_REMOTE_HINT);
   });
 
   test('ls-remote failure → unverifiable ("a push would fail anyway")', async () => {
@@ -273,7 +278,7 @@ describe('verifyRepoVisibility — verdict matrix', () => {
     });
     expect(v.verdict).toBe('unverifiable');
     expect(v.detail).toContain('HTTP 500');
-    expect(v.detail).toContain('GBRAIN_ALLOW_UNVERIFIED_REMOTE');
+    expect(v.detail).toContain(UNVERIFIED_REMOTE_HINT);
   });
 
   test('rung timeout is recorded and degrades to unverifiable, never hangs', async () => {
@@ -329,4 +334,59 @@ describe('visibility cache (private-only, TTL)', () => {
     const map = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
     expect(Object.keys(map)).toEqual([URL_GH]);
   });
+});
+
+describe('remoteIsPublic (imported chats stay out of a public repository)', () => {
+  test('"could not tell" is asked again at once, and "public" holds until the host says private', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'public-remote-'));
+    const t0 = Date.now();
+    const HOUR = 60 * 60_000;
+    let asked = 0;
+    const ask = (gh: 'true' | 'false' | 'no answer', now: number) => remoteIsPublic({
+      originUrl: URL_GH, now, env: {}, fetchImpl: fakeFetch({ status: 0, throws: true }),
+      runner: async (argv) => {
+        if (argv[0] === 'gh') asked++;
+        return fakeRunner({ gh: gh === 'no answer' ? { code: 1, stderr: 'offline' } : { code: 0, stdout: `${gh}\n` } })(argv);
+      },
+    });
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      expect(await ask('no answer', t0)).toBe(false);
+      expect(await ask('false', t0 + 1)).toBe(true);
+      expect(asked).toBe(2);
+      expect(await ask('true', t0 + 2)).toBe(true); // within the hour
+      expect(asked).toBe(2);
+      expect(await ask('no answer', t0 + 2 * HOUR)).toBe(true);
+      expect(await ask('true', t0 + 4 * HOUR)).toBe(false);
+      expect(asked).toBe(4);
+      // A live "public" from elsewhere (`gbrain bootstrap repo` asks on its own) ends the hour of a cached "private".
+      noteRemoteVerdict(URL_GH, { verdict: 'public', via: 'rest', detail: 'PUBLIC (REST)', rungs: [] }, { seen: true, now: t0 + 4 * HOUR + 1 });
+      expect(await ask('no answer', t0 + 4 * HOUR + 2)).toBe(true);
+      expect(asked).toBe(4);
+    });
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+test('a login in the remote URL reaches neither the files, the warning nor the details', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'public-remote-'));
+  await withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const url of ['https://git.example.com/acme-example/brain.git?private_token=hidden-1#hidden-2', 'https://u:hidden-3@git.example.com/acme-example/other-brain.git', 'alice:hidden-4@git.example.com:acme-example/brain.git']) {
+      const verdict = await verifyRepoVisibility({ originUrl: url, env: {}, runner: fakeRunner({ git: { code: 128, stderr: url.includes('://') ? `fatal: unable to access '${url}/': The requested URL returned error: 403` : 'ssh: Could not resolve hostname alice' } }), fetchImpl: fakeFetch({ status: 0, throws: true }) });
+      const text = noteRemoteVerdict(url, verdict, { seen: false });
+      if (url.includes('://')) expect(text).toMatch(/git\.example\.com\/acme-example\/(other-)?brain\.git/);
+      expect(`${text}${JSON.stringify(verdict)}${readFileSync(join(visibilityCachePath(), '..', 'public-remotes.json'), 'utf8')}`).not.toContain('hidden-');
+    }
+  });
+  rmSync(home, { recursive: true, force: true });
+});
+
+test.each([
+  'https://alice:pw@github.com/acme-example/widget-co.git',
+  'ssh://git@github.com:22/acme-example/widget-co.git',
+  'ssh://git@ssh.github.com:443/acme-example/widget-co.git',
+])('GitHub is asked about %s', async (originUrl) => {
+  const asked: string[][] = [];
+  const verdict = await verifyRepoVisibility({ originUrl, env: {}, runner: async (argv) => { asked.push(argv); return { code: 0, stdout: 'false\n', stderr: '' }; } });
+  expect(verdict.verdict).toBe('public');
+  expect(asked[0]).toContain('repos/acme-example/widget-co');
 });

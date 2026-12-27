@@ -65,6 +65,16 @@ for (const kind of testBackends()) {
       }
     }
 
+    test('an exact slug query keeps its page first when only the lead has the excluded word (#12456)', async () => {
+      await page('notes/related', 'Related', 'notes/widget notes/widget renewal contract, see notes/widget');
+      await engine.putPage('notes/widget', { type: 'note', title: 'Widget', compiled_truth: 'Draft summary.\n\nOfficial notes/widget complete renewal contract', timeline: '' });
+      await installFixtureChunks(engine, 'notes/widget', ['Draft summary.', 'Official notes/widget complete renewal contract'].map((chunk_text, chunk_index) => ({ chunk_index, chunk_text, chunk_source: 'compiled_truth' as const })));
+      for (const query of ['notes/widget', 'notes/widget -draft']) {
+        const [first] = await hybridSearch(engine, query, { limit: 2, expansion: false, anyWordFill: true });
+        expect(first).toMatchObject({ slug: 'notes/widget', exact_lookup: 'slug' });
+      }
+    });
+
     describe('#5889 exact-title page ranks first', () => {
       for (const prefix of ['notes', 'meetings']) {
         test(`${prefix}/ variant, local and remote callers`, async () => {

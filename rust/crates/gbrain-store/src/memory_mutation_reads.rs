@@ -597,14 +597,11 @@ impl Store {
             {
                 return Ok(false);
             }
-            if !slug.contains('/') {
-                for dir in crate::facts::privacy::NAME_KEY_PAGE_DIRS {
-                    let keyed = format!("{dir}/{slug}");
-                    if let Some(page) = read_page(&*read, &q.source_id, &keyed)?
-                        && !check_page(&page)?
-                    {
-                        return Ok(false);
-                    }
+            for keyed in crate::facts::privacy::name_key_pages(slug) {
+                if let Some(page) = read_page(&*read, &q.source_id, &keyed)?
+                    && !check_page(&page)?
+                {
+                    return Ok(false);
                 }
             }
             let satisfied = policy.map_or(&[][..], |p| p.satisfied_rule_ids.as_slice());

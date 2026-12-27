@@ -147,9 +147,12 @@ describe('CANONICAL_PRICING — table integrity', () => {
         expect(Number.isFinite(p.cache_write)).toBe(true);
         expect(p.cache_write).toBeGreaterThan(p.input);
       }
-      // Only Anthropic bills a prompt-cache-write surcharge; non-Anthropic rows
-      // may carry verified cache_read discounts (checked < input above) but no cache_write.
-      if (!key.startsWith('anthropic:')) {
+      // Only Anthropic and (from 2027-01-12) Google's Gemini 4 bill one
+      // prompt-cache-write surcharge; every other row may carry a verified
+      // cache_read discount (checked < input above) but no cache_write.
+      if (key.startsWith('google:gemini-4-')) {
+        expect(p.cache_write).toBeCloseTo(p.input * 1.25, 10);
+      } else if (!key.startsWith('anthropic:')) {
         expect(p.cache_write).toBeUndefined();
       }
     }

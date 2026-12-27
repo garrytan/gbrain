@@ -12,6 +12,7 @@ import type { Migration } from './types.ts';
 // re-applies. The fact fingerprint SQL functions stay inlinable for their
 // index expression, so they are re-created with schema-qualified built-ins
 // instead (byte-identical results). Re-running finds nothing left to change.
+// A function another role owns is left alone, as in v120 and v277.
 export const v211: Migration = {
   version: 211,
   name: 'function_search_path',
@@ -26,6 +27,7 @@ BEGIN
       JOIN pg_language l ON l.oid = p.prolang
     WHERE n.nspname = 'public' AND l.lanname = 'plpgsql' AND p.proconfig IS NULL
       AND (p.proname LIKE 'gbrain\\_%' OR p.proname = 'auto_enable_rls')
+      AND pg_has_role(current_user, p.proowner, 'USAGE')
       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
   LOOP
     EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, public', fn);

@@ -81,9 +81,6 @@
         "./commands/embed.ts",
         "./core/held-embedding.ts"
       ],
-      "enrich": [
-        "./commands/enrich.ts"
-      ],
       "episodes": [
         "./commands/episodes.ts"
       ],
@@ -124,6 +121,9 @@
       "identity": [
         "./commands/identity.ts",
         "./core/cli-options.ts"
+      ],
+      "imessage-attachment": [
+        "./commands/imessage-attachment.ts"
       ],
       "import": [
         "./commands/import.ts",

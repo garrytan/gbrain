@@ -361,6 +361,10 @@ import { v357 } from './v357-continuity-ledger.ts';
 import { v358 } from './v358-derived-coverage-state.ts';
 import { v359 } from './v359-vector-halfvec-index.ts';
 import { v360 } from './v360-libraries.ts';
+import { v361 } from './v361-keep-closing-marks.ts';
+import { v362 } from './v362-kept-pages.ts';
+import { v363 } from './v363-pages-person-keys-index.ts';
+import { v364 } from './v364-fact-withdrawals-hash-index.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -720,4 +724,8 @@ export const MIGRATIONS: Migration[] = [
   v358,
   v359,
   v360,
+  v361,
+  v362,
+  v363,
+  v364,
 ];

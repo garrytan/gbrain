@@ -1,27 +1,29 @@
 /**
  * repo-visibility.ts — ONE repo-visibility verdict for every consumer
- * (workspace-push gate [G8], bootstrap repo/verify/status probes), replacing
+ * (workspace push, bootstrap repo/verify/status probes), replacing
  * three drifted probes (TODOS ~5097). Engine-free; every IO seam injectable.
  *
  * Why a ladder and not one gh call: the previous probe (`gh repo view`, a
  * GraphQL call) is structurally unavailable in cloud sandboxes — their GitHub
  * proxy pins GraphQL to a fixed operation set and 403s everything else, even
- * with a user-supplied token — which silently converted every hook push into
- * `refused_visibility`. REST is the sanctioned surface, and pure git protocol
+ * with a user-supplied token — so it never got an answer. REST is the sanctioned surface, and pure git protocol
  * works anywhere `git push` works.
  *
  *   rung 1  REST     `gh api repos/{owner}/{repo}` → .private   (github.com)
  *   rung 2  authed   `git ls-remote <url> HEAD`    → exists + readable
  *   rung 3  anon     GET <repo>/info/refs?service=git-upload-pack, no auth
  *
- * Verdict matrix (fail-closed BOTH directions — see [D4]/[D14] below):
+ * `publicRemoteNotice` turns a verdict other than private into one warning per origin, and the backup goes on. Only
+ * imported chats (`.gbrain-owned/`) stay out of a repository known to be public (`remoteIsPublic`).
+ *
+ * Verdict matrix (a guess counts as neither private nor public — see [D4]/[D14] below):
  *   rest true                        → private/rest
- *   rest false                       → public/rest        (refuse)
+ *   rest false                       → public/rest
  *   rung2 ok + rung3 attributed 401  → private/git-protocol
- *   rung2 ok + rung3 proven 200      → public/git-protocol (refuse) — unless a
+ *   rung2 ok + rung3 proven 200      → public/git-protocol — unless a
  *                                      credential-injecting proxy makes the
  *                                      "anonymous" probe ambiguous → unverifiable
- *   anything else                    → unverifiable        (refuse, with rung log)
+ *   anything else                    → unverifiable        (with rung log)
  *
  * [D4]  A 200 counts as PUBLIC only with advertisement proof (content-type
  *       `application/x-git-upload-pack-advertisement` or the pkt-line body
@@ -29,17 +31,18 @@
  *       login page — that must read `unverifiable`, never a false "PUBLIC".
  * [D14] A 401/404 counts as PRIVATE-signal only with origin attribution
  *       (`www-authenticate` challenge; github.com additionally recognized by
- *       realm/request-id headers). The private verdict AUTHORIZES pushing, so
+ *       realm/request-id headers). The private verdict silences the warning, so
  *       an auth-demanding middlebox that 401s all anonymous traffic must not
  *       launder a public repo into "private".
  */
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { ensureGbrainHome } from './gbrain-home.ts';
 import { durableSsrfFlags } from './git-remote.ts';
 import { isCredentialInjectingProxy } from './execution-env.ts';
 import { gitChildEnv } from './git-env.ts';
+import { stripUrlSecrets } from './url-redact.ts';
 import { bunSpawn, isClaudeBinary } from './spawn.ts';
 
 // ── Subprocess seam (canonical home; bootstrap/repo.ts re-exports) ─────────
@@ -117,6 +120,11 @@ export function parseGithubOwnerRepo(url: string): { owner: string; repo: string
   return m ? { owner: m[1]!, repo: m[2]! } : null;
 }
 
+/** The GitHub repo a URL reaches, also in the spellings the bootstrap doesn't adopt: a login in the URL, a port, SSH over 443. */
+const githubRepoAt = (url: string) => parseGithubOwnerRepo(url.trim()
+  .replace(/^https:\/\/[^/?#@]*@github\.com\//i, 'https://github.com/')
+  .replace(/^ssh:\/\/git@(?:ssh\.)?github\.com(?::\d+)?\//i, 'ssh://git@github.com/'));
+
 /** Convenience: the combined `owner/repo` string, or null. */
 export function githubOwnerRepoString(url: string): string | null {
   const p = parseGithubOwnerRepo(url);
@@ -131,7 +139,7 @@ export function githubOwnerRepoString(url: string): string | null {
  * the "anonymous" probe authenticated, misreading a private repo as public.
  */
 export function anonProbeUrl(originUrl: string): string | null {
-  const gh = parseGithubOwnerRepo(originUrl);
+  const gh = githubRepoAt(originUrl);
   if (gh) return `https://github.com/${gh.owner}/${gh.repo}.git/info/refs?service=git-upload-pack`;
   const s = originUrl.trim().replace(/\/+$/, '');
   if (!/^https:\/\//.test(s)) return null;
@@ -139,6 +147,8 @@ export function anonProbeUrl(originUrl: string): string | null {
     const u = new URL(s);
     u.username = '';
     u.password = '';
+    u.search = '';
+    u.hash = '';
     return `${u.toString().replace(/\/+$/, '')}/info/refs?service=git-upload-pack`;
   } catch {
     return null; // unparseable https-looking string — no probe surface
@@ -219,9 +229,7 @@ function rungLog(rungs: RungResult[]): string {
 
 /** The actionable line for proxy-ambiguous / unverifiable outcomes. Spelled
  * once so push, verify, and status degrade with the same instruction. */
-export const UNVERIFIED_REMOTE_HINT =
-  'confirm the repo is private in the GitHub UI, then set GBRAIN_ALLOW_UNVERIFIED_REMOTE=1 ' +
-  '(or `gbrain config set push.allow_unverified_remote true`) to push anyway';
+export const UNVERIFIED_REMOTE_HINT = "check in the host's web interface that the repo is private";
 
 export async function verifyRepoVisibility(opts: VerifyRepoVisibilityOpts): Promise<RepoVisibilityVerdict> {
   const runner = opts.runner ?? defaultRunner;
@@ -230,7 +238,7 @@ export async function verifyRepoVisibility(opts: VerifyRepoVisibilityOpts): Prom
   const timeoutMs = opts.timeoutMs ?? 15_000;
   const rungs: RungResult[] = [];
   const url = opts.originUrl.trim();
-  const gh = parseGithubOwnerRepo(url);
+  const gh = githubRepoAt(url);
 
   // Rung 1 — REST (github.com origins only). NEVER GraphQL: `gh repo view`
   // rides GraphQL, which cloud proxies pin to a fixed operation set.
@@ -278,7 +286,7 @@ export async function verifyRepoVisibility(opts: VerifyRepoVisibilityOpts): Prom
   ];
   const ls = await runWithTimeout(runner, lsArgv, timeoutMs);
   if (ls.code !== 0) {
-    rungs.push({ rung: 'authed-ls-remote', outcome: `failed (${(ls.stderr.trim() || `exit ${ls.code}`).slice(0, 120)})` });
+    rungs.push({ rung: 'authed-ls-remote', outcome: `failed (${(stripUrlSecrets(ls.stderr.trim()) || `exit ${ls.code}`).slice(0, 120)})` });
     return {
       verdict: 'unverifiable',
       detail: `origin not readable with current credentials — a push would fail anyway (${rungLog(rungs)})`,
@@ -304,7 +312,7 @@ export async function verifyRepoVisibility(opts: VerifyRepoVisibilityOpts): Prom
     try {
       // redirect: manual — a redirected probe proves nothing about THIS origin
       // (and following it would extend the request surface); 3xx falls through
-      // to the unexpected-status arm → unverifiable, fail-closed.
+      // to the unexpected-status arm → unverifiable.
       const res = await fetchImpl(probeUrl, { redirect: 'manual', signal: ctl.signal });
       status = res.status;
       contentType = res.headers.get('content-type') ?? '';
@@ -320,16 +328,14 @@ export async function verifyRepoVisibility(opts: VerifyRepoVisibilityOpts): Prom
   }
 
   if (status === 401 || status === 404) {
-    // [D14] attribution required before the push-authorizing PRIVATE verdict.
+    // [D14] attribution required before the PRIVATE verdict.
     // RFC 7235 makes www-authenticate mandatory on EVERY 401 — a middlebox's
     // included — so the challenge alone is NEVER proof. github.com origins
     // require the GitHub request-id header. For NON-github origins there is no
     // trustable attribution signal at all (a spoofing/inspecting middlebox
     // 401s identically to a real private server), so a 401 there is
-    // `unverifiable` — the operator confirms via the escape hatch rather than
-    // us laundering a possibly-public repo into a push authorization. Both
-    // adversarial reviewers flagged the prior "challenge ⇒ private" as a
-    // public-repo-exfil path; fail closed.
+    // `unverifiable` — the owner gets the warning rather than
+    // a possibly-public repo reading as private.
     const attributed = gh !== null && githubAttributed;
     if (attributed) {
       rungs.push({ rung: 'anon-refs', outcome: `${status} with GitHub-attributed auth challenge (not anonymously readable)` });
@@ -375,26 +381,17 @@ export async function verifyRepoVisibility(opts: VerifyRepoVisibilityOpts): Prom
 
 // ── Verdict cache [D11] ─────────────────────────────────────────────────────
 //
-// PRIVATE verdicts only, 1h TTL, keyed on the exact origin URL. `public` and
-// `unverifiable` are NEVER cached: failures must re-verify every push so a
-// fixed repo unblocks on the next turn, while a private→public flip is
-// honored at most one TTL late (deliberate owner action; the secret-scan gate
-// still runs on every push). Kills the per-turn network cost of the
+// PRIVATE verdicts, 1h TTL, keyed on the exact origin URL. A private→public flip is
+// warned about at most one TTL late. The other verdicts live in the warned file
+// below, with the same TTL. Kills the per-turn network cost of the
 // cloud-sandbox debounce-0 push cadence.
 
 export const VISIBILITY_CACHE_TTL_MS = 60 * 60 * 1000;
 
-/** Cache key = origin URL with any userinfo (`user:pat@`) stripped — a PAT in
- * an https remote must never be persisted into the on-disk cache file. */
+/** Cache key = origin URL without its userinfo (`user:pat@`), query and fragment — a PAT in
+ * a remote must never be persisted into the on-disk files or printed in the warning. */
 function cacheKey(originUrl: string): string {
-  try {
-    const u = new URL(originUrl);
-    u.username = '';
-    u.password = '';
-    return u.toString();
-  } catch {
-    return originUrl; // scp/ssh/file forms carry no URL userinfo
-  }
+  return stripUrlSecrets(originUrl.trim()).replace(/^[^@/:]*:[^@/]*@/, ''); // the scp form's plain `git@` stays
 }
 
 interface VisibilityCacheEntry {
@@ -431,14 +428,14 @@ export function readCachedPrivateVerdict(
   }
 }
 
-/** Record a PRIVATE verdict (no-op for any other verdict). Prunes expired
+/** Record a PRIVATE verdict; "public" drops the origin's entry and "unverifiable" changes nothing. Prunes expired
  * entries; tolerant of a corrupt existing file (starts fresh). */
 export function writeVisibilityCache(
   originUrl: string,
   verdict: RepoVisibilityVerdict,
   opts: { now?: number; path?: string } = {},
 ): void {
-  if (verdict.verdict !== 'private') return;
+  if (verdict.verdict === 'unverifiable') return;
   const now = opts.now ?? Date.now();
   let path: string;
   try { path = opts.path ?? visibilityCachePath(); } catch { /* silent-read-ok: best-effort visibility cache skips write on invalid GBRAIN_HOME */ return; }
@@ -452,7 +449,10 @@ export function writeVisibilityCache(
   } catch {
     map = {};
   }
-  map[cacheKey(originUrl)] = { verdict: 'private', via: verdict.via, verified_at: new Date(now).toISOString() };
+  const key = cacheKey(originUrl);
+  if (verdict.verdict === 'private') map[key] = { verdict: 'private', via: verdict.via, verified_at: new Date(now).toISOString() };
+  else if (map[key]) delete map[key];
+  else return;
   try {
     mkdirSync(dirname(path), { recursive: true });
     const tmp = `${path}.tmp-${process.pid}`;
@@ -463,3 +463,123 @@ export function writeVisibilityCache(
   }
 }
 
+// ── The one warning for a public remote ─────────────────────────────────────
+//
+// A backup is never refused over who can read the remote: the owner named it.
+// The first time an origin is, or might be, public, gbrain says so once. A
+// background run only logs it, so it stays due for the next prompt's banner.
+// Turning from "might be" into "is" public warns again; turning private clears
+// the entry.
+
+interface PublicRemoteEntry {
+  verdict: 'public' | 'unverifiable';
+  detail: string;
+  checked_at: string;
+  /** Printed where nobody may read it (a cron log, a detached child). */
+  logged?: true;
+  /** Printed for a person or their agent. */
+  shown?: true;
+}
+
+function publicRemotesPath(): string {
+  return join(ensureGbrainHome(), 'bootstrap', 'public-remotes.json');
+}
+
+function readPublicRemotes(): Record<string, PublicRemoteEntry> {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(publicRemotesPath(), 'utf8'));
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, PublicRemoteEntry> : {};
+  } catch { // silent-read-ok: a missing or damaged file means no warning was given yet, so it is given again
+    return {};
+  }
+}
+
+function writePublicRemotes(map: Record<string, PublicRemoteEntry>): void {
+  try {
+    const path = publicRemotesPath();
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const tmp = `${path}.tmp-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(map, null, 2) + '\n', { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch {
+    /* the warning is repeated next time; it never fails a push */
+  }
+}
+
+function publicRemoteText(key: string, entry: Pick<PublicRemoteEntry, 'verdict' | 'detail'>): string {
+  return entry.verdict === 'public'
+    ? `${key} is a public repository, so anyone can read what gbrain backs up there. Make the repository private if you don't want that.`
+    : `gbrain could not tell whether ${key} is private (${entry.detail}). If it is public, anyone can read what gbrain backs up there.`;
+}
+
+/** Keep a verdict for an origin; a check that found nothing out never replaces "public". */
+function recordRemoteVerdict(originUrl: string, verdict: RepoVisibilityVerdict, now: number): Record<string, PublicRemoteEntry> {
+  const key = cacheKey(originUrl);
+  const map = readPublicRemotes();
+  const prior = map[key];
+  writeVisibilityCache(originUrl, verdict, { now });
+  if (verdict.verdict === 'private') {
+    if (prior) { delete map[key]; writePublicRemotes(map); }
+    return map;
+  }
+  const checked = { verdict: verdict.verdict, detail: verdict.detail, checked_at: new Date(now).toISOString() };
+  map[key] = prior?.verdict === 'public' && checked.verdict === 'unverifiable' ? { ...prior, checked_at: checked.checked_at }
+    : prior?.verdict === checked.verdict ? { ...prior, ...checked } : checked;
+  writePublicRemotes(map);
+  return map;
+}
+
+/** Keep a verdict for an origin and return the warning when it is still due on this surface (`seen`: a person or their agent reads it). */
+export function noteRemoteVerdict(originUrl: string, verdict: RepoVisibilityVerdict, opts: { seen: boolean; now?: number }): string | null {
+  const map = recordRemoteVerdict(originUrl, verdict, opts.now ?? Date.now());
+  return map[cacheKey(originUrl)] ? say(map, cacheKey(originUrl), opts.seen) : null;
+}
+
+function say(map: Record<string, PublicRemoteEntry>, key: string, seen: boolean): string | null {
+  const entry = map[key]!;
+  const due = !entry.shown && (seen || !entry.logged);
+  if (due) entry[seen ? 'shown' : 'logged'] = true;
+  writePublicRemotes(map);
+  return due ? publicRemoteText(key, entry) : null;
+}
+
+/** A remote that is a path on this machine: as private as the checkout itself. */
+export const isLocalRemote = (url: string): boolean => /^file:\/\//i.test(url) || isAbsolute(url) || url.startsWith('./') || url.startsWith('../');
+
+/** The one warning when `originUrl` is, or might be, public. Asks the host at most once an hour. */
+export async function publicRemoteNotice(opts: VerifyRepoVisibilityOpts & { seen: boolean; now?: number }): Promise<string | null> {
+  const now = opts.now ?? Date.now();
+  if (isLocalRemote(opts.originUrl) || readCachedPrivateVerdict(opts.originUrl, { now }) !== null) return null;
+  const map = readPublicRemotes();
+  const key = cacheKey(opts.originUrl);
+  const at = Date.parse(map[key]?.checked_at ?? '');
+  if (Number.isFinite(at) && now - at <= VISIBILITY_CACHE_TTL_MS) return say(map, key, opts.seen);
+  return noteRemoteVerdict(opts.originUrl, await verifyRepoVisibility(opts), { seen: opts.seen, now });
+}
+
+/**
+ * Whether `originUrl` is known to be public. Only imported chats ask: they stay out of a public repository. "Could not
+ * tell" is asked again every time, and an earlier "public" holds until the host says private.
+ */
+export async function remoteIsPublic(opts: VerifyRepoVisibilityOpts & { now?: number }): Promise<boolean> {
+  const now = opts.now ?? Date.now();
+  if (isLocalRemote(opts.originUrl) || readCachedPrivateVerdict(opts.originUrl, { now }) !== null) return false;
+  const key = cacheKey(opts.originUrl);
+  const known = readPublicRemotes()[key];
+  if (known?.verdict === 'public' && now - Date.parse(known.checked_at) <= VISIBILITY_CACHE_TTL_MS) return true;
+  const verdict = await verifyRepoVisibility(opts);
+  return recordRemoteVerdict(opts.originUrl, verdict, now)[key]?.verdict === 'public';
+}
+
+/** The warnings no person has seen yet, and `record()` to call once they were printed. */
+export function duePublicRemoteNotices(): { texts: string[]; record: () => void } {
+  const due = Object.entries(readPublicRemotes()).filter(([, entry]) => (entry?.verdict === 'public' || entry?.verdict === 'unverifiable') && !entry.shown);
+  return {
+    texts: due.map(([key, entry]) => publicRemoteText(key, entry)),
+    record: () => {
+      const map = readPublicRemotes();
+      for (const [key, entry] of due) if (map[key]?.verdict === entry.verdict) map[key]!.shown = true;
+      writePublicRemotes(map);
+    },
+  };
+}

@@ -5,9 +5,12 @@
  * carries a separate by-name command, never the fix. The count and the commands
  * agree: missing = added by the default command + listed as by-name. Real CLI
  * subprocesses against a sandboxed PGLite brain, for an OAuth client and a
- * legacy token whose scopes allow the membership operations.
- * Regression it catches: a doctor fix that pre-fills by-name operations, which
- * turns the owner's by-name approval into one keystroke.
+ * legacy token whose scopes allow the membership operations; both also lack
+ * several ordinary operations, and the client's surface is the starter one.
+ * Regressions it catches: a doctor fix that pre-fills by-name operations, which
+ * turns the owner's by-name approval into one keystroke; a fix that adds one
+ * operation (`put_pages`) while the check counts many, so remote clients still
+ * can't reach the new tools.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -60,6 +63,9 @@ const snapshotOf = (f: Finding) => withBrain(async engine => f.kind === 'oauth_c
 const ok = (kind: string, r: { exitCode: number; stderr: string }) =>
   expect({ kind, exitCode: r.exitCode, stderr: r.exitCode ? r.stderr : '' }).toEqual({ kind, exitCode: 0, stderr: '' });
 
+/** Ordinary operations missing from both snapshots, as in a grant made before several operations existed. */
+const dropped = ['put_pages', 'abort_page_upload', 'add_link'];
+
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'gb-grant-by-name-'));
   home = join(root, 'home');
@@ -69,10 +75,10 @@ beforeAll(async () => {
   await withBrain(async engine => {
     await engine.initSchema();
     const profile = resolveGrantProfile({ profile: 'memory-writer', sourceId: 'default' });
-    const snapshot = profile.allowedOperations!.filter(op => op !== 'put_pages');
+    const snapshot = profile.allowedOperations!.filter(op => !dropped.includes(op));
     const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
     await provider.registerClientManual('member-example', ['client_credentials'], 'read write skills_member_self', [], 'default', undefined, undefined, undefined,
-      { ...profile, scopes: ['read', 'write', 'skills_member_self'], allowedOperations: snapshot });
+      { ...profile, scopes: ['read', 'write', 'skills_member_self'], surface: 'starter', surfaceSetBy: 'operator', allowedOperations: snapshot });
     await mintLegacyToken(engine, { name: 'member-token-example', scopes: ['read', 'write', 'skills_member_self'], takesHolders: ['world'], allowedOperations: snapshot });
   });
 }, 120_000);
@@ -87,7 +93,7 @@ describe('grant_new_ops_available leaves by-name operations out of the default f
     const fix = result.fix as { argv: string[]; preview_argv: string[]; user_message: string };
     for (const f of found) {
       const missing = f.excluded_operations.operation_snapshot;
-      expect(missing).toContain('put_pages');
+      expect(missing).toEqual(expect.arrayContaining(dropped));
       const before = await snapshotOf(f);
       const preview = await cli(f.preview_argv!);
       ok(f.kind, preview);
@@ -95,6 +101,7 @@ describe('grant_new_ops_available leaves by-name operations out of the default f
       ok(f.kind, await cli(f.argv!));
       const afterDefault = await snapshotOf(f);
       const added = afterDefault.filter(op => !before.includes(op));
+      expect(added).toEqual(expect.arrayContaining(dropped));
       expect(added.filter(requiresExplicitApproval)).toEqual([]);
       expect([...f.by_name_operations].sort()).toEqual(missing.filter(requiresExplicitApproval).sort());
       expect([...f.by_name_operations].sort()).toEqual(['join_brain', 'leave_brain', 'sync_brain_skills']);
@@ -111,6 +118,7 @@ describe('grant_new_ops_available leaves by-name operations out of the default f
       .toEqual(['legacy_token', 'oauth_client'].map(kind => ({ kind, argv: null, missing: ['join_brain', 'leave_brain', 'sync_brain_skills'] })));
     expect(remaining.fix).toBeUndefined();
     for (const f of left) ok(f.kind, await cli(f.by_name_argv!));
-    expect((await check()).status).toBe('ok');
+    const done = await check();
+    expect({ status: done.status, grants: (done.details?.grants as unknown[]).length }).toEqual({ status: 'ok', grants: 0 });
   }, 240_000);
 });

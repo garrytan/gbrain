@@ -1308,8 +1308,8 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
 
   /** Duplicate finder: live, unretired pages of these types in unarchived sources with only the named frontmatter keys, keyset-paged by (source_id, slug) (SQL in engine-sql/entity-keys.ts). */
   listEntityKeyRows(opts: EntityKeyRowsOpts): Promise<EntityKeyRow[]>;
-  /** The owner's identity decisions (migration v325) and the members a "same" decision could not link yet (SQL in engine-sql/identity-decisions.ts). */
-  listIdentityDecisions(): Promise<IdentityDecisionsRead>;
+  /** The owner's identity decisions (migration v325) and the members a "same" decision could not link yet; `renamesOf` adds the renames away from these names (SQL in engine-sql/identity-decisions.ts). */
+  listIdentityDecisions(renamesOf?: ReadonlyArray<IdentityMemberRef>): Promise<IdentityDecisionsRead>;
   /** The given pages that not every reader may read: readers named, a folder rule or a private label (SQL in engine-sql/identity-decisions.ts). */
   listRestrictedIdentityMembers(members: ReadonlyArray<IdentityMemberRef>): Promise<IdentityMemberRef[]>;
   /** Writes and removes identity decisions and reconciles their 'dedupe:confirm' identity rows, in one transaction. */
@@ -1877,7 +1877,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * `attendance` (#5761) excludes or selects pages whose attendance marker
    * equals their current knowledge revision.
    */
-  countStalePagesForExtraction(opts?: { sourceId?: string; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only'; wantedProducers?: readonly string[] }): Promise<number>;
+  countStalePagesForExtraction(opts?: { sourceId?: string; slugs?: readonly string[]; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only'; wantedProducers?: readonly string[] }): Promise<number>;
   /**
    * List a keyset page (ordered by `id`, `id > afterPageId`) of stale pages
    * WITH their content so the caller extracts without an N+1 `getPage`. Same
@@ -3299,8 +3299,8 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** The brain's persistence identity (`persistence_brain.brain_id`), or null when the schema holds no such row. */
   readPersistenceBrainId(): Promise<string | null>;
 
-  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`. */
-  readLocalWriterRow(id: string, opts?: { lock?: boolean }): Promise<LocalWriterRow | undefined>;
+  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`, `configKey` adds that config key's value as `config_value`. */
+  readLocalWriterRow(id: string, opts?: { lock?: boolean; configKey?: string }): Promise<LocalWriterRow | undefined>;
 
   /** Registers a local writer unless its id or credential hash is already registered; true when this call inserted the row. */
   insertLocalWriterRow(row: LocalWriterInsert): Promise<boolean>;
@@ -3383,7 +3383,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   executeRawDirect<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; jitOff?: boolean },
   ): Promise<T[]>;
 
   /**

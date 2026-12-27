@@ -1,6 +1,6 @@
 import { OperationError, opError } from '../ops/contract.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
-import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, namesReadersSql, pageReadsToReadersOfSql, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess, withoutCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
@@ -9,15 +9,17 @@ import { appliedRules } from '../access/policy.ts';
 import { folderRulesAllow, ruleCovers } from '../access/folder-rules.ts';
 import type { AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
-import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
+import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
 import { catalogueError } from '../error-catalogue.ts';
-import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
+import { authorizedSlug, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
 import { hasScope } from '../scope.ts';
 import { viewedEngine } from './switches.ts';
 import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
 
 /** An engine that also reads a stored writer's slug fence (storedOwnerSpeaksForItself and the checks that call it). */
@@ -262,18 +264,19 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
  * (`known`, soft-deleted rows included) and which name a live page the current remote caller can read (`readable`).
  * A slug with no live page row (never written, deleted, purged or renamed) is not readable, so a caller that must
  * fail closed keeps only `readable`. `accessible` is the live pages whose member-access part alone (readers and folder
- * rules, no privacy) admits the caller, for a reader that applies its own privacy rule (the action ledger). Call for
- * remote callers only.
+ * rules, no privacy) admits the caller, for a reader that applies its own privacy rule (the action ledger). `closed` is
+ * the pages, soft-deleted ones included, that the caller may not read. Call for remote callers only.
  */
-export async function remotePageAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]): Promise<{ known: Set<string>; readable: Set<string>; accessible: Set<string> }> {
-  if (pages.length === 0) return { known: new Set(), readable: new Set(), accessible: new Set() };
+export async function remotePageAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]): Promise<{ known: Set<string>; readable: Set<string>; accessible: Set<string>; closed: Set<string> }> {
+  if (pages.length === 0) return { known: new Set(), readable: new Set(), accessible: new Set(), closed: new Set() };
   const policy = await remoteReadPolicySql(engine, 'p');
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; readable: boolean; accessible: boolean }>(`SELECT p.source_id, p.slug,
-      bool_or(p.deleted_at IS NULL AND ${policy}) AS readable, bool_or(p.deleted_at IS NULL AND ${callerAccessAllowedSql('p')}) AS accessible FROM pages p
+  const rows = await engine.executeRaw<{ source_id: string; slug: string; readable: boolean; accessible: boolean; closed: boolean }>(`SELECT p.source_id, p.slug,
+      bool_or(p.deleted_at IS NULL AND ${policy}) AS readable, bool_or(p.deleted_at IS NULL AND ${callerAccessAllowedSql('p')}) AS accessible, bool_or(${policy} IS NOT TRUE) AS closed FROM pages p
     JOIN unnest($1::text[], $2::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug
     GROUP BY p.source_id, p.slug`, [pages.map(p => p.source_id), pages.map(p => p.slug)]);
   const key = (r: { source_id: string; slug: string }) => `${r.source_id}\u0000${r.slug}`;
-  return { known: new Set(rows.map(key)), readable: new Set(rows.filter(r => r.readable).map(key)), accessible: new Set(rows.filter(r => r.accessible).map(key)) };
+  return { known: new Set(rows.map(key)), readable: new Set(rows.filter(r => r.readable).map(key)), accessible: new Set(rows.filter(r => r.accessible).map(key)),
+    closed: new Set(rows.filter(r => r.closed).map(key)) };
 }
 
 /**
@@ -386,6 +389,42 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
   return (audience === undefined || audience[0] === bound) && await defaultSourceWriterIsOwner(engine, bound);
 }
 
+/** Operations whose page gbrain builds from the whole stored one: it lacks no row the caller could not see, and a person's own line in its table is the stored one. */
+const PRESERVE_STORED_FACTS_VERBATIM_OPS = new Set([
+  'edit_page', 'append_page', 'restore_page', 'add_tag', 'remove_tag',
+  'add_timeline_entry', 'add_link', 'remove_link', 'loops_close', 'extract_facts',
+  'remember', 'forget', 'forget_fact',
+]);
+
+export async function remoteFactsPreservationOptions(
+  engine: MemberEngine,
+  row: Pick<WriteRequest, 'operation' | 'authority'>,
+  isSegmented: boolean,
+  keepHiddenRows: boolean,
+): Promise<{
+  restoreHeldRows: boolean;
+  ownerRemoteWriter: boolean;
+  preserveStoredFactsVerbatim: boolean;
+  householdOwner: () => Promise<boolean>;
+}> {
+  const writerReadsHeld = await storedWriterReadsHeld(engine, row.authority);
+  const ownerSawRawFacts = row.authority.ownerRawFenceReads === 'all'
+    || (row.authority.ownerRawFenceReads === 'inline_only' && !isSegmented);
+  return {
+    restoreHeldRows: keepHiddenRows || !writerReadsHeld,
+    ownerRemoteWriter: writerReadsHeld
+      && ownerSawRawFacts
+      && row.authority.principal.kind !== 'local_stdio'
+      && !row.authority.actingFor
+      && !row.authority.restrictedNamespace
+      && !(row.authority.slugPrefixes && row.authority.slugPrefixes.length > 0)
+      && !keepHiddenRows,
+    preserveStoredFactsVerbatim: row.operation.startsWith('takes_')
+      || PRESERVE_STORED_FACTS_VERBATIM_OPS.has(row.operation),
+    householdOwner: async () => writerReadsHeld,
+  };
+}
+
 /**
  * GST-2091: whether a stored page write is the brain owner's own (WriteAuthority.ownerWrite), judged live: it still holds
  * write scope and storedOwnerSpeaksForItself still names the same owner member. Such a write reaches a private page the
@@ -477,8 +516,8 @@ export function defaultSourceWriterReaders(writer: string | null, frontmatter: R
  * private origin) is stored as `visibility: private` when its result states no visibility (an empty or null value
  * states none), so removing an alias, a derived type or a lineage key never publishes it; a stored pinned_question the
  * result leaves out is kept, since granted_sources credentials read every other private page of their sources. A
- * whole-page rewrite (put_page) also keeps the stored visibility and readable_by its content leaves out. A value the
- * result states replaces the stored one.
+ * whole-page rewrite (put_page) also keeps the stored readable_by its content leaves out, as it keeps the other labels
+ * whoever writes it (keepLeftOutLabels). A value the result states replaces the stored one.
  */
 function ownerWriteKeepsLabels(frontmatter: Record<string, unknown>, stored: { frontmatter?: unknown; deleted_at?: unknown } | null | undefined, rewrite: OwnerRewrite): void {
   const live = stored && stored.deleted_at == null && typeof stored.frontmatter === 'object' && stored.frontmatter !== null ? stored.frontmatter as Record<string, unknown> : null;
@@ -487,10 +526,50 @@ function ownerWriteKeepsLabels(frontmatter: Record<string, unknown>, stored: { f
   if (visibility == null || (typeof visibility === 'string' && visibility.trim() === '')) {
     delete frontmatter.visibility;
     if (rewrite.privacyPrivate) frontmatter.visibility = 'private';
-    else if (rewrite.wholePage && live.visibility != null) frontmatter.visibility = live.visibility;
   }
   if (frontmatter.pinned_question == null && live.pinned_question != null) frontmatter.pinned_question = live.pinned_question;
   if (rewrite.wholePage && !hasReaders(frontmatter) && hasReaders(live)) frontmatter.readable_by = live.readable_by;
+}
+
+/**
+ * Publish-time target visibility check for remote manual-link mutations, aligned with ops/links.ts preflight:
+ * re-resolves the stored remote writer's live member identity, groups, folder rules, labelled-only status, and
+ * owner status (`storedMemberCallerAccess`), enforces `owner_only` sources, and evaluates `remoteTargetHidden`
+ * under that live caller access. Configured brain owners speaking for themselves may reach their own private
+ * targets consistently with admission preflight, while non-owners, delegated/audience callers, disabled members,
+ * and labelled-only callers remain fail-closed.
+ */
+export async function remoteWriteTargetHidden(
+  engine: BrainEngine,
+  authority: WriteAuthority,
+  sourceId: string,
+  slug: string,
+): Promise<boolean> {
+  if (!authority.remote) return false;
+  if (await sourceIsOwnerOnly(engine, sourceId) && !await storedOwnerSpeaksForItself(engine, authority)) return true;
+  const excludePrivate = (authority.excludePrivate ?? true) || await excludesPrivateWrites(engine, true);
+  const baseAccess = await storedMemberCallerAccess(engine, authority, excludePrivate);
+  if (baseAccess.hidePrivate) await readHonorAliases(viewedEngine(engine), { onError: 'fail_closed' });
+  const access: Partial<CallerAccess> = { ...baseAccess, strictScopedPrivacy: baseAccess.hidePrivate };
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  return withEngineScope(engine, () => withCallerAccess(access, () => remoteTargetHidden(engine, true, sourceId, slug)));
+}
+
+/**
+ * Whether everyone who may read page row `page` may also read page row `target` of the same source, as SQL for the names
+ * a write puts into `page` on its own. It says no when it can't tell: a member's own page has readers of its own (the
+ * owner reads an audience member's page, never another person's), and a labelled-only member can read a page derived from
+ * one that names it, but no page without labels.
+ */
+export async function readsToReadersOfPageSql(engine: BrainEngine, target: string, page: string): Promise<string> {
+  await readHonorAliases(viewedEngine(engine), { onError: 'fail_closed' });
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const labelled = await anyLabelledOnlyMember(engine);
+  const memberPage = (row: string) => `starts_with(${row}.slug, '${MEMBER_PAGE_PREFIX}')`;
+  const derived = `(${page}.type IN ('atom', 'question', 'concept', 'event') OR ${page}.frontmatter ? 'derived_from')`;
+  return withoutCallerAccess(() => withEngineScope(engine, async () => `(${target}.source_id = ${page}.source_id AND NOT ${memberPage(target)}
+    AND (NOT ${memberPage(page)} OR (${target}.page_readers IS NULL AND NOT ${namesReadersSql(target)} AND ${target}.folder_rule_ids IS NULL))
+    ${labelled ? `AND NOT ${derived}` : ''} AND ${pageReadsToReadersOfSql(target, page, labelled, false, false, true)})`));
 }
 
 /** The one refusal a remote writer gets for a target it may not see; other visibility refusals reuse it verbatim. */

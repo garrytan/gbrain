@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
@@ -46,6 +46,12 @@ const unmanagedBrain = { openPrimary: async () => ({ executeRaw: async () => [{ 
 
 const okAddon = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1' } as never });
 
+/** Every row in the ledger, from all its day files: the child names a file by the UTC day it wrote the row, which can be the day before this process reads it. */
+function ledgerText(shadowDir: string): string {
+  const dir = join(shadowDir, 'ledger');
+  return existsSync(dir) ? readdirSync(dir).sort().map((file) => readFileSync(join(dir, file), 'utf8')).join('') : '';
+}
+
 async function startShadow(config: EngineConfig): Promise<string> {
   const plan = capture();
   expect(await runEngineShadow(['start', '--plan'], { ...plan.deps, config: () => config, ...unmanagedBrain })).toBe(0);
@@ -85,7 +91,7 @@ describe('gbrain engine shadow', () => {
     });
   });
 
-  test('start with no addon installed refuses with the install command and keeps shadow mode off', async () => {
+  test('start with no addon installed says the engine is retired and keeps shadow mode off', async () => {
     await inHome(async (_home, config) => {
       const plan = capture();
       await runEngineShadow(['start', '--plan'], { ...plan.deps, config: () => config, ...unmanagedBrain });
@@ -93,7 +99,7 @@ describe('gbrain engine shadow', () => {
       const go = capture();
       expect(await runEngineShadow(['start', '--yes', '--expect', hash], { ...go.deps, config: () => config, ...unmanagedBrain })).toBe(1);
       expect(go.err[0]).toStartWith('engine shadow: rust_engine_addon_missing (');
-      expect(go.err[0]).toContain('gbrain engine install rust');
+      expect(go.err[0]).toContain('is the last release that can open a brain on it');
       expect(existsSync(shadowDirFor(shadowBrainKey(config)!))).toBe(false);
     });
   });
@@ -232,8 +238,7 @@ describe('real child process', () => {
       }
       // No addon is installed in this home, so the child records addon_unavailable, never a guess.
       expect(summary.by_op.getPage).toEqual({ addon_unavailable: 1 });
-      const ledgerFile = readFileSync(join(dir, 'ledger', new Date().toISOString().slice(0, 10) + '.jsonl'), 'utf8');
-      expect(ledgerFile).toContain('rust_engine_addon_missing:not_installed');
+      expect(ledgerText(dir)).toContain('rust_engine_addon_missing:not_installed');
       // The child exits once its stdin closes.
       const exitDeadline = Date.now() + 30_000;
       let alive = true;
@@ -255,10 +260,7 @@ describe('a short-lived parent', () => {
     }
     return false;
   };
-  const ledgerRows = (dir: string): number => {
-    const file = join(dir, 'ledger', new Date().toISOString().slice(0, 10) + '.jsonl');
-    return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).length : 0;
-  };
+  const ledgerRows = (dir: string): number => ledgerText(dir).split('\n').filter(Boolean).length;
 
   test('a CLI-shaped parent that queues reads and closes its end of the pipe still gets ledger rows, not a SIGPIPE exit', async () => {
     await inHome(async (_home, config) => {

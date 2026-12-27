@@ -24,7 +24,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PgliteClosingError, registerPgliteReopen } from '../src/core/pglite-lifecycle.ts';
-import { inspectLock, tryAcquireDbLock } from '../src/core/db-lock.ts';
+import { inspectLock, reapDeadHolderLocks, tryAcquireDbLock } from '../src/core/db-lock.ts';
+import { runBreakLock } from '../src/core/sync-lock.ts';
 import { acquireLock, inspectLockHolder, LiveServeLockError, peekLock, releaseLock } from '../src/core/pglite-lock.ts';
 import { probeLivePgliteHolder } from '../src/core/bootstrap/uninstall.ts';
 import { makeGitFixture } from './helpers/git-fixture.ts';
@@ -420,6 +421,50 @@ describe('GST-5088 Bug 2: post-SIGKILL stale lock recovery on persistent PGLite'
     } finally {
       unregThrow();
       await listenerEngine.disconnect().catch(() => {});
+    }
+  }, 120_000);
+
+  test('#12259: a lock recorded at open without a token never makes a later holder\'s lock look abandoned, and one recorded with its token is still released', async () => {
+    const dataDir = join(makeRoot('gbrain-null-token-'), 'brain.pglite');
+    const engine = new PGLiteEngine();
+    const connect = () => engine.connect({ engine: 'pglite', database_path: dataDir });
+    const lockIds = ['gbrain-sync:acquire', 'gbrain-sync:reap', 'gbrain-sync:break'];
+    const tokens = async () => (await engine.executeRaw<{ id: string; acquisition_token: string | null }>(
+      'SELECT id, acquisition_token::text FROM gbrain_cycle_locks ORDER BY id')).map(row => `${row.id} ${row.acquisition_token}`);
+    // Another container holds each lock with an unexpired lease, so only the pre-open record can make it look abandoned.
+    const hold = () => engine.executeRaw(`INSERT INTO gbrain_cycle_locks (id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at)
+      SELECT id, $2, 'other-container', NOW(), NOW() + INTERVAL '30 minutes', NOW() FROM unnest($1::text[]) AS id`, [lockIds, process.pid]);
+    const takeOver = async () => {
+      const acquired = await tryAcquireDbLock(engine, lockIds[0]!, 30);
+      const log = console.log, error = console.error; console.log = console.error = () => {};
+      let breakExit: number;
+      try { breakExit = await runBreakLock(engine, lockIds[2]!, 'break', { force: false, json: false }); }
+      finally { console.log = log; console.error = error; }
+      const { reapedIds } = await reapDeadHolderLocks(engine);
+      await acquired?.release();
+      return { acquired: acquired !== null, breakExit, reapedIds };
+    };
+    await connect();
+    try {
+      await engine.initSchema();
+      await hold();
+      // Today's schema gives every row a token; a row without one can only come from a changed schema.
+      await engine.executeRaw('ALTER TABLE gbrain_cycle_locks ALTER COLUMN acquisition_token DROP NOT NULL');
+      await engine.executeRaw('UPDATE gbrain_cycle_locks SET acquisition_token = NULL');
+      await engine.disconnect();
+      await connect();
+      await engine.executeRaw('DELETE FROM gbrain_cycle_locks');
+      await hold();
+      const replacements = await tokens();
+      expect(await takeOver()).toEqual({ acquired: false, breakExit: 1, reapedIds: [] });
+      expect(await tokens()).toEqual(replacements);
+
+      await engine.disconnect();
+      await connect();
+      expect(await takeOver()).toEqual({ acquired: true, breakExit: 0, reapedIds: ['gbrain-sync:reap'] });
+      expect(await tokens()).toEqual([]);
+    } finally {
+      await engine.disconnect();
     }
   }, 120_000);
 });

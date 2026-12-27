@@ -26,6 +26,7 @@ import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
 import { performManagedSync } from '../../src/core/persistence/sync-run.ts';
 import { managedBrain } from '../helpers/managed-brain.ts';
 import { requirePostgresTestDatabase } from '../helpers/test-backends.ts';
+import { REPAIRED_BY_IMPORT } from '../helpers/repaired-note.ts';
 
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const commit = (root: string, message: string) => { git(root, 'add', '-A'); git(root, 'commit', '-qm', message); };
@@ -37,8 +38,8 @@ const setup = ({ root }: { root: string }) => {
   for (const slug of ['a', 'b']) writeFileSync(join(root, `notes/${slug}.md`), note(`notes/${slug}`, `The committed body of notes/${slug}.`));
   commit(root, 'notes');
 };
-/** A one-file commit whose file is not canonical: its import rewrites it (a writeback). */
-const writebackCommit = (root: string) => { writeFileSync(join(root, 'notes/a.md'), '---\ntitle: notes/a\n---\nA committed change of notes/a.\n'); commit(root, 'change a, not canonical'); };
+/** A one-file commit whose file its import corrects (a writeback). */
+const writebackCommit = (root: string) => { writeFileSync(join(root, 'notes/a.md'), REPAIRED_BY_IMPORT); commit(root, 'change a, one cell to correct'); };
 const lastSequence = async (engine: BrainEngine) => Number((await engine.executeRaw<{ s: number }>('SELECT COALESCE(max(sequence),0) AS s FROM persistence_requests'))[0]!.s);
 /** The requests after `after` that carried the pass stamp, and how each published it. */
 const stamped = (engine: BrainEngine, after: number) => engine.executeRaw<{ kind: string; stamp: string | null; skipped: string | null }>(

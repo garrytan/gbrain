@@ -135,6 +135,9 @@ if (import.meta.main) {
     metrics: METRICS,
     why: 'raw SQL outside the engines falls, and a raise needs a written reason; it moves behind typed engine methods (D6, docs/designs/RUST_ENGINE.md "Track 2 rules").',
     riseFix: 'call a typed engine method instead (add one: SQL in src/core/engine-sql/<domain>.ts, both engines delegate; CONTRIBUTING.md "Storage method"); a moved file carries its row with it in the same PR',
+    shownFix: 'call a typed engine method, or bun scripts/check-engine-raw-sql-ratchet.ts --prune for stale rows',
+    // Operations answer remote callers, and raw SQL there skips the typed reads that apply the caller's source scope.
+    riseBlocks: (path) => path.startsWith('src/core/ops/') || path.startsWith('src/mcp/'),
     scan: scanTree,
   }, ROOT, process.argv);
 }

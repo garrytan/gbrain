@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # CI guard: every `bun build --compile` invocation must carry
-# `--no-compile-autoload-bunfig`.
+# `--no-compile-autoload-bunfig` and `--no-compile-autoload-dotenv`, and one that
+# compiles src/cli.ts also `--define GBRAIN_DOTENV_AUTOLOAD_OFF=true`.
 #
 # Why: a compiled Bun binary auto-loads a `bunfig.toml` from the CURRENT
 # DIRECTORY at startup and runs its `preload` scripts BEFORE any of the
@@ -8,8 +9,9 @@
 # gbrain is a globally installed CLI that runs from arbitrary checkouts, so a
 # hostile repository carrying `bunfig.toml` + `preload = ["./x.ts"]` would get
 # code execution from a plain `gbrain --version` (verified on Bun 1.3.13 and 1.4.2). The
-# flag makes a cwd bunfig.toml inert for the compiled binary. The dev runtime
-# (`bun src/cli.ts`) stays bun-native: a contributor's cwd is trusted.
+# flag makes a cwd bunfig.toml inert for the compiled binary. The same goes for
+# the cwd's `.env`: gbrain reads the names it accepts itself (env-trust.ts), and
+# the define tells it that Bun has not merged the file.
 #
 # Invocation shapes checked (one line each):
 #   (a) shell / YAML / markdown: `bun build --compile … --outfile …`
@@ -28,14 +30,19 @@
 # loads its module through a literal `() => import('./help/<name>.ts')`.
 #
 # Usage: scripts/check-compile-autoload.sh
-# Exit:  0 when every invocation carries the flag (and help loads are literal), 1 otherwise.
+# Exit:  0 when every invocation carries the flag (and help loads are literal), 2 when a file could not be read, 1 otherwise.
 
 set -uo pipefail
 
 ROOT="${GBRAIN_GUARD_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "$ROOT" || exit 1
 
-FLAG='--no-compile-autoload-bunfig'
+# grep, where 1 only means no match: anything above it is a scan that did not happen.
+matches() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }
+unread() { echo "FAIL: could not read every $1, so $2 could be missed" >&2; exit 2; }
+
+FLAGS=(--no-compile-autoload-bunfig --no-compile-autoload-dotenv)
+CLI_DEFINE='GBRAIN_DOTENV_AUTOLOAD_OFF=true'
 SELF="scripts/$(basename "$0")"
 
 TARGETS=()
@@ -52,15 +59,22 @@ fi
 SHAPE_A='bun build --compile[^`]*--outfile'
 SHAPE_B="['\"]build['\"],[[:space:]]*['\"]--compile['\"]"
 
-hits="$(grep -rnE --exclude="$(basename "$SELF")" -e "$SHAPE_A" -e "$SHAPE_B" "${TARGETS[@]}" 2>/dev/null | grep -v -- "$FLAG" || true)"
+invocations="$(matches -rnE --exclude="$(basename "$SELF")" -e "$SHAPE_A" -e "$SHAPE_B" "${TARGETS[@]}")" \
+  || unread "file under ${TARGETS[*]}" "a build without ${FLAGS[*]}"
+hits=""
+for flag in "${FLAGS[@]}"; do
+  hits+="$(printf '%s\n' "$invocations" | matches -v -e "$flag" | sed '/^$/d')"$'\n' || unread "build line" "a build without $flag"
+done
+hits+="$(printf '%s\n' "$invocations" | matches -F 'src/cli.ts' | matches -vF -e "$CLI_DEFINE")" || unread "build line" "a build without $CLI_DEFINE"
+hits="$(printf '%s\n' "$hits" | sed '/^$/d')"
 
 if [ -n "$hits" ]; then
-  echo "ERROR: bun build --compile invocation(s) without $FLAG:" >&2
-  echo "$hits" >&2
+  echo "ERROR: bun build --compile invocation(s) without ${FLAGS[*]} (and --define $CLI_DEFINE for src/cli.ts):" >&2
+  echo "$hits" | sort -u >&2
   echo >&2
-  echo "       A compiled binary auto-loads a cwd bunfig.toml and runs its preload scripts" >&2
-  echo "       before any gbrain code. Add $FLAG to every compile invocation" >&2
-  echo "       (CLI form: right after --compile; spawn arrays: as the element after '--compile')." >&2
+  echo "       A compiled binary otherwise loads the bunfig.toml and .env of the folder it is" >&2
+  echo "       started in before any gbrain code. Add them to every compile invocation" >&2
+  echo "       (CLI form: right after --compile; spawn arrays: as the elements after '--compile')." >&2
   exit 1
 fi
 
@@ -71,7 +85,8 @@ fi
 # eager import would load it on `gbrain --version`.
 TABLE="src/cli/command-table.ts"
 if [ -f "$TABLE" ]; then
-  help_hits="$(grep -nE "name: '.*[[:space:],]help:" "$TABLE" | grep -vE "help: \(\) => import\('\./help/[a-z0-9-]+\.ts'\)" || true)"
+  help_hits="$(matches -nE "name: '.*[[:space:],]help:" "$TABLE" | matches -vE "help: \(\) => import\('\./help/[a-z0-9-]+\.ts'\)")" \
+    || unread "line of $TABLE" "a help module"
   for spec in $(grep -oE "help: \(\) => import\('\./help/[a-z0-9-]+\.ts'\)" "$TABLE" | sed -E "s/.*'\.\/(help\/[a-z0-9-]+\.ts)'.*/\1/"); do
     [ -f "src/cli/$spec" ] || help_hits="$help_hits"$'\n'"$TABLE: help module src/cli/$spec does not exist"
   done
@@ -84,8 +99,9 @@ if [ -f "$TABLE" ]; then
   if [ -n "$help_hits" ]; then
     echo "ERROR: lazy CLI help module(s) not loaded through a literal () => import('./help/<name>.ts'):" >&2
     echo "$help_hits" >&2
+    echo "GBRAIN_CHECK_SHOWN: load each help module with a literal import in $TABLE, then bun run check:compile-autoload" >&2
     exit 1
   fi
 fi
 
-echo "OK: every bun build --compile invocation carries $FLAG; lazy help modules are literal imports"
+echo "OK: every bun build --compile invocation carries ${FLAGS[*]}; lazy help modules are literal imports"

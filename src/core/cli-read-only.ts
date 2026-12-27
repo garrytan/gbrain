@@ -6,6 +6,7 @@
  * cleans up retired markers, or exposes a writable engine handle.
  */
 import { isReadOnlyServeArgs } from './direct-pool-profile.ts';
+import { repairKind } from './repair-flags.ts';
 import type { EngineKind } from './sql-engine-kind.ts';
 
 function serveSupportsReadOnlyConnect(kind: EngineKind | undefined): boolean {
@@ -85,7 +86,8 @@ export function isCliReadOnlyConnect(
   // `gbrain repair --dry-run` / `--preview` is handled by hasCliPreviewOrDryRunFlag above (strict zero-write).
   // Bare `gbrain repair` (without --apply) is also read-only confined, with the single narrow ENG-O1
   // `allowPreviewApprovalWrite` boundary set in withCliReadOnlyConnectOpts so `--apply --expect <hash>` works.
-  if (command === 'repair' && !scoped.includes('--apply') && !scoped.includes('--yes')) {
+  // `repair import-originals` never writes to the brain, so a flag it refuses must not migrate the database first (#13398).
+  if (command === 'repair' && (repairKind(scoped) === 'import-originals' || !scoped.includes('--apply') && !scoped.includes('--yes'))) {
     return true;
   }
 

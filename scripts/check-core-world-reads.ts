@@ -33,6 +33,7 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
+import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..');
 const BASELINE_REL = 'scripts/core-world-reads-baseline.tsv';
@@ -202,6 +203,7 @@ if (import.meta.main) {
     console.error('Why:  the embeddable core takes every setting as an argument; world reads in src/core only fall (GBRA-248).');
     console.error('See:  ' + ANCHOR);
     console.error('check-core-world-reads: ' + violations.length + ' violation(s)');
+    if (!rows.some((r) => r.malformed)) console.error(shownLine('take the setting as an argument, or bun scripts/check-core-world-reads.ts --prune for stale rows'));
     process.exit(1);
   }
   const totals = Object.fromEntries(METRICS.map((m) => [m, 0])) as Record<Metric, number>;

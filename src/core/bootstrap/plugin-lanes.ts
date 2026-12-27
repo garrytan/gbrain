@@ -13,7 +13,9 @@ import { isTurnRuleEntry } from '../setup/turn-hook.ts';
 import { isSkillResolverEntry } from '../setup/skill-resolver-lane.ts';
 import { claudeSetupPaths } from '../setup/claude-code.ts';
 import { codexSetupPaths } from '../setup/codex.ts';
-import { CLAUDE_HOOK_SUBCOMMAND, claudeUserSettingsPath, codexConfigPath, codexHooksPath, GBRAIN_HOOK_MARKER_KEY } from './host-specs.ts';
+import { CLAUDE_HOOK_SUBCOMMAND, claudePluginEnabled, claudePluginProvidesName, claudeUserSettingsPath, codexConfigPath, codexHooksPath, GBRAIN_HOOK_MARKER_KEY, pluginNamesFor, PLUGIN_LANE_NAMES } from './host-specs.ts';
+
+export { claudePluginProvidesName, PLUGIN_LANE_NAMES };
 
 // ── Plugin-lane detection (codex/claude plugins provide an MCP server) ─────
 //
@@ -25,15 +27,6 @@ import { CLAUDE_HOOK_SUBCOMMAND, claudeUserSettingsPath, codexConfigPath, codexH
 // (`--mcp-even-if-plugin`) and copy that says "enabled, not necessarily
 // healthy". All three detectors below share the read/normalize posture of
 // codexBlockOwnsName: fail-open (null/false) on any read or parse error.
-
-/**
- * The gbrain plugin and its persona variants (plugin-variants/), which all
- * serve the `gbrain` MCP server, in fixed per-turn hook precedence: when
- * several are enabled, only the first one's hook runs (pluginHookYields).
- */
-export const PLUGIN_LANE_NAMES = ['gbrain', 'gbrain-coding', 'gbrain-daily'] as const;
-
-const pluginNamesFor = (name: string): readonly string[] => (name === 'gbrain' ? PLUGIN_LANE_NAMES : [name]);
 
 /**
  * Marketplace-qualified id (`<plugin>@<marketplace>`) when an ENABLED codex
@@ -65,39 +58,6 @@ function codexPluginEnabled(configPath: string, name: string): string | null {
         if (line.startsWith('[')) break;
         if (/^enabled\s*=\s*true\b/.test(line)) return `${name}@${marketplace}`;
       }
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Marketplace-qualified id when an ENABLED Claude Code plugin providing
- * server `name` exists in `~/.claude/settings.json` (`enabledPlugins`:
- * `"<plugin>@<mkt>": true` — the shape verified on a live install), else
- * null (for `gbrain`, the first enabled of PLUGIN_LANE_NAMES). User-level
- * file only; project-scope enablement is out of best-effort scope.
- */
-export function claudePluginProvidesName(settingsPath: string, name: string): string | null {
-  for (const plugin of pluginNamesFor(name)) {
-    const id = claudePluginEnabled(settingsPath, plugin);
-    if (id) return id;
-  }
-  return null;
-}
-
-function claudePluginEnabled(settingsPath: string, name: string): string | null {
-  if (!existsSync(settingsPath)) return null;
-  try {
-    const parsed = JSON.parse(readFileSync(settingsPath, 'utf8')) as {
-      enabledPlugins?: Record<string, unknown>;
-    };
-    const enabled = parsed.enabledPlugins;
-    if (!enabled || typeof enabled !== 'object') return null;
-    const prefix = `${name}@`;
-    for (const [key, value] of Object.entries(enabled)) {
-      if (key.startsWith(prefix) && value === true) return key;
     }
     return null;
   } catch {

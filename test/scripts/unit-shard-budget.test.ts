@@ -17,6 +17,7 @@ import {
   UNIT_SHARD_BUDGET_MS,
   UNIT_SHARDS,
   UNIT_SHARDS_PER_JOB,
+  UNIT_SLOWEST_SHARD_JOB_MS,
   unitShardPlan,
 } from '../../scripts/sharding.ts';
 
@@ -30,8 +31,12 @@ describe('unit shard budget', () => {
     expect(jobs('e2e.yml')['coverage-full-unit']['timeout-minutes']).toBeGreaterThanOrEqual(UNIT_JOB_TIMEOUT_MS / 60_000);
   });
 
+  test('the unit job timeout leaves room for a machine twice as slow as the slowest observed shard job', () => {
+    expect(UNIT_JOB_TIMEOUT_MS).toBeGreaterThanOrEqual(2 * UNIT_SLOWEST_SHARD_JOB_MS + UNIT_SETUP_ALLOWANCE_MS);
+  });
+
   test('every unit shard\'s mined weight fits the job twice over, after setup, with a minute to spare', () => {
-    expect(2 * UNIT_SHARD_BUDGET_MS + UNIT_SETUP_ALLOWANCE_MS + 60_000).toBe(UNIT_JOB_TIMEOUT_MS);
+    expect(2 * UNIT_SHARD_BUDGET_MS + UNIT_SETUP_ALLOWANCE_MS + 60_000).toBeLessThanOrEqual(UNIT_JOB_TIMEOUT_MS);
     const plan = unitShardPlan(REPO);
     expect(plan.every(({ files }) => files.length > 0)).toBe(true);
     const over = plan

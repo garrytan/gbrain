@@ -251,27 +251,36 @@ function midTurnReloadNote(ctx: OperationContext): string | undefined {
 const STATELESS_CLIENT_NOTE = (surface: string) =>
   `A client that opens a new session for every call, or never re-reads tools/list, gets these tools only when gbrain is registered with them: --surface ${surface} --advertise ${surface} (a narrower --advertise or mcp.advertised_surface still hides them from tools/list).`;
 
+/** How many tools this stdio session serves and tools/list leaves out. */
+async function unlistedCount(ctx: OperationContext, surface: 'verbs' | 'core' | 'starter' | 'full'): Promise<number> {
+  const isListed = ctx.toolAccess?.isListed;
+  if (!isListed) return 0;
+  const listed = await Promise.all((await visibleOpsForCaller(ctx, surface)).map(op => isListed(op)));
+  return listed.filter(shown => !shown).length;
+}
+
 async function widenStdioSession(ctx: OperationContext, requested: 'verbs' | 'core' | 'starter' | 'full'): Promise<Record<string, unknown>> {
   const session = ctx.stdioSurface!;
-  const { clampSurface, sessionWidenAllowed, surfaceWiderThan } = await import('../../mcp/surface.ts');
+  const { clampSurface, LOAD_BY_NAME_NOTE, sessionWidenAllowed, surfaceWiderThan } = await import('../../mcp/surface.ts');
   session.widenAllowed = await sessionWidenAllowed(ctx.engine, ctx.config);
   const persistent = `For a lasting change, set GBRAIN_SURFACE=${requested} in the env of this harness's MCP server entry for gbrain (or re-register the server with --surface ${requested}) and start a new session.`;
-  if (!session.widenAllowed) {
+  const target = clampSurface(requested);
+  const wider = surfaceWiderThan(target, session.surface);
+  if (wider && !session.widenAllowed) {
     throw opError('permission_denied',
       'Session widening is off on this brain (mcp.allow_session_widen is false), so request_tools cannot add tools to this stdio session.',
       `${persistent} The user can turn session widening back on with \`gbrain config set mcp.allow_session_widen true\`.`,
       { fix: hostFix(ctx, ['gbrain', 'config', 'set', 'mcp.allow_session_widen', 'true'],
         `Turns stdio session widening back on (the brain owner turned it off). ${persistent}`) });
   }
-  const target = clampSurface(requested);
-  if (!surfaceWiderThan(target, session.surface)) {
+  if (!wider) {
     const lasting = session.surface === session.registered
       ? 'in this session and in every new one'
       : `in this session, which was widened earlier; a new session starts at the registered surface ('${session.registered}') again`;
     return { persisted: false, scope: 'session', surface: session.surface, widened: false,
       note: target !== requested
         ? `GBRAIN_MCP_FORCE_SURFACE caps this server at '${target}', so this session stays at '${session.surface}'.`
-        : `This session already serves '${session.surface}', which includes everything in '${requested}'. Its tools are callable by name ${lasting}, even when tools/list shows fewer (a server started with --advertise lists only part of it). ${STATELESS_CLIENT_NOTE(requested)}` };
+        : `This session already serves '${session.surface}', which includes everything in '${requested}'. Its tools are callable by name ${lasting}, even when tools/list shows fewer (a server started with --advertise lists only part of it). ${await unlistedCount(ctx, session.surface) > 0 ? `${LOAD_BY_NAME_NOTE} ` : ''}${STATELESS_CLIENT_NOTE(requested)}` };
   }
   if (ctx.dryRun) return { persisted: false, scope: 'session', dry_run: true, surface: target, previous: session.surface };
   const change = session.widen(target);
@@ -585,7 +594,9 @@ const request_tools: Operation = {
       ? `{pack: ${visiblePacks.map(pack => `"${pack.pack}"`).join('|')}}`
       : '';
     const catalogNote = session
-      ? (session.widenAllowed
+      ? (!surfaceWiderThan(catalogCeiling, session.surface) && await unlistedCount(ctx, session.surface) > 0
+        ? `Call request_tools {tools: ["name", ...]} for full schemas; it also adds those tools to your tool list${packArgHint ? `, as ${packArgHint} does for a pack` : ''}. {area: "name"} or {detail: "full"} gives per-tool summaries.`
+        : session.widenAllowed
         ? `Call request_tools ${packArgHint ? `${packArgHint} to load an opt-in pack, ` : ''}{tools: ["name", ...]} for full schemas, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to add all tools to this session (nothing is written).`
         : 'Call request_tools {tools: ["name", ...]} for full schemas, or {area: "name"} or {detail: "full"} for per-tool summaries.')
       : `Call request_tools {tools: ["name", ...]} for full schemas${packArgHint ? `, ${packArgHint} for pack schemas` : ''}, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to persist a wider tool surface for your OAuth client (within the server ceiling), then re-issue tools/list.`;

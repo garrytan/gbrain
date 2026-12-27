@@ -19,6 +19,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { isPersistenceIpcMutation } from './persistence/ipc.ts';
+import { isUnpinnedSectionAdd } from './persistence/page-edit.ts';
 import { replayWhilePending } from './persistence/write-wait.ts';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -429,6 +430,10 @@ export function buildAbortController(opts: CallRemoteToolOptions): { signal: Abo
  *   - tool-call errors (tool_error)
  *   - network errors
  */
+let remoteNoticeSink: ((notices: Array<Record<string, unknown>>) => void) | null = null;
+/** #13245: receives the notices of every successful `callRemoteTool` answer. The CLI of a thin client sets it; null stops it. */
+export function onRemoteNotices(sink: typeof remoteNoticeSink): void { remoteNoticeSink = sink; }
+
 export async function callRemoteTool(
   config: GBrainConfig,
   toolName: string,
@@ -486,6 +491,7 @@ export async function callRemoteTool(
           throw new RemoteMcpError('tool_error', `Remote tool ${toolName}: request ${pending.request_id} was accepted and publishes after the worktree refresh.`,
             { mcp_url: remote.mcp_url, code: 'write_pending', write_error: 'write_pending', write_request: pending, request_id: pending.request_id });
         }
+        remoteNoticeSink?.(extractNotices(res));
         return res;
       } finally {
         try { await client.close(); } catch { /* best-effort */ }
@@ -617,6 +623,15 @@ export interface ForwardRemoteToolOptions extends RemoteClientOptions {
 }
 
 /**
+ * True when a forwarded write gets a `request_id` here. A section add without `expected_revision` does not: with an id
+ * minted per call, the agent's own retry would add the text twice, so the host's refusal asks the agent for one.
+ */
+export function mintsRequestId(toolName: string, args: Record<string, unknown>): boolean {
+  return isPersistenceIpcMutation(toolName) && args.request_id === undefined && args.dry_run !== true
+    && !(toolName === 'edit_page' && isUnpinnedSectionAdd(args));
+}
+
+/**
  * The stdio bridge's call path: send one tool call to the remote serve and
  * return its `CallToolResult` exactly as the host answered, `isError`
  * envelopes and pending write receipts included (`callRemoteTool` turns those
@@ -635,7 +650,7 @@ export async function forwardRemoteToolCall(
   opts: ForwardRemoteToolOptions = {},
 ): Promise<CallToolResult> {
   const remote = requireRemoteMcp(config);
-  const sent = isPersistenceIpcMutation(toolName) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
+  const sent = mintsRequestId(toolName, args) ? { ...args, request_id: randomUUID() } : args;
   const requestId = isPersistenceIpcMutation(toolName) && isWriteRequestId(sent.request_id) ? sent.request_id : undefined;
   let submitted = false;
   const { signal, cleanup } = buildAbortController(opts);

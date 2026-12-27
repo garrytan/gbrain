@@ -25,6 +25,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runSources } from '../src/commands/sources.ts';
 import { resolveSourceForRepoPath } from '../src/core/source-resolver.ts';
 import { operationsByName, OperationError, type OperationContext } from '../src/core/operations.ts';
+import { syncLockId, tryAcquireDbLock } from '../src/core/db-lock.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const SRC_A = 'vault-a-3765';
@@ -144,21 +145,20 @@ describe('#3765 sync_brain op routes repo to its source', () => {
 
   test('explicit source_id param wins over the repo-derived source', async () => {
     const op = operationsByName['sync_brain']!;
-    // Dry run — routing decision is the thing under test; explicit source_id
-    // must not be overridden by repo derivation (and must validate).
-    const result = await op.handler(baseCtx(), {
-      repo: repoB,
-      source_id: SRC_A,
-      dry_run: true,
-      no_embed: true,
-      no_pull: true,
-    });
-    expect(result).toBeDefined();
+    const params = { repo: repoB, source_id: SRC_A, no_embed: true, no_pull: true, full: true };
+    // SRC_A's own lock is held, so the sync refuses only if it runs as SRC_A.
+    const lock = await tryAcquireDbLock(engine, syncLockId(SRC_A));
+    expect(lock).not.toBeNull();
+    try {
+      await expect(op.handler(baseCtx(), params)).rejects.toMatchObject({ name: 'SyncLockBusyError', lockKey: syncLockId(SRC_A) });
+    } finally {
+      await lock!.release();
+    }
   }, 60_000);
 
   test('unknown explicit source_id refuses with invalid_params', async () => {
     const op = operationsByName['sync_brain']!;
-    expect(
+    await expect(
       op.handler(baseCtx(), { repo: repoB, source_id: 'no-such-source', dry_run: true }),
     ).rejects.toThrow(/not found|archived/i);
   });
@@ -182,13 +182,14 @@ describe('#3765 sync_brain op routes repo to its source', () => {
   test('no conflict when ctx.sourceId matches the repo-derived source', async () => {
     const op = operationsByName['sync_brain']!;
     const ctx = { ...baseCtx(), sourceId: SRC_B } as unknown as OperationContext;
-    const result = await op.handler(ctx, {
-      repo: repoB,
-      dry_run: true,
-      no_embed: true,
-      no_pull: true,
-    });
-    expect(result).toBeDefined();
+    const lock = await tryAcquireDbLock(engine, syncLockId(SRC_B));
+    expect(lock).not.toBeNull();
+    try {
+      await expect(op.handler(ctx, { repo: repoB, no_embed: true, no_pull: true, full: true }))
+        .rejects.toMatchObject({ name: 'SyncLockBusyError', lockKey: syncLockId(SRC_B) });
+    } finally {
+      await lock!.release();
+    }
   }, 60_000);
 });
 

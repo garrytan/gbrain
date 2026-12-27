@@ -6,13 +6,13 @@
  * raw handle escape, and unclassified method call with ReadOnlyEngineViolationError.
  *
  * Member classification derives from the CI-enforced engine member catalog
- * (src/shadow/write-map.ts) and raw SQL inspection uses the shared SQL lexer
- * (src/shadow/sql-writes.ts), so newly added write methods fail closed by
+ * (engine-write-map.ts) and raw SQL inspection uses the shared SQL lexer
+ * (sql-writes.ts), so newly added write methods fail closed by
  * default rather than silently mutating state.
  */
 import type { BrainEngine, ReservedConnection, TransactionOptions } from './engine.ts';
-import { memberKind } from '../shadow/write-map.ts';
-import { sqlWrites, tokenizeSql, type SqlToken } from '../shadow/sql-writes.ts';
+import { memberKind } from './engine-write-map.ts';
+import { sqlWrites, tokenizeSql, type SqlToken } from './sql-writes.ts';
 import { registerEngineView, viewedEngine } from './persistence/switches.ts';
 import {
   ReadOnlyEngineViolationError,
@@ -111,6 +111,7 @@ const SAFE_LIFECYCLE_MEMBERS: ReadonlySet<string> = new Set([
   'setPurgeProbeTimeout',
   'keywordStatementTimeoutSetting',
   'vectorIterativeScanSupported',
+  'vectorSearchEstimates',
   'explainVectorSearch',
   'getPoolDiagnostics',
   'getBulkRetryOpts',
@@ -124,7 +125,7 @@ const TRANSACTION_MEMBERS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Members whose name matches a read prefix or READ_ONLY_MEMBERS in write-map.ts
+ * Members whose name matches a read prefix or READ_ONLY_MEMBERS in engine-write-map.ts
  * (because they do not replicate rows to the shadow follower), yet acquire write
  * locks or mutate transaction write context and must therefore be blocked in
  * read-only mode.
@@ -205,6 +206,7 @@ const ALLOWED_CURSOR_QUERY_LEADS: ReadonlySet<string> = new Set(['SELECT', 'WITH
 
 const ALLOWED_SET_LOCAL_GUCS: ReadonlySet<string> = new Set([
   'statement_timeout',
+  'row_security',
   'lock_timeout',
   'idle_in_transaction_session_timeout',
   'transaction_timeout',

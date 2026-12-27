@@ -1,4 +1,4 @@
-import { prepareRemoteJob, prepareRemoteAgent, assertRemoteJobControl } from '../minions/submission-authority.ts';
+import { assertRemoteJobName, prepareRemoteJob, prepareRemoteAgent, assertRemoteJobControl } from '../minions/submission-authority.ts';
 import type { MinionJob } from '../minions/types.ts';
 import { jobAudienceKey, jobOwnedSql, jobOwnerParams, type JobActor, type JobOwner } from '../minions/types.ts';
 import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
@@ -190,6 +190,7 @@ const submit_job: Operation = {
   },
   mutating: true,
   scope: 'admin',
+  refuse: (ctx, p) => { if (ctx.remote !== false) assertRemoteJobName(typeof p.name === 'string' ? p.name.trim() : ''); },
   handler: async (ctx, p) => {
     let name = typeof p.name === 'string' ? p.name.trim() : '';
     let jobData = { ...((p.data as Record<string, unknown>) || {}) };
@@ -250,6 +251,7 @@ const submit_job: Operation = {
     }
 
     const { APPROVED_PURGE_JOB } = await import('../minions/handlers/purge.ts');
+    if (name === 'unify-types') name = (await import('../minions/handlers/unify-types.ts')).CHECKED_UNIFY_TYPES_JOB;
     const enqueue = (jobName: string, data: Record<string, unknown>) => queue.add(jobName, data, {
       queue: ctx.remote === false ? ((p.queue as string) || 'default') : REMOTE_SUBMIT_QUEUE,
       priority: ctx.remote === false ? ((p.priority as number) || 0) : REMOTE_SUBMIT_PRIORITY,

@@ -53,6 +53,7 @@ export const HALT_COOLDOWN_BASE_MS: Record<GlobalLlmErrorClass, number> = {
   billing: 5 * 60_000, // deterministic until quota/credit is restored
   rate_limit: 60_000, // bursts clear on their own — probe sooner
   model_not_found: 5 * 60_000, // deterministic until an operator changes the model
+  spend_hook: 0, // never armed: the job itself waits (spend-hook-pause.ts), and other jobs may be allowed
 };
 export const HALT_COOLDOWN_MAX_MS = 30 * 60_000;
 /** Defer cadence while a probe is in flight (plus jitter). */
@@ -204,7 +205,8 @@ export function withGlobalLlmHaltCooldown(
       const observeErr = err instanceof Error && strippedMsg !== null && strippedMsg !== err.message
         ? Object.assign(Object.create(Object.getPrototypeOf(err)), err, { name: err.name, message: strippedMsg, cause: err.cause })
         : err;
-      const cls = isWriteRefusal ? null : haltedClassOf(trackerFor(key).observe(observeErr));
+      const halted = isWriteRefusal ? null : haltedClassOf(trackerFor(key).observe(observeErr));
+      const cls = halted === 'spend_hook' ? null : halted;
       if (cls) {
         armCooldown(key, cls, now(), isProbe);
       } else if (isProbe) {
