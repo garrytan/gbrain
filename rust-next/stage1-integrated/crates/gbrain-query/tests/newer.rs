@@ -153,7 +153,7 @@ fn an_older_program_says_that_the_brain_is_a_newer_ones_and_changes_nothing() {
         let running = serve(dir).unwrap();
         for (slug, text) in texts {
             let page = ask(dir, "get_page", &json!({ "slug": slug, "include_content": true }));
-            assert!(page["answer"]["content"].as_str().unwrap().contains(text.trim_end()), "{what}: {page}");
+            assert!(page["answer"]["content"].as_str().unwrap().ends_with(text.rsplit("---\n").next().unwrap()), "{what}: {page}");
         }
         drop(running);
         put_back(dir, &was);
