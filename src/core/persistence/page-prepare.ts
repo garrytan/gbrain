@@ -39,7 +39,7 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { recordedPathFromFileUri, scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import { engineMutationPrecondition, parseMutationPrecondition } from './preconditions.ts';
 import { assertPurgeParams } from './purge-params.ts';
-import { authorizeWrite, slugDisclosable } from './authority.ts';
+import { authorizeStoredRequest, authorizeWrite, slugDisclosable } from './authority.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
 import { isTeamRuleSlug } from '../rules/record.ts';
@@ -1119,8 +1119,12 @@ export async function preparePageMutation(unbounded: BrainEngine, row: WriteRequ
     signal?.throwIfAborted();
     return prepareStagedUpload(unbounded, row, staged => preparePageMutation(unbounded, staged, _config, preparedIntent, signal, options));
   }
-  return prepareInlineOrSegmentedMutation(unbounded, row, _config, preparedIntent, signal, options,
+  const prepared = prepareInlineOrSegmentedMutation(unbounded, row, _config, preparedIntent, signal, options,
     row.operation === 'delete_page' ? NOT_A_GUEST_WRITE : await prepareGuestWrite(unbounded, row, preparedIntent?.content ?? row.intent?.content));
+  if (row.operation !== 'edit_page' || !row.authority.remote || !isUnpinnedSectionAdd(row.intent)) return prepared;
+  // This add meets a page its caller may never have read, and a refusal names the page's headings: a caller that lost the
+  // page since submitting gets the authority refusal instead. Checked after the read, so it covers the text that was read.
+  return prepared.catch(async error => { await authorizeStoredRequest(unbounded, row); throw error; });
 }
 
 /** A remote caller's refusal names the line, never a key: keys can be private, and the receipt keeps the message. */

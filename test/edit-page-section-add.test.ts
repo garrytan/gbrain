@@ -17,6 +17,8 @@ import { conversationBody } from './helpers/conversation-page.ts';
 import { openAppendBrain, type AppendBrain } from './helpers/append-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { activateManagedPersistence, managedPersistenceEnabled } from '../src/core/persistence/ownership.ts';
+import type { WriteRequest } from '../src/core/persistence/model.ts';
+import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
 import { mayReprepare } from '../src/core/persistence/semantic.ts';
 import { assertAddNamesSource } from '../src/core/persistence/unsourced-put-fork.ts';
 import { mintsRequestId } from '../src/core/mcp-client.ts';
@@ -32,8 +34,8 @@ for (const kind of testBackends()) for (const [arm, repo, managed] of ARMS) {
     let brain: AppendBrain;
     const add = (slug: string, heading: string, content: string, extra: Record<string, unknown> = {}, section: Record<string, unknown> = {}) =>
       brain.call('edit_page', { slug, section: { heading, mode: 'append', content, ...section }, request_id: randomUUID(), wait_ms: 30_000, ...extra }, { remote: true });
-    const put = async (slug: string, body: string, extra = '') =>
-      expect(await brain.call('put_page', { slug, content: fm('Board', extra) + body + '\n', request_id: randomUUID() })).toMatchObject({ isError: false });
+    const put = async (slug: string, body: string, extra = '', pin: Record<string, unknown> = {}) =>
+      expect(await brain.call('put_page', { slug, content: fm('Board', extra) + body + '\n', request_id: randomUUID(), wait_ms: 30_000, ...pin })).toMatchObject({ isError: false });
     const sectionOf = (text: string, heading: string) => text.split(`## ${heading}\n`)[1]!.split('\n## ')[0]!;
     const fileAgrees = async (slug: string) => {
       if (!brain.root) return;
@@ -117,6 +119,22 @@ for (const kind of testBackends()) for (const [arm, repo, managed] of ARMS) {
       expect((await add('notes/refuse', 'Risks', '- x', { expected_revision: randomUUID() })).body.error).toBe('revision_conflict');
       expect(await brain.body('notes/refuse')).toEqual(before);
     }, 120_000);
+
+    for (const large of [false, true]) test(`a page made private while an add waits shows no heading in its refusal (${large ? 'segmented' : 'inline'} page)`, async () => {
+      const slug = `notes/turned-private-${large ? 'large' : 'small'}`;
+      const filler = large ? '\n\n## Log\n\n' + conversationBody(1_200_000, { seed: 22 }) : '';
+      await put(slug, BOARD + filler);
+      expect(await add(slug, 'Status', '- while shared')).toMatchObject({ isError: false });
+      const [row] = await brain.engine.executeRaw<WriteRequest>("SELECT * FROM persistence_requests WHERE slug=$1 AND operation='edit_page'", [slug]);
+      const waiting = { ...row!, intent: { slug, section: { heading: 'Absent', mode: 'append', content: '- x' } } } as WriteRequest;
+      const refusal = () => preparePageMutation(brain.engine, waiting, { engine: kind }).then(() => null, error => error);
+      expect(await refusal()).toMatchObject({ code: 'edit_no_match' });
+      const { revision } = (await brain.engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await put(slug, BOARD + '\n\n## Hidden heading\n\nhidden words' + filler, 'visibility: private\n', { expected_revision: revision });
+      const refused = await refusal();
+      expect(refused.code).toBe('page_not_found');
+      expect(JSON.stringify([refused.message, refused.detail, refused.suggestion])).not.toContain('Hidden heading');
+    }, 600_000);
 
     test('a caller that may not write or see the page adds nothing and learns nothing', async () => {
       await put('people/alice-example', '## Hidden heading\n\nhidden words');
