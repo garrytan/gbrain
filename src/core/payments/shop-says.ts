@@ -29,13 +29,13 @@ interface Words {
 const LANGUAGES: Record<string, Words> = {
   en: {
     thanks: "<(thank you|thanks)>(?!.{0,40}<(for|in advance|while)>)|<(thank you|thanks)( (so|very) much)? for (your |the |this |placing |making )*(recent |online |new )?(order(ing)?|purchase|payment|booking|reservation|donation)>|^success(ful)?$",
-    pay: '<(payment|card|transaction|debit|charged?|paid|pay|bank|money|funds)>', order: '<(order|purchase|booking|reservation|donation)>',
+    pay: '<(payment|card|transaction|debit|charged?|paid|pay|bank)>', order: '<(order|purchase|booking|reservation|donation)>',
     done: '<(confirmed|completed?|received|accepted|approved|placed|processed|paid|succeeded|authori[sz]ed|captured|success(ful|fully)?|gone through|went through|charged)>',
     happen: '<(process|complet|confirm|receiv|accept|approv|placed?|placing|paid|succe|authori[sz]|captur|creat|submitted|charg|tak(e|en)>|made|make|(go|gone|going|went) through|finali[sz])', not: "<(not|cannot|never|unable|no|nothing)>|n't>",
     failed: '<(failed|failure|fails|unsuccessful(ly)?|errors?|invalid|expired|insufficient|incomplete|wrong|voided|reversed|cancell?ed)>',
-    refused: "<(declined|refused|rejected|denied)>|<(try|retry) again>|<(use|try|enter|choose|select|with) (another|a different) (\\p{L}+ )?(card|payment|bank)|<error (while |when )?(processing|placing|completing|with) (the |your )?(\\p{L}+ )?(payment|order|purchase|transaction|card)|went wrong|<error (has )?occurr?ed|<payment (is )?not possible|<do not honou?r",
+    refused: "<(declined|refused|rejected|denied)>|<(try|retry) again>|<(use|try|enter|choose|select|with) (another|a different) (\\p{L}+ )?(card|payment|bank)|<error (while |when )?(processing|placing|completing|with) (the |your )?(\\p{L}+ )?(payment|order|purchase|transaction|card)|went wrong|<no money (was|has been) (taken|charged)|<not (yet )?received (your |the |any )?(money|funds)|<error (has )?occurr?ed|<payment (is )?not possible|<do not honou?r",
     status: 'failed|cancell?ed|voided|reversed|refunded|not (approved|completed|paid|authori[sz]ed|successful|confirmed|processed|received)',
-    waiting: "<(pending|processing|await\\p{L}*|wait|waiting|redirect\\p{L}*|unpaid|outstanding|owed|approve|verify|verifying|verification|incomplete|retry|submitted)>|being processed|one moment|<moment>|in progress|<(not|don't) (close|refresh|reload|leave|press)|authenticat|<authori[sz](e|ing)>|<confirm (the|this|your)>|<(review|complete|finish|submit|make|finali[sz]e|place) (the |this |your |a |my )?(order|payment|purchase|booking|transaction|transfer)>|(under|in) (review|consideration)|on hold|<(amount|balance|payment|is) due>|<due (on|by|now|today|date|in|upon)>|<pay (now|by|within|with|at|in|on|via|upon|later|cash|the|your)>|one (more|last) step|almost (there|done)|<(action|payment|steps?) (is |are )?(still )?(required|needed)|not yet",
+    waiting: "<(pending|processing|await\\p{L}*|wait|waiting|redirect\\p{L}*|unpaid|outstanding|owed|approve|verify|verifying|verification|incomplete|retry|submitted)>|<(payment|transaction) status:? received|<requires? (action|capture|confirmation|payment|authenti)|being processed|one moment|<moment>|in progress|<(not|don't) (close|refresh|reload|leave|press)|authenticat|<authori[sz](e|ing)>|<confirm (the|this|your)>|<(review|complete|finish|submit|make|finali[sz]e|place) (the |this |your |a |my )?(order|payment|purchase|booking|transaction|transfer)>|(under|in) (review|consideration)|on hold|<(amount|balance|payment|is) due>|<due (on|by|now|today|date|in|upon)>|<pay (now|by|within|with|at|in|on|via|upon|later|cash|the|your)>|one (more|last) step|almost (there|done)|<(action|payment|steps?) (is |are )?(still )?(required|needed)|not yet",
     doubt: "<\\p{L}+'ll>|<(after|as soon as|returned|cancell?\\p{L}*|will|must|should|need|needs|needed|requires?|required|until|once|if|when|unless|shortly|soon|still|yet|action|please|being|to be|can|may|might|could|would|sorry|unfortunately|problem|issue|stopped|blocked|refund|refunded|hold|held|check|checking|reviewed|reviewing|investigat\\p{L}*|delayed|attempt|attempted|requested|remaining|without|but|only|subject to|partial|partially|timed out|timeout|aborted|abandoned|missing)>",
     maybe: "<(if|in case|should (you|your|there|the))>.*|<(will not|won't)>.*|^.*<until>.*",
     needless: "<(needn't|need|needed|another|again|twice|(do not|don't) (place|make|pay|submit|confirm))>|<can (?!not)|<(chang|modif)|(not|n't) be cancell?ed",
@@ -52,7 +52,7 @@ const LANGUAGES: Record<string, Words> = {
     waiting: 'ausstehend|steh(t|en) (noch )?aus|<offen(en|e)?>|fällig|<unbezahlt|in bearbeitung|wird (gerade |derzeit |noch )?(verarbeitet|bearbeitet|geprüft)|warten>|<wartet>|<moment>|nicht (schließen|neu laden|verlassen)|<(über)?prüf(en|ung|t)>|<freig(eben|abe)|<bestätig(en|e) |weitergeleitet|zahlungspflichtig|kostenpflichtig|jetzt (kaufen|bezahlen)|<überweis(en|e|ung)>|<bezahlen sie|<zahlen sie|noch ein schritt|fast (geschafft|fertig)',
     doubt: '<(nach|nachdem|wird|werden|muss|müssen|soll|sollte|sobald|sofern|falls|wenn|bis|noch|bitte|kann|können|konnte|konnten|erst|leider|problem|probleme|demnächst|bald|zu|versuch|nötig|erforderlich|benötigt|benötigen|ohne|aber|nur|teilweise)>|in kürze|gesperrt|blockiert|gestoppt|angehalten|erstatt|storn',
     maybe: '<(wenn|falls|sollte|sollten|bei (fragen|problemen|fehlern))>.*',
-    needless: '<(ge)?änder|<(nötig|notwendig|erforderlich|brauchen|müssen|erneut|nochmals|noch einmal|zweimal)>|<bitte~nicht|<(kann|können)>(?!.*<(nicht|keine?)>)',
+    needless: '<(ge)?änder|nicht (mehr )?storniert|<(nötig|notwendig|erforderlich|brauchen|müssen|erneut|nochmals|noch einmal|zweimal)>|<bitte~nicht|<(kann|können)>(?!.*<(nicht|keine?)>)',
     around: 'anfrage|daten>|<zahlungsart|methode',
   },
   fr: {
@@ -66,7 +66,7 @@ const LANGUAGES: Record<string, Words> = {
     waiting: "en attente|en cours|<patient(er|ez)>|<veuillez (patienter|confirmer|valider|régler|payer|effectuer|finaliser)|<ne (fermez|quittez|rafraîch|rechargez)|<vérifi|authentifi|redirig|<(payer|payez|régler|réglez|confirmer|confirmez|valider|validez|finaliser|finalisez)>|passer (la |ma |votre )?commande|<virement|à (payer|régler|effectuer|venir)|<impayé|presque (fini|terminé)|dernière étape|sous réserve|suspen",
     doubt: "<(sera|seront|doit|doivent|devez|faut|si|dès|quand|lorsque|jusqu|avant|après|bientôt|encore|toujours|veuillez|être|peut|peuvent|pouvez|pu|malheureusement|désolé|désolés|problème|tentative|nécessaire|requise?|sans|mais|partiellement)>|<manqu|bloqué|rembours|<merci de ",
     maybe: "<(si|s'il)>.*|<en cas d.*",
-    needless: 'modifi|<(nécessaire|besoin|inutile|nouveau|nouvelle|deux fois|autre)>|<veuillez ne|<(peut|peuvent|pouvez)>(?!.*<pas>)',
+    needless: 'modifi|<pas être annulée?>|<(nécessaire|besoin|inutile|nouveau|nouvelle|deux fois|autre)>|<veuillez ne|<(peut|peuvent|pouvez)>(?!.*<pas>)',
     around: '<(demande|moyen|mode|coordonnées|informations|détails?|bancaire|crédit)>',
   },
   es: {
@@ -80,7 +80,7 @@ const LANGUAGES: Record<string, Words> = {
     waiting: '<pendiente|en proceso|<procesando|<esper(a|e|ando|amos)>|<un momento|en curso|<verific|autentic|<autori(ce|za|zar|zación)>|<confirm(a|e|ar) |<revis(ando|ión)>|<revis(a|e) |<no (cierre|cierres|actualice|recargue)|redirig|<pagar>|<pag(a|ue) |<realizar (el |tu |su )?(pedido|pago)|<finali(zar|za|ce)>|<complet(a|e|ar) (el|la|tu|su)|transferencia|<por (pagar|confirmar)|<debes?>|<falta|último paso|<retenid|<impagad',
     doubt: '<(debe|debes|deberá|hay que|requiere|si|cuando|después|tras|una vez|hasta|pronto|aún|todavía|en breve|por favor|puede|puedes|podido|pudo|lamentablemente|lo sentimos|problema|intento|sin|pero|solo|parcialmente)>|<\\p{L}+(ará|erá|irá)n?>|<necesit|bloquead|detenid|reembols',
     maybe: '<(si|en caso)>.*',
-    needless: 'modific|<necesari|<necesit|<hace falta|<(otro|otra|dos veces|nuevamente)>|<no (realice|realices|haga|hagas|pague|pagues|confirme|confirmes)>|<pued(e|en|es)>(?<!<no pued(e|en|es))',
+    needless: 'modific|<no puede ser cancelad|<necesari|<necesit|<hace falta|<(otro|otra|dos veces|nuevamente)>|<no (realice|realices|haga|hagas|pague|pagues|confirme|confirmes)>|<pued(e|en|es)>(?<!<no pued(e|en|es))',
     around: '<(solicitud|método|datos|forma|detalles|crédito|débito|bancaria)>',
   },
   pt: {
@@ -94,7 +94,7 @@ const LANGUAGES: Record<string, Words> = {
     waiting: '<pendente|<processando|<processamento|<aguard|<esper(e|ando)>|<um momento|em andamento|em análise|<analis|<verific|autentic|<confirm(e|ar) |<não (feche|atualize|recarregue)|redirecion|<(pagar|pague)>|<(finaliz|conclu)(e|a|ar|ir)>|transferência|<boleto|<pix>|<falta|em aberto|última etapa|<retid',
     doubt: '<(deve|deverá|devem|precisa|precisam|precisamos|requer|necessário|necessária|se|quando|após|depois|assim que|até|em breve|logo|ainda|por favor|pode|podem|infelizmente|desculpe|lamentamos|problema|tentativa|sem|mas|parcialmente)>|<\\p{L}+(ará|erá|irá|arão)>|bloquead|reembols',
     maybe: '^se>.*|, ?se>.*|<(caso|em caso)>.*',
-    needless: '<alter(a|á)|<necessári|<precisa|<(outro|outra|duas vezes)>|<não (faça|realize|pague|confirme)>|<podem?>(?<!<não podem?)',
+    needless: '<alter(a|á)|<(não|no) p(o|ue)de ser cancelad|<necessári|<precisa|<(outro|outra|duas vezes)>|<não (faça|realize|pague|confirme)>|<podem?>(?<!<não podem?)',
     around: '<(solicitação|método|dados|forma|detalhes|crédito|débito)>',
   },
   it: {
@@ -108,7 +108,7 @@ const LANGUAGES: Record<string, Words> = {
     waiting: "in attesa|in sospeso|in corso|<elaborazione|<attend|<aspett|<un momento|<verific|autentic|<autorizza(re|zione)?>|<conferm(a|are|i) (il |la |l'|tuo |ordine|pagamento)|<non (chiudere|aggiornare|ricaricare)|reindirizz|<paga(re)? |<bonifico|<da (effettuare|pagare|confermare|completare|saldare)|in (esame|revisione)|<manca|ultimo passo|<(effettua|completa|concludi) ",
     doubt: '<(sarà|saranno|verrà|verranno|deve|devi|dovrà|bisogna|serve|occorre|richiede|se|quando|dopo|una volta|fino|finché|appena|presto|ancora|a breve|per favore|può|puoi|purtroppo|spiacenti|problema|tentativo|senza|ma|parzialmente)>|bloccat|rimbors',
     maybe: '<(se|in caso)>.*',
-    needless: 'modific|<necessari|<(bisogno|serve|occorre|altro|altra|due volte)>|<(può|puoi|possono)>(?<!<non (può|puoi|possono))',
+    needless: 'modific|<non può essere annullat|<necessari|<(bisogno|serve|occorre|altro|altra|due volte)>|<(può|puoi|possono)>(?<!<non (può|puoi|possono))',
     around: '<(richiesta|metodo|dati|dettagli|credito)>',
   },
   nl: {
@@ -122,7 +122,7 @@ const LANGUAGES: Record<string, Words> = {
     waiting: 'in behandeling|in afwachting|<wordt (nu |nog )?(verwerkt|gecontroleerd|behandeld)|even geduld|een moment|<wacht(en|t)?>|<controle|<verifi|<bevestig (de|je|uw)|niet (sluiten|vernieuwen)|<sluit (dit|deze)|doorgestuurd|nu betalen|bestelling plaatsen|overboeking|openstaand|<staat (nog )?open|<onderzoek|<te (betalen|voldoen)|<betaal |laatste stap|bijna klaar|<(voltooi|rond) (de|je|uw)|<onbetaald',
     doubt: '<(wordt|worden|zal|zullen|moet|moeten|dient|als|zodra|wanneer|na|nadat|totdat|tot|binnenkort|nog|straks|alsjeblieft|alstublieft|graag|kan|kunt|kunnen|kon|helaas|sorry|probleem|poging|nodig|vereist|zonder|maar|deels|gedeeltelijk)>|geblokkeerd|gestopt|terugbeta',
     maybe: '<(als|indien|mocht)>.*',
-    needless: 'wijzig|<(hoef|hoeft|nodig|nogmaals|nog een|twee keer)>|<(kan|kunt|kunnen)>(?!.*<(niet|geen)>)',
+    needless: 'wijzig|<niet (meer )?(worden )?geannuleerd|<(hoef|hoeft|nodig|nogmaals|nog een|twee keer)>|<(kan|kunt|kunnen)>(?!.*<(niet|geen)>)',
     around: '<verzoek|gegevens|methode|wijze>',
   },
   ja: {
@@ -131,7 +131,7 @@ const LANGUAGES: Record<string, Words> = {
     done: '完了|受け?付けました|受け?付けいたしました|承りました|確定(いた)?しました|成功|承認され(まし|て)|確認(でき|され|いたし)ました|済み',
     happen: '(?!)', not: 'ません|ない|なかった|未|できず|不可',
     failed: '失敗|エラー|無効|期限切れ|キャンセル(され|済)|取り消され|不足|中止',
-    refused: '拒否|(完了|成功|確定|承認|処理|決済|支払い?|確認|入金)[^、。後利]{0,6}(ません|ない|なかった|できず)|未(完了|承認|確定|決済)|(もう一度|再度)お?(試し|やり直)|別の(カード|お?支払)[^、。]{0,6}(試し|利用ください|使用|選択)|カード[^、。]{0,3}(ご)?利用(いただけ|でき)ません',
+    refused: '拒否|(完了|成功|確定|承認|処理|決済|支払い?|確認|入金)[^、。後利変]{0,6}(ません|ない|なかった|できず)|未(完了|承認|確定|決済)|(もう一度|再度)お?(試し|やり直)|別の(カード|お?支払)[^、。]{0,6}(試し|利用ください|使用|選択)|カード[^、。]{0,3}(ご)?利用(いただけ|でき)ません',
     status: '失敗|キャンセル済み?|未承認|未確定',
     waiting: '処理中|待ち|保留|確認中|審査|検討|認証|閉じないで|リダイレクト|移動します|注文を確定(?!しま|いたしま)|支払う|振り?込|未払|未入金|(決済|支払い?|注文|購入)を完了(?!しま|いたしま)|手続き中',
     doubt: 'ください|必要|まで|次第|場合|まだ|後ほど|まもなく|予定|申し訳|残念|問題|停止|返金|依頼|すると|たら|れば|中です|後に|後、|後は',
@@ -177,6 +177,10 @@ const KNOWN = Object.values(LANGUAGES).map(words => ({ ...Object.fromEntries(Obj
 
 /** The payment in some more languages. What is said about it there isn't understood here. */
 const PAYMENT_ELSEWHERE = compile('płatno|<kart[ayęou]>|platb|betalning|<kort(et)?>|maksu|kortti|ödeme|<kart(ınız)?>|оплат|плат[её]ж|платіж|<карт|πληρωμ|κάρτα|<plăt|<plata>|fizetés|kártya|plaćanj|plačil|плаћањ|الدفع|البطاقة|תשלום|כרטיס|ชำระ|บัตร|thanh toán|<thẻ>|pembayaran|<kartu>|भुगतान|पेमेंट');
+/** In "Status: Failed", the second word is a sentence of its own. */
+const STATUS = /^[^:]{0,20}(?:status|statut|état|estado|stato|状[态態況]|狀態|ステータス|상태) ?: ?(.+)$/u;
+/** Something went wrong, and only the rest of the page tells whether that was the payment or a map beside the order. */
+const ERROR = /went wrong|err(or|eur|o)|fehler|fout|エラー|[错錯][误誤]|오류/;
 /** What can fail on the page of an order that is paid. */
 const SOMETHING_ELSE = /e-?mail|newsletter|coupon|voucher|gutschein|rabatt|discount|promo|gift|cadeau|remise|cup[óo][nm]|descuento|desconto|correo|buono|sconto|korting|クーポン|メール|[优優]惠|[邮郵]件|쿠폰|이메일|할인/;
 /** What a form says about what stands in its fields. */
@@ -187,12 +191,13 @@ const plain = (text: string): string => text.normalize('NFKC').toLowerCase().rep
 export const lineKey = (line: string): string => { const words = plain(line).replace(/\p{Nd}+/gu, '').trim(); return /\p{L}/u.test(words) ? words : line; };
 
 type Verdict = 'refused' | 'waiting' | 'thanks';
-/** `confirmed` names what is done. `unclear` is about the payment and `vague` about the order, or a payment with a number beside it. A `label` is "Payment method". */
-type Said = Verdict | 'confirmed' | 'unclear' | 'vague' | 'label' | null;
+/** `confirmed` names what is done. `unclear` is about the payment and `vague` about the order, or a payment with a number beside it. A `label` is "Payment method", and `broken` an error that doesn't say of what. */
+type Said = Verdict | 'confirmed' | 'unclear' | 'vague' | 'label' | 'broken' | null;
 /** What one sentence says to someone who knows this language. */
 function judge(sentence: string, is: typeof KNOWN[number]): Said {
   if (sentence.endsWith('?')) return null; // "Payment complete?"
   const certain = sentence.replace(is.maybe, ''), happened = is.needless.test(certain) || SOMETHING_ELSE.test(certain) ? '' : certain;
+  if (is.refused.test(certain) && ERROR.test(certain) && !is.noun.test(happened)) return 'broken';
   if (is.refused.test(certain) || is.alone.test(sentence) || is.noun.test(happened) && is.undone.test(happened) || is.pay.test(happened) && is.failed.test(happened) || is.wrong.test(happened)) return 'refused';
   // Chinese, Japanese and Korean don't put spaces between all words, so there three letters count as one.
   const words = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]/.test(sentence) ? Math.ceil(sentence.length / 3) : sentence.match(/[\p{L}']+/gu)?.length ?? 0;
@@ -211,14 +216,16 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
  * alone are only enough when nothing else about the payment or the order is left open.
  */
 export function verdict(lines: string[]): Verdict | null {
-  const sentences = plain(lines.join('\n')).split(/\n|\u3002|[.!;](?=\s|$)|(?<=\?)/).map(sentence => sentence.trim()).filter(Boolean);
+  const sentences = plain(lines.join('\n')).split(/\n|\u3002|[.!;](?=\s|$)|(?<=\?)/).map(sentence => sentence.trim()).filter(Boolean)
+    .flatMap(sentence => { const value = STATUS.exec(sentence)?.[1]; return value ? [sentence, value] : [sentence]; });
   const said = new Set(sentences.flatMap((sentence): Said[] => {
     const each = KNOWN.map(is => judge(sentence, is));
     // Two languages can share a word for the payment, and then only one of them understands the rest.
     if (each.some(kind => kind === 'confirmed' || kind === 'thanks' || kind === 'label')) return each.filter(kind => kind !== 'unclear' && kind !== 'vague');
     return PAYMENT_ELSEWHERE.test(sentence) ? [...each, 'unclear'] : each;
   }));
-  return said.has('refused') ? 'refused' : said.has('waiting') || said.has('unclear') ? 'waiting' : said.has('confirmed') ? 'thanks' : said.has('thanks') ? said.has('vague') ? 'waiting' : 'thanks' : null;
+  const good = said.has('confirmed') || said.has('thanks');
+  return said.has('refused') || said.has('broken') && !good ? 'refused' : said.has('waiting') || said.has('unclear') || said.has('broken') ? 'waiting' : said.has('confirmed') ? 'thanks' : said.has('thanks') ? said.has('vague') ? 'waiting' : 'thanks' : null;
 }
 /** Whether a line answers the payment, and isn't only about what stands in the card fields. */
 export const isAnswer = (line: string): boolean => { const kind = verdict([line]); return kind === 'thanks' || kind === 'refused' && !FIELDS.test(plain(line)); };
