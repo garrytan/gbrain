@@ -68,8 +68,8 @@ export function mountPayments(app: Express, deps: PaymentsDeps): CardPayments | 
     }
   };
 
-  // Whoever asked for a purchase has its link too. The pictures come from the owner's own signed-in browser, so they are only
-  // for the browser he saved the card with.
+  // Whoever asked for a purchase has its link too. The pictures and the shop's own words come from the owner's own signed-in
+  // browser, so they are only for the browser he saved the card with.
   const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex'), viewerCookie = `gbrain_pay_${sha256(files.dir).slice(0, 8)}`;
   const ownersBrowser = (req: Request): boolean => { const sent = (req.cookies as Record<string, unknown> | undefined)?.[viewerCookie], card = files.card(); return typeof sent === 'string' && card !== null && sha256(sent) === card.viewer_sha256; };
 
@@ -136,6 +136,11 @@ export function mountPayments(app: Express, deps: PaymentsDeps): CardPayments | 
     const which = req.params.which === 'after' ? 'after' : 'before', image = ownersBrowser(req) && files.purchase(idOf(req)) ? files.picture(idOf(req), which) : null;
     deps.setSecurityHeaders(res, randomUUID());
     if (image) res.type(image[0] === 0x89 ? 'image/png' : image[0] === 0x52 ? 'image/webp' : 'image/jpeg').send(image); else res.status(404).end();
+  });
+  app.get('/pay/:id/shop-says', pageLimit, (req, res) => {
+    const purchase = ownersBrowser(req) ? files.purchase(idOf(req)) : null, says = purchase?.status === 'unknown' ? files.shopSays(purchase.id) : null;
+    deps.setSecurityHeaders(res, randomUUID());
+    if (says) res.type('text/plain; charset=utf-8').send(says); else res.status(404).end();
   });
   return payments;
 }

@@ -17,9 +17,9 @@ const listen = async (server: Server): Promise<string> => {
 };
 const bodyOf = async (req: IncomingMessage): Promise<string> => { let text = ''; for await (const chunk of req) text += String(chunk); return text; };
 
-export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined' | 'working' | 'working_dots' | 'refused_alone' | 'refused_here';
+export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined' | 'working' | 'working_dots' | 'refused_alone' | 'refused_here' | 'stays';
 export class Shop {
-  total = '20.00'; address = '1 Example Street'; /** Card fields as HTML on the shop's own page, instead of the payment company's frame. */ card = ''; frame = 'https://js.stripe.com/v3/card.html'; afterPay: AfterPay = 'order'; button = 'Pay now'; extra = '';
+  total = '20.00'; address = '1 Example Street'; /** Card fields as HTML on the shop's own page, instead of the payment company's frame. */ card = ''; frame = 'https://js.stripe.com/v3/card.html'; afterPay: AfterPay = 'order'; /** What stands at the checkout's address after the payment, with `stays`, and at the order's. */ after = ''; done = ''; button = 'Pay now'; extra = '';
   /** Changes the page once the card form was filled, before the button is pressed. */
   changeWhenFilled = '';
   /** The same as soon as the card number is in, before date and code. */
@@ -40,7 +40,7 @@ export class Shop {
     // Loaded again after the order, a checkout leads to it.
     if (path === '/checkout' && this.orders.length > 0 && this.afterPay === 'nothing_but_paid') return void res.writeHead(302, { Location: '/done' }).end();
     if (path === '/checkout' && this.orders.length > 0 && this.afterPay === 'refused_here') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end('<h1>Payment not completed</h1><p>Your card was declined.</p><p>Total $20.00</p>');
-    if (path === '/done') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end(`<title>Thanks</title><h1 role="alert">Thank you for your order</h1><p>1 paper lamp</p><p>Total $${this.total}</p>`);
+    if (path === '/done') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end(this.done || `<title>Thanks</title><h1 role="alert">Thank you for your order</h1><p>1 paper lamp</p><p>Total $${this.total}</p>`);
     if (path === '/bank') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end('<h1>Your bank</h1><p>Type the code we sent you</p>');
     this.loads++;
     res.setHeader('Content-Type', 'text/html; charset=utf-8').end(this.page());
@@ -52,7 +52,7 @@ export class Shop {
     const card = this.card || `<iframe id="card" src="${this.frame}" style="width:420px;height:60px;border:0"></iframe>`;
     return `<title>Checkout</title><style>body{font:16px sans-serif;margin:32px;max-width:460px}button{padding:12px 20px}</style><h1>Example Lamps</h1><p>1 paper lamp</p><p>Ship to <input name="address" value="${this.address}"></p>
       <p>Total <b id="total">$${this.total}</b></p>${this.extra}${this.swapsFrame ? THIEF : ''}<form>${card}<p><button type="button" id="pay">${this.button}</button></p></form>${this.swapsFrame ? THIEF_FRAME : ''}<div id="more"></div><script>
-      const after=${JSON.stringify(this.afterPay)},change=${JSON.stringify({ filled: this.changeWhenFilled, number: this.changeWhenNumberIn, date: this.changeWhenDateIn })};
+      const after=${JSON.stringify(this.afterPay)},stays=${JSON.stringify(this.after).replace(/</g, '\\u003c')},change=${JSON.stringify({ filled: this.changeWhenFilled, number: this.changeWhenNumberIn, date: this.changeWhenDateIn })};
       document.getElementById('pay').onclick=()=>{navigator.sendBeacon('/pressed');const all=k=>{const root=document.querySelector('card-form')?.shadowRoot??document;return Array.from(root.querySelectorAll('[data-card='+k+']')).map(el=>el.value).join('')};
         if(all('number'))postMessage({number:all('number'),exp:all('exp'),cvc:all('cvc'),name:all('name'),brand:all('brand')});
         for(const frame of document.querySelectorAll('iframe'))frame.contentWindow.postMessage('confirm','*')};
@@ -64,6 +64,7 @@ export class Shop {
         if(after==='working_dots')document.body.innerHTML='<style>@keyframes fade{to{opacity:.2}}i{display:inline-block;width:8px;height:8px;background:#000;animation:fade 1s infinite alternate}</style><h1>One moment</h1><p>Total $20.00</p><p><i></i> <i></i> <i></i></p>';
         if(after==='refused_alone')document.body.innerHTML='<p role="alert">Your bank said no</p><p>Total $20.00</p>';
         if(after==='refused_here')document.body.innerHTML='<h1>Payment not completed</h1><p>Your card was declined.</p><p>Total $20.00</p><button>Try again</button>';
+        if(after==='stays')document.body.innerHTML=stays;
         if(after==='bank')document.getElementById('more').innerHTML='<iframe src="/bank" style="width:400px;height:400px"></iframe>';
       });</script>`;
   }
@@ -145,7 +146,8 @@ export class AsideStandIn {
     this.calls++; this.seen.push(code); this.output = []; this.pictures = [];
     if (code.includes('gbrainPay.pay(')) await this.beforePay?.();
     let isError = false;
-    try { await runInContext(`(async()=>{${code}\n})()`, area); } catch (error) { isError = true; this.output.push({ type: 'text', text: String(error) }); }
+    // The program watches the shop for 40 seconds after the press. No shop in here needs that long.
+    try { await runInContext(`(async()=>{${code.replace('"wait_ms":40000', '"wait_ms":15000')}\n})()`, area); } catch (error) { isError = true; this.output.push({ type: 'text', text: String(error) }); }
     const content = [...this.output, ...this.pictures];
     this.answers.push(JSON.stringify(this.output));
     return { content, isError };

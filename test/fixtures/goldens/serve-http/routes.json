@@ -898,6 +898,15 @@
     },
     {
       "handlers": [
+        "pageLimit",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/pay/:id/shop-says",
+      "when": []
+    },
+    {
+      "handlers": [
         "requireAdmin",
         "connectionsLimit",
         "guardMutation",

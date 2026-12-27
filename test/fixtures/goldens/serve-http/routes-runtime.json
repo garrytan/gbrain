@@ -1023,6 +1023,14 @@
         },
         {
           "handlers": [
+            "rateLimit#9",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/pay/:id/shop-says"
+        },
+        {
+          "handlers": [
             "requireAdmin#4",
             "rateLimit#7",
             "guardMutation#8",
@@ -2428,6 +2436,14 @@
           ],
           "method": "get",
           "path": "/pay/:id/picture/:which"
+        },
+        {
+          "handlers": [
+            "rateLimit#9",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/pay/:id/shop-says"
         },
         {
           "handlers": [

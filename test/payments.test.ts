@@ -8,6 +8,7 @@ import { tell } from '../src/core/payments/messages.ts';
 import { verifyApproval, type Assertion } from '../src/core/payments/passkey.ts';
 import { CardPayments, checkoutUrl, currencyForm, readTotal } from '../src/core/payments/payments.ts';
 import { amountsIn, canonicalSnapshot, brandWords, cardFlaw, codeLength, findTotal, type CurrencyForm } from '../src/core/payments/shared.ts';
+import { forOwner, isAnswer, lineKey, verdict } from '../src/core/payments/shop-says.ts';
 import { PaymentFiles, type Purchase } from '../src/core/payments/store.ts';
 import { paymentsOperations } from '../src/core/ops/payments.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -206,7 +207,13 @@ test('finds the total on the button or on the page, and says what it can’t tel
   expect(findTotal('Payer 149\u00a0\u20ac99', '', eur, 9900)).toMatchObject({ notes: ['higher_amounts'] });
   for (const text of ['Payer 1.149 \u20ac99', 'Payer 1,149 \u20ac99']) { expect(findTotal(text, '', eur, 114999), text).toMatchObject({ on_button: true, notes: [] }); expect(findTotal(text, '', eur, 9900), text).toMatchObject({ notes: ['higher_amounts'] }); }
   for (const [text, code, wanted] of [['Pay S$20.00', 'SGD', 2000], ['Pay C$20.00', 'CAD', 2000], ['\uffe5980', 'JPY', 980], ['\uffe5\uff11\uff0c\uff12\uff13\uff14', 'JPY', 1234], ['\u0661\u066c\u0662\u0663\u0664\u066b\u0665\u0666 AED', 'AED', 123456], ['\u06f1\u06f2\u06f3\u066b\u06f4\u06f5', 'AED', 12345]] as const) expect(findTotal(text, text, currencyForm(code), wanted), text).toMatchObject({ on_button: true });
-  // In running text a wide comma or full stop only ends a clause.
+  // Between plain digits a wide full stop is a decimal point.
+  expect(findTotal('Pay', 'Total $19\uff0e99', usd, 1999)).toMatchObject({ times: 1, notes: [] });
+  // The comma belongs to the sentence, not to the amount.
+  for (const page of ['Total $19. 99 incl. tax', 'Total $19.\n99']) expect(findTotal('Pay', page, usd, 1999), page).toMatchObject({ times: 1, notes: ['unclear_amount'] });
+  for (const page of ['Total: 99,\n19 \u20ac', 'Total: 99, 19 \u20ac', 'Total: 99\n.\n19 \u20ac']) for (const wanted of [1900, 9919]) expect(findTotal('Pay', page, currencyForm('EUR'), wanted), page).toMatchObject({ times: 1, notes: ['unclear_amount'] });
+  expect(findTotal('Pay', '2\n19 \u20ac', currencyForm('EUR'), 1900)).toMatchObject({ notes: [] });
+  // In running text a wide comma only ends a clause.
   for (const [text, code, wanted] of [['\u5408\u8a08\uff1aJPY 980\uff0c100\u30dd\u30a4\u30f3\u30c8', 'JPY', 980], ['\u5408\u8a08\uff1aJPY 980\uff0c2\u4ef6', 'JPY', 980], ['2\u4ef6\uff0c1500 JPY', 'JPY', 1500]] as const) expect(findTotal('Pay', text, currencyForm(code), wanted), text).toMatchObject({ times: 1, notes: [] });
   for (const end of ['', '.', '\uff0e']) expect(findTotal('Pay', `Total $10.00\nList price 12.34${end}`, usd, 1000), end).toMatchObject({ notes: ['higher_amounts'] });
   // The cents can stand apart, with the point on either side.
@@ -291,4 +298,91 @@ test('every end says plainly whether money moved', () => {
   for (const status of ['requested', 'opening', 'ready'] as const) expect(say(status)).toContain('Nothing is paid yet');
   for (const status of ['refused', 'declined', 'expired'] as const) expect(say(status, 'changed_total')).toContain('Nothing was paid');
   expect(say('unknown')).toContain('Not sure');
+});
+
+describe('what a shop says after the button', () => {
+  const said: [language: string, thanks: string[], refused: string[], waiting: string[]][] = [
+    ['en', ['Thank you CreditCard 1111 Total $20.00', 'THANK YOU FOR YOUR ORDER!', 'Payment Successful', 'Order received', 'Your payment was successfully processed.', 'Thank you!\nCheck your email for a receipt.', 'Payment accepted'],
+      ['Your card was declined.', 'Payment not completed', 'Payment was not successful. Thank you for your patience.', 'Your payment couldn’t be processed', 'Your card has not been charged', 'Payment failed\nOrder 1042', 'The transaction was unsuccessful', 'Thank you for shopping with us. Unfortunately, please try another card.', 'We haven’t received your payment'],
+      ['Thank you! Your payment is pending', 'Processing your order…', 'Please wait', 'Thanks for your order. Amount due: $20.00', 'Do not close this window', 'Thank you! Please review your order and place order']],
+    ['de', ['Vielen Dank für Ihre Bestellung!', 'Ihre Zahlung war erfolgreich', 'Bestellung aufgegeben'], ['Ihre Karte wurde abgelehnt.', 'Die Zahlung konnte nicht abgeschlossen werden. Vielen Dank für Ihr Verständnis.', 'Zahlung fehlgeschlagen', 'Ihre Zahlung war leider nicht erfolgreich'], ['Vielen Dank! Ihre Zahlung wird geprüft', 'Bitte warten']],
+    ['fr', ['Merci pour votre commande', 'Merci !', 'Paiement réussi', 'Commande confirmée'], ['Votre carte a été refusée.', 'Le paiement a échoué. Merci de réessayer.', 'Votre paiement n’a pas abouti', 'Le paiement n’a pas été accepté'], ['Merci de patienter', 'Merci ! Paiement en attente']],
+    ['es', ['¡Gracias por tu compra!', 'Pago realizado con éxito', 'Pedido confirmado'], ['Tu tarjeta ha sido rechazada.', 'No se ha podido procesar el pago', 'El pago no se realizó con éxito', 'Pago fallido'], ['Gracias. Tu pago está pendiente', 'Espere un momento']],
+    ['pt', ['Obrigado pela sua compra!', 'Pagamento aprovado', 'Pedido realizado com sucesso'], ['Seu cartão foi recusado.', 'O pagamento não foi concluído', 'Pagamento falhou. Tente novamente'], ['Obrigada! Aguardando pagamento']],
+    ['it', ['Grazie per il tuo ordine!', 'Pagamento completato con successo'], ['La carta è stata rifiutata.', 'Il pagamento non è andato a buon fine', 'Pagamento fallito'], ['Grazie! Pagamento in attesa']],
+    ['nl', ['Bedankt voor je bestelling!', 'Betaling geslaagd'], ['Je kaart is geweigerd.', 'De betaling is niet gelukt', 'Betaling mislukt. Probeer het opnieuw.'], ['Bedankt! Je betaling wordt verwerkt']],
+    ['ja', ['ご注文ありがとうございます', '決済が完了しました', '注文を確定しました'], ['カードが拒否されました', '決済に失敗しました', 'お支払いを完了できませんでした'], ['ありがとうございます。処理中です', '注文を確定する']],
+    ['zh', ['感谢您的订购', '支付成功', '訂單已確認'], ['您的卡被拒绝', '支付失败', '付款未成功'], ['谢谢！订单待支付', '请稍候']],
+    ['ko', ['주문해 주셔서 감사합니다', '결제가 완료되었습니다'], ['카드가 거절되었습니다', '결제에 실패했습니다', '결제가 완료되지 않았습니다'], ['감사합니다. 결제 대기']],
+  ];
+  test('thanks, a refusal and a payment that isn’t over are told apart, in ten languages', () => {
+    for (const [language, ...kinds] of said) for (const [index, wanted] of (['thanks', 'refused', 'waiting'] as const).entries()) for (const text of kinds[index]!) expect(verdict(text.split('\n')), `${language}: ${text}`).toBe(wanted);
+  });
+
+  test('a payment that didn’t happen never counts as thanks, however the shop puts it', () => {
+    for (const text of ['Payment not received', 'Payment has not been received.', 'Thank you, John! No payment was taken.', 'Thank you. The payment was not captured.', 'Thank you! Your payment is incomplete.', 'Thank you. Your transaction has been voided.', 'Thank you. Your payment has been reversed.', 'Thank you! Payment status: Canceled.', 'Thank you\nNot approved', 'Thank you\nRefunded', 'Thank you!\nPayment\nCanceled', 'Thank you. Your order has been received.\nInsufficient Funds', 'Your order has been received.\nNot enough funds', 'Thank you. Your order has been received.\nThere was an error processing your payment, please try again.', 'Thank you!\nError with your card, please use another card', 'Vielen Dank!\nFehler bei der Zahlung, bitte versuchen Sie es erneut', 'Thank you!\nThere was an error processing your order, please try again.', 'Thank you!\nAn error occurred with your payment, see your email', 'Order received\nOrder status: Refunded', 'Vielen Dank. Deine Bestellung ist eingegangen.\nBestellstatus: Storniert', 'Bedankt! Uw bestelling is ontvangen.\nBestelstatus: Geannuleerd', 'Bedankt! Uw bestelling is ontvangen.\nBestelstatus: Mislukt', 'Thank you!\nYour order has been received.\nStatus: Failed', 'Thank you!\nOrder received\nStatus: Cancelled', 'Gracias por tu compra\nEstado: Cancelado', 'Thank you!\nYour order was not created.', 'Thank you!\nNo money was taken.', 'Thank you!\nWe have not received your funds.', 'Vielen Dank!\nBestellung storniert.', 'Merci !\nCommande annulée.', 'Gracias.\nPedido cancelado.', 'Obrigado!\nPedido cancelado.', 'Grazie!\nOrdine annullato.', 'Bedankt!\nBestelling geannuleerd.', 'There was an error processing your order', 'Your bank declined it. Thank you.',
+      'Zahlung nicht eingegangen', 'Zahlung noch nicht erhalten.', 'Bestellung nicht aufgegeben', 'Paiement non reçu.', 'Paiement non accepté', 'Paiement non effectué.', 'Commande non confirmée', 'Pago no recibido.', 'Pago no aprobado', 'Pago no completado', 'Pedido no confirmado', 'Pagamento não aprovado', 'Pagamento não efetuado.', 'Pedido não confirmado', 'Pagamento non ricevuto.', 'Pagamento non approvato', 'Ordine non confermato', 'Betaling niet ontvangen.', 'Bestelling niet ontvangen.',
+      '決済未完了', '決済が完了していません', '支払いが完了していません', '支付没有成功', '付款沒有完成', '未收到付款', '결제 미완료', '주문 미완료']) expect(verdict(text.split('\n')), text).toBe('refused');
+    for (const text of ['Your payment will be confirmed shortly.', 'Thank you! Your payment requires additional action.', 'Thank you. Your order has been received.\nMake your payment directly into our bank account.', 'Your bank blocked this transaction. Thank you for your patience.', 'Your payment must be approved in your bank app', 'Your payment must be completed in your bank app', 'Thank you. Your payment is under consideration.', 'Thank you. Your payment has been refunded.', 'Thank you! We are contacting your bank', 'Thank you. Your card ran into a small hiccup', 'Thank you! One more step', 'Thank you for your order!\nPayment status: Received', 'Thank you!\nYour order has been received.\nStatus: Requires action', 'Thank you!\nSomething went wrong.', 'Thank you!\nYour order will be confirmed shortly.', 'Thank you! Your order was blocked.', 'Thank you! Unfortunately, there was a problem with your order.', 'Thank you!\nComplete 3DS in your bank app', 'Complete checkout to pay', 'Thank you! We’ll send a payment link for $20.00', 'Thank you!\nPayment of $20.00 was returned.', 'Thank you!\nSubmitted for Settlement', 'After your payment is confirmed, we’ll send a receipt.', 'Vielen Dank!\nIhre Bestellung wird in Kürze bestätigt.', 'Merci !\nVotre commande sera confirmée demain.', '決済を完了する', '決済完了後にメールを送信します。', '支付成功后自动发货。', '결제 완료 후 이메일을 보내드립니다.', 'Thank you!\nPłatność odrzucona.', 'Thank you!\nBetalningen nekades', 'Payment partially received', 'Order confirmed subject to payment', 'Transaction timed out. Thank you', 'Thank you\nPayment abandoned', 'Paiement partiellement reçu', 'Commande reçue, paiement manquant',
+      'Zahlung muss in Ihrer Banking-App bestätigt werden', 'Vielen Dank! Ihre Zahlung ist noch offen.', 'Votre paiement doit être confirmé dans votre application bancaire', 'Merci ! Votre paiement doit encore être validé.', 'Merci de confirmer votre paiement', 'Gracias. Estamos revisando tu pago.', 'Obrigado. Estamos analisando seu pagamento.', 'Grazie. Pagamento da effettuare.', 'Bedankt. Wij onderzoeken uw betaling.', 'ご注文ありがとうございます。決済待ちです。', '決済を完了してください', '谢谢！请完成支付', '감사합니다. 결제를 검토하고 있습니다.']) expect(verdict(text.split('\n')), text).toBe('waiting');
+    for (const text of ['Thank you for your patience.', 'Thanks for waiting', 'Vielen Dank für Ihre Geduld', 'Hartelijk dank voor uw geduld', 'Merci pour votre patience', 'Gracias por su paciencia', 'Thank you, John, for your patience.', 'Gracias por comprar con nosotros.', 'お買い物ありがとうございます。', 'Obrigado pela paciência', 'Grazie per la pazienza', '感谢您的耐心', '기다려 주셔서 감사합니다', 'Payment method accepted', 'Is your payment complete?', 'Payment request received', 'We accept card payments', 'Zahlungsart bestätigt']) expect(verdict([text]), text).not.toBe('thanks');
+  });
+
+  test('what else stands on the page of an order is no refusal', () => {
+    for (const text of ['Your order is confirmed. Sorry for the delay.', 'Thank you. Your order has been received. Sorry, no products matched your selection.', 'Payment complete. If you notice an error, contact us.', 'Thank you for your purchase! Order overview', 'You’ll receive a confirmation email with your order number shortly.\nThank you, John!', 'Payment succeeded!', 'Your payment was successful.\nEmail status: Failed', 'Payment successful\nNothing is captured yet, so there are no funds to return.', 'Your order is confirmed.\nPlease do not place another order.', 'Your order is confirmed.\nThere was an error sending your order confirmation email.', 'Your order is confirmed.\nUse a different email address.', 'Your order is confirmed.\nDiscount expired.', 'Vielen Dank für Ihre Bestellung!\nGutschein abgelaufen.', 'Merci pour votre commande.\nCode expiré.', 'Bedankt voor je bestelling.\nJe hoeft je bestelling niet te bevestigen.', 'ご注文ありがとうございます。もう一度購入する', '支付成功。优惠券已过期。', '결제가 완료되었습니다.\n쿠폰 만료',
+      'Vielen Dank für Ihre Bestellung! Leider ist die Sendungsverfolgung noch nicht verfügbar.', 'Merci pour votre commande. En cas d’erreur, contactez-nous.', 'Merci pour votre commande. Veuillez conserver ce reçu.', 'Merci pour votre commande. Ceci n’est pas une facture', 'Gracias por tu compra. Si hay un error en tu pedido, contáctanos.', 'Obrigado pela sua compra. Se houver algum erro, entre em contato.', 'Grazie per il tuo ordine. Non è necessario stampare questa pagina.', 'Bedankt voor je bestelling. Helaas is de bezorgdatum nog onbekend.',
+      'ご注文ありがとうございます。次回のお買い物にご利用いただけるクーポンです。', 'ご注文ありがとうございます。注文後の変更・キャンセルはできません。']) expect(verdict(text.split('\n')), text).toBe('thanks');
+    // Whole pages, as common shop systems write them.
+    for (const page of ['Thank you, John!|Your order is confirmed|You’ll receive a confirmation email with your order number shortly.|Order summary|Paper lamp|Subtotal|$20.00|Shipping|Free|Total|USD $20.00|Contact information|john@example.com|Payment method|Visa ending with 1111|Billing address|Continue shopping|Need help? Contact us',
+      'Thank you. Your order has been received.|Order number:|1042|Date:|December 27, 2026|Total:|$20.00|Payment method:|Credit card|Order details|Product|Total',
+      'Payment successful|Thank you for your payment. A receipt has been sent to your email.|Amount paid|$20.00|Payment method|•••• 1111|Date paid|Dec 27, 2026',
+      'Thank you for your purchase!|Your order number is: 000000123.|We’ll email you an order confirmation with details and tracking info.|Continue Shopping|Print receipt',
+      'Thanks for your order!|Order #1042|Track your order|Create an account to track your order',
+      'Vielen Dank für Ihre Bestellung!|Ihre Bestellnummer lautet 1042|Sie erhalten in Kürze eine Bestätigung per E-Mail.|Zahlungsart|Kreditkarte|Gesamtsumme|20,00 €|Weiter einkaufen',
+      'Merci pour votre commande !|Commande n° 1042|Vous recevrez un e-mail de confirmation.|Moyen de paiement|Carte bancaire|Total|20,00 €',
+      '¡Gracias por tu compra!|Número de pedido: 1042|Recibirás un correo de confirmación.|Método de pago|Tarjeta de crédito|Total',
+      'Obrigado pela sua compra!|Número do pedido: 1042|Você receberá um e-mail de confirmação.|Forma de pagamento|Cartão de crédito',
+      'Grazie per il tuo ordine!|Numero ordine: 1042|Riceverai un’email di conferma.|Metodo di pagamento|Carta di credito',
+      'Bedankt voor je bestelling!|Bestelnummer 1042|Je ontvangt een bevestiging per e-mail.|Betaalmethode|Creditcard',
+      'ご注文ありがとうございます|注文番号 1042|確認メールをお送りしました。|お支払い方法|クレジットカード|合計|¥2,000',
+      '支付成功|订单编号 1042|支付方式|信用卡|合计|¥20.00','주문이 완료되었습니다|주문번호 1042|결제 방법|신용카드|합계']) expect(verdict(page.split('|')), page).toBe('thanks');
+    for (const text of ['If you don’t receive a confirmation email for your order, contact us.', 'Your card won’t be charged until your order ships.', 'Your card will not be charged again', 'If your card is declined, we will email you', 'Report a problem with your order', 'Cancel order', 'Payment successful. Add another card', 'Your order is confirmed and cannot be changed', 'Wrong size? Exchange your order', 'Thank you for your order!\nThere was an error processing your order confirmation email.', 'Thank you!\nYour order is confirmed\nOops! Something went wrong.\nThis page didn’t load Google Maps correctly.', 'Ihre Bestellung kann nicht mehr storniert werden.', 'Votre commande ne peut pas être annulée.', 'Tu pedido no puede ser cancelado.', 'お支払いは変更できません', 'Grazie per il tuo ordine.\nNon è necessario confermare l’ordine.', 'Obrigado pela sua compra.\nNão é necessário confirmar o pedido.', 'Gracias por tu compra.\nNo es necesario confirmar tu pedido.', 'Payment successful.\nYou do not need to make another payment.', 'Cannot be combined with another offer', 'Choose a different delivery date', 'You do not need to confirm your order', '无需重复确认订单', 'Ihre Bestellung kann nicht mehr geändert werden', 'Non è possibile modificare l’ordine', 'No podrás modificar tu pedido', '주문 후에는 변경할 수 없습니다', '取消订单', 'Payment successful. Amount due: $0.00', 'Order status: Processing', 'Address cannot be changed after ordering', 'Falls Ihre Zahlung fehlgeschlagen ist, melden Sie sich', 'カードが拒否された場合はご連絡ください', '如果付款失败，请联系我们', '결제가 실패한 경우 연락해 주세요']) expect(verdict([text]), text).not.toBe('refused');
+  });
+
+  test('only an answer about the payment is one, and not what a form says about its fields', () => {
+    for (const text of ['Your card was declined.', 'Refused', 'Payment failed', 'Payment not received', 'Pago no completado', 'Zahlung fehlgeschlagen', 'Thank you for your order', 'Karte abgelehnt']) expect(isAnswer(text), text).toBe(true);
+    for (const text of ['Enter a card number', 'Your card number is incomplete.', 'Your card number is invalid.', 'Card number is required', 'Bitte geben Sie eine Kartennummer ein', 'Ungültige Kartennummer']) expect(isAnswer(text), text).toBe(false);
+  });
+
+  test('other text says nothing, in a language that isn’t listed too', () => {
+    for (const text of ['', 'Order 1042', 'Total $20.00', '1 paper lamp', 'Review your cart', 'Your bank said no', 'Ihr Warenkorb', 'Example Lamps', 'Attack of the lamps', 'Hvala na narudžbi', 'Tack för din beställning!', 'Tak']) expect(verdict([text]), text).not.toBe('thanks');
+    for (const text of ['Order 1042', 'Total $20.00', 'Ship to 1 Example Street', 'Delivery in 3 to 5 days', 'Continue shopping', 'Need help? Contact us', 'Weiter einkaufen', 'Comprar de nuevo', 'Opnieuw bestellen', 'Manage cookies: Accept or Decline', 'Tout refuser']) expect(verdict([text]), text).toBeNull();
+  });
+
+  test('a line is the same line when only its numbers changed', () => {
+    expect(lineKey('Offer ends in 4:59')).toBe(lineKey('Offer ends in 4:58'));
+    expect(lineKey('$20.00')).not.toBe(lineKey('$90.00'));
+  });
+
+  test('the owner gets the lines that matter, and nothing that may hold the card number or its code', () => {
+    const number = '4111111111111111';
+    expect(forOwner(['Menu', 'Shop', 'Order 7', 'Your card was declined.', 'Card ending 1111'], number, '123')).toBe('Order 7\nYour card was declined.\nCard ending 1111');
+    expect(forOwner(['Example Lamps', 'Something new'], number, '123')).toBe('Example Lamps\nSomething new');
+    for (const line of ['4111 1111 1111 1111', '4111 11** **** 1111', '\uff14\uff11\uff11\uff11\uff11\uff11', '\u0664\u0661\u0661\u0661\u0661\u0661', '\u06f4\u06f1\u06f1\u06f1\u06f1', '4\n1\n1\n1\n1']) expect(forOwner(['Declined', ...line.split('\n')], number, '123'), line).toBeNull();
+    expect(forOwner(['Declined: 123, order 41234'], number, '123')).toBe('Declined: •••, order 41234');
+    expect(forOwner(['Declined: \u0661\u0662\u0663'], number, '123')).toBe('Declined: •••');
+    expect(forOwner([], number, '123')).toBeNull();
+    expect(forOwner(['word '.repeat(500)], number, '123')!.length).toBeLessThanOrEqual(600);
+  });
+
+  test('its words are kept beside the purchase, and the agent never hears them', async () => {
+    const it = await atTheYes({ pay: async () => ({ code: 'unknown', still_open: true, shop_says: 'Your card was declined.' }) });
+    const end = await it.payments.approve(it.id, it.assertion, it.sealed).done;
+    expect(end.status).toBe('unknown');
+    expect(it.files.shopSays(it.id)).toBe('Your card was declined.');
+    expect(JSON.stringify(end) + tell(end)).not.toContain('declined');
+    const paid = await atTheYes({ pay: async () => ({ code: 'paid', shop_says: 'x' }) });
+    await paid.payments.approve(paid.id, paid.assertion, paid.sealed).done;
+    expect(paid.files.shopSays(paid.id)).toBeNull();
+  });
 });
