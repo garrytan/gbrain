@@ -136,6 +136,7 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
       unnamed.length ? `To copy the rest without these kinds, name them: --leave-out ${[...new Set([...leaveOut, ...unnamed.map(u => u[0])])].join(',')}. The brain itself keeps them.` : 'Keep this brain on Postgres.');
   }
 
+  // chunk-visibility-ok: counts and the highest number only, to know whether the brain is still the same
   const [brain] = await tx.executeRaw<Raw>(`SELECT current_database() AS database, (SELECT brain_id::text FROM persistence_brain LIMIT 1) AS brain,
     (SELECT max(id) FROM pages)::text AS pages, (SELECT max(updated_at) FROM pages)::text AS pages_at, (SELECT max(id) FROM facts)::text AS facts,
     (SELECT max(greatest(created_at, last_written_at, expired_at, embedded_at)) FROM facts)::text AS facts_at, (SELECT max(updated_at) FROM takes)::text AS takes_at,

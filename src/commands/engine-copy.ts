@@ -2,7 +2,6 @@
  * `gbrain engine copy --to <folder>`: a whole Postgres brain in a new folder of the opt-in Rust engine, and the proof that nothing is missing.
  * `gbrain engine compare --to <folder>`: the proof alone. Postgres is only read, in one read-only transaction, so both see one moment of it.
  */
-import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -12,6 +11,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { constructEngine } from '../core/engine-construct.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
+import { spawn, spawnSync } from '../core/spawn.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
 
 export const SEARCH_ONLY = 'This copy can only be searched. Its pages can\'t be opened by name or changed, so it is not a moved brain: keep the Postgres brain.';
