@@ -57,6 +57,8 @@ const originLinks = (slug: string, source: string, del: boolean, extra: Record<s
 const OWNER_MARKS: Target[] = whole('owner_only_marks');
 /** What deleting a page leaves behind by slug (no foreign key): deletePages scrubs these stores. */
 const SLUG_STORES: Target[] = whole('slug_aliases', 'page_aliases', 'slug_rename_history', 'open_loops');
+/** Deleting a page first settles who reads its facts, in any source (facts/gone-page-readers.ts). */
+const FACT_READERS: Target[] = whole('facts', 'derivation_inputs');
 /** A page write that carries `readable_by` frontmatter sets this config flag (trigger pages_access_mark_restricted). */
 const RESTRICTIONS_FLAG: Target = { relation: 'config', sel: { key: 'access.restrictions_present' } };
 const derivedLinks = (origin: { slug: string; sourceId: string }): Target[] => [
@@ -68,15 +70,15 @@ const derivedLinks = (origin: { slug: string; sourceId: string }): Target[] => [
 export const WRITE_MAP: Record<string, WriteSpec> = {
   // Pages
   putPage: { tables: ['pages', 'config'], plan: (a) => [pages(a[0], a[2]?.sourceId), RESTRICTIONS_FLAG] },
-  deletePage: { tables: ['pages', 'owner_only_marks'], plan: (a) => [pages(a[0], a[1]?.sourceId, true), ...OWNER_MARKS] },
+  deletePage: { tables: ['pages', 'owner_only_marks', 'facts', 'derivation_inputs'], plan: (a) => [pages(a[0], a[1]?.sourceId, true), ...OWNER_MARKS, ...FACT_READERS] },
   deletePages: {
-    tables: ['pages', 'owner_only_marks', 'slug_aliases', 'page_aliases', 'slug_rename_history', 'open_loops'],
-    plan: (a) => [...each<string>(a[0], (slug) => [pages(slug, a[1]?.sourceId, true)]), ...OWNER_MARKS, ...SLUG_STORES],
+    tables: ['pages', 'owner_only_marks', 'slug_aliases', 'page_aliases', 'slug_rename_history', 'open_loops', 'facts', 'derivation_inputs'],
+    plan: (a) => [...each<string>(a[0], (slug) => [pages(slug, a[1]?.sourceId, true)]), ...OWNER_MARKS, ...SLUG_STORES, ...FACT_READERS],
   },
   softDeletePage: { tables: ['pages'], plan: (a) => [pages(a[0], a[1]?.sourceId)] },
   softDeletePages: { tables: ['pages'], plan: (a) => each<string>(a[0], (slug) => [pages(slug, a[1]?.sourceId)]) },
   restorePage: { tables: ['pages'], plan: (a) => [pages(a[0], a[1]?.sourceId)] },
-  purgeDeletedPages: { tables: ['pages', 'owner_only_marks', 'slug_aliases', 'page_aliases', 'slug_rename_history', 'open_loops'], plan: (a) => (a[1]?.dryRun ? [] : null) },
+  purgeDeletedPages: { tables: ['pages', 'owner_only_marks', 'slug_aliases', 'page_aliases', 'slug_rename_history', 'open_loops', 'facts', 'derivation_inputs'], plan: (a) => (a[1]?.dryRun ? [] : null) },
   updateSlug: {
     tables: ['pages', 'slug_aliases', 'slug_rename_history', 'page_versions', 'page_aliases', 'facts', 'fact_withdrawals', 'owner_only_marks', 'chronicle_page_state', 'derived_generations'],
     // A rename also snapshots the page, rebinds facts, aliases, withdrawals, chronicle ledger slugs and event generations to the new slug, and can delete a fact or a held result on either slug.

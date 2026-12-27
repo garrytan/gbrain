@@ -73,7 +73,7 @@ export const MEMBERS_READ_LINEAGE_KEY = 'access.members_read_lineage';
  * question`) are owner-private. They fail closed; every other page keeps the
  * documented default (absent visibility is world).
  */
-function derivedPageSql(pageAlias: string): string {
+export function derivedPageSql(pageAlias: string): string {
   return `(${pageAlias}.type IN ('atom', 'question') OR (${pageAlias}.type = 'concept' AND ${pageAlias}.frontmatter->>'synthesized_by' IS NOT NULL))`;
 }
 

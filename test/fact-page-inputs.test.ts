@@ -1,0 +1,763 @@
+/**
+ * Facts judged by the pages they were derived from (`derivation_inputs`), read through a real token over the MCP
+ * dispatch with remote=true and by the local owner.
+ *
+ * 1. Protects: who reads a fact does not change when a page it was derived from leaves the database, whichever path
+ *    removes the page and however the fact names it (by id, by slug, or in its own provenance); the owner still recalls it.
+ * 2. Fails when: a token's recall after the page is gone differs from its recall before, the owner loses the fact, a
+ *    fact with only open pages changes readers, or `repair open-facts` plans to open one it left private before.
+ * 3. Real seams: PGLite, and Postgres when DATABASE_URL is set.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import type { SqlExecutor } from '../src/core/engine-sql/executor.ts';
+import { purgeDeletedPages } from '../src/core/engine-sql/pages.ts';
+import { sqlTopologyStore } from '../src/core/engine-sql/topology-store.ts';
+import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
+import { keepFactReadersWithoutPages } from '../src/core/facts/gone-page-readers.ts';
+import { factPageReasons } from '../src/core/facts/private-fact-pages.ts';
+import { parseRescopeTokenArgs, rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { importFile } from '../src/core/import-file.ts';
+import type { AuthInfo } from '../src/core/ops/contract.ts';
+import { movePageIdReferences } from '../src/core/page-state/rename-alias.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
+import { prepareCanonicalProjections } from '../src/core/persistence/canonical-projections.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { deleteSourceRow } from '../src/core/source-delete.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { createConnectorFixture } from './helpers/connector-fixture.ts';
+import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
+import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+
+const { engines, env, setup, teardown } = createConnectorFixture();
+beforeAll(async () => {
+  configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
+  await setup();
+  for (const engine of engines) {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    await engine.setConfig('brain.audience', 'shared');
+  }
+}, 240_000);
+afterAll(async () => { resetGateway(); await teardown(); });
+
+const HOLDER = 'notes/holder';
+const ORIGIN = 'notes/origin';
+
+const newSource = async (engine: BrainEngine) => {
+  const id = `s${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+  await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [id]);
+  return id;
+};
+const putPage = async (engine: BrainEngine, sourceId: string, slug: string, frontmatter: Record<string, unknown> = {}) => {
+  await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: `Text of ${slug}.`, timeline: '', frontmatter }, { sourceId });
+  const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  return Number(row!.id);
+};
+const factFrom = async (engine: BrainEngine, sourceId: string, input: number | string | { provenance: string }, visibility: 'private' | 'world') => {
+  const text = `Orchardline ${visibility} claim ${randomUUID()}`;
+  const [row] = await engine.executeRaw<{ id: number }>( // gbrain-allow-direct-insert: fact fixture whose only page link is its derivation input
+    `INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $2, $3, 'mcp:extract_facts', $4) RETURNING id`,
+    [sourceId, HOLDER, text, visibility]);
+  if (typeof input === 'object') await engine.executeRaw("UPDATE facts SET source = 'mcp:put_page', context = $2, source_session = 'put_page:' || $2 WHERE id = $1", [row!.id, input.provenance]);
+  else await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id: Number(row!.id), sourceId }, [{ table: 'pages', id: input }]));
+  return { id: Number(row!.id), text };
+};
+/** A token granted the private facts of `sources`, and its recall of an entity as serve --http makes the call. */
+const grantedToken = async (engine: BrainEngine, sources: string[]) => {
+  const name = `reader-${randomUUID().slice(0, 8)}`;
+  const minted = await mintLegacyToken(engine, { name, scopes: ['read'], takesHolders: ['world'], sourceGrant: sources });
+  await readsUnscopedOnPurpose(engine, minted.id);
+  await rescopeLegacyToken(engine, parseRescopeTokenArgs([name, '--private-facts', 'granted-sources']));
+  const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+  return async (sourceId: string, entity: string) => {
+    __resetPrivateVisibilityCacheForTests();
+    const auth = await provider.verifyAccessToken(minted.token) as unknown as AuthInfo;
+    const out = await dispatchToolCall(engine, 'recall', { entity, source_id: sourceId },
+      { remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? sourceId, takesHoldersAllowList: ['world'] });
+    expect(out.isError ?? false).toBe(false);
+    return out.content.map(c => c.text).join('\n');
+  };
+};
+const ownerRecall = async (engine: BrainEngine, sourceId: string, entity: string) =>
+  (await dispatchToolCall(engine, 'recall', { entity, source_id: sourceId }, { remote: false, sourceId })).content.map(c => c.text).join('\n');
+const reasons = async (engine: BrainEngine, id: number) => {
+  const [row] = await engine.executeRaw<Record<string, boolean>>(
+    `SELECT ${factPageReasons('f').map(([name, sql]) => `COALESCE((${sql}), false) AS ${name}`).join(', ')} FROM facts f WHERE f.id = $1`, [id]);
+  return Object.entries(row!).filter(([, on]) => on).map(([name]) => name);
+};
+
+const PATHS: Record<string, (engine: BrainEngine, sourceId: string, id: number) => Promise<unknown>> = {
+  purge: async (engine, sourceId, id) => {
+    await engine.softDeletePage(ORIGIN, { sourceId });
+    await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '73 hours' WHERE id = $1", [id]);
+    await purgeDeletedPagesCoordinated(engine, 72);
+  },
+  deletePages: (engine, sourceId) => engine.deletePages([ORIGIN], { sourceId }),
+  deletePage: (engine, sourceId) => engine.deletePage(ORIGIN, { sourceId }),
+  removeSource: (engine, sourceId) => deleteSourceRow(engine, sourceId),
+};
+
+/** The owner's `delete_page` with `purge` on ORIGIN, on a managed brain. */
+const managedPurge = async (engine: BrainEngine, source: string, checkout: string) => {
+  mkdirSync(checkout);
+  await registerLocalWriter(engine, 'cli');
+  await engine.executeRaw('UPDATE sources SET local_path = $2 WHERE id = $1', [source, checkout]);
+  await claimWorktree(engine, source, checkout);
+  await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+  try {
+    const snapshot = await engine.readPageSnapshot(ORIGIN, { sourceId: source, includeDeleted: true });
+    const out = await dispatchToolCall(engine, 'delete_page', { slug: ORIGIN, source_id: source, purge: true, request_id: randomUUID(), expected_revision: snapshot!.revision }, { remote: false, sourceId: source });
+    expect({ kind: engine.kind, error: out.isError ? out.content.map(c => c.text).join('\n') : null }).toEqual({ kind: engine.kind, error: null });
+  } finally {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    await disposePersistenceConsumer(engine);
+  }
+};
+const purgeClaim = (engine: BrainEngine, source: string, claim: string) =>
+  engine.executeRaw("INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, reason) VALUES ($1, 'private', '*', gbrain_fact_fingerprint($2), 'fact purge')", [source, claim]);
+const RETIRED = "UPDATE pages SET deleted_at = now() - interval '73 hours' WHERE id = ANY($1::bigint[])";
+
+describe('facts and the pages they were derived from', () => {
+  const labels = { private: { visibility: 'private' }, readers: { readable_by: ['member:alice-example'] } };
+  for (const path of Object.keys(PATHS)) for (const form of ['slug', 'id', 'provenance'] as const) for (const where of ['same', 'other'] as const) for (const label of ['private', 'readers'] as const) {
+    if (path === 'removeSource' && where === 'same' || form === 'provenance' && where === 'other') continue;
+    test(`same readers: ${path}, by ${form}, ${where} source, ${label}`, async () => {
+      for (const engine of engines) {
+        const origin = await newSource(engine);
+        const home = where === 'same' ? origin : await newSource(engine);
+        const originId = await putPage(engine, origin, ORIGIN, labels[label]);
+        await putPage(engine, home, HOLDER);
+        const input = form === 'slug' ? `${origin}:${ORIGIN}` : form === 'id' ? originId : { provenance: ORIGIN };
+        const facts = { closed: await factFrom(engine, home, input, 'private'), narrowed: await factFrom(engine, home, input, 'world') };
+        const other = await putPage(engine, home, 'notes/open');
+        const open = { private: await factFrom(engine, home, other, 'private'), world: await factFrom(engine, home, other, 'world') };
+        const recall = await grantedToken(engine, [...new Set([origin, home])]);
+        const seenIn = (text: string) => ({ kind: engine.kind, closed: text.includes(facts.closed.text), narrowed: text.includes(facts.narrowed.text),
+          openPrivate: text.includes(open.private.text), openWorld: text.includes(open.world.text) });
+        const remote = { kind: engine.kind, closed: false, narrowed: false, openPrivate: true, openWorld: true };
+        expect(seenIn(await recall(home, HOLDER))).toEqual(remote);
+
+        await PATHS[path]!(engine, origin, originId);
+        expect(await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [originId])).toEqual([]);
+
+        expect(seenIn(await recall(home, HOLDER))).toEqual(remote);
+        // A purge also marks the facts it reaches by id in its own source for re-derivation, which hides them from every reader.
+        const marked = path === 'purge' && form === 'id' && where === 'same';
+        expect(seenIn(await ownerRecall(engine, home, HOLDER))).toEqual({ ...remote, closed: !marked, narrowed: !marked });
+        for (const fact of [facts.closed, facts.narrowed]) expect(await reasons(engine, fact.id)).toEqual(['provenance_unresolved']);
+        if (path !== 'removeSource') {
+          await putPage(engine, origin, ORIGIN);
+          expect({ then: 'another page at the slug', ...seenIn(await recall(home, HOLDER)) }).toEqual({ then: 'another page at the slug', ...remote });
+        }
+        expect(await reasons(engine, open.private.id)).toEqual([]);
+        expect(await engine.executeRaw('SELECT visibility FROM facts WHERE id = $1', [open.world.id])).toEqual([{ visibility: 'world' }]);
+      }
+    }, 240_000);
+  }
+
+  test('an open page leaves its facts as they were', async () => {
+    for (const engine of engines) for (const path of ['purge', 'deletePages', 'deletePage']) {
+      const source = await newSource(engine);
+      const originId = await putPage(engine, source, ORIGIN);
+      await putPage(engine, source, HOLDER);
+      const fact = await factFrom(engine, source, `${source}:${ORIGIN}`, 'world');
+      await PATHS[path]!(engine, source, originId);
+      const recall = await grantedToken(engine, [source]);
+      expect({ kind: engine.kind, path, seen: (await recall(source, HOLDER)).includes(fact.text) }).toEqual({ kind: engine.kind, path, seen: true });
+    }
+  }, 240_000);
+
+  test('same readers for a fact that names its page by another name', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine), page = 'people/alice-example';
+      const pageId = await putPage(engine, source, page, { visibility: 'private' });
+      await putPage(engine, source, HOLDER);
+      await engine.executeRaw('INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ($1, $2, $3)', [source, 'people/alice-old', page]);
+      const recall = await grantedToken(engine, [source]);
+      const named = async (row: { holder: string | null; entity: string; context?: string; visibility?: string }) => {
+        const text = `Orchardline ${randomUUID()}`;
+        await engine.executeRaw( // gbrain-allow-direct-insert: fact fixture that names its page only in its own columns
+          `INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility, context) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [source, row.holder, row.entity, text, row.context ? 'mcp:put_page' : 'mcp:remember', row.visibility ?? 'world', row.context ?? null]);
+        return { entity: row.entity, text };
+      };
+      const facts = { about: await named({ holder: HOLDER, entity: page }), aboutPrivate: await named({ holder: HOLDER, entity: page, visibility: 'private' }),
+        namePrivate: await named({ holder: HOLDER, entity: 'alice-example', visibility: 'private' }), name: await named({ holder: HOLDER, entity: 'alice-example' }),
+        earlier: await named({ holder: HOLDER, entity: HOLDER, context: 'people/alice-old' }), unfiled: await named({ holder: null, entity: HOLDER, context: page }) };
+      const seen = async (read: (entity: string) => Promise<string>) => {
+        const out: Record<string, boolean> = {};
+        for (const [name, fact] of Object.entries(facts)) out[name] = (await read(fact.entity)).includes(fact.text);
+        return { kind: engine.kind, ...out };
+      };
+      const all = (value: boolean) => ({ kind: engine.kind, ...Object.fromEntries(Object.keys(facts).map(name => [name, value])) });
+      expect(await seen(entity => recall(source, entity))).toEqual(all(false));
+      await engine.deletePages([page], { sourceId: source });
+      expect(await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [pageId])).toEqual([]);
+      expect(await seen(entity => recall(source, entity))).toEqual(all(false));
+      expect(await seen(entity => ownerRecall(engine, source, entity))).toEqual(all(true));
+      await dispatchToolCall(engine, 'remember', { fact: facts.about.text, entity: HOLDER, source_id: source, provenance: 'owner', visibility: 'world', content_origin: 'user_said' }, { remote: false, sourceId: source });
+      expect(await recall(source, HOLDER)).toContain(facts.about.text);
+    }
+  }, 240_000);
+
+  test('same readers for a fact whose page gives its name to another page', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine);
+      const pageId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+      await putPage(engine, source, HOLDER);
+      await putPage(engine, source, 'notes/next');
+      const facts = [await factFrom(engine, source, { provenance: ORIGIN }, 'world'), await factFrom(engine, source, { provenance: ORIGIN }, 'private')];
+      const recall = await grantedToken(engine, [source]);
+      const seen = async () => {
+        const remote = await recall(source, HOLDER), owner = await ownerRecall(engine, source, HOLDER);
+        return { kind: engine.kind, remote: facts.map(f => remote.includes(f.text)), owner: facts.map(f => owner.includes(f.text)) };
+      };
+      const expected = { kind: engine.kind, remote: [false, false], owner: [true, true] };
+      expect(await seen()).toEqual(expected);
+      await engine.softDeletePage(ORIGIN, { sourceId: source });
+      const deleted = await seen();
+      expect(deleted.remote).toEqual([false, false]);
+      expect(await renamePageOntoSlug(engine, { sourceId: source, oldSlug: 'notes/next', newSlug: ORIGIN, to: `${ORIGIN}.md` })).toBe('renamed');
+      expect(await seen()).toEqual(deleted);
+      await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '73 hours' WHERE id = $1", [pageId]);
+      await purgeDeletedPagesCoordinated(engine, 72);
+      expect(await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [pageId])).toEqual([]);
+      expect(await seen()).toEqual(expected);
+    }
+  }, 240_000);
+
+  test('a deleted page restored while another page takes its name keeps its facts as they were', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine), away = await newSource(engine);
+      const pageId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+      await putPage(engine, source, HOLDER);
+      await putPage(engine, away, HOLDER);
+      await putPage(engine, source, 'notes/next');
+      const facts = [await factFrom(engine, source, { provenance: ORIGIN }, 'world'), await factFrom(engine, source, `${source}:${ORIGIN}`, 'private'), await factFrom(engine, away, `${source}:${ORIGIN}`, 'world')].map(f => f.id);
+      const state = async () => ({ facts: await engine.executeRaw('SELECT id::int AS id, visibility FROM facts WHERE id = ANY($1::bigint[]) ORDER BY id', [facts]),
+        inputs: await engine.executeRaw("SELECT derived_id, input_id FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = ANY($1::text[]) ORDER BY 1, 2", [facts.map(String)]),
+        marks: await engine.executeRaw("SELECT derived_id FROM needs_rederive WHERE derived_table = 'facts' AND derived_id = ANY($1::text[])", [facts.map(String)]) });
+      const before = await state();
+      await engine.softDeletePage(ORIGIN, { sourceId: source });
+      let restored = 0;
+      const racing = new Proxy(engine, { get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
+          const rows = await target.executeRaw(sql, params);
+          if (sql.includes('AS tombstone FROM pages')) { restored++; await target.restorePage(ORIGIN, { sourceId: source }); }
+          return rows;
+        };
+        return typeof value === 'function' ? value.bind(target) : value;
+      } });
+      expect(await renamePageOntoSlug(racing, { sourceId: source, oldSlug: 'notes/next', newSlug: ORIGIN, to: `${ORIGIN}.md` })).toBe('live_destination');
+      expect(restored).toBe(1);
+      expect(await engine.executeRaw('SELECT slug, deleted_at FROM pages WHERE id = $1', [pageId])).toEqual([{ slug: ORIGIN, deleted_at: null }]);
+      expect({ kind: engine.kind, ...await state() }).toEqual({ kind: engine.kind, ...before });
+    }
+  }, 240_000);
+
+  test('a re-read of the holding page keeps the readers', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
+    try {
+      const claim = 'The orchardline pilot starts in May', file = join(root, `${HOLDER}.md`);
+      mkdirSync(join(root, 'notes'));
+      for (const engine of engines) {
+        const source = await newSource(engine);
+        const reread = async (text: string) => {
+          writeFileSync(file, `---\ntype: note\ntitle: Holder\n---\n${text}\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n`
+            + `|---|---|---|---|---|---|---|---|---|---|\n| 1 | ${claim} | fact | 0.9 | world | medium | | | mcp:extract_facts | |\n<!--- gbrain:facts:end -->\n`);
+          await importFile(engine, file, `${HOLDER}.md`, { noEmbed: true, sourceId: source });
+          await runExtractFacts(engine, { sourceId: source, slugs: [HOLDER] });
+        };
+        const stored = () => engine.executeRaw<{ id: number; visibility: string; trust_tier: string }>('SELECT id, visibility, trust_tier FROM facts WHERE source_id = $1 AND expired_at IS NULL', [source]);
+        const originId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+        await reread('First text.');
+        const [fact] = await stored();
+        await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id: Number(fact!.id), sourceId: source }, [{ table: 'pages', id: originId }]));
+        const recall = await grantedToken(engine, [source]);
+        expect({ kind: engine.kind, before: (await recall(source, HOLDER)).includes(claim) }).toEqual({ kind: engine.kind, before: false });
+        await engine.deletePages([ORIGIN], { sourceId: source });
+        await putPage(engine, source, ORIGIN);
+        await reread('Second text.');
+        expect(await stored()).toEqual([{ ...fact!, visibility: 'private' }]);
+        expect({ kind: engine.kind, after: (await recall(source, HOLDER)).includes(claim) }).toEqual({ kind: engine.kind, after: false });
+        expect(await ownerRecall(engine, source, HOLDER)).toContain(claim);
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 240_000);
+
+  /** A page on disk with one world fact row, read as a sync and the nightly step read it. */
+  const heldOnFile = (engine: BrainEngine, source: string, root: string, claim: string, run: BrainEngine = engine) => async (text: string, confidence = '0.9') => {
+    const file = join(root, `${source}.md`);
+    writeFileSync(file, `---\ntype: note\ntitle: Holder\n---\n${text}\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n`
+      + `|---|---|---|---|---|---|---|---|---|---|\n| 1 | ${claim} | fact | ${confidence} | world | medium | | | mcp:extract_facts | |\n<!--- gbrain:facts:end -->\n`);
+    await importFile(engine, file, `${HOLDER}.md`, { noEmbed: true, sourceId: source });
+    await runExtractFacts(run, { sourceId: source, slugs: [HOLDER] });
+  };
+
+  for (const page of ['ruled', 'concept'] as const) test(`a re-read of the holding page keeps the readers after its input page gave its name or links away (${page})`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
+    try {
+      for (const engine of engines) {
+        const source = await newSource(engine), claim = `The orchardline pilot starts in May ${randomUUID()}`, reread = heldOnFile(engine, source, root, claim);
+        const originId = await putPage(engine, source, ORIGIN, page === 'concept' ? { synthesized_by: 'test', visibility: 'world' } : {});
+        if (page === 'ruled') {
+          await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT DO NOTHING', [source]);
+          await engine.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'exact-page', $2, ARRAY['member:alice-example']::text[], 1)", [source, ORIGIN]);
+          await engine.executeRaw('UPDATE pages SET folder_rule_ids = gbrain_access_folder_rules(source_id, slug) WHERE id = $1', [originId]);
+        } else await engine.executeRaw('UPDATE pages SET type = $2 WHERE id = $1', [originId, 'concept']);
+        const live = await putPage(engine, source, 'notes/live');
+        if (page === 'concept') await engine.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, link_source) VALUES ($1, $2, 'synthesized_from', 'concept-provenance')", [originId, await putPage(engine, source, 'notes/secret', { visibility: 'private' })]);
+        await reread('First text.');
+        const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND fact = $2', [source, claim]);
+        await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id: Number(fact!.id), sourceId: source }, [{ table: 'pages', id: `${source}:${ORIGIN}` }]));
+        const recall = await grantedToken(engine, [source]);
+        const state = async () => ({ kind: engine.kind, label: (await engine.executeRaw<{ visibility: string }>('SELECT visibility FROM facts WHERE id = $1 AND expired_at IS NULL', [fact!.id]))[0]?.visibility, remote: (await recall(source, HOLDER)).includes(claim) });
+        expect((await state()).remote).toBe(false);
+        if (page === 'concept') await maintenanceTransaction(engine, tx => movePageIdReferences(tx, originId, live));
+        await engine.softDeletePage(ORIGIN, { sourceId: source });
+        if (page !== 'concept') expect(await renamePageOntoSlug(engine, { sourceId: source, oldSlug: 'notes/live', newSlug: ORIGIN, to: `${ORIGIN}.md` })).toBe('renamed');
+        await reread('Second text.', '0.8');
+        expect({ then: 'read again', ...await state() }).toEqual({ then: 'read again', kind: engine.kind, label: 'private', remote: false });
+        await engine.executeRaw(RETIRED, [[originId]]);
+        await purgeDeletedPagesCoordinated(engine, 72);
+        await reread('Third text.', '0.7');
+        expect({ then: 'purged', ...await state() }).toEqual({ then: 'purged', kind: engine.kind, label: 'private', remote: false });
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 240_000);
+
+  test('a page deleted while the holding page is read again keeps the readers of its facts', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
+    try {
+      for (const engine of engines) {
+        const source = await newSource(engine), claim = `The orchardline pilot starts in May ${randomUUID()}`;
+        const originId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+        await heldOnFile(engine, source, root, claim)('First text.');
+        const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND fact = $2', [source, claim]);
+        await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id: Number(fact!.id), sourceId: source }, [{ table: 'pages', id: originId }]));
+        let deleted = false;
+        /** The engine, with ORIGIN deleted between the plan and the first statement of the transaction that applies it. */
+        const racing = new Proxy(engine, { get(target, key) {
+          if (key === 'transaction') return async <T>(fn: (tx: BrainEngine) => Promise<T>) => {
+            if (!deleted) { deleted = true; await target.deletePages([ORIGIN], { sourceId: source }); }
+            return target.transaction(fn);
+          };
+          const value = Reflect.get(target, key, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        } });
+        await heldOnFile(engine, source, root, claim, racing)('Second text.', '0.8');
+        expect(deleted).toBe(true);
+        expect(await engine.executeRaw('SELECT visibility, confidence::text AS confidence FROM facts WHERE id = $1', [fact!.id])).toEqual([{ visibility: 'private', confidence: '0.8' }]);
+        const recall = await grantedToken(engine, [source]);
+        expect({ kind: engine.kind, remote: (await recall(source, HOLDER)).includes(claim), owner: (await ownerRecall(engine, source, HOLDER)).includes(claim) }).toEqual({ kind: engine.kind, remote: false, owner: true });
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 240_000);
+
+  /** Resolves once a statement on this database waits for a lock, or `done` settles. */
+  const lockWait = async (engine: BrainEngine, done: Promise<unknown>) => {
+    let settled = false;
+    void done.catch(() => undefined).then(() => { settled = true; });
+    for (let i = 0; i < 200 && !settled; i++) {
+      if ((await engine.executeRaw("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).length) return;
+      await Bun.sleep(50);
+    }
+  };
+  for (const first of ['read', 'delete'] as const) (testBackends().includes('postgres') ? test : test.skip)(`a page deleted while a re-read of the holding page is not committed yet keeps the readers of its facts (${first} first)`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
+    try {
+      for (const engine of engines.filter(e => e.kind === 'postgres')) {
+        const source = await newSource(engine), claim = `The orchardline pilot starts in May ${randomUUID()}`;
+        const originId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+        await heldOnFile(engine, source, root, claim)('First text.');
+        const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND fact = $2', [source, claim]);
+        await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id: Number(fact!.id), sourceId: source }, [{ table: 'pages', id: originId }]));
+        await engine.executeRaw("UPDATE facts SET visibility = 'private' WHERE id = $1", [fact!.id]);
+        const recall = await grantedToken(engine, [source]);
+        let other: Promise<unknown> | undefined;
+        if (first === 'read') {
+          /** The engine, with ORIGIN deleted by another session before the transaction that writes the fact commits. */
+          const racing = new Proxy(engine, { get(target, key) {
+            if (key === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>) => target.transaction(async tx => {
+              const out = await fn(tx);
+              if (!other && (await tx.executeRaw("SELECT 1 FROM facts WHERE id = $1 AND visibility = 'world'", [fact!.id])).length) await lockWait(engine, other = engine.deletePages([ORIGIN], { sourceId: source }));
+              return out;
+            });
+            const value = Reflect.get(target, key, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          } });
+          await heldOnFile(engine, source, root, claim, racing)('Second text.', '0.8');
+        } else {
+          await engine.transaction(async tx => {
+            await tx.deletePages([ORIGIN], { sourceId: source });
+            await lockWait(engine, other = heldOnFile(engine, source, root, claim)('Second text.', '0.8'));
+          });
+        }
+        expect(other).toBeDefined();
+        await other;
+        expect(await engine.executeRaw('SELECT visibility, confidence::text AS confidence FROM facts WHERE id = $1', [fact!.id])).toEqual([{ visibility: 'private', confidence: '0.8' }]);
+        expect({ remote: (await recall(source, HOLDER)).includes(claim), owner: (await ownerRecall(engine, source, HOLDER)).includes(claim) }).toEqual({ remote: false, owner: true });
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 240_000);
+
+  (testBackends().includes('postgres') ? test : test.skip)('a page deleted while the holding page is written keeps the readers of its facts', async () => {
+    for (const engine of engines.filter(e => e.kind === 'postgres')) {
+      const source = await newSource(engine), claim = `The orchardline pilot starts in May ${randomUUID()}`;
+      const text = (body: string) => `---\ntype: note\ntitle: Holder\n---\n${body}\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n`
+        + `|---|---|---|---|---|---|---|---|---|---|\n| 1 | ${claim} | fact | 0.9 | world | medium | | | mcp:extract_facts | |\n<!--- gbrain:facts:end -->\n`;
+      const write = async (body: string) => {
+        const project = await prepareCanonicalProjections(engine, parseMarkdown(text(body), HOLDER), HOLDER, source, await engine.readPageSnapshot(HOLDER, { sourceId: source }), 'editing');
+        return () => engine.transaction(tx => withCoordinatedWrite(tx, [source], async () => { await project(tx); }, TEST_WRITE_ATTRIBUTION));
+      };
+      const originId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+      await putPage(engine, source, HOLDER);
+      await (await write('First text.'))();
+      const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND fact = $2', [source, claim]);
+      await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id: Number(fact!.id), sourceId: source }, [{ table: 'pages', id: originId }]));
+      await engine.executeRaw("UPDATE facts SET visibility = 'private' WHERE id = $1", [fact!.id]);
+      const recall = await grantedToken(engine, [source]), second = await write('Second text.');
+      let other: Promise<unknown> | undefined;
+      await engine.transaction(async tx => {
+        await tx.deletePages([ORIGIN], { sourceId: source });
+        await lockWait(engine, other = second());
+      });
+      await other;
+      expect(await engine.executeRaw('SELECT id, visibility FROM facts WHERE source_id = $1 AND expired_at IS NULL', [source])).toEqual([{ id: fact!.id, visibility: 'private' }]);
+      expect({ remote: (await recall(source, HOLDER)).includes(claim), owner: (await ownerRecall(engine, source, HOLDER)).includes(claim) }).toEqual({ remote: false, owner: true });
+    }
+  }, 240_000);
+
+  test('same readers for the facts of a source whose removal stops after its pages went', async () => withEnv({ ...env, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
+    try {
+      for (const engine of engines) for (const path of ['lifecycle', 'store'] as const) {
+        const source = await newSource(engine), originId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+        const fact = await factFrom(engine, source, originId, 'world'), recall = await grantedToken(engine, [source]);
+        expect({ kind: engine.kind, path, before: (await recall(source, HOLDER)).includes(fact.text) }).toEqual({ kind: engine.kind, path, before: false });
+        if (path === 'store') await maintenanceTransaction(engine, tx => sqlTopologyStore(tx).deletePageBatch(source, 10));
+        else {
+          const checkout = join(root, source);
+          mkdirSync(checkout);
+          await registerLocalWriter(engine, 'cli');
+          await engine.executeRaw('UPDATE sources SET local_path = $2 WHERE id = $1', [source, checkout]);
+          await claimWorktree(engine, source, checkout);
+          await engine.executeRaw("CREATE FUNCTION stop_removal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'removal stopped'; END $$");
+          await engine.executeRaw('CREATE TRIGGER stop_removal BEFORE DELETE ON sources FOR EACH ROW EXECUTE FUNCTION stop_removal()');
+          await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+          try {
+            await expect(runManagedSourceLifecycle(engine, { operation: 'remove', sourceId: source, confirmDestructive: true, requestId: randomUUID() })).rejects.toThrow('removal stopped');
+          } finally {
+            await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+            await engine.executeRaw('DROP FUNCTION stop_removal() CASCADE');
+            await disposePersistenceConsumer(engine);
+          }
+        }
+        expect(await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1', [originId])).toEqual([]);
+        expect({ kind: engine.kind, path, remote: (await recall(source, HOLDER)).includes(fact.text), owner: (await ownerRecall(engine, source, HOLDER)).includes(fact.text) }).toEqual({ kind: engine.kind, path, remote: false, owner: true });
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }), 240_000);
+
+  test('a source that stays leaves the facts of other sources as they were', async () => {
+    for (const engine of engines) for (const [path, remove] of Object.entries({
+      row: (id: string) => deleteSourceRow(engine, id, { expiredArchiveOnly: true }),
+      record: async (id: string) => (await engine.deleteSourceRecord(id, { expiredArchiveOnly: true })).deleted,
+    })) {
+      const origin = await newSource(engine), home = await newSource(engine);
+      const fact = await factFrom(engine, home, await putPage(engine, origin, ORIGIN, { visibility: 'private' }), 'world');
+      expect({ kind: engine.kind, path, removed: await remove(origin), facts: await engine.executeRaw('SELECT visibility FROM facts WHERE id = $1', [fact.id]),
+        inputs: await engine.executeRaw("SELECT count(*)::int AS n FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = $1", [String(fact.id)]) })
+        .toEqual({ kind: engine.kind, path, removed: false, facts: [{ visibility: 'world' }], inputs: [{ n: 1 }] });
+      await engine.executeRaw("UPDATE sources SET archived = true, archived_at = now() - interval '4 days', archive_expires_at = now() - interval '1 day' WHERE id = $1", [origin]);
+      expect({ kind: engine.kind, path, removed: await remove(origin), facts: await engine.executeRaw('SELECT visibility FROM facts WHERE id = $1', [fact.id]) })
+        .toEqual({ kind: engine.kind, path, removed: true, facts: [{ visibility: 'private' }] });
+    }
+  }, 240_000);
+
+  (testBackends().includes('postgres') ? test : test.skip)('a page changed while its delete waits is judged as it is when it goes', async () => {
+    for (const engine of engines.filter(e => e.kind === 'postgres')) for (const path of ['deletePages', 'deletePage', 'purge', 'removeSource']) {
+      const origin = await newSource(engine), home = await newSource(engine);
+      const originId = await putPage(engine, origin, ORIGIN);
+      const fact = await factFrom(engine, home, originId, 'world');
+      if (path === 'purge') await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '73 hours' WHERE id = $1", [originId]);
+      let removal: Promise<unknown> | undefined;
+      await engine.transaction(async tx => {
+        await tx.executeRaw(`UPDATE pages SET frontmatter = '{"visibility":"private"}'::jsonb WHERE id = $1`, [originId]);
+        removal = path === 'purge' ? engine.purgeDeletedPages(72) : PATHS[path]!(engine, origin, originId);
+        for (let i = 0; i < 100; i++) {
+          if ((await engine.executeRaw("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).length) return;
+          await Bun.sleep(50);
+        }
+        throw new Error('the delete never waited');
+      });
+      await removal;
+      expect({ path, pages: await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1', [originId]), facts: await engine.executeRaw('SELECT visibility FROM facts WHERE id = $1', [fact.id]) })
+        .toEqual({ path, pages: [], facts: [{ visibility: 'private' }] });
+    }
+  }, 240_000);
+
+  test('an older schema without the input tables keeps the readers too', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine);
+      const originId = await putPage(engine, source, ORIGIN);
+      const [row] = await engine.executeRaw<{ id: number }>( // gbrain-allow-direct-insert: fact fixture filed on the page that goes
+        `INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $2, 'An older claim', 'mcp:remember', 'world') RETURNING id`, [source, ORIGIN]);
+      const undo = new Error('undo');
+      let visibility: unknown;
+      await maintenanceTransaction(engine, async tx => {
+        await tx.executeRaw('DROP TABLE derivation_inputs, needs_rederive CASCADE');
+        await keepFactReadersWithoutPages(tx, { ids: [originId] });
+        visibility = await tx.executeRaw('SELECT visibility FROM facts WHERE id = $1', [row!.id]);
+        throw undo;
+      }).catch(error => { if (error !== undo) throw error; });
+      expect({ kind: engine.kind, visibility }).toEqual({ kind: engine.kind, visibility: [{ visibility: 'private' }] });
+    }
+  }, 240_000);
+
+  test('same readers after a managed source removal for a fact in another source, and the owner still reads it', async () => withEnv({ ...env, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
+    try {
+      for (const engine of engines) {
+        const origin = await newSource(engine), home = await newSource(engine);
+        const originId = await putPage(engine, origin, ORIGIN, { visibility: 'private' });
+        await putPage(engine, home, HOLDER);
+        const fact = await factFrom(engine, home, originId, 'world');
+        const recall = await grantedToken(engine, [home]);
+        expect((await recall(home, HOLDER)).includes(fact.text)).toBe(false);
+        const checkout = join(root, origin);
+        mkdirSync(checkout);
+        await registerLocalWriter(engine, 'cli');
+        await engine.executeRaw('UPDATE sources SET local_path = $2 WHERE id = $1', [origin, checkout]);
+        await claimWorktree(engine, origin, checkout);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+        try {
+          expect(await runManagedSourceLifecycle(engine, { operation: 'remove', sourceId: origin, confirmDestructive: true, requestId: randomUUID() })).toMatchObject({ state: 'committed' });
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+          await disposePersistenceConsumer(engine);
+        }
+        expect({ kind: engine.kind, pages: await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [originId]), owner: (await ownerRecall(engine, home, HOLDER)).includes(fact.text), remote: (await recall(home, HOLDER)).includes(fact.text),
+          fact: await engine.executeRaw("SELECT f.visibility, f.expired_at, n.reason FROM facts f LEFT JOIN needs_rederive n ON n.derived_table = 'facts' AND n.derived_id = f.id::text WHERE f.id = $1", [fact.id]) })
+          .toEqual({ kind: engine.kind, pages: [], owner: true, remote: false, fact: [{ visibility: 'private', expired_at: null, reason: null }] });
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }), 240_000);
+
+  test('same readers after a managed page delete for a fact in another source, and the owner still reads it', async () => withEnv({ ...env, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
+    try {
+      for (const engine of engines) {
+        const origin = await newSource(engine), home = await newSource(engine);
+        const originId = await putPage(engine, origin, ORIGIN, { visibility: 'private' });
+        await putPage(engine, home, HOLDER);
+        const fact = await factFrom(engine, home, `${origin}:${ORIGIN}`, 'world');
+        const recall = await grantedToken(engine, [home]);
+        expect((await recall(home, HOLDER)).includes(fact.text)).toBe(false);
+        await managedPurge(engine, origin, join(root, origin));
+        expect({ kind: engine.kind, pages: await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [originId]), owner: (await ownerRecall(engine, home, HOLDER)).includes(fact.text), remote: (await recall(home, HOLDER)).includes(fact.text),
+          fact: await engine.executeRaw("SELECT f.visibility, f.expired_at, n.reason FROM facts f LEFT JOIN needs_rederive n ON n.derived_table = 'facts' AND n.derived_id = f.id::text WHERE f.id = $1", [fact.id]) })
+          .toEqual({ kind: engine.kind, pages: [], owner: true, remote: false, fact: [{ visibility: 'private', expired_at: null, reason: null }] });
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }), 240_000);
+
+  test('same readers for a managed purge of a page that had another name', async () => withEnv({ ...env, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
+    try {
+      for (const engine of engines) {
+        const source = await newSource(engine);
+        const pageId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+        await putPage(engine, source, HOLDER);
+        await engine.executeRaw('INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ($1, $2, $3)', [source, 'notes/earlier', ORIGIN]);
+        const facts = [await factFrom(engine, source, { provenance: 'notes/earlier' }, 'world'), await factFrom(engine, source, { provenance: 'notes/earlier' }, 'private')];
+        const recall = await grantedToken(engine, [source]);
+        const seen = async () => { const text = await recall(source, HOLDER); return { kind: engine.kind, seen: facts.map(f => text.includes(f.text)) }; };
+        expect(await seen()).toEqual({ kind: engine.kind, seen: [false, false] });
+        await managedPurge(engine, source, join(root, source));
+        expect(await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [pageId])).toEqual([]);
+        expect(await seen()).toEqual({ kind: engine.kind, seen: [false, false] });
+        const owner = await ownerRecall(engine, source, HOLDER);
+        expect(facts.map(f => owner.includes(f.text))).toEqual([true, true]);
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }), 240_000);
+
+  test('same readers after a managed purge for a fact in another source whose page name is used again', async () => withEnv({ ...env, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
+    try {
+      for (const engine of engines) {
+        const origin = await newSource(engine), home = await newSource(engine);
+        await putPage(engine, origin, ORIGIN, { visibility: 'private' });
+        await putPage(engine, home, HOLDER);
+        const fact = await factFrom(engine, home, `${origin}:${ORIGIN}`, 'private');
+        const recall = await grantedToken(engine, [home]);
+        const seen = async () => ({ kind: engine.kind, remote: (await recall(home, HOLDER)).includes(fact.text), owner: (await ownerRecall(engine, home, HOLDER)).includes(fact.text), kept: (await reasons(engine, fact.id)).length > 0 });
+        const expected = { kind: engine.kind, remote: false, owner: true, kept: true };
+        expect(await seen()).toEqual(expected);
+        await managedPurge(engine, origin, join(root, origin));
+        await putPage(engine, origin, ORIGIN);
+        expect(await seen()).toEqual(expected);
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }), 240_000);
+
+  test('a managed purge of a page that holds one claim as world and as private goes through', async () => withEnv({ ...env, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
+    try {
+      for (const engine of engines) {
+        const source = await newSource(engine), claim = `Orchardline claim ${randomUUID()}`;
+        const pageId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+        await putPage(engine, source, HOLDER);
+        for (const visibility of ['world', 'private']) await engine.executeRaw( // gbrain-allow-direct-insert: two facts filed on the page that goes
+          "INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $2, $3, 'mcp:remember', $4)", [source, ORIGIN, claim, visibility]);
+        const other = await factFrom(engine, source, { provenance: ORIGIN }, 'world');
+        await managedPurge(engine, source, join(root, source));
+        expect({ kind: engine.kind, pages: await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [pageId]), facts: await engine.executeRaw('SELECT fact, visibility FROM facts WHERE source_id = $1', [source]) })
+          .toEqual({ kind: engine.kind, pages: [], facts: [{ fact: other.text, visibility: 'private' }] });
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }), 240_000);
+
+  test('a fact whose claim was purged does not stop the delete of its page, and stays as it was', async () => {
+    const paths: typeof PATHS = { ...PATHS, rename: async (engine, sourceId) => {
+      await engine.softDeletePage(ORIGIN, { sourceId });
+      expect(await renamePageOntoSlug(engine, { sourceId, oldSlug: 'notes/next', newSlug: ORIGIN, to: `${ORIGIN}.md` })).toBe('renamed');
+    } };
+    for (const engine of engines) for (const [path, remove] of Object.entries(paths)) {
+      const origin = await newSource(engine), home = path === 'removeSource' ? await newSource(engine) : origin;
+      const originId = await putPage(engine, origin, ORIGIN, { visibility: 'private' });
+      await putPage(engine, origin, 'notes/next');
+      await putPage(engine, home, HOLDER);
+      const input = path === 'rename' ? `${origin}:${ORIGIN}` : path === 'removeSource' ? originId : { provenance: ORIGIN };
+      const purged = await factFrom(engine, home, input, 'world'), kept = await factFrom(engine, home, input, 'world');
+      await purgeClaim(engine, home, purged.text);
+      await remove(engine, origin, originId);
+      const owner = await ownerRecall(engine, home, HOLDER); // after a rename the page is still in the trash, and so are its facts
+      expect({ kind: engine.kind, path, owner: [purged, kept].map(f => owner.includes(f.text)),
+        facts: await engine.executeRaw("SELECT f.visibility, n.reason FROM facts f LEFT JOIN needs_rederive n ON n.derived_table = 'facts' AND n.derived_id = f.id::text WHERE f.id = ANY($1::bigint[]) ORDER BY f.id", [[purged.id, kept.id]]) })
+        .toEqual({ kind: engine.kind, path, owner: [path !== 'rename', path !== 'rename'], facts: [{ visibility: 'world', reason: null }, { visibility: 'private', reason: null }] });
+    }
+  }, 240_000);
+
+  test('an older schema with purged claims lets the page go too', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine), originId = await putPage(engine, source, ORIGIN);
+      const purged = await factFrom(engine, source, { provenance: ORIGIN }, 'world'), kept = await factFrom(engine, source, { provenance: ORIGIN }, 'world');
+      await purgeClaim(engine, source, purged.text);
+      const undo = new Error('undo');
+      let after: unknown;
+      await maintenanceTransaction(engine, async tx => {
+        await tx.executeRaw('DROP TABLE derivation_inputs CASCADE');
+        await keepFactReadersWithoutPages(tx, { ids: [originId] });
+        after = await tx.executeRaw("SELECT f.id::int AS id, f.visibility, n.reason FROM facts f LEFT JOIN needs_rederive n ON n.derived_table = 'facts' AND n.derived_id = f.id::text WHERE f.source_id = $1 ORDER BY f.id", [source]);
+        throw undo;
+      }).catch(error => { if (error !== undo) throw error; });
+      expect({ kind: engine.kind, after }).toEqual({ kind: engine.kind, after: [{ id: purged.id, visibility: 'world', reason: null }, { id: kept.id, visibility: 'private', reason: null }] });
+    }
+  }, 240_000);
+
+  test('same readers on a managed brain with an older schema, for facts in another source too', async () => {
+    for (const engine of engines) for (const table of ['slug_rename_history', 'facts']) {
+      const source = await newSource(engine), home = await newSource(engine), originId = await putPage(engine, source, ORIGIN);
+      const own = await factFrom(engine, source, originId, 'world'), withdrawn = await factFrom(engine, source, originId, 'world'), far = await factFrom(engine, home, originId, 'world');
+      await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'world', '*', gbrain_fact_fingerprint($2))", [source, withdrawn.text]);
+      const undo = new Error('undo');
+      let after: unknown;
+      await maintenanceTransaction(engine, async tx => {
+        await tx.executeRaw(`DROP TABLE ${table} CASCADE`);
+        await tx.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+        await tx.executeRaw("SELECT set_config('gbrain.write_sources', $1, true)", [JSON.stringify([source])]);
+        await keepFactReadersWithoutPages(tx, { ids: [originId] });
+        if (table !== 'facts') after = await tx.executeRaw("SELECT f.id::int AS id, f.visibility, n.reason FROM facts f LEFT JOIN needs_rederive n ON n.derived_table = 'facts' AND n.derived_id = f.id::text WHERE f.id = ANY($1::bigint[]) ORDER BY f.id", [[own.id, withdrawn.id, far.id]]);
+        throw undo;
+      }).catch(error => { if (error !== undo) throw error; });
+      if (table !== 'facts') expect({ kind: engine.kind, after }).toEqual({ kind: engine.kind, after: [
+        { id: own.id, visibility: 'private', reason: null }, { id: withdrawn.id, visibility: 'world', reason: null }, { id: far.id, visibility: 'private', reason: null }] });
+    }
+  }, 240_000);
+  test('a page that a hold keeps while its purge runs keeps its facts as they were', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine);
+      const held = await putPage(engine, source, ORIGIN, { visibility: 'private' }), due = await putPage(engine, source, 'notes/due', { visibility: 'private' });
+      const facts = [await factFrom(engine, source, { provenance: ORIGIN }, 'world'), await factFrom(engine, source, { provenance: 'notes/due' }, 'world')].map(f => f.id);
+      await engine.executeRaw(RETIRED, [[held, due]]);
+      let holds = 0;
+      const hold = (db: Pick<BrainEngine, 'executeRaw'>) => db.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys)
+        SELECT 'sync-identity-downgrade', id::text, jsonb_build_array(jsonb_build_object('old_deleted_at', deleted_at)) FROM pages WHERE id = $1`, [held]);
+      const exec = (engine as unknown as { engineSql: SqlExecutor }).engineSql;
+      const racing = (target: SqlExecutor): SqlExecutor => new Proxy(target, { get(from, key) {
+        if (key === 'transaction') return (run: (tx: SqlExecutor) => Promise<unknown>) => from.transaction(tx => run(racing(tx)));
+        if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
+          if (sql.includes('narrowed AS') && holds++ === 0) await hold(engine.kind === 'postgres' ? engine : from as unknown as BrainEngine);
+          return from.executeRaw(sql, params);
+        };
+        const value = Reflect.get(from, key, from);
+        return typeof value === 'function' ? value.bind(from) : value;
+      } });
+      const purged = await purgeDeletedPages(racing(exec), 72, { onlyIds: [held, due] });
+      expect({ kind: engine.kind, purged: purged.slugs, holds, pages: await engine.executeRaw('SELECT id::int AS id FROM pages WHERE id = ANY($1::bigint[])', [[held, due]]),
+        facts: await engine.executeRaw('SELECT visibility FROM facts WHERE id = ANY($1::bigint[]) ORDER BY id', [facts]),
+        inputs: await engine.executeRaw("SELECT derived_id FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = ANY($1::text[])", [facts.map(String)]) })
+        .toEqual({ kind: engine.kind, purged: ['notes/due'], holds: 2, pages: [{ id: held }], facts: [{ visibility: 'world' }, { visibility: 'private' }], inputs: [{ derived_id: String(facts[1]) }] });
+    }
+  }, 240_000);
+
+  test('a source delete that names another incarnation leaves the facts of other sources as they were', async () => {
+    for (const engine of engines) {
+      const origin = await newSource(engine), home = await newSource(engine);
+      const fact = await factFrom(engine, home, await putPage(engine, origin, ORIGIN, { visibility: 'private' }), 'world');
+      const [row] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [origin]);
+      const remove = async (incarnation: string) => {
+        await engine.transaction(tx => sqlTopologyStore(tx).deleteSourceIncarnation(origin, incarnation));
+        return { kind: engine.kind, sources: (await engine.executeRaw('SELECT 1 FROM sources WHERE id = $1', [origin])).length, facts: await engine.executeRaw('SELECT visibility FROM facts WHERE id = $1', [fact.id]) };
+      };
+      expect(await remove(randomUUID())).toEqual({ kind: engine.kind, sources: 1, facts: [{ visibility: 'world' }] });
+      expect(await remove(row!.incarnation)).toEqual({ kind: engine.kind, sources: 0, facts: [{ visibility: 'private' }] });
+    }
+  }, 240_000);
+
+  // Last: a brain that has held owner-only data stays marked so.
+  test('same readers for a page that counts as owner-only for want of a sure answer', async () => {
+    for (const engine of engines) {
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('messages-example', 'messages-example', '{\"kind\":\"imessage\",\"owner_only\":true}')");
+      await putPage(engine, 'messages-example', 'imsg/thread');
+      const source = await newSource(engine);
+      await putPage(engine, source, HOLDER);
+      const originId = await putPage(engine, source, ORIGIN);
+      const seed = await putPage(engine, source, 'notes/seed');
+      await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'pages', id: originId, sourceId: source }, [{ table: 'pages', id: seed }]));
+      const fact = await factFrom(engine, source, { provenance: ORIGIN }, 'world');
+      const recall = await grantedToken(engine, [source]);
+      await engine.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'unguarded')");
+      try {
+        expect({ kind: engine.kind, before: (await recall(source, HOLDER)).includes(fact.text) }).toEqual({ kind: engine.kind, before: false });
+        await engine.deletePages([ORIGIN], { sourceId: source });
+        expect({ kind: engine.kind, after: (await recall(source, HOLDER)).includes(fact.text) }).toEqual({ kind: engine.kind, after: false });
+      } finally { await engine.executeRaw("DELETE FROM owner_only_marks WHERE row_table = '*'"); }
+      expect({ kind: engine.kind, cleared: (await recall(source, HOLDER)).includes(fact.text) }).toEqual({ kind: engine.kind, cleared: false });
+      expect(await ownerRecall(engine, source, HOLDER)).toContain(fact.text);
+    }
+  }, 240_000);
+});

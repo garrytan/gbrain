@@ -10,7 +10,7 @@
  * for the seed instead of landing between the check and the reads. A table without SELECT is refused without a lock
  * attempt. A table the snapshot sees that discovery did not lock rolls the attempt back before any store call.
  */
-import { ownerOnlyReadsCompleteExpr } from '../core/schema-migrations/v328-owner-only-reads-complete.ts';
+import { ownerOnlyReadsCompleteExpr } from '../core/access/reads-complete-sql.ts';
 import { quoteIdent, readKeysetRowsGuarded, type DigestPlan, type KeysetRow } from '../core/persistence/graduation-digest.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';

@@ -1,12 +1,13 @@
 /**
  * The pages a private fact is judged on, shared by `gbrain repair open-facts` (repair/open-facts.ts, which opens such a
  * fact) and the GBRA-575 private-facts grant (access/member-facts.ts factVisibilitySql, which lets one credential read
- * it): its holding page, its provenance page and its entity page. A fact stays private when any of them is a member page,
- * derivation-private in any row with the slug (deleted or not), missing or quarantined, and a fact with no page to
- * check (unpagedFactSql) never opens through the grant. Pure SQL text, no imports beyond
+ * it): its holding page, its provenance page, the pages it was derived from (`derivation_inputs`) and its entity page. A
+ * fact stays private when any of them is a member page, derivation-private in any row with the slug (deleted or not),
+ * missing (the entity page may be) or quarantined, and a fact with no page to check (unpagedFactSql) never opens through the grant. Pure SQL text, no imports beyond
  * the predicates it reuses, so both sides load it without a cycle.
  */
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
+import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { derivationPrivateSql } from '../search/private-visibility.ts';
 import { ACCESS_TABLES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, PAGES_READABLE_SQL, RENAME_TABLES_READABLE_SQL } from './provenance-slug-sql.ts';
@@ -32,6 +33,28 @@ const anyPrivatePage = (f: string, slug: string, alias: string) =>
 const livePage = (f: string, slug: string, alias: string, extra = 'true') =>
   `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`;
 
+/**
+ * A page fact `f` came from is not there to be checked: its provenance slug has no live page, or a recorded input page has
+ * no row. A private fact then stays private through the grant and `repair open-facts`.
+ */
+export function factOriginGoneSql(f: string): string {
+  const prov = `(${factProvenanceSlugSql(f)})`;
+  return `(${prov} IS NOT NULL AND NOT ${livePage(f, prov, 'op')}) OR ${factInputGoneSql(f)}`;
+}
+
+/** This login sees every recorded input, checked once per statement; an input page it cannot see reads as gone below. */
+const INPUTS_READ_COMPLETE_SQL = `(SELECT ${ownerOnlyReadsCompleteExpr("'public.derivation_inputs'::pg_catalog.regclass", "'r'")})`;
+
+/**
+ * An input page recorded for fact `f` has no row, or only the one it keeps after giving its slug to another page
+ * (`purgedSlug`), which no longer carries every rule it had; or this login cannot tell. Every page that goes records itself on the
+ * facts it judged (gone-page-readers.ts), so a private fact this holds for stays private when its fence row is read again.
+ */
+export function factInputGoneSql(f: string): string {
+  return `(NOT ${INPUTS_READ_COMPLETE_SQL} OR (${factDerivationInputPagesExistSql('odm_any')}
+    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'odm', 'odmp', { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id))))`;
+}
+
 /** The page reasons fact `f` stays private, in the order the open-facts preview reports them: [reason, condition]. */
 export function factPageReasons(f: string): Array<[string, string]> {
   const prov = `(${factProvenanceSlugSql(f)})`;
@@ -44,7 +67,7 @@ export function factPageReasons(f: string): Array<[string, string]> {
     ['holding_page_missing', `${holding} IS NOT NULL AND NOT ${livePage(f, holding, 'oh')}`],
     ['holding_page_quarantined', `${holding} IS NOT NULL AND ${livePage(f, holding, 'oh', `NOT ${quarantineFilterFragment('oh')}`)}`],
     ['provenance_private', `(${prov} IS NOT NULL AND ${anyPrivatePage(f, prov, 'op')}) OR ${diPrivate} OR ${rnPrivate}`],
-    ['provenance_unresolved', `${prov} IS NOT NULL AND NOT ${livePage(f, prov, 'op')}`],
+    ['provenance_unresolved', factOriginGoneSql(f)],
     ['provenance_quarantined', `${prov} IS NOT NULL AND ${livePage(f, prov, 'op', `NOT ${quarantineFilterFragment('op')}`)}`],
     ['entity_page_private', `${f}.entity_slug IS NOT NULL AND ${anyPrivatePage(f, `${f}.entity_slug`, 'oe')}`],
   ];

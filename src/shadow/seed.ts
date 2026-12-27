@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ANY_OWNER_ONLY_SQL, OWNER_ONLY_HELD } from '../core/access/owner-only.ts';
-import { ownerOnlyReadsCompleteExpr } from '../core/schema-migrations/v328-owner-only-reads-complete.ts';
+import { ownerOnlyReadsCompleteExpr } from '../core/access/reads-complete-sql.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';
 import {
