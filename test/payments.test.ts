@@ -8,7 +8,7 @@ import { tell } from '../src/core/payments/messages.ts';
 import { verifyApproval, type Assertion } from '../src/core/payments/passkey.ts';
 import { CardPayments, checkoutUrl, currencyForm, readTotal } from '../src/core/payments/payments.ts';
 import { amountsIn, canonicalSnapshot, brandWords, cardFlaw, codeLength, findTotal, type CurrencyForm } from '../src/core/payments/shared.ts';
-import { forOwner, isAnswer, lineKey, verdict } from '../src/core/payments/shop-says.ts';
+import { forOwner, isAnswer, isOrder, isRefusal, lineKey, verdict } from '../src/core/payments/shop-says.ts';
 import { PaymentFiles, type Purchase } from '../src/core/payments/store.ts';
 import { paymentsOperations } from '../src/core/ops/payments.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -349,6 +349,19 @@ describe('what a shop says after the button', () => {
     for (const text of ['If you don’t receive a confirmation email for your order, contact us.', 'Your card won’t be charged until your order ships.', 'Your card will not be charged again', 'If your card is declined, we will email you', 'Report a problem with your order', 'Cancel order', 'Payment successful. Add another card', 'Your order is confirmed and cannot be changed', 'Wrong size? Exchange your order', 'Thank you for your order!\nThere was an error processing your order confirmation email.', 'Thank you!\nYour order is confirmed\nOops! Something went wrong.\nThis page didn’t load Google Maps correctly.', 'Ihre Bestellung kann nicht mehr storniert werden.', 'Votre commande ne peut pas être annulée.', 'Tu pedido no puede ser cancelado.', 'お支払いは変更できません', 'Grazie per il tuo ordine.\nNon è necessario confermare l’ordine.', 'Obrigado pela sua compra.\nNão é necessário confirmar o pedido.', 'Gracias por tu compra.\nNo es necesario confirmar tu pedido.', 'Payment successful.\nYou do not need to make another payment.', 'Cannot be combined with another offer', 'Choose a different delivery date', 'You do not need to confirm your order', '无需重复确认订单', 'Ihre Bestellung kann nicht mehr geändert werden', 'Non è possibile modificare l’ordine', 'No podrás modificar tu pedido', '주문 후에는 변경할 수 없습니다', '取消订单', 'Payment successful. Amount due: $0.00', 'Order status: Processing', 'Address cannot be changed after ordering', 'Falls Ihre Zahlung fehlgeschlagen ist, melden Sie sich', 'カードが拒否された場合はご連絡ください', '如果付款失败，请联系我们', '결제가 실패한 경우 연락해 주세요']) expect(verdict([text]), text).not.toBe('refused');
   });
 
+  test('at an address of its own, only the shop’s word for this order makes a page the order', () => {
+    for (const page of ['Thank you for your order|1 paper lamp|Total $20.00', 'Thank you|CreditCard 1111|Total $20.00', 'Payment successful|Total $20.00', 'Your order is confirmed|Buy now, pay later', 'Thank you. Your order has been received.|My orders|Cart (0)|Total $20.00',
+      'Thank you for your order|The charge may take a few days to appear on your card statement', 'Vielen Dank für Ihre Bestellung!|Ihre Bestellung wird bearbeitet|Meine Bestellungen', 'Merci pour votre commande|Paiement sécurisé|Livraison et retours', '感谢您的订单|我的订单', '注文を確定しました。ありがとうございます。']) expect(isOrder(page.split('|')), page).toBe(true);
+    for (const page of ['Shopping cart|1 paper lamp|Order total|$20.00|Proceed to checkout', 'Shopping cart|Total $20.00|Thank you for shopping with us', 'Your cart|Thank you|$20.00', 'Paper lamp|$20.00|Add to cart|Buy now, pay later',
+      'Your account|Order history|Order placed|December 3, 2026|Order #1000 completed|Payment successful|Total $20.00', 'Orders|Your order has been received|$20.00', 'Order placed|December 3, 2026|$20.00', 'Meine Bestellungen|Zahlung erfolgreich|20,00 €', 'Histórico|Pagamento aprovado|R$ 20,00', 'Mes commandes|Paiement réussi|20,00 €', '注文履歴|決済が完了しました|¥2,000',
+      'Thank you for your order|Your card was declined.', 'Thank you for your order|Your payment is pending', 'Thank you for your order. Your payment is being reviewed.', 'Vielen Dank für Ihre Bestellung. Ihre Zahlung wird geprüft.', 'Total $20.00', 'Hvala na narudžbi|Total $20.00', '']) expect(isOrder(page.split('|')), page).toBe(false);
+  });
+
+  test('a refusal is one, and what a form says about its fields isn’t', () => {
+    for (const text of ['Your card was declined.', 'Payment failed', 'Zahlung fehlgeschlagen', '支付失败']) expect(isRefusal(['1 paper lamp', text]), text).toBe(true);
+    for (const text of ['Your card number is incomplete.', 'Card number is required', 'If your card is declined, we will email you', 'Thank you for your order', 'Your payment is pending']) expect(isRefusal([text]), text).toBe(false);
+  });
+
   test('only an answer about the payment is one, and not what a form says about its fields', () => {
     for (const text of ['Your card was declined.', 'Refused', 'Payment failed', 'Payment not received', 'Pago no completado', 'Zahlung fehlgeschlagen', 'Thank you for your order', 'Karte abgelehnt']) expect(isAnswer(text), text).toBe(true);
     for (const text of ['Enter a card number', 'Your card number is incomplete.', 'Your card number is invalid.', 'Card number is required', 'Bitte geben Sie eine Kartennummer ein', 'Ungültige Kartennummer']) expect(isAnswer(text), text).toBe(false);
@@ -373,6 +386,28 @@ describe('what a shop says after the button', () => {
     expect(forOwner(['Declined: \u0661\u0662\u0663'], number, '123')).toBe('Declined: •••');
     expect(forOwner([], number, '123')).toBeNull();
     expect(forOwner(['word '.repeat(500)], number, '123')!.length).toBeLessThanOrEqual(600);
+  });
+
+  test('once it refused the payment, nothing seen later makes it paid', async () => {
+    const refused = { code: 'unknown', refused: true, still_open: true, shop_says: 'Your card was declined.' };
+    const found = async () => ({ code: 'paid' });
+    // Told right after the button, after the browser didn't answer in time, and after the bank.
+    const said = await atTheYes({ pay: async () => refused, lookAgain: found });
+    expect(await said.payments.approve(said.id, said.assertion, said.sealed).done).toMatchObject({ status: 'unknown', code: 'shop_refused' });
+    const late = await atTheYes({ pay: async () => ({ code: 'no_answer' }), lookAgain: async () => refused });
+    expect(await late.payments.approve(late.id, late.assertion, late.sealed).done).toMatchObject({ status: 'unknown', code: 'shop_refused' });
+    let seen: { code: string } = refused;
+    const bank = await atTheYes({ pay: async () => ({ code: 'bank' }), lookAgain: async () => seen });
+    await bank.payments.approve(bank.id, bank.assertion, bank.sealed).done;
+    expect(await bank.payments.lookAgain(bank.id)).toMatchObject({ status: 'unknown', code: 'shop_refused' });
+    seen = { code: 'paid' };
+    for (const it of [said, late, bank]) {
+      await it.payments.close();
+      const end = await it.payments.lookAgain(it.id);
+      expect(end).toMatchObject({ status: 'unknown', code: 'shop_refused' });
+      expect(tell(end)).toContain('Not sure, and probably not paid');
+      expect(await new CardPayments({ files: it.files, connect: async () => new FakeBrowser({ lookAgain: found }), token: async () => null, log: () => {} }).lookAgain(it.id)).toMatchObject({ status: 'unknown' });
+    }
   });
 
   test('its words are kept beside the purchase, and the agent never hears them', async () => {

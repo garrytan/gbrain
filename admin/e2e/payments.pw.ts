@@ -295,6 +295,37 @@ test('an order at an address of its own is paid, whatever else that page says', 
   await ends('Paid');
 });
 
+const CART = '<h1>Shopping cart</h1><p>1 paper lamp</p><h2>Order total</h2><p>$20.00</p><button>Proceed to checkout</button><footer>Thank you for shopping with us. Buy now, pay later</footer>';
+const EARLIER = '<h1>Your account</h1><h2>Order history</h2><p>Order placed</p><p>December 3, 2026</p><p>Order #1000 completed</p><p>Payment successful</p><p>Total $20.00</p>';
+for (const [name, set, says] of [
+  ['the checkout says so, and its address leads to the cart from then on', { afterPay: 'declined', leadsAway: true, other: CART }, 'Your card was declined.'],
+  ['the shop goes back to the cart without a word', { afterPay: 'other_page', leadsAway: true, other: CART }, null],
+  ['the cart says so', { afterPay: 'other_page', leadsAway: true, other: `${CART}<p>Your card was declined.</p>` }, 'Your card was declined.'],
+  ['the shop leads to the list of earlier orders', { afterPay: 'other_page', leadsAway: true, other: EARLIER }, null],
+] as const) test(`a declined card is not paid when ${name}`, async ({ shop, agent }) => {
+  test.setTimeout(150_000);
+  Object.assign(shop, set);
+  const asked = await ask(agent, shop);
+  await sayYes(asked);
+  await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
+  expect([shop.presses, shop.orders.length]).toEqual([1, 0]);
+  if (says) expect(await shopSays(asked)).toContain(says);
+  const again = phone.getByRole('button', { name: 'Look for the order again' });
+  if (says) {
+    await expect(phone.getByRole('status')).toContainText('the shop says that the payment was refused');
+    await expect(again).toHaveCount(0);
+    // Not even when the shop shows an order by now, such as an earlier one that cost the same.
+    shop.other = '<h1>Thank you for your order</h1><p>Total $20.00</p>';
+    await phone.evaluate(url => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }), `/pay/${asked.purchase_id}/look`);
+  } else {
+    await again.click();
+    await expect(again).toHaveText('Look for the order again', { timeout: 60_000 });
+    await expect(again).toBeEnabled({ timeout: 60_000 });
+  }
+  await agent.call('purchase_status', { purchase_id: asked.purchase_id });
+  expect(agent.heard.at(-1)).toContain('unknown');
+});
+
 test('a checkout that hides its form is no order', async ({ shop, agent }) => {
   test.setTimeout(150_000);
   // Loaded again, this one shows only the total and the choice.

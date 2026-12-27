@@ -12,7 +12,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ANSWER } from './answer.ts';
 import { amountsIn, brandWords, canonicalSnapshot, cardFlaw, codeLength, findTotal, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard, type Total, type TotalNote } from './shared.ts';
-import { forOwner, isAnswer, lineKey, verdict } from './shop-says.ts';
+import { forOwner, isAnswer, isOrder, isRefusal, lineKey, verdict } from './shop-says.ts';
 
 interface Locator { click(o?: object): Promise<unknown> }
 interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>>; locator(selector: string): Locator }
@@ -33,8 +33,8 @@ interface Seen { origin: string; page: string; filled: string; big: number; fiel
 export interface PrepareInput { id: string; url: string; buttons: Buttons; amount_minor: number; form: CurrencyForm; seed: string }
 export interface LookInput { snapshot: PurchaseSnapshot; buttons: Buttons; form: CurrencyForm }
 export interface PayInput extends LookInput { sealed: SealedCard; wait_ms: number }
-/** `finished` says that the last button was pressed, at a shop with a step before it. `said` is what the shop's page said before that, by `lineKey`. */
-interface Run { page: Page; said: Set<string>; secret: Uint8Array; used: boolean; frames: number; total: Total; finished: boolean }
+/** `finished` says that the last button was pressed, at a shop with a step before it. `said` is what the shop's page said before that, by `lineKey`. `refused` stays once the shop said so. */
+interface Run { page: Page; said: Set<string>; secret: Uint8Array; used: boolean; frames: number; total: Total; finished: boolean; refused: boolean }
 type Put = { origin: string; field: Field; value: string };
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -367,7 +367,7 @@ async function prepare(input: PrepareInput): Promise<Record<string, unknown>> {
   const half = await quietly(() => page.evaluate(() => Array.from(crypto.getRandomValues(new Uint8Array(32))), null));
   if (!half || half.length !== 32) { await close(page); return { code: 'page_not_readable' }; }
   const secret = hkdf(sha256, new Uint8Array([...half, ...fromBase64url(input.seed)]), undefined, bytes('gbrain-browser-key-1'), 32);
-  runs.set(input.id, { page, said: new Set(seen.said.map(lineKey)), secret, used: false, frames: seen.big, total, finished: false });
+  runs.set(input.id, { page, said: new Set(seen.said.map(lineKey)), secret, used: false, frames: seen.big, total, finished: false, refused: false });
   return { code: 'ready', shop: seen.origin, page: seen.page, button: seen.pay?.label ?? input.buttons.pay, card_goes_to: seen.goes_to, notes: total.notes satisfies TotalNote[], filled_sha256: seen.filled, browser_key: toBase64url(x25519.getPublicKey(secret)) };
 }
 
@@ -405,17 +405,18 @@ async function press(page: Page, input: LookInput, which: 0 | 1, tag: string, wa
   return 'button_not_ready';
 }
 
-/** What the tab shows now. Only the shop's own page with this total, at rest, without anything of the checkout and without a refusal, counts as an order. */
+/** What the tab shows now. Only the shop's own page with this total, at rest and without anything of the checkout, counts as an order, and only when it says so. */
 async function outcome(page: Page, input: LookInput, run: Run | undefined): Promise<'order' | 'other_window' | 'checkout' | 'elsewhere' | 'unreadable'> {
   const { snapshot, buttons } = input, seen = await quietly(() => look(page, { ...input, buttons: { ...buttons, pay: snapshot.button, next: null } }, snapshot.amount_minor, newTag()));
   if (!seen) return 'unreadable';
   if (seen.origin !== snapshot.shop) return 'elsewhere';
+  const lines = newLines(seen, run);
+  if (run && isRefusal(lines)) run.refused = true;
   if (seen.big > (run?.frames ?? 0)) return 'other_window';
   if (seen.fields.number || seen.pay || seen.same_name || seen.choice) return 'checkout';
-  const path = (url: string): string => url.split(/[?#]/)[0]!, says = verdict(newLines(seen, run));
-  if ('missing' in seen.total || seen.busy || says === 'refused') return 'unreadable';
-  // Where the checkout was, anything can stand. So there the shop has to say thanks, in words that weren't there before.
-  return path(seen.page) !== path(snapshot.page) || run && says === 'thanks' && !seen.card_field ? 'order' : 'unreadable';
+  if ('missing' in seen.total || seen.busy || run?.refused) return 'unreadable';
+  const path = (url: string): string => url.split(/[?#]/)[0]!;
+  return (path(seen.page) !== path(snapshot.page) ? isOrder(lines) : run && verdict(lines) === 'thanks' && !seen.card_field) ? 'order' : 'unreadable';
 }
 /** What the shop's page says that it didn't say before the card was in. */
 const newLines = (seen: Seen, run: Run | undefined): string[] => seen.said.filter(line => !run?.said.has(lineKey(line)));
@@ -478,7 +479,9 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   };
   /** The shop's own words, once the fields are empty. */
   const says = async (): Promise<{ shop_says?: string }> => {
-    const now = await read(), text = now?.origin === snapshot.shop ? forOwner(newLines(now, run).filter(line => !complaints.has(lineKey(line)) || isAnswer(line)), number, cvc) : null;
+    const now = await read(), lines = now?.origin === snapshot.shop ? newLines(now, run) : [];
+    if (isRefusal(lines)) run.refused = true;
+    const text = lines.length > 0 ? forOwner(lines.filter(line => !complaints.has(lineKey(line)) || isAnswer(line)), number, cvc) : null;
     return text ? { shop_says: text } : {};
   };
   const stop = async (code: string): Promise<Record<string, unknown>> => {
@@ -486,7 +489,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
     if (complete) await sleep(3000);
     const left = await outcome(page, input, run) !== 'checkout', unsure = complete || left, said = unsure ? await says() : {};
     await close(page);
-    return unsure ? { code: 'unknown', still_open: !left, ...said } : { code };
+    return unsure ? { code: 'unknown', still_open: !left, refused: run.refused, ...said } : { code };
   };
   let able = false;
   const keep = (now: Seen | null | undefined): void => {
@@ -552,11 +555,12 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   // The tab stays for the owner to look at, but not with the card in it.
   if (await cardInSight(page, number)) { await clear(); await sleep(200); if (await cardInSight(page, number)) await close(page); }
   const said = await says();
-  return await findOrder(input, run) ? { code: 'paid' } : { code: 'unknown', still_open: end === 'checkout', ...said };
+  return await findOrder(input, run) ? { code: 'paid' } : { code: 'unknown', still_open: end === 'checkout', refused: run.refused, ...said };
 }
 
 /** Opens the checkout's address in a new tab and only reads. It never clicks. */
 async function findOrder(input: LookInput, run: Run | undefined): Promise<boolean> {
+  if (run?.refused) return false;
   const page = await quietly(() => openTab(input.snapshot.page));
   if (!page) return false;
   await sleep(4000);
@@ -570,7 +574,7 @@ async function lookAgain(input: LookInput): Promise<Record<string, unknown>> {
   const run = runs.get(input.snapshot.id);
   if (run && await orderShown(run.page, input, run) || await findOrder(input, run)) return { code: 'paid' };
   const now = run ? await outcome(run.page, input, run) : 'unreadable';
-  return { code: now === 'other_window' || now === 'elsewhere' ? 'bank' : 'unknown' };
+  return run?.refused ? { code: 'unknown', refused: true } : { code: now === 'other_window' || now === 'elsewhere' ? 'bank' : 'unknown' };
 }
 
 /** Closes the tab of a purchase that is not going to be paid. After a yes it stays, because the bank may be asking there. */

@@ -185,6 +185,15 @@ const STATUS = /^([^:]{0,20}?)(?:status|statut|état|estado|stato|状[态態況]
 const ERROR = /went wrong|err(or|eur|o)|fehler|fout|エラー|[错錯][误誤]|오류/;
 /** What can fail on the page of an order that is paid. */
 const SOMETHING_ELSE = /e-?mail|newsletter|coupon|voucher|gutschein|rabatt|discount|promo|gift|cadeau|remise|cup[óo][nm]|descuento|desconto|correo|buono|sconto|korting|クーポン|メール|[优優]惠|[邮郵]件|쿠폰|이메일|할인/;
+/** An order that is being packed, not a payment that isn't over. */
+const HANDLED = /process|bearbeit|verarbeit|en cours|en proceso|procesando|in corso|elaborazione|behandeling|verwerkt|処理|处理|處理|처리/;
+/** Someone still looks at the payment. */
+const CHECKED = /review|verif|vérif|\bheld\b|on hold|authori[sz]|investigat|prüf|revis|anali[sz]|análise|controll?|contrôl|審査|確認中|审核|審核|검토/;
+/** Every other footer has it: "Buy now, pay later". */
+const OFFER = /\bpay (later|in|with|via|by)\b/g;
+const CART = compile('<(cart|basket|bag)>|warenkorb|<panier>|<carrito>|<cesta>|<carrinho>|<carrello>|winkelwagen|winkelmand|カート|购物车|購物車|장바구니');
+/** A list of earlier orders, where one of them can be paid and cost the same. */
+const EARLIER = compile('<((my|your|past|previous|recent|earlier|all) orders|order history|orders)>|(meine|ihre|deine|letzte|bisherige|alle) bestellungen|bestellverlauf|(mes|vos|anciennes) commandes|historique|(mis|tus|sus) pedidos|historial|(meus|seus) pedidos|hist[oó]rico|(miei|tuoi|suoi) ordini|storico|(mijn|je|uw|eerdere) bestellingen|bestelgeschiedenis|注文履歴|購入履歴|我的订单|我的訂單|历史订单|歷史訂單|주문 ?(내역|목록)');
 /** What a form says about what stands in its fields. */
 const FIELDS = compile('number|nummer|num[ée]ro|número|code|código|codice|<dat[ea]>|datum|fecha|cvv|cvc|expir|incomplet|invalid|ungültig|unvollständig|inválid|non valid|ongeldig|onvolledig|番号|コード|期限|[无無]效|号码|號碼|번호|유효');
 
@@ -193,8 +202,8 @@ const plain = (text: string): string => text.normalize('NFKC').toLowerCase().rep
 export const lineKey = (line: string): string => { const words = plain(line).replace(/\p{Nd}+/gu, '').trim(); return /\p{L}/u.test(words) ? words : line; };
 
 type Verdict = 'refused' | 'waiting' | 'thanks';
-/** `confirmed` names what is done. `unclear` is about the payment and `vague` about the order, or a payment with a number beside it. A `label` is "Payment method", and `broken` an error that doesn't say of what. */
-type Said = Verdict | 'confirmed' | 'unclear' | 'vague' | 'label' | 'broken' | null;
+/** `order` thanks for the order or the payment, `placed` says plainly that it is there, and `confirmed` may also be a line in a list of earlier orders. `unclear` is about the payment and `vague` about the order, or a payment with a number beside it. A `label` is "Payment method", and `broken` an error that doesn't say of what. */
+type Said = Verdict | 'order' | 'placed' | 'confirmed' | 'doubtful' | 'handled' | 'unclear' | 'vague' | 'label' | 'broken' | null;
 /** What one sentence says to someone who knows this language. */
 function judge(sentence: string, is: typeof KNOWN[number]): Said {
   if (sentence.endsWith('?')) return null; // "Payment complete?"
@@ -204,31 +213,52 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
   // Chinese, Japanese and Korean don't put spaces between all words, so there three letters count as one.
   const words = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]/.test(sentence) ? Math.ceil(sentence.length / 3) : sentence.match(/[\p{L}']+/gu)?.length ?? 0;
   const pays = is.pay.test(sentence), orders = is.order.test(sentence), not = is.not.test(sentence), doubt = not || [is.doubt, is.failed, is.refused].some(sign => sign.test(sentence));
-  if (is.waiting.test(sentence) || doubt && (pays || words === 1) || orders && is.later.test(sentence)) return 'waiting';
-  if (is.confirmed.test(sentence) && !doubt && !is.around.test(sentence)) return 'confirmed';
-  if (is.thanks.test(sentence) && !not) return 'thanks';
+  if (is.waiting.test(sentence.replace(OFFER, ''))) return orders && !pays && HANDLED.test(sentence) ? 'handled' : 'waiting';
+  if (doubt && (pays || words === 1) || orders && is.later.test(sentence)) return pays && CHECKED.test(sentence) ? 'waiting' : 'doubtful';
+  // "Order placed" and "Order #1000 completed" stand in every list of earlier orders.
+  if (is.confirmed.test(sentence) && !doubt && !is.around.test(sentence)) return !/\p{Nd}|:/u.test(sentence) && (pays || words > 3) ? 'placed' : 'confirmed';
+  if (is.thanks.test(sentence) && !not) return pays || orders ? 'order' : 'thanks';
   if (doubt && is.order.test(happened)) return 'vague';
   const numbered = /\p{Nd}/u.test(sentence);
   if (pays && is.around.test(sentence) && (numbered || words <= 3)) return 'label';
   return !pays || words === 1 ? null : numbered ? 'vague' : 'unclear';
 }
 
-/**
- * What the lines say. A refusal in one sentence counts before everything else, and "please wait" before thanks. Thanks
- * alone are only enough when nothing else about the payment or the order is left open.
- */
-export function verdict(lines: string[]): Verdict | null {
+/** What the lines say, each sentence for itself. */
+function sayings(lines: string[]): Set<Said> {
   const sentences = plain(lines.join('\n')).split(/\n|\u3002|[.!;](?=\s|$)|(?<=\?)/).map(sentence => sentence.trim()).filter(Boolean)
     .flatMap(sentence => { const [, of, value] = STATUS.exec(sentence) ?? []; return value && !SOMETHING_ELSE.test(of!) ? [sentence, value] : [sentence]; });
-  const said = new Set(sentences.flatMap((sentence): Said[] => {
+  return new Set(sentences.flatMap((sentence): Said[] => {
     const each = KNOWN.map(is => judge(sentence, is));
     // Two languages can share a word for the payment, and then only one of them understands the rest.
-    if (each.some(kind => kind === 'confirmed' || kind === 'thanks' || kind === 'label')) return each.filter(kind => kind !== 'unclear' && kind !== 'vague');
+    if (each.some(kind => kind === 'order' || kind === 'placed' || kind === 'confirmed' || kind === 'thanks' || kind === 'label')) return each.filter(kind => kind !== 'unclear' && kind !== 'vague');
     return PAYMENT_ELSEWHERE.test(sentence) ? [...each, 'unclear'] : each;
   }));
-  const good = said.has('confirmed') || said.has('thanks');
-  return said.has('refused') || said.has('broken') && !good ? 'refused' : said.has('waiting') || said.has('unclear') || said.has('broken') ? 'waiting' : said.has('confirmed') ? 'thanks' : said.has('thanks') ? said.has('vague') ? 'waiting' : 'thanks' : null;
 }
+
+/**
+ * The end the lines tell of. A refusal in one sentence counts before everything else, and "please wait" before thanks.
+ * Thanks alone are only enough when nothing else about the payment or the order is left open.
+ */
+export function verdict(lines: string[]): Verdict | null {
+  const said = sayings(lines), has = (...kinds: Said[]): boolean => kinds.some(kind => said.has(kind));
+  if (has('refused') || has('broken') && !has('order', 'placed', 'confirmed', 'thanks')) return 'refused';
+  if (has('waiting', 'handled', 'doubtful', 'unclear', 'broken')) return 'waiting';
+  return has('order', 'placed', 'confirmed') ? 'thanks' : has('thanks') ? has('vague') ? 'waiting' : 'thanks' : null;
+}
+/**
+ * Whether the lines of a page at another address than the checkout's are the shop's word for this order. The cart, an
+ * account with earlier orders and a product can all show the total, so without such a word it is none. An order's own page
+ * says much more about payments than a checkout does, so there a plain word for the order outweighs an unclear sentence.
+ */
+export function isOrder(lines: string[]): boolean {
+  const said = sayings(lines), has = (...kinds: Said[]): boolean => kinds.some(kind => said.has(kind)), names = (what: RegExp): boolean => lines.some(line => what.test(plain(line)));
+  if (has('refused', 'waiting')) return false;
+  if (has('order') || has('placed') && (has('thanks') || !names(EARLIER))) return true;
+  return has('thanks') && !has('handled', 'doubtful', 'unclear', 'vague', 'broken') && !names(CART) && !names(EARLIER);
+}
+/** Whether one of the lines says that the payment was refused, and not only that something in a field is wrong. */
+export const isRefusal = (lines: string[]): boolean => lines.some(line => sayings([line]).has('refused') && !FIELDS.test(plain(line)));
 /** Whether a line answers the payment, and isn't only about what stands in the card fields. */
 export const isAnswer = (line: string): boolean => { const kind = verdict([line]); return kind === 'thanks' || kind === 'refused' && !FIELDS.test(plain(line)); };
 
