@@ -59,14 +59,17 @@ let budgets = new WeakMap<object, { at: number; read: Promise<BudgetRow> }>();
 type BudgetRow = { read: true; value: string | null } | { read: false };
 /**
  * `persistence.sync_preparation_ms`: the stored text (null when unset), the request snapshot first, else a read the server
- * ends at `ms` and that gives up on a connection at `ms`.
+ * ends at `ms` and that gives up on a connection at `ms`. PGLite is one in-process session, so its own read keeps the
+ * engine's path.
  */
-function budgetRow(engine: Pick<BrainEngine, 'getConfig' | 'executeRaw'>, now: number, ms: number): Promise<BudgetRow> {
+function budgetRow(engine: Pick<BrainEngine, 'kind' | 'getConfig' | 'executeRaw'>, now: number, ms: number): Promise<BudgetRow> {
   const held = budgets.get(engine);
   if (held && now - held.at < BUDGET_TTL_MS) return held.read;
   const read = requestConfigValue(engine, SYNC_PREPARATION_MS_KEY)
-    .then(value => value !== undefined ? value : engine.executeRaw<{ value: string | null }>('SELECT value FROM config WHERE key = $1', [SYNC_PREPARATION_MS_KEY],
-      { timeoutMs: ms, signal: AbortSignal.timeout(ms) }).then(rows => rows[0]?.value ?? null))
+    .then(value => value !== undefined ? value : engine.kind === 'postgres'
+      ? engine.executeRaw<{ value: string | null }>('SELECT value FROM config WHERE key = $1', [SYNC_PREPARATION_MS_KEY],
+        { timeoutMs: ms, signal: AbortSignal.timeout(ms) }).then(rows => rows[0]?.value ?? null)
+      : engine.getConfig(SYNC_PREPARATION_MS_KEY))
     .then((value): BudgetRow => ({ read: true, value }))
     // silent-read-ok: an unreadable budget row is the documented default (or the caller's own preparation deadline).
     // capability-refusal-ok: the default budget is right on every engine, a bounded read or not.
@@ -79,7 +82,7 @@ function budgetRow(engine: Pick<BrainEngine, 'getConfig' | 'executeRaw'>, now: n
  * default. `required` rejects instead when the row could not be read at all, for a caller whose budget is all it has
  * left: the read ends at SYNC_PREPARATION_READ_MS, so a pool a lock holds cannot hold the sync while it waits for it.
  */
-export function syncPreparationBudgetMs(engine: Pick<BrainEngine, 'getConfig' | 'executeRaw'>, now = Date.now(), opts: { required?: boolean } = {}): Promise<number> {
+export function syncPreparationBudgetMs(engine: Pick<BrainEngine, 'kind' | 'getConfig' | 'executeRaw'>, now = Date.now(), opts: { required?: boolean } = {}): Promise<number> {
   return budgetRow(engine, now, SYNC_PREPARATION_READ_MS).then(row => {
     if (!row.read) {
       if (opts.required) throw new SyncPreparationBudgetUnreadable();
