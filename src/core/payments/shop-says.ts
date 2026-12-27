@@ -236,7 +236,7 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
 /** What the lines say, each sentence for itself. */
 function sayings(lines: string[]): Set<Said> {
   const sentences = plain(lines.join('\n')).split(/\n|\u3002|[.!;](?=\s|$)|(?<=\?)/).map(sentence => sentence.trim()).filter(Boolean)
-    .flatMap(sentence => { const [, of, value] = STATUS.exec(sentence) ?? []; return value && !SOMETHING_ELSE.test(of!) && !(HANDLED_ALONE.test(value) && KNOWN.some(is => is.order.test(of!) && !is.pay.test(of!))) ? [sentence, value] : [sentence]; });
+    .flatMap(sentence => { const [, of, value] = STATUS.exec(sentence) ?? []; return value && !SOMETHING_ELSE.test(of!) && !(HANDLED_ALONE.test(value) && KNOWN.some(is => is.order.test(of!) && !/\p{L}/u.test(of!.replace(is.order, '')))) ? [sentence, value] : [sentence]; });
   return new Set(sentences.flatMap((sentence): Said[] => {
     const each = KNOWN.map(is => judge(sentence, is));
     // Two languages can share a word for the payment, and then only one of them understands the rest.
