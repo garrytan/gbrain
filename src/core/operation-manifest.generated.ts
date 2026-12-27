@@ -1012,7 +1012,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "the diff is the caller's own authorized view of the page it just edited (the get_page boundary), secret-redacted when created because the receipt retains it"
     },
-    "description": "Partial edit: prefer this over put_page for small changes. Pass edits (each old_text matches exactly once, all or none) or section. expected_revision: from get_page. Stale: revision_conflict.",
+    "description": "Small changes: prefer this over put_page. Pass edits (each old_text matches exactly once, all or none) or section. Section append/prepend needs no expected_revision, just request_id. Stale: revision_conflict.",
     "params": {
       "slug": {
         "type": "string",
@@ -1021,7 +1021,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "expected_revision": {
         "type": "string",
-        "required": true,
         "description": "From get_page."
       },
       "edits": {

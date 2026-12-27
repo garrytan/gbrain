@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 371204,
-    "stdoutSha256": "aecd8b15aba1e2ed7d0bfa47f41900135822b627052a3c8038242f31517453a4",
+    "stdoutBytes": 371193,
+    "stdoutSha256": "7e17dafa4ef1982015c022038d414bf90d21c2298f3df6a35263b91e3aef3eb5",
     "toolNames": [
       "remember",
       "entity",
@@ -1246,14 +1246,14 @@
         "scope": "read"
       },
       {
-        "description": "Partial edit: prefer this over put_page for small changes. Pass edits (each old_text matches exactly once, all or none) or section. expected_revision: from get_page. Stale: revision_conflict.",
+        "description": "Small changes: prefer this over put_page. Pass edits (each old_text matches exactly once, all or none) or section. Section append/prepend needs no expected_revision, just request_id. Stale: revision_conflict.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
         "name": "edit_page",
         "parameters": {
           "edits": "array?",
-          "expected_revision": "string",
+          "expected_revision": "string?",
           "reason": "string?",
           "refuse_lowering": "boolean?",
           "request_id": "string?",
@@ -1378,8 +1378,7 @@
             }
           },
           "required": [
-            "slug",
-            "expected_revision"
+            "slug"
           ],
           "type": "object"
         },
