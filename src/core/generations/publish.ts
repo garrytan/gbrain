@@ -276,8 +276,10 @@ export function ledgerItems(plan: Extract<Plan, { kind: 'publish' }>, rows: Read
   ];
 }
 
-async function readLiveReplay(tx: BrainEngine, operationId: string): Promise<PublishOutcome | null> {
-  const [replay] = await tx.executeRaw<{ generation: number }>(`SELECT generation FROM derived_generations WHERE operation_id=$1 AND state = 'live'`, [operationId]);
+/** This key's live result of the same operation. A rename moves a result to another key with its operation id, and there it answers nothing (#13022). */
+async function readLiveReplay(tx: BrainEngine, key: GenerationKey, operationId: string): Promise<PublishOutcome | null> {
+  const [replay] = await tx.executeRaw<{ generation: number }>(`SELECT generation FROM derived_generations WHERE operation_id=$1 AND state = 'live'
+      AND source_id=$2 AND kind=$3 AND owner_key=$4`, [operationId, key.sourceId, key.kind, key.ownerKey]);
   return replay ? { state: 'unchanged', generation: Number(replay.generation), retired: [], protected: [] } : null;
 }
 
@@ -301,7 +303,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       const { heldGenerationStillActive } = await import('../engine-sql/generation-holds.ts');
       // The same result can be held again after its release; an active hold is never a replay of the earlier one.
       const holdActive = request.release !== undefined && await heldGenerationStillActive(tx.executeRaw.bind(tx), key, request.release.holdId);
-      const replay = holdActive ? null : await readLiveReplay(tx, initialOpId);
+      const replay = holdActive ? null : await readLiveReplay(tx, key, initialOpId);
       if (replay) return replay;
       if (request.release && !holdActive) {
         throw generationFenced('stale_generation', key, `held generation ${request.release.holdId} was already released or superseded`);
@@ -334,7 +336,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       activeSetHash = effectiveSetHash;
       activeOpId = effectiveOpId;
       if (effectiveOpId !== initialOpId && !holdActive) {
-        const preparedReplay = await readLiveReplay(tx, effectiveOpId);
+        const preparedReplay = await readLiveReplay(tx, key, effectiveOpId);
         if (preparedReplay) return preparedReplay;
       }
       if (staleExpected) {

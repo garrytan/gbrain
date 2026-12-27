@@ -137,7 +137,7 @@ func sources(_ routed: Routed) -> [[String: Any]] {
         #expect(listed.first?["permission"] as? String == "full_disk_access")
         #expect(listed.first?["state"] as? String == "ok")
         #expect(listed.first?["scopes"] as? [String] == ["read:imessage"])
-        #expect(listed.first?["routes"] as? [String] == ["/v1/imessage/threads", "/v1/imessage/thread"])
+        #expect(listed.first?["routes"] as? [String] == ["/v1/imessage/threads", "/v1/imessage/thread", "/v1/imessage/search"])
         let text = String(decoding: routed.response.body, as: UTF8.self)
         for data in ["15550100", "example.invalid", "Test Group", "hi one"] {
             #expect(!text.contains(data))

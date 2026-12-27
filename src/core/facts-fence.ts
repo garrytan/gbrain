@@ -928,9 +928,10 @@ export function factsFenceEditor<T extends { compiled_truth: string; timeline: s
       }
       rows.push(factRow(newRow, newRow.rowNum));
     },
-    strike(rowNum: number, by: number, validUntil?: string): void {
+    /** `by` null: the replacing fact has no row on this page. */
+    strike(rowNum: number, by: number | null, validUntil?: string): void {
       const struck = (f: ParsedFact): ParsedFact => f.rowNum === rowNum
-        ? { ...f, active: false, supersededBy: by, context: `superseded by #${by}`, ...(validUntil ? { validUntil } : {}) } : f;
+        ? { ...f, active: false, ...(by === null ? { context: 'superseded' } : { supersededBy: by, context: `superseded by #${by}` }), ...(validUntil ? { validUntil } : {}) } : f;
       for (const key of ['compiled_truth', 'timeline'] as const) {
         if (key === section && rows) {
           if (!rows.some(f => f.rowNum === rowNum)) continue;

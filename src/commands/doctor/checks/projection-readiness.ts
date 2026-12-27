@@ -56,7 +56,7 @@ function projectionFix(backlog: Required<ProjectionBacklog>, opts: { remote?: bo
   }
   if (!backlog.reimport) return {};
   if (!isMultimodalEnabled()) return { blocked: 'GBRAIN_EMBEDDING_MULTIMODAL' };
-  return { fix: { argv: ['gbrain', 'embed', '--stale', '--images', '--max-usd', '<USD>'], preview_argv: IMAGES_PREVIEW, consent: ['paid', 'egress'], actor, ask_user: true,
+  return { fix: { argv: ['gbrain', 'embed', '--stale', '--images', '--max-usd', '<USD>'], preview_argv: IMAGES_PREVIEW, consent: ['paid'], actor, ask_user: true,
     requires_exclusive: false, inputs: [{ name: 'USD', how: 'a dollar cap the user approves after reading the dry run' }],
     user_message: `${backlog.reimport} image page(s) can be sealed only by a fresh import (OCR and one multimodal embedding per image, paid)${backlog.ocr_required
       ? `; ${backlog.ocr_required} of them need OCR enabled (GBRAIN_EMBEDDING_IMAGE_OCR=true) and a successful fresh OCR pass` : ''}. The dry run counts them; may I run the paid sweep with a cap you choose?`,

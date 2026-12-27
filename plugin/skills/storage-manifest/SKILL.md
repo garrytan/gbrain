@@ -22,6 +22,8 @@ writes_pages: false
 when_to_use: "Use when the user asks: \"bring back\", \"restore the archived\", \"where did X go\", \"what's in B2\", \"what did we archive\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Storage manifest
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md):

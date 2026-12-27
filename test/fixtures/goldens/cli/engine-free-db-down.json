@@ -212,7 +212,7 @@
         "                                  --no-seat clears it; --seat off records none).",
         "  repo                            Create the dedicated PRIVATE GitHub repo (or adopt",
         "                                  an EMPTY private repo you created under your own",
-        "                                  account), verify the privacy bit via the API, push.",
+        "                                  account) and push. Warns once if it is public.",
         "  verify [--json]                 The whole install contract (round-trip, graph floor,",
         "                                  magic moment, scans, hooks smoke). Exit 0 or not done.",
         "  attach [--harness H]            Machine two: adopt a cloned agent workspace.",
@@ -303,7 +303,7 @@
       "stderr": [],
       "stderrFirstLine": null,
       "stdout": [
-        "gbrain backup <status|check|create|restore> [--json]",
+        "gbrain backup <status|check|create|restore|extract> [--json]",
         "",
         "  status   Configured repos and recently verified remote commits. Git alone",
         "           is not a full database backup. Uses the",
@@ -312,6 +312,9 @@
         "           Remote evidence expires after one hour; offline is not verified.",
         "  create --output ABS   Snapshot a local PGLite or Rust brain and installer-managed files.",
         "                        Pause file writers. Archive contains sensitive full DB state.",
+        "                        It also holds the files of every source folder and local attachments;",
+        "                        the command prints the size before it copies them. Leave a large folder",
+        "                        out with --skip-source ID (repeatable), all of them with --no-source-files.",
         "                        A Rust brain over the 8 GiB archive cap, and a Postgres brain",
         "                        (pg_dump), are backed up as the docs describe.",
         "  verify-store DIR      Read-only check of a copied Rust brain directory (the physical-copy",
@@ -328,6 +331,9 @@
         "                        Replays purges made after the archive from the original",
         "                        brain's .gbrain/purge-events.jsonl, or the copy named by",
         "                        --purge-mirror ABS when that root is gone.",
+        "  extract ARCHIVE --file PATH --output ABS",
+        "                        Copy one file or folder out of a backup to a new path, such as a",
+        "                        .env file that restore left out. PATH is the one restore printed.",
         "",
         "  --json   Structured verdict (includes the recovery field).",
         "",
@@ -336,7 +342,7 @@
         "`gbrain config set backup.check_interval_days <n>` (default 30, min 1;",
         "env GBRAIN_BACKUP_CHECK_DAYS wins over config)."
       ],
-      "stdoutFirstLine": "gbrain backup <status|check|create|restore> [--json]",
+      "stdoutFirstLine": "gbrain backup <status|check|create|restore|extract> [--json]",
       "url": "config"
     },
     {

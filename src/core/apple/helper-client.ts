@@ -15,7 +15,7 @@ export const IMESSAGE_THREADS_LIMIT = 200;
 const MESSAGES_PAGE = 500;
 /** Cursor pages one chat may walk in a run before the run stops partial. */
 const MAX_PAGES = 200;
-const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+export const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30_000;
 
 /** A helper response missing a field it must carry: the chat is held, never published partially. */

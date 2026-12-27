@@ -99,11 +99,12 @@ export function printManagedSyncNotes(result: SyncResult, write: (line: string) 
   const skips = result.legacySkips;
   if (skips?.contextualMode) write(`  ${skips.contextualMode} legacy file(s) skipped because they parse to the same page but have no contextual retrieval mode, which a skipped import cannot stamp; to stamp it: gbrain repair contextual-mode`);
   if (skips?.canonicalBytes) write(`  ${skips.canonicalBytes} legacy file(s) skipped because they parse to the same page but their bytes are not what gbrain reads back (for example, not valid UTF-8); re-save them as UTF-8 to publish them exactly.`);
-  // #6803 (D4): the count is this sync's imports the tail left underived, never the source's whole stale backlog.
+  // #6803 (D4): the count is this sync's imports the tail left underived, never the source's whole stale backlog, unless the
+  // sync went on with an unfinished one (#13855): then it names the source.
   const links = result.links;
   const underived = result.tail?.underived ?? 0;
   if (links && (links.created || links.removed || underived)) {
     write(`  Links: ${links.created} created, ${links.removed} removed across ${links.pages} page(s)` +
-      (underived ? `; ${underived} page(s) this sync imported still owe extraction — run 'gbrain extract --stale'.` : '.'));
+      (underived ? `; ${underived} page(s) ${result.tail?.whole_source ? 'of this source' : 'this sync imported'} still owe extraction — ${result.tail?.whole_source ? "the next sync goes on, or run" : 'run'} 'gbrain extract --stale'.` : '.'));
   }
 }

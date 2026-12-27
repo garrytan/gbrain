@@ -123,7 +123,7 @@ instead of a local DB connection:
 ```
 
 The CLI dispatch guard refuses every DB-bound command (`sync`, `embed`,
-`extract`, `migrate`, `serve --http`, `enrich`, `jobs`, `sources`, `pages`,
+`extract`, `migrate`, `serve --http`, `jobs`, `sources`, `pages`,
 `files`, `eval`, and the rest of the local-only surface — the full hint
 table is `THIN_CLIENT_REFUSE_HINTS` in `src/cli/main.ts`) on a thin-client
 install with a clear error pointing at the remote host. Bare `gbrain serve`
@@ -987,6 +987,15 @@ the host that owns the binding can change it (`writer_registration_required`
 elsewhere), and never during a pending recovery or transfer
 (`recovery_required`). The setting is not a backup: the owner still never pulls
 or rebases the checkout.
+
+No `gbrain serve` has to run for this. A command that writes pages commits and
+pushes the Git effects still queued on its host before it exits, for at most 10
+seconds, unless a running `serve`, `jobs` or `autopilot` does it. It names what
+is left on stderr, and the next command tries again. Embeddings and other work
+that calls a provider stay in the queue. `gbrain hook` commands don't wait for
+Git. `--disable`, and `sources mirror-readonly`, also stop commits and pushes that
+are already queued, and return once a push that had begun has ended, or say that
+it is still running (#13794).
 
 <a id="files-that-are-not-pages"></a>**Files that are not pages.** The owner's
 Git effect commits only the page paths it wrote (a `commit-tree` of them) and then

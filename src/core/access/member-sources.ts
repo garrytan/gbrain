@@ -201,3 +201,10 @@ export async function attestedReadScope<T extends ReadScopeOpts>(engine: Pick<Br
     ...(opts.explicitReadBinding ? { explicitReadBinding: { ...opts.explicitReadBinding, sourceIds: keep(opts.explicitReadBinding.sourceIds) } } : {}),
   };
 }
+
+/** The sources a caller with a credential, or one that speaks for somebody without one (`bound`, a stdio server's), reads: its list, or its scalar source, the floor and a pinned server's named reads when it has none. Empty for any other caller. */
+export function readSourcesOf(opts: ReadScopeOpts, bound = false): { readSources?: string[] } {
+  if (!opts.auth && !bound) return {};
+  return { readSources: opts.auth?.allowedSources?.length ? [...opts.auth.allowedSources]
+    : [opts.sourceId ?? 'default', ...(opts.localFederatedSourceIds ?? []), ...(opts.explicitReadBinding?.sourceIds ?? [])] };
+}

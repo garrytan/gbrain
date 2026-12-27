@@ -18,8 +18,9 @@
  *     etc. are tracked by the brain but not via slugs.
  */
 
-import { readdirSync, statSync, type Stats, type Dirent } from 'fs';
-import { join } from 'path';
+import { existsSync, promises, readdirSync, statSync, type Stats, type Dirent } from 'fs';
+import { join, relative, sep } from 'path';
+import { getCode } from './retry-matcher.ts';
 
 export interface DiskFileEntry {
   size: number;
@@ -80,4 +81,32 @@ export function walkBrainRepo(repoPath: string): Map<string, DiskFileEntry> {
 
   recurse(repoPath, '');
   return result;
+}
+
+/** A file's bytes, null when it is gone. Any other failure throws. */
+export const readFileIfThere = (path: string): Promise<Buffer | null> =>
+  promises.readFile(path).catch((error: unknown) => { if (getCode(error) === 'ENOENT') return null; throw error; });
+
+export const isOnThisHost = (root: string): boolean => existsSync(root);
+
+/**
+ * Every Markdown file under `root` with its bytes, for a search that must not miss one: unlike `walkBrainRepo` it
+ * enters dot-directories (all but `.git`), follows links (each folder once), takes every Markdown extension, and throws
+ * on what it cannot read.
+ */
+export async function* readEveryMarkdownFile(root: string, dir = root, seen = new Set<string>()): AsyncGenerator<{ path: string; bytes: Buffer }> {
+  const real = await promises.realpath(dir);
+  if (seen.has(real)) return;
+  seen.add(real);
+  for (const entry of await promises.readdir(dir, { withFileTypes: true })) {
+    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- `dir` starts at the operator-written page folder and `entry.name` is a name readdir returned from it; the one caller only tests the bytes for a purged fact's words
+    const file = join(dir, entry.name);
+    const at = entry.isSymbolicLink() ? await promises.stat(file).catch((error: unknown) => { if (getCode(error) === 'ENOENT') return null; throw error; }) : entry;
+    if (at?.isDirectory()) yield* readEveryMarkdownFile(root, file, seen);
+    else if (at?.isFile() && /\.(md|mdx|markdown)$/i.test(entry.name)) {
+      const bytes = await readFileIfThere(file);
+      if (bytes) yield { path: relative(root, file).split(sep).join('/'), bytes };
+    }
+  }
 }

@@ -20,7 +20,7 @@ import { formatUsdAmount } from './budget/format-usd.ts';
 import { effectiveEmbeddingRatePerMTok } from './budget/reservation-cost.ts';
 import { loadPricingOverrides, type PricingOverrides } from './budget/budget-tracker.ts';
 import type { BrainEngine } from './engine.ts';
-import { requireConsent, type Authorization } from './consent.ts';
+import { requireConsent, withoutCaps, type Authorization } from './consent.ts';
 import { opError } from './ops/contract.ts';
 import { MARKDOWN_CHUNKER_VERSION } from './chunkers/recursive.ts';
 
@@ -74,15 +74,9 @@ export async function requireReindexConsent(engine: BrainEngine, opts: {
   if (opts.target <= 0 || !(await embedWouldSpend(engine, { pricingOverrides }))) return null;
   const plan = await estimateReindexSpend(engine, opts, pricingOverrides);
   const cost = plan.est_usd === null ? 'cost unknown in advance' : `about ${formatUsdAmount(plan.est_usd)}`;
-  const quote = `${plan.pages} page(s) with ${plan.model ?? 'the configured provider'}, ${cost}, ${previewCap(opts.args, plan.est_usd)}`;
+  const quote = `${plan.pages} page(s) with ${plan.model ?? 'the configured provider'}, ${cost}, ${previewCap(opts.args)}`;
   const base = ['gbrain', 'reindex', ...opts.args.filter((a) => a !== '--yes' && a !== '--json')];
-  const plain: string[] = [];
-  for (let i = 0; i < opts.args.length; i++) {
-    const a = opts.args[i]!;
-    if (a === '--yes' || a === '--json' || a.startsWith('--max-usd=') || a.startsWith('--max-cost=')) continue;
-    if (a === '--max-usd' || a === '--max-cost') { i++; continue; }
-    plain.push(a);
-  }
+  const plain = withoutCaps(opts.args).filter(a => a !== '--yes' && a !== '--json');
   const auth = await requireConsent({
     command: 'reindex',
     effects: ['paid'],

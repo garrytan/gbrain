@@ -16,6 +16,7 @@ import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { runPhantomRedirectPass, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { preparePhantomMerge } from '../src/core/cycle/phantom-redirect-managed.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { resolveLinksFenceTargets } from '../src/core/engine-sql/links-fence-targets.ts';
 import { parseFactsFence } from '../src/core/facts-fence.ts';
 import { replaceableFile } from '../src/core/facts/file-body-guard.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
@@ -567,6 +568,42 @@ for (const backend of testBackends()) {
         expect(res.phantomsSkippedDrift).toBe(1);
         expect(claimsOf(readFileSync(canonicalAbs, 'utf-8'))).toEqual([]);
         expect(await committedKinds(engine, id, CANONICAL_SLUG)).not.toContain('managed_maintenance_phantom_merge');
+      });
+    }, 120_000);
+
+    test('classic stub: a name with an older redirect leads to the page it was merged into', async () => {
+      const f = await setupClassicSynced();
+      await engine.putPage('people/first-alice-example', { type: 'person', title: 'First Alice', compiled_truth: 'Text.', timeline: '', frontmatter: {} }, { sourceId: f.id });
+      await engine.executeRaw(
+        `INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes, created_at)
+         SELECT source_id, slug, 'people/first-alice-example', 'rename', created_at - interval '1 day' FROM pages WHERE source_id = $1 AND slug = $2`,
+        [f.id, STUB_SLUG],
+      );
+      const res = await withEnv({ GBRAIN_HOME: f.home, GBRAIN_AUDIT_DIR: f.audit }, () =>
+        runExtractFacts(engine, { sourceId: f.id, brainDir: f.brain }),
+      );
+      expect(res.phantomsRedirected).toBe(1);
+      expect((await resolveLinksFenceTargets(engine, f.id, [STUB_SLUG])).get(STUB_SLUG)?.slug).toBe(CANONICAL_SLUG);
+    }, 120_000);
+
+    test('managed stub: a name with an older redirect leads to the page it was merged into', async () => {
+      await withManagedFixture({}, async ({ id, root }) => {
+        const older = 'people/first-alice-example';
+        await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+        await engine.putPage(older, { type: 'person', title: 'First Alice', compiled_truth: 'Text.', timeline: '', frontmatter: {} }, { sourceId: id });
+        await engine.executeRaw(
+          `INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes, created_at)
+           SELECT source_id, slug, $3, 'rename', created_at - interval '1 day' FROM pages WHERE source_id = $1 AND slug = $2`,
+          [id, STUB_SLUG, older],
+        );
+        await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+        const target = async () => (await resolveLinksFenceTargets(engine, id, [STUB_SLUG])).get(STUB_SLUG)?.slug;
+        expect(await target()).toBe(STUB_SLUG);
+        const res = await runExtractFacts(engine, { sourceId: id, brainDir: root });
+        expect(res.phantomsRedirected).toBe(1);
+        expect(await target()).toBe(CANONICAL_SLUG);
+        expect(await engine.executeRaw('SELECT canonical_slug, notes FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2', [id, STUB_SLUG]))
+          .toEqual([{ canonical_slug: CANONICAL_SLUG, notes: 'rename' }]);
       });
     }, 120_000);
 

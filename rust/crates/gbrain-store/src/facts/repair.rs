@@ -556,6 +556,7 @@ impl Store {
             for f in source_rows(&*read, source)? {
                 if f.expired_at_us.is_some()
                     || f.source_markdown_slug.is_some()
+                    || f.owner_held()
                     || !PAGE_EXTRACTION_SOURCES.contains(&f.source.as_str())
                 {
                     continue;
@@ -625,6 +626,7 @@ impl Store {
             for f in source_rows(&*read, source)? {
                 if f.expired_at_us.is_some()
                     || f.source_markdown_slug.is_some()
+                    || f.owner_held()
                     || !PAGE_EXTRACTION_SOURCES.contains(&f.source.as_str())
                     || !wanted(&a.ids, &f)
                 {

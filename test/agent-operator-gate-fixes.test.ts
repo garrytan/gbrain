@@ -101,17 +101,20 @@ describe('serve status reasons and the repair-failed marker', () => {
     expect(statusReasonForError(new Error('something else'))).toBeNull();
   });
 
-  test('the marker is a sibling file; unreadable counts as set; clear removes it', () => {
+  test('the marker is in the data dir, an older one beside it; unreadable counts as set; clear removes both', () => {
     const dataDir = join(dir, 'brain.pglite');
     mkdirSync(dataDir);
     expect(readRepairFailedMarker(dataDir)).toBeNull();
     writeRepairFailedMarker(dataDir, { ts: 1, repair: 'failed-restored', backup_path: `${dataDir}.wal-repair-backup-1` });
+    expect(existsSync(join(dataDir, '.repair-failed.json'))).toBe(true);
     expect(repairFailedMarkerPath(dataDir)).toBe(`${dataDir}.repair-failed.json`);
+    expect(existsSync(repairFailedMarkerPath(dataDir))).toBe(false);
     expect(readRepairFailedMarker(dataDir)).toEqual({ ts: 1, repair: 'failed-restored', backup_path: `${dataDir}.wal-repair-backup-1` });
     writeFileSync(repairFailedMarkerPath(dataDir), '{not json');
     expect(readRepairFailedMarker(dataDir)).toEqual({ ts: 0, repair: 'unknown' });
     clearRepairFailedMarker(dataDir);
     expect(existsSync(repairFailedMarkerPath(dataDir))).toBe(false);
+    expect(existsSync(join(dataDir, '.repair-failed.json'))).toBe(false);
   });
 
   test('the refusal is the exit-3 consent payload: destructive, the consented repair, the read-only preview, hands off the files', () => {

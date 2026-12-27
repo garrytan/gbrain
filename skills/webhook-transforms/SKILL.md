@@ -27,6 +27,17 @@ hardening_docs:
 
 # Webhook Transforms
 
+## Ask before going live
+
+Work locally by default: write the transform and run it on a made-up event
+([hardening.md](hardening.md) Phase 2 does this without touching the brain).
+Then show the rendered Markdown, the exact brain and slug prefix, who can read
+it (say so if you can't tell), the allowed senders and each live step you plan.
+Wait for an explicit yes before you start a listener, register a webhook,
+connect a sender, send a test POST or write to the brain. That yes covers the
+steps you showed and the events those senders deliver later; ask again only if
+the plan changes. A request for code or a sample is not a yes.
+
 ## Contract
 
 This skill guarantees:
@@ -43,7 +54,7 @@ This skill guarantees:
    - Output: brain page content (markdown) + metadata (slug, type, citations)
    - Must sanitize: strip HTML tags, escape script content
 
-2. **Register webhook URL.** Provide the external service with the webhook endpoint.
+2. **Register webhook URL,** only after that yes. Provide the external service with the webhook endpoint.
 
 3. **On event received:**
    - Parse payload

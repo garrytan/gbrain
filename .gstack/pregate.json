@@ -162,6 +162,28 @@
     "rust/bench/.gitignore": ["rust/bench/tests/sim_kill.rs"],
     "rust/concurrency-bench/**": [],
     "rust/crates/gbrain-store/tests/fixtures/**": ["rust/crates/gbrain-store/tests/graph_parity.rs"],
+    "rust/**": ["test/retired-rust-engine-leftovers.test.ts"],
+    "src/core/rust-engine/**": ["test/retired-rust-engine-leftovers.test.ts"],
+    "src/shadow/**": ["test/retired-rust-engine-leftovers.test.ts"],
+    "src/core/engine-swap/**": ["test/retired-rust-engine-leftovers.test.ts"],
+    "scripts/rust/**": ["test/retired-rust-engine-leftovers.test.ts"],
+    "src/core/backup/rust-restore-safety.ts": ["test/retired-rust-engine-leftovers.test.ts"],
+    "src/core/backup/rust-snapshot.ts": ["test/retired-rust-engine-leftovers.test.ts"],
+    "src/core/shared-skills/rust-publication.ts": ["test/retired-rust-engine-leftovers.test.ts"],
+    "src/core/error-registry-shadow-seed.ts": ["test/retired-rust-engine-leftovers.test.ts"],
+    "scripts/build-adapter-digests.ts": ["test/retired-rust-engine-leftovers.test.ts"],
+    "scripts/build-rust-engine-status.ts": ["test/retired-rust-engine-leftovers.test.ts"],
+    "scripts/check-master-preserved.ts": ["test/retired-rust-engine-leftovers.test.ts"],
+    "scripts/master-preserved-allowlist.json": ["test/retired-rust-engine-leftovers.test.ts"],
+    "scripts/ci-dispatch-dedup.ts": ["test/retired-rust-engine-leftovers.test.ts"],
+    "scripts/ci-rust-*": ["test/retired-rust-engine-leftovers.test.ts"],
+    "scripts/dev/rust-engine-bootstrap.sh": ["test/retired-rust-engine-leftovers.test.ts"],
+    "scripts/e2e-postgres15.txt": ["test/retired-rust-engine-leftovers.test.ts"],
+    "scripts/eval-gates-pin.ts": ["test/retired-rust-engine-leftovers.test.ts"],
+    "scripts/engine-pregate*": ["test/retired-rust-engine-leftovers.test.ts"],
+    "internal/docs/designs/rust-engine/status-inputs.json": ["test/retired-rust-engine-leftovers.test.ts"],
+    "test/engine-parity/rust-arm.ts": ["test/retired-rust-engine-leftovers.test.ts"],
+    "test/rust-expected-divergence/search.tsv": ["test/retired-rust-engine-leftovers.test.ts"],
     ".github/workflows/rust-next.yml": ["test/scripts/rust-next-workflow.test.ts"],
     "rust-next/Cargo.toml": ["test/scripts/rust-next-workflow.test.ts"],
     "rust-next/stage1-integrated/**": ["test/scripts/rust-next-workflow.test.ts"]
@@ -229,6 +251,7 @@
   },
   "remote_gate": "bash scripts/pregate-remote-gate.sh",
   "serial_patterns": ["**/*.serial.test.*", "test/e2e/**/*.test.ts"],
+  "local": ["macos-validation.yml/macos-26"],
   "run_profiles": {
     "test": {
       "workflow": "test.yml",
@@ -251,16 +274,12 @@
         "full-suite",
         "native-locks / linux-x64-glibc / Bun 1.4.4",
         "native-locks / linux-arm64-glibc / Bun 1.4.4",
-        "native-locks / darwin-arm64 / Bun 1.4.4",
-        "native-locks / darwin-x64 / Bun 1.4.4",
         "native-locks / win32-x64 / Bun 1.4.4",
         "native-locks / win32-arm64 / Bun 1.4.4"
       ],
       "artifact": "full-suite-tree",
       "skippable": {
         "jobs": [
-          "native-locks / darwin-arm64 / Bun 1.4.4",
-          "native-locks / darwin-x64 / Bun 1.4.4",
           "native-locks / win32-arm64 / Bun 1.4.4"
         ],
         "gate": "macos-scope",
@@ -272,19 +291,6 @@
         "dispatch": true
       }
     },
-    "macos-validation.yml/macos-26": {
-      "workflow": "macos-validation.yml",
-      "events": ["workflow_dispatch"],
-      "jobs": ["macOS 26 validation"],
-      "artifact": "macos-26-tree",
-      "os": "macOS",
-      "skippable": {
-        "jobs": ["macOS 26 validation"],
-        "gate": "changes",
-        "scripts": [".github/workflows/macos-validation.yml", "scripts/ci-macos-scope.sh", "scripts/ci-native-scope.sh"],
-        "dispatch": true
-      }
-    },
     "rust-engine.yml/addon": {
       "workflow": "rust-engine.yml",
       "events": ["workflow_dispatch", "push"],
@@ -293,7 +299,6 @@
         "Format, clippy, unit tests, cargo-deny",
         "Build the Linux addon once",
         "Addon and Bun smoke / linux-x64-glibc",
-        "Addon and Bun smoke / darwin-arm64",
         "Shadow seed and follow with the Rust addon and PGLite",
         "Shadow seed and follow with the Rust addon and PostgreSQL",
         "Keyword search goldens match PostgreSQL 18.6",

@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { OauthClientRow } from '../src/core/engine-sql/oauth-clients.ts';
-import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../src/core/engine-capability-errors.ts';
 import { NO_SOURCES } from '../src/core/source-id.ts';
 import { OIDC_TOKEN_REJECTED_MESSAGE, OidcProviderUnavailableError } from '../src/core/oidc/errors.ts';
 import {

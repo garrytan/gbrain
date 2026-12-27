@@ -20,8 +20,8 @@ import { keylessBrainEnv } from './helpers/provider-env.ts';
 
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
 const VERBS = filterOpsForSurface(operations, 'verbs').map(o => o.name);
-/** What a verbs listing shows on a wider callable surface: the seven verbs, correct (GST-4058) and request_tools. */
-const VERBS_LISTING = [...VERBS, 'correct', 'request_tools'].sort();
+/** What a verbs listing shows on a wider callable surface: the seven verbs, get_page, correct (GST-4058) and request_tools. */
+const VERBS_LISTING = [...VERBS, 'get_page', 'correct', 'request_tools'].sort();
 let home: string;
 
 function childEnv(): Record<string, string> {

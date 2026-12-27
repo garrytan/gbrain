@@ -2,7 +2,7 @@
 //!
 //! Puts gather in memory. A flush writes them as one new file, so an edit writes its own page and nothing else. Small files are joined when
 //! enough of them have gathered, and a file is written again once a quarter of it is out of date. No file grows much past `SEGMENT_MOST`, so
-//! neither a join nor a purge costs more as the brain grows.
+//! neither a join nor a purge costs more as the store grows.
 //!
 //! A page's newest `text_lsn` decides which of its entries count. The order of the files never does.
 
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-const MAGIC: &[u8; 8] = b"GBLIST02";
+const MAGIC: &[u8; 8] = b"GBLIST04";
 const LIST: &str = "files";
 pub const SEGMENT_MOST: u64 = 16 << 20;
 /// This many files of about the same size are joined.
@@ -179,7 +179,7 @@ struct Parts {
 
 pub struct Keywords {
     dir: Dir,
-    brain: u128,
+    store: u128,
     most: u64,
     parts: RwLock<Arc<Parts>>,
     current: RwLock<Arc<Versions>>,
@@ -200,19 +200,20 @@ struct Upkeep {
 }
 
 impl Keywords {
-    /// Opens the index, or starts an empty one if its list of files is missing, unreadable, or from another brain. A damaged file is dropped.
-    pub fn open(dir: &Dir, brain: u128) -> io::Result<Self> {
-        Self::with_most(dir, brain, SEGMENT_MOST)
+    /// Opens the index, or starts an empty one if its list of files is missing, unreadable, or for another `store`. A damaged file is dropped.
+    pub fn open(dir: &Dir, store: u128) -> io::Result<Self> {
+        Self::with_most(dir, store, SEGMENT_MOST)
     }
 
-    pub fn with_most(dir: &Dir, brain: u128, most: u64) -> io::Result<Self> {
+    pub fn with_most(dir: &Dir, store: u128, most: u64) -> io::Result<Self> {
         let list = dir.file(LIST)?;
         let mut bytes = vec![0; list.size()? as usize];
         list.read_at(&mut bytes, 0)?;
-        let known = unseal(&bytes).filter(|b| b.len() >= 28 && b[..8] == MAGIC[..] && b[8..24] == brain.to_le_bytes() && b.len() == 28 + u32_at(b, 24) as usize * 8);
+        let read = unseal(&bytes).filter(|b| b.len() >= 28 && b[..8] == MAGIC[..] && b.len() == 28 + u32_at(b, 24) as usize * 8);
+        let known = read.filter(|b| b[8..24] == store.to_le_bytes());
         let ids: Vec<u64> = known.map_or(Vec::new(), |b| (28..b.len()).step_by(8).map(|at| u64_at(b, at)).collect());
         let names = dir.names()?;
-        let mut damage = known.is_none() && (!bytes.is_empty() || names.iter().any(|n| segment::id(n).is_some()));
+        let mut damage = read.is_none() && (!bytes.is_empty() || names.iter().any(|n| segment::id(n).is_some()));
         let mut segments = Vec::new();
         for id in &ids {
             match Segment::open(dir, *id) {
@@ -224,7 +225,7 @@ impl Keywords {
         let highest = names.iter().filter_map(|n| segment::id(n)).max().unwrap_or(0);
         let index = Self {
             dir: dir.clone(),
-            brain,
+            store,
             most,
             parts: RwLock::new(Arc::new(Parts { segments, buffers: vec![Arc::default()] })),
             current: RwLock::default(),
@@ -274,7 +275,7 @@ impl Keywords {
 
     fn list(&self, segments: &[Arc<Segment>]) -> io::Result<()> {
         let mut b = MAGIC.to_vec();
-        b.extend_from_slice(&self.brain.to_le_bytes());
+        b.extend_from_slice(&self.store.to_le_bytes());
         b.extend_from_slice(&(segments.len() as u32).to_le_bytes());
         segments.iter().for_each(|s| b.extend_from_slice(&s.id.to_le_bytes()));
         self.dir.sync()?;
@@ -508,7 +509,48 @@ impl Keywords {
         Ok(())
     }
 
-    /// The `count` best chunks for `query`, best first, among the pages in `within`, or among every page with `None`. Only the first
+    /// The pages in `within` that have every one of these words, each anywhere on the page.
+    pub fn with_all(&self, words: &str, within: &Pages) -> io::Result<Pages> {
+        let words = words::count(words).1;
+        let (parts, current, buffers) = {
+            let parts = self.parts.read().unwrap();
+            let held: Vec<_> = parts.buffers.iter().map(|b| b.read().unwrap()).collect();
+            (parts.clone(), self.current(), held.iter().map(|b| b.holding(&words)).collect::<Vec<_>>())
+        };
+        let mut lists: Vec<Vec<(&Table, Arc<Postings>)>> = Vec::with_capacity(words.len());
+        for (word, (hash, _)) in words.iter().enumerate() {
+            let mut list: Vec<_> = buffers.iter().map(|(table, lists)| (table, lists[word].clone())).collect();
+            for segment in &parts.segments {
+                match self.cache.get(segment, *hash) {
+                    Err(e) if unreadable(&e) => self.note(&e),
+                    read => list.push((&segment.table, read?)),
+                }
+            }
+            lists.push(list);
+        }
+        // The rarest word first, so the others have few pages left to look for.
+        lists.sort_by_cached_key(|list| list.iter().map(|(_, l)| u64::from(l.count)).sum::<u64>());
+        let mut left = within.clone();
+        for list in lists {
+            let mut on = Pages::new();
+            for (table, postings) in list {
+                postings.each(|chunk, _| {
+                    let place = table.chunks[chunk as usize].page as usize;
+                    let page = table.page[place];
+                    if left.contains(page) && current.get(page).0 == table.text_lsn[place] {
+                        on.insert(page);
+                    }
+                });
+            }
+            left = on;
+            if left.is_empty() {
+                break;
+            }
+        }
+        Ok(left)
+    }
+
+    /// The `count` best chunks for `query`, best first by BM25+ times `Hit::share`, among the pages in `within`, or among every page with `None`. Only the first
     /// `WORDS` different words of `query` count.
     pub fn search(&self, query: &str, within: Option<&Pages>, count: usize) -> io::Result<Vec<Hit>> {
         let words = words::count_first(query, WORDS).1;
@@ -572,6 +614,7 @@ impl Keywords {
             weights.push(f64::from(*times) * ((total.max(holding) - holding + 0.5) / (holding + 0.5) + 1.0).ln());
         }
 
+        let all: f64 = weights.iter().sum();
         let mut best = Best { hits: BinaryHeap::new(), count, least: f64::MIN };
         let few = within.filter(|w| w.len() * FEW < parts.segments.iter().map(|s| s.pages.len()).sum::<u64>());
         for (i, (table, lists)) in tables.iter().zip(&lists).enumerate() {
@@ -584,7 +627,9 @@ impl Keywords {
                     let mut on: Vec<_> = cursors.iter().filter(|x| x.chunk == chunk).collect();
                     on.sort_unstable_by_key(|x| x.word);
                     on.iter().for_each(|x| score += x.weight * worth(x.often[x.at], c.length, average));
-                    best.add(Hit { page: table.page[c.page as usize], text_lsn: table.text_lsn[c.page as usize], number: c.number, score });
+                    // What has all the words comes before what has some of them more often. A share is never above 1, so what `walk` skips is right.
+                    let share = on.iter().map(|x| x.weight).sum::<f64>() / all;
+                    best.add(Hit { page: table.page[c.page as usize], text_lsn: table.text_lsn[c.page as usize], number: c.number, score: score * share, share });
                 }
                 best.least
             };

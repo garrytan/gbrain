@@ -32,7 +32,7 @@ export interface LoopEvidence {
   message_id?: string;
   page_slug?: string;
   quote?: string;
-  /** Its own last element, set by `setLoopOwnerOnly`: remote readers don't get the loop. A new extraction writes the evidence anew. */
+  /** Its own last element, set by `setLoopOwnerOnly`: remote readers don't get the loop. A new extraction writes the evidence anew and keeps this element. */
   owner_only?: true;
 }
 

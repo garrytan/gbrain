@@ -44,6 +44,7 @@ import {
   DEFAULT_SOURCE_ID,
   resolveSlugForPath,
   isSyncable,
+  excludeGlobs,
   matchesAnyGlob,
   unsyncableReason,
   isPoisonedPath,
@@ -62,22 +63,24 @@ import { applyHoldsToManifest, markUndoneRenames, holdUnreadableRenames, planHol
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
+import { type BlockedFiles } from '../../core/git/fast-forward.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
+import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
 import { formatUpstreamNotice, readCheckoutUpstream, settleUpstreamAfterPull, type CheckoutUpstream } from '../../core/sync-upstream-rewrite.ts';
 import { guardAgainstOtherHostBookmark, reportRefusedPullFailure } from './other-host-guard.ts';
 
-export type PreflightOutcome = { readonly done: SyncResult } | { readonly plan: SyncPlan };
+export type PreflightOutcome = { readonly done: SyncResult; readonly connector?: true } | { readonly plan: SyncPlan };
 
 export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOpts, holds: LegacyHolds | null): Promise<PreflightOutcome> {
   const repo = await resolveSyncRepo(engine, opts);
   if ('done' in repo) return repo;
   const { company, repoPath, syncActivePack, gitContextRoot, syncScopeRoot, syncScopeRelPath, scoped, anchorPath, slugRootMode } = repo;
-  const fullSyncRoots = { gitContextRoot, syncScopeRoot, anchorPath, slugRootMode };
+  const fullSyncRoots = { gitContextRoot, syncScopeRoot, anchorPath, slugRootMode, syncActivePack };
 
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
-  const { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit, originRemotePresent } = head;
+  const { detachedHead, lastCommit, pullAttempted, pullFailed, pullBlocked, preFetchUpstream, headCommit, originRemotePresent } = head;
   const bookmarkCommits: string[] = [];
   if (!opts.full) {
     if (!opts.sourceId) {
@@ -114,11 +117,14 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     }
   }
   await persistDeferredUpstreamPull(engine, {
-    sourceId: opts.sourceId, gitContextRoot, pullAttempted, pullFailed, preFetchUpstream,
+    sourceId: opts.sourceId, gitContextRoot, pullAttempted, pullFailed, pullBlocked, preFetchUpstream,
   });
   // GBRA-218 (A2): the source's folder rules at the synced commit apply before any page of it is imported, including
   // when .gbrain/access.yml is the only changed path (the delta below skips dot paths).
-  if (!opts.dryRun) await syncAccessPolicyAt(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, headCommit, serr);
+  if (!opts.dryRun) {
+    await syncAccessPolicyAt(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, headCommit, serr);
+    await syncWithdrawalFiles(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, anchorPath, { rev: headCommit, required: true, log: serr });
+  }
 
   opts = await applyPersistedScopeConfig(engine, opts);
 
@@ -375,7 +381,7 @@ type SyncRepo = {
 };
 
 /** Repo path, active pack, connector dispatch, repo-state recovery, git root and scope. */
-async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ done: SyncResult } | SyncRepo> {
+async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ done: SyncResult; connector?: true } | SyncRepo> {
   const company = currentCompanyBrainSync(opts.sourceId);
   // v0.41.8.0 (D9 / #1342): phase breadcrumbs. The #1342 reporter saw
   // ZERO stderr output before their sync hang, which made the bug
@@ -389,7 +395,7 @@ async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ d
   const rawRepoPath = opts.repoPath || await readSyncAnchor(engine, opts.sourceId, 'repo_path');
   if (!rawRepoPath) {
     const connector = await runConnectorSync(engine, opts, false);
-    if (connector) return { done: connector };
+    if (connector) return { done: connector, connector: true };
     const hint = opts.sourceId
       ? `Source "${opts.sourceId}" has no local_path. Run: gbrain sources add ${opts.sourceId} --path <path>`
       : `No repo path specified. Use --repo or run gbrain init with --repo first.`;
@@ -428,7 +434,7 @@ async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ d
   }
 
   const connector = await runConnectorSync(engine, opts, false);
-  if (connector) return { done: connector };
+  if (connector) return { done: connector, connector: true };
 
   assertHostRemovableVolumeReadable(repoPath, { sourceId: opts.sourceId, operation: 'sync' });
   await validateSourceRepoState(engine, opts, repoPath);
@@ -666,7 +672,7 @@ async function pullAndResolveHead(
   company: ReturnType<typeof currentCompanyBrainSync>,
   repoPath: string,
   gitContextRoot: string,
-): Promise<{ done: SyncResult } | { detachedHead: boolean; lastCommit: string | null; pullAttempted: boolean; pullFailed: boolean; preFetchUpstream: CheckoutUpstream | null; headCommit: string; originRemotePresent: boolean }> {
+): Promise<{ done: SyncResult } | { detachedHead: boolean; lastCommit: string | null; pullAttempted: boolean; pullFailed: boolean; pullBlocked: BlockedFiles | null; preFetchUpstream: CheckoutUpstream | null; headCommit: string; originRemotePresent: boolean }> {
 
   serr(`[gbrain phase] sync.detect_head`);
   // Detect detached HEAD up front so the working-tree fallback fires for both
@@ -724,6 +730,7 @@ async function pullAndResolveHead(
   // fired because last_sync_at kept advancing.
   let pullAttempted = false;
   let pullFailed = false;
+  let pullBlocked: BlockedFiles | null = null;
   let preFetchUpstream: CheckoutUpstream | null = null;
   if (!opts.dryRun && !opts.noPull && !detachedHead && originRemotePresent) {
     pullAttempted = true;
@@ -735,7 +742,7 @@ async function pullAndResolveHead(
     // process cleanup pass (the hard-deadline watchdog's SIGTERM, a service
     // stop). Both stop the pull: a `git pull` still running after this
     // process exits could fast-forward the tree behind a released lock.
-    const { pullRepo, isStoppedGitPull } = await import('../../core/git-remote.ts');
+    const { GitOperationError, pullRepo, isStoppedGitPull } = await import('../../core/git-remote.ts');
     const shutdown = abortOnCleanupPass('sync-git-pull');
     if (opts.sourceId) preFetchUpstream = readCheckoutUpstream(gitContextRoot);
     try {
@@ -762,7 +769,10 @@ async function pullAndResolveHead(
         }) };
       }
       pullFailed = true;
-      if (msg.includes('non-fast-forward') || msg.includes('diverged')) {
+      pullBlocked = e instanceof GitOperationError ? e.blocked ?? null : null;
+      if (pullBlocked) {
+        serr(`Warning: ${msg}`);
+      } else if (msg.includes('non-fast-forward') || msg.includes('diverged')) {
         serr(`Warning: git pull failed (remote diverged). Syncing from local state.`);
       } else {
         serr(`Warning: git pull failed: ${msg.slice(0, 200)}`); // #1315 stderr-first
@@ -824,7 +834,7 @@ async function pullAndResolveHead(
   // covers the CLI path identically either way; the dream cycle not
   // calling it is a separate, pre-existing characteristic of the dream
   // cycle in general, not something this fix introduces or worsens).
-  return { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit, originRemotePresent };
+  return { detachedHead, lastCommit, pullAttempted, pullFailed, pullBlocked, preFetchUpstream, headCommit, originRemotePresent };
 }
 
 async function persistDeferredUpstreamPull(
@@ -834,19 +844,20 @@ async function persistDeferredUpstreamPull(
     gitContextRoot: string;
     pullAttempted: boolean;
     pullFailed: boolean;
+    pullBlocked: BlockedFiles | null;
     preFetchUpstream: CheckoutUpstream | null;
   },
 ): Promise<void> {
-  const { sourceId, gitContextRoot, pullAttempted, pullFailed, preFetchUpstream } = input;
+  const { sourceId, gitContextRoot, pullAttempted, pullFailed, pullBlocked, preFetchUpstream } = input;
   if (!pullAttempted || !sourceId) return;
   if (!pullFailed) {
     await settleUpstreamAfterPull(engine, sourceId, gitContextRoot, true);
     return;
   }
-  const upstream = await settleUpstreamAfterPull(engine, sourceId, gitContextRoot, false, preFetchUpstream);
-  if (upstream) serr(formatUpstreamNotice(upstream));
   // #6946: an owned clone's own checkout blocks it; name the files and the preview-first repair.
   const block = await urlClonePullBlock(engine, sourceId);
+  const upstream = await settleUpstreamAfterPull(engine, sourceId, gitContextRoot, false, preFetchUpstream, block && !pullBlocked?.local_only.length ? null : pullBlocked);
+  if (upstream) serr(formatUpstreamNotice(upstream));
   if (block) serr(formatUrlClonePullBlock(block, { human: (await import('../../core/interaction.ts')).isHumanStderr() }));
 }
 
@@ -883,14 +894,8 @@ async function applyPersistedScopeConfig(engine: BrainEngine, opts: SyncOpts): P
   // ever revisits them.
   try {
     const stored = await engine.getConfig('sync.exclude');
-    const storedPatterns = (stored ?? '')
-      .split(/[\n,]/)
-      .map(p => p.trim())
-      .filter(Boolean)
-      .map(p => (p.endsWith('/') ? `${p}**` : p));
-    if (storedPatterns.length > 0) {
-      opts = { ...opts, exclude: [...new Set([...(opts.exclude ?? []), ...storedPatterns])] };
-    }
+    const exclude = excludeGlobs(stored, opts.exclude);
+    if (exclude.length > 0) opts = { ...opts, exclude };
   } catch { /* config unreadable — never break a sync over the scope read */ }
 
   // #4901: the WAIVER's persisted twin, read exactly like `sync.exclude` above
@@ -1138,7 +1143,7 @@ async function computeFilteredDelta(
     lastCommit: string;
     headCommit: string;
     pin: string;
-    fullSyncRoots: { gitContextRoot: string; syncScopeRoot: string; anchorPath: string; slugRootMode: SlugRootMode };
+    fullSyncRoots: Parameters<typeof performFullSync>[1];
     importWorkingTree: boolean;
     workingTreeManifest: ConfirmedManifest;
     workingTreeBytes: BytePaths;

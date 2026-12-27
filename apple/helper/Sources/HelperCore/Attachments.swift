@@ -90,7 +90,7 @@ struct AttachmentListMeta: Encodable {
     let trust = AttachmentReader.trust
 }
 
-/// Attachment routes: one message's attachment ids, and the text of one attachment. Served on loopback only, to tokens the owner named.
+/// Attachment routes: one message's attachment ids, and the text of one attachment. Served on loopback to tokens the owner named, and on the tailnet to the one token and machine the owner named.
 public final class AttachmentReader {
     public static let listRoute = "/v1/imessage/attachments"
     public static let textRoute = "/v1/imessage/attachment-text"

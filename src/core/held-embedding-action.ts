@@ -12,7 +12,7 @@
  * per-page ledger's, through `derivedCapUsd` (x1.5, $0.25 floor, rounded up to
  * the cent). Dense text (CJK, minified code) bills more tokens than the
  * chars-per-token basis assumes; the floor and the headroom absorb that. A
- * provider whose recipe bills nothing gets the $0.01 floor and no paid/egress
+ * provider whose recipe bills nothing gets the $0.01 floor and no paid
  * consent.
  *
  * Leaf module: page-embedding-budget.ts imports it, so it never imports that.
@@ -87,7 +87,7 @@ export function heldApproveAction(target: HeldTarget, free: boolean): Action {
   return {
     argv: ['gbrain', 'embed', ...scope, '--max-usd', n],
     preview_argv: previewArgv(target.source_id),
-    consent: free ? [] : ['paid', 'egress'],
+    consent: free ? [] : ['paid'],
     actor: 'agent',
     ask_user: true,
     why: `${what} wait for embedding approval and stay keyword-only until approved (${cost}). --max-usd is both the run's cap and the per-page allowance it saves; a run stopped early keeps what it embedded, and the rest waits for the next approval.`,
@@ -126,5 +126,5 @@ export function budgetLimitedPhrase(b: BudgetLimitedCounts): string {
     ...(b.held ? [`${b.held} held: ${reasons.length === 1 ? reasons[0]![0] : reasons.map(([reason, n]) => `${reason} ${n}`).join(', ')}`] : []),
     ...(b.capped ? [`${b.capped} at their per-page cap`] : []),
   ];
-  return `${b.held + b.capped} large page(s) have chunks waiting for embedding approval (${parts.join('; ')}); those chunks are keyword-only until approved.`;
+  return `${b.held + b.capped} large page(s) have chunks waiting for embedding approval (${parts.join('; ')}); those chunks are keyword-only until approved.${b.held_reasons.paid_calls_off ? ' paid_calls_off: saved by a client the owner listed in mcp.paid_calls_off.' : ''}`;
 }

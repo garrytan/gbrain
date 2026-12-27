@@ -7,11 +7,19 @@
  * from the same code. `recall` runs its op-backed forms the same way.
  */
 import type { Notice } from '../agent-output.ts';
+import { buildGatewayConfig } from '../ai/build-gateway-config.ts';
+import { freshGatewayConfig, requireConfig, withPinnedGateway } from '../ai/gateway.ts';
+import type { AIGatewayConfig } from '../ai/types.ts';
+import { AIConfigError } from '../ai/errors.ts';
 import { takeChatFallbackHopNotices } from '../ai/fallback-hop-queue.ts';
 import { recallInteropNotices } from '../interop-notices.ts';
 import { DEFAULT_CLI_OPTIONS } from '../cli-options.ts';
 import { isThinClient, loadConfig, loadConfigWithEngine, type GBrainConfig } from '../config.ts';
-import { withRequestConfigSnapshot } from '../config-snapshot.ts';
+import { requestConfigRows, withRequestConfigSnapshot } from '../config-snapshot.ts';
+import { FILE_CONFIG_BY_ENGINE } from '../published-config.ts';
+import { readHnswIterativeScan, resolveHnswIterativeScan } from '../search/hnsw-iterative-scan.ts';
+import { readVectorHalfvecIndex, resolveVectorHalfvecIndex } from '../search/vector-halfvec-index.ts';
+import { readVectorLegacyGuard, resolveVectorLegacyGuard } from '../search/vector-legacy-guard.ts';
 import type { BrainEngine } from '../engine.ts';
 import { operationsByName } from '../operations.ts';
 import { OperationError, opOwnsSource, type Operation, type OperationContext } from '../ops/contract.ts';
@@ -24,7 +32,8 @@ import { withRequestSignal } from '../request-signal.ts';
 import { withResponseDeferral } from '../background-work.ts';
 import { recordLiveCliOpEpisodeFireAndForget } from '../episodes/live-hooks.ts';
 import { resolveLiveHookBrainId } from '../episodes/personal-default.ts';
-import { DEFAULT_READ_WALLCLOCK_MS, MAX_ROUND_TRIP_MS, serializeOperationError, warmRoundTripTimeout, type CliSocketRequest, type ResultFrame } from './protocol.ts';
+import { claudeLoginMismatch, providerEnv, routingMismatch, type CliSocketIdentity } from './identity.ts';
+import { DEFAULT_READ_WALLCLOCK_MS, MAX_ROUND_TRIP_MS, MODEL_SETTINGS_REFUSAL, refusalFor, SEARCH_SETTINGS_REFUSAL, SETTINGS_UNREADABLE, serializeOperationError, warmRoundTripTimeout, type CliSocketRequest, type ResultFrame } from './protocol.ts';
 
 /** File config merged with the DB plane, read fresh for every request (inside its config snapshot), as a cold CLI reads it at connect. */
 export async function mergedRequestConfig(engine: BrainEngine): Promise<GBrainConfig> {
@@ -40,6 +49,35 @@ export async function mergedRequestConfig(engine: BrainEngine): Promise<GBrainCo
     return fileConfig;
   }
 }
+
+/** Why the serve must not answer a request with the settings it holds, or null when they are still the brain's; `merged` is the request's config. */
+export type SettingsCheck = (engine: BrainEngine, merged: GBrainConfig, cli: CliSocketIdentity) => Promise<string | null>;
+
+/**
+ * Null while this serve runs on what a cold CLI would load now. It takes its AI gateway once, when it connects, and a few
+ * search settings at its first search, so after `gbrain config set models.expansion ...` (a database row, which no
+ * identity part carries) it would still send query text to the model it started with. A failed settings read is a
+ * refusal: the merge treats a row it could not read as unset. The search settings are taken here, last and before they are
+ * compared, so two first requests with different settings cannot both pass. Reads answer from the request's config snapshot.
+ */
+export const settingsRefusal: SettingsCheck = async (engine, merged, cli) => {
+  const rows = await requestConfigRows(engine);
+  if (!rows) return SETTINGS_UNREADABLE;
+  const env = process.env;
+  const comparable = (config: AIGatewayConfig) => JSON.stringify({ ...config, env: providerEnv().map(name => config.env[name] ?? null) });
+  try {
+    if (comparable(await freshGatewayConfig(engine, buildGatewayConfig(merged))) !== comparable(requireConfig())) return MODEL_SETTINGS_REFUSAL;
+    const account = routingMismatch(cli, env, requireConfig().env) ?? claudeLoginMismatch(cli, env, [requireConfig(), merged, rows]);
+    if (account) return refusalFor(account);
+  } catch (error) {
+    if (error instanceof AIConfigError) return MODEL_SETTINGS_REFUSAL; // the cold path reports the unusable model
+    throw error;
+  }
+  if (resolveHnswIterativeScan(engine, merged) !== readHnswIterativeScan(merged).mode
+    || resolveVectorLegacyGuard(engine, merged) !== readVectorLegacyGuard(merged).enabled
+    || resolveVectorHalfvecIndex(engine, merged) !== readVectorHalfvecIndex(merged).enabled) return SEARCH_SETTINGS_REFUSAL;
+  return null;
+};
 
 /** The CLI's OperationContext for one request: makeContext's fields, with the caller's routing. */
 export async function cliRequestContext(engine: BrainEngine, params: Record<string, unknown>, op: Pick<Operation, 'params'>,
@@ -105,7 +143,7 @@ function roundTripTimeout(request: CliSocketRequest, ms: number, cancel: AbortCo
 
 const wallclock = (request: CliSocketRequest) => Math.min(MAX_ROUND_TRIP_MS, request.cli.timeout_ms ?? DEFAULT_READ_WALLCLOCK_MS);
 
-async function runOp(engine: BrainEngine, request: Extract<CliSocketRequest, { kind: 'op' }>, capture: OutputCapture, work: Work, cancel: AbortController): Promise<ResultFrame> {
+async function runOp(engine: BrainEngine, request: Extract<CliSocketRequest, { kind: 'op' }>, capture: OutputCapture, work: Work, cancel: AbortController, check: SettingsCheck): Promise<ResultFrame> {
   const op = operationsByName[request.op];
   if (!op || op.scope !== 'read' || op.mutating) return { v: 1, kind: 'fallback', reason: 'not_a_read_op' };
   const params = request.params;
@@ -122,6 +160,8 @@ async function runOp(engine: BrainEngine, request: Extract<CliSocketRequest, { k
   try {
     // GBRA-156: the merged config and the source resolution read the request's snapshot together (one round trip).
     ctx = await withTimeout(track(work, cliRequestContext(engine, params, op, request, mergedRequestConfig(engine), sinks)), wallclockMs, stage);
+    const refusal = await withTimeout(track(work, check(engine, ctx.config, request.identity)), wallclockMs, stage);
+    if (refusal) return { v: 1, kind: 'fallback', reason: refusal };
     stage = `gbrain ${request.command}`;
     const raw = await withTimeout(track(work, op.handler(ctx, params)), wallclockMs, stage);
     // src/cli/main.ts runSharedOperation: captureRetrievalNotices after the handler, before the JSON round trip.
@@ -204,7 +244,7 @@ async function runOp(engine: BrainEngine, request: Extract<CliSocketRequest, { k
   }
 }
 
-async function runRecall(engine: BrainEngine, request: Extract<CliSocketRequest, { kind: 'recall' }>, capture: OutputCapture, work: Work, cancel: AbortController): Promise<ResultFrame> {
+async function runRecall(engine: BrainEngine, request: Extract<CliSocketRequest, { kind: 'recall' }>, capture: OutputCapture, work: Work, cancel: AbortController, check: SettingsCheck): Promise<ResultFrame> {
   const { recallVerbForCaller } = await import('../../commands/recall.ts');
   const wallclockMs = wallclock(request);
   const opStartedAt = Date.now();
@@ -225,7 +265,9 @@ async function runRecall(engine: BrainEngine, request: Extract<CliSocketRequest,
     }
   };
   try {
-    const raw = await withTimeout(track(work, recallVerbForCaller(engine, request.args, { cwd: request.routing.cwd, env: request.routing.source_env ?? undefined })), wallclockMs, `gbrain ${request.command}`);
+    const refusal = await withTimeout(track(work, mergedRequestConfig(engine).then(merged => check(engine, merged, request.identity))), wallclockMs, `gbrain ${request.command}: settings`);
+    if (refusal) return { v: 1, kind: 'fallback', reason: refusal };
+    const raw = await withTimeout(track(work, recallVerbForCaller(engine, request.args, { cwd: request.routing.cwd, env: request.routing.source_env ?? undefined, config: FILE_CONFIG_BY_ENGINE.get(engine) })), wallclockMs, `gbrain ${request.command}`);
     if (raw === null) return { v: 1, kind: 'fallback', reason: 'not_a_recall_verb' };
     const result = JSON.parse(JSON.stringify(raw, bigintToStringReplacer) ?? 'null');
     const inBandError = typeof result === 'object' && result !== null && (result as { status?: unknown }).status === 'error';
@@ -262,19 +304,36 @@ export interface ExecutedRequest {
   settled: Promise<unknown>;
 }
 
-/** `signal`: the serve aborts it when the client disconnects before the answer; the request's work is then cancelled (request-signal.ts). */
-export async function executeCliSocketRequest(engine: BrainEngine, request: CliSocketRequest, signal?: AbortSignal): Promise<ExecutedRequest> {
+async function executePinned(engine: BrainEngine, request: CliSocketRequest, signal: AbortSignal | undefined, check: SettingsCheck): Promise<ExecutedRequest> {
   const capture = new OutputCapture();
   const work: Work = [];
   const cancel = new AbortController();
   if (signal) signal.aborted ? cancel.abort(signal.reason) : signal.addEventListener('abort', () => cancel.abort(signal.reason), { once: true });
   const { value: answered, release } = await withResponseDeferral(() => withRequestSignal(cancel.signal, () => withOutputCapture(capture, () => withRequestConfigSnapshot(engine, () => request.kind === 'op'
-    ? runOp(engine, request, capture, work, cancel)
-    : runRecall(engine, request, capture, work, cancel)))));
+    ? runOp(engine, request, capture, work, cancel, check)
+    : runRecall(engine, request, capture, work, cancel, check)))));
   const settled = Promise.allSettled(work);
   if (answered.kind === 'fallback') return { frame: answered, settled };
   if (capture.overflow) return { frame: { v: 1, kind: 'fallback', reason: 'output_too_large' }, settled };
   // GBRA-156: the request's writes (background-work.ts deferUntilResponse) start once the serve has written this answer.
   setImmediate(release);
   return { frame: { ...answered, source: capture.resolvedSource ?? null }, settled };
+}
+
+/**
+ * `signal`: the serve aborts it when the client disconnects before the answer; the request's work is then cancelled (request-signal.ts).
+ * `check`: a serve passes `settingsRefusal`; when it gives a reason, nothing runs and the CLI takes its cold path.
+ * Both the check and the handler run on one pinned gateway: an MCP call that installs other models meanwhile changes the next request, not this one.
+ */
+export function executeCliSocketRequest(engine: BrainEngine, request: CliSocketRequest, signal?: AbortSignal, check: SettingsCheck = async () => null): Promise<ExecutedRequest> {
+  return withPinnedGateway(async release => {
+    try {
+      const executed = await executePinned(engine, request, signal, check);
+      void executed.settled.then(release);
+      return executed;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  });
 }

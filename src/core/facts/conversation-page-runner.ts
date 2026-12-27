@@ -1,6 +1,6 @@
 /**
  * Whole-page segment extraction loop with incremental per-segment checkpointing
- * and mid-page budget/abort flush (#12034).
+ * and mid-page flush on a budget cap or abort (#12034) or a failed model call (#11579).
  *
  * Kept separate from `conversation-page-progress.ts` (leaf types/validators) so
  * the module graph remains strictly acyclic:
@@ -14,6 +14,7 @@ import {
   mergeSaveTimeResolutionCounts,
   type SaveTimeResolutionCounts,
 } from '../entities/resolve-on-save.ts';
+import { fenceLockRow, LockStolenError, type DbLockHandle } from '../db-lock.ts';
 import { writeDerivedFacts } from '../persistence/derived-facts.ts';
 import type { SourceWindow } from '../page-body/derivations.ts';
 import {
@@ -21,6 +22,7 @@ import {
   enqueueManagedPage,
   filterPurgedStagedSegments,
   narrowStagedPrivateFacts,
+  holdConversationPage,
   notePurgedSkips,
   publishConversationFacts,
   type ConversationFactRow,
@@ -67,6 +69,10 @@ export interface WholePageRunState extends ConversationWindowRun {
   force: boolean;
   sleepMs: number;
   segmentLimit: number;
+  /** Aborts when the page lock is lost: another run may hold the page, so nothing more is saved. */
+  lease?: AbortSignal;
+  /** The run's page lock, confirmed again inside every unmanaged write. */
+  lock?: Pick<DbLockHandle, 'id' | 'acquisitionToken'>;
   disableSidecarRead?: boolean;
   cpMap: Map<string, string>;
   result: ManagedRunCounters & {
@@ -267,6 +273,18 @@ async function enqueueManagedPartialOnCut(opts: {
   });
 }
 
+/**
+ * writeDerivedFacts with the page held for the whole write and this run's page lock confirmed inside it: a page edit or
+ * access rule can't land between the checks and the rows, and a run that lost its lock can't overwrite its successor's work.
+ */
+export function writeHeldPage<T>(state: Pick<WholePageRunState, 'engine' | 'sourceId' | 'lock'>, page: Pick<Page, 'id' | 'slug'>, fn: (db: BrainEngine) => Promise<T>): Promise<T> {
+  return writeDerivedFacts(state.engine, state.sourceId, page.slug, async (db) => {
+    await holdConversationPage(db, state.sourceId, page);
+    if (state.lock && !(await fenceLockRow(db, state.lock.id, state.lock.acquisitionToken)).length) throw new LockStolenError(state.lock.id);
+    return fn(db);
+  });
+}
+
 export async function runWholePageSegmentLoop(opts: {
   state: WholePageRunState;
   snapshot: { page: Page; versionToken: string };
@@ -278,6 +296,8 @@ export async function runWholePageSegmentLoop(opts: {
   hadPriorFacts: boolean;
   entityHints: ExtractInput['entityHints'];
   checkCurrent: (db: BrainEngine) => Promise<boolean>;
+  /** Told which segment (1-based) failed before its error is thrown. */
+  onSegmentFailure?: (seg: ConversationSegment, ordinal: number) => void;
 }): Promise<WholePageLoopOutcome> {
   const { state, snapshot, segments, progressCtx, prior, managedStart, relinkCarryAll, hadPriorFacts, entityHints, checkCurrent } = opts;
   const { page } = snapshot;
@@ -315,11 +335,12 @@ export async function runWholePageSegmentLoop(opts: {
   const pageResolution = emptySaveTimeResolutionCounts();
   const declinedThisRun: DeclinedWindow[] = [];
   let periodicFlushDisabled = false;
+  let failedSection: number | null = null;
 
   const flushPartialUnmanaged = async (): Promise<{ saved: boolean; changed: boolean; stagedWiped?: boolean }> => {
     const flushedCount = pendingSegmentsCount;
     if (flushedCount === 0) return { saved: false, changed: false };
-    const txResult = await writeDerivedFacts(state.engine, state.sourceId, page.slug, async (db) => {
+    const txResult = await writeHeldPage(state, page, async (db) => {
       if (!(await checkCurrent(db))) return { saved: false as const, changed: true as const };
       if (staging) {
         const res = await flushStagedPartialUnmanaged({
@@ -394,7 +415,11 @@ export async function runWholePageSegmentLoop(opts: {
       if (state.signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
 
       const seg = segments[ordinal]!;
-      const window = await extractConversationWindowOrHalves(state, page, seg, rowNum, entityHints);
+      const window = await extractConversationWindowOrHalves(state, page, seg, rowNum, entityHints).catch((error: unknown) => {
+        failedSection = ordinal + 1;
+        opts.onSegmentFailure?.(seg, failedSection);
+        throw error;
+      });
       const win = progressCtx.windows[ordinal]!;
       const winKey = sourceWindowKey(win);
       const survivingCount = window.rows.length;
@@ -467,7 +492,8 @@ export async function runWholePageSegmentLoop(opts: {
   } catch (err) {
     const isBudget = err instanceof BudgetExhausted;
     const isCallerAbort = state.signal?.aborted === true;
-    if (!isBudget && !isCallerAbort) throw err;
+    const failed = !isBudget && !isCallerAbort && failedSection !== null ? { failed_section: failedSection } : null;
+    if (!isBudget && !isCallerAbort && (!failed || state.lease?.aborted)) throw err;
 
     let enqueuedManaged = false;
     let managedCutEntry: BudgetCutPage | null = null;
@@ -478,9 +504,10 @@ export async function runWholePageSegmentLoop(opts: {
         segments_total: segments.length,
         segments_this_run: segmentsThisRun,
         progress_saved: false,
+        ...failed,
       };
       // Register BEFORE enqueueManagedPage so an immediate batchCaps flush inside enqueueEntry -> bookPage flips progress_saved=true.
-      if (isBudget || segmentsThisRun > 0) recordBudgetCutPage(state.result, managedCutEntry);
+      if (isBudget || failed || segmentsThisRun > 0) recordBudgetCutPage(state.result, managedCutEntry);
     }
     if (pendingSegmentsCount > 0) {
       if (managedStart) {
@@ -520,12 +547,13 @@ export async function runWholePageSegmentLoop(opts: {
       segments_total: segments.length,
       segments_this_run: savedUnmanaged ? persistedSegmentsThisRun : segmentsThisRun,
       progress_saved: savedUnmanaged,
+      ...failed,
     };
-    if (!managedCutEntry && (isBudget || segmentsThisRun > 0)) {
+    if (!managedCutEntry && (isBudget || failed || segmentsThisRun > 0)) {
       recordBudgetCutPage(state.result, cutEntry);
     }
 
-    const reasonLabel = isBudget ? 'budget cap reached' : 'aborted';
+    const reasonLabel = isBudget ? 'budget cap reached' : failed ? `section ${failed.failed_section} failed` : 'aborted';
     const progressLabel = cutEntry.progress_saved
       ? 'partial progress saved for resume'
       : enqueuedManaged
@@ -661,18 +689,17 @@ export async function assembleWholePagePublication(opts: {
 
 /** Persist an unmanaged staged partial checkpoint from `assembleWholePagePublication` (e.g. `--segment-limit`). */
 export async function persistUnmanagedStagedPartial(opts: {
-  engine: BrainEngine;
-  sourceId: string;
+  state: Parameters<typeof writeHeldPage>[0];
   page: Page;
   progressCtx: WholePageProgressContext;
   segmentsLen: number;
   loop: WholePageLoopOutcome;
   assembled: AssembledWholePagePublication;
 }): Promise<boolean> {
-  const { engine, sourceId, page, progressCtx, segmentsLen, loop, assembled } = opts;
-  return writeDerivedFacts(engine, sourceId, page.slug, async (db) => {
+  const { state, page, progressCtx, segmentsLen, loop, assembled } = opts;
+  return writeHeldPage(state, page, async (db) => {
     const res = await flushStagedPartialUnmanaged({
-      db, sourceId, page, progressCtx, segmentsLen,
+      db, sourceId: state.sourceId, page, progressCtx, segmentsLen,
       completedByOrdinal: loop.completedByOrdinal,
       gateBlocked: loop.gateBlocked,
       newestEnd: loop.newestEnd,

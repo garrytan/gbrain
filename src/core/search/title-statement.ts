@@ -48,6 +48,8 @@ export interface SearchTitlesDialect {
    * reads whenever the count reaches `$3`.
    */
   rareOnly?: boolean;
+  /** Rank titles among the first this many matching pages only: the answer of a step that ran out of time. */
+  partial?: number;
 }
 
 /**
@@ -167,6 +169,13 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
         ${pageFilters}
       LIMIT $3
     ),
+    ` : dialect.partial ? `partial_candidates AS MATERIALIZED (
+      SELECT p.id FROM pages p
+      JOIN sources s ON s.id = p.source_id
+      WHERE ${matchSql}
+        ${pageFilters}
+      LIMIT ${dialect.partial}
+    ),
     ` : ''}top_pages AS (
       SELECT p.slug, p.id AS page_id, p.title, p.type, p.source_id,
         p.effective_date, p.effective_date_source, p.updated_at, p.body_storage, p.body_generation,
@@ -176,12 +185,16 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
         ? `(SELECT id FROM candidates ORDER BY id LIMIT ${wholeVectorCandidates}) c ${pageProbe}`
         : rareOnly
           ? `rare_candidates c ${pageProbe}`
+          : dialect.partial
+          ? `partial_candidates c ${pageProbe}`
           : `pages p
       JOIN sources s ON s.id = p.source_id`}
       WHERE ${capped
         ? (dialect.completeOnly ? `(SELECT count(*) FROM candidates) <= ${wholeVectorCandidates}` : 'true')
         : rareOnly
           ? '(SELECT count(*) FROM rare_candidates) < $3'
+          : dialect.partial
+          ? 'true'
           : `${matchSql}
         ${pageFilters}`}
       ORDER BY exact_title DESC, score DESC, p.id ASC

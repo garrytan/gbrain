@@ -61,7 +61,7 @@
 
 import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { importFromContent } from '../import-file.ts';
+import { rewriteStoredPage } from '../page-rewrite.ts';
 import { transcriptsDerivation } from './dream-taint.ts';
 import { derivedMaintenanceTransaction } from '../trust/taint.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -1475,8 +1475,8 @@ export async function verifyAndRepairDreamPages(
         // #5575 I2: the repaired page and its re-projected rows are written at
         // the tier of the transcripts it was synthesized from, with its edges.
         const derivation = await transcriptsDerivation(engine, ref.paths.map(path => ({ filePath: path, content: transcriptsByPath.get(path)!.content })), opts.meetingTranscriptsDir);
-        await derivedMaintenanceTransaction(engine, derivation, async tx => ({ result: await importFromContent(tx, ref.slug, md, {
-          noEmbed: true, remote: false, preserveGateMarkers: true, sourceId: ref.source_id,
+        await derivedMaintenanceTransaction(engine, derivation, async tx => ({ result: await rewriteStoredPage(tx, page, md, {
+          noEmbed: true, remote: false,
           beforeCommit: async inner => { await project(inner); await links?.apply(inner); },
         }), rows: [{ table: 'pages' as const, id: page.id, sourceId: ref.source_id }] }));
         stats.pages_repaired++;

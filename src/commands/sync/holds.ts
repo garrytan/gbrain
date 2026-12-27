@@ -577,5 +577,5 @@ export async function settleFullSyncHolds(engine: BrainEngine, holds: LegacyHold
 /** Origins of pages a held rename still owes; a full walk never deletes them. */
 export async function heldRenameOrigins(engine: BrainEngine, sourceId: string): Promise<Set<string>> {
   const listed = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
-  return new Set((listed[0]?.holds ?? []).flatMap(record => record.meta.rename_from ? [record.meta.rename_from.sourcePath] : []));
+  return new Set((listed[0]?.holds ?? []).flatMap(record => [record.meta.rename_from, record.meta.undone_from].flatMap(r => r ? [r.sourcePath] : [])));
 }

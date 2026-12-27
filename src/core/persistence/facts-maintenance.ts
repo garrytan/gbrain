@@ -13,6 +13,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { hostFix, opTransport, readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
+import { resolveEntityForSave } from '../entities/name-key.ts';
 import { offRulePage } from '../rules/admission.ts';
 import { appendContextNote, type InferredVia } from '../facts/subject-infer.ts';
 import { inferenceNote } from '../facts/subject-infer-write.ts';
@@ -25,7 +26,7 @@ import { authorizePageVisibility } from './page-visibility.ts';
 import { initializeLocalPersistence } from './page-mutations.ts';
 import { prepareFileTarget } from './page-prepare.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
-import { readRefreshHoldingSource } from '../engine-sql/persistence-admission.ts';
+import { checkoutRefreshRefusal } from './refresh-hold.ts';
 import { getWorktreeBinding, managedPersistenceEnabled, probeWorktreeWriter, type WorktreeBinding } from './ownership.ts';
 import { authorizeFactsBackstop } from './effect-facts.ts';
 import { admitWriteInTransaction, getWriteRequest, getWriteRequestById, receiptFor } from './journal.ts';
@@ -89,17 +90,6 @@ export function isPreExtractionWriterBusy(err: unknown): err is OperationError {
     && err.code === 'writer_lock_unavailable'
     && err.writeRequest === undefined
     && (err as unknown as Record<symbol, unknown>)[PRE_EXTRACTION_WRITER_BUSY] === true;
-}
-/**
- * GST-6991: the refusal a managed facts write to this source would get now because a refresh holds its checkout, or null. Asked
- * before the model call: admission refuses only afterwards, when the answer is already paid for and nothing keeps it.
- */
-export async function factsWriteRefreshRefusal(engine: BrainEngine, sourceId: string): Promise<OperationError | null> {
-  if (/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true')) return null;
-  const refresh = await readRefreshHoldingSource(engine, sourceId);
-  return refresh && opError('worktree_refreshing', `Refresh ${refresh.id} holds source ${sourceId}'s checkout (${refresh.state}); extraction has not started.`,
-    `Nothing was admitted. The extraction runs once the refresh ends; if it does not end, gbrain sources writer status ${sourceId} shows why.`,
-    { fix: ownerStatusFix(sourceId) });
 }
 export interface ManagedFactOrigin { slug: string; pageId: number; revision: string; }
 export type FrozenExtractedFact = Omit<NewFact, 'embedding' | 'valid_from' | 'valid_until' | 'expired_at'> & {
@@ -1033,7 +1023,7 @@ async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSe
       await prepareFileTarget(engine, { source_id: sourceId, worktree_id: followUp.binding?.worktree_id ?? null, slug: row.slug }, page, null, undefined, { activePack, remote });
     } catch (refusal) {
       if (!(refusal instanceof OperationError)) throw refusal;
-      const refresh = await factsWriteRefreshRefusal(engine, sourceId);
+      const refresh = await checkoutRefreshRefusal(engine, sourceId, 'extraction');
       if (refresh) throw refresh;
       const current = await engine.readPageSnapshot(row.slug, { sourceId });
       if (current?.page.id !== page.page.id || current.revision === page.revision) return null;
@@ -1106,7 +1096,7 @@ async function readmitMovedFacts(engine: BrainEngine, followUp: ManagedFactsSess
 
 export async function publishManagedFacts(engine: BrainEngine, session: ManagedFactsSession, ctx: FactsBackstopCtx,
   facts: ExtractedFact[], visibility: 'private' | 'world', pageSlug?: string,
-  options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; withdrawn?: 'skip'; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
+  options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; entityIsKey?: boolean; withdrawn?: 'skip'; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
   const embedded = facts.some(fact => fact.embedding !== null && fact.embedding !== undefined);
   if (embedded) await assertManagedFactsEmbedding(engine, session.config, session.embedding);
   const sourceId = session.authority.sourceId;
@@ -1115,13 +1105,14 @@ export async function publishManagedFacts(engine: BrainEngine, session: ManagedF
   for (const fact of facts) {
     if (ctx.abortSignal?.aborted) throw new DOMException('Fact extraction was aborted before admission.', 'AbortError');
     if (ctx.notabilityFilter === 'high-only' && fact.notability !== 'high' || ctx.notabilityFilter === 'medium-and-up' && fact.notability === 'low') continue;
-    const resolved = offRulePage(fact.entity_slug ? await resolveEntitySlugWithSource(engine, sourceId, fact.entity_slug) : null);
+    const resolved = offRulePage(!fact.entity_slug ? null : options.entityIsKey ? { slug: fact.entity_slug, source: 'fallback_slugify' as const }
+      : await resolveEntityForSave(engine, sourceId, fact.entity_slug));
     const entitySlug = resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null;
     const attributed = entitySlug ?? (options.attributeFallback && resolved ? resolved.slug : null);
     // GST-2492: on a strict source a kept fallback entity is held on its holding page (its folder's under a folder rule).
     const home = !entitySlug && attributed ? await holdingHome(engine, sourceId, attributed) : null;
     // GST-2635: one no holding page can carry (an exact page rule, an unreadable access state) refuses as remember does, before admission.
-    if (home && 'refused' in home) await refuseUnheldFact(engine, sourceId, attributed!, home.refused, ctx.remote !== false);
+    if (home && 'refused' in home) await refuseUnheldFact(engine, sourceId, attributed!, home, ctx.remote !== false);
     const slug = entitySlug ?? (home && 'slug' in home ? home.slug : 'memory/unattributed');
     await authorizeWrite(engine, session.authority, 'extract_facts', slug);
     await authorizePageVisibility(engine, session.authority, slug);

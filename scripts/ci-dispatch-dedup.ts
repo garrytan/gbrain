@@ -134,13 +134,12 @@ export const DEDUP_PROFILES: Readonly<Record<string, DedupProfile>> = {
     artifactFile: 'tree.json',
     treeProfile: 'rust-engine.yml/addon',
     allowedEvents: ['workflow_dispatch'],
-    requiredOs: ['Linux', 'macOS'],
+    requiredOs: ['Linux'],
     requiredJobs: [
       'scope',
       'Format, clippy, unit tests, cargo-deny',
       'Build the Linux addon once',
       'Addon and Bun smoke / linux-x64-glibc',
-      'Addon and Bun smoke / darwin-arm64',
       'Shadow seed and follow with the Rust addon and PGLite',
       'Shadow seed and follow with the Rust addon and PostgreSQL',
       'Keyword search goldens match PostgreSQL 18.6',
@@ -1698,6 +1697,10 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         liveHeadSha,
         knownHeadIds,
       );
+    }
+    // A release branch also runs the macOS cell (docs/ci-event-parity.md#macos-runners), which another run's receipt may not cover.
+    if (/^(refs\/heads\/)?release\//.test(opts.ref)) {
+      return await executeFreshRerun(lease1.expiresAt, 'fresh_rerun', 'changed_inputs', 'a release branch runs more jobs than other branches; fresh rerun required', liveHeadSha, knownHeadIds);
     }
 
     const prFailure = await checkTargetPrHealth(deps, profile, opts.repo, liveHeadSha, headRuns);

@@ -12,7 +12,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
-import { readLibraryAccessDigests } from '../../src/core/engine-sql/libraries.ts';
+import { readLibraryAccessDigests, readLibraryCredentialLive } from '../../src/core/engine-sql/libraries.ts';
 import { hashToken } from '../../src/core/utils.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { assessRoom, readRoomDeclaration } from '../../src/core/access/room.ts';
@@ -236,6 +236,54 @@ for (const backend of testBackends()) {
       await engine.executeRaw('UPDATE oauth_tokens SET expires_at = extract(epoch FROM now())::bigint + 3600 WHERE client_id = $1', [clientId]);
       expect(reads(await run())).toBe(true);
       expect(reads(await during(() => engine.executeRaw('UPDATE oauth_clients SET deleted_at = now() WHERE client_id = $1', [clientId]), run))).toBe(false);
+    }, 120_000);
+
+    test('nothing goes out when the member behind an OAuth client is disabled, removed or replaced while the search or reopen runs', async () => {
+      const oauth = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      const { clientId, clientSecret } = await oauth.registerClientManual('member-client', ['client_credentials'], 'read', []);
+      const bind = (member: string) => engine.executeRaw('UPDATE oauth_clients SET member_id = $2 WHERE client_id = $1', [clientId, member]);
+      await bind('alice-example');
+      await grantLibraryHost(engine, GRANT_ONLY, `client:${clientId}`);
+      const { access_token: secret } = await oauth.exchangeClientCredentials(clientId, clientSecret!, 'read');
+      const auth = await verify(secret);
+      const search = () => find(auth, GRANT_ONLY);
+      const before = await search();
+      expect(reads(before)).toBe(true);
+      const cite = () => call(auth, 'library_cite', { citation_id: citation(before) });
+      expect((await cite()).isError).toBeFalsy();
+      const member = (column: string, value: string) => () => engine.executeRaw(`UPDATE access_members SET ${column} = ${value} WHERE id = 'alice-example'`);
+      for (const [change, undo] of [
+        [member('disabled_at', 'now()'), member('disabled_at', 'NULL')],
+        [member('tombstoned_at', 'now()'), member('tombstoned_at', 'NULL')],
+        [() => bind('bob-example'), () => bind('alice-example')],
+      ] as const) {
+        expect(reads(await during(change, search))).toBe(false);
+        await undo();
+        const reopened = await during(change, cite);
+        expect(reopened.isError).toBe(true);
+        expect(reopened.all).toContain('library_citation_not_found');
+        await undo();
+        expect(reads(await search())).toBe(true);
+      }
+    }, 120_000);
+
+    test('a token or OAuth client counts as working only while the member it is bound to is enabled', async () => {
+      const oauth = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      const { clientId, clientSecret } = await oauth.registerClientManual('live-client', ['client_credentials'], 'read', []);
+      await engine.executeRaw("UPDATE oauth_clients SET member_id = 'alice-example' WHERE client_id = $1", [clientId]);
+      const { access_token: secret } = await oauth.exchangeClientCredentials(clientId, clientSecret!, 'read');
+      const id = await mint('live-secret', 'live-key', 'alice-example');
+      const live = async () => [
+        await readLibraryCredentialLive(engine, { kind: 'legacy_token', id, tokenHash: hashToken('live-secret') }),
+        await readLibraryCredentialLive(engine, { kind: 'oauth_client', id: clientId, tokenHash: hashToken(secret) }),
+      ];
+      expect(await live()).toEqual([true, true]);
+      for (const column of ['disabled_at', 'tombstoned_at']) {
+        await engine.executeRaw(`UPDATE access_members SET ${column} = now() WHERE id = 'alice-example'`);
+        expect(await live()).toEqual([false, false]);
+        await engine.executeRaw(`UPDATE access_members SET ${column} = NULL WHERE id = 'alice-example'`);
+        expect(await live()).toEqual([true, true]);
+      }
     }, 120_000);
 
     test('a caller with a grant that did not change keeps the answer', async () => {

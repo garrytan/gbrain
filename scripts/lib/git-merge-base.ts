@@ -241,12 +241,19 @@ export function resolveMergeBase(opts: {
     return { ok: true, base: tip };
   }
 
-  const headSha = gitSync(root, ['rev-parse', 'HEAD']).out.trim();
-  // Budget waiter timeout for both sequential deepen attempts (--deepen=200 and --deepen=2000) plus margin.
+  // GitHub replaces a pull request's merge commit when the base branch moves, and then no longer deepens the old one.
+  // Its parents stay fetchable, and their merge base with `ref` is the merge commit's own.
+  const isMerge = parents.length > 1;
+  const heads = isMerge ? parents : [gitSync(root, ['rev-parse', 'HEAD']).out.trim()];
+  const mergeBase = () => {
+    const own = gitSync(root, ['merge-base', ref, 'HEAD']);
+    return own.ok || !isMerge ? own : gitSync(root, ['merge-base', ref, ...parents]);
+  };
+  // Budget waiter timeout for both sequential fetches (200 and 2000 commits) plus margin.
   const lockWaitSeconds = timeoutSeconds * 2 + 10;
   const locked = withShallowFetchLock(root, lockWaitSeconds, (): MergeBaseResult => {
     // Re-check inside lock: another guard may have already deepened the clone.
-    const afterWait = gitSync(root, ['merge-base', ref, 'HEAD']);
+    const afterWait = mergeBase();
     if (afterWait.ok && afterWait.out.trim()) {
       return { ok: true, base: afterWait.out.trim() };
     }
@@ -254,10 +261,10 @@ export function resolveMergeBase(opts: {
     let deepened: FetchOutcome | null = null;
     let fetchError = '';
     for (const depth of [200, 2000]) {
-      const res = runGitFetch(root, timeoutSeconds, ['--filter=blob:none', `--deepen=${depth}`, 'origin', headSha, tip]);
+      const res = runGitFetch(root, timeoutSeconds, ['--filter=blob:none', `--${isMerge ? 'depth' : 'deepen'}=${depth}`, 'origin', tip, ...heads]);
       deepened = res.outcome;
       fetchError = res.error;
-      const recheck = gitSync(root, ['merge-base', ref, 'HEAD']);
+      const recheck = mergeBase();
       if (recheck.ok && recheck.out.trim()) {
         return { ok: true, base: recheck.out.trim() };
       }
@@ -269,7 +276,7 @@ export function resolveMergeBase(opts: {
 
   if (locked.acquired) return locked.value;
 
-  const finalCheck = gitSync(root, ['merge-base', ref, 'HEAD']);
+  const finalCheck = mergeBase();
   if (finalCheck.ok && finalCheck.out.trim()) {
     return { ok: true, base: finalCheck.out.trim() };
   }

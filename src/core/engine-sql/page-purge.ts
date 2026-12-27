@@ -4,14 +4,14 @@
  * saved versions, what a hard delete cascades and the claims its tombstones mirror.
  *
  * A page's facts are `PAGE_FACTS`: those filed on it (`source_markdown_slug` is its slug) and those extracted from it
- * and filed on none (#8859, `extractedFromPageSql`). The outcome markers of the extraction checkpoints are never claims
+ * and filed on none (#8859, `ownPageFactsSql`). The outcome markers of the extraction checkpoints are never claims
  * (`outcomeMarkerSql`). Statements keep the caller's own hand-numbered placeholders (`P`). A Rust brain answers the same
  * rows from its records (src/core/rust-engine/store-members/page-purge.ts); where a statement has no order of its own
  * (`DISTINCT`, `UNION`), the function sorts so every engine lists the same order.
  */
 import type { BrainEngine } from '../engine.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
-import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
+import { ownPageFactsSql } from '../facts/gone-page-facts.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 type RawSql = Pick<BrainEngine, 'executeRaw'>;
@@ -19,7 +19,7 @@ type RawSql = Pick<BrainEngine, 'executeRaw'>;
 /** Hand-numbered placeholders spliced next to the vetted predicate builders, so the text keeps the caller's own `$N`. */
 const P = { p1: '$1', p2: '$2', p3: '$3', p4: '$4' } as const;
 
-export const PAGE_FACTS = `(source_markdown_slug=${P.p2} OR ${extractedFromPageSql('facts', P.p2)})`;
+export const PAGE_FACTS = ownPageFactsSql('facts', P.p2);
 function pageFactsSql(): string { return PAGE_FACTS; }
 
 export interface PurgeClaimFactRow { id: number; fact: string; source: string | null }
