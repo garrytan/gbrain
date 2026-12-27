@@ -351,15 +351,17 @@ describe('what a shop says after the button', () => {
 
   test('at an address of its own, only the shop’s word for this order makes a page the order', () => {
     for (const page of ['Thank you for your order|1 paper lamp|Total $20.00', 'Thank you|CreditCard 1111|Total $20.00', 'Payment successful|Total $20.00', 'Your order is confirmed|Buy now, pay later', 'Thank you. Your order has been received.|My orders|Cart (0)|Total $20.00',
-      'Thank you for your order|The charge may take a few days to appear on your card statement', 'Vielen Dank für Ihre Bestellung!|Ihre Bestellung wird bearbeitet|Meine Bestellungen', 'Merci pour votre commande|Paiement sécurisé|Livraison et retours', '感谢您的订单|我的订单', '注文を確定しました。ありがとうございます。']) expect(isOrder(page.split('|')), page).toBe(true);
+      'Thank you for your order|The charge may take a few days to appear on your card statement', 'Vielen Dank für Ihre Bestellung!|Ihre Bestellung wird bearbeitet|Meine Bestellungen', 'Merci pour votre commande|Paiement sécurisé|Livraison et retours', '感谢您的订单|我的订单', '注文を確定しました。ありがとうございます。',
+      'Thank you for your order|Order status: Processing|Total $20.00', 'Thank you for your order|You may return your order within 30 days', 'Your order is confirmed|Refunds may take 5 days to reach your card', 'Thank you. Your order has been received.|If your payment details change, update your account']) expect(isOrder(page.split('|')), page).toBe(true);
     for (const page of ['Shopping cart|1 paper lamp|Order total|$20.00|Proceed to checkout', 'Shopping cart|Total $20.00|Thank you for shopping with us', 'Your cart|Thank you|$20.00', 'Paper lamp|$20.00|Add to cart|Buy now, pay later',
-      'Your account|Order history|Order placed|December 3, 2026|Order #1000 completed|Payment successful|Total $20.00', 'Orders|Your order has been received|$20.00', 'Order placed|December 3, 2026|$20.00', 'Meine Bestellungen|Zahlung erfolgreich|20,00 €', 'Histórico|Pagamento aprovado|R$ 20,00', 'Mes commandes|Paiement réussi|20,00 €', '注文履歴|決済が完了しました|¥2,000',
+      'Your account|Order history|Order placed|December 3, 2026|Order #1000 completed|Payment successful|Total $20.00', 'Orders|Your order has been received|$20.00', 'Order placed|December 3, 2026|$20.00', 'Meine Bestellungen|Zahlung erfolgreich|20,00 €', 'Histórico|Pagamento aprovado|R$ 20,00', 'Mes commandes|Paiement réussi|20,00 €', '注文履歴|決済が完了しました|¥2,000', 'Bestellungen|#1000|Zahlung erfolgreich|20,00 €', 'Commandes|Paiement réussi|20,00 €', 'Pedidos|Pago aprobado|20,00 €', 'Ordini|Pagamento completato|20,00 €', 'Bestellingen|Betaling geslaagd|20,00 €', 'Purchase history|Payment successful|$20.00', 'Shopping cart|$20.00|Payment processed securely by Stripe', 'Warenkorb|20,00 €|Sichere Zahlung akzeptiert',
+      ...['There was a problem with your payment.', 'Your payment was blocked.', 'Your payment timed out.', 'Payment aborted.', 'Your payment was refunded.', 'Your payment is being checked.', 'Payment method: Pay by bank transfer', 'Pay later at our store'].map(text => `Thank you for your order|${text}|Total $20.00`), 'Vielen Dank für Ihre Bestellung|Es gab ein Problem mit Ihrer Zahlung', 'Merci pour votre commande|Un problème avec votre paiement', 'Gracias por tu pedido|Hubo un problema con tu pago', 'Obrigado pelo seu pedido|Problema com o pagamento', 'Grazie per il tuo ordine|Problema con il pagamento', 'Bedankt voor je bestelling|Er is een probleem met je betaling', 'ご注文ありがとうございます|決済に問題があります', '感谢您的订单|付款出现问题', '주문해 주셔서 감사합니다|결제에 문제가 있습니다',
       'Thank you for your order|Your card was declined.', 'Thank you for your order|Your payment is pending', 'Thank you for your order. Your payment is being reviewed.', 'Vielen Dank für Ihre Bestellung. Ihre Zahlung wird geprüft.', 'Total $20.00', 'Hvala na narudžbi|Total $20.00', '']) expect(isOrder(page.split('|')), page).toBe(false);
   });
 
   test('a refusal is one, and what a form says about its fields isn’t', () => {
-    for (const text of ['Your card was declined.', 'Payment failed', 'Zahlung fehlgeschlagen', '支付失败']) expect(isRefusal(['1 paper lamp', text]), text).toBe(true);
-    for (const text of ['Your card number is incomplete.', 'Card number is required', 'If your card is declined, we will email you', 'Thank you for your order', 'Your payment is pending']) expect(isRefusal([text]), text).toBe(false);
+    for (const text of ['Your card was declined.', 'Payment failed', 'Zahlung fehlgeschlagen', '支付失败', 'Your card was declined. Error code: 05', 'Your card has expired.', 'Your card was declined (postcode mismatch)', 'Votre carte est expirée.', 'Ihre Karte wurde abgelehnt. Code: 05']) expect(isRefusal(['1 paper lamp', text]), text).toBe(true);
+    for (const text of ['Your card number is incomplete.', 'Card number is required', 'Your card’s expiration date is invalid.', 'Invalid card number, please try again', 'If your card is declined, we will email you', 'Thank you for your order', 'Your payment is pending']) expect(isRefusal([text]), text).toBe(false);
   });
 
   test('only an answer about the payment is one, and not what a form says about its fields', () => {
@@ -396,12 +398,16 @@ describe('what a shop says after the button', () => {
     expect(await said.payments.approve(said.id, said.assertion, said.sealed).done).toMatchObject({ status: 'unknown', code: 'shop_refused' });
     const late = await atTheYes({ pay: async () => ({ code: 'no_answer' }), lookAgain: async () => refused });
     expect(await late.payments.approve(late.id, late.assertion, late.sealed).done).toMatchObject({ status: 'unknown', code: 'shop_refused' });
+    let looks = 0;
+    const two = await atTheYes({ pay: async () => ({ code: 'bank' }), lookAgain: async () => { const first = looks++ === 0; await Bun.sleep(first ? 20 : 1); return first ? refused : { code: 'paid' }; } });
+    await two.payments.approve(two.id, two.assertion, two.sealed).done;
+    await Promise.all([two.payments.lookAgain(two.id), two.payments.lookAgain(two.id)]);
     let seen: { code: string } = refused;
     const bank = await atTheYes({ pay: async () => ({ code: 'bank' }), lookAgain: async () => seen });
     await bank.payments.approve(bank.id, bank.assertion, bank.sealed).done;
     expect(await bank.payments.lookAgain(bank.id)).toMatchObject({ status: 'unknown', code: 'shop_refused' });
     seen = { code: 'paid' };
-    for (const it of [said, late, bank]) {
+    for (const it of [said, late, bank, two]) {
       await it.payments.close();
       const end = await it.payments.lookAgain(it.id);
       expect(end).toMatchObject({ status: 'unknown', code: 'shop_refused' });

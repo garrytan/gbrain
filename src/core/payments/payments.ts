@@ -72,6 +72,7 @@ const text = (value: unknown, max: number): string | null => typeof value === 's
 export class CardPayments {
   private readonly open = new Map<string, { browser: PaymentBrowser; timer: ReturnType<typeof setTimeout> }>();
   private readonly opening = new Map<string, Promise<Purchase>>();
+  private readonly looking = new Map<string, Promise<Purchase>>();
   constructor(private readonly deps: { files: PaymentFiles; connect: ConnectBrowser; token: () => Promise<string | null>; log: (line: string) => void; watchMs?: number }) {}
 
   private async browserFor(id: string): Promise<PaymentBrowser> {
@@ -181,7 +182,14 @@ export class CardPayments {
   }
 
   /** Looks for the order once more after the bank or an unclear end. It only reads. Once the shop said that the payment was refused, no later page makes it paid. */
-  async lookAgain(id: string): Promise<Purchase> {
+  lookAgain(id: string): Promise<Purchase> {
+    const running = this.looking.get(id);
+    if (running) return running;
+    const run = this.search(id).finally(() => this.looking.delete(id));
+    this.looking.set(id, run);
+    return run;
+  }
+  private async search(id: string): Promise<Purchase> {
     const { files } = this.deps, purchase = this.find(id);
     if ((purchase.status !== 'bank' && purchase.status !== 'unknown') || !purchase.snapshot || purchase.code === 'shop_refused') return purchase;
     const browser = this.open.get(id)?.browser ?? await this.browserFor(id);

@@ -187,15 +187,22 @@ const ERROR = /went wrong|err(or|eur|o)|fehler|fout|エラー|[错錯][误誤]|�
 const SOMETHING_ELSE = /e-?mail|newsletter|coupon|voucher|gutschein|rabatt|discount|promo|gift|cadeau|remise|cup[óo][nm]|descuento|desconto|correo|buono|sconto|korting|クーポン|メール|[优優]惠|[邮郵]件|쿠폰|이메일|할인/;
 /** An order that is being packed, not a payment that isn't over. */
 const HANDLED = /process|bearbeit|verarbeit|en cours|en proceso|procesando|in corso|elaborazione|behandeling|verwerkt|処理|处理|處理|처리/;
-/** Someone still looks at the payment. */
-const CHECKED = /review|verif|vérif|\bheld\b|on hold|authori[sz]|investigat|prüf|revis|anali[sz]|análise|controll?|contrôl|審査|確認中|审核|審核|검토/;
-/** Every other footer has it: "Buy now, pay later". */
-const OFFER = /\bpay (later|in|with|via|by)\b/g;
+/** Something is wrong with the payment or still has to happen, and it isn't only "The charge may take a few days to appear". */
+const OPEN = compile("problem|issue|stopped|blocked|<held>|on hold|check(ed|ing)>|review|verif|authori[sz]|investigat|delayed|attempt|remaining|partial|<timed? ?out|abort|abandon|missing|<refunded>|sorry|unfortunately|<(must|still|being|requires?|required|needs|need to)>"
+  + '|prüf|gesperrt|blockiert|gestoppt|angehalten|leider|teilweise|<(muss|müssen|noch)>|erforderlich|erstattet|storniert'
+  + '|problème|vérif|contrôl|bloqué|remboursé|malheureusement|désolé|tentative|<manqu|<(doit|encore|toujours)>'
+  + '|revis|analis|anális|bloquead|detenid|reembolsad|parcial|lamentable|<intento>|<(debe|aún|todavía)>|infelizmente|tentativa|<(deve|ainda)>|<precis'
+  + '|controll|bloccat|rimborsat|parzial|purtroppo|<tentativo|<ancora>|probleem|geblokkeerd|gestopt|terugbetaald|gedeeltelijk|deels|helaas|<(moet|nog|poging)>'
+  + '|審査|確認中|問題|停止|返金され|残念|申し訳|まだ|必要|审核|審核|问题|冻结|凍結|已退款|抱歉|[遗遺]憾|尚|正在|검토|문제|차단|환불되|죄송|유감|아직|필요');
+/** Every other footer has it. */
+const OFFER = /\bbuy now,? (and )?pay later\b|\bpay in (\d+|three|four|installments|instalments)\b/g;
 const CART = compile('<(cart|basket|bag)>|warenkorb|<panier>|<carrito>|<cesta>|<carrinho>|<carrello>|winkelwagen|winkelmand|カート|购物车|購物車|장바구니');
 /** A list of earlier orders, where one of them can be paid and cost the same. */
-const EARLIER = compile('<((my|your|past|previous|recent|earlier|all) orders|order history|orders)>|(meine|ihre|deine|letzte|bisherige|alle) bestellungen|bestellverlauf|(mes|vos|anciennes) commandes|historique|(mis|tus|sus) pedidos|historial|(meus|seus) pedidos|hist[oó]rico|(miei|tuoi|suoi) ordini|storico|(mijn|je|uw|eerdere) bestellingen|bestelgeschiedenis|注文履歴|購入履歴|我的订单|我的訂單|历史订单|歷史訂單|주문 ?(내역|목록)');
+const EARLIER = compile('<((my|your|past|previous|recent|earlier|all) (orders|purchases)|(order|purchase|payment|transaction) history|orders|purchases|transactions)>|<bestellungen>|bestell(verlauf|übersicht|historie)|<commandes>|<historique|<pedidos>|<historial|<hist[oó]rico|<compras>|<ordini>|<storico|<acquisti>|<bestellingen>|bestel(geschiedenis|overzicht)|(注文|購入)(履歴|一覧)|(我的|历史|歷史|全部|所有)[订訂][单單]|[订訂][单單]列表|주문 ?(내역|목록|조회)');
 /** What a form says about what stands in its fields. */
-const FIELDS = compile('number|nummer|num[ée]ro|número|code|código|codice|<dat[ea]>|datum|fecha|cvv|cvc|expir|incomplet|invalid|ungültig|unvollständig|inválid|non valid|ongeldig|onvolledig|番号|コード|期限|[无無]效|号码|號碼|번호|유효');
+const FIELDS = compile('number|nummer|num[ée]ro|número|code|código|codice|<dat[ea]>|datum|fecha|cvv|cvc|expir(y|ation|es)|incomplet|invalid|ungültig|unvollständig|inválid|non valid|ongeldig|onvolledig|番号|コード|期限|[无無]效|号码|號碼|번호|유효');
+const DECLINED = /declined|refused|rejected|denied|abgelehnt|verweigert|zurückgewiesen|refusé|décliné|rejeté|rechazad|denegad|declinad|recusad|negad|rejeitad|rifiutat|negat[oa]|respint|geweigerd|afgewezen|afgekeurd|拒否|拒绝|拒絕|거절|거부/;
+const aboutFields = (line: string): boolean => FIELDS.test(plain(line)) && !DECLINED.test(plain(line));
 
 const plain = (text: string): string => text.normalize('NFKC').toLowerCase().replace(/[\u2018\u2019]/g, "'");
 /** A line without its numbers, so that a countdown or a cart that grew is still the same line. */
@@ -214,7 +221,7 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
   const words = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]/.test(sentence) ? Math.ceil(sentence.length / 3) : sentence.match(/[\p{L}']+/gu)?.length ?? 0;
   const pays = is.pay.test(sentence), orders = is.order.test(sentence), not = is.not.test(sentence), doubt = not || [is.doubt, is.failed, is.refused].some(sign => sign.test(sentence));
   if (is.waiting.test(sentence.replace(OFFER, ''))) return orders && !pays && HANDLED.test(sentence) ? 'handled' : 'waiting';
-  if (doubt && (pays || words === 1) || orders && is.later.test(sentence)) return pays && CHECKED.test(sentence) ? 'waiting' : 'doubtful';
+  if (doubt && (pays || words === 1) || orders && is.later.test(sentence)) return pays && OPEN.test(sentence) ? 'waiting' : 'doubtful';
   // "Order placed" and "Order #1000 completed" stand in every list of earlier orders.
   if (is.confirmed.test(sentence) && !doubt && !is.around.test(sentence)) return !/\p{Nd}|:/u.test(sentence) && (pays || words > 3) ? 'placed' : 'confirmed';
   if (is.thanks.test(sentence) && !not) return pays || orders ? 'order' : 'thanks';
@@ -227,7 +234,7 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
 /** What the lines say, each sentence for itself. */
 function sayings(lines: string[]): Set<Said> {
   const sentences = plain(lines.join('\n')).split(/\n|\u3002|[.!;](?=\s|$)|(?<=\?)/).map(sentence => sentence.trim()).filter(Boolean)
-    .flatMap(sentence => { const [, of, value] = STATUS.exec(sentence) ?? []; return value && !SOMETHING_ELSE.test(of!) ? [sentence, value] : [sentence]; });
+    .flatMap(sentence => { const [, of, value] = STATUS.exec(sentence) ?? []; return value && !SOMETHING_ELSE.test(of!) && !(HANDLED.test(value) && KNOWN.some(is => is.order.test(of!) && !is.pay.test(of!))) ? [sentence, value] : [sentence]; });
   return new Set(sentences.flatMap((sentence): Said[] => {
     const each = KNOWN.map(is => judge(sentence, is));
     // Two languages can share a word for the payment, and then only one of them understands the rest.
@@ -244,7 +251,7 @@ export function verdict(lines: string[]): Verdict | null {
   const said = sayings(lines), has = (...kinds: Said[]): boolean => kinds.some(kind => said.has(kind));
   if (has('refused') || has('broken') && !has('order', 'placed', 'confirmed', 'thanks')) return 'refused';
   if (has('waiting', 'handled', 'doubtful', 'unclear', 'broken')) return 'waiting';
-  return has('order', 'placed', 'confirmed') ? 'thanks' : has('thanks') ? has('vague') ? 'waiting' : 'thanks' : null;
+  return has('placed', 'confirmed') ? 'thanks' : has('order', 'thanks') ? has('vague') ? 'waiting' : 'thanks' : null;
 }
 /**
  * Whether the lines of a page at another address than the checkout's are the shop's word for this order. The cart, an
@@ -254,13 +261,13 @@ export function verdict(lines: string[]): Verdict | null {
 export function isOrder(lines: string[]): boolean {
   const said = sayings(lines), has = (...kinds: Said[]): boolean => kinds.some(kind => said.has(kind)), names = (what: RegExp): boolean => lines.some(line => what.test(plain(line)));
   if (has('refused', 'waiting')) return false;
-  if (has('order') || has('placed') && (has('thanks') || !names(EARLIER))) return true;
+  if (has('order') || has('placed') && (has('thanks') || !names(CART) && !names(EARLIER))) return true;
   return has('thanks') && !has('handled', 'doubtful', 'unclear', 'vague', 'broken') && !names(CART) && !names(EARLIER);
 }
 /** Whether one of the lines says that the payment was refused, and not only that something in a field is wrong. */
-export const isRefusal = (lines: string[]): boolean => lines.some(line => sayings([line]).has('refused') && !FIELDS.test(plain(line)));
+export const isRefusal = (lines: string[]): boolean => lines.some(line => sayings([line]).has('refused') && !aboutFields(line));
 /** Whether a line answers the payment, and isn't only about what stands in the card fields. */
-export const isAnswer = (line: string): boolean => { const kind = verdict([line]); return kind === 'thanks' || kind === 'refused' && !FIELDS.test(plain(line)); };
+export const isAnswer = (line: string): boolean => { const kind = verdict([line]); return kind === 'thanks' || kind === 'refused' && !aboutFields(line); };
 
 /**
  * The part of these lines that matters most, for the owner to read. Null when there is nothing, or when more than four
