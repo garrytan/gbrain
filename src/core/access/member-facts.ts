@@ -158,6 +158,9 @@ export function memberPageFrontmatter(member: string, capturedAt: Date): string 
   return ['---', 'type: note', `title: Memory of ${member}`, `captured_at: ${capturedAt.toISOString()}`, 'readable_by:', `  - member:${member}`, '---', ''].join('\n');
 }
 
+/** Fact `f`'s origin reads to the member whose own page is `t`: every page it came from that is still there, and none that went while the member could not read it. */
+export const factOriginReadsToMemberSql = (f: string, t: string): string => `(${factOriginAllowedOnTargetSql(f, t)} AND NOT ${cameFromClosedPageSql(f)})`;
+
 /**
  * The private facts the current caller may read: those on its own member page, while the caller may read that live
  * page itself (its readers, folder rules and privacy, as get_page judges it). FALSE outside a member caller record. `alias` is a code-provided facts alias; the
@@ -170,7 +173,7 @@ export function memberFactAdmitSql(alias: string): string {
     SELECT 1 FROM pages member_page WHERE member_page.source_id = ${alias}.source_id AND member_page.slug = ${alias}.source_markdown_slug
       AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY['member:${member}']::text[]
       AND ${privatePagesFilterForCaller('member_page')}
-      AND ${factOriginAllowedOnTargetSql(alias, 'member_page')} AND NOT ${cameFromClosedPageSql(alias)}))`;
+      AND ${factOriginReadsToMemberSql(alias, 'member_page')}))`;
 }
 
 /**

@@ -36,7 +36,7 @@ import { materializedPage } from './segmented-apply.ts';
 import { prepareFileTarget, snapshotLedger, unreadPageFile } from './page-prepare.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { withTrustKeep } from './context.ts';
-import { callerMember, factOriginAllowedOnTargetSql, factWithdrawalSubjectSql, withdrawalReachedFactSql, heldEntityRuledSql, MEMBER_PAGE_PREFIX, memberEntityAllowedSql, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
+import { callerMember, factOriginReadsToMemberSql, factWithdrawalSubjectSql, withdrawalReachedFactSql, heldEntityRuledSql, MEMBER_PAGE_PREFIX, memberEntityAllowedSql, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
 import { validQualifiedRuleId } from '../access/folder-rules.ts';
 import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql } from '../facts/provenance-slug-sql.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
@@ -180,7 +180,7 @@ export async function readForgetTarget(engine: BrainEngine, id: number, sourceId
     WHERE id=$1 AND source_id=$2 AND ${ownPage ? `visibility='private' AND source_markdown_slug=$3 AND ${projectionEligibleSql('facts', 'facts', undefined)} AND EXISTS (SELECT 1 FROM pages member_page
       WHERE member_page.source_id=facts.source_id AND member_page.slug=$3 AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY[$4::text]
         AND ${privatePagesFilterForCaller('member_page')}
-        AND ${factOriginAllowedOnTargetSql('facts', 'member_page')})`
+        AND ${factOriginReadsToMemberSql('facts', 'member_page')})`
     : `($3::boolean=false OR visibility='world')${requireEligible ? ` AND ${projectionEligibleSql('facts', 'facts', undefined, { allowSoftDeleted: true })}` : ''}${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${remoteEntityFloorSql('facts', true)}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
   ownPage ? [id, sourceId, ownPage, `member:${ownPage.slice(MEMBER_PAGE_PREFIX.length)}`] : [id, sourceId, remote]);
   if (ownPage) {

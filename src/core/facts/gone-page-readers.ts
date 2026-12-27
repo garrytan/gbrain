@@ -10,7 +10,7 @@ import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 import { withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { isRenamedKeySql, NAME_KEY_PAGE_DIRS, nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { opError } from '../ops/contract.ts';
-import { derivationPrivateSql, derivedPageSql, originAllowedSql, pageReadsToReadersOfSql, privacyPartSql } from '../search/private-visibility.ts';
+import { derivationPrivateSql, derivedPageSql, namesReadersSql, originAllowedSql, pageReadsToReadersOfSql, privacyPartSql } from '../search/private-visibility.ts';
 import { closedInputKeySql } from './private-fact-pages.ts';
 import { factProvenanceSlugSql } from './provenance-slug-sql.ts';
 import { unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
@@ -23,7 +23,7 @@ export function purgedSlug(slug: string, pageId: number): string {
 /** The tables that say who may read a page and which facts it judges. */
 const PAGE_READER_TABLES = [
   'pages', 'sources', 'facts', 'links', 'derivation_inputs', 'needs_rederive', 'slug_aliases', 'slug_rename_history',
-  'access_rules', 'access_pending_coverage', 'access_policy_state',
+  'access_rules', 'access_pending_coverage', 'access_policy_state', 'access_group_members',
 ] as const;
 /** Every table whose hidden rows would make a guard below pass, or drop an edge it should have kept: the owner-only lineage also walks takes and timeline entries. */
 export const GUARD_TABLES = [...PAGE_READER_TABLES, 'takes', 'timeline_entries'] as const;
@@ -134,15 +134,15 @@ const memberReadsPageSql = (p: string, t: string, ownerOnly: string) => {
   const member = `substr(${t}.slug, ${MEMBER_PAGE_PREFIX.length + 1})`;
   const named = (readers: string) => `(${readers} && ARRAY['member:' || ${member}] OR EXISTS (SELECT 1 FROM access_group_members gm WHERE gm.member_id = ${member} AND 'group:' || gm.group_id = ANY(${readers})))`;
   return `(${privacyPartSql(p)} AND ${originAllowedSql(p)} AND NOT (gbrain_access_pending_covers(${p}.source_id, ${p}.slug)${ownerOnly})
-    AND (${p}.page_readers IS NOT NULL OR ${p}.folder_rule_ids IS NOT NULL) AND (${p}.page_readers IS NULL OR ${named(`${p}.page_readers`)})
+    AND (${p}.page_readers IS NOT NULL OR ${p}.folder_rule_ids IS NOT NULL) AND (CASE WHEN ${p}.page_readers IS NULL THEN NOT ${namesReadersSql(p)} ELSE ${named(`${p}.page_readers`)} END)
     AND NOT EXISTS (SELECT 1 FROM unnest(${p}.folder_rule_ids) AS covering(id) WHERE NOT EXISTS (SELECT 1 FROM access_rules rule WHERE rule.source_id || ':' || rule.rule_id = covering.id AND ${named('rule.readable_by')})))`;
 };
 /**
- * The keys above, with one more for a fact on a member's own page that came from a page this member cannot read: a private
+ * The keys above, with one more for a fact on a member's own page that came from a page this member cannot read, or from one in another source, where the member may have no access: a private
  * fact there is the member's to read, and once the page is gone only this record says it is not (`cameFromClosedPageSql`).
  */
 const readerKeysSql = (ownerOnly: string, key = 'j.page::text') => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p JOIN pages t ON t.source_id = f.source_id AND t.slug = f.source_markdown_slug
-        WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND NOT ${pageReadsToReadersOfSql('p', 't', false)} AND NOT ${memberReadsPageSql('p', 't', ownerOnly)}`;
+        WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND (p.source_id <> t.source_id OR NOT (${pageReadsToReadersOfSql('p', 't', false)} OR ${memberReadsPageSql('p', 't', ownerOnly)}))`;
 
 /** What `narrowJudgedFacts` reads besides the pages and facts themselves. */
 const NARROWING_TABLES = ['needs_rederive', 'fact_withdrawals', 'fact_purges'] as const;
