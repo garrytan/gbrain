@@ -211,9 +211,10 @@ the planner rotates spare capacity above the 3-iteration floor by day.
 
 If the floor needs more than 12 shards, the planner queues up to 96 shards
 in at most 8 waves (`max-parallel: 12`): 3,456 shard-minutes without
-increasing concurrency. The 1,176 listed arms took 74 shards at the floor on
-2026-12-27; when the list outgrows the cap, the slowest files need speeding
-up or the cap goes up with this same arithmetic. Listed files take that floor
+increasing concurrency. The listed arms take 74 shards at the 3-iteration
+floor without cached weights (about 60 with the nightly's); when the list
+outgrows the cap, the slowest files need speeding up or the cap goes up with
+this same arithmetic. Listed files take that floor
 before helper importers, so a widely imported helper never pushes a listed
 arm out. If any files do not fit, the job fails with "race hunt over budget"
 and lists the unrun files. A red

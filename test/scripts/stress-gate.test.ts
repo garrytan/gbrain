@@ -303,9 +303,9 @@ describe('race hunt plan', () => {
   test('27,500 ms partial pg-arms fallback keeps all 1,250 listed arms grouped with or without optional E2E importers', () => {
     const { root, names } = fastArmsDir(1250);
     const listed = names;
-    const extras60 = Array.from({ length: 1000 }, (_, i) => `test/e2e/aa-importer-${String(i).padStart(4, '0')}.test.ts`);
+    const extras1000 = Array.from({ length: 1000 }, (_, i) => `test/e2e/aa-importer-${String(i).padStart(4, '0')}.test.ts`);
     mkdirSync(join(root, 'test/e2e'), { recursive: true });
-    for (const f of extras60) writeFileSync(join(root, f), "test('e2e', () => {});\n");
+    for (const f of extras1000) writeFileSync(join(root, f), "test('e2e', () => {});\n");
     const w: Weights = {
       unit: new Map(), serialSeconds: new Map(),
       e2e: new Map([['test/e2e/seed.test.ts', 27_500]]),
@@ -321,7 +321,7 @@ describe('race hunt plan', () => {
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
     expect(listedOnly.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
 
-    const with12Extras = planRaceHunt(root, { day: 0, extra: extras60.slice(0, 12) }, w);
+    const with12Extras = planRaceHunt(root, { day: 0, extra: extras1000.slice(0, 12) }, w);
     expect(with12Extras.unrun).toEqual([]);
     expect(with12Extras.files.length).toBe(1262);
     expect(with12Extras.shards.length).toBe(55);
@@ -329,15 +329,15 @@ describe('race hunt plan', () => {
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
     expect(with12Extras.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
 
-    const with60Extras = planRaceHunt(root, { day: 0, extra: extras60 }, w);
-    expect(with60Extras.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);
-    expect(with60Extras.unrun.length).toBeGreaterThan(0);
-    expect(with60Extras.unrun.every(f => extras60.includes(f))).toBe(true);
-    const scheduled = new Set(with60Extras.files.map(f => f.file));
+    const with1000Extras = planRaceHunt(root, { day: 0, extra: extras1000 }, w);
+    expect(with1000Extras.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);
+    expect(with1000Extras.unrun.length).toBeGreaterThan(0);
+    expect(with1000Extras.unrun.every(f => extras1000.includes(f))).toBe(true);
+    const scheduled = new Set(with1000Extras.files.map(f => f.file));
     for (const f of listed) expect(scheduled.has(f)).toBe(true);
-    expect(with60Extras.shards.flatMap(s => s.items).every(it => it.count === RACE_MIN_ITERATIONS)).toBe(true);
+    expect(with1000Extras.shards.flatMap(s => s.items).every(it => it.count === RACE_MIN_ITERATIONS)).toBe(true);
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
-    expect(with60Extras.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
+    expect(with1000Extras.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
   });
 
   test('all weight caches empty stays explicitly over budget without dropping files silently', () => {

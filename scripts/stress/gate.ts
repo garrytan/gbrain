@@ -52,7 +52,7 @@ export const RACE_SHARD_BUDGET_MS = 36 * 60_000;
 export const RACE_BASE_SHARDS = 6;
 export const RACE_MAX_SHARDS = 12;
 export const RACE_MIN_ITERATIONS = 3;
-/** Only the 3-iteration floor may exceed RACE_MAX_SHARDS: 96 × 36 minutes (3,456 shard-minutes, 8 waves) fits the whole listed floor, 1,176 arms in 74 shards on 2026-12-27, with room to grow. */
+/** Only the 3-iteration floor may exceed RACE_MAX_SHARDS: 96 × 36 minutes (3,456 shard-minutes, 8 waves) holds the whole listed floor — 1,538 arms, 74 shards without cached weights on 2026-12-27. */
 export const RACE_FLOOR_MAX_SHARDS = 96;
 export const EXEMPTION_LABELS = ['master-red', 'flake', 'nightly-red'];
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
