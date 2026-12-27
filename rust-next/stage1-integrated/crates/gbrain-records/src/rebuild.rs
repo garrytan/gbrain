@@ -323,8 +323,13 @@ impl Rebuild {
             }
         }
         // The old file of a page that went to another source is gone from Git, unless the save that takes it away waits. One that is there is another page.
-        let all = self.waiting.values().filter(|w| w.held.is_none());
-        let takes: BTreeSet<_> = all.map(|w| w.saving.after.clone()).collect();
+        let mut takes = BTreeSet::new();
+        for w in self.waiting.values().filter(|w| w.held.is_none()) {
+            let v = self.store.snapshot()?;
+            if !v.unchecked().was_answered(&w.saving.save.id)? {
+                takes.insert(w.saving.after.clone());
+            }
+        }
         for w in self.waiting.values_mut() {
             if w.saving.moved_from.is_some() && !takes.contains(&w.saving.save.id) {
                 Arc::make_mut(&mut w.saving).moved_from = None;

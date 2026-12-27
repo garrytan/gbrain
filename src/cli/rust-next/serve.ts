@@ -16,7 +16,8 @@ import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport,
 import { VERSION } from '../../version.ts';
 import { hold, rustNextConfig } from './client.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
-import { commandTools, isCommand, runRustNextCommand, type Key } from './save.ts';
+import { keepEmbedded, lacksEmbeddings } from './embed.ts';
+import { commandTools, isCommand, isRead, runRustNextCommand, type Key } from './save.ts';
 import { armsOf, noticesOf, refuseSourcePin, runRustNextQuery, type Caller } from './query.ts';
 
 const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. A block that starts with [gbrain degraded: means that results may be missing: say so instead of saying there is nothing. It takes the words as they are: pass types and dates as arguments, and search again with other words, or a name you found, if the first results don\'t answer. The list_coverage notice says how many pages have those types and dates. Save what the user asks you to remember, and say in which source it is.';
@@ -44,6 +45,8 @@ const FOR_OTHERS = ['on_behalf_of', 'room', 'guest'];
 const FOR_OTHERS_HEADERS = ['x-gbrain-on-behalf-of', 'x-gbrain-room', 'x-gbrain-guest', 'x-qm-actor', 'x-qm-audience'];
 
 let running = 0;
+/** Tells whoever embeds that there may be something to do. */
+let unembedded = () => {};
 
 function server(config: GBrainConfig, caller: Caller, key: Key, header?: string): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
@@ -56,9 +59,11 @@ function server(config: GBrainConfig, caller: Caller, key: Key, header?: string)
       if (others) throw rustNextRefusal(`a request that names other people or a room (${others})`);
       if (params.name !== TOOL.name) {
         const answer = await runRustNextCommand(config, caller, { program: mcp.getClientVersion()?.name, ...key }, params.name, params.arguments ?? {});
+        if (!isRead(params.name)) unembedded();
         return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
       }
       const answer = await runRustNextQuery(config, caller, params.arguments ?? {});
+      if (lacksEmbeddings(answer.meta)) unembedded();
       return { content: [JSON.stringify(answer.rows), ...noticesOf(answer)].map(text => ({ type: 'text' as const, text })), _meta: { retrieval: answer.meta } };
     } catch (e) {
       if (!(e instanceof OperationError)) process.stderr.write(`[gbrain serve] ${params.name} failed: ${(e as Error).message}\n`);
@@ -134,7 +139,10 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   const { configureGateway } = await import('../../core/ai/gateway.ts');
   configureGateway((await import('../../core/ai/build-gateway-config.ts')).buildGatewayConfig(config));
   const engine = rustNextConfig(config);
-  const release = await hold(engine);
+  const letGo = await hold(engine);
+  const embedding = keepEmbedded(config);
+  unembedded = embedding.wake;
+  const release = () => { embedding.close(); letGo(); };
 
   if (values.has('--http')) {
     if (values.has('--stdio-member')) throw opError('invalid_params', '--stdio-member is for stdio.', 'Over HTTP the token names the member: see http_tokens in config.json.');

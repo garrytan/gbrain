@@ -81,6 +81,10 @@ pub(crate) struct Params {
     pub edits: Option<Vec<Edit>>,
     pub section: Option<Section>,
     pub purge: bool,
+    /// The other source that a page goes to.
+    pub to: Option<String>,
+    pub open: bool,
+    pub preview: bool,
     pub include_content: bool,
     pub include_deleted: bool,
     pub lines: Option<Lines>,
@@ -110,7 +114,7 @@ pub(crate) struct Lines {
 
 type Run = fn(&Ask) -> Result<Value>;
 /// Each command with the parameters it takes.
-const COMMANDS: [(&str, &[&str], Run); 10] = [
+const COMMANDS: [(&str, &[&str], Run); 11] = [
     (
         "get_page",
         &[
@@ -166,6 +170,20 @@ const COMMANDS: [(&str, &[&str], Run); 10] = [
         "restore_page",
         &["slug", "source_id", "request_id", "reason"],
         |a| a.restore_page(),
+    ),
+    (
+        "move_page",
+        &[
+            "slug",
+            "source_id",
+            "to",
+            "open",
+            "preview",
+            "expected_revision",
+            "request_id",
+            "reason",
+        ],
+        |a| a.move_page(),
     ),
     (
         "remember",
@@ -378,7 +396,7 @@ impl Ask<'_> {
         !self.who.caller.local && self.who.caller.member.is_none()
     }
     /// He writes to the source of his key and to those that are his. A key never opens a source that its member may not read.
-    fn may_write(&self, access: &Access, source: &str) -> Result<()> {
+    pub fn may_write(&self, access: &Access, source: &str) -> Result<()> {
         let rights = self.rights_in(access)?;
         if self.who.read_only {
             return refuse(
@@ -692,7 +710,7 @@ impl Ask<'_> {
             email,
         }
     }
-    fn finished(&self, number: &str, asked: &str, plan: &Plan) -> Result<Save> {
+    pub fn finished(&self, number: &str, asked: &str, plan: &Plan) -> Result<Save> {
         let why = self.p.reason.as_deref().map_or("", str::trim);
         if why.chars().count() > REASON_MOST {
             return refuse(
