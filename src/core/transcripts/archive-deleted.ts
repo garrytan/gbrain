@@ -3,51 +3,76 @@
  * day's ledger row, so it outlasts the purge of the deleted page; the ledger holds no text of the chat.
  */
 import type { BrainEngine } from '../engine.ts';
-import { archiveLedgerKey, ledgerSlugs, readArchiveLedger, writeArchiveLedger, type ArchiveLedgerEntry } from './archive-pending.ts';
+import { ledgerSlugs, pendingSnapshot, readArchiveLedger, writeArchiveLedger, type ArchiveLedgerEntry } from './archive-pending.ts';
 
-type PageState = 'live' | 'other' | 'deleted' | 'purged';
+type PageState = 'live' | 'other' | 'moved' | 'deleted' | 'purged';
+type PageStates = Map<string, { state: PageState; at?: number }>;
 
-/** `other`: a live page under the day's name that the archive did not write. A name with no page and no purge record is absent. */
-async function pageStates(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<Map<string, PageState>> {
+/**
+ * `other`: a live page under the day's name that the archive did not write. `moved`: the archive wrote the page under a
+ * new name and removed this one itself. `at`: when a deleted page was deleted. A purge record counts before any page
+ * that has the name since. A name with no page and no purge record is absent.
+ */
+async function pageStates(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<PageStates> {
   if (!slugs.length) return new Map();
-  const rows = await engine.executeRaw<{ slug: string; state: PageState }>(
-    `SELECT slug, 'purged' AS state FROM page_purges WHERE source_id = $1 AND slug = ANY($2::text[])
-     UNION ALL
-     SELECT slug, CASE WHEN deleted_at IS NOT NULL THEN 'deleted' WHEN frontmatter->'transcript_archive' IS NULL THEN 'other' ELSE 'live' END
-     FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])`, [sourceId, slugs]);
-  const states = new Map<string, PageState>();
-  for (const { slug, state } of rows) if (state !== 'purged' || !states.has(slug)) states.set(slug, state);
+  const rows = await engine.executeRaw<{ slug: string; state: PageState; at: string | Date | null }>(
+    `SELECT p.slug, p.deleted_at AS at, CASE WHEN p.deleted_at IS NULL THEN CASE WHEN p.frontmatter->'transcript_archive' IS NULL THEN 'other' ELSE 'live' END
+       WHEN EXISTS (SELECT 1 FROM pages now WHERE now.source_id = $1 AND now.deleted_at IS NULL AND now.frontmatter->>'id' = p.frontmatter->>'id' AND now.frontmatter->'transcript_archive' IS NOT NULL) THEN 'moved' ELSE 'deleted' END AS state
+     FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[])`, [sourceId, slugs]);
+  const states: PageStates = new Map(rows.map(({ slug, state, at }) => [slug, { state, ...(at ? { at: new Date(at).getTime() } : {}) }]));
+  for (const { slug } of await engine.executeRaw<{ slug: string }>('SELECT slug FROM page_purges WHERE source_id = $1 AND slug = ANY($2::text[])', [sourceId, slugs])) states.set(slug, { state: 'purged' });
   return states;
 }
 
-const dayPages = (row: ArchiveLedgerEntry) => ledgerSlugs(row, []).filter(slug => !row.pending?.stale_slugs?.includes(slug));
+/** The pages the day has, without those the archive itself removed or is still to remove. */
+const savedPages = (row: ArchiveLedgerEntry) => (row.hash ? ledgerSlugs(row, []) : []).filter(slug => !row.pending?.stale_slugs?.includes(slug) && !row.replaced?.includes(slug));
+/** The pages of a write that is not confirmed: some of them can be there already. */
+const pendingPages = (row: ArchiveLedgerEntry) => ledgerSlugs(pendingSnapshot(row) ?? undefined, []);
+const dayPages = (row: ArchiveLedgerEntry) => [...new Set([...savedPages(row), ...pendingPages(row)])];
 
-function deletedAs(row: ArchiveLedgerEntry, states: Map<string, PageState>): ArchiveLedgerEntry['deleted'] {
-  const pages = dayPages(row).map(slug => states.get(slug));
-  if (pages.includes('purged')) return 'purged';
-  if (pages.includes('deleted')) return 'deleted';
-  return row.deleted === 'deleted' && !pages.includes('live') ? 'deleted' : undefined;
+function deletedAs(row: ArchiveLedgerEntry, states: PageStates): ArchiveLedgerEntry['deleted'] {
+  const pages = dayPages(row);
+  const is = (slug: string, ...any: PageState[]) => any.includes(states.get(slug)?.state as PageState);
+  if (pages.some(slug => is(slug, 'purged'))) return 'purged';
+  if (savedPages(row).some(slug => is(slug, 'deleted'))) return 'deleted';
+  // A page only the waiting write names can have been deleted long before it, by the archive or before the day was allowed again.
+  if (pendingPages(row).some(slug => is(slug, 'deleted') && states.get(slug)!.at! > Date.parse(row.updated_at ?? ''))) return 'deleted';
+  return row.deleted === 'deleted' && pages.some(slug => !is(slug, 'live', 'moved')) ? 'deleted' : undefined;
 }
 
-/**
- * Brings the marks in line with the pages before a run writes anything. A restored page loses its mark; a day whose
- * purge was taken back (`gbrain pages unpurge`) loses its row, so it is archived like a new day.
- */
+/** A day that is to be written again: without `hash` it is not taken as saved, and what it holds keeps its messages' times and names its other pages. */
+function writtenAgain(row: ArchiveLedgerEntry): ArchiveLedgerEntry {
+  const { source_id, harness, conversation_key_hash, day } = row;
+  const { slug, parts, messages, ids, times } = row.hash ? row : pendingSnapshot(row) ?? row;
+  return { source_id, harness, conversation_key_hash, day, slug, parts, messages, ids, times };
+}
+
+/** Brings the marks in line with the pages before a run writes anything. A restored page loses its mark; a day whose purge was taken back (`gbrain pages unpurge`) is written again. */
 export async function markDeletedDays(engine: BrainEngine, sourceId: string, ledger: Map<string, ArchiveLedgerEntry>, run: { dryRun: boolean; touched: Set<string>; saveTouched: () => Promise<void> }): Promise<void> {
-  const rows = [...ledger].filter(([, row]) => row.slug && row.hash);
-  const states = await pageStates(engine, sourceId, rows.flatMap(([, row]) => dayPages(row)));
+  const rows = [...ledger].filter(([, row]) => row.hash || row.pending);
+  const states = await pageStates(engine, sourceId, rows.flatMap(([, row]) => [...dayPages(row), ...(row.replaced ?? [])]));
   for (const [key, row] of rows) {
     const deleted = deletedAs(row, states);
-    if (deleted === row.deleted) continue;
-    const unpurged = row.deleted === 'purged' && !deleted && !dayPages(row).some(slug => states.has(slug));
-    const { deleted: _, ...rest } = row;
-    const next: ArchiveLedgerEntry = deleted ? { ...rest, deleted } : rest;
-    if (unpurged) ledger.delete(key); else ledger.set(key, next);
+    const replaced = row.replaced?.filter(slug => states.get(slug)?.state !== 'live');
+    if (deleted === row.deleted && replaced?.length === row.replaced?.length) continue;
+    const { deleted: _, replaced: __, ...rest } = row;
+    const unpurged = row.deleted === 'purged' && !deleted && dayPages(row).some(slug => states.get(slug)?.state !== 'live');
+    const next: ArchiveLedgerEntry = unpurged ? writtenAgain(row) : { ...rest, ...(replaced?.length ? { replaced } : {}), ...(deleted ? { deleted } : {}) };
+    ledger.set(key, next);
     if (run.dryRun) continue;
-    if (!unpurged && !run.touched.has(row.day)) { run.touched.add(row.day); await run.saveTouched(); }
-    if (unpurged) await engine.unsetConfig(archiveLedgerKey(row));
-    else await writeArchiveLedger(engine, next);
+    if (deleted !== row.deleted && !run.touched.has(row.day)) { run.touched.add(row.day); await run.saveTouched(); }
+    await writeArchiveLedger(engine, next);
   }
+}
+
+/** Right before a day is written: its row with the mark when the user deleted its page while the run was reading. */
+export async function deletedMeanwhile(engine: BrainEngine, row: ArchiveLedgerEntry | undefined): Promise<ArchiveLedgerEntry | null> {
+  if (!row?.hash && !row?.pending) return null;
+  const deleted = deletedAs(row, await pageStates(engine, row.source_id, dayPages(row)));
+  if (!deleted) return null;
+  const marked: ArchiveLedgerEntry = { ...row, deleted };
+  await writeArchiveLedger(engine, marked);
+  return marked;
 }
 
 export function deletedDaysNote(days: ReadonlyArray<{ status: string }>): string[] {
@@ -60,12 +85,12 @@ export type AllowedDay = { slug: string; harness: string; day: string; source_id
 /** Lets the archive save a deleted day again. A purged page keeps its own way back, `gbrain pages unpurge` (`purged` names it). Null when no deleted day has this page. */
 export async function allowDeletedDay(engine: BrainEngine, sourceId: string, slug: string): Promise<AllowedDay | null> {
   for (const row of await readArchiveLedger(engine, sourceId)) {
-    if (!ledgerSlugs(row, []).includes(slug)) continue;
+    if (!dayPages(row).includes(slug)) continue;
     const states = await pageStates(engine, sourceId, dayPages(row));
     if (!deletedAs(row, states)) continue;
-    const purged = dayPages(row).find(page => states.get(page) === 'purged');
-    if (!purged) await engine.unsetConfig(archiveLedgerKey(row));
-    return { slug: row.slug!, harness: row.harness, day: row.day, source_id: sourceId, ...(purged ? { purged } : {}) };
+    const purged = dayPages(row).find(page => states.get(page)?.state === 'purged');
+    if (!purged) await writeArchiveLedger(engine, writtenAgain(row));
+    return { slug, harness: row.harness, day: row.day, source_id: sourceId, ...(purged ? { purged } : {}) };
   }
   return null;
 }

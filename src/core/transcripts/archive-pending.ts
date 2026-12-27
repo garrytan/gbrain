@@ -58,6 +58,8 @@ export interface ArchiveLedgerEntry {
   updated_at?: string;
   /** The user deleted or purged the day's page, so the archive leaves the day out (archive-deleted.ts). */
   deleted?: 'deleted' | 'purged';
+  /** Pages of the day that the archive set out to remove itself, noted before it does, so they never count as deleted by the user. */
+  replaced?: string[];
 }
 
 export function archiveLedgerKey(row: Pick<ArchiveLedgerEntry, 'source_id' | 'harness' | 'conversation_key_hash' | 'day'>): string {
@@ -286,6 +288,7 @@ export function applyFlushedBatchOutcomes(
     if (w.ledger && w.persistedLedger) {
       ledger.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.persistedLedger);
     }
+    if (w.outcome.status === 'deleted') touched.add(w.outcome.day);
     if ((w.outcome.status !== 'written' && w.outcome.status !== 'accepted') || !w.ledger) continue;
     ledger.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.persistedLedger ?? w.ledger);
     touched.add(w.outcome.day);

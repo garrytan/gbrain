@@ -16,6 +16,7 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { allowDeletedDay } from '../src/core/transcripts/archive-deleted.ts';
+import { readArchiveLedger, writeArchiveLedger } from '../src/core/transcripts/archive-pending.ts';
 import { runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { ARCHIVE_TIMEZONE_KEY, archiveStatus, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -158,6 +159,108 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await op('put_page', { slug, content: '---\ntype: note\ntitle: Garden\n---\n\nPlant the beans in May.\n' });
     expect(status(await archive('2026-11-10T13', [...morning, noon]))).toBe('deleted');
     expect((await archivedPages(engine)).find(p => p.slug === slug)!.body).toContain('Plant the beans');
+  }, 120_000);
+
+  test('a page the archive itself replaced under a new name does not count as deleted', async () => {
+    const group = (at: string, turns: Turn[]) => local(() => runTranscriptArchive(engine, { mode: 'run', now: new Date(`${at}:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }),
+      readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns, { chatType: 'group', verified: true })])] }));
+    const slug = await save();
+    const [old] = (await ledgerRows(engine)).filter(row => row.key.includes('.ledger.'));
+    expect(await group('2026-11-10T10', morning)).toMatchObject({ errors: [], written: 1 });
+    const moved = (await pages()).map(p => p.slug);
+    expect(moved).not.toEqual([slug]);
+    await engine.setConfig(old!.key, old!.value);
+    expect(await group('2026-11-10T13', [...morning, noon])).toMatchObject({ errors: [], written: 1 });
+    expect((await pages()).map(p => p.slug)).toEqual(moved);
+    expect((await pages())[0]!.body).toContain('that is all for today');
+  }, 120_000);
+
+  const row = async (day = '2026-11-10') => (await readArchiveLedger(engine, 'conversations')).find(r => r.day === day)!;
+  const long = (n: number): Turn[] => Array.from({ length: n }, (_, i): Turn => [i % 2 ? 'assistant' : 'user', new Date(Date.UTC(2026, 10, 10, 8, i)).toISOString(), `Part ${i}. ${`word${i} `.repeat(500)}`.trim()]);
+  const purgeAll = () => local(() => purgeDeletedPagesCoordinated(engine, 0));
+
+  test('a long day of which the user deleted one page stays as it is, also once that page is purged', async () => {
+    await engine.setConfig('pages.max_bytes', '32768');
+    expect(await archive('2026-11-10T09', long(20))).toMatchObject({ errors: [], written: 1 });
+    const all = (await pages()).map(p => p.slug);
+    expect(all.length).toBeGreaterThan(1);
+    await remove(all[0]!, false);
+    expect(status(await archive('2026-11-10T10', long(20)))).toBe('deleted');
+    await purgeAll();
+    expect(status(await archive('2026-11-10T13', [...long(20), noon]))).toBe('deleted');
+    expect((await pages()).map(p => p.slug)).toEqual(all.slice(1));
+    expect(await local(() => allowDeletedDay(engine, 'conversations', all[0]!))).toMatchObject({ slug: all[0]! });
+    const rest = long(20).slice(0, 2);
+    expect(status(await archive('2026-11-10T14', [...rest, noon]))).toBe('written');
+    const text = (await pages()).map(p => p.body).join();
+    for (const words of ['Part 0.', 'Part 19.', 'that is all for today']) expect(text).toContain(words);
+    await engine.unsetConfig('pages.max_bytes');
+  }, 180_000);
+
+  test('a page the archive removed itself does not count, whatever became of the write that replaced it', async () => {
+    const slug = await save();
+    const before = await row();
+    await remove(slug, false);
+    await writeArchiveLedger(engine, { ...before, replaced: [slug] });
+    expect(status(await archive('2026-11-10T13', [...morning, noon]))).toBe('written');
+    expect((await row()).replaced).toBeUndefined();
+    await remove(slug, false);
+    expect(status(await archive('2026-11-10T14', [...morning, noon]))).toBe('deleted');
+  }, 120_000);
+
+  test('a page the archive was to remove but left counts again', async () => {
+    const slug = await save();
+    await writeArchiveLedger(engine, { ...await row(), replaced: [slug] });
+    await archive('2026-11-10T10', morning);
+    expect((await row()).replaced).toBeUndefined();
+    await remove(slug, false);
+    expect(status(await archive('2026-11-10T13', [...morning, noon]))).toBe('deleted');
+  }, 120_000);
+
+  test('another page under the name of a purged day is left as it is', async () => {
+    const slug = await save();
+    await remove(slug, true);
+    await op('put_page', { slug, content: '---\ntype: note\ntitle: Garden\n---\n\nPlant the beans in May.\n' });
+    expect(status(await archive('2026-11-10T13', [...morning, noon]))).toBe('deleted');
+    expect((await archivedPages(engine)).find(p => p.slug === slug)!.body).toContain('Plant the beans');
+  }, 120_000);
+
+  test.each([['deleted', false], ['purged', true]] as const)('a day %s while the run is reading the chats is not saved again', async (_, purge) => {
+    const slug = await save();
+    const run = await local(() => runTranscriptArchive(engine, { mode: 'run', now: new Date('2026-11-10T13:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+      readers: [{ harness: 'claude-code', name: 'claude-code', list: async () => { await remove(slug, purge); return [conversation('claude-code', KEY, [...morning, noon])]; } }] }));
+    expect(run).toMatchObject({ errors: [], written: 0 });
+    expect(status(run)).toBe('deleted');
+    expect(await pages()).toEqual([]);
+    expect((await row()).deleted).toBe(purge ? 'purged' : 'deleted');
+  }, 120_000);
+
+  test('a page that was saved although the rest of its write failed stays deleted too', async () => {
+    const slug = await save();
+    const { hash, complete, slug: _, parts, messages, ids, ...key } = await row();
+    await writeArchiveLedger(engine, { ...key, pending: { requests: [], hash: hash!, complete: complete!, slug, parts, messages, ids, partial_commit: true, incomplete: true } });
+    await remove(slug, false);
+    expect(status(await archive('2026-11-10T13', [...morning, noon]))).toBe('deleted');
+    expect(await archiveStatus(engine, { readers: [] })).toMatchObject({ deleted: [{ day: '2026-11-10', slug }] });
+    await purgeAll();
+    expect(status(await archive('2026-11-10T14', [...morning, noon]))).toBe('deleted');
+    expect(await local(() => allowDeletedDay(engine, 'conversations', slug))).toMatchObject({ slug });
+    expect(status(await archive('2026-11-10T15', [...morning, noon]))).toBe('written');
+  }, 120_000);
+
+  test('a day allowed again keeps the times its messages were saved with', async () => {
+    const slug = await save();
+    const times = morning.map(turn => turn[1]);
+    await writeArchiveLedger(engine, { ...await row(), times });
+    await remove(slug, false);
+    await archive('2026-11-10T10', morning);
+    const { ids } = await row();
+    await local(() => allowDeletedDay(engine, 'conversations', slug));
+    const after = await row();
+    expect(after).toMatchObject({ ids, times });
+    expect(after.hash).toBeUndefined();
+    expect(status(await archive('2026-11-10T13', morning, { backfill: true }))).toBe('written');
+    expect((await pages()).map(p => p.slug)).toEqual([slug]);
   }, 120_000);
 
   test('a dry run marks nothing, and status lists a deleted day apart from the archived ones', async () => {

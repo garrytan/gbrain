@@ -56,7 +56,7 @@ import {
   ledgerSlugs, persistSettledLedger, readArchiveLedger, releaseSlugsForPending, resolvePendingDay, writeArchiveLedger as writeLedger,
   type ArchiveHeld, type ArchiveLedgerEntry, type ResolvedPendingDay,
 } from './archive-pending.ts';
-import { deletedDaysNote, markDeletedDays } from './archive-deleted.ts';
+import { deletedMeanwhile, deletedDaysNote, markDeletedDays } from './archive-deleted.ts';
 import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
@@ -869,7 +869,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     let flushErr: unknown;
     let hasFlushErr = false;
     try {
-      await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, batch);
+      await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared, ledger }, batch);
     } catch (err) { flushErr = err; hasFlushErr = true; }
     applyFlushedBatchOutcomes(batch, ledger, touched, embedSlugs, embedLive);
     if (!dryRun && touched.size) {
@@ -1084,7 +1084,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     await flushBatch();
     if (touched.size) {
       indexWrites = buildDayIndexWrites(touched, ledger, tz.timezone, owners, indexHeld);
-      await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, indexWrites);
+      await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared, ledger }, indexWrites);
     }
   }
   if (!dryRun && touched.size) await engine.setConfig(pendingKey, storeIndexDays(indexWrites.filter(w => w.outcome.status !== 'written' && w.outcome.status !== 'accepted' && w.outcome.status !== 'unchanged').map(w => w.outcome.day), indexHeld));
@@ -1253,7 +1253,7 @@ async function assertAudienceUnchanged(engine: BrainEngine, sourceId: string, wa
     'Rerun gbrain transcripts archive run.');
 }
 
-async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { sourceId: string; writeMode: ArchiveRunResult['write_mode']; root: string | null; context?: OperationContext; shared?: boolean }, writes: DayWrite[]): Promise<void> {
+async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { sourceId: string; writeMode: ArchiveRunResult['write_mode']; root: string | null; context?: OperationContext; shared?: boolean; ledger: ReadonlyMap<string, ArchiveLedgerEntry> }, writes: DayWrite[]): Promise<void> {
   const { sourceId, writeMode } = target;
   const recheck = opts.recheckAudienceEachDay && !opts.dryRun ? () => assertAudienceUnchanged(engine, sourceId, target.shared === true) : null;
   const provenance = (harness: string) => ({ source_kind: 'transcript:' + harness, source_uri: 'archive:' + harness, ingested_via: INGESTED_VIA });
@@ -1268,10 +1268,27 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   };
   const onDisk = (slug: string) => { const file = join(target.root!, slug + '.md'); return existsSync(file) ? readFileSync(file, 'utf8') : null; };
   const keepSettings = (w: DayWrite) => keepPartSettings(engine, sourceId, w.parts, w.staleSlugs, writeMode === 'repo' ? onDisk : undefined);
+  /** False when the user deleted the day's page since the run began. Otherwise the pages this write removes are noted first. */
+  const mayWrite = async (w: DayWrite) => {
+    if (!w.ledger) return true;
+    const row = target.ledger.get(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day);
+    const marked = await deletedMeanwhile(engine, row);
+    if (marked) { w.outcome.status = 'deleted'; w.persistedLedger = marked; return false; }
+    if (row?.hash && w.staleSlugs.length) {
+      const replaced = [...new Set([...(row.replaced ?? []), ...w.staleSlugs])];
+      await writeLedger(engine, { ...row, replaced });
+      if (w.priorLedger) w.priorLedger = { ...w.priorLedger, replaced };
+    }
+    return true;
+  };
   let runError: unknown;
   let hasRunError = false;
   if (writeMode === 'repo') {
     if (recheck) await recheck();
+    const all = writes;
+    writes = [];
+    for (const w of all) if (await mayWrite(w)) writes.push(w);
+    if (!writes.length) return;
     for (const w of writes) if (w.hold === 'backfill') await applyHold(w);
     const root = target.root!;
     const paths: string[] = [];
@@ -1320,6 +1337,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         const pendingStale = new Set(w.staleSlugs);
         let committedPart = false;
         try {
+          if (!await mayWrite(w)) continue;
           await keepSettings(w);
           // A page can be embedded as soon as it is published, and this run can stop before it holds it: hold its new text first.
           if (w.hold === 'backfill') await applyHold(w);
@@ -1417,7 +1435,7 @@ export async function archiveStatus(engine: BrainEngine, opts: { sourceId?: stri
     archived_days: new Set(archivedEntries.map(e => e.day)).size,
     archived_entries: archivedEntries.length,
     held: entries.filter(e => e.held).map(e => ({ harness: e.harness, day: e.day, code: e.held!.code })),
-    deleted: entries.filter(e => e.deleted).map(e => ({ harness: e.harness, day: e.day, slug: e.slug! })),
+    deleted: entries.filter(e => e.deleted).map(e => ({ harness: e.harness, day: e.day, slug: (e.slug ?? e.pending?.slug)! })),
     legacy_days: (await legacyCovered(engine, await configuredSource(engine, opts.sourceId))).size, errors: [],
   };
   const reads = await readArchiveReads(engine, sourceId);
