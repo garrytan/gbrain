@@ -159,7 +159,7 @@ async function recordBlocked(engine: BrainEngine, id: number, code: string): Pro
      WHERE id = $1 AND (lease_token IS NULL OR lease_expires_at < now())`, [id, code]);
 }
 
-interface PublishedAnswer { answer: string | null; published_at: Date | string | null; cited: number[] | string | null }
+interface PublishedAnswer { id: string | number; answer: string | null; published_at: Date | string | null; cited: number[] | string | null }
 
 /**
  * Answer sentences already published in this source, with when they were
@@ -202,7 +202,7 @@ async function anchoredSlugs(engine: BrainEngine, pin: PinRow): Promise<string[]
 /**
  * Pages first (scope-anchored newest, then hybrid retrieval with keyword fallback), then facts, timeline and takes
  * anchored to them. `conflicts` is the newer evidence that disagrees with the current answer: its page, passage or fact
- * is always among the items, marked as newer.
+ * is always among the items, marked as newer. What that answer rests on in a page it cites is read again.
  */
 export async function retrieveEvidence(engine: BrainEngine, pin: PinRow, conflicts: readonly ConflictCitation[] = []): Promise<EvidenceItem[]> {
   const slugs = new Set<string>(await anchoredSlugs(engine, pin));
@@ -224,11 +224,13 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow, conflic
        (frontmatter ? '${PINNED_QUESTION_MARKER}') AS marker, ${PAGE_SHELL_HASH_SQL('pages')} AS shell
      FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND body_storage = 'inline'
        AND ${quarantineFilterFragment('pages')}`, [pin.source_id, [...slugs]]);
-  const laundered = launderingIndex(await engine.executeRaw<PublishedAnswer>(
-    `SELECT q.answer, q.last_refresh_at AS published_at,
+  const published = await engine.executeRaw<PublishedAnswer>(
+    `SELECT q.id, q.answer, q.last_refresh_at AS published_at,
        COALESCE(array_agg(e.page_id) FILTER (WHERE e.page_id IS NOT NULL), ARRAY[]::integer[]) AS cited
      FROM pinned_questions q LEFT JOIN question_evidence e ON e.question_id = q.id AND e.answer_revision = q.answer_revision
-     WHERE q.source_id = $1 AND q.answer IS NOT NULL GROUP BY q.id, q.answer, q.last_refresh_at`, [pin.source_id]));
+     WHERE q.source_id = $1 AND q.answer IS NOT NULL GROUP BY q.id, q.answer, q.last_refresh_at`, [pin.source_id]);
+  const laundered = launderingIndex(published);
+  const cited = new Set(published.filter(r => Number(r.id) === Number(pin.id)).flatMap(r => (Array.isArray(r.cited) ? r.cited : [])).map(Number));
   const order = [...slugs];
   const pages = candidates
     .filter(p => p.type !== 'question' && p.type !== 'synthesis' && !p.marker)
@@ -250,6 +252,7 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow, conflic
   const push = (item: Omit<EvidenceItem, 'ref'>) => items.push({ ...item, ref: `E${items.length + 1}` });
   for (const p of pages) {
     const excerpts = excerptPage(pageParagraphs(p.compiled_truth ?? ''), { question: pin.question, limit: PAGE_EXCERPT_CHARS, must: p.must, hits: hits.get(p.slug) ?? [],
+      answer: cited.has(p.id) ? pin.answer.map(s => s.text) : [],
       ...(p.copied.length ? { repeats: (text: string) => p.copied.some(s => normalizeQuestion(text).toLowerCase().includes(s.text)) } : {}) });
     for (const { paragraph: para, text, disagrees } of excerpts) {
       if (p.conflictOnly && !disagrees) continue;
