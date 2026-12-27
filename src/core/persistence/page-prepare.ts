@@ -1256,6 +1256,11 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     }
     content = serializePageToMarkdown(page, tags);
   }
+  let secretsKept: SecretsRedacted | null = null;
+  if (snapshot && typeof content === 'string' && holdsPlaceholder(content)) {
+    ({ text: content, kept: secretsKept } = await keepStoredSecrets(engine, row, snapshot, content, row.operation === 'put_page' || row.operation === 'capture' ? undefined : serializePageToMarkdown(snapshot.page, snapshot.tags)));
+  }
+  const secretsKeptOutcome = secretsKept ? { secrets_kept: secretsKept } : {};
   if (row.authority.remote && row.operation !== 'remember' && !row.operation.startsWith('takes_') && typeof content==='string') {
     const parsed=parseMarkdown(content,row.slug,{ activePack });
     assertRetirementStampUnchanged(row.slug, parsed.frontmatter, snapshot?.page.frontmatter);
@@ -1263,11 +1268,6 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     if (compiled_truth!==parsed.compiled_truth || timeline!==(parsed.timeline??'')) content=serializePageToMarkdown({
       ...(snapshot?.page??{id:0,source_id:row.source_id,created_at:new Date(),updated_at:new Date()}),...parsed,compiled_truth,timeline,type:parsed.typeExplicit || !snapshot ? parsed.type : snapshot.page.type},parsed.tags);
   }
-  let secretsKept: SecretsRedacted | null = null;
-  if (snapshot && typeof content === 'string' && holdsPlaceholder(content)) {
-    ({ text: content, kept: secretsKept } = await keepStoredSecrets(engine, row, serializePageToMarkdown(snapshot.page, snapshot.tags), content));
-  }
-  const secretsKeptOutcome = secretsKept ? { secrets_kept: secretsKept } : {};
   content = remoteCoreMarkingKept(row, snapshot, content, activePack);
   const projected = !skipsGuestNote('publication_projections', guest.write) && !(options.unprojected || row.operation === 'remember' || row.operation.startsWith('takes_') || (row.operation === 'extract_facts' && p.kind === 'managed_facts_entity'));
   const writer = replacesTombstone || ((((row.operation === 'put_page' || row.operation === 'edit_page') && p.kind !== 'managed_maintenance_page') || row.operation === 'capture')

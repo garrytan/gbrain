@@ -22,6 +22,8 @@ import { durableGitRepo } from './helpers/git-publication.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const fence = (side: string) => `-----${side} RSA ${'PRIVATE'} KEY-----`;
@@ -261,6 +263,10 @@ describe.each(testBackends())('%s: secrets a read shows as placeholders', backen
       await unchanged(slug, () => streamed(doc(body.replace(PROD, TOKEN))));
       expect(await streamed(doc(body.replace('Rotate in March.', 'Rotate in May.')))).toEqual({ ok: true, text: '' });
       expect(await streamed(doc(body.replace(PROD, 'gone')))).toEqual({ ok: true, text: '' });
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || $1::text::jsonb WHERE slug = $2`, [JSON.stringify({ hook: `ghp_${sha('hook').slice(0, 36)}`, sample: '<REDACTED:private_key_pem>' }), slug]);
+      const front = (hook: string) => doc(body).replace('type: note', `type: note\nhook: '${hook}'\nsample: '${TOKEN}'`);
+      await unchanged(slug, () => streamed(front(API_TOKEN)));
+      expect(await streamed(front(`ghp_${sha('hook').slice(0, 36)}`))).toEqual({ ok: true, text: '' });
     }
   }, 180_000);
 
@@ -272,6 +278,64 @@ describe.each(testBackends())('%s: secrets a read shows as placeholders', backen
     expect(content.split(API).length).toBe(3);
     await succeed('put_page', { slug, content: content.replaceAll(API, API_TOKEN).replace('Body.', 'New body.'), expected_revision: String(json.revision), wait_ms: 25_000 });
     expect(String((await succeed('get_page', { slug, include_content: true })).json.content)).toBe(content.replace('Body.', 'New body.'));
+  }, 60_000);
+
+  test('a secret this writer cannot read is never put into the page, and an answer does not tell it is there', async () => {
+    const hidden = `ghp_${sha('hidden').slice(0, 36)}`;
+    const other = `sk-ant-api03-${sha('other')}${sha('other-2').slice(0, 29)}AA`;
+    const facts = (secret: string) => `${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Key ${secret} | fact | 1.0 | private | medium | 2026-01-01 |  | test |  |\n${FACTS_FENCE_END}`;
+    const takes = (secret: string) => `${TAKES_FENCE_BEGIN}\n| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|\n| 1 | Key ${secret} | take | people/bob-example | 0.8 | 2026-01-01 | test |\n${TAKES_FENCE_END}`;
+    const said = (out: { ok: boolean; text: string }) => ({ ok: out.ok, message: out.ok ? '' : String((JSON.parse(out.text) as { message: string }).message).replace(/notes\/\S+-example/g, 'the page') });
+    for (const shape of ['small', 'over 1 MiB, stored inline', 'over 1 MiB, stored in segments'] as const) {
+      for (const [kind, fenceOf] of [['facts', facts], ['takes', takes]] as const) {
+        const [one, two] = [await seed(shape, `Open.\n\n${fenceOf(hidden)}`), await seed(shape, `Open.\n\n${fenceOf(other)}`)];
+        const probes: Array<(slug: string) => Promise<{ ok: boolean; text: string }>> = [
+          async slug => call('edit_page', { slug, edits: [{ old_text: 'Intro.', new_text: `Intro.\n\nProbe: ${API_TOKEN}` }], expected_revision: await revision(slug), wait_ms: 25_000 }),
+          slug => call('append_page', { slug, text: `\nProbe: ${API_TOKEN}\n`, wait_ms: 25_000 }),
+          ...(shape === 'small' ? [async (slug: string) => {
+            const { json } = await succeed('get_page', { slug, include_content: true });
+            expect(String(json.content)).not.toContain(slug === one ? hidden : other);
+            return call('put_page', { slug, content: `${json.content}\nProbe: ${API_TOKEN}\n`, expected_revision: String(json.revision), wait_ms: 25_000 });
+          }] : []),
+        ];
+        for (const [i, probe] of probes.entries()) {
+          const [a, b] = [await probe(one), await probe(two)];
+          expect({ shape, kind, i, a: said(a) }).toEqual({ shape, kind, i, a: said(b) });
+          const now = await stored(one);
+          expect({ shape, kind, i, copies: now.split(hidden).length - 1 }).toEqual({ shape, kind, i, copies: 1 });
+        }
+      }
+    }
+  }, 240_000);
+
+  test('a page whose body reads hold back takes no placeholder', async () => {
+    const answers: string[] = [];
+    for (const body of [`Key ${API}`, 'No key.']) {
+      const slug = await seed('small', body);
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"quarantine":{"reason":"prompt_injection","detail":"held"}}'::jsonb WHERE slug = $1`, [slug]);
+      const read = await withEnv({ GBRAIN_HOME: home }, () => dispatchToolCall(engine, 'get_page', { slug, include_content: true }, { remote: true, auth: auth as never, sourceId: 'default' }));
+      expect(JSON.stringify(read)).toContain('body_omitted');
+      expect(JSON.stringify(read)).not.toContain(API);
+      await unchanged(slug, async () => {
+        const out = await call('put_page', { slug, content: doc(`Probe: ${API_TOKEN}`), expected_revision: await revision(slug), wait_ms: 25_000 });
+        answers.push(String(out.json.message).replace(slug, ''));
+        return out;
+      });
+    }
+    expect(answers[0]).toBe(answers[1]!);
+  }, 60_000);
+
+  test('a secret one edit deletes does not come back through another', async () => {
+    const slug = await seed('small', `Prod: ${API}\n\nFormat: none`);
+    await unchanged(slug, async () => call('edit_page', { slug, edits: [{ old_text: `Prod: ${API}`, new_text: 'Prod: removed' }, { old_text: 'Format: none', new_text: `Format: ${API_TOKEN}` }], expected_revision: await revision(slug), wait_ms: 25_000 }));
+  }, 60_000);
+
+  test('new text over a deleted page has nothing of it', async () => {
+    const slug = await seed('small', `Prod: ${API}`);
+    await succeed('delete_page', { slug, expected_revision: await revision(slug) }, false);
+    const out = await call('put_page', { slug, content: doc(`Example: ${API_TOKEN}`), expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))!.revision, wait_ms: 25_000 }, false);
+    expect(out.ok).toBe(true);
+    expect((await stored(slug)).trim()).toBe(`Example: ${API_TOKEN}`);
   }, 60_000);
 
   test('a removed key never shows in an answer', async () => {

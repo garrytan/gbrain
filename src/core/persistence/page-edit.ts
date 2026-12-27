@@ -1317,7 +1317,7 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
     }
     if (located && row.authority.remote) await assertSplicedTablesKeepTheirKind(engine, row, stored.page, located.replacements, omitRows);
     if (!located) return null;
-    const { replacements, kept } = await keepSplicedSecrets(engine, row, stored.page, located.replacements);
+    const { replacements, kept } = await keepSplicedSecrets(engine, row, stored, located.replacements);
     return { replacements, outcome: { ...located.diff, ...(kept ? { secrets_kept: kept } : {}) } };
   } });
 }

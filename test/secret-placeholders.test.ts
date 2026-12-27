@@ -29,6 +29,8 @@ const CASES: Array<[name: string, stored: string, sent: string, want: string]> =
   ['a placeholder of another kind in place of a secret', `Prod: ${A}`, 'Prod: <REDACTED:openai>', 'refused'],
   ['a secret-store marker', `Prod: ${A}`, 'Prod: <REDACTED:github_token:ss_0123456789ab>', 'Prod: <REDACTED:github_token:ss_0123456789ab>'],
   ['another placeholder on a page that has only its own', `Old: ${T}`, `Old: ${T}\nNew: ${T}`, `Old: ${T}\nNew: ${T}`],
+  ['two labels rewritten and swapped', `Prod: ${A}\nStaging: ${B}`, `Stage: ${T}\nProduction: ${T}`, 'refused'],
+  ['a secret deleted and an unrelated placeholder added elsewhere', `Prod: ${A}\nStaging: ${B}`, `Staging: ${T}\nNotes: never share ${T}`, 'refused'],
   ['a secret deleted', `Prod: ${A}\nend`, 'end', 'end'],
 ];
 

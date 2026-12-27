@@ -10,7 +10,7 @@ import { isHostAbsolutePath } from '../path-confine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { OperationError } from '../ops/contract.ts';
 import { admitChangeReason, CHANGE_REASON_OPERATIONS } from './change-reason.ts';
-import { SENT_TEXT_INTENT_KEY, type SentText } from './secret-placeholders.ts';
+import { SENT_TEXT_INTENT_KEY, sentTextMark, type SentText } from './secret-placeholders.ts';
 import { screenWriteSecrets, type SecretsRedacted } from './write-secrets.ts';
 import { grantedWriteSource, readsButWritesOnly, writeGrantRefusal } from './write-grant.ts';
 import { VERSION } from '../../version.ts';
@@ -605,6 +605,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   // journaled and every guard below checks the parameters that are. A server-composed resubmit carries stored text the
   // caller never sent, so only what its operation screened is screened.
   const screened = input.serverComposed ? { params: input.params, redacted: null } : screenWriteSecrets(ctx, input.operation, input.params);
+  const sentParams = input.params;
   input = { ...input, params: screened.params };
   let secretsRedacted = screened.redacted;
   const unquotePageText = async (slug: string) => {
@@ -873,7 +874,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     throw colonSlugWindowsRefusal(slug, sourceId);
   }
   if ((input.sentText || secretsRedacted || input.serverComposed) && (staged || [intent.content, intent.text, intent.edits, intent.section].some(value => JSON.stringify(value ?? '').includes('<REDACTED:')))) {
-    intent[SENT_TEXT_INTENT_KEY] = { ...input.sentText, ...(input.serverComposed ? { composed: true } : {}), ...(secretsRedacted ? { redacted: secretsRedacted.patterns } : {}) } satisfies SentText;
+    intent[SENT_TEXT_INTENT_KEY] = { ...input.sentText, ...(input.serverComposed ? { composed: true } : {}), ...(secretsRedacted ? sentTextMark(sentParams, intent, secretsRedacted.patterns) : {}) } satisfies SentText;
   }
   return { typeWarning, slugAdvisory, secretsRedacted,
     precheck: writeThrough ? { snapshot, binding: binding ?? null } : undefined,

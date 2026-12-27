@@ -938,7 +938,9 @@ their value.
 After a refusal, make a smaller edit that leaves the secret out, or send the
 placeholder with the lines next to it unchanged. A placeholder on a note that
 holds no such secret is saved as ordinary text. Text too large to compare as
-one string is refused, never restored, when it would lose a secret. To replace
+one string is refused, never restored, when it would lose a secret. Only secrets
+the writer's own reads show count: one in a row or page it can't read is never
+put into the text, and no answer says it is there. To replace
 a secret with a placeholder on purpose, use `edit_page` with the secret itself
 in `old_text`. Sync, imports and repairs save files as they are.
 

@@ -21,7 +21,7 @@ import { codeEndAt, protectedRegions, scanMarkdownCode, type FencePair } from '.
 import { fenceRewriteWarnings, isSeparatorRow, parsePlainNumberCell, parseRowCells } from '../fence-shared.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { OperationError, opError } from '../ops/contract.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { bodyBlocks } from '../page-body/segment-blocks.ts';
 import { openSegmentedBody } from '../page-body/read-range.ts';
 import type { StoredRegion } from '../page-body/segmenter.ts';
@@ -271,6 +271,29 @@ async function omittedRows(engine: BrainEngine, page: Page, stored: Sections, re
 
 /** Before a view that starts with the body, so that a body's own first `---` is not read as frontmatter. */
 const EMPTY_HEAD = '---\n---\n\n';
+
+/**
+ * The whole page without the text this writer's reads leave out, in pieces, secrets as stored whatever the page's size;
+ * the brain host's own command line reads it as stored.
+ */
+export async function* writerView(engine: BrainEngine, row: WriterRow, snapshot: PageSnapshot): AsyncIterable<string> {
+  const keepHidden = row.intent?.keep_hidden_rows === true;
+  if (!row.authority.remote && !keepHidden) return yield* storedMarkdown(engine, snapshot);
+  const { page, tags } = snapshot;
+  const { readsHeld, owner } = await storedAuthorityView(engine, row.authority, keepHidden, isSegmentedPage(page));
+  const sections: Sections = ['', ''];
+  let at = 0;
+  for await (const chunk of storedBodyChunks(engine, page, [], '\n\0\n')) { if (chunk === '\n\0\n') at = 1; else sections[at] += chunk; }
+  const overlay = await loadFenceChunkOverlay(engine, { sourceId: page.source_id, slug: page.slug, compiled_truth: sections[0], timeline: sections[1] }, { hideHeld: !readsHeld });
+  const shown = (text: string) => sanitizeRemoteBody(text, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows: overlay?.held, owner });
+  yield serializePageToMarkdown({ ...withoutBody(page), compiled_truth: shown(sections[0]), timeline: shown(sections[1]) } as Page, tags);
+}
+
+/** The whole page as stored, in pieces. */
+export async function* storedMarkdown(engine: BrainEngine, { page, tags }: PageSnapshot): AsyncIterable<string> {
+  yield markdownHead(page, tags);
+  yield* storedBodyChunks(engine, page);
+}
 
 /** The whole page as each of this writer's reads shows it. */
 async function* readViews(engine: BrainEngine, row: WriterRow, { page, tags, revision, bodyGeneration }: PageSnapshot): AsyncIterable<string> {

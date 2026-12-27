@@ -451,7 +451,7 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
       // Only a code fence in the text, or text joined to the page's last line, can change what code the page's tables sit in.
       const joined = tail.bytes.length > 0 && tail.bytes[tail.bytes.length - 1] !== 0x0a && !separatorFor(tail);
       if (remote && (joined || /```|~~~/.test(text))) await assertSplicedTablesKeepTheirKind(engine, row, stored.page, replacements);
-      await keepSplicedSecrets(engine, row, stored.page, replacements);
+      await keepSplicedSecrets(engine, row, stored, replacements);
       return { replacements, appendTo: region, outcome: { appended_bytes: bytes.length, region } };
     } });
     if (prepared) {
