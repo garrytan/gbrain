@@ -680,7 +680,15 @@ fn a_text_without_its_last_line_break_or_with_other_ones_is_saved_the_same() {
     let bob = member("bob", "team");
     let head = "---\ntitle: P\n---\n";
     let hidden = format!("## Facts\n\n{}", table(HIDDEN));
+    let glued = table(&format!("{OPEN}{HIDDEN}"))
+        .replace("|\n<!--- gbrain:facts:end", "|<!--- gbrain:facts:end");
+    let marked = "---\ntitle: P\ntrust_tier: agent_written\n---\n";
     let cases = [
+        (
+            format!("{marked}{glued}"),
+            format!("{marked}{}", table(OPEN)),
+            format!("{head}{}", table(OPEN)),
+        ),
         (
             format!("{head}intro\n{hidden}"),
             format!("{head}intro\n"),

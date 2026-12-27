@@ -498,7 +498,12 @@ pub fn saved_by_others(old: &str, new: &str) -> Result<String> {
         return Ok(old.into());
     }
     // Before the hidden rows are back: how their lines end is theirs too.
-    let file = with_facts_of(old, &with_trust_of(Some(old), &new)?)?;
+    let new = with_trust_of(Some(old), &new)?;
+    // Or that line is all he changed.
+    if new == shown_to_others(old) {
+        return Ok(old.into());
+    }
+    let file = with_facts_of(old, &new)?;
     has_all_of(old, &file)?;
     Ok(file)
 }
@@ -996,6 +1001,7 @@ mod tests {
             &tick,
             "`note\n",
             "`note`\n",
+            "---\ntrust_tier: agent_written\n---\n",
         ];
         let words = [
             "added",
@@ -1152,6 +1158,7 @@ mod tests {
                 format!("{some}{seen}"),
                 seen.replace("text", "new"),
                 seen.trim_end().to_owned(),
+                seen.replace("trust_tier: agent_written\n", ""),
                 format!("{seen}\n\ntext"),
             ] {
                 let saved = |old: &str| saved_by_others(old, &new);
