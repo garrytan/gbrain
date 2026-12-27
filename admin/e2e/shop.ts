@@ -12,7 +12,11 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 
 const listen = async (server: Server): Promise<string> => {
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  // The tests look for the card's digits in what everyone saw, and an address on port 42421 would look like them.
+  do {
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  } while (/4242|987/.test(String((server.address() as AddressInfo).port)));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 };
 const bodyOf = async (req: IncomingMessage): Promise<string> => { let text = ''; for await (const chunk of req) text += String(chunk); return text; };
