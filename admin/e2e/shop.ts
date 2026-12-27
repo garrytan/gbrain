@@ -21,7 +21,7 @@ const listen = async (server: Server): Promise<string> => {
 };
 const bodyOf = async (req: IncomingMessage): Promise<string> => { let text = ''; for await (const chunk of req) text += String(chunk); return text; };
 
-export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined' | 'working' | 'working_dots' | 'refused_alone' | 'refused_here' | 'stays' | 'other_page';
+export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined' | 'working' | 'working_dots' | 'refused_alone' | 'refused_here' | 'stays' | 'other_page' | 'error_first';
 export class Shop {
   total = '20.00'; address = '1 Example Street'; /** Card fields as HTML on the shop's own page, instead of the payment company's frame. */ card = ''; frame = 'https://js.stripe.com/v3/card.html'; afterPay: AfterPay = 'order'; /** What stands at the checkout's address after the payment, with `stays`, and at the order's. */ after = ''; done = ''; /** A page of the shop that is no order, such as the cart. With `other_page` the payment leads there, and `leadsAway` lets the checkout's address do so from then on. */ other = ''; leadsAway = false; button = 'Pay now'; extra = '';
   /** Changes the page once the card form was filled, before the button is pressed. */
@@ -64,6 +64,7 @@ export class Shop {
         for(const frame of document.querySelectorAll('iframe'))frame.contentWindow.postMessage('confirm','*')};
       let parts={};addEventListener('message',async e=>{ if(typeof e.data==='string'){if(change[e.data]){eval(change[e.data]);change[e.data]=''}return} if(e.data.part)parts={...parts,...e.data.part}; else parts=e.data; if(!parts.number||!parts.exp||!parts.cvc)return; const paid=parts;parts={};
         if(after==='declined'){document.getElementById('more').textContent='Your card was declined.';return}
+        if(after==='error_first'){document.getElementById('more').textContent='An error occurred. Please try again.';setTimeout(()=>{location.href='/done'},4000);return}
         if(after==='other_page'){location.href='/other';return}
         await fetch('/order',{method:'POST',body:JSON.stringify(paid)});
         if(after==='order')location.href='/done';
