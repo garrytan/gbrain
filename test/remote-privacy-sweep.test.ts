@@ -297,6 +297,9 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   library_cite: 'error',
   // GST-2988: no token in the sweep holds the by-name reveal grant, so the op refuses.
   reveal_secret: 'error',
+  // Card payments: no card is saved here, so a request is refused, and the list of this connection's own purchases is empty.
+  request_purchase: 'error',
+  purchase_status: 'ok',
   search: 'data',
   search_exact: 'data',
   query: 'data',

@@ -45,6 +45,7 @@ const ALLOWLIST = new Map([
   ['src/core/engine-sql/writer-status.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/shared-skills/rust-publication.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/engine-sql/projection-backlog.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
+  ['src/core/payments/browser-program.ts', 'runs in the browser: scripts/build-payment-browser.ts bundles it into browser-program.generated.ts, which the runtime sends'],
   // Empty: every module is reachable from an entrypoint or a test.
 ]);
 

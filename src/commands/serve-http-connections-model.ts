@@ -128,6 +128,9 @@ export interface ConnectionsServiceDeps {
   log?: (entry: string) => void;
   /** Replaces the storage that backups of private key files go to. */
   backupTarget?: () => Promise<StoreTarget | null>;
+  /** Replaces the owner's Aside browser, and how long a payment is watched, in tests. */
+  connectPaymentBrowser?: import('../core/payments/aside.ts').ConnectBrowser;
+  paymentWatchMs?: number;
   oauthStateTtlMs?: number;
   completionTicketTtlMs?: number;
   idempotencyTtlMs?: number;

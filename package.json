@@ -54,6 +54,7 @@
     "prebuild:all": "bun scripts/build-adapter-digests.ts --check",
     "build:all": "bun build --compile --bytecode --format=esm --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --define GBRAIN_BUILD_COMMIT=\\\"$(git rev-parse HEAD)\\\" --target=bun-darwin-arm64 --outfile bin/gbrain-darwin-arm64 src/cli.ts src/core/skills/resolver/hook-worker.ts && bun build --compile --bytecode --format=esm --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --define GBRAIN_BUILD_COMMIT=\\\"$(git rev-parse HEAD)\\\" --target=bun-linux-x64 --outfile bin/gbrain-linux-x64 src/cli.ts src/core/skills/resolver/hook-worker.ts",
     "build:admin": "cd admin && bun run build && cd .. && bun run scripts/build-admin-embedded.ts",
+    "build:payment-browser": "bun run scripts/build-payment-browser.ts",
     "build:admin-embedded": "bun run scripts/build-admin-embedded.ts",
     "build:schema": "bun run scripts/build-schema.ts",
     "build:schema-migrations": "bun run scripts/build-schema-migrations.ts",
@@ -269,6 +270,9 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.0.1",
+    "@noble/hashes": "2.0.1",
     "@playwright/test": "1.63.0",
     "@types/bun": "latest",
     "@types/cookie-parser": "^1.4.7",

@@ -4627,6 +4627,79 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "destructive": false
   },
   {
+    "name": "request_purchase",
+    "description": "Ask the owner to pay for one thing with the card saved in GBrain. Get the checkout ready first (cart, address, shipping), then call this with its address, total and pay button. Returns approve_url: send it to the owner. GBrain pays only after their yes on their phone; you never see or type the card.",
+    "params": {
+      "url": {
+        "type": "string",
+        "required": true,
+        "description": "Address of the checkout page that has the card form. It must open ready to pay in the browser on the owner’s computer."
+      },
+      "item": {
+        "type": "string",
+        "required": true,
+        "description": "What is being bought, in a few words the owner understands."
+      },
+      "total": {
+        "type": "string",
+        "required": true,
+        "description": "Full amount to pay with shipping and tax, digits only, such as 19.99."
+      },
+      "currency": {
+        "type": "string",
+        "required": true,
+        "description": "Three letters, such as USD."
+      },
+      "pay_button": {
+        "type": "string",
+        "required": true,
+        "description": "Text on the button that pays, such as Pay now."
+      },
+      "card_choice": {
+        "type": "string",
+        "description": "Only when the card form is hidden until something is picked: the text of that choice, such as Credit card."
+      },
+      "next_button": {
+        "type": "string",
+        "description": "Only when the button that pays comes on a step after the card form: the text of the button that leads there, such as Review order."
+      }
+    },
+    "mutating": true,
+    "idempotent": false,
+    "destructive": false,
+    "writeInference": "non_content",
+    "scope": "write",
+    "outputRedaction": "no_stored_text",
+    "area": "payments",
+    "cliHints": {
+      "name": "request-purchase"
+    },
+    "effect": "brain"
+  },
+  {
+    "name": "purchase_status",
+    "description": "Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, your last ones. A purchase that is not sure must never be repeated before the owner has checked.",
+    "params": {
+      "purchase_id": {
+        "type": "string",
+        "description": "The purchase_id you got when you asked."
+      }
+    },
+    "scope": "read",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "no_stored_text",
+    "area": "payments",
+    "cliHints": {
+      "name": "purchase-status",
+      "positional": [
+        "purchase_id"
+      ]
+    },
+    "effect": "read",
+    "destructive": false
+  },
+  {
     "name": "check_claims",
     "mutating": false,
     "idempotent": true,

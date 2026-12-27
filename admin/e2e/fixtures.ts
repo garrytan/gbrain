@@ -7,7 +7,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-interface BrainFixture { url: string; ownerToken: string; loginLink: (oauthRequest?: string) => Promise<string> }
+interface BrainFixture { /** The folder with everything this brain writes, and what its server printed. */ home: string; printed: () => string; url: string; ownerToken: string; loginLink: (oauthRequest?: string) => Promise<string> }
 /** One brain answers 60 sign-in requests a minute, and each test spends at least two. A file with many tests names a brain of its own with `test.use({ brainOf: '<file>' })`. */
 export const test = base.extend<{}, { brain: BrainFixture; brainOf: string }>({
   brainOf: ['shared', { option: true, scope: 'worker' }],
@@ -44,7 +44,7 @@ export const test = base.extend<{}, { brain: BrainFixture; brainOf: string }>({
         await new Promise(resolve => setTimeout(resolve, 100));
       }
       if (!ready) throw new Error(`Browser server readiness timed out: ${output}`);
-      await use({ url, ownerToken, loginLink: async oauthRequest => {
+      await use({ home: directory, printed: () => output, url, ownerToken, loginLink: async oauthRequest => {
         const response = await fetch(`${url}/admin/api/issue-magic-link`, { method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
           body: JSON.stringify(oauthRequest ? { oauth_request: oauthRequest } : {}) });
