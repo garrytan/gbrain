@@ -7,7 +7,6 @@ import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 import type { BrainEngine } from '../engine.ts';
-import { pagesLeftFor } from './owner-labels.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import type { Page } from '../types.ts';
 
@@ -24,10 +23,11 @@ export async function storedConnectorPage(engine: BrainEngine, sourceId: string,
  * The live page an item leaves because `render` gives it another name, body whole, with its tags; null when it leaves none.
  * Its additions go into the render, and its records follow when it is retired (#13087). `'kept'`: it leaves one whose text
  * would show more than readers get there, so that page stays and the render takes no additions, from an older page either.
+ * `leftFor`: the item's earlier pages (pagesLeftFor), read once for this and carryOwnText.
  */
-export async function pageItemLeaves(engine: BrainEngine, sourceId: string, slug: string, render: Record<string, unknown>, site: string): Promise<{ page: Page; tags: string[] } | 'kept' | null> {
+export async function pageItemLeaves(engine: BrainEngine, sourceId: string, slug: string, leftFor: readonly string[], site: string): Promise<{ page: Page; tags: string[] } | 'kept' | null> {
   let kept = false;
-  for (const left of await pagesLeftFor(engine, sourceId, render, slug)) {
+  for (const left of leftFor) {
     const page = left === slug ? null : await storedConnectorPage(engine, sourceId, left, site);
     if (!page) continue;
     if (!await holdsBackRows(engine, sourceId, page)) return { page, tags: await engine.getTags(left, { sourceId }) };

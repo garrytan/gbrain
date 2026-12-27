@@ -82,7 +82,7 @@ fn what_waits_is_counted_and_finished_or_named() {
     assert_eq!(brain.finish().unwrap().vectors["m"], count(7, 7));
 
     // A page that reached the store and not the indexes.
-    brain.records.0.commit(&page("late", &[]), None).unwrap();
+    brain.records.engine().commit(&page("late", &[]), None).unwrap();
     assert_eq!(brain.waiting().unwrap().pages, count(5, 4));
     assert_eq!(brain.finish().unwrap().pages, count(5, 5));
 
@@ -91,7 +91,7 @@ fn what_waits_is_counted_and_finished_or_named() {
     assert_eq!(brain.waiting().unwrap().first, ["s/half"]);
     assert!(!found(&brain, "kettle").contains(&"half".into()));
     brain.save(&Change::DeletePage { source: "s".into(), slug: "half".into(), at: "2026-01-02T00:00:00Z".into() }, &Embeddings::new()).unwrap();
-    let id = brain.records.0.store.snapshot().unwrap().unchecked().page_at("s", "none").unwrap().unwrap();
+    let id = brain.records.engine().store.snapshot().unwrap().unchecked().page_at("s", "none").unwrap().unwrap();
     brain.save(&Change::PurgePage { page: id }, &Embeddings::new()).unwrap();
     assert_eq!(brain.finish().unwrap().pages, count(3, 3));
 }
@@ -222,7 +222,7 @@ fn a_purge_names_the_pages_that_go_with_it_and_these_can_be_purged_by_name() {
     assert_eq!(serde_json::to_value(Brain::open(&root).unwrap().waiting().unwrap()).unwrap()["unfinished"], 0, "a page with a number like the one that isn't there stays whole");
     let brain = Brain::open(&root).unwrap();
     assert_eq!(found(&brain, "quagswick"), [""; 0]);
-    let now = brain.records.0.store.snapshot().unwrap();
+    let now = brain.records.engine().store.snapshot().unwrap();
     let mut facts = Vec::new();
     now.unchecked().scan::<Fact>((0, 0), None, |_, _, f| { facts.push(f.text); Ok(true) }).unwrap();
     assert_eq!(facts, [""; 0]);

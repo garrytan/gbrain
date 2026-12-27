@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1098 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1102 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -193,6 +193,10 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="document_limit_exceeded"></a>[`document_limit_exceeded`](../reference/error-codes-catalog.md#document_limit_exceeded) | caller | 1 | Document conversion or image decoding refused the file because it exceeded a resource safety budget (input bytes, decompression ratio, archive entries, overlapping extents, XML/SVG nodes or depth, image pixels, or output bytes), so nothing was written. |
 | <a id="document_unreadable"></a>[`document_unreadable`](../reference/error-codes-catalog.md#document_unreadable) | caller | 1 | Document conversion refused a corrupted, truncated, or malformed container or XML/SVG payload, so nothing was written. |
 | <a id="document_unsupported"></a>[`document_unsupported`](../reference/error-codes-catalog.md#document_unsupported) | caller | 1 | Document conversion refused an unsupported format, container feature (such as ZIP64, multi-disk spans, non-DEFLATE codecs, symlinks, path traversal, or a spoofed extension), or a binary type without an installed converter, so nothing was written. |
+| <a id="edit_ambiguous_match"></a>[`edit_ambiguous_match`](../reference/error-codes-catalog.md#edit_ambiguous_match) | caller | 1 | An edit's old_text is in the page more often than expect_matches says; nothing was written. |
+| <a id="edit_invalid"></a>[`edit_invalid`](../reference/error-codes-catalog.md#edit_invalid) | caller | 1 | The edits or the section of an edit_page call aren't valid; nothing was written. |
+| <a id="edit_no_match"></a>[`edit_no_match`](../reference/error-codes-catalog.md#edit_no_match) | caller | 1 | An edit's old_text isn't in the page, or the section's heading isn't; nothing was written. |
+| <a id="edit_protected_span"></a>[`edit_protected_span`](../reference/error-codes-catalog.md#edit_protected_span) | caller | 1 | An edit would change facts or takes, which have commands of their own; nothing was written. |
 | <a id="effect_not_failed"></a>[`effect_not_failed`](../reference/error-codes-catalog.md#effect_not_failed) | caller | 1 | Only a failed, non-running embedding effect can be explicitly retried. |
 | <a id="embedding_budget_below_worst_case"></a>[`embedding_budget_below_worst_case`](../reference/error-codes-catalog.md#embedding_budget_below_worst_case) | unavailable | 1 | The embedding migration cap is below its worst-case cost; nothing was changed. |
 | <a id="embedding_configuration"></a>[`embedding_configuration`](../reference/error-codes-catalog.md#embedding_configuration) | host_only | 1 | The brain's embedding configuration is invalid. |
