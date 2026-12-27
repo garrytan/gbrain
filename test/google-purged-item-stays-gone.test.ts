@@ -148,6 +148,10 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       await s.purge(first!.slug);
       await s.asBefore();
       expect(await s.sync(() => item.say('zebracorn two'))).toEqual([]);
+      if (!managed) rmSync(join(s.dir, `${first!.slug}.md`), { force: true });
+      await s.mutate('put_page', { slug: first!.slug, content: '---\ntitle: Mine\ntype: note\n---\n\nMy own words.\n' });
+      await s.purge(first!.slug);
+      expect(await s.sync(() => item.say('zebracorn two and a half'))).toEqual([]);
       if (name !== 'contacts') expect(await s.sync(item.move)).toEqual([]);
       expect(await s.unpurge(first!.slug)).not.toMatchObject({ cleared: 0 });
       expect((await s.sync(() => item.say('zebracorn three')))[0]!.text).toContain('zebracorn three');

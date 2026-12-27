@@ -47,7 +47,7 @@ export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, ma
   const purges = await engine.executeRaw<{ slug: string; marked: boolean }>(`SELECT p.slug, p.content_hash = ANY($2::text[]) AS marked FROM page_purges p
     WHERE p.source_id=$1 AND (p.content_hash = ANY($2::text[])
       OR (p.slug=$3 OR split_part(p.slug, '/', 1) = split_part($3, '/', 1) AND substring(p.slug from '(-[0-9a-f]{8})[0-9a-f]{0,2}$') = ANY($4::text[]))
-        AND NOT EXISTS (SELECT 1 FROM page_purges m WHERE m.source_id=p.source_id AND m.slug=p.slug AND starts_with(m.content_hash, '${MARK}')))
+        AND NOT EXISTS (SELECT 1 FROM page_purges m WHERE m.source_id=p.source_id AND m.slug=p.slug AND m.request_id=p.request_id AND starts_with(m.content_hash, '${MARK}')))
     ORDER BY marked DESC, p.purged_at DESC LIMIT 100`, [sourceId, items.map(markOf), slug, ends]);
   const purge = purges.find(row => row.marked || row.slug === slug || ITEM_IDS.some(key => endsInHashOf(row.slug, render[key])));
   if (!purge) return null;
