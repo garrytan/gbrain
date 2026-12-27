@@ -3,7 +3,7 @@
 
 use crate::commands::notice;
 use crate::facts::{as_the_store, end_of_line, timeline};
-use crate::page::body;
+use crate::page::{body, mark};
 use crate::{Result, refuse};
 use gbrain_pages::tables::{self, FACTS, Kind, TAKES, Table};
 use gbrain_pages::text::{lines, trim, without_code};
@@ -187,18 +187,22 @@ fn placed(had: &str, all: &[Table], new: &str, kind: &Kind, name: &str) -> Optio
             let end = if below.is_empty() { "" } else { nl };
             format!("{above}{gap}{text}{nl}{end}{below}")
         })
-        .find(|text| {
-            others.iter().all(|(k, is_it)| {
-                let was = if *is_it { had } else { now };
-                read(was, k).is_err() || one(text, k) == one(was, k)
-            })
-        })
         .map(|text| format!("{fields}{text}"))
+        .find(|file| {
+            // With the end of a line of fields that he left open, the table could become one of them.
+            body(file) == from
+                && mark(file) == mark(new)
+                && others.iter().all(|(k, is_it)| {
+                    let was = if *is_it { had } else { now };
+                    read(was, k).is_err() || one(&file[from..], k) == one(was, k)
+                })
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::{with_mark, with_trust_of};
 
     const FIELDS: &str = "---\ntitle: P\n---\n";
     fn facts(rows: &str) -> String {
@@ -388,6 +392,35 @@ mod tests {
     }
 
     #[test]
+    fn a_table_never_gets_among_the_fields() {
+        let private = "---\ntitle: P\nvisibility: private\n---\n";
+        for (kind, table) in [("facts", facts(ROW)), ("takes", takes(TAKE))] {
+            let table = table.replace("\n", "\n ").replace(
+                &format!(" <!--- gbrain:{kind}:end"),
+                &format!("visibility: world\n---\n<!--- gbrain:{kind}:end"),
+            );
+            let old = format!("{private}x\n\n {table}\n");
+            let new = "---\ntitle: P\nnote: |\n";
+            let (text, codes) = kept(&old, new);
+            assert_eq!(
+                (body(&text), mark(&text), codes.len()),
+                (0, mark(new), 1),
+                "{text}"
+            );
+            let marked = with_mark(true, &text).unwrap();
+            assert_eq!(mark(&marked), crate::page::Mark::Private);
+            for row in [ROW, TAKE] {
+                assert_eq!(
+                    marked[body(&marked)..].contains(row),
+                    old.contains(row),
+                    "{marked}"
+                );
+            }
+            assert!(marked.contains(new), "{marked}");
+        }
+    }
+
+    #[test]
     fn by_chance() {
         let (f, t) = (facts(ROW), takes(TAKE));
         let parts = [
@@ -415,6 +448,8 @@ mod tests {
             "## Timeline\n",
             FIELDS,
             "---\nvisibility: private\n---\n",
+            "note: |\n",
+            "visibility: world\n",
         ];
         let mut seed = 7_u64;
         let mut next = |n: usize| {
@@ -462,6 +497,7 @@ mod tests {
                 continue;
             };
             put += codes.len();
+            assert_eq!(body(&after), body(&new), "{old:?}\n{new:?}\n{after:?}");
             for k in [&FACTS, &TAKES] {
                 assert_eq!(
                     lines(&after, k),
@@ -469,11 +505,18 @@ mod tests {
                     "{old:?}\n{new:?}\n{after:?}"
                 );
             }
-            assert_eq!(
-                crate::page::mark(&after),
-                crate::page::mark(&new),
-                "{old:?}\n{new:?}\n{after:?}"
-            );
+            assert_eq!(mark(&after), mark(&new), "{old:?}\n{new:?}\n{after:?}");
+            // Also after the lines that a save adds to the fields.
+            if let Ok(marked) = with_mark(true, &after) {
+                let last = with_trust_of(Some(&old), &marked).unwrap();
+                for k in [&FACTS, &TAKES] {
+                    assert_eq!(
+                        lines(&last, k),
+                        lines(&old, k),
+                        "{old:?}\n{new:?}\n{last:?}"
+                    );
+                }
+            }
             // His own text is all there, in its order.
             let mut rest = after.as_str();
             for line in new

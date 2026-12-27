@@ -8,6 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
 
 /// One change to the disk, as a `Watch` sees it just before it happens.
 #[derive(Clone, Debug)]
@@ -43,10 +44,20 @@ impl Dir {
         Ok(Self { path: path.to_path_buf(), this: Arc::new(File::open(path)?), watch, written: Arc::default() })
     }
 
-    /// Takes the directory until this and what it returns are dropped. Fails at once if it's taken. There are two locks: nobody can delete the
-    /// one on the directory itself, and on a network drive only the one on a file reaches other machines.
+    /// Takes the directory until this and what it returns are dropped. Fails if it's taken, but not for what holds it a moment longer than it's open: a
+    /// program that this one has just started, such as Git. There are two locks: nobody can delete the one on the directory itself, and on a network drive
+    /// only the one on a file reaches other machines.
     pub fn lock(&self) -> io::Result<Handle> {
-        let lock = |file: &File| match file.try_lock() {
+        let soon = |file: &File| {
+            for _ in 1..20 {
+                match file.try_lock() {
+                    Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+                    done => return done,
+                }
+            }
+            file.try_lock()
+        };
+        let lock = |file: &File| match soon(file) {
             Err(TryLockError::WouldBlock) => Err(io::Error::new(ErrorKind::ResourceBusy, format!("{} is already open, here or in another process", self.path.display()))),
             Err(TryLockError::Error(e)) => Err(e),
             Ok(()) => Ok(()),
