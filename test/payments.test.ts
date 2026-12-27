@@ -184,6 +184,8 @@ test('finds the total on the button or on the page, and says what it can’t tel
   expect(findTotal('Pay €100.00 ($20.00 off)', '', usd, 2000)).toMatchObject({ notes: ['other_currency'] });
   for (const wanted of [1900, 1999]) expect(findTotal('Pay $19 99', '', usd, wanted)).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
   for (const page of ['Item $19.00\nTotal $19 99.', 'Item $1,900.00\nTotal $1,900 50']) expect(findTotal('Pay', page, usd, page.includes('1,') ? 190000 : 1900), page).toMatchObject({ times: 2, notes: ['unclear_amount'] });
+  for (const [page, code, wanted] of [['Item KWD 1.20\nTotal 1.200', 'KWD', 1200], ['Item CA$20.00\nTotal $20.00', 'CAD', 2000], ['Item JPY 2,000\nTotal ¥2,000', 'JPY', 2000]] as const) expect(findTotal('Pay', page, currencyForm(code), wanted), page).toMatchObject({ on_button: false, notes: ['unclear_amount'] });
+  expect(findTotal('Pay', 'Lamp 20.00\nTotal $20.00', usd, 2000)).toMatchObject({ notes: [] });
   expect(findTotal('Pay $20 00', '', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
   expect(findTotal('Pay $999.00 (save $20.00)', 'Before $30.00\nTotal $20.00', usd, 2000)).toMatchObject({ on_button: true, higher: [99900], notes: ['higher_amounts'] });
   expect(findTotal('Pay USD 20.00', 'Total CAD 27.00', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
@@ -199,7 +201,7 @@ test('finds the total on the button or on the page, and says what it can’t tel
 test('a kind of card GBrain doesn’t know is left to the shop’s own list', () => {
   const chosen = (number: string) => ['Visa', 'MasterCard', 'Maestro', 'American Express', 'Diners Club', 'JCB', 'Discover', 'UnionPay'].filter(name => brandWords(number) !== '' && new RegExp(brandWords(number), 'i').test(name));
   for (const [number, name] of [['4242424242424242', 'Visa'], ['2223003122003222', 'MasterCard'], ['378282246310005', 'American Express'], ['3056930009020004', 'Diners Club'], ['3566002020360505', 'JCB'], ['6011111111111117', 'Discover'], ['6200000000000005', 'UnionPay'], ['6759649826438453', 'Maestro']] as const) expect(chosen(number), number).toEqual([name]);
-  expect(chosen('9999999999999995')).toEqual([]);
+  for (const other of ['9999999999999995', '2200000000000004']) expect(chosen(other)).toEqual([]);
 });
 
 test('a card is checked as a shop would check it', () => {

@@ -39,10 +39,11 @@ export const CARD_KEY_INFO = 'gbrain-card-1';
 export const SEAL_KEY_INFO = 'gbrain-pay-1';
 
 export type CardFlaw = 'number' | 'date' | 'over';
+const MASTER = /^(5[1-5]|222[1-9]|22[3-9]|2[3-6]|27[01]|2720)/; // 2200 is Mir
 const isAmex = (number: string): boolean => /^3[47]/.test(number);
 /** What a shop would refuse about a card before it asks the bank. `exp` is MMYY. The phone and the browser program both check it. */
 export function cardFlaw({ number, exp }: { number: string; exp: string }, now = new Date()): CardFlaw | null {
-  const lengths = isAmex(number) ? [15] : /^4/.test(number) ? [13, 16, 19] : /^(5[1-5]|2[2-7])/.test(number) ? [16] : [12, 13, 14, 15, 16, 17, 18, 19];
+  const lengths = isAmex(number) ? [15] : /^4/.test(number) ? [13, 16, 19] : MASTER.test(number) ? [16] : [12, 13, 14, 15, 16, 17, 18, 19];
   let sum = 0;
   for (let index = 0; index < number.length; index++) {
     const digit = Number(number[number.length - 1 - index]) * (index % 2 + 1);
@@ -56,7 +57,7 @@ export function cardFlaw({ number, exp }: { number: string; exp: string }, now =
 /** American Express prints four digits on the front, everyone else three on the back. */
 export const codeLength = (number: string): number => isAmex(number) ? 4 : 3;
 
-const BRANDS: [string, RegExp][] = [['visa', /^4/], ['master', /^(5[1-5]|2[2-7])/], ['amex|american', /^3[47]/], ['diners', /^3(0[0-5]|[689])/], ['jcb', /^35/], ['discover', /^(6011|64[4-9]|65)/], ['union', /^62/], ['maestro', /^(50|5[6-9]|6[37])/]];
+const BRANDS: [string, RegExp][] = [['visa', /^4/], ['master', MASTER], ['amex|american', /^3[47]/], ['diners', /^3(0[0-5]|[689])/], ['jcb', /^35/], ['discover', /^(6011|64[4-9]|65)/], ['union', /^62/], ['maestro', /^(50|5[6-9]|6[37])/]];
 /** What a shop's list calls this kind of card, as a pattern. Empty for one that isn't here: then the list stays as it is. */
 export const brandWords = (number: string): string => BRANDS.find(([, start]) => start.test(number))?.[0] ?? '';
 
@@ -168,8 +169,8 @@ export function findTotal(button: string, page: string, form: CurrencyForm, want
   const max = (amounts: Amount[]): number => Math.max(0, ...amounts.filter(amount => amount.signed && amount.currency !== 'other').flatMap(amount => amount.readings));
   const onButton = amountsIn(button, form), onPage = amountsIn(page, form), foreign = onPage.some(amount => amount.currency === 'other') ? ['other_currency' as const] : [];
   const above = (amounts: Amount[]): number[] => [...new Set(amounts.filter(amount => amount.money && amount.currency !== 'other' && !is(amount)).flatMap(amount => amount.readings).filter(value => value > wanted))];
-  // One clear mention doesn't settle another that can also be read as more.
-  const notes = (hits: Amount[], higher: number[], other: TotalNote[]): TotalNote[] => [...(hits.some(certain) && !hits.some(hit => hit.readings.some(value => value > wanted)) ? [] : ['unclear_amount' as const]), ...(higher.length > 0 ? ['higher_amounts' as const] : []), ...other];
+  // One clear mention doesn't settle another that can also be read as more, or in another currency.
+  const notes = (hits: Amount[], higher: number[], other: TotalNote[]): TotalNote[] => [...(hits.some(certain) && !hits.some(hit => hit.signed && hit.currency === 'unclear' || hit.readings.some(value => value > wanted)) ? [] : ['unclear_amount' as const]), ...(higher.length > 0 ? ['higher_amounts' as const] : []), ...other];
   const named = onButton.filter(is);
   if (named.length > 0) {
     const higher = above(onButton);
@@ -178,5 +179,5 @@ export function findTotal(button: string, page: string, form: CurrencyForm, want
   if (onButton.some(amount => amount.signed)) return { missing: true, instead: max(onButton) || null };
   const signed = onPage.filter(amount => amount.signed && is(amount)), hits = signed.length > 0 ? signed : onPage.filter(is), higher = above(onPage);
   if (hits.length === 0) return { missing: true, instead: max(onPage) || null };
-  return { on_button: false, times: hits.length, higher, notes: notes(hits, higher, foreign) };
+  return { on_button: false, times: hits.length, higher, notes: notes(onPage.filter(is), higher, foreign) };
 }
