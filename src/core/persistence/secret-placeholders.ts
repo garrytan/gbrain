@@ -40,7 +40,8 @@ const RULES = resolveSecretRules([...NAMED_SECRET_RULES, 'high_entropy_assignmen
 const KNOWN_RULES = new Set([...RULES.rules, 'labeled_credential']);
 /** A label such as `token:` makes the scanner claim the placeholder after it; that claim is no secret. */
 const PLACEHOLDER_FINGERPRINTS = new Set([...KNOWN_RULES].map(rule => `sha256:${createHash('sha256').update(`<REDACTED:${rule}>`).digest('hex').slice(0, 16)}`));
-const CONTEXT_LINES = 64;
+const CONTEXT_LINES = 512;
+const CONTEXT_CHARS = 262_144;
 /** How many lines only one secret has next to it are looked for again next to its placeholder. */
 const OWN_LINES = 8;
 /** The shortest piece of a stored secret an edit's old_text can name it by. */
@@ -79,7 +80,7 @@ const HEADING = /^#{1,6}\s/;
  * section heading below a mark starts what follows and says nothing about the mark; one `#` may be a comment.
  */
 function nearLines(text: string, backwards: boolean): string[] {
-  const window = (backwards ? text.slice(-16_384) : text.slice(0, 16_384)).split('\n').map(line => line.trim());
+  const window = (backwards ? text.slice(-CONTEXT_CHARS) : text.slice(0, CONTEXT_CHARS)).split('\n').map(line => line.trim());
   const next = backwards ? -1 : window.findIndex((line, i) => i > 0 && /^#{2,6}\s/.test(line));
   const lines = (next === -1 ? window : window.slice(0, next)).filter(line => /[\p{L}\p{N}]/u.test(line) && !/^(?:```|~~~)/.test(line));
   return (backwards ? lines.reverse() : lines).slice(0, CONTEXT_LINES);
@@ -99,7 +100,7 @@ function marksOf(text: string, spans: Array<{ rule: string; start: number; end: 
       const next = sorted[at + step];
       const part = step === 1 ? text.slice(sorted[at]!.end, next?.start ?? text.length) : text.slice(next?.end ?? 0, sorted[at]!.start);
       out = step === 1 ? `${out}${part}` : `${part}${out}`;
-      if (!next || out.length > 16_384) return out;
+      if (!next || out.length > CONTEXT_CHARS) return out;
       if (kind(next) === kind(sorted[i]!)) return step === 1 ? out.slice(0, out.lastIndexOf('\n') + 1) : out.includes('\n') ? out.slice(out.indexOf('\n')) : out;
       out = step === 1 ? `${out} ` : ` ${out}`;
       at += step;
@@ -135,9 +136,10 @@ const likeness = (a: Mark, b: Mark) => ({ before: shared(a.before, b.before), af
 const score = (a: Mark, b: Mark) => { const { before, after } = likeness(a, b); return before + after; };
 
 /** True when `mark` looks like `one` on both sides at least as much as like any of the others, and more on one. */
-function clearlyLike(mark: Mark, one: Mark, others: Mark[]): boolean {
+function clearlyLike(mark: Mark, one: Mark, others: Mark[], skip: (other: Mark) => boolean): boolean {
   const mine = likeness(mark, one);
   return mine.before + mine.after > 0 && others.every(other => {
+    if (skip(other)) return true;
     const theirs = likeness(mark, other);
     return mine.before >= theirs.before && mine.after >= theirs.after && mine.before + mine.after > theirs.before + theirs.after;
   });
@@ -161,8 +163,8 @@ function likelyPairs(sent: Mark[], stored: Mark[]): { pairs: Array<[Mark, Mark]>
   }
   const pairs: Array<[Mark, Mark]> = [];
   for (const mark of sent) {
-    const one = stored.find(candidate => clearlyLike(mark, candidate, stored.filter(other => other !== candidate && !same(other, candidate)))
-      && clearlyLike(candidate, mark, sent.filter(other => other !== mark)));
+    const one = stored.find(candidate => clearlyLike(mark, candidate, stored, other => same(other, candidate))
+      && clearlyLike(candidate, mark, sent, other => other === mark));
     if (one && !pairs.some(([, taken]) => taken === one)) pairs.push([mark, one]);
   }
   const left = sent.filter(mark => !pairs.some(([taken]) => taken === mark));
@@ -235,7 +237,6 @@ function pair(sent: Mark[], candidates: Mark[], kept: Mark[]): ReturnType<typeof
   const lost = (mark: Mark, one: Mark, side: Side) => own(one, side).some(line => !mark[side].includes(line));
   const heading = (mark: Mark) => mark.before.find(line => HEADING.test(line));
   const headings = new Map(stored.map(one => [one, one.before.filter(line => HEADING.test(line) && holders.before.get(line) === one.value)]));
-  const paired = new Set([...found.pairs.map(([, one]) => one), ...kept]);
   const pairs = found.pairs.filter(([mark, one]) => several && !(labelled(one) && mark.label === one.label));
   const taken = pairs.some(([mark, one]) => {
     const [above, below, title] = [keeps(mark, one, 'before'), keeps(mark, one, 'after'), heading(mark)];
@@ -243,7 +244,7 @@ function pair(sent: Mark[], candidates: Mark[], kept: Mark[]): ReturnType<typeof
     return stored.some(mate => mate.value !== one.value && ((labelled(mate) && mark.label === mate.label)
       || (title !== undefined && heading(one) !== undefined && title !== heading(one) && own(mate, 'before').includes(title))
       || (headings.get(mate)!.some(line => mark.before.includes(line)) && headings.get(one)!.some(line => !mark.before.includes(line)))
-      || (paired.has(mate) && gone.some(side => own(mate, side).some(line => mark[side].includes(line))))
+      || gone.some(side => own(mate, side).some(line => mark[side].includes(line)))
       || (!above && (keeps(mark, mate, 'before') || (!below && keeps(mark, mate, 'after'))))));
   });
   const unsure = SIDES.some(side => {
