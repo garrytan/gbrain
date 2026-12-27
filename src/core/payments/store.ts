@@ -12,7 +12,7 @@ import type { PurchaseSnapshot } from './shared.ts';
 
 export interface SavedCard {
   version: 1; last4: string; credential_id: string; public_key: string; origin: string; prf_salt: string; iv: string; data: string; saved_at: string;
-  /** The SHA-256 of a cookie in the browser that saved the card. Only that browser sees the pictures. */
+  /** The SHA-256 of a cookie in the browser that saved the card. Only that browser sees the pictures and the shop's own words. */
   viewer_sha256: string;
 }
 export interface PaymentSettings { version: 1; enabled: boolean; browser_url: string | null }
@@ -107,6 +107,12 @@ export class PaymentFiles {
   claimed(id: string): boolean { return existsSync(join(this.folder(id), 'yes-used')); }
 
   savePicture(id: string, which: 'before' | 'after', image: Buffer): void { atomicWriteFileSync(join(this.folder(id), `${which}.img`), image as never, { mode: 0o600 }); }
+  /** The shop's own words after a payment with an unclear end. A text from a web page, so it stays out of `purchase.json`, which the agent hears about. */
+  saveShopSays(id: string, text: string): void { atomicWriteFileSync(join(this.folder(id), 'shop-says.txt'), text, { mode: 0o600 }); }
+  shopSays(id: string): string | null {
+    const path = join(this.folder(id), 'shop-says.txt');
+    return existsSync(path) ? readFileSync(path, 'utf8') : null;
+  }
   picture(id: string, which: 'before' | 'after'): Buffer | null {
     const path = join(this.folder(id), `${which}.img`);
     return existsSync(path) ? readFileSync(path) : null;

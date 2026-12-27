@@ -2,8 +2,9 @@
  * The part of a card payment that runs inside the Aside browser's script area, outside the shop's page. It is bundled
  * into `browser-program.generated.ts` by `bun run build:payment-browser` and sent there as text.
  *
- * Nothing in here may let a card number out: every answer is one of the fixed codes below, and an error text of the
- * browser is dropped, because Aside writes the content of a field into it.
+ * Nothing in here may let a card number out: every answer is one of the fixed codes below, an error text of the browser
+ * is dropped, because Aside writes the content of a field into it, and of the shop's own words after the payment
+ * `forOwner` lets none through that may hold the number.
  */
 import { gcm } from '@noble/ciphers/aes.js';
 import { x25519 } from '@noble/curves/ed25519.js';
@@ -11,6 +12,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ANSWER } from './answer.ts';
 import { amountsIn, brandWords, canonicalSnapshot, cardFlaw, codeLength, findTotal, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard, type Total, type TotalNote } from './shared.ts';
+import { forOwner, lineKey, verdict } from './shop-says.ts';
 
 interface Locator { click(o?: object): Promise<unknown> }
 interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>>; locator(selector: string): Locator }
@@ -27,12 +29,12 @@ type Place = { frame: Frame; origin: string };
 /** The texts by which the agent named what to press: the button that pays, one that comes before it, and a choice such as "Credit card". */
 export interface Buttons { pay: string; next: string | null; choice: string | null }
 type Pressable = { frame: Frame; label: string; able: boolean };
-interface Seen { origin: string; page: string; filled: string; big: number; fields: Partial<Record<Field, Place>>; goes_to: string[]; pay: Pressable | null; next: Pressable | null; same_name: boolean; choice: boolean; busy: boolean; total: ReturnType<typeof findTotal> }
+interface Seen { origin: string; page: string; filled: string; big: number; fields: Partial<Record<Field, Place>>; goes_to: string[]; pay: Pressable | null; next: Pressable | null; same_name: boolean; choice: boolean; busy: boolean; /** Any card field at all, in any frame. */ card_field: boolean; /** The lines of the shop's own page. */ said: string[]; total: ReturnType<typeof findTotal> }
 export interface PrepareInput { id: string; url: string; buttons: Buttons; amount_minor: number; form: CurrencyForm; seed: string }
 export interface LookInput { snapshot: PurchaseSnapshot; buttons: Buttons; form: CurrencyForm }
 export interface PayInput extends LookInput { sealed: SealedCard; wait_ms: number }
-/** `finished` says that the last button was pressed, at a shop with a step before it. */
-interface Run { page: Page; secret: Uint8Array; used: boolean; frames: number; total: Total; finished: boolean }
+/** `finished` says that the last button was pressed, at a shop with a step before it. `said` is what the shop's page said before that, by `lineKey`. */
+interface Run { page: Page; said: Set<string>; secret: Uint8Array; used: boolean; frames: number; total: Total; finished: boolean }
 type Put = { origin: string; field: Field; value: string };
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -210,7 +212,7 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
   const small = (el: Element): boolean => { const box = el.getBoundingClientRect(); return box.width <= 40 && box.height <= 60; };
   const busy = elements.some(el => el.matches('[aria-busy=true], [role=progressbar], progress') && shown(el)) || endless.some(({ el, turns }) => turns && shown(el) || small(el) && endless.some(other => other.el !== el && small(other.el) && other.el.parentElement === el.parentElement));
   const fields = Object.fromEntries(kinds.flatMap(([kind]) => { const entry = best(kind); return entry ? [[kind, entry.score]] : []; })) as Partial<Record<string, number>>;
-  return { origin, page: location.href, main, visible: main || innerWidth > 30 && innerHeight > 8, text: lines(texts.join('\n')), filled: filled.join('\n'), labels, fields, done, left, digits, holds, busy, choice: matching(choices, wanted[2] ?? null).hits.length > 0,
+  return { origin, bare: location.origin === 'null', page: location.href, main, visible: main || innerWidth > 30 && innerHeight > 8, text: lines(texts.join('\n')), filled: filled.join('\n'), labels, fields, done, left, digits, holds, busy, choice: matching(choices, wanted[2] ?? null).hits.length > 0,
     big: elements.filter(el => el.tagName === 'IFRAME' && shown(el, 239, 239)).length };
 }
 type Read = Extract<NonNullable<ReturnType<typeof inFrame>>, { origin: string }>;
@@ -258,8 +260,10 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   const numbers = all.filter(({ read }) => (read.fields.number ?? 0) > 1 || read.fields.number && (dated || !buttons.choice)).sort((a, b) => b.read.fields.number! - a.read.fields.number!);
   const number = numbers.find(({ read }) => read.fields.exp || read.fields.month) ?? numbers[0] ?? (begun ? all.find(({ read }) => read.fields.exp || read.fields.month || read.fields.year || read.fields.cvc) : undefined), fields: Partial<Record<Field, Place>> = {};
   if (number) for (const field of ['number', 'type', 'exp', 'month', 'year', 'cvc', 'name', 'first', 'last', 'zip'] as Field[]) {
+    // The parts of one form lie in frames of the same kind.
+    const near = ({ read }: { read: Read }): number => read.origin !== number.read.origin ? 0 : read.bare === number.read.bare ? 2 : 1;
     const holder = number.read.fields[field] ? number : field === 'number' ? undefined
-      : all.filter(({ read }) => read.fields[field]).sort((a, b) => Number(b.read.origin === number.read.origin) - Number(a.read.origin === number.read.origin) || b.read.fields[field]! - a.read.fields[field]!)[0];
+      : all.filter(({ read }) => read.fields[field]).sort((a, b) => near(b) - near(a) || b.read.fields[field]! - a.read.fields[field]!)[0];
     if (holder) fields[field] = { frame: holder.frame, origin: holder.read.origin };
   }
   if (fields.exp) { delete fields.month; delete fields.year; }
@@ -275,6 +279,7 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   const pay = button(0), next = buttons.next ? button(1) : null;
   const goes_to = [...new Set((['number', 'exp', 'month', 'year', 'cvc'] as Field[]).flatMap(field => fields[field] ? [fields[field].origin] : []))].sort();
   return { origin: top.origin, page: top.page, filled: toBase64url(sha256(bytes(top.filled))), big: top.big, fields, goes_to, pay, next, same_name, choice: all.some(({ read }) => read.choice), busy: all.some(({ read }) => read.busy),
+    card_field: all.some(({ read }) => ['number', 'exp', 'month', 'year', 'cvc'].some(field => read.fields[field])), said: all.filter(({ read }) => read.origin === top.origin).flatMap(({ read }) => read.text.split('\n')).filter(Boolean),
     total: findTotal(pay?.label ?? '', all.map(({ read }) => read.text).join('\n'), form, amount) };
 }
 const flaw = (seen: Seen, buttons: Buttons): string | null => !seen.fields.number ? 'no_card_form' : buttons.next && seen.pay && (seen.pay.able || seen.pay.label === seen.next?.label) ? 'next_not_needed' : (buttons.next ? seen.next : seen.pay) ? null : seen.same_name ? 'more_than_one_pay_button' : 'no_pay_button';
@@ -362,7 +367,7 @@ async function prepare(input: PrepareInput): Promise<Record<string, unknown>> {
   const half = await quietly(() => page.evaluate(() => Array.from(crypto.getRandomValues(new Uint8Array(32))), null));
   if (!half || half.length !== 32) { await close(page); return { code: 'page_not_readable' }; }
   const secret = hkdf(sha256, new Uint8Array([...half, ...fromBase64url(input.seed)]), undefined, bytes('gbrain-browser-key-1'), 32);
-  runs.set(input.id, { page, secret, used: false, frames: seen.big, total, finished: false });
+  runs.set(input.id, { page, said: new Set(seen.said.map(lineKey)), secret, used: false, frames: seen.big, total, finished: false });
   return { code: 'ready', shop: seen.origin, page: seen.page, button: seen.pay?.label ?? input.buttons.pay, card_goes_to: seen.goes_to, notes: total.notes satisfies TotalNote[], filled_sha256: seen.filled, browser_key: toBase64url(x25519.getPublicKey(secret)) };
 }
 
@@ -400,17 +405,20 @@ async function press(page: Page, input: LookInput, which: 0 | 1, tag: string, wa
   return 'button_not_ready';
 }
 
-/** What the tab shows now. Only the shop's own page with this total, at rest and without anything of the checkout, counts as an order. */
+/** What the tab shows now. Only the shop's own page with this total, at rest, without anything of the checkout and without a refusal, counts as an order. */
 async function outcome(page: Page, input: LookInput, run: Run | undefined): Promise<'order' | 'other_window' | 'checkout' | 'elsewhere' | 'unreadable'> {
   const { snapshot, buttons } = input, seen = await quietly(() => look(page, { ...input, buttons: { ...buttons, pay: snapshot.button, next: null } }, snapshot.amount_minor, newTag()));
   if (!seen) return 'unreadable';
   if (seen.origin !== snapshot.shop) return 'elsewhere';
   if (seen.big > (run?.frames ?? 0)) return 'other_window';
   if (seen.fields.number || seen.pay || seen.same_name || seen.choice) return 'checkout';
-  const path = (url: string): string => url.split(/[?#]/)[0]!;
-  // Where the checkout was, a refusal can stand as well as the thanks. Loaded anew, most shops lead from there to the order.
-  return 'missing' in seen.total || seen.busy || path(seen.page) === path(snapshot.page) ? 'unreadable' : 'order';
+  const path = (url: string): string => url.split(/[?#]/)[0]!, says = verdict(newLines(seen, run));
+  if ('missing' in seen.total || seen.busy || says === 'refused') return 'unreadable';
+  // Where the checkout was, anything can stand. So there the shop has to say thanks, in words that weren't there before.
+  return path(seen.page) !== path(snapshot.page) || run && says === 'thanks' && !seen.card_field ? 'order' : 'unreadable';
 }
+/** What the shop's page says that it didn't say before the card was in. */
+const newLines = (seen: Seen, run: Run | undefined): string[] => seen.said.filter(line => !run?.said.has(lineKey(line)));
 
 /**
  * A page that says it is still working on the payment looks like an order too, so it has to stay as it is for a while.
@@ -456,18 +464,36 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   if (Date.now() > Date.parse(snapshot.expires_at)) { await close(page); return { code: 'too_late' }; }
 
   let { fields } = look1, complete = false;
-  const stop = async (code: string): Promise<Record<string, unknown>> => {
+  const { number, cvc } = card;
+  const learn = (now: Seen | null | undefined): void => { for (const line of now?.said ?? []) run.said.add(lineKey(line)); };
+  learn(look1);
+  const read = () => quietly(() => look(page, input, snapshot.amount_minor, newTag())), complaints = new Set<string>();
+  /** Empties the fields. What the form says about that, such as "Enter a card number", is no answer to the payment. */
+  const clear = async (): Promise<void> => {
+    const before = await read();
     await empty(fields);
+    await sleep(300);
+    const now = await read(), known = new Set(before?.said.map(lineKey));
+    if (before && now?.page === before.page) for (const line of now.said) if (!known.has(lineKey(line))) complaints.add(lineKey(line));
+  };
+  /** The shop's own words, once the fields are empty. */
+  const says = async (): Promise<{ shop_says?: string }> => {
+    const now = await read(), text = now?.origin === snapshot.shop ? forOwner(newLines(now, run).filter(line => !complaints.has(lineKey(line)) || verdict([line]) === 'thanks'), number, cvc) : null;
+    return text ? { shop_says: text } : {};
+  };
+  const stop = async (code: string): Promise<Record<string, unknown>> => {
+    await clear();
     if (complete) await sleep(3000);
-    const left = await outcome(page, input, run) !== 'checkout';
+    const left = await outcome(page, input, run) !== 'checkout', unsure = complete || left, said = unsure ? await says() : {};
     await close(page);
-    return complete || left ? { code: 'unknown', still_open: !left } : { code };
+    return unsure ? { code: 'unknown', still_open: !left, ...said } : { code };
   };
   let able = false;
   const keep = (now: Seen | null | undefined): void => {
     if (now?.fields.month && !now.fields.exp) delete fields.exp; // some swap one field for two lists once they know the brand
     if (now?.fields.exp) { delete fields.month; delete fields.year; }
     fields = { ...fields, ...now?.fields };
+    if (!complete) learn(now);
   };
   const moved = async (): Promise<string | null> => { await sleep(300); const now = await lookTwice(page, input, tag, run.total); keep(now); able = (buttons.next ? now?.next : now?.pay)?.able ?? false; return differs(now); };
   const put = async (field: Field, value: string): Promise<string | null> => {
@@ -477,7 +503,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
     const typed = await type(place, field, value);
     return !typed ? 'changed_card_form' : typed.done || ['type', 'name', 'first', 'last', 'zip'].includes(field) ? null : 'fill_failed';
   };
-  const { number } = card, refused = await put('type', brandWords(card.number)) ?? await put('number', number);
+  const refused = await put('type', brandWords(number)) ?? await put('number', number);
   if (refused) return stop(refused);
   // Many forms show the date and the code only once the number is in.
   const until = async (there: () => unknown): Promise<void> => {
@@ -516,7 +542,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   const started = Date.now();
   // The form's own code reads the fields in the moment of the click. Three seconds later nothing needs them any more.
   await sleep(3000);
-  await empty(fields);
+  await clear();
   // Aside ends a call after 120 seconds, and there has to be time to look for the order.
   for (; Date.now() - started < input.wait_ms && Date.now() - began < 88_000; await sleep(1000)) {
     end = await outcome(page, input, run);
@@ -524,9 +550,9 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
     if ((end === 'other_window' || end === 'elsewhere') && Date.now() - started > 4000) return { code: 'bank' };
   }
   // The tab stays for the owner to look at, but not with the card in it.
-  if (await cardInSight(page, number)) { await empty(fields); await sleep(500); if (await cardInSight(page, number)) await close(page); }
-  const found = await findOrder(input, run);
-  return { code: found ? 'paid' : 'unknown', ...(found ? {} : { still_open: end === 'checkout' }) };
+  if (await cardInSight(page, number)) { await clear(); await sleep(200); if (await cardInSight(page, number)) await close(page); }
+  const said = await says();
+  return await findOrder(input, run) ? { code: 'paid' } : { code: 'unknown', still_open: end === 'checkout', ...said };
 }
 
 /** Opens the checkout's address in a new tab and only reads. It never clicks. */

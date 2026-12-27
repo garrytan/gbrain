@@ -175,6 +175,8 @@ export class CardPayments {
     if (end.code === 'paid') { await this.letGo(id); return files.change(id, { status: 'paid', code: null }); }
     if (NOT_SENT.has(end.code)) { await this.letGo(id); return files.change(id, { status: 'refused', code: end.code }); }
     if (end.code === 'bank') return files.change(id, { status: 'bank', code: null });
+    const says = text(end.shop_says, 600);
+    if (says) files.saveShopSays(id, says);
     return files.change(id, { status: 'unknown', code: end.still_open === true ? 'checkout_still_open' : null });
   }
 

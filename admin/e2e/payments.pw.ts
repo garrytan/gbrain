@@ -232,6 +232,53 @@ for (const afterPay of ['working', 'working_dots', 'refused_alone', 'refused_her
   expect(shop.presses).toBe(1);
 });
 
+const shopSays = async (asked: Asked) => phone.evaluate(async url => { const answer = await fetch(url); return answer.ok ? answer.text() : answer.status; }, `/pay/${asked.purchase_id}/shop-says`);
+const HERE = '<h1>Example Lamps</h1><p>1 paper lamp</p>';
+for (const [name, after] of [['thanks', `${HERE}<h2>Thank you</h2><p>CreditCard 4242</p><p>Total $20.00</p>`], ['thanks in Japanese', `${HERE}<p>ご注文ありがとうございます</p><p>Order 1042</p><p>$20.00</p>`]] as const) test(`a shop that stays at the checkout’s address and says ${name} is paid`, async ({ shop, agent }) => {
+  Object.assign(shop, { afterPay: 'stays', after });
+  const asked = await ask(agent, shop);
+  await sayYes(asked);
+  await ends('Paid');
+  expect(shop.presses).toBe(1);
+  expect(await shopSays(asked)).toBe(404);
+});
+
+for (const [name, after, extra, says] of [
+  ['a refusal with a reference number', `${HERE}<p>Payment not completed</p><p>Reference 1042</p><p>Thank you for your patience.</p><p>Total $20.00</p>`, '', 'Payment not completed\nReference 1042\nThank you for your patience.'],
+  ['a payment that is still pending', `${HERE}<p>Thank you!</p><p>Your payment is pending.</p><p>Total $20.00</p>`, '', 'Thank you!\nYour payment is pending.'],
+  ['thanks that stood there all along', `${HERE}<p>Thank you for shopping with us, visitor 1043</p><p>Reference 7</p><p>Total $20.00</p>`, '<p>Thank you for shopping with us, visitor 1042</p>', 'Reference 7'],
+  ['thanks without the total', `${HERE}<p>Thank you for your order</p>`, '', 'Thank you for your order'],
+  ['thanks above a card form', `${HERE}<p>Thank you</p><p>Total $20.00</p><input autocomplete="cc-csc">`, '', 'Thank you'],
+  ['thanks with the card number', `${HERE}<p>Thank you, 4242 42.. .... 4242</p>`, '', 404],
+] as const) test(`at the checkout’s address, ${name} is not sure, and the owner reads what the shop says`, async ({ brain, shop, agent }) => {
+  test.setTimeout(120_000);
+  Object.assign(shop, { afterPay: 'stays', after, extra });
+  const asked = await ask(agent, shop);
+  await sayYes(asked);
+  await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
+  expect(shop.presses).toBe(1);
+  expect(await shopSays(asked)).toBe(says);
+  if (typeof says === 'string') await expect(phone.getByRole('figure', { name: 'What the shop’s page says' })).toContainText(says.split('\n')[0]!);
+  // Not for whoever else has the link, and not for the agent.
+  expect((await fetch(`${brain.url}/pay/${asked.purchase_id}/shop-says`)).status).toBe(404);
+  await agent.call('purchase_status', { purchase_id: asked.purchase_id });
+  expect(agent.heard.join('') + JSON.stringify(await (await fetch(`${brain.url}/pay/${asked.purchase_id}/state`)).json())).not.toMatch(/Reference|Thank you|pending/);
+});
+
+test('a refusal at an address of its own is not sure, and one beside the open checkout is shown too', async ({ shop, agent }) => {
+  test.setTimeout(200_000);
+  shop.done = '<h1>Payment failed</h1><p>Total $20.00</p>';
+  // This form complains once its fields are empty again, and that says nothing about the payment.
+  shop.card = `${OWN}<p id="hint"></p><script>document.querySelector('[data-card=number]').oninput=e=>{hint.textContent=e.target.value?'':'Enter a valid card number'}</script>`;
+  for (const [afterPay, says] of [['order', 'Payment failed'], ['declined', 'Your card was declined.']] as const) {
+    shop.afterPay = afterPay;
+    const asked = await ask(agent, shop);
+    await sayYes(asked);
+    await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
+    expect(await shopSays(asked)).toBe(says);
+  }
+});
+
 test('a checkout that hides its form is no order', async ({ shop, agent }) => {
   test.setTimeout(150_000);
   // Loaded again, this one shows only the total and the choice.

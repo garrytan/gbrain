@@ -14,6 +14,9 @@
 .pay-picture { margin: 0 0 18px; }
 .pay-picture img { width: 100%; aspect-ratio: 8 / 5; max-height: 300px; display: block; background: #fff1; object-fit: cover; object-position: top; border-radius: 8px; border: 1px solid #333; }
 .pay-picture figcaption, .pay .grant-help { font-size: 13px; color: var(--text-secondary); }
+.pay-says { margin: 0 0 18px; }
+.pay-says figcaption { margin-bottom: 6px; font-size: 13px; color: var(--text-secondary); }
+.pay-says blockquote { margin: 0; padding: 12px 14px; max-height: 260px; overflow: auto; white-space: pre-line; overflow-wrap: anywhere; background: #fff1; border-radius: 8px; border: 1px solid #333; }
 .pay-note { color: var(--text-secondary); }
 .pay-problem { color: var(--error); }
 .pay-wait { padding-top: 30vh; text-align: center; }

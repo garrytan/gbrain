@@ -96,6 +96,7 @@ function Pay() {
       <p className="grant-help">Your yes pays once, only here and only this total. It runs out in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.</p>
     </form> : <><p>The time for this yes is over.</p><button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void open()}>{busy === 'opening' ? 'Opening…' : 'Look at the checkout again'}</button></>)}
     {!ready && <p role="status">{waiting && <span className="pay-spin" aria-hidden="true" />}{purchase.message}{purchase.found_total && ` The highest amount on it is ${purchase.found_total}.`}</p>}
+    {status === 'unknown' && <ShopSays />}
     {status === 'requested' && canUsePasskeys() && <button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void open()}>{busy === 'opening' ? 'Opening…' : 'Try again'}</button>}
     {(status === 'bank' || status === 'unknown') && <button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void run('look', () => ask('look', {}))}>{busy === 'look' ? 'Looking…' : 'Look for the order again'}</button>}
     {error && <p role="alert" className="pay-problem">{error}</p>}
@@ -108,6 +109,13 @@ function Picture({ which, alt, stamp = '' }: { which: 'before' | 'after'; alt: s
   const [missing, setMissing] = useState(false);
   if (missing) return <p className="pay-note">No picture of the checkout: only the browser in which you saved the card shows it.</p>;
   return <figure className="pay-picture"><a href={src}><img src={src} alt={alt} onError={() => setMissing(true)} /></a><figcaption>{alt}</figcaption></figure>;
+}
+
+/** Only the browser in which the card was saved gets this text, as with the pictures. */
+function ShopSays() {
+  const [text, setText] = useState('');
+  useEffect(() => { void fetch(`${base}/shop-says`).then(async response => { if (response.ok) setText(await response.text()); }, () => undefined); }, []);
+  return text ? <figure className="pay-says"><figcaption>What the shop’s page says</figcaption><blockquote>{text}</blockquote></figure> : null;
 }
 
 createRoot(document.getElementById('root')!).render(<StrictMode><Pay /></StrictMode>);

@@ -115,7 +115,7 @@ export interface Amount {
 /** Every amount in a text, and every other number with decimals or groups. */
 export function amountsIn(shown: string, form: CurrencyForm): Amount[] {
   // Arabic, Persian and wide digits and signs, each for the one that is read below. Between other digits, a wide comma only ends a clause.
-  const text = shown.replace(/(?<=[\uff10-\uff19])[\uff0e\uff0c](?=[\uff10-\uff19])/g, sign => sign === '\uff0e' ? '.' : ',').replace(/[\u0660-\u0669\u06f0-\u06f9\uff10-\uff19]/g, digit => String(digit.charCodeAt(0) & 15)).replace(/[\u066b\u066c\uffe5\uffe6]/g, sign => ({ '\u066b': '.', '\u066c': ',', '\uffe5': '\u00a5' }[sign] ?? '\u20a9'));
+  const text = shown.replace(/(?<=[\uff10-\uff19])\uff0c(?=[\uff10-\uff19])|(?<=[\d\uff10-\uff19])\uff0e(?=[\d\uff10-\uff19])/g, sign => sign === '\uff0e' ? '.' : ',').replace(/[\u0660-\u0669\u06f0-\u06f9\uff10-\uff19]/g, digit => String(digit.charCodeAt(0) & 15)).replace(/[\u066b\u066c\uffe5\uffe6]/g, sign => ({ '\u066b': '.', '\u066c': ',', '\uffe5': '\u00a5' }[sign] ?? '\u20a9'));
   type Mark = 'own' | 'own_sign' | 'unclear' | 'other';
   const marks = new Map<string, Mark>(form.others.map(sign => [sign, sign === '$' || sign === '\u00a5' ? 'unclear' : 'other']));
   for (const sign of [...form.signs, form.code]) marks.set(sign, sign === '$' ? 'own_sign' : 'own');
@@ -170,10 +170,12 @@ export function amountsIn(shown: string, form: CurrencyForm): Amount[] {
       continue;
     }
     if (!signed && !divided) continue;
-    // Raised cents: $19 99 can be 19.99, and so can $19. with the 99 on the next line.
+    // Raised cents: $19 99 can be 19.99, and so can $19. with the 99 on the next line. In "$20, 12 items" the 12 is something else.
     const bare = bareOf(written), after = stop - written.length + bare.length;
-    const raised = signed && form.decimals === 2 && whole.test(bare) ? /^(?:\s|[.,]\s|\s[.,]\s?)(\d\d)(?!\d|[.,]\d)/.exec(text.slice(after, after + 7))?.[1] : undefined;
-    found.push({ readings: [...new Set([...readings(written, form.decimals), ...(raised ? [Number(bare.replace(/\D/g, '') + raised)] : []), ...(cents !== undefined ? [cents] : [])])], currency: has('own') && !other ? 'own' : other ? 'other' : has('own_sign') ? 'own' : 'unclear', signed,
+    const raised = signed && form.decimals === 2 && whole.test(bare) ? /^(?:\s|\s?[.,]\n|\s[.,]|\s?[.,][^\S\n](?=\d\d[^\S\n]*(?:\n|$)))(\d\d)(?!\d|[.,]\d)/.exec(text.slice(after, after + 12))?.[1] : undefined;
+    // The same with the currency behind it: 99, and on the next line 19 €.
+    const last = numbers[index - 1], ahead = last ? bareOf(last.written) : '', split = !before && behind && form.decimals === 2 && /^\d\d$/.test(bare) && whole.test(ahead) && /^\s?[.,]\s$/.test(text.slice(last!.end - last!.written.length + ahead.length, start)) ? Number(ahead.replace(/\D/g, '') + bare) : undefined;
+    found.push({ readings: [...new Set([...readings(written, form.decimals), ...(raised ? [Number(bare.replace(/\D/g, '') + raised)] : []), ...(cents !== undefined ? [cents] : []), ...(split !== undefined ? [split] : [])])], currency: has('own') && !other ? 'own' : other ? 'other' : has('own_sign') ? 'own' : 'unclear', signed,
       shared: !other && !has('own') && has('own_sign'), money: signed || form.decimals > 0 && /[.,](\d+)$/.exec(bare)?.[1]!.length === form.decimals });
   }
   return found;
