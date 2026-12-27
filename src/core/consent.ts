@@ -62,7 +62,7 @@ export interface ConsentRequest {
   selection?: unknown;
   /** Raw argv, for --yes/--max-usd/--expect/--apply/--trust/--non-interactive. */
   args: readonly string[];
-  /** `--max-usd 0` means "only the free steps" to this command, so it is not refused as an unreadable cap. */
+  /** A cap of 0 means "only the free steps" to this command, which refuses paid ones itself, so it is not refused as an unreadable cap. */
   zero_cap_runs_free_steps?: boolean;
 }
 

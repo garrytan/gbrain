@@ -142,6 +142,14 @@ describe('compile-context e2e (PGLite)', () => {
     expect(typeof env.generated_at).toBe('string');
   });
 
+  test('a run that leaves pages out for the budget says how many', async () => {
+    const out = join(cwd, 'small.md');
+    const small = await run(['--target', 'claude-code', '--out', out, '--budget', '120']);
+    expect([small.code, small.stderr]).toEqual([0, '']);
+    expect(small.stdout).toMatch(/\n[1-9]\d* more pages? do(es)? not fit in 120 tokens .* higher --budget\.\n/);
+    expect((await run(['--target', 'claude-code', '--out', out, '--budget', '100000'])).stdout).not.toContain('not fit');
+  });
+
   test('world-grade fences: private fence rows never reach compiled output', async () => {
     const r = await run(['--target', 'claude-code', '--stdout']);
     expect(r.code).toBe(0);

@@ -70,7 +70,7 @@ export async function ownerOfLeftPage(engine: BrainEngine, sourceId: string, rel
 /** What the sync says when a new contact got a page of its own because the page of its name is hidden, or null. */
 export async function hiddenPageKept(engine: BrainEngine, sourceId: string, named: string, slug: string): Promise<string | null> {
   if (!(await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NOT NULL', [sourceId, named])).length) return null;
-  return `${slug} is a page of its own: ${named} is the hidden page of a deleted contact with the same name. `
+  return `${slug} is a page of its own: ${named} is the hidden page of an earlier contact who had this name. `
     + `If this is the same person, copy your notes and tags over before that page expires: gbrain get ${named} --source-id ${sourceId} --include-deleted`;
 }
 
