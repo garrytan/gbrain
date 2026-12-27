@@ -33,7 +33,7 @@ const LANGUAGES: Record<string, Words> = {
     done: '<(confirmed|completed?|received|accepted|approved|placed|processed|paid|succeeded|authori[sz]ed|captured|success(ful|fully)?|gone through|went through|charged)>',
     happen: '<(process|complet|confirm|receiv|accept|approv|placed?|placing|paid|succe|authori[sz]|captur|creat|submitted|charg|tak(e|en)>|made|make|(go|gone|going|went) through|finali[sz])', not: "<(not|cannot|never|unable|no|nothing)>|n't>",
     failed: '<(failed|failure|fails|unsuccessful(ly)?|errors?|invalid|expired|insufficient|incomplete|wrong|voided|reversed|cancell?ed)>',
-    refused: "<(declined|refused|rejected|denied)>|<(try|retry) again>|<(use|try|enter|choose|select|with) (another|a different) (\\p{L}+ )?(card|payment|bank)|<error (while |when )?(processing|placing|completing|with) (the |your )?(\\p{L}+ )?(payment|order|purchase|transaction|card)|went wrong|<no money (was|has been) (taken|charged)|<not (yet )?received (your |the |any )?(money|funds)|<error (has )?occurr?ed|<payment (is )?not possible|<do not honou?r",
+    refused: "<(declined|refused|rejected|denied)>|<(try|retry) again>|<(use|try|enter|choose|select|with) (another|a different) (\\p{L}+ )?(card|payment|bank)|<error (while |when )?(processing|placing|completing|with) (the |your )?(\\p{L}+ )?(payment|order|purchase|transaction|card)|went wrong|<(insufficient|not enough|lack of) (available )?(funds|money|balance|credit)>|<no money (was|has been) (taken|charged)|<not (yet )?received (your |the |any )?(money|funds)|<error (has )?occurr?ed|<payment (is )?not possible|<do not honou?r",
     status: 'failed|cancell?ed|voided|reversed|refunded|not (approved|completed|paid|authori[sz]ed|successful|confirmed|processed|received)',
     waiting: "<(pending|processing|await\\p{L}*|wait|waiting|redirect\\p{L}*|unpaid|outstanding|owed|approve|verify|verifying|verification|incomplete|retry|submitted)>|<(payment|transaction) status:? received|<requires? (action|capture|confirmation|payment|authenti)|being processed|one moment|<moment>|in progress|<(not|don't) (close|refresh|reload|leave|press)|authenticat|<authori[sz](e|ing)>|<confirm (the|this|your)>|<(review|complete|finish|submit|make|finali[sz]e|place) (the |this |your |a |my )?(order|payment|purchase|booking|transaction|transfer)>|(under|in) (review|consideration)|on hold|<(amount|balance|payment|is) due>|<due (on|by|now|today|date|in|upon)>|<pay (now|by|within|with|at|in|on|via|upon|later|cash|the|your)>|one (more|last) step|almost (there|done)|<(action|payment|steps?) (is |are )?(still )?(required|needed)|not yet",
     doubt: "<\\p{L}+'ll>|<(after|as soon as|returned|cancell?\\p{L}*|will|must|should|need|needs|needed|requires?|required|until|once|if|when|unless|shortly|soon|still|yet|action|please|being|to be|can|may|might|could|would|sorry|unfortunately|problem|issue|stopped|blocked|refund|refunded|hold|held|check|checking|reviewed|reviewing|investigat\\p{L}*|delayed|attempt|attempted|requested|remaining|without|but|only|subject to|partial|partially|timed out|timeout|aborted|abandoned|missing)>",
@@ -178,7 +178,7 @@ const KNOWN = Object.values(LANGUAGES).map(words => ({ ...Object.fromEntries(Obj
 /** The payment in some more languages. What is said about it there isn't understood here. */
 const PAYMENT_ELSEWHERE = compile('płatno|<kart[ayęou]>|platb|betalning|<kort(et)?>|maksu|kortti|ödeme|<kart(ınız)?>|оплат|плат[её]ж|платіж|<карт|πληρωμ|κάρτα|<plăt|<plata>|fizetés|kártya|plaćanj|plačil|плаћањ|الدفع|البطاقة|תשלום|כרטיס|ชำระ|บัตร|thanh toán|<thẻ>|pembayaran|<kartu>|भुगतान|पेमेंट');
 /** In "Status: Failed", the second word is a sentence of its own. */
-const STATUS = /^[^:]{0,20}(?:status|statut|état|estado|stato|状[态態況]|狀態|ステータス|상태) ?: ?(.+)$/u;
+const STATUS = /^([^:]{0,20}?)(?:status|statut|état|estado|stato|状[态態況]|狀態|ステータス|상태) ?: ?(.+)$/u;
 /** Something went wrong, and only the rest of the page tells whether that was the payment or a map beside the order. */
 const ERROR = /went wrong|err(or|eur|o)|fehler|fout|エラー|[错錯][误誤]|오류/;
 /** What can fail on the page of an order that is paid. */
@@ -197,7 +197,7 @@ type Said = Verdict | 'confirmed' | 'unclear' | 'vague' | 'label' | 'broken' | n
 function judge(sentence: string, is: typeof KNOWN[number]): Said {
   if (sentence.endsWith('?')) return null; // "Payment complete?"
   const certain = sentence.replace(is.maybe, ''), happened = is.needless.test(certain) || SOMETHING_ELSE.test(certain) ? '' : certain;
-  if (is.refused.test(certain) && ERROR.test(certain) && !is.noun.test(happened)) return 'broken';
+  if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && (SOMETHING_ELSE.test(certain) || !is.order.test(certain))) return 'broken';
   if (is.refused.test(certain) || is.alone.test(sentence) || is.noun.test(happened) && is.undone.test(happened) || is.pay.test(happened) && is.failed.test(happened) || is.wrong.test(happened)) return 'refused';
   // Chinese, Japanese and Korean don't put spaces between all words, so there three letters count as one.
   const words = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]/.test(sentence) ? Math.ceil(sentence.length / 3) : sentence.match(/[\p{L}']+/gu)?.length ?? 0;
@@ -217,7 +217,7 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
  */
 export function verdict(lines: string[]): Verdict | null {
   const sentences = plain(lines.join('\n')).split(/\n|\u3002|[.!;](?=\s|$)|(?<=\?)/).map(sentence => sentence.trim()).filter(Boolean)
-    .flatMap(sentence => { const value = STATUS.exec(sentence)?.[1]; return value ? [sentence, value] : [sentence]; });
+    .flatMap(sentence => { const [, of, value] = STATUS.exec(sentence) ?? []; return value && (!of || KNOWN.some(is => is.noun.test(of))) ? [sentence, value] : [sentence]; });
   const said = new Set(sentences.flatMap((sentence): Said[] => {
     const each = KNOWN.map(is => judge(sentence, is));
     // Two languages can share a word for the payment, and then only one of them understands the rest.
