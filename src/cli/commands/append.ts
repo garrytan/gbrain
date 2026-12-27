@@ -524,6 +524,9 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
     sourceId, { ...params, slug }, { operation: 'put_page' },
   );
   assertPageRevision(await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }), engineMutationPrecondition(parseMutationPrecondition(params)));
+  const { assertNoPlaceholderForSecret, unclearPlaceholderError } = await import('../../core/persistence/secret-placeholders.ts');
+  await assertNoPlaceholderForSecret(engine, (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }))?.page,
+    () => createReadStream(resolve(path)), rule => { throw unclearPlaceholderError('put_page', slug, rule); });
   const result = await importStreamedMarkdownFile(engine, resolve(path), relativePath, { sourceId, inferFrontmatter: false, content }, stat, policy);
   if (result.status === 'skipped' && result.error) {
     if (result.refusal?.code === 'readers_noncanonical') throw (await import('../../core/persistence/readers-request.ts')).readersNoncanonicalRefusal({ slug, source_id: sourceId }, []);

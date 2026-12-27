@@ -347,6 +347,19 @@ describe('secrets.on_write on server-composed household writes (GST-4024)', () =
     return added.slug;
   }
 
+  test('redact stores a new secret redacted beside a stored one, which a placeholder still stands for', async () => {
+    await withMode('redact', async () => {
+      const slug = 'notes/redact-beside-stored';
+      const held = 'ghp_' + createHash('sha256').update('held').digest('hex').slice(0, 36);
+      await call(local(), 'put_page', { slug, content: '# Beside\n\nProd: ' + held + '\n' });
+      const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+      await call(remote(), 'put_page', { slug, expected_revision: revision, content: '# Beside\n\nProd: <REDACTED:github_token>\nTest: ' + TOKEN + '\n' });
+      expect((await page(slug))!.compiled_truth).toBe('# Beside\n\nProd: ' + held + '\nTest: <REDACTED:github_token>');
+      await call(remote(), 'append_page', { slug, text: 'Dev: ' + TOKEN + '\n', request_id: randomUUID() });
+      expect((await page(slug))!.compiled_truth).toContain('Dev: <REDACTED:github_token>');
+    });
+  });
+
   for (const mode of ['block', 'redact'] as const) {
     test(`${mode}: household_mark keeps the stored body as it is and screens only the caller's note`, async () => {
       const slug = await billWithStoredToken('Water bill ' + mode);

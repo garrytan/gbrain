@@ -1,0 +1,37 @@
+/** Which stored secret a read's placeholder stands for (persistence/secret-placeholders.ts), on plain texts. */
+import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { restoreSecrets, UnclearPlaceholder } from '../src/core/persistence/secret-placeholders.ts';
+
+const key = (n: number) => `ghp_${createHash('sha256').update(`key-${n}`).digest('hex').slice(0, 36)}`;
+const T = '<REDACTED:github_token>';
+const [A, B, C] = [key(1), key(2), key(3)];
+const outcome = (stored: string, sent: string) => {
+  try { const { text, leftover, missing } = restoreSecrets(stored, sent); return leftover.size && missing ? 'refused' : text; } catch (error) {
+    if (error instanceof UnclearPlaceholder) return 'refused';
+    throw error;
+  }
+};
+
+const CASES: Array<[name: string, stored: string, sent: string, want: string]> = [
+  ['one secret, everything around it rewritten', `Prod: ${A}`, `New words ${T} here`, `New words ${A} here`],
+  ['labelled secrets that change places', `Prod: ${A}\nTest: ${B}`, `Test: ${T}\nProd: ${T}`, `Test: ${B}\nProd: ${A}`],
+  ['a labelled secret deleted', `Prod: ${A}\nTest: ${B}\nDev: ${C}`, `Prod: ${T}\nDev: ${T}`, `Prod: ${A}\nDev: ${C}`],
+  ['one label rewritten', `Prod: ${A}\nTest: ${B}`, `Prod: ${T}\nStaging: ${T}`, `Prod: ${A}\nStaging: ${B}`],
+  ['a raw secret beside a placeholder', `x ${A}\ny ${B}`, `y ${T}\nx ${A}`, `y ${B}\nx ${A}`],
+  ['unlabelled secrets sent back', `- ${A}\n- ${B}\n- ${C}`, `- ${T}\n- ${T}\n- ${T}`, `- ${A}\n- ${B}\n- ${C}`],
+  ['one of three unlabelled secrets deleted', `- ${A}\n- ${B}\n- ${C}`, `- ${T}\n- ${T}`, 'refused'],
+  ['one of two secrets with the text between them deleted', `Start\n${A}\nnote\n${B}\nEnd`, `Start\n${T}\nEnd`, 'refused'],
+  ['same label on each secret, one deleted', `Key: ${A}\nKey: ${B}\nKey: ${C}`, `Key: ${T}\nKey: ${T}`, 'refused'],
+  ['a line with one side of each secret', `One\n${A}\n${B}\nTwo\nThree`, `One\n${T}\nTwo\nThree`, 'refused'],
+  ['the same secret twice, once deleted', `One ${A}\nTwo ${A}`, `Two ${T}`, `Two ${A}`],
+  ['a placeholder the page already has', `Prod: ${A}\nOld: ${T}`, `Old: ${T}\nProd: ${T}`, `Old: ${T}\nProd: ${A}`],
+  ['a placeholder of another kind in place of a secret', `Prod: ${A}`, 'Prod: <REDACTED:openai>', 'refused'],
+  ['a secret-store marker', `Prod: ${A}`, 'Prod: <REDACTED:github_token:ss_0123456789ab>', 'Prod: <REDACTED:github_token:ss_0123456789ab>'],
+  ['another placeholder on a page that has only its own', `Old: ${T}`, `Old: ${T}\nNew: ${T}`, `Old: ${T}\nNew: ${T}`],
+  ['a secret deleted', `Prod: ${A}\nend`, 'end', 'end'],
+];
+
+describe('restoreSecrets', () => {
+  test.each(CASES)('%s', (_name, stored, sent, want) => { expect(outcome(stored, sent)).toBe(want); });
+});

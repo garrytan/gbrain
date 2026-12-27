@@ -1,0 +1,299 @@
+/**
+ * Reads show `<REDACTED:rule>` where a page holds a secret. A page write that sends that placeholder back keeps the stored
+ * secret; one whose placeholder could stand for more than one of them, or for none, is refused and saves nothing.
+ *
+ * A placeholder is matched to a stored secret of its rule by the text around both, up to the next secret on each side.
+ * A text without the placeholder deletes the secret, and any other text in its place replaces it.
+ */
+import { createHash } from 'node:crypto';
+import type { BrainEngine } from '../engine.ts';
+import { opError } from '../ops/contract.ts';
+import { redactFields, resolveSecretRules } from '../secret-spans.ts';
+import { NAMED_SECRET_RULES } from '../secret-scan.ts';
+import { scanTextStream } from '../secret-scan-stream.ts';
+import { readSegmentedBody } from '../page-body/ingest.ts';
+import type { BodyReplacement } from '../page-body/splice.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
+import type { WriteRequest } from './model.ts';
+import { authorizePageVisibility } from './page-visibility.ts';
+import { storedBodyChunks } from './read-quote-guard.ts';
+import type { SecretsRedacted } from './write-secrets.ts';
+
+/** Admission's mark on a write whose text an agent or a person sent: `redacted` names the rules secrets.on_write replaced in it. `composed` marks text the server rebuilt from the stored page instead, secrets included. */
+export const SENT_TEXT_INTENT_KEY = 'sent_text';
+export interface SentText { redacted?: string[]; composed?: true }
+
+const PLACEHOLDER = /<REDACTED:([A-Za-z0-9_-]{1,64})>/g;
+const PLACEHOLDER_MAX_CHARS = 96;
+const RULES = resolveSecretRules([...NAMED_SECRET_RULES, 'high_entropy_assignment']);
+const KNOWN_RULES = new Set([...RULES.rules, 'labeled_credential']);
+/** A label such as `token:` makes the scanner claim the placeholder after it; that claim is no secret. */
+const PLACEHOLDER_FINGERPRINTS = new Set([...KNOWN_RULES].map(rule => `sha256:${createHash('sha256').update(`<REDACTED:${rule}>`).digest('hex').slice(0, 16)}`));
+const CONTEXT_LINES = 8;
+/** The shortest piece of a stored secret an edit's old_text can name it by. */
+const NAMED_PIECE_MIN_CHARS = 12;
+
+interface Mark { rule: string; start: number; end: number; value: string; literal: boolean; before: string[]; after: string[] }
+interface Purpose { names: (value: string) => boolean; extra: Map<string, number> }
+
+export class UnclearPlaceholder extends Error {
+  constructor(readonly rule: string) { super(rule); }
+}
+
+const add = (counts: Map<string, number>, rule: string, n = 1) => { counts.set(rule, (counts.get(rule) ?? 0) + n); };
+
+function placeholders(text: string): Array<{ rule: string; start: number; end: number }> {
+  return [...text.matchAll(PLACEHOLDER)].filter(m => KNOWN_RULES.has(m[1]!)).map(m => ({ rule: m[1]!, start: m.index, end: m.index + m[0].length }));
+}
+
+export const holdsPlaceholder = (text: string): boolean => text.includes('<REDACTED:') && placeholders(text).length > 0;
+
+const secretSpans = (text: string) => redactFields([{ key: 'page', text }], RULES)[0]!.spans;
+
+/** The lines next to a mark, nearest first; blank lines, code fences and lines without a letter or digit say nothing. */
+function nearLines(text: string, backwards: boolean): string[] {
+  const window = backwards ? text.slice(-16_384) : text.slice(0, 16_384);
+  const lines = window.split('\n').map(line => line.trim()).filter(line => /[\p{L}\p{N}]/u.test(line) && !/^(?:```|~~~)/.test(line));
+  return (backwards ? lines.reverse() : lines).slice(0, CONTEXT_LINES);
+}
+
+function marksOf(text: string, spans: Array<{ rule: string; start: number; end: number; literal: boolean }>): Mark[] {
+  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  /** The text between mark `i` and the next one: words on a mark's own line belong to that mark alone, and to the later of two on one line. */
+  const between = (i: number) => {
+    const [from, to] = [sorted[i], sorted[i + 1]];
+    const part = text.slice(from?.end ?? 0, to?.start ?? text.length);
+    return { before: from && part.includes('\n') ? part.slice(part.indexOf('\n')) : part, after: to ? part.slice(0, part.lastIndexOf('\n') + 1) : part };
+  };
+  return sorted.map((span, i) => ({ ...span, value: text.slice(span.start, span.end),
+    before: nearLines(between(i - 1).before, true), after: nearLines(between(i).after, false) }));
+}
+
+function occurrences(text: string, value: string): number[] {
+  const out: number[] = [];
+  for (let at = text.indexOf(value); at !== -1; at = text.indexOf(value, at + value.length)) out.push(at);
+  return out;
+}
+
+const shared = (a: string[], b: string[]) => { let n = 0; while (n < a.length && n < b.length && a[n] === b[n]) n++; return n; };
+const likeness = (a: Mark, b: Mark) => ({ before: shared(a.before, b.before), after: shared(a.after, b.after) });
+const score = (a: Mark, b: Mark) => { const { before, after } = likeness(a, b); return before + after; };
+
+/** True when `mark` looks like `one` on both sides at least as much as like any of the others, and more on one. */
+function clearlyLike(mark: Mark, one: Mark, others: Mark[]): boolean {
+  const mine = likeness(mark, one);
+  return mine.before + mine.after > 0 && others.every(other => {
+    const theirs = likeness(mark, other);
+    return mine.before >= theirs.before && mine.after >= theirs.after && mine.before + mine.after > theirs.before + theirs.after;
+  });
+}
+
+/** A secret the text leaves out is known to be the one left out only when a line next to it is next to no other. */
+const recognizable = (mark: Mark, others: Mark[]) => (['before', 'after'] as const)
+  .some(side => mark[side].length > 0 && others.every(other => other[side][0] !== mark[side][0]));
+
+/** Pairs one rule's placeholders with its stored secrets; `left` are the placeholders that stand for none of them. */
+function pair(sent: Mark[], stored: Mark[]): { pairs: Array<[Mark, Mark]>; left: Mark[] } {
+  const same = (a: Mark, b: Mark) => a.value === b.value;
+  if (sent.length <= stored.length && stored.every(mark => same(mark, stored[0]!))) return { pairs: sent.map((mark, i) => [mark, stored[i]!]), left: [] };
+  if (sent.length === stored.length && sent.every((mark, i) => stored.every(other => score(mark, other) <= score(mark, stored[i]!)))) {
+    return { pairs: sent.map((mark, i) => [mark, stored[i]!]), left: [] };
+  }
+  const pairs: Array<[Mark, Mark]> = [];
+  for (const mark of sent) {
+    const one = stored.find(candidate => clearlyLike(mark, candidate, stored.filter(other => other !== candidate && !same(other, candidate)))
+      && clearlyLike(candidate, mark, sent.filter(other => other !== mark)));
+    if (one && !pairs.some(([, taken]) => taken === one)) pairs.push([mark, one]);
+  }
+  const left = sent.filter(mark => !pairs.some(([taken]) => taken === mark));
+  const missing = stored.filter(mark => !pairs.some(([, taken]) => taken === mark));
+  if (left.length === 1 && missing.length === 1) return { pairs: [...pairs, [left[0]!, missing[0]!]], left: [] };
+  const secrets = missing.filter(mark => !mark.literal);
+  if (secrets.length && (left.length || !secrets.every(mark => recognizable(mark, stored.filter(other => !same(other, mark)))))) throw new UnclearPlaceholder(sent[0]!.rule);
+  return { pairs, left: left.slice(missing.length - secrets.length) };
+}
+
+/** The end of the padding a page read adds after a multi-line secret's placeholder so that line numbers stay the same. */
+function paddingEnd(text: string, end: number, stored: string, secret: Mark): number {
+  const run = (value: string, from: number) => { let at = from; while (value[at] === '\n') at++; return at - from; };
+  const sent = run(text, end);
+  const added = secret.value.split('\n').length - 1;
+  const own = run(stored, secret.end);
+  const keep = sent === own ? sent : sent > added ? sent - added : Math.min(sent, Math.max(own, 1));
+  return end + sent - keep;
+}
+
+/**
+ * `text` with every placeholder that stands for a secret of `stored` replaced by that secret. `leftover` are the rules of
+ * placeholders the stored text does not account for; `missing` is whether it holds a secret that `text` leaves out.
+ */
+export function restoreSecrets(stored: string, text: string, purpose?: Purpose): { text: string; kept: SecretsRedacted | null; leftover: Set<string>; rules: Set<string>; missing: boolean } {
+  const sentTokens = placeholders(text);
+  const secrets = secretSpans(stored).map(span => ({ rule: span.rule, start: span.start, end: span.end, literal: false }));
+  const rules = new Set(secrets.map(secret => secret.rule));
+  const storedMarks = marksOf(stored, [...secrets, ...placeholders(stored).filter(token => !secrets.some(s => s.start < token.end && token.start < s.end)).map(token => ({ ...token, literal: true }))]);
+  const values = [...new Set(secrets.map(secret => stored.slice(secret.start, secret.end)))].sort((a, b) => b.length - a.length);
+  const raw: Array<{ rule: string; start: number; end: number; literal: boolean }> = [];
+  for (const value of values) {
+    for (const start of occurrences(text, value)) {
+      if (!raw.some(other => other.start < start + value.length && start < other.end)) raw.push({ rule: '', start, end: start + value.length, literal: false });
+    }
+  }
+  const sentMarks = marksOf(text, [...sentTokens.map(token => ({ ...token, literal: true })), ...raw]);
+  const absent = new Set(storedMarks);
+  for (const mark of sentMarks.filter(m => m.rule === '')) {
+    const [match] = [...absent].filter(other => other.value === mark.value).sort((a, b) => score(mark, b) - score(mark, a));
+    if (match) absent.delete(match);
+  }
+  for (const mark of absent) if (!mark.literal && purpose?.names(mark.value)) absent.delete(mark);
+  const leftover = new Set<string>();
+  const pairs: Array<[Mark, Mark]> = [];
+  for (const rule of new Set(sentTokens.map(token => token.rule))) {
+    const sent = sentMarks.filter(mark => mark.rule === rule);
+    const candidates = [...absent].filter(mark => mark.rule === rule);
+    const found = candidates.length ? pair(sent, candidates) : { pairs: [], left: sent };
+    for (const [, secret] of found.pairs) absent.delete(secret);
+    pairs.push(...found.pairs.filter(([, secret]) => !secret.literal));
+    if (found.left.length > (purpose?.extra.get(rule) ?? 0)) leftover.add(rule);
+  }
+  const missing = [...absent].some(mark => !mark.literal);
+  if (!pairs.length) return { text, kept: null, leftover, rules, missing };
+  const parts: string[] = [];
+  const placed: Array<{ start: number; end: number; rule: string }> = [];
+  let at = 0;
+  let length = 0;
+  for (const [mark, secret] of pairs.sort(([a], [b]) => a.start - b.start)) {
+    const between = text.slice(at, mark.start);
+    parts.push(between, secret.value);
+    length += between.length;
+    placed.push({ start: length, end: length + secret.value.length, rule: secret.rule });
+    length += secret.value.length;
+    at = paddingEnd(text, mark.end, stored, secret);
+  }
+  parts.push(text.slice(at));
+  const restored = parts.join('');
+  const covered = secretSpans(restored);
+  const shown = placed.find(({ start, end }) => !covered.some(span => span.start <= start && end <= span.end));
+  if (shown) throw new UnclearPlaceholder(shown.rule);
+  return { text: restored, kept: { count: placed.length, patterns: [...new Set(placed.map(secret => secret.rule))].sort() }, leftover, rules, missing };
+}
+
+/** What an edit says it does on purpose: old_text that names a stored secret lets new_text put a placeholder in its place. */
+function editPurpose(row: WriteRequest): Purpose {
+  const intent = row.intent as Record<string, unknown> | null;
+  const edits = (Array.isArray(intent?.edits) ? intent.edits as Array<{ old_text?: unknown; new_text?: unknown; expect_matches?: unknown }> : [])
+    .filter((edit): edit is { old_text: string; new_text: string; expect_matches?: number } => typeof edit?.old_text === 'string' && typeof edit.new_text === 'string' && holdsPlaceholder(edit.new_text));
+  const extra = new Map<string, number>();
+  for (const rule of (intent?.[SENT_TEXT_INTENT_KEY] as SentText | undefined)?.redacted ?? []) add(extra, rule, Infinity);
+  const naming = edits.filter(edit => secretSpans(edit.old_text).length > 0);
+  for (const edit of naming) for (const token of placeholders(edit.new_text)) add(extra, token.rule, edit.expect_matches ?? 1);
+  const named = (edit: { old_text: string }, value: string) => edit.old_text.includes(value) || (edit.old_text.length >= NAMED_PIECE_MIN_CHARS && value.includes(edit.old_text));
+  return { extra, names: value => naming.some(edit => named(edit, value)) };
+}
+
+/** Whether a write's text came from an agent or a person, who may have copied it from a read. */
+export function isSentText(row: WriteRequest): boolean {
+  const mark = (row.intent as Record<string, unknown> | null)?.[SENT_TEXT_INTENT_KEY] as SentText | undefined;
+  return ['put_page', 'capture', 'edit_page', 'append_page'].includes(row.operation) && !mark?.composed && (row.authority.remote || mark !== undefined);
+}
+
+export const unclearPlaceholderError = (operation: string, slug: string, rule: string) => opError('invalid_params',
+  `${operation}: this text has the placeholder <REDACTED:${rule}>, which a read shows in place of a secret stored in ${slug}, and GBrain can't tell which secret it stands for, so nothing was saved.`,
+  'Change the text around the secret with a smaller edit that leaves the secret out, or keep the placeholder where the read showed it with the lines next to it unchanged. To delete the secret, send the text without its placeholder.');
+
+async function refuse(engine: BrainEngine, row: WriteRequest, rule: string): Promise<never> {
+  if (row.authority.remote) await authorizePageVisibility(engine, row.authority, row.slug);
+  throw unclearPlaceholderError(row.operation, row.slug, rule);
+}
+
+const refusingUnclear = async <T>(engine: BrainEngine, row: WriteRequest, run: () => T | Promise<T>): Promise<T> => {
+  try { return await run(); } catch (error) {
+    if (error instanceof UnclearPlaceholder) return refuse(engine, row, error.rule);
+    throw error;
+  }
+};
+
+/** The whole new page `text` with the secrets its placeholders stand for in `stored`, the page's own markdown. */
+export async function keepStoredSecrets(engine: BrainEngine, row: WriteRequest, stored: string, text: string): Promise<{ text: string; kept: SecretsRedacted | null }> {
+  if (!isSentText(row) || !holdsPlaceholder(text)) return { text, kept: null };
+  return refusingUnclear(engine, row, () => {
+    const { leftover, rules, missing, ...found } = restoreSecrets(stored, text, editPurpose(row));
+    for (const rule of leftover) if (missing || rules.has(rule)) throw new UnclearPlaceholder(rule);
+    return found;
+  });
+}
+
+async function storedRange(engine: BrainEngine, page: PageSnapshot['page'], start: number, end: number): Promise<string> {
+  const parts: Uint8Array[] = [];
+  let at = 0;
+  for await (const { bytes } of readSegmentedBody(engine, Number(page.id), page.source_id)) {
+    if (at < end && at + bytes.length > start) parts.push(bytes.subarray(Math.max(0, start - at), Math.min(bytes.length, end - at)));
+    at += bytes.length;
+    if (at >= end) break;
+  }
+  return Buffer.concat(parts).toString('utf8');
+}
+
+/** keepStoredSecrets for a page stored in segments: each replaced range is compared with the bytes put in its place. */
+export async function keepSplicedSecrets(engine: BrainEngine, row: WriteRequest, page: PageSnapshot['page'], replacements: readonly BodyReplacement[]): Promise<{ replacements: BodyReplacement[]; kept: SecretsRedacted | null }> {
+  const texts = replacements.map(r => Buffer.from(r.bytes).toString('utf8'));
+  if (!isSentText(row) || !texts.some(holdsPlaceholder)) return { replacements: [...replacements], kept: null };
+  return refusingUnclear(engine, row, async () => {
+    const purpose = editPurpose(row);
+    const out: BodyReplacement[] = [];
+    const leftover = new Set<string>();
+    const patterns = new Set<string>();
+    let count = 0;
+    let missing = false;
+    for (const [i, r] of replacements.entries()) {
+      const found = restoreSecrets(r.end > r.start ? await storedRange(engine, page, r.start, r.end) : '', texts[i]!, purpose);
+      out.push(found.kept ? { ...r, bytes: Buffer.from(found.text, 'utf8') } : r);
+      for (const rule of found.leftover) leftover.add(rule);
+      for (const rule of found.kept?.patterns ?? []) patterns.add(rule);
+      count += found.kept?.count ?? 0;
+      missing ||= found.missing;
+    }
+    if (leftover.size) {
+      const held = new Set((await scanned(storedBodyChunks(engine, page))).secrets.keys());
+      for (const rule of leftover) if (missing || held.has(rule)) throw new UnclearPlaceholder(rule);
+    }
+    return { replacements: out, kept: count ? { count, patterns: [...patterns].sort() } : null };
+  });
+}
+
+/** How many secrets and placeholders of each rule a text too large for one string holds. */
+async function scanned(chunks: AsyncIterable<string | Uint8Array>): Promise<{ secrets: Map<string, number>; tokens: Map<string, number> }> {
+  const tokens = new Map<string, number>();
+  const secrets = new Map<string, number>();
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  let tail = '';
+  async function* bytes() {
+    for await (const chunk of chunks) {
+      const text = tail + (typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true }));
+      const open = text.lastIndexOf('<');
+      const cut = open !== -1 && text.length - open < PLACEHOLDER_MAX_CHARS && !text.includes('>', open) ? open : text.length;
+      for (const token of placeholders(text.slice(0, cut))) add(tokens, token.rule);
+      tail = text.slice(cut);
+      yield typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+    }
+  }
+  for (const finding of await scanTextStream(bytes(), RULES.scan)) if (!PLACEHOLDER_FINGERPRINTS.has(finding.fingerprint)) add(secrets, finding.pattern);
+  return { secrets, tokens };
+}
+
+/**
+ * A replacement too large to compare as one string is refused, never restored, when it has a placeholder and leaves out a
+ * secret the page holds, or has more placeholders of a rule than the page and the page holds a secret of that rule.
+ */
+export async function assertNoPlaceholderForSecret(engine: BrainEngine, page: PageSnapshot['page'] | undefined, sent: () => AsyncIterable<string | Uint8Array>, refused: (rule: string) => Promise<never> | never): Promise<void> {
+  if (!page) return;
+  const next = await scanned(sent());
+  if (!next.tokens.size) return;
+  const stored = await scanned(storedBodyChunks(engine, page));
+  const missing = [...stored.secrets].some(([rule, n]) => n > (next.secrets.get(rule) ?? 0));
+  for (const [rule, n] of next.tokens) {
+    if (stored.secrets.size && (missing || (n > (stored.tokens.get(rule) ?? 0) && stored.secrets.has(rule)))) await refused(rule);
+  }
+}
+
+export const refuseUnclearPlaceholder = (engine: BrainEngine, row: WriteRequest) => (rule: string): Promise<never> => refuse(engine, row, rule);
