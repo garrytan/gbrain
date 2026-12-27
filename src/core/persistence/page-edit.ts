@@ -21,6 +21,7 @@ import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts'
 import { sanitizeText } from '../batch-rows.ts';
 import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { insertNoNewlineMarkers, splitLines, unifiedDiff } from '../skillpack/diff-text.ts';
+import { credentialSafeProjection } from '../credential-projection.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { scanCanonicalFences, targetFenceRefusal } from '../fence-repair/refusal.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -50,6 +51,7 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { WriteRequest } from './model.ts';
 import { assertSplicedTablesKeepTheirKind } from './hidden-text.ts';
 import { assertToolCallsKept, storedBodyChunks } from './read-quote-guard.ts';
+import { keepSplicedSecrets } from './secret-placeholders.ts';
 import type { PreparedMutation } from './coordinator.ts';
 
 export const EDIT_PAGE_MAX_EDITS = 50;
@@ -788,7 +790,8 @@ export function boundedUnifiedDiff(
  * (boundedUnifiedDiff).
  */
 export function editDiff(slug: string, before: string, after: string, lineOffset = 0): { diff: string; diff_truncated?: true; diff_coarse?: true } {
-  const bounded = boundedUnifiedDiff(before, after, `a/${slug}.md`, `b/${slug}.md`);
+  // A removed line of a key would no longer read as part of one in the diff.
+  const bounded = boundedUnifiedDiff(credentialSafeProjection(before), credentialSafeProjection(after), `a/${slug}.md`, `b/${slug}.md`);
   const { coarse } = bounded;
   const diff = lineOffset === 0 ? bounded.diff : bounded.diff.replace(/^@@ -(\d+)((?:,\d+)?) \+(\d+)((?:,\d+)?) @@/gm,
     (_, a: string, b: string, c: string, d: string) => `@@ -${Number(a) + lineOffset}${b} +${Number(c) + lineOffset}${d} @@`);
@@ -1313,6 +1316,8 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
       await assertToolCallsKept(engine, row, stored.page, 'edit_page', () => storedBodyChunks(engine, stored.page, located.replacements));
     }
     if (located && row.authority.remote) await assertSplicedTablesKeepTheirKind(engine, row, stored.page, located.replacements, omitRows);
-    return located && { replacements: located.replacements, outcome: located.diff };
+    if (!located) return null;
+    const { replacements, kept } = await keepSplicedSecrets(engine, row, stored, located.replacements);
+    return { replacements, outcome: { ...located.diff, ...(kept ? { secrets_kept: kept } : {}) } };
   } });
 }
