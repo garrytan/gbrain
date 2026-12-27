@@ -61,7 +61,7 @@ const LANGUAGES: Record<string, Words> = {
     done: '<(confirmé|reçu|accepté|réussi|effectué|validé|enregistré|approuvé|autorisé|payé)e?>|<succès>|<abouti>',
     happen: 'confirm|<reç|accept|réussi|effectu|valid|enregistr|approuv|autoris|succès|abouti|<trait|finalis|débit|encaiss|<payée?>|<passé|fonctionn|prise en charge', not: "<(ne|non|pas|aucune?|jamais|rien)>|<n'",
     failed: '<échou|<échec|<erreur|invalide|expirée?>|incomplet|<annulée?>|insuffisan|<dépassée?>',
-    refused: "<(refusé|décliné|rejeté)e?s?>|<réessay|<(utilis|essay|choisi)\\p{L}*~autre (carte|moyen)|<erreur (est|s'est) |s'est produite|impossible de (trait|valid|effectu|débit|finalis)|paiement (est )?impossible",
+    refused: "<(refusé|décliné|rejeté)e?s?>|<réessay|<(utilis|essay|choisi)\\p{L}*~autre (carte|moyen)|<erreur (est|s'est) |impossible de (trait|valid|effectu|débit|finalis)|paiement (est )?impossible",
     status: 'annulée?|échoué|non (confirmé|payé|reçu|accepté|validé|autorisé|abouti)e?',
     waiting: "en attente|en cours|<patient(er|ez)>|<veuillez (patienter|confirmer|valider|régler|payer|effectuer|finaliser)|<ne (fermez|quittez|rafraîch|rechargez)|<vérifi|authentifi|redirig|<(payer|payez|régler|réglez|confirmer|confirmez|valider|validez|finaliser|finalisez)>|passer (la |ma |votre )?commande|<virement|à (payer|régler|effectuer|venir)|<impayé|presque (fini|terminé)|dernière étape|sous réserve|suspen",
     doubt: "<(sera|seront|doit|doivent|devez|faut|si|dès|quand|lorsque|jusqu|avant|après|bientôt|encore|toujours|veuillez|être|peut|peuvent|pouvez|pu|malheureusement|désolé|désolés|problème|tentative|nécessaire|requise?|sans|mais|partiellement)>|<manqu|bloqué|rembours|<merci de ",
@@ -248,7 +248,7 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
   const certain = sentence.replace(is.maybe, ''), happened = is.needless.test(certain) || SOMETHING_ELSE.test(certain) ? '' : certain;
   if (is.direct.test(certain) || is.wrong.test(happened)) return 'refused';
   const money = MONEY.test(certain) || /\bfunds\b/.test(certain);
-  if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && !money && !is.refused.test(certain.replace(AGAIN, '').split(ERROR).join(' ')) && (SOMETHING_ELSE.test(certain) || !is.order.test(certain))) return 'broken';
+  if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && !money && !DECLINED.test(certain) && !is.refused.test(certain.replace(AGAIN, '').split(ERROR).join(' ')) && (SOMETHING_ELSE.test(certain) || !is.order.test(certain))) return 'broken';
   if (is.refused.test(certain) || is.alone.test(sentence) || (is.noun.test(happened) || MONEY.test(happened)) && is.undone.test(happened) || is.pay.test(happened) && is.failed.test(happened)) return 'refused';
   if (SPAM.test(sentence) && BILL.test(sentence)) return 'waiting'; // "Invoice unpaid, look in your spam folder"
   // Chinese, Japanese and Korean don't put spaces between all words, so there three letters count as one.
