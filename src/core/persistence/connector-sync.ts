@@ -1427,9 +1427,10 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     `The provider content's frontmatter names a slug other than ${row.slug}.`);
   // No connector renders a timeline: the stored one, added on the brain, stays word for word, with its database rows (#5567, fence-carry.ts).
   // An item that got another name has its additions on the page it leaves, which is deleted next (#13087).
-  const left = p.connector === 'google' && (!snapshot || snapshot.page.deleted_at) ? await pageItemLeaves(engine, row.source_id, row.slug, parsed.frontmatter, 'Managed connector fence carry') : null;
+  const leaves = p.connector === 'google' && (!snapshot || snapshot.page.deleted_at) ? await pageItemLeaves(engine, row.source_id, row.slug, parsed.frontmatter, 'Managed connector fence carry') : null;
+  const left = leaves === 'kept' ? null : leaves;
   const leftTags = left?.tags.filter(tag => !parsed.tags.includes(tag)) ?? [];
-  const kept = left ?? snapshot;
+  const kept = left ?? (leaves === 'kept' ? null : snapshot);
   const storedTimeline = parsed.timeline?.trim() ? '' : kept?.page.timeline?.trim() ?? '';
   const carried = await materializeTimeline(engine, storedTimeline ? { ...parsed, timeline: storedTimeline } : parsed, row.slug, snapshot, 'preserving');
   // Facts and takes fences added on the brain (remember, loop extraction) are carried over verbatim, so a re-render does

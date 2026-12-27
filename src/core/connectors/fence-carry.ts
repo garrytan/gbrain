@@ -20,13 +20,20 @@ export async function storedConnectorPage(engine: BrainEngine, sourceId: string,
   return whole ? { ...whole, body_storage: 'inline', body_bytes: page.body_bytes } : null;
 }
 
-/** The live page an item leaves because `render` gives it another name, body whole, with its tags; null when it leaves none. Its additions go into the render, and its records follow when it is retired (#13087). */
-export async function pageItemLeaves(engine: BrainEngine, sourceId: string, slug: string, render: Record<string, unknown>, site: string): Promise<{ page: Page; tags: string[] } | null> {
+/**
+ * The live page an item leaves because `render` gives it another name, body whole, with its tags; null when it leaves none.
+ * Its additions go into the render, and its records follow when it is retired (#13087). `'kept'`: it leaves one whose text
+ * would show more than readers get there, so that page stays and the render takes no additions, from an older page either.
+ */
+export async function pageItemLeaves(engine: BrainEngine, sourceId: string, slug: string, render: Record<string, unknown>, site: string): Promise<{ page: Page; tags: string[] } | 'kept' | null> {
+  let kept = false;
   for (const left of await pagesLeftFor(engine, sourceId, render, slug)) {
     const page = left === slug ? null : await storedConnectorPage(engine, sourceId, left, site);
-    if (page && !await holdsBackRows(engine, sourceId, page)) return { page, tags: await engine.getTags(left, { sourceId }) };
+    if (!page) continue;
+    if (!await holdsBackRows(engine, sourceId, page)) return { page, tags: await engine.getTags(left, { sourceId }) };
+    kept = true;
   }
-  return null;
+  return kept ? 'kept' : null;
 }
 
 /** Whether readers get less of the page's facts table than its text says; a copy of that text would show them the rest. */
@@ -34,25 +41,38 @@ const holdsBackRows = async (engine: BrainEngine, sourceId: string, page: Page):
   !!(await loadFenceChunkOverlay(engine, { sourceId, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline }, { hideHeld: true }))?.omit.size;
 
 /**
- * Whether what `from` holds can go to `to`, the page its item has now: the text of `to` has every fact, take and tag of
- * `from`, and no row of its own under the same number. Otherwise `from` stays live, as with two earlier pages that both
- * hold facts. True when either page is gone, which the move itself answers.
+ * Whether what `from` holds can go to `to`, the page its item has now: the text of `to` has every row of the facts and
+ * takes tables of `from` as it stands there, no row the database keeps under one of those numbers says otherwise, and `to`
+ * has every tag. Otherwise `from` stays live, as with two earlier pages that both hold facts. False too when `to` is gone.
  */
 export async function canHandOver(engine: BrainEngine, sourceId: string, from: string, to: string): Promise<boolean> {
   const old = await storedConnectorPage(engine, sourceId, from, 'Google connector hand-over'), now = await storedConnectorPage(engine, sourceId, to, 'Google connector hand-over');
-  if (!old || !now) return true;
+  if (!now) return false;
+  if (!old) return true;
   if (await holdsBackRows(engine, sourceId, old)) return false;
   // Compared as text: on a brain that does not manage its writes, the rows of the new text are read into tables later.
-  const tables = (page: Page) => [page.compiled_truth, page.timeline ?? ''].map(text => ({ facts: parseFactsFence(text).facts, takes: parseTakesFence(text).takes }));
-  const rows = (page: Page) => new Map<string, { claim: string; active: boolean }>(tables(page).flatMap(t => [...t.facts.map(f => [`facts ${f.rowNum}`, f] as const), ...t.takes.map(f => [`takes ${f.rowNum}`, f] as const)]));
+  const rows = (page: Page) => {
+    const parts = [page.compiled_truth, page.timeline ?? ''].map(text => ({ facts: parseFactsFence(text), takes: parseTakesFence(text) }));
+    if (parts.some(part => part.facts.warnings.length || part.takes.warnings.length)) return null;
+    return new Map(parts.flatMap(({ facts, takes }) => [
+      ...facts.facts.map(f => [`facts ${f.rowNum}`, { claim: f.claim, active: f.active, closed: f.visibility === 'private' }] as const),
+      ...takes.takes.map(t => [`takes ${t.rowNum}`, { claim: t.claim, active: t.active, closed: false }] as const)]) as Array<[string, { claim: string; active: boolean; closed: boolean }]>);
+  };
   const before = rows(old), after = rows(now);
-  for (const [key, row] of before) if (row.active ? after.get(key)?.claim !== row.claim : after.get(key)?.active && after.get(key)!.claim !== row.claim) return false;
-  const held = await engine.executeRaw<{ key: string; text: string; slug: string; active: boolean }>(`SELECT 'facts ' || row_num AS key, fact AS text, source_markdown_slug AS slug, expired_at IS NULL AS active
-      FROM facts WHERE source_id = $1 AND source_markdown_slug IN ($2, $3) AND row_num IS NOT NULL
-    UNION ALL SELECT 'takes ' || row_num, claim, CASE WHEN page_id = $4 THEN $2::text ELSE $3::text END, active FROM takes WHERE page_id IN ($4, $5)`, [sourceId, from, to, old.id, now.id]);
-  const there = new Map(held.filter(row => row.slug === to && row.active).map(row => [row.key, row.text]));
-  for (const row of held.filter(row => row.slug === from)) {
-    if (row.active && !after.has(row.key) || there.has(row.key) && there.get(row.key) !== row.text) return false;
+  if (!before || !after) return false;
+  for (const [key, row] of before) {
+    const there = after.get(key);
+    if (!there || there.claim !== row.claim || there.active !== row.active || there.closed !== row.closed) return false;
+  }
+  const stored = await engine.executeRaw<{ key: string; text: string; here: boolean; active: boolean; closed: boolean }>(`SELECT 'facts ' || row_num AS key, fact AS text, source_markdown_slug = $2 AS here,
+      expired_at IS NULL AS active, visibility = 'private' AS closed FROM facts WHERE source_id = $1 AND source_markdown_slug IN ($2, $3) AND row_num IS NOT NULL
+    UNION ALL SELECT 'takes ' || row_num, claim, page_id = $4, active, false FROM takes WHERE page_id IN ($4, $5)`, [sourceId, from, to, old.id, now.id]);
+  const there = new Map(stored.filter(row => !row.here).map(row => [row.key, row]));
+  for (const row of stored) {
+    if (!row.here) continue;
+    if (row.active && !before.has(row.key)) return false;
+    const other = there.get(row.key);
+    if (other && (other.text !== row.text || other.active !== row.active || other.closed && !row.closed)) return false;
   }
   const tags = new Set(await engine.getTags(to, { sourceId }));
   return (await engine.getTags(from, { sourceId })).every(tag => tags.has(tag));

@@ -291,8 +291,9 @@ export async function importRendered(
   assertContained(deps.cfg.dir, filePath);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (existing) assertInlineBody(existing, 'Google connector materialization');
-  const left = existing ? null : await pageItemLeaves(deps.engine, deps.sourceId, slug, parseMarkdown(markdown, relPath).frontmatter, 'Google connector fence carry');
-  markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing ?? left?.page ?? await storedConnectorPage(deps.engine, deps.sourceId, slug, 'Google connector fence carry', true), markdown, 'Google connector fence carry');
+  const leaves = existing ? null : await pageItemLeaves(deps.engine, deps.sourceId, slug, parseMarkdown(markdown, relPath).frontmatter, 'Google connector fence carry');
+  const left = leaves === 'kept' ? null : leaves;
+  markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing ?? left?.page ?? (leaves === 'kept' ? null : await storedConnectorPage(deps.engine, deps.sourceId, slug, 'Google connector fence carry', true)), markdown, 'Google connector fence carry');
   const parsed = parseMarkdown(markdown, relPath);
   if (left?.tags.some(tag => !parsed.tags.includes(tag))) {
     parsed.tags = [...new Set([...parsed.tags, ...left.tags])].sort();

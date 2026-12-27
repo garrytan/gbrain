@@ -269,5 +269,46 @@ for (const backend of testBackends()) describe(`what the brain holds about a Goo
       }
       expect(await s.facts(first.slug)).toEqual([OWN]);
     }, 60_000);
+
+    test('the same when that fact was closed after a first move and the item goes back', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      const read = JSON.parse(await s.call(false, 'get_page', { slug: first.slug, include_content: true })) as { revision: string; content: string };
+      await s.add(false, 'put_page', { slug: first.slug, expected_revision: read.revision, content: `${read.content.trimEnd()}\n\n${TABLES.replace('Prefers the window seat', OWN)}\n` });
+      const second = await s.sync(item.move);
+      expect(await s.facts(second.slug)).toEqual([OWN]);
+      const narrow = (tx: BrainEngine) => tx.executeRaw("UPDATE facts SET visibility='private' WHERE source_id=$1 AND fact=$2", [s.id, OWN]);
+      await engine.transaction(async tx => managed ? withCoordinatedWrite(tx, [s.id], () => narrow(tx), await maintenanceAttribution(tx)) : narrow(tx));
+      await s.sync(item.move, async () => first);
+      expect(await engine.getPage(first.slug, { sourceId: s.id })).not.toBeNull();
+      for (const { slug } of [first, second]) {
+        expect(await s.call(true, 'recall', { entity: slug })).not.toContain(OWN);
+        expect(await s.call(true, 'get_page', { slug, include_content: true })).not.toContain(OWN);
+      }
+      expect(await s.facts(second.slug)).toEqual([OWN]);
+    }, 60_000);
+
+    for (const difference of ['the other page keeps it for its owner', 'the other page has it struck out']) test(`two pages hold the same numbered fact, but ${difference}: both stay as they are`, async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      const second = await s.sync(item.move), text = s.file(second.slug);
+      await s.sync(item.move);
+      if (!managed) writeFileSync(join(s.dir, `${second.slug}.md`), text);
+      const [gone] = await engine.executeRaw<{ revision: string }>('SELECT knowledge_revision AS revision FROM pages WHERE id=$1', [second.id]);
+      await s.add(false, 'restore_page', { slug: second.slug, expected_revision: gone!.revision });
+      const own = TABLES.replace('Prefers the window seat', OWN);
+      for (const [slug, table] of [[first.slug, own], [second.slug, difference.includes('owner') ? own.replace('| 1.0 | world |', '| 1.0 | private |') : own.replace(OWN, `~~${OWN}~~`)]] as const) {
+        const read = JSON.parse(await s.call(false, 'get_page', { slug, include_content: true })) as { revision: string; content: string };
+        await s.add(false, 'put_page', { slug, expected_revision: read.revision, content: `${read.content.trimEnd()}\n\n${table}\n` });
+      }
+      const rows = () => engine.executeRaw('SELECT source_markdown_slug, fact, visibility, expired_at IS NULL AS active FROM facts WHERE source_id=$1 ORDER BY source_markdown_slug', [s.id]);
+      const before = await rows();
+      expect(before).toHaveLength(2);
+      await s.sync(item.move, async () => second);
+      expect(await rows()).toEqual(before);
+      expect(await engine.getPage(first.slug, { sourceId: s.id })).not.toBeNull();
+    }, 60_000);
   });
 });
