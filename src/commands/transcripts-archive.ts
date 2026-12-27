@@ -5,6 +5,7 @@
  *   backfill --from D [--to D]   archive a date range, newest first, capped per run; embedding held for approval
  *   status                       readers as of the last run, pinned timezone, archived and held days (reads no session)
  *   adopt-legacy --dir <folder>  list the days an old archive folder covers (--apply records them so backfill skips them)
+ *   allow <slug>                 let the archive save a day again whose page was deleted
  *   on | off                     turn the archive on or off for this brain
  *   setup-import ...             the history import gbrain setup offers on a new personal install (transcripts-archive-setup-import.ts)
  *
@@ -21,6 +22,7 @@ const HELP = `Usage:
   gbrain transcripts archive backfill --from YYYY-MM-DD [--to YYYY-MM-DD] [--dry-run] [--include-guardian] [--max-bytes N] [--source S] [--json]
   gbrain transcripts archive status [--source S] [--json]
   gbrain transcripts archive adopt-legacy --dir <folder> [--dry-run | --apply] [--source S] [--json]
+  gbrain transcripts archive allow <slug> [--source S] [--json]   (save a day again whose page you deleted)
   gbrain transcripts archive on | off [--json]
   gbrain transcripts archive setup-import receipt|preview|run|decline|card ...   (the history import gbrain setup offers; --help)
 
@@ -80,11 +82,27 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
       }
       console.log('  archived days: ' + status.archived_days + (status.archived_entries !== status.archived_days ? ' (' + status.archived_entries + ' entries)' : '') + (status.legacy_days ? ', covered by a legacy archive: ' + status.legacy_days : ''));
       for (const h of status.held) console.log('  held: ' + h.harness + ' ' + h.day + ' (' + h.code + ')');
+      for (const d of status.deleted) console.log('  deleted by you, not saved again: ' + d.slug);
       for (const e of status.errors) console.log('  error on the last run' + (e.at ? ' (' + e.at + ')' : '') + ': ' + e.reader + ' ' + e.code + ': ' + e.message);
       if (status.rescope) console.log('  not kept to the owner yet (' + status.rescope.code + '): ' + status.rescope.message);
       if (upkeepOff) console.log('  maintenance.auto is false, so free upkeep does not archive by itself (an installed autopilot still does); archive now with "gbrain transcripts archive run"');
     });
     if (status.errors.length) setCliExitVerdict(1);
+    return;
+  }
+
+  if (sub === 'allow') {
+    const slug = rest.find((arg, i) => !arg.startsWith('--') && rest[i - 1] !== '--source');
+    const { allowDeletedDay } = await import('../core/transcripts/archive-deleted.ts');
+    const allowed = slug ? await allowDeletedDay(engine, (await archive.archiveStatus(engine, { sourceId, readers: [] })).source_id, slug) : null;
+    if (!allowed || allowed.purged) {
+      const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+      exitCliError(!slug ? usageError('allow needs the slug of the deleted page.', 'Run gbrain transcripts archive allow <slug>.')
+        : allowed ? usageError(slug + ' was purged, so nothing changed.', 'Run gbrain pages unpurge ' + allowed.purged + ' --source ' + allowed.source_id + ' to let the archive save it again.')
+        : usageError('The archive has no deleted day with the page ' + slug + ', so nothing changed.', 'gbrain transcripts archive status lists the deleted days.'), 'transcripts', { json });
+      return;
+    }
+    out(allowed, () => console.log('The archive may save ' + allowed.slug + ' again. Save it now with "gbrain transcripts archive backfill --from ' + allowed.day + ' --to ' + allowed.day + '" while the chat file still exists.'));
     return;
   }
 

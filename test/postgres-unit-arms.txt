@@ -1479,6 +1479,7 @@ test/timeline-save-matches-get-timeline.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
 test/transcripts-archive-catch-up-12354.test.ts
+test/transcripts-archive-deleted-days.test.ts
 test/transcripts-archive-grok-growth-12639.test.ts
 test/transcripts-archive-left-out-report.test.ts
 test/transcripts-archive-long-sessions.test.ts
