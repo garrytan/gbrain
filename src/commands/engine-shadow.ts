@@ -8,7 +8,7 @@ import { lstatSync, readlinkSync, rmSync, type Stats } from 'node:fs';
 import { loadConfig, toEngineConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { constructEngine } from '../core/engine-construct.ts';
-import { dropShadowCapture, dropWriterHooks } from '../core/shadow-leftovers.ts';
+import { dropShadowCapture, dropWriterHooks, isBrainBusy } from '../core/shadow-leftovers.ts';
 import { markShadowOff, shadowBrainKey, shadowDirFor } from './shadow-home.ts';
 import type { EngineConfig } from '../core/types.ts';
 import { refuseRetiredEngineCommand } from './engine-install.ts';
@@ -59,7 +59,9 @@ async function cleanDatabase(config: EngineConfig, deps: EngineShadowDeps, out: 
     return true;
   } catch (e) {
     err(`engine shadow stop: ${left} could not be removed (${codeOf(e)}).`);
-    err('Fix: run gbrain engine shadow stop again when the brain database is reachable and no older gbrain runs shadow mode on it.');
+    err(isBrainBusy(e)
+      ? 'Fix: the brain was busy. Run gbrain engine shadow stop again; what was already removed stays removed.'
+      : 'Fix: run gbrain engine shadow stop again when the brain database is reachable and no older gbrain runs shadow mode on it.');
     return false;
   } finally {
     await engine?.disconnect().catch(() => undefined);
