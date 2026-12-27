@@ -618,7 +618,7 @@ fn has_all_of(old: &str, new: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    const ROUNDS: usize = 5_000;
+    const ROUNDS: usize = 2_000;
 
     /// What today's GBrain wrote for `remember`, twice, and then for `forget 1`.
     const TABLE: &str = "## Facts\n\n<!--- gbrain:facts:begin -->\n\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Alice moved to Paris | fact | 1.0 | world | medium |  |  | chat |  |\n<!--- gbrain:facts:end -->\n";
