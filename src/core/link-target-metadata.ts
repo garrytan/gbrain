@@ -20,7 +20,7 @@ import {
   isVanishedSocketError,
   quotesPath,
 } from './retry-matcher.ts';
-import { isAbortedTransaction } from './rust-engine/store-errors.ts';
+import { isAbortedTransaction } from './engine-errors.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { isMissingSchemaObject, normalizeSlug } from './utils.ts';
 

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { withEnv } from '../helpers/with-env.ts';
-import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../../src/core/engine-capability-errors.ts';
 import {
   selectLibraryByIdOrSlug,
   selectLibraryGrants,

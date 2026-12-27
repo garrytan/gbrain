@@ -39,7 +39,7 @@ import { readDecideConfig } from '../src/core/ai/decide/config.ts';
 import { candidateItem } from '../src/core/search/decide-retrieval.ts';
 import { collapseRepeatedTemplateEchoes } from '../src/core/search/dedup.ts';
 import { deadlineBoundEngine } from '../src/core/statement-deadline.ts';
-import { memberKind, READ_ONLY_MEMBERS } from '../src/shadow/write-map.ts';
+import { memberKind, READ_ONLY_MEMBERS } from '../src/core/engine-write-map.ts';
 import { withTrustBackfill } from '../src/core/persistence/context.ts';
 import type { TrustTier } from '../src/core/trust/tier.ts';
 import {
