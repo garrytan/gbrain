@@ -12,8 +12,11 @@
  * and tables (`engine_writer_*`) come from a schema migration; with no trigger calling it the function does nothing, so
  * they stay.
  */
+import { isDeadlockError } from './deadlock-retry.ts';
 import type { BrainEngine } from './engine.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { CAPTURE_COMMENT, CAPTURE_GAPS, CAPTURE_IMAGES } from './persistence/capture-scrub.ts';
+import { isLockTimeoutError } from './retry-matcher.ts';
 
 export const WRITER_HOOK_TRIGGER = 'gbrain_writer_note';
 export const CAPTURE_STATE = 'engine_shadow_capture_state';
@@ -82,13 +85,24 @@ const OUR_OBJECTS_SQL = `SELECT u.t FROM unnest($1::text[]) WITH ORDINALITY AS u
     AND coalesce(obj_description(to_regclass(format('%I.%I', current_schema(), u.t)), 'pg_class'), '') LIKE $2 || '%'
   ORDER BY u.ord`;
 
-/** One short transaction under HOOKS_LOCK that gives up on a busy table after 5 seconds. */
-export function withHooksLock<T>(engine: BrainEngine, run: (tx: BrainEngine) => Promise<T>): Promise<T> {
-  return engine.transaction(async (tx) => {
-    await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
-    await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
-    return run(tx);
-  });
+/** A deadlock, or a lock that stayed taken: the transaction rolled back whole and can run again. */
+export const isBrainBusy = (e: unknown): boolean => isDeadlockError(e) || isLockTimeoutError(e);
+
+/** One short transaction under HOOKS_LOCK that gives up on a busy table after 5 seconds, run again when the brain was busy (3 tries in all). */
+export async function withHooksLock<T>(engine: BrainEngine, run: (tx: BrainEngine) => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await engine.transaction(async (tx) => {
+        await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
+        await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+        return run(tx);
+      });
+    } catch (e) {
+      rethrowCapabilityRefusal(e);
+      if (attempt >= 3 || !isBrainBusy(e)) throw e;
+      await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+    }
+  }
 }
 
 /** What is left in the brain's schema. All zero and empty when shadow mode never ran here or was stopped. */
@@ -114,18 +128,26 @@ export async function readShadowLeftovers(engine: Pick<BrainEngine, 'executeRaw'
 }
 
 /**
- * Drops every writer hook in the catalog, in one transaction that lists the catalog under the hooks lock, so a repair that is
- * committing at that moment is dropped too. Idempotent. Returns how many tables were hooked.
+ * Drops every writer hook in the catalog, one table per short transaction, so removal never holds ACCESS EXCLUSIVE on two
+ * tables at once and cannot deadlock with a worker that reads them. Lists the catalog again until none is left, so a repair that
+ * commits meanwhile is dropped too. Idempotent: what a failed run removed stays removed. Returns how many tables were hooked.
  */
-export function dropWriterHooks(engine: BrainEngine): Promise<number> {
-  return withHooksLock(engine, async (tx) => {
-    const hooked = await listHookedTables(tx);
-    for (const table of hooked) await tx.executeRaw(`DROP TRIGGER IF EXISTS ${WRITER_HOOK_TRIGGER} ON ${quoted(table)}`);
-    // Coverage ends here, so the stretch until hooks return is unknown: record it in the same transaction as the removal.
-    // A table that cannot take the row leaves the eligibility read failing, which is NOT READY too, so it must not stop the removal.
-    if (hooked.length > 0) await tx.executeRaw(`DO $gap$ BEGIN INSERT INTO engine_writer_coverage_gaps (created_at, code) VALUES (clock_timestamp(), 'hooks_removed'); EXCEPTION WHEN OTHERS THEN NULL; END $gap$`);
-    return hooked.length;
-  });
+export async function dropWriterHooks(engine: BrainEngine): Promise<number> {
+  let removed = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    for (const table of await listHookedTables(engine)) {
+      removed += await withHooksLock(engine, async (tx) => {
+        if (!(await listHookedTables(tx)).includes(table)) return 0;
+        await tx.executeRaw(`DROP TRIGGER IF EXISTS ${WRITER_HOOK_TRIGGER} ON ${quoted(table)}`);
+        // Coverage ends here, so the stretch until hooks return is unknown: record it in the same transaction as the first removal.
+        // A table that cannot take the row leaves the eligibility read failing, which is NOT READY too, so it must not stop the removal.
+        if (removed === 0) await tx.executeRaw(`DO $gap$ BEGIN INSERT INTO engine_writer_coverage_gaps (created_at, code) VALUES (clock_timestamp(), 'hooks_removed'); EXCEPTION WHEN OTHERS THEN NULL; END $gap$`);
+        return 1;
+      });
+    }
+  }
+  if ((await listHookedTables(engine)).length > 0) throw new CaptureUnavailable('writer hooks reappeared while removing them');
+  return removed;
 }
 
 /**

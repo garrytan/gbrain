@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from 'node:path';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { shadowBrainKey } from '../../src/commands/shadow-home.ts';
-import { CAPTURE_FUNCTION, CAPTURE_STATE, CAPTURE_TRIGGERS, readShadowLeftovers } from '../../src/core/shadow-leftovers.ts';
+import { CAPTURE_FUNCTION, CAPTURE_STATE, CAPTURE_TRIGGERS, listHookedTables, readShadowLeftovers } from '../../src/core/shadow-leftovers.ts';
 import { shadowLeftoversVerdict } from '../../src/commands/doctor/checks/shadow-leftovers.ts';
 import { runEngineShadow } from '../../src/commands/engine-shadow.ts';
 import { operations } from '../../src/core/operations.ts';
@@ -110,6 +110,43 @@ const NONE = { writer_hook_tables: 0, capture_triggers: 0, capture_function: fal
     expect(shadowLeftoversVerdict(await readShadowLeftovers(e), []).status).toBe('ok');
   }, 120_000);
 
+  test('stop finishes on a brain that is reading its tables, or says it was busy and finishes the next time', async () => {
+    const e = clone!.engine;
+    const before = await catalog(e);
+    const read = (tx: { executeRaw: PostgresEngine['executeRaw'] }, table: string) => tx.executeRaw(`SELECT 1 FROM ${table} LIMIT 1`);
+    const stopWaitsOn = async (table: string): Promise<void> => {
+      for (const until = Date.now() + 10_000; ;) {
+        const [row] = await e.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_locks WHERE relation = to_regclass($1) AND NOT granted
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`, [table]);
+        if (Number(row!.n) > 0) return;
+        if (Date.now() > until) throw new Error(`stop never waited for ${table}`);
+        await Bun.sleep(10);
+      }
+    };
+    await e.executeRaw(INSTALL_SQL);
+
+    let running: ReturnType<typeof stop> | undefined;
+    await e.transaction(async (tx) => {
+      await read(tx, 'page_projection_jobs');
+      running = stop(e, dir());
+      await stopWaitsOn('page_projection_jobs');
+      await read(tx, 'access_group_members');
+    });
+    expect((await running!).code).toBe(0);
+    expect(await catalog(e)).toEqual(before);
+
+    await e.executeRaw(INSTALL_SQL);
+    let held: Awaited<ReturnType<typeof stop>> | undefined;
+    await e.transaction(async (tx) => {
+      await read(tx, 'page_projection_jobs');
+      held = await stop(e, dir());
+    });
+    expect({ code: held!.code, busy: held!.lines.some(l => l.includes('the brain was busy')) }).toEqual({ code: 1, busy: true });
+    expect(await listHookedTables(e)).toContain('page_projection_jobs');
+    expect((await stop(e, dir())).code).toBe(0);
+    expect(await catalog(e)).toEqual(before);
+  }, 120_000);
+
   test('stop --delete changes nothing else in the database, in another schema or beside the folder', async () => {
     const e = clone!.engine;
     const home = dir();
@@ -125,7 +162,8 @@ const NONE = { writer_hook_tables: 0, capture_triggers: 0, capture_function: fal
       expect(await everything(e)).not.toEqual(before);
 
       const root = join(home, '.gbrain');
-      const { key } = await stop(e, home);
+      const { code, key } = await stop(e, home);
+      expect(code).toBe(0);
       const files = ['config.json', 'brain.pglite/PG_VERSION', 'shadow/notes.txt', `shadow/${key}-copy/state.json`, 'shadow/postgres-0123456789ab/state.json', `shadow/${key}/store/records.redb`];
       for (const f of files) { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), f); }
       await e.executeRaw(INSTALL_SQL);
