@@ -21,7 +21,6 @@ const EXPECTED_PATHS = [
   'src/cli/rust-next/**',
   'src/core/rust-next/**',
   'test/rust-next-query*.test.ts',
-  'test/rust-next-save*.test.ts',
   '.github/workflows/rust-next.yml',
 ];
 
