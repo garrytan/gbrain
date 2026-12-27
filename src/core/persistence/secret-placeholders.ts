@@ -12,6 +12,7 @@ import { redactFields, resolveSecretRules } from '../secret-spans.ts';
 import { NAMED_SECRET_RULES } from '../secret-scan.ts';
 import { scanTextStream } from '../secret-scan-stream.ts';
 import { readSegmentedBody } from '../page-body/ingest.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import type { BodyReplacement } from '../page-body/splice.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { WriteRequest } from './model.ts';
@@ -113,7 +114,7 @@ const recognizable = (mark: Mark, others: Mark[]) => (['before', 'after'] as con
  * Pairs one rule's placeholders with its stored secrets; `left` are the placeholders that stand for none of them. Equal
  * numbers pair in order when nothing speaks against it. At most one pair may rest on its place alone.
  */
-function pair(sent: Mark[], stored: Mark[]): { pairs: Array<[Mark, Mark]>; left: Mark[] } {
+function likelyPairs(sent: Mark[], stored: Mark[]): { pairs: Array<[Mark, Mark]>; left: Mark[] } {
   const same = (a: Mark, b: Mark) => a.value === b.value;
   const bare = (mark: Mark) => mark.before.length + mark.after.length === 0;
   if (sent.length <= stored.length && stored.every(mark => same(mark, stored[0]!))) return { pairs: sent.map((mark, i) => [mark, stored[i]!]), left: [] };
@@ -134,6 +135,20 @@ function pair(sent: Mark[], stored: Mark[]): { pairs: Array<[Mark, Mark]>; left:
   const secrets = missing.filter(m => !m.literal);
   if (secrets.length && (left.length || !secrets.every(m => recognizable(m, stored.filter(other => !same(other, m)))))) throw new UnclearPlaceholder(sent[0]!.rule);
   return { pairs, left: left.slice(missing.length - secrets.length) };
+}
+
+/**
+ * likelyPairs, refused when two pairs or more have another line than before on the same side and not each of them has, on
+ * its other side, a line only that secret has: labels rewritten in place can't be told from labels that changed places.
+ */
+function pair(sent: Mark[], stored: Mark[]): ReturnType<typeof likelyPairs> {
+  const found = likelyPairs(sent, stored);
+  for (const [side, other] of [['before', 'after'], ['after', 'before']] as const) {
+    const changed = found.pairs.filter(([mark, one]) => mark[side][0] !== one[side][0] && stored.some(mate => mate.value !== one.value));
+    const known = ([mark, one]: [Mark, Mark]) => mark[other].length > 0 && mark[other][0] === one[other][0] && stored.every(mate => mate.value === one.value || mate[other][0] !== one[other][0]);
+    if (changed.length > 1 && !changed.every(known)) throw new UnclearPlaceholder(sent[0]!.rule);
+  }
+  return found;
 }
 
 /** The whole line a placeholder stands on. */
@@ -271,24 +286,30 @@ const refusingUnclear = async <T>(engine: BrainEngine, row: WriteRequest, run: (
   }
 };
 
-/**
- * What this writer's reads show of the page. A writer whose reads leave out the whole body can't have copied a
- * placeholder from it, so its text is refused with one, whatever the page holds.
- */
+/** Whether get_page shows this writer the page's text; the one that can't read it can't have copied a placeholder from it. */
+const readsBody = ({ authority }: WriteRequest, { page }: PageSnapshot) => !authority.remote
+  || (hasScope(authority.scopes, 'read') && (authority.operations?.includes('get_page') ?? true) && !isQuarantined(page.frontmatter));
+
+/** What this writer's reads show of the page. A writer who can't read it is refused with a placeholder, whatever the page holds. */
 async function shownPage(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, rule: string): Promise<AsyncIterable<string>> {
-  if (row.authority.remote && (!hasScope(row.authority.scopes, 'read') || isQuarantined(snapshot.page.frontmatter))) return refuse(engine, row, rule);
+  if (!readsBody(row, snapshot)) return refuse(engine, row, rule);
   if (row.authority.remote) await authorizePageVisibility(engine, row.authority, row.slug);
   return writerView(engine, row, snapshot);
 }
 
 /**
  * The page text `text` of a write with the secrets its placeholders stand for. Only secrets this writer's reads show count.
- * A whole page is compared with what those reads show; `edited` is the whole stored page an edit or append was applied to.
+ * A whole page is compared with what those reads show, and one
+ * over a page too large for one string is refused, never restored; `edited` is the whole stored page an edit or append was applied to.
  */
 export async function keepStoredSecrets(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, text: string, edited?: string): Promise<{ text: string; kept: SecretsRedacted | null }> {
   if (!isSentText(row) || snapshot.page.deleted_at || !holdsPlaceholder(text)) return { text, kept: null };
   const sent = row.intent as Record<string, unknown> | null;
-  if (edited !== undefined && !holdsPlaceholder(JSON.stringify([sent?.text, sent?.edits, sent?.section, sent?.body_ref ? text : null]))) return { text, kept: null };
+  if (edited !== undefined && !(sent?.body_ref ? placeholders(text).length > placeholders(edited).length : holdsPlaceholder(JSON.stringify([sent?.text, sent?.edits, sent?.section])))) return { text, kept: null };
+  if (isSegmentedPage(snapshot.page)) {
+    await assertNoPlaceholderForSecret(rule => shownPage(engine, row, snapshot, rule), async function* () { yield text; }, rule => refuse(engine, row, rule));
+    return { text, kept: null };
+  }
   const parts: string[] = [];
   for await (const part of await shownPage(engine, row, snapshot, placeholders(text)[0]!.rule)) parts.push(part);
   const view = parts.join('');
@@ -364,10 +385,11 @@ async function scanned(chunks: AsyncIterable<string | Uint8Array>): Promise<{ se
  * A replacement too large to compare as one string is refused, never restored, when it has a placeholder and leaves out a
  * secret the page holds, or has more placeholders of a rule than the page and the page holds a secret of that rule.
  */
-export async function assertNoPlaceholderForSecret(stored: () => Promise<AsyncIterable<string>>, sent: () => AsyncIterable<string | Uint8Array>, refused: (rule: string) => Promise<never> | never): Promise<void> {
+export async function assertNoPlaceholderForSecret(stored: (rule: string) => Promise<AsyncIterable<string>>, sent: () => AsyncIterable<string | Uint8Array>, refused: (rule: string) => Promise<never> | never): Promise<void> {
   const next = await scanned(sent());
-  if (!next.tokens.size) return;
-  const page = await scanned(await stored());
+  const [first] = next.tokens.keys();
+  if (first === undefined) return;
+  const page = await scanned(await stored(first));
   const missing = [...page.secrets].some(([rule, n]) => n > (next.secrets.get(rule) ?? 0));
   for (const [rule, n] of next.tokens) {
     if (page.secrets.size && (missing || (n > (page.tokens.get(rule) ?? 0) && page.secrets.has(rule)))) await refused(rule);
@@ -377,8 +399,7 @@ export async function assertNoPlaceholderForSecret(stored: () => Promise<AsyncIt
 /** assertNoPlaceholderForSecret for an upload over the single-string ceiling. */
 export async function assertUploadKeepsSecrets(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null, sent: () => AsyncIterable<string | Uint8Array>): Promise<void> {
   if (!isSentText(row) || !snapshot || snapshot.page.deleted_at) return;
-  const [rule] = row.authority.remote ? (await scanned(sent())).tokens.keys() : [''];
-  if (rule !== undefined) await assertNoPlaceholderForSecret(() => shownPage(engine, row, snapshot, rule), sent, found => refuse(engine, row, found));
+  await assertNoPlaceholderForSecret(rule => shownPage(engine, row, snapshot, rule), sent, rule => refuse(engine, row, rule));
 }
 
 /** assertNoPlaceholderForSecret for a file the brain host's command line puts over a page. */

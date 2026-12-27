@@ -30,6 +30,11 @@ const CASES: Array<[name: string, stored: string, sent: string, want: string]> =
   ['a secret-store marker', `Prod: ${A}`, 'Prod: <REDACTED:github_token:ss_0123456789ab>', 'Prod: <REDACTED:github_token:ss_0123456789ab>'],
   ['another placeholder on a page that has only its own', `Old: ${T}`, `Old: ${T}\nNew: ${T}`, `Old: ${T}\nNew: ${T}`],
   ['two labels rewritten and swapped', `Prod: ${A}\nStaging: ${B}`, `Stage: ${T}\nProduction: ${T}`, 'refused'],
+  ['two labels rewritten and swapped above other text', `# Keys\n\nProd: ${A}\nStaging: ${B}\n\nRotate quarterly.`, `# Keys\n\nStage: ${T}\nProduction: ${T}\n\nRotate quarterly.`, 'refused'],
+  ['two labels after their secrets rewritten and swapped', `Intro\n${A} is prod\n${B} is staging`, `Intro\n${T} is stage\n${T} is production`, 'refused'],
+  ['two labels on the lines above rewritten and swapped', `Prod\n${A}\nStaging\n${B}\nEnd`, `Stage\n${T}\nProduction\n${T}\nEnd`, 'refused'],
+  ['one label on the line above rewritten', `Prod\n${A}\nStaging\n${B}\nEnd`, `Prod\n${T}\nStage\n${T}\nEnd`, `Prod\n${A}\nStage\n${B}\nEnd`],
+  ['the text after two labelled secrets rewritten', `Prod: ${A}\nold note\nTest: ${B}\nolder note`, `Prod: ${T}\nnew note\nTest: ${T}\nnewer note`, `Prod: ${A}\nnew note\nTest: ${B}\nnewer note`],
   ['a secret deleted and an unrelated placeholder added elsewhere', `Prod: ${A}\nStaging: ${B}`, `Staging: ${T}\nNotes: never share ${T}`, 'refused'],
   ['a secret deleted', `Prod: ${A}\nend`, 'end', 'end'],
 ];

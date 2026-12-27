@@ -284,12 +284,12 @@ function fenceBlockText(text: string): string {
   return withdrawalFenceBlocks(text).map(b => text.slice(b.start, b.end)).join('\n');
 }
 
-async function projectLoaded(engine: BrainEngine, body: SegmentedBody, seg: LoadedSegment, overlay: FenceChunkOverlay | undefined): Promise<SegmentProjection> {
+async function projectLoaded(engine: BrainEngine, body: SegmentedBody, seg: LoadedSegment, overlay: FenceChunkOverlay | undefined, keysAsStored = false): Promise<SegmentProjection> {
   const raw = utf8.decode(seg.bytes);
   const text = await overlaidText(engine, body, seg, raw, 'read');
   return projectSegment({ region: seg.row.region, bytes: seg.bytes, byteStart: seg.row.byteStart, lineStart: seg.row.lineStart, entryState: seg.entryState,
     protectedRegions: seg.protectedRegions, fenceTrust: regionTrust(body.flags, seg.row.region) },
-  { text, fenceOverlay: await segmentOverlay(engine, body, seg, text, overlay), stale: body.stale || seg.mismatch });
+  { text, fenceOverlay: await segmentOverlay(engine, body, seg, text, overlay), stale: body.stale || seg.mismatch, keysAsStored });
 }
 
 interface RowSummary { bytes: number; newlines: number; facts: number[]; lowTier: FenceLowTierRow[]; blank: boolean }
@@ -543,6 +543,20 @@ export async function* readBodyRange(engine: BrainEngine, req: BodyRangeRequest)
       doc += Buffer.byteLength(piece.text, 'utf8');
     }
   }
+}
+
+/** The read projection with its private keys as stored, a segment at a time and the low-tier block last: for comparing a write with the page, never for a reader. */
+export async function* projectionWithKeys(engine: BrainEngine, body: SegmentedBody): AsyncIterable<string> {
+  const { overlay } = await projectedLayout(engine, body);
+  const lowTier: FenceLowTierRow[] = [];
+  let region: BodyRegion = 'truth';
+  for await (const seg of loadSegments(engine, body, body.rows)) {
+    if (seg.row.region !== region) { region = seg.row.region; yield TIMELINE_SEPARATOR; }
+    const projection = await projectLoaded(engine, body, seg, overlay, true);
+    for (const piece of projection.pieces) yield piece.text;
+    lowTier.push(...projection.lowTier);
+  }
+  for (const { body: text } of renderFenceLowTier(lowTier)) yield `\n\n${sanitizeRemoteBody(text)}`;
 }
 
 /** The part of a piece inside stored range [start, end): linear text byte for byte, anything else whole. */

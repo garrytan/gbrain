@@ -52,6 +52,8 @@ export interface SegmentProjectionInput {
   fenceOverlay?: FenceChunkOverlay;
   /** The stored regions cannot be trusted (segmenter version or sha mismatch): recompute from the entry state. */
   stale?: boolean;
+  /** Private keys as stored instead of the token: for comparing a write with the page, never for a reader. */
+  keysAsStored?: boolean;
 }
 
 /** A run of the projection: `text`, standing for stored bytes [rawStart, rawEnd) of the segment (segment-relative). */
@@ -89,13 +91,16 @@ export function projectSegment(segment: ProjectableSegment, input: SegmentProjec
   const recompute = input.stale === true || text !== raw;
   const parts = recompute ? recomputedParts(segment, text) : segmentProjectionParts(raw, segment.protectedRegions, segment.byteStart);
   const map = recompute ? diffMap(raw, text) : null;
+  const stored = input.keysAsStored ? Buffer.from(text, 'utf8') : null;
   const pieces: ProjectedPiece[] = [];
   const factsBytes: number[] = [];
   for (const part of parts) {
     let out = '';
-    if (part.kind === 'text' || part.kind === 'pem') out = part.text;
+    if (part.kind === 'pem' && stored) out = stored.subarray(part.start, part.end).toString('utf8');
+    else if (part.kind === 'text' || part.kind === 'pem') out = part.text;
     else if (part.kind === 'facts') {
-      out = part.region!.open_start === undefined ? credentialSafeProjection(renderFactsRegion(part.text)) : '';
+      const rows = part.region!.open_start === undefined ? renderFactsRegion(part.text) : '';
+      out = stored ? rows : credentialSafeProjection(rows);
       factsBytes.push(utf8Len(out));
     }
     if (!out) continue;

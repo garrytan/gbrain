@@ -21,9 +21,9 @@ import { codeEndAt, protectedRegions, scanMarkdownCode, type FencePair } from '.
 import { fenceRewriteWarnings, isSeparatorRow, parsePlainNumberCell, parseRowCells } from '../fence-shared.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { OperationError, opError } from '../ops/contract.ts';
-import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { bodyBlocks } from '../page-body/segment-blocks.ts';
-import { openSegmentedBody } from '../page-body/read-range.ts';
+import { openSegmentedBody, projectionWithKeys } from '../page-body/read-range.ts';
 import type { StoredRegion } from '../page-body/segmenter.ts';
 import type { BodyReplacement } from '../page-body/splice.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -35,7 +35,7 @@ import { storedAuthorityView } from './large-page-guard.ts';
 import type { WriteRequest } from './model.ts';
 import { authorizePageVisibility, remoteFactsPreservationOptions } from './page-visibility.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
-import { storedBodyChunks } from './read-quote-guard.ts';
+import { decoded, storedBodyChunks } from './read-quote-guard.ts';
 
 type Sections = [truth: string, timeline: string];
 type WriterRow = Pick<WriteRequest, 'operation' | 'slug' | 'source_id' | 'authority' | 'intent'>;
@@ -273,20 +273,22 @@ async function omittedRows(engine: BrainEngine, page: Page, stored: Sections, re
 const EMPTY_HEAD = '---\n---\n\n';
 
 /**
- * The whole page without the text this writer's reads leave out, in pieces, secrets as stored whatever the page's size;
- * the brain host's own command line reads it as stored.
+ * The whole page as get_page shows it to this writer, but with its secrets as stored; a page stored in segments comes a
+ * segment at a time. The brain host's own command line reads the page as stored.
  */
 export async function* writerView(engine: BrainEngine, row: WriterRow, snapshot: PageSnapshot): AsyncIterable<string> {
   const keepHidden = row.intent?.keep_hidden_rows === true;
   if (!row.authority.remote && !keepHidden) return yield* storedMarkdown(engine, snapshot);
-  const { page, tags } = snapshot;
-  const { readsHeld, owner } = await storedAuthorityView(engine, row.authority, keepHidden, isSegmentedPage(page));
-  const sections: Sections = ['', ''];
-  let at = 0;
-  for await (const chunk of storedBodyChunks(engine, page, [], '\n\0\n')) { if (chunk === '\n\0\n') at = 1; else sections[at] += chunk; }
-  const overlay = await loadFenceChunkOverlay(engine, { sourceId: page.source_id, slug: page.slug, compiled_truth: sections[0], timeline: sections[1] }, { hideHeld: !readsHeld });
+  const { page, tags, revision, bodyGeneration } = snapshot;
+  const { readsHeld, owner, segmentedFull } = await storedAuthorityView(engine, row.authority, keepHidden, isSegmentedPage(page));
+  if (isSegmentedPage(page)) {
+    const body = await openSegmentedBody(engine, { pageId: Number(page.id), pin: { revision, generation: bodyGeneration }, hideHeld: !readsHeld });
+    yield markdownHead(page, tags);
+    return yield* segmentedFull ? decoded((await segmentedMarkdownDocument(engine, body, '', 'trusted')).stream()) : projectionWithKeys(engine, body);
+  }
+  const overlay = await loadFenceChunkOverlay(engine, { sourceId: page.source_id, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline }, { hideHeld: !readsHeld });
   const shown = (text: string) => sanitizeRemoteBody(text, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows: overlay?.held, owner });
-  yield serializePageToMarkdown({ ...withoutBody(page), compiled_truth: shown(sections[0]), timeline: shown(sections[1]) } as Page, tags);
+  yield serializePageToMarkdown({ ...page, compiled_truth: shown(page.compiled_truth), timeline: shown(page.timeline ?? '') }, tags);
 }
 
 /** The whole page as stored, in pieces. */

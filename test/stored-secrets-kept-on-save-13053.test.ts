@@ -16,6 +16,7 @@ import { materializeSegmentedBody } from '../src/core/page-body/ingest.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { writerView } from '../src/core/persistence/hidden-text.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { durableGitRepo } from './helpers/git-publication.ts';
@@ -51,8 +52,8 @@ describe.each(testBackends())('%s: secrets a read shows as placeholders', backen
   let home: string;
   let localReg: LocalRegistration;
 
-  const call = async (op: string, params: Record<string, unknown>, remote = true) => {
-    const run = () => dispatchToolCall(engine, op, ['get_page', 'upload_page_part', 'commit_page_upload'].includes(op) ? params : { request_id: randomUUID(), ...params }, { remote, ...(remote ? { auth: auth as never } : {}), sourceId: 'default' });
+  const call = async (op: string, params: Record<string, unknown>, remote = true, as: object = auth) => {
+    const run = () => dispatchToolCall(engine, op, ['get_page', 'upload_page_part', 'commit_page_upload'].includes(op) ? params : { request_id: randomUUID(), ...params }, { remote, ...(remote ? { auth: as as never } : {}), sourceId: 'default' });
     const out = await withEnv({ GBRAIN_HOME: home }, () => remote ? run() : withVerifiedLocalRegistration(engine, localReg, run));
     const text = out.content.map(c => c.text).join('');
     const json = JSON.parse(text) as Record<string, unknown>;
@@ -323,6 +324,79 @@ describe.each(testBackends())('%s: secrets a read shows as placeholders', backen
       });
     }
     expect(answers[0]).toBe(answers[1]!);
+  }, 60_000);
+
+  test('every way to save a whole page leaves out a secret its writer cannot read', async () => {
+    const facts = (secret: string) => `${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Key ${secret} | fact | 1.0 | private | medium | 2026-01-01 |  | test |  |\n${FACTS_FENCE_END}`;
+    const ways: Record<string, (slug: string, content: string, expected_revision: string) => Promise<{ ok: boolean; text: string }>> = {
+      put_pages: (slug, content, expected_revision) => call('put_pages', { pages: [{ slug, content, expected_revision }], wait_ms: 25_000 }),
+      capture: (slug, content, expected_revision) => call('capture', { slug, content, expected_revision, wait_ms: 25_000 }),
+      upload: (slug, content) => upload(slug, content),
+    };
+    for (const [way, save] of Object.entries(ways)) {
+      const slug = await seed('small', `Open.\n\n${facts(API)}`);
+      const { json } = await succeed('get_page', { slug, include_content: true });
+      const out = await save(slug, `${json.content}\nProbe: ${API_TOKEN}\n`, String(json.revision));
+      expect({ way, ok: out.ok, text: out.ok ? '' : out.text.slice(0, 500) }).toEqual({ way, ok: true, text: '' });
+      const now = await stored(slug);
+      expect({ way, copies: now.split(API).length - 1, probe: now.includes(`Probe: ${API_TOKEN}`), told: out.text.includes('secrets_kept') }).toEqual({ way, copies: 1, probe: true, told: false });
+    }
+  }, 120_000);
+
+  test('a client that may write but not read gets the same answer whatever the page holds', async () => {
+    const writer = { ...auth, allowedOperations: ['put_page', 'append_page', 'edit_page'] };
+    for (const shape of ['small', 'over 1 MiB, stored in segments'] as const) {
+      const [one, two] = [await seed(shape, `Key ${API}`), await seed(shape, 'No key.')];
+      expect((await call('get_page', { slug: one }, true, writer)).ok).toBe(false);
+      const probes = [
+        (slug: string) => call('append_page', { slug, text: `\nProbe: ${API_TOKEN}\n`, wait_ms: 25_000 }, true, writer),
+        async (slug: string) => call('edit_page', { slug, edits: [{ old_text: 'Intro.', new_text: `Intro ${API_TOKEN}` }], expected_revision: await revision(slug), wait_ms: 25_000 }, true, writer),
+        ...(shape === 'small' ? [async (slug: string) => call('put_page', { slug, content: doc(`Probe: ${API_TOKEN}`), expected_revision: await revision(slug), wait_ms: 25_000 }, true, writer)] : []),
+      ];
+      for (const probe of probes) {
+        const said: string[] = [];
+        for (const slug of [one, two]) await unchanged(slug, async () => { const out = await probe(slug); said.push(String(out.json.message).replace(slug, '')); return out; });
+        expect(said[0]).toBe(said[1]!);
+      }
+    }
+  }, 180_000);
+
+  test('secrets without labels on both sides of the timeline come back as they were read', async () => {
+    const keys = [1, 2, 3].map(n => `ghp_${sha(`list-${n}`).slice(0, 36)}`);
+    const slug = await seed('small');
+    const list = `Intro.\n\n- ${keys[0]}\n- ${keys[1]}\n\n<!-- timeline -->\n\n- ${keys[2]}`;
+    await succeed('put_page', { slug, content: doc(list), expected_revision: await revision(slug), wait_ms: 25_000 }, false);
+    const { json } = await succeed('get_page', { slug, include_content: true });
+    const content = String(json.content);
+    const masked = keys.reduce((text, key) => text.replaceAll(key, API_TOKEN), content);
+    expect(masked.split(API_TOKEN).length).toBe(4);
+    const out = await succeed('put_page', { slug, content: masked, expected_revision: String(json.revision), wait_ms: 25_000 });
+    expect(out.json.secrets_kept).toEqual({ count: 3, patterns: ['github_token'] });
+    expect(String((await succeed('get_page', { slug, include_content: true })).json.content)).toBe(content);
+  }, 60_000);
+
+  test('a long page is read a segment at a time', async () => {
+    const slug = await seed('over 1 MiB, stored in segments');
+    const row = { operation: 'put_page', slug, source_id: 'default', intent: {}, authority: { remote: true, principal: auth.principal, scopes: auth.scopes } };
+    const sizes: number[] = [];
+    let text = '';
+    for await (const part of writerView(engine, row as never, (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!)) { sizes.push(part.length); text += part; }
+    expect(Math.max(...sizes)).toBeLessThan(text.length / 2);
+    expect(text.endsWith(await stored(slug))).toBe(true);
+    expect(text).toContain('title: Example Page');
+  }, 120_000);
+
+  test('text added by upload to a page whose own text quotes a placeholder', async () => {
+    const heldPage = async () => {
+      const held = await seed('small', `Reads show ${API_TOKEN}.`);
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"quarantine":{"reason":"prompt_injection","detail":"held"}}'::jsonb WHERE slug = $1`, [held]);
+      return held;
+    };
+    const [slug, other] = [await heldPage(), await heldPage()];
+    const out = await upload(slug, '\nMore text.\n', 'append');
+    expect({ ok: out.ok, text: out.ok ? '' : out.text.slice(0, 500) }).toEqual({ ok: true, text: '' });
+    expect(await stored(slug)).toContain(`Reads show ${API_TOKEN}.`);
+    await unchanged(other, () => upload(other, `\nAlso ${API_TOKEN}.\n`, 'append'));
   }, 60_000);
 
   test('a secret one edit deletes does not come back through another', async () => {
