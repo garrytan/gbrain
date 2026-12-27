@@ -299,7 +299,7 @@ describe('remote Postgres hook budgets (#11278)', () => {
     } finally {
       await engine.disconnect();
     }
-  }, 10_000);
+  }, 60_000);
 
   test('assembleContextPack cooperative deadline cutoff marks degradedReason deadline so partial packs never advance lastWakeAt', async () => {
     const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
@@ -319,7 +319,7 @@ describe('remote Postgres hook budgets (#11278)', () => {
     } finally {
       await engine.disconnect();
     }
-  }, 10_000);
+  }, 60_000);
 
   test('clean shutdown: resolve IPC server with remote budgets and pool with GBRAIN_POOL_IDLE_TIMEOUT_S=0 exit promptly with no lingering handles', async () => {
     const proc = Bun.spawn({

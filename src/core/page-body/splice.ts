@@ -81,9 +81,10 @@ export interface SegmentedSplice {
 
 /**
  * @internal Deterministic work counters for the append and edit cost tests: bytes fed to the segmenter
- * ('segmented'), segment text bytes read back ('read') and manifest rows loaded ('rows'). Counts, never time.
+ * ('segmented'), segment text bytes read back ('read') and manifest rows loaded ('rows'), and the bytes the last
+ * spliceSegmentedBody call segmented ('last'). Counts, never time.
  */
-export const spliceWork = { segmented: 0, read: 0, rows: 0, matches: 0 };
+export const spliceWork = { segmented: 0, read: 0, rows: 0, matches: 0, last: 0 };
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -207,6 +208,11 @@ const rowCore = (row: ManifestRow): RowCore => ({ occurrenceId: Number(row.occur
  * a region, which this path does not do: the caller takes its whole-body path.
  */
 export async function spliceSegmentedBody(engine: BrainEngine, input: SegmentedSpliceInput): Promise<SegmentedSplice | null> {
+  const start = spliceWork.segmented;
+  try { return await spliceSegmentedBodyInner(engine, input); } finally { spliceWork.last = spliceWork.segmented - start; }
+}
+
+async function spliceSegmentedBodyInner(engine: BrainEngine, input: SegmentedSpliceInput): Promise<SegmentedSplice | null> {
   const { page, replacements: reps } = input;
   const flags = page.flags ?? {};
   if (!reps.length) throw new Error('spliceSegmentedBody: no replacements.');
