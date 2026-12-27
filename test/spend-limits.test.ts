@@ -11,7 +11,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as childProcess from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -22,14 +22,15 @@ import { ALL_PHASES } from '../src/core/cycle.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isSpendHookStop, readSpendHook, withSpendRun } from '../src/core/spend-hook/setting.ts';
-import { EXAMPLE_PROGRAM, refreshExampleProgram } from '../src/core/spend-hook/example.ts';
-import { editLimits, MOVED_CAPS, moveUserCaps, syncMovedCap, type SpendLimit } from '../src/core/spend-hook/move-caps.ts';
+import { SHIPPED_EXAMPLES } from '../src/core/spend-hook/example.ts';
+import { editLimits, MOVED_CAPS, moveUserCaps, refreshExampleProgram, syncMovedCap, type SpendLimit } from '../src/core/spend-hook/move-caps.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { installSpendHook } from './helpers/spend-hook.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const hook = installSpendHook();
+const EXAMPLE_PROGRAM = readFileSync(join(import.meta.dir, '../examples/spend-limits/spend-limits.mjs'), 'utf8');
 const at = (name: string) => join(hook.home, '.gbrain', name);
 const limits = (): SpendLimit[] => JSON.parse(readFileSync(at('spend-limits.json'), 'utf8')).limits;
 const here = <T>(fn: () => T) => withEnv({ GBRAIN_HOME: hook.home }, fn);
@@ -159,7 +160,8 @@ describe('the installed example on a slow disk (#14665)', () => {
     expect(existsSync(at('spend-limits.sqlite.damaged'))).toBe(true);
   });
 
-  test('an unchanged copy of the first version is replaced', async () => {
+  test('an unchanged copy of the first version is replaced, and this version is on the list of shipped ones', async () => {
+    expect(SHIPPED_EXAMPLES.at(-1)).toBe(createHash('sha256').update(EXAMPLE_PROGRAM).digest('hex'));
     const first = readFileSync(join(import.meta.dir, 'fixtures/spend-limits-0.60.890.mjs.txt'), 'utf8');
     install(first, DRIFT);
     await here(async () => refreshExampleProgram());

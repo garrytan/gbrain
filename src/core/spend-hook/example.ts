@@ -3,38 +3,25 @@
  * are as shipped, and which calls its limits cover. A copy the user changed is his program, and only it decides.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import program from '../../../examples/spend-limits/spend-limits.mjs' with { type: 'text' };
+import { readFileSync } from 'node:fs';
 import { gbrainPath } from '../config.ts';
 import { exampleProgramPath, type SpendHookSetting } from './setting.ts';
 
-export const EXAMPLE_PROGRAM = program as unknown as string;
-/** SHA-256 of the versions shipped before this one. */
-const EARLIER = ['596808ca5bcf2ebfddc5db2631cba99b1fb1a29a3c17b79599ed2e0255164cbf'];
-const isEarlier = (text: string) => EARLIER.includes(createHash('sha256').update(text).digest('hex'));
+/** SHA-256 of every version of the program GBrain shipped, the current one last. Add a line whenever it changes. */
+export const SHIPPED_EXAMPLES: readonly string[] = [
+  '596808ca5bcf2ebfddc5db2631cba99b1fb1a29a3c17b79599ed2e0255164cbf',
+  '037380c22139b828335872bfbffffbb676f0947e6a1c61d2ba11afa0e4a1b0f9',
+];
+export const isShippedExample = (text: string): boolean => SHIPPED_EXAMPLES.includes(createHash('sha256').update(text).digest('hex'));
 
 /** What it takes to tell whether a limit covers a call: fields of the hook's event. */
 interface Asked { feature: string; kind: string; run: { job: string | null; limit_usd: number | null }; caller: { client: string | null } }
 interface Limit { feature?: string | string[]; kind?: string; client?: string; job?: string }
 
-/** Replaces an unchanged copy of an earlier version with this one. */
-export function refreshExampleProgram(): void {
-  const file = exampleProgramPath();
-  try {
-    if (!isEarlier(readFileSync(file, 'utf8'))) return;
-    const fresh = `${file}.tmp-${process.pid}`;
-    writeFileSync(fresh, EXAMPLE_PROGRAM, { mode: 0o600 });
-    renameSync(fresh, file);
-  } catch { /* silent-read-ok: no copy here, or a folder nobody can write; the earlier version goes on working */ }
-}
-
 /** Whether `setting` runs the example as GBrain shipped it. */
 export function runsShippedExample(setting: SpendHookSetting): boolean {
   if (!('argv' in setting) || !setting.argv.includes(exampleProgramPath())) return false;
-  try {
-    const text = readFileSync(exampleProgramPath(), 'utf8');
-    return text === EXAMPLE_PROGRAM || isEarlier(text);
-  } catch { return false; } // silent-read-ok: a program nobody can read is reported by running it
+  try { return isShippedExample(readFileSync(exampleProgramPath(), 'utf8')); } catch { return false; } // silent-read-ok: a program nobody can read is reported by running it
 }
 
 /** Whether one of the limits in spend-limits.json covers the call, by the rules of the program's `applies`. A file nobody can read may cover it. */

@@ -629,7 +629,7 @@ src/core/link-relationship-notes.ts	execute_raw	1
 src/core/link-relationships.ts	execute_raw	10
 src/core/link-single-value.ts	execute_raw	3	which relationships of a subject page to refresh before a closure is judged or accepted; link_relationships reads have no typed engine method yet
 src/core/link-source-check-repair.ts	execute_raw	3
-src/core/link-temporal-apply.ts	execute_raw	8
+src/core/link-temporal-apply.ts	execute_raw	10
 src/core/links-fence-projection.ts	execute_raw	7
 src/core/loops/loops-store.ts	execute_raw	12	setLoopOwnerOnly: one guarded UPDATE of a loop row beside the other raw statements of this store; it converts with the store
 src/core/maintenance/run.ts	execute_raw	1

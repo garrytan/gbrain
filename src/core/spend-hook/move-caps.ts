@@ -9,12 +9,13 @@
  */
 import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import program from '../../../examples/spend-limits/spend-limits.mjs' with { type: 'text' };
 import { configPath, gbrainPath, saveConfig, type GBrainConfig } from '../config.ts';
 import { CAP_OFF_WORDS } from '../budget/cap-flag.ts';
 import { loadAllowUnpriced } from '../cycle/budget-meter.ts';
 import type { BrainEngine } from '../engine.ts';
 import { acquireFileLockSync, type FileLock } from '../skillpack/file-lock.ts';
-import { EXAMPLE_PROGRAM, refreshExampleProgram } from './example.ts';
+import { isShippedExample } from './example.ts';
 import { exampleProgramPath, readSpendHook, SPEND_HOOK_KEY } from './setting.ts';
 
 /** One entry of spend-limits.json; the program's header explains the fields. */
@@ -204,6 +205,17 @@ const usesExample = (): boolean => {
   const hook = readSpendHook();
   return hook !== null && 'argv' in hook && hook.argv.includes(exampleProgramPath());
 };
+
+const EXAMPLE_PROGRAM = program as unknown as string;
+
+/** Replaces a copy of an earlier version the user never changed with this one. */
+export function refreshExampleProgram(): void {
+  const file = exampleProgramPath();
+  try {
+    const text = readFileSync(file, 'utf8');
+    if (text !== EXAMPLE_PROGRAM && isShippedExample(text)) writeFile(file, EXAMPLE_PROGRAM);
+  } catch { /* silent-read-ok: no copy here, or a folder nobody can write; the earlier version goes on working */ }
+}
 
 /** config.json as it is now; null when there is none. One nobody can read throws, so it's never replaced. */
 export const readConfigNow = () => readJson<GBrainConfig>(configPath());
