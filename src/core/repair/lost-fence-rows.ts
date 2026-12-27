@@ -121,7 +121,7 @@ export async function scanLostFenceRows(engine: BrainEngine, sourceIds: readonly
     if (!page) { residuals.page_missing++; continue; }
     const back = fact
       ? await engine.executeRaw(`SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND expired_at IS NULL AND fact=$3 AND visibility=$4`, [r.source_id, r.slug, p.fact, p.visibility])
-      : await engine.executeRaw('SELECT 1 FROM takes WHERE page_id=$1 AND claim=$2', [page.id, p.claim]);
+      : await engine.executeRaw('SELECT 1 FROM takes WHERE page_id=$1 AND claim=$2 AND holder=$3', [page.id, p.claim, p.holder]);
     if (back.length) continue;
     if (fact && await isFactWithdrawn(engine, r.source_id, String(p.visibility), String(p.fact), (p.entity_slug as string | null) ?? r.slug, r.slug)) continue;
     const history = await historyOf(r.source_id, r.slug);
@@ -129,12 +129,12 @@ export async function scanLostFenceRows(engine: BrainEngine, sourceIds: readonly
     const rowNum = Number(p.row_num);
     const found = fact
       ? lostIn(history, 'facts', body => parseFactsFence(body).facts.find(f => f.claim === p.fact && f.visibility === p.visibility && f.active))
-      : lostIn(history, 'takes', body => parseTakesFence(body).takes.find(t => t.claim === p.claim));
+      : lostIn(history, 'takes', body => parseTakesFence(body).takes.find(t => t.claim === p.claim && t.holder === p.holder));
     if (found === 'removed') continue;
     if (!found) { residuals.no_history++; continue; }
     const key = `${r.source_id}\u0000${r.slug}`;
     const entry = byPage.get(key) ?? { source_id: r.source_id, slug: r.slug, rows: [] };
-    if (entry.rows.some(row => row.kind === (fact ? 'fact' : 'take') && row.claim === String(fact ? p.fact : p.claim))) continue;
+    if (entry.rows.some(row => row.kind === (fact ? 'fact' : 'take') && row.claim === String(fact ? p.fact : p.claim) && row.take?.holder === (fact ? undefined : p.holder))) continue;
     const tier = fact ? (await engine.executeRaw<{ trust_tier: string | null }>('SELECT trust_tier FROM facts WHERE id=$1', [p.id]))[0]?.trust_tier ?? null : null;
     entry.rows.push({ kind: fact ? 'fact' : 'take', id: Number(p.id), row_num: rowNum, claim: String(fact ? p.fact : p.claim), version_id: found.version_id,
       retired_at: r.retired_at, ...(fact ? { fact: found.cell as ParsedFact, trust_tier: tier } : { take: found.cell as ParsedTake }) });

@@ -33,6 +33,12 @@ export const TRUSTED_IMPORTER_VIAS: readonly string[] = ['cli:transcripts-ingest
 export const CONNECTOR_AUTHOR_KINDS: readonly string[] = ['google', 'imessage', 'meetings'];
 export const CONNECTOR_AUTHOR_PREFIX = 'connector:';
 /**
+ * Author of a page a connector rendered with somebody's notes in their own section (google/own-text.ts): its messages and
+ * header are the connector's, so the speaker marker counts, but the page is not all the connector's text. Not set with a timeline, which no connector renders and
+ * readers take as messages.
+ */
+export const CONNECTOR_NOTES_AUTHOR_PREFIX = 'connector-notes:';
+/**
  * Author of a note that `gbrain import` converted from a document; only such a note is replaced when its document is
  * imported again.
  */
