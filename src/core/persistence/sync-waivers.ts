@@ -92,7 +92,7 @@ export function syncPreparationBudgetMs(engine: Pick<BrainEngine, 'getConfig' | 
 /** Test seam: the next read sees the current config. */
 export function resetSyncPreparationBudget(): void { budgets = new WeakMap(); }
 
-/** The budget row could not be read within SYNC_PREPARATION_READ_MS (or holds no usable value), and the caller required one. */
+/** The budget row could not be read within SYNC_PREPARATION_READ_MS, and the caller required one. */
 export class SyncPreparationBudgetUnreadable extends Error {
   constructor() { super('The sync preparation budget could not be read in time.'); this.name = 'SyncPreparationBudgetUnreadable'; }
 }
