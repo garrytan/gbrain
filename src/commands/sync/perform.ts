@@ -34,6 +34,7 @@ import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts
 import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
 import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
+import { keptLinesNotice } from '../../core/persistence/file-edit-evidence.ts';
 import { withReadDeadline } from '../../core/read-deadline.ts';
 import { withRequestSignal } from '../../core/request-signal.ts';
 import { readSyncAdmission } from '../../core/persistence/sync-admission.ts';
@@ -119,6 +120,11 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
       }
     }
     if (stopped()) return result;
+    if (since && result.status !== 'up_to_date' && result.status !== 'dry_run') {
+      const kept = await runTail(() => keptLinesNotice(engine, sourceId, since));
+      if (kept) result = { ...result, reason_notices: [...(result.reason_notices ?? []), kept] };
+      if (stopped()) return result;
+    }
     if (!since || result.privacy_label_notice || result.status === 'up_to_date' || result.status === 'dry_run') return result;
     const notice = await runTail(() => ignoredPrivacyLabelRunNotice(engine, sourceId, result.pagesAffected?.length ? { slugs: result.pagesAffected } : { since }, 'sync'));
     if (stopped()) return result;

@@ -822,7 +822,8 @@ export async function importFromContent(
           // explicit adds own ('added': add_tag, enrichment, the code importer) and
           // legacy NULL rows are never deleted here (#1621: reindex must not wipe
           // enrichment). A legacy row still in the frontmatter is adopted. Prepared
-          // (managed) imports keep the add-only union their canonical file renders.
+          // (managed) imports keep the union their canonical file renders; sync-prepare.ts
+          // removes the tags a person took out of the file.
           if (!opts.prepare) await tx.pruneFrontmatterTags(slug, parsed.tags, txOpts);
           if (pageId !== undefined) return addPageTags(tx, Number(pageId), parsed.tags, opts.prepare ? undefined : 'frontmatter');
           for (const tag of parsed.tags) await tx.addTag(slug, tag, opts.prepare ? txOpts : { ...txOpts, tagSource: 'frontmatter' });

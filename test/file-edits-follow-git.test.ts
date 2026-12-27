@@ -1,0 +1,319 @@
+/**
+ * A line the owner takes out of a note in his Git folder goes from the brain with the next sync, also when an agent
+ * wrote in that note before: a fact, a take, a timeline line and a tag. The nightly run and later agent writes don't
+ * bring it back. What an agent saved stays when the file is only behind it.
+ *
+ * Protects: persistence/file-edit-evidence.ts (which missing lines a commit of a person took out of the file) and its use
+ * by canonical-projections.ts, trust/fence-guard.ts and sync-prepare.ts. Seams: managedBrain on PGLite and Postgres, a
+ * real Git repository, performSync, runCycle and remote agent calls.
+ */
+import { expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { performSync } from '../src/commands/sync.ts';
+import { runCycle } from '../src/core/cycle.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistence/context.ts';
+import { decideTrustProposal } from '../src/core/trust/decide.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+
+const SLUG = 'people/alice-example', PATH = `${SLUG}.md`;
+const NOTE = `---
+title: Alice Example
+type: person
+tags: [alpha, beta]
+---
+About Alice.
+
+## Facts
+
+<!--- gbrain:facts:begin -->
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | She likes tea | fact | 1.0 | world | high | 2026-01-01 |  | me |  |
+| 2 | She likes zebras | fact | 1.0 | world | high | 2026-01-01 |  | me |  |
+<!--- gbrain:facts:end -->
+
+## Takes
+
+<!--- gbrain:takes:begin -->
+| # | claim | kind | who | weight | since | source |
+|---|---|---|---|---|---|---|
+| 1 | Alice prefers mail | take | brain | 0.7 | 2026-01 | me |
+| 2 | Alice prefers zebra mail | take | brain | 0.7 | 2026-01 | me |
+<!--- gbrain:takes:end -->
+
+## Timeline
+
+- **2026-02-01** | me — Zebra visit
+- **2026-03-01** | me — Review
+`;
+const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+interface Rows { facts: string[]; takes: string[]; timeline: string[]; tags: string[] }
+interface Brain {
+  engine: BrainEngine; root: string;
+  read(): string;
+  /** Edits the note as its owner would and commits it. */
+  edit(change: (text: string) => string, message?: string): void;
+  sync(opts?: Record<string, unknown>): Promise<{ status: string; reason_notices?: Array<{ code: string; why: string }> }>;
+  agent(op: string, params: Record<string, unknown>): Promise<void>;
+  save(): Promise<void>;
+  rows(): Promise<Rows>;
+  night(): Promise<void>;
+  kept(): Promise<string[]>;
+}
+
+const without = (pattern: RegExp) => (text: string) => text.split('\n').filter(line => !pattern.test(line)).join('\n');
+const withoutBeta = (text: string) => text.replace('[alpha, beta]', '[alpha]').replace(/\n\s*- beta(?=\n)/, '');
+
+/** One brain per backend; `commits`: gbrain commits what it writes. */
+function onEach(name: string, run: (b: Brain) => Promise<void>, opts: { commits?: boolean } = {}): void {
+  for (const backend of testBackends()) test(`${name} [${backend}]`, () => managedBrain(async ({ engine, root }) => {
+    if (opts.commits) await engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
+    await engine.executeRaw(`INSERT INTO oauth_clients(client_id, client_name, scope, source_id, federated_read) VALUES ('agent-x','agent-x','read write','default',ARRAY['default'])`);
+    const file = join(root, PATH);
+    const auth = { token: 't', clientId: 'agent-x', principal: { kind: 'oauth_client', id: 'agent-x' }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
+    const column = async (sql: string) => (await engine.executeRaw<{ t: string }>(sql)).map(row => row.t);
+    const b: Brain = {
+      engine, root,
+      read: () => readFileSync(file, 'utf8'),
+      edit(change, message = 'my edit') {
+        const before = b.read(), after = change(before);
+        expect(after).not.toBe(before);
+        writeFileSync(file, after); git(root, 'commit', '-qam', message);
+      },
+      async sync(extra = {}) {
+        const result = await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, ...extra } as never);
+        await settleManagedGitEffects(engine);
+        return result as never;
+      },
+      async agent(op, params) {
+        const result = await dispatchToolCall(engine, op, { ...params, request_id: randomUUID() }, { remote: true, transport: 'http', sourceId: 'default', auth, takesHoldersAllowList: ['world'] } as never);
+        expect({ op, error: result.isError ? result.content.map((c: { text?: string }) => c.text).join('\n') : null }).toEqual({ op, error: null });
+        await settleManagedGitEffects(engine);
+      },
+      async save() {
+        await b.agent('remember', { fact: 'Agent saved a giraffe', entity: SLUG, provenance: 'chat', visibility: 'world' });
+        await b.agent('add_timeline_entry', { slug: SLUG, date: '2026-04-01', summary: 'Giraffe event', source: 'chat' });
+        await b.agent('add_tag', { slug: SLUG, tag: 'giraffe' });
+      },
+      rows: async () => ({ facts: await column('SELECT fact t FROM facts WHERE expired_at IS NULL ORDER BY id'), takes: await column('SELECT claim t FROM takes WHERE active ORDER BY id'),
+        timeline: await column('SELECT summary t FROM timeline_entries ORDER BY date, id'), tags: await column('SELECT tag t FROM tags ORDER BY tag') }),
+      async night() { await runCycle(engine, { brainDir: root, sourceId: 'default', pull: false } as never); await settleManagedGitEffects(engine); },
+      kept: () => column(`SELECT DISTINCT target_table t FROM trust_proposals WHERE status='pending' AND action='forget' AND before_state->>'from_file'='true' ORDER BY 1`),
+    };
+    await b.sync();
+    await run(b);
+  }, { databaseUrl: backend === 'postgres' ? process.env.DATABASE_URL : undefined, setup: ({ root }) => {
+    mkdirSync(join(root, 'people')); writeFileSync(join(root, PATH), NOTE);
+    execFileSync('git', ['init', '-q', '-b', 'main', root]);
+    git(root, 'config', 'user.name', 'Example'); git(root, 'config', 'user.email', 'example@example.invalid'); git(root, 'config', 'commit.gpgsign', 'false');
+    git(root, 'add', '-A'); git(root, 'commit', '-qm', 'notes');
+  } }), 240_000);
+}
+
+const LEFT: Rows = { facts: ['She likes tea'], takes: ['Alice prefers mail'], timeline: ['Review'], tags: ['alpha'] };
+const ALL: Rows = { facts: ['She likes tea', 'She likes zebras'], takes: ['Alice prefers mail', 'Alice prefers zebra mail'], timeline: ['Zebra visit', 'Review'], tags: ['alpha', 'beta'] };
+const SAVED: Rows = { ...ALL, facts: [...ALL.facts, 'Agent saved a giraffe'], timeline: [...ALL.timeline, 'Giraffe event'], tags: ['alpha', 'beta', 'giraffe'] };
+const aboutAlice = (text: string) => text.replace('About Alice.', 'About Alice Example.');
+
+for (const commits of [false, true]) onEach(`lines the owner deletes go, after an agent wrote in the note (gbrain ${commits ? 'commits' : "doesn't commit"})`, async b => {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  b.edit(text => withoutBeta(without(/zebra/i)(text)));
+  await b.sync();
+  expect(await b.rows()).toEqual(LEFT);
+  await b.night();
+  await b.agent('append_page', { slug: SLUG, text: 'Another line.' });
+  expect(await b.rows()).toEqual(LEFT);
+  expect(b.read()).not.toMatch(/zebra|beta/i);
+}, { commits });
+
+for (const commits of [false, true]) onEach(`a line the owner rewrites replaces the old one (gbrain ${commits ? 'commits' : "doesn't commit"})`, async b => {
+  await b.agent('add_tag', { slug: SLUG, tag: 'giraffe' });
+  b.edit(text => text.replace('She likes zebras', 'She likes horses').replace('zebra mail', 'horse mail').replace('Zebra visit', 'Horse visit'));
+  await b.sync();
+  expect(await b.rows()).toEqual({ facts: ['She likes tea', 'She likes horses'], takes: ['Alice prefers mail', 'Alice prefers horse mail'], timeline: ['Horse visit', 'Review'], tags: ['alpha', 'beta', 'giraffe'] });
+}, { commits });
+
+for (const wrote of [false, true]) onEach(`whole sections the owner deletes go with their lines (${wrote ? 'after an agent wrote in the note' : 'a note no agent wrote'})`, async b => {
+  if (wrote) await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  b.edit(text => text.replace(/## Facts[\s\S]*/, ''));
+  await b.sync();
+  expect(await b.rows()).toEqual({ facts: [], takes: [], timeline: [], tags: ['alpha', 'beta'] });
+  await b.night();
+  expect(await b.rows()).toEqual({ facts: [], takes: [], timeline: [], tags: ['alpha', 'beta'] });
+  expect(b.read()).not.toMatch(/zebra|She likes/i);
+}, { commits: true });
+
+onEach('a tag alone goes too, on a note no agent wrote', async b => {
+  b.edit(withoutBeta);
+  await b.sync();
+  expect((await b.rows()).tags).toEqual(['alpha']);
+  await b.night();
+  expect(b.read()).not.toMatch(/beta/);
+  expect((await b.rows()).tags).toEqual(['alpha']);
+});
+
+onEach('exactly what an agent saved goes when the owner deletes it', async b => {
+  await b.agent('add_tag', { slug: SLUG, tag: 'early' });
+  await b.sync();
+  await b.save();
+  expect(await b.rows()).toEqual({ ...SAVED, tags: ['alpha', 'beta', 'early', 'giraffe'] });
+  b.edit(without(/giraffe/i));
+  await b.sync();
+  expect(await b.rows()).toEqual({ ...ALL, tags: ['alpha', 'beta', 'early'] });
+  await b.night();
+  expect(b.read()).not.toMatch(/giraffe/i);
+}, { commits: true });
+
+onEach('a deletion the owner has not committed yet is not lost when an agent writes and gbrain adopts it', async b => {
+  await b.engine.setConfig('persistence.adopt_local_edits.source.default', 'true');
+  await b.engine.setConfig('persistence.adopt_quiet_ms', '0');
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  writeFileSync(join(b.root, PATH), without(/zebra/i)(b.read()));
+  await b.agent('add_timeline_entry', { slug: SLUG, date: '2026-04-01', summary: 'Giraffe event', source: 'chat' });
+  await b.sync(); await b.night();
+  expect(await b.rows()).toEqual({ ...LEFT, timeline: ['Review', 'Giraffe event'], tags: ['alpha', 'beta'] });
+}, { commits: true });
+
+onEach('a note moved in the same commit still loses the deleted lines', async b => {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  git(b.root, 'commit', '-qam', 'keep'); await b.sync();
+  writeFileSync(join(b.root, PATH), without(/zebra/i)(b.read()));
+  git(b.root, 'mv', PATH, 'people/alice-moved.md'); git(b.root, 'commit', '-qam', 'move and trim');
+  await b.sync();
+  expect(await b.rows()).toEqual({ ...LEFT, tags: ['alpha', 'beta'] });
+});
+
+onEach('a checkout moved back to before a save keeps what the agent saved, and says so', async b => {
+  await b.agent('add_tag', { slug: SLUG, tag: 'early' });
+  git(b.root, 'commit', '-qam', 'keep'); await b.sync();
+  await b.save();
+  git(b.root, 'reset', '-q', '--hard', 'HEAD');
+  await b.sync();
+  b.edit(aboutAlice);
+  const result = await b.sync();
+  expect(await b.rows()).toEqual({ ...SAVED, tags: ['alpha', 'beta', 'early', 'giraffe'] });
+  expect(await b.kept()).toEqual(['facts', 'timeline_entries']);
+  expect(result.reason_notices?.map(notice => notice.code)).toEqual(['file_lines_kept']);
+  const held = await b.rows();
+  b.edit(text => text.replace('Alice Example.', 'Alice.'));
+  await b.sync();
+  expect(await b.rows()).toEqual(held);
+  const pending = await b.engine.executeRaw<{ id: number; target_table: string }>("SELECT id, target_table FROM trust_proposals WHERE status='pending' AND before_state->>'from_file'='true' ORDER BY target_table");
+  expect(pending.map(row => row.target_table)).toEqual(['facts', 'timeline_entries']);
+  await decideTrustProposal(b.engine, Number(pending[0]!.id), 'reject', { confirmation: { via: 'tty' } });
+  await decideTrustProposal(b.engine, Number(pending[1]!.id), 'accept', { confirmation: { via: 'tty' } });
+  const decided = { ...held, timeline: ALL.timeline };
+  expect(await b.rows()).toEqual(decided);
+  b.edit(text => text.replace('About Alice.', 'About Alice again.'));
+  await b.sync();
+  expect(await b.rows()).toEqual(decided);
+  await b.agent('append_page', { slug: SLUG, text: 'Another line.' });
+  await b.night();
+  expect(await b.rows()).toEqual(decided);
+});
+
+onEach('a save that never reached the file stays', async b => {
+  await b.engine.setConfig('sync.write_through', 'false');
+  await b.save();
+  b.edit(text => aboutAlice(without(/zebra/i)(text)));
+  await b.sync();
+  expect(await b.rows()).toMatchObject({ facts: expect.arrayContaining(['Agent saved a giraffe']), timeline: expect.arrayContaining(['Giraffe event']), tags: SAVED.tags });
+  b.edit(text => text.replace('Alice Example.', 'Alice.'));
+  await b.sync();
+  await b.night();
+  expect(await b.rows()).toMatchObject({ facts: expect.arrayContaining(['Agent saved a giraffe']), timeline: expect.arrayContaining(['Giraffe event']), tags: SAVED.tags });
+});
+
+onEach('a half-written file takes nothing an agent saved for good', async b => {
+  await b.save();
+  const whole = b.read();
+  writeFileSync(join(b.root, PATH), whole.slice(0, whole.indexOf('- **2026-02-01**')));
+  await b.sync();
+  expect(await b.rows()).toEqual(SAVED);
+  await b.sync({ workingTree: true });
+  expect(await b.rows()).toEqual(SAVED);
+  writeFileSync(join(b.root, PATH), whole);
+  await b.sync({ workingTree: true });
+  expect(await b.rows()).toEqual(SAVED);
+});
+
+onEach('an open merge conflict takes nothing, also when its markers are committed', async b => {
+  await b.save();
+  await b.sync();
+  git(b.root, 'checkout', '-q', '-b', 'other', 'HEAD~3');
+  b.edit(text => text.replace(/- \*\*2026-03-01.*Review/, '- **2026-03-02** | me — Second review'));
+  git(b.root, 'checkout', '-q', 'main');
+  expect(() => git(b.root, 'merge', 'other')).toThrow();
+  expect(b.read()).toContain('<<<<<<<');
+  for (const workingTree of [false, true]) {
+    await b.sync({ workingTree }).catch(() => undefined);
+    const { facts, takes, timeline } = await b.rows();
+    expect({ facts, takes }).toEqual({ facts: SAVED.facts, takes: SAVED.takes });
+    expect(timeline).toEqual(expect.arrayContaining(SAVED.timeline));
+  }
+  git(b.root, 'commit', '-qam', 'merge');
+  await b.sync().catch(() => undefined);
+  const { facts, takes, timeline } = await b.rows();
+  expect({ facts, takes }).toEqual({ facts: SAVED.facts, takes: SAVED.takes });
+  expect(timeline).toEqual(expect.arrayContaining(SAVED.timeline));
+}, { commits: true });
+
+for (const strict of [false, true]) onEach(`a file the owner brings back to its last synced version loses what the agent added (${strict ? 'Git-canonical' : 'ordinary'} source)`, async b => {
+  if (strict) await b.engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+  await b.save();
+  b.edit(() => NOTE);
+  await b.sync();
+  expect(await b.rows()).toEqual(ALL);
+  await b.night();
+  expect(await b.rows()).toEqual(ALL);
+  expect(b.read()).not.toMatch(/giraffe/i);
+}, { commits: true });
+
+onEach('a line the owner had confirmed goes too', async b => {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+    for (const table of ['facts', 'takes', 'timeline_entries']) await withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw(`UPDATE ${table} SET trust_tier='user_confirmed'`));
+  }, TEST_WRITE_ATTRIBUTION));
+  b.edit(without(/zebra/i));
+  await b.sync();
+  expect(await b.rows()).toEqual({ ...LEFT, tags: ['alpha', 'beta'] });
+}, { commits: true });
+
+onEach('a note stored in segments follows its file the same way', async b => {
+  await b.engine.setConfig('pages.segmented_storage', 'on');
+  const filler = Array.from({ length: 20_000 }, (_, i) => `Note line ${i} about the acme-example offsite and its agenda.`).join('\n');
+  b.edit(text => text.replace('About Alice.', `About Alice.\n\n${filler}\n`));
+  await b.sync();
+  expect(await b.engine.executeRaw('SELECT body_storage FROM pages WHERE slug=$1', [SLUG])).toEqual([{ body_storage: 'segmented' }]);
+  await b.save();
+  expect(await b.rows()).toEqual(SAVED);
+  b.edit(text => withoutBeta(without(/zebra/i)(text)));
+  await b.sync();
+  expect(await b.rows()).toEqual({ facts: [...LEFT.facts, 'Agent saved a giraffe'], takes: LEFT.takes, timeline: [...LEFT.timeline, 'Giraffe event'], tags: ['alpha', 'giraffe'] });
+}, { commits: true });
+
+onEach("a line another computer's gbrain took out keeps its trust rules", async b => {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  b.edit(without(/zebra/i), 'gbrain: persist canonical memory update');
+  await b.sync();
+  expect(await b.rows()).toEqual(ALL);
+  expect(await b.kept()).toEqual(['facts', 'takes', 'timeline_entries']);
+});
+
+onEach("an agent's own removal doesn't pass as the owner's when he commits the file", async b => {
+  const page = await dispatchToolCall(b.engine, 'get_page', { slug: SLUG }, { remote: false, sourceId: 'default' } as never);
+  const { revision } = JSON.parse(page.content[0]!.text as string);
+  await b.agent('put_page', { slug: SLUG, content: without(/zebras|zebra visit/i)(b.read()), expected_revision: revision });
+  expect((await b.rows()).facts).toEqual(ALL.facts);
+  b.edit(aboutAlice);
+  await b.sync();
+  expect(await b.rows()).toEqual(ALL);
+});

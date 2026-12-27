@@ -40,6 +40,7 @@ import { sameSyncOrigin, selectOriginClaimant, syncOriginPath, type SyncOriginSc
 import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
 import { readOriginEvidence } from './sync-origin-evidence.ts';
 import { levelReuseVerify, readTreeLevelReusing, reportLevelReuseCheck, type TreeReuse } from './sync-tree-reuse.ts';
+import { revertedByHand } from './file-edit-evidence.ts';
 import { classifySyncPath, proofMatters, syncPassKind, type SyncClassified, type SyncIdleBlocker, type SyncPathState } from './sync-classify.ts';
 import { buildConvergenceReceipt, readOnlySameContentScreen, type ConvergenceReceipt, type ConvergenceScreen } from './sync-convergence.ts';
 import { readManagedMode } from './ownership.ts';
@@ -1019,6 +1020,19 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
       Object.assign(entry, { state, result: classifySyncPath(state, { strict }) });
     }
     timings.level_bytes = t();
+  }
+  // A page ahead of a file that is back at its imported version: the commits since the baseline say whether a person took the write out.
+  const ahead = mode === 'committed' && baselineCommit && baselineCommit !== head
+    ? await filterYielding(paths, entry => entry.result.cls === 'db_ahead' && !!entry.state.attested?.hash && entry.state.dbOnly !== true, step) : [];
+  if (ahead.length) {
+    t = timer();
+    const reverted = await whileActive(revertedByHand(gitRoot, baselineCommit!, head, new Map(ahead.map(entry => [entry.path, entry.state.attested!.hash!]))), input.pass?.assertActive);
+    for (const entry of ahead) {
+      if (!reverted.has(entry.path)) continue;
+      const state = { ...entry.state, revertedByHand: true as const };
+      Object.assign(entry, { state, result: classifySyncPath(state, { strict }) });
+    }
+    timings.reverted = t();
   }
   if (strict && input.pass?.conversion) bindConversion(paths, scope, input.pass.conversion);
   const kind = syncPassKind({ converged: null, head, parserFp: '', pack: pack?.identity ?? null, selectionFp: '', now: Date.now(), openEpisode: input.full === true, owedTail: false,

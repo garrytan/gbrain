@@ -107,6 +107,12 @@ export interface SyncPathState {
   /** Open work on the page or path (a queued/running/recovering request, a pending Git effect). */
   openWork: boolean;
   /**
+   * The file is again the version last imported because a commit of a person took the page's last write out of it
+   * (file-edit-evidence.ts `revertedByHand`), so the database is not ahead of it: Git moved past the write. Read only for a
+   * `db_ahead` page whose last write reached the file.
+   */
+  revertedByHand?: true;
+  /**
    * #7130 (sync-origin-evidence.ts): for a live page whose file is absent, whether Git ever committed the file. Read only
    * for those paths; undefined until read. Anything but `committed` is no deletion evidence, so the page is held.
    */
@@ -261,6 +267,7 @@ function afterHold(s: SyncPathState): Matched {
     const byRevision = fileSame && s.record?.revision === null && s.attested?.arm1 === true;
     if (!obligation && (byHash || byRevision)) return { cls: 'adopt', settled: true, action: 'adopt' };
     if (fileSame && dbSame) return { cls: 'reparse', settled: false, action: 'reparse' };
+    if (fileSame && s.revertedByHand) return { cls: 'import', settled: false, action: 'import' };
     if (fileSame) {
       const sub = s.attested ? 'pending' : s.record?.revision != null ? 'db_only' : 'unproven';
       const keepDbWrite = sub === 'db_only' && s.keepDb && s.mode === 'committed' && s.dirty === 'clean';

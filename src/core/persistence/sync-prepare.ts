@@ -15,6 +15,7 @@ import { ownerGateInput, ownerImportTrust, ownerPageTrust } from '../trust/chann
 import { matchTrustAllowRule, type TrustAllowRule } from '../trust/allow-rules.ts';
 import { importFromContent, importCodeFile, verifyPageReadable } from '../import-file.ts';
 import { managedFileHistory } from './sync-reasons.ts';
+import { halfWritten, readFileEdit, type FileEdit } from './file-edit-evidence.ts';
 import type { VersionHistory } from '../page-state/versions.ts';
 import { screenImportContent, screenNormalized, type ContentRefusal, type ImportScreenResult, type ImportSanityConfig } from '../import-screen.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
@@ -1017,7 +1018,21 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     parsed.compiled_truth = carried.body; parsed.timeline = carried.tail;
   }
   keepStoredStamps(parsed, base?.page);
-  const tags = [...new Set([...(base?.tags ?? []), ...ready.parsedPage.tags])].sort();
+  // A line the owner took out of the file goes from the page as well, whoever wrote the page last; read once, and only when the page has something the file lacks.
+  const activeBase = base && base.page.deleted_at == null && !p.companyApproval && !dbOnly ? base : null;
+  let edit: Promise<FileEdit | null> | undefined;
+  if (p.working && activeBase && await halfWritten(engine, { sourceId: row.source_id, incarnation: row.source_incarnation, base: activeBase, body: parsed })) {
+    throw syncPublicationRefusal('source_changed', 'The uncommitted file holds only the beginning of its page, so nothing was imported from it.', row, p,
+      `The file of ${row.slug} ends early, as a file does while it is being written. Save it whole and sync again, or commit it if the rest was deleted on purpose.`);
+  }
+  const originPrefix = p.sourcePath.endsWith(p.path) ? p.sourcePath.slice(0, p.sourcePath.length - p.path.length) : null;
+  const renamedFrom = moved && originPrefix !== null && moved.sourcePath.startsWith(originPrefix) ? moved.sourcePath.slice(originPrefix.length) : undefined;
+  const readEdit = activeBase && originContext ? () => edit ??= readFileEdit(engine, { sourceId: row.source_id, incarnation: row.source_incarnation, root, gitRoot: originContext.gitRoot, slug: row.slug,
+    path: p.path!, ...(renamedFrom ? { renamedFrom } : {}), from: p.from, target: p.target, content: p.content!, working: p.working === true, base: activeBase, activePack }) : undefined;
+  const absentTags = activeBase ? activeBase.tags.filter(tag => !ready.parsedPage.tags.includes(tag)) : [];
+  const takenTags = absentTags.length ? (await readEdit?.())?.removed.tags : undefined;
+  const tagsGone = absentTags.filter(tag => takenTags?.has(tag));
+  const tags = [...new Set([...(base?.tags ?? []), ...ready.parsedPage.tags])].filter(tag => !tagsGone.includes(tag)).sort();
   const renderedPage = { ...(base ? withoutBody(base.page) : { id: 0, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage } as Page;
   if (renamed && parsedInput.typeExplicit !== true) renderedPage.type = parsedInput.type;
   const canonical = (page: Pick<typeof parsed, 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>, tags: string[]) => ({ type: page.type, title: page.title, body: page.compiled_truth,
@@ -1037,7 +1052,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const writeback = canonicalWritebackNeeded(row, p, p.content, canonicalFile);
   // A rename projects against the moved page (same id), so its pinned timeline rows carry over.
   enterClaimStep(clock, 'canonical_projections', undefined, 'db');
-  const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, base, p.companyApproval ? 'immutable' : 'file');
+  const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, base, p.companyApproval ? 'immutable' : 'file', undefined, readEdit);
   const importProvenance: SyncImportProvenanceBase = { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath!, raw_sha256: sha256(p.content!),
     ...(p.blobOid ? { blob_oid: p.blobOid } : {}), working: p.working === true, gbrain_version: VERSION, ...(recovery?.length ? { recovery } : {}), parser: syncImportParser(pack?.identity ?? null),
     ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}) };
@@ -1045,8 +1060,8 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   let published = ready;
   const preparedImport: SyncPreparedMutation = { observedRevision: snapshot?.revision ?? null, trust: await ownerImportTrust(engine, row, ready.parsedPage.frontmatter, p.sourcePath), importProvenance,
     // Tells the #5470 screen the content is unchanged; publication still queues its effects.
-    contentUnchanged: ready.noop && !moved && !writeback,
-    pageUnchanged: ready.noop && !moved,
+    contentUnchanged: ready.noop && !moved && !writeback && !tagsGone.length,
+    pageUnchanged: ready.noop && !moved && !tagsGone.length,
     ...(renamed ? { additionalPageKeys: renamePageKeys(row.source_id, row.slug, renamed, snapshot) } : {}),
     validate: async tx => { await validate(tx); await ready.validate(tx); },
     deferEmbedding: p.processingOptions?.noEmbed || p.embedDeferred === true, ...(!(p.processingOptions?.noEmbed || p.embedDeferred === true) && ready.noop && !moved && snapshot && await chunksEmbeddedAsIs(engine, snapshot.page.id) ? { embeddingCurrent: true } : {}),
@@ -1076,6 +1091,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       published = applied;
       // A moved page is versioned from its own (rename source) read.
       const installed = await applied.apply(tx, renamed ? undefined : preimage);
+      for (const tag of tagsGone) await tx.removeTag(row.slug, tag, source);
       // Hash no-ops still repair a missing physical origin under the same guard (a page write records it itself).
       if (applied.noop && p.sourcePath) await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath, scope: originScope });
       // #6536: the page now records this file as its origin, so it is no longer a #5254 database-only page.

@@ -212,7 +212,8 @@ function proposalItem(p: TrustProposalRow, page: string | null, markerRepair = f
   const target = rowRef(p.target_table, p.target_id);
   const related = rowRef(p.related_table, p.related_id);
   const held = p.action === 'forget' ? HELD_VERBS[String(p.before_state.change)] : undefined;
-  const what = held ? `A lower-trust write would ${held} ${target}` : p.action === 'forget' ? `An agent asked to forget ${target}`
+  const what = p.action === 'forget' && p.before_state.from_file === true ? `A file no longer has ${target}, and Git doesn't show a person deleting it; it stays until you decide`
+    : held ? `A lower-trust write would ${held} ${target}` : p.action === 'forget' ? `An agent asked to forget ${target}`
     : p.before_state.guard === SHARE_HELD_GUARD ? `A member shared ${target} about member ${String(p.before_state.member)}; it stays private until you confirm it`
     : `${related || 'A lower-trust write'} would ${p.action === 'confirm' ? 'confirm' : 'supersede'} ${target}`;
   return {

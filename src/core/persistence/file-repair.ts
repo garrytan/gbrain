@@ -63,6 +63,7 @@ import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { VERSION } from '../../version.ts';
 import { parseFenceRepairReceipt, type FenceRepairReceipt } from '../fence-repair/receipt.ts';
 import { parseContentRepairReceipt, type ContentRepairReceipt } from '../content-repair/receipt.ts';
+import { editOverPage } from './file-edit-evidence.ts';
 import { prepareCanonicalProjections } from './canonical-projections.ts';
 import { digest, sha256 } from './digest.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
@@ -383,7 +384,8 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
   if (publication.status === 'overlay') throw changedSincePreview(row.source_id, p.path, 'importing it would now store a canonical overlay instead of the file as written', kind);
   if (publication.digest !== p.resultDigest) throw changedSincePreview(row.source_id, p.path, 'the page it would publish differs from the previewed result', kind);
   const ready = publication.ready;
-  const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, base, 'file');
+  const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, base, 'file', undefined,
+    p.adoptLocalEdit && base ? async () => editOverPage(base, ready.parsedPage, row.source_id) : undefined);
   const importContent = p.content.replace(/^\uFEFF/, '');
   const writeGate = await ownerGateInput(engine, row, parseMarkdown(importContent, `${row.slug}.md`, { activePack: screenConfig.activePack }).frontmatter, p.sourcePath);
   const importOptions = { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, writeGate, activePack: screenConfig.activePack, filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), sourcePath: p.sourcePath, allowEmptyOverwrite: true };
