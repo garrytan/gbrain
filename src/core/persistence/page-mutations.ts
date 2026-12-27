@@ -602,6 +602,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   const screened = input.serverComposed ? { params: input.params, redacted: null } : screenWriteSecrets(ctx, input.operation, input.params);
   input = { ...input, params: screened.params };
   let secretsRedacted = screened.redacted;
+  if (input.operation === 'edit_page') (await import('./page-edit.ts')).parseEditInput(input.params, ctx.remote !== false);
   const unquotePageText = async (slug: string) => {
     const { params, redacted } = await unquotedPageText(ctx, input.operation, sourceId, slug, p, input.serverComposed);
     if (redacted) secretsRedacted = { count: (secretsRedacted?.count ?? 0) + redacted.count, patterns: [...new Set([...secretsRedacted?.patterns ?? [], ...redacted.patterns])].sort() };
