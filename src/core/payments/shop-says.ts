@@ -61,7 +61,7 @@ const LANGUAGES: Record<string, Words> = {
     done: '<(confirmé|reçu|accepté|réussi|effectué|validé|enregistré|approuvé|autorisé|payé)e?>|<succès>|<abouti>',
     happen: 'confirm|<reç|accept|réussi|effectu|valid|enregistr|approuv|autoris|succès|abouti|<trait|finalis|débit|encaiss|<payée?>|<passé|fonctionn|prise en charge', not: "<(ne|non|pas|aucune?|jamais|rien)>|<n'",
     failed: '<échou|<échec|<erreur|invalide|expirée?>|incomplet|<annulée?>|insuffisan|<dépassée?>',
-    refused: "<(refusé|décliné|rejeté)e?s?>|<réessay|<(utilis|essay|choisi)\\p{L}*~autre (carte|moyen)|<erreur (est|s'est) |impossible de (trait|valid|effectu|débit|finalis)|paiement (est )?impossible",
+    refused: "<(refusé|décliné|rejeté)e?s?>|<réessay|<(utilis|essay|choisi)\\p{L}*~autre (carte|moyen)|<erreur (est|s'est) |s'est produite|impossible de (trait|valid|effectu|débit|finalis)|paiement (est )?impossible",
     status: 'annulée?|échoué|non (confirmé|payé|reçu|accepté|validé|autorisé|abouti)e?',
     waiting: "en attente|en cours|<patient(er|ez)>|<veuillez (patienter|confirmer|valider|régler|payer|effectuer|finaliser)|<ne (fermez|quittez|rafraîch|rechargez)|<vérifi|authentifi|redirig|<(payer|payez|régler|réglez|confirmer|confirmez|valider|validez|finaliser|finalisez)>|passer (la |ma |votre )?commande|<virement|à (payer|régler|effectuer|venir)|<impayé|presque (fini|terminé)|dernière étape|sous réserve|suspen",
     doubt: "<(sera|seront|doit|doivent|devez|faut|si|dès|quand|lorsque|jusqu|avant|après|bientôt|encore|toujours|veuillez|être|peut|peuvent|pouvez|pu|malheureusement|désolé|désolés|problème|tentative|nécessaire|requise?|sans|mais|partiellement)>|<manqu|bloqué|rembours|<merci de ",
