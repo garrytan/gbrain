@@ -58,7 +58,8 @@ pub fn sync_objects(objects: &Path, since: SystemTime, clean: bool) -> Result<()
         }
         let had = files.len();
         for f in if_there(fs::read_dir(dir.path()))?.into_iter().flatten() {
-            let f = f?;
+            // On macOS, reading on in a folder that's gone by now is an error.
+            let Some(f) = if_there(f)? else { break };
             let Ok(m) = f.metadata() else {
                 continue;
             };
@@ -75,7 +76,10 @@ pub fn sync_objects(objects: &Path, since: SystemTime, clean: bool) -> Result<()
     }
     files.extend(dirs);
     side_by_side(&files, |f| {
-        Ok(if_there(File::open(f))?.map_or(Ok(()), |f| f.sync_all())?)
+        if let Some(f) = if_there(File::open(f))? {
+            if_there(f.sync_all())?;
+        }
+        Ok(())
     })
 }
 /// A whole file, on disk when this returns.
