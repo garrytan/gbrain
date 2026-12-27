@@ -191,7 +191,7 @@ const known_names: Operation = {
     cursor: { type: 'string', description: 'next_cursor of the previous page.' },
   },
   handler: async (ctx, p) => {
-    // First engine call: an engine without raw SQL (Rust) refuses engine_capability_missing here, before anything else reads.
+    // First engine call: an engine without raw SQL refuses engine_capability_missing here, before anything else reads.
     const brainId = await ctx.engine.readPersistenceBrainId();
     const partition = await assertMayRead(ctx);
     const types = parseTypes(ctx, p.types);

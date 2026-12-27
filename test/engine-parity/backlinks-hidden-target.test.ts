@@ -49,7 +49,7 @@ async function seed(engine: BrainEngine): Promise<void> {
 }
 
 function remoteCtx(engine: BrainEngine, backend: ParityBackend, extra: Partial<OperationContext> = {}): OperationContext {
-  return { engine, config: { engine: backend === 'rust' ? 'pglite' : backend }, remote: true, transport: 'stdio', dryRun: false,
+  return { engine, config: { engine: backend }, remote: true, transport: 'stdio', dryRun: false,
     sourceId: 'default', takesHoldersAllowList: ['world'], logger: { info() {}, warn() {}, error() {} }, emitNotice() {}, ...extra } as unknown as OperationContext;
 }
 

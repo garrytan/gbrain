@@ -28,7 +28,7 @@ export function isLostAnswer(error: unknown): boolean {
 function settles(engine: BrainEngine): boolean {
   switch (engine.kind) {
     case 'postgres': return (engine as { _pageTransaction?: boolean })._pageTransaction !== true;
-    case 'pglite': case 'rust': return false;
+    case 'pglite': return false;
     default: { const unreachable: never = engine.kind; return unreachable; }
   }
 }

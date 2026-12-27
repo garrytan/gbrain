@@ -531,8 +531,7 @@ export async function readWholeBrainSourceIds(exec: Pick<BrainEngine, 'executeRa
 
 /** Whether any of these libraries, or with no slugs any library at all, was ever attached here. A disconnected one keeps its row, so it still counts. */
 export async function anyLibraryKnown(exec: BrainEngine, slugs?: readonly string[]): Promise<boolean> {
-  // A Rust brain holds no libraries, also when another process serves it and lists its SQL support here.
-  if (typeof exec.executeRaw !== 'function' || lacksRawSql(exec) || exec.kind === 'rust') return false;
+  if (typeof exec.executeRaw !== 'function' || lacksRawSql(exec)) return false;
   try {
     const rows = slugs
       ? await exec.executeRaw(`SELECT 1 FROM libraries WHERE library_slug = ANY($1::text[]) LIMIT 1`, [[...slugs]])

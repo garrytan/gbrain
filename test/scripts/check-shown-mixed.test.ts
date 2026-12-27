@@ -224,26 +224,6 @@ describe('mixed checks', () => {
     expectStops(run('exit 0'));
     for (const crash of [2, 127, 137]) expectStops(run(`[ ! -e "$GBRAIN_GUARD_ROOT/BAD" ] || exit ${crash}`));
   }, 60_000);
-
-  test('rust-engine-status: an old page is shown; a missing one, unreadable inputs or a missing engine member stops', () => {
-    const page = 'internal/docs/designs/rust-engine/status.md';
-    const inputs = 'internal/docs/designs/rust-engine/status-inputs.json';
-    const root = tmp({ [page]: 'old\n', [inputs]: readFileSync(join(REPO, inputs), 'utf8') });
-    mkdirSync(join(root, 'scripts/lib'), { recursive: true });
-    for (const f of ['scripts/build-rust-engine-status.ts', 'scripts/lib/check-shown.ts']) copyFileSync(join(REPO, f), join(root, f));
-    for (const f of ['src', 'node_modules', 'package.json', 'tsconfig.json']) symlinkSync(join(REPO, f), join(root, f));
-    const run = () => runCheck(['bun', 'scripts/build-rust-engine-status.ts', '--check'], { cwd: root });
-    expectShown(run());
-    rmSync(join(root, page));
-    expectStops(run());
-    writeFileSync(join(root, page), 'old\n');
-    writeFileSync(join(root, inputs), '{}');
-    expectStops(run());
-    writeFileSync(join(root, inputs), readFileSync(join(REPO, inputs), 'utf8'));
-    const script = readFileSync(join(REPO, 'scripts/build-rust-engine-status.ts'), 'utf8');
-    writeFileSync(join(root, 'scripts/build-rust-engine-status.ts'), script.replace("new Set(['kind', 'capabilities'])", "new Set(['capabilities'])"));
-    expectStops(run());
-  }, 60_000);
 });
 
 describe('public-surface', () => {

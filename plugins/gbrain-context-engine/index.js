@@ -577,11 +577,9 @@ var init_env_trust = __esm(() => {
     "GBRAIN_STOP_PUSH",
     "GBRAIN_AGENT_INSTRUCTIONS",
     "GBRAIN_SKIP_STARTUP_HOOKS",
-    "GBRAIN_SHADOW_CHILD",
     "GBRAIN_NO_AUTOPILOT_INSTALL",
     "GBRAIN_NO_REEMBED",
     "GBRAIN_SECRETS_ON_PUSH",
-    "GBRAIN_SHADOW_CAPTURE",
     "GBRAIN_PGLITE_WAL_REPAIR",
     "GBRAIN_JOB_ISOLATION",
     "GBRAIN_BACKUP_CHECK",
@@ -7226,7 +7224,7 @@ function loadConfig() {
   loadGbrainEnvFile(getConfigDir);
   const parsed = readConfigFileStrict(getConfigPath);
   const fileConfig = parsed ? migrateLegacyEmbeddingConfig(parsed) : null;
-  const dbUrl = isRustNext(fileConfig) ? undefined : effectiveEnvDatabaseUrl();
+  const dbUrl = isRustNext(fileConfig) || fileConfig?.engine === "rust" ? undefined : effectiveEnvDatabaseUrl();
   if (!fileConfig && !dbUrl)
     return null;
   if (!dbUrl && fileConfig && Object.keys(fileConfig).every((k) => k === "skills" || k === "secrets"))
@@ -9777,24 +9775,14 @@ var init_engine_capabilities = __esm(() => {
 });
 
 // src/core/engine-capability-errors.ts
-var NAMED_REFUSAL;
 var init_engine_capability_errors = __esm(() => {
   init_contract();
-  NAMED_REFUSAL = Symbol("gbrain.namedRefusal");
-});
-
-// src/core/sql-engine-kind.ts
-function isSqlEngineKind(kind) {
-  return kind === "pglite" || kind === "postgres";
-}
-var init_sql_engine_kind = __esm(() => {
-  init_engine_capability_errors();
 });
 
 // src/core/legacy-part5-surface.ts
 var init_legacy_part5_surface = __esm(() => {
   init_engine_capabilities();
-  init_sql_engine_kind();
+  init_engine_capability_errors();
 });
 
 // src/core/link-ranking-policy.ts
@@ -16151,7 +16139,7 @@ function validLocalIpcDataDir(cfg) {
 function resolveSocketPathForConfig(cfg, kind = "resolve", sourceId) {
   if (!cfg)
     return null;
-  if (cfg.engine === "pglite" || cfg.engine === "rust") {
+  if (cfg.engine === "pglite") {
     const dir = validLocalIpcDataDir(cfg);
     return dir && kind !== "read" ? localIpcSocketPath(join11(dir, `.gbrain-${kind}.sock`)) : null;
   }
@@ -21723,6 +21711,14 @@ var init_export_reads = __esm(() => {
   init_utils();
   init_sql();
   init_fragment();
+});
+
+// src/core/sql-engine-kind.ts
+function isSqlEngineKind(kind) {
+  return kind === "pglite" || kind === "postgres";
+}
+var init_sql_engine_kind = __esm(() => {
+  init_engine_capability_errors();
 });
 
 // src/core/page-body/limits.ts

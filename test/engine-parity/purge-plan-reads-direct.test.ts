@@ -5,10 +5,6 @@ import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { manifestRow, segmentText, stagingInput } from '../helpers/page-body-fixtures.ts';
 const { parityTest } = parityArms(testBackends());
-async function refusal(run: () => Promise<unknown>): Promise<never> {
-  try { await run(); } catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
-  throw new Error('expected engine_capability_missing');
-}
 parityTest('purge planning page reads retain source and missing-page fences', {
   methods: ['putPage', 'getPage', 'purgeSubjectPageLive', 'listPurgePagesById'],
 }, async engine => {
@@ -25,8 +21,7 @@ parityTest('purge planning page reads retain source and missing-page fences', {
 });
 parityTest('staging part-edge reads refuse when Rust has no staging store', {
   methods: ['listStagingPartEdges'],
-}, async (engine, backend) => {
-  if (backend === 'rust') return refusal(() => engine.listStagingPartEdges('default', 12, { id: '00000000-0000-4000-8000-000000000000', part: 0 }));
+}, async (engine) => {
   expect(await engine.listStagingPartEdges('default', 12, { id: '00000000-0000-4000-8000-000000000000', part: 0 })).toEqual([]);
   return [];
 });
@@ -48,7 +43,7 @@ parityTest('purge planning staged-body and request scans return no false matches
 });
 parityTest('purge planning staging and journal scans return populated claim holders', {
   methods: ['createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'listStagingsHoldingClaim', 'insertWriteRequestGroup', 'listRequestsCarryingClaim'],
-}, async (engine, backend) => {
+}, async (engine) => {
   const claim = 'Purple fixture claim';
   const { id: pageId } = await engine.createSegmentedPageShell('notes/purge-claim-holder', { type: 'note', title: 'Purge holder', frontmatter: {} }, { sourceId: 'default' });
   const text = segmentText(`A staged ${claim} remains live.`);
@@ -59,11 +54,8 @@ parityTest('purge planning staging and journal scans return populated claim hold
     await tx.stageSegmentTexts('default', [text]);
     await tx.stageManifestRows([manifestRow({ pageId, occurrenceId: occurrence!, genFrom: 1, seq: 0, text, byteStart: 0, stagingId: staging.id })]);
   });
-  const incarnation = backend === 'rust'
-    ? (await (engine as unknown as import('../../src/core/rust-engine.ts').RustEngine).openStore('insertWriteRequestGroup').brain.readSourceState('default')).incarnation
-    : (await engine.readSourceMembership('default'))!.incarnation;
-  if (backend === 'rust') await (engine as unknown as import('../../src/core/rust-engine.ts').RustEngine).openStore('insertWriteRequestGroup').brain.lockPersistenceCounters(['purge-claim-holder']);
-  else await engine.lockPersistenceCounters(['purge-claim-holder']);
+  const incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+  await engine.lockPersistenceCounters(['purge-claim-holder']);
   const requestId = 'd0000000-0000-4000-8000-000000000081';
   const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: 'd0000000-0000-4000-8000-000000000082', operation: 'put', sourceId: 'default', sourceIncarnation: incarnation,
     worktreeId: null, topologyGeneration: null, authority: { fixture: 'purge-claim-holder' }, admitterVersion: 'fixture', admitterHostId: null, counterKeys: ['purge-claim-holder'],

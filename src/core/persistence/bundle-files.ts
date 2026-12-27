@@ -83,9 +83,8 @@ export function prepareBundleRecovery(files: MutationFile[], binding: WorktreeBi
 }
 
 /**
- * The before bytes, hashes, modes and staging names of one skill bundle under `root`, each file checked against the
- * hash it was prepared with (`source_changed` when it moved). A Rust brain, which has no worktree owner, stages and
- * publishes through these records too (shared-skills/rust-publication.ts).
+ * The before bytes, hashes, modes and staging names of one skill bundle under `root`, each file checked against
+ * the hash it was prepared with (`source_changed` when it moved).
  */
 export function prepareBundleFiles(files: MutationFile[], root: string, ownerEpoch: string, attempt: string, row: WriteRequest): { record: BundleRecoveryRecord; bytes: number } {
   if (!files.length || files.length > BUNDLE_FILE_LIMITS.files) throw unsafe();

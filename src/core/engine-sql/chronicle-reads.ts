@@ -1,8 +1,7 @@
 /**
- * The page batch that `chronicle-backfill` (src/core/chronicle/backfill.ts) ran through `executeRaw`, as a typed member:
- * SQL once for both SQL engines, so the Rust store serves the same member (rust/docs/store/chronicle-reads.md). The text
- * is the one the caller built (pinned in test/engine-sql-caller-raw-sql-pins.test.ts). Carried from 6f801f6d17
- * (rust-engine/chronicle-reads-rebased c827c0c60c), the batch read only.
+ * The page batch that `chronicle-backfill` (src/core/chronicle/backfill.ts) ran through `executeRaw`, as a typed
+ * member, one SQL text for both engines. The text is the one the caller built (pinned in test/engine-sql-caller-raw-sql-pins.test.ts). Carried from
+ * 6f801f6d17 (rust-engine/chronicle-reads-rebased c827c0c60c), the batch read only.
  */
 import type { BrainEngine } from '../engine.ts';
 

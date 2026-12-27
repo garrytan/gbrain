@@ -188,8 +188,8 @@ export function inspectOidcClientStartupWarnings(
 }
 
 /**
- * Read one oauth_clients row through typed BrainEngine members across all three
- * engines (Postgres, PGLite, and RustEngine) with zero raw SQL.
+ * Read one oauth_clients row through typed BrainEngine members across all three engines with zero
+ * raw SQL.
  */
 export async function readOauthClientTyped(
   engine: OidcGrantEngine,

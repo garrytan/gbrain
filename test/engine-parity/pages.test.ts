@@ -3,8 +3,7 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: every page read/write method returns the same observable
- *    result on every engine arm (PGLite always; Postgres with DATABASE_URL;
- *    a Rust arm later through test/engine-parity/harness.ts).
+ *    result on every engine arm (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine that drifts on page round-trip, soft-delete
  *    visibility, slug resolution, listing order or tag sets — the read
  *    paths every brain query starts from.

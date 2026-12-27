@@ -90,7 +90,6 @@ async function resolveHeartbeatTarget(
       activeUrl = (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl ?? cfg?.database_url ?? null;
       break;
     case 'pglite':
-    case 'rust':
       activeUrl = null;
       break;
     default: {
