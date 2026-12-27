@@ -933,7 +933,7 @@ their value.
 | Has the placeholder where the read showed it | The stored secret stays, also when the text around it changed. |
 | Leaves the placeholder out | The secret is deleted. |
 | Has other text or a new secret in its place | That text replaces the secret. |
-| Has a placeholder that could stand for more than one stored secret, or one more placeholder than the note has secrets of that kind | Nothing. The write ends with `invalid_params` and one sentence that names the kind of secret and the note. |
+| Has a placeholder that could stand for more than one stored secret (labels or headings changed places or several were reworded at once), or one more placeholder than the note has secrets of that kind | Nothing. The write ends with `invalid_params` and one sentence that names the kind of secret and the note. |
 
 After a refusal, make a smaller edit that leaves the secret out, or send the
 placeholder with the lines next to it unchanged. A placeholder on a note that

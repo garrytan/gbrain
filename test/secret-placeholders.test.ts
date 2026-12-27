@@ -8,6 +8,7 @@ const T = '<REDACTED:github_token>';
 const [A, B, C] = [key(1), key(2), key(3)];
 const [X, Y] = [4, 5].map(n => `sk-ant-api03-${createHash('sha512').update(`key-${n}`).digest('hex').slice(0, 93)}AA`);
 const SAME = Array.from({ length: 12 }, (_, i) => `setting_${i}: on\n`).join('');
+const LINES = (of: string) => Array.from({ length: 9 }, (_, i) => `${of}${i}`).join('\n');
 const outcome = (stored: string, sent: string) => {
   try { const { text, leftover, missing } = restoreSecrets(stored, sent); return leftover.size && missing ? 'refused' : text; } catch (error) {
     if (error instanceof UnclearPlaceholder) return 'refused';
@@ -43,6 +44,15 @@ const CASES: Array<[name: string, stored: string, sent: string, want: string]> =
   ['headed sections in another order above a last line', `## Prod\ntoken: ${A}\n\n## Test\ntoken: ${B}\n\n## Dev\ntoken: ${C}\n\nEnd`, `## Dev\ntoken: ${T}\n\n## Test\ntoken: ${T}\n\n## Prod\ntoken: ${T}\n\nEnd`, 'refused'],
   ['a headed section deleted', `## Prod\ntoken: ${A}\n\n## Test\ntoken: ${B}\n\n## Dev\ntoken: ${C}`, `## Prod\ntoken: ${T}\n\n## Dev\ntoken: ${T}`, `## Prod\ntoken: ${A}\n\n## Dev\ntoken: ${C}`],
   ['comments below the same label that changed places', `API_KEY=${A}\n# prod\nENV=prod\n\nAPI_KEY=${B}\n# test\nENV=test`, `API_KEY=${T}\n# test\nENV=test\n\nAPI_KEY=${T}\n# prod\nENV=prod`, `API_KEY=${B}\n# test\nENV=test\n\nAPI_KEY=${A}\n# prod\nENV=prod`],
+  ['comments a line below the same label that changed places', `API_KEY=${A}\n\n# prod\nENV=prod\n\nAPI_KEY=${B}\n\n# test\nENV=test`, `API_KEY=${T}\n\n# test\nENV=test\n\nAPI_KEY=${T}\n\n# prod\nENV=prod`, `API_KEY=${B}\n\n# test\nENV=test\n\nAPI_KEY=${A}\n\n# prod\nENV=prod`],
+  ['a secret sent as itself under the other heading', `## Prod\n${A}\n\n## Test\n${B}`, `## Prod\n${T}\n\n## Test\n${A}`, 'refused'],
+  ['a secret sent as itself under a new heading', `## Prod\n${A}\n\n## Test\n${B}`, `## Prod\n${T}\n\n## Copy\n${A}`, 'refused'],
+  ['headings that changed places above secrets with own words', `## Prod\na. ${A}\n\n## Test\nb. ${B}`, `## Test\na. ${T}\n\n## Prod\nb. ${T}`, 'refused'],
+  ['headings that changed places above rows with two kinds of secret', `## Prod\n| 1a | ${A} | ${X} |\n\n## Test\n| 2b | ${B} | ${Y} |`, `## Test\n| 1a | ${T} | <REDACTED:anthropic> |\n\n## Prod\n| 2b | ${T} | <REDACTED:anthropic> |`, 'refused'],
+  ['headings that changed places far above their secrets', `## Prod\n${LINES('a')}\n${A}\n\n## Test\n${LINES('b')}\n${B}`, `## Test\n${LINES('a')}\n${T}\n\n## Prod\n${LINES('b')}\n${T}`, 'refused'],
+  ['headings that changed places above one very long line', `## Prod\n${'x'.repeat(17000)}\n${A}\n\n## Test\n${'x'.repeat(17000)}\n${B}`, `## Test\n${'x'.repeat(17000)}\n${T}\n\n## Prod\n${'x'.repeat(17000)}\n${T}`, 'refused'],
+  ['a section deleted and its heading put above the other', `## Prod\n### Auth\n${A}\n\n## Test\n### Billing\n${B}`, `## Test\n### Auth\n${T}`, 'refused'],
+  ['words below the secrets that changed places to above them', `## Key 1\ntoken:\n${A}\nprod\n\n## Key 2\ntoken:\n${B}\ntest`, `## Key 1\ntest\ntoken:\n${T}\n\n## Key 2\nprod\ntoken:\n${T}`, 'refused'],
   ['headings that changed places above lines that stay', `## Prod\nowner: alice-example\n${A}\n\n## Test\nowner: charlie-example\n${B}`, `## Test\nowner: alice-example\n${T}\n\n## Prod\nowner: charlie-example\n${T}`, 'refused'],
   ['headings rewritten above lines that stay', `## Prod\nowner: alice-example\n${A}\n\n## Test\nowner: charlie-example\n${B}`, `## Tests\nowner: alice-example\n${T}\n\n## Production\nowner: charlie-example\n${T}`, 'refused'],
   ['words below the secrets that changed places under headings that stay', `# Keys\n${A}\nProd key\n\n## Next\n${B}\nTest key`, `# Keys\n${T}\nTest key\n\n## Next\n${T}\nProd key`, 'refused'],
@@ -52,6 +62,8 @@ const CASES: Array<[name: string, stored: string, sent: string, want: string]> =
   ['the note above the secret of every headed section rewritten', `## Prod\nin the hall\n${A}\nnew in May\n\n## Test\nin the attic\n${B}\nnew in June`, `## Prod\non the wall\n${T}\nnew in May\n\n## Test\non the roof\n${T}\nnew in June`, `## Prod\non the wall\n${A}\nnew in May\n\n## Test\non the roof\n${B}\nnew in June`],
   ['headed sections with two kinds of secret that change places', `## Prod\n- github: ${A}\n- anthropic: ${X}\n\n## Test\n- github: ${B}\n- anthropic: ${Y}`, `## Test\n- github: ${T}\n- anthropic: <REDACTED:anthropic>\n\n## Prod\n- github: ${T}\n- anthropic: <REDACTED:anthropic>`, `## Test\n- github: ${B}\n- anthropic: ${Y}\n\n## Prod\n- github: ${A}\n- anthropic: ${X}`],
   ['list items rewritten above lines that stay', `- Prod\n  - alice-example\n  - ${A}\n- Test\n  - charlie-example\n  - ${B}`, `- Tests\n  - alice-example\n  - ${T}\n- Production\n  - charlie-example\n  - ${T}`, 'refused'],
+  ['a label and a line further on rewritten', `# Keys\n\nProd host:\n${A}\n\nTest host:\n${B}\n\nRotate in March.`, `# Keys\n\nProd host:\n${T}\n\nStaging host:\n${T}\n\nRotate in April.`, `# Keys\n\nProd host:\n${A}\n\nStaging host:\n${B}\n\nRotate in April.`],
+  ['the first of two secrets under one heading deleted', `# Keys\n\nProd host:\n${A}\n\nTest host:\n${B}\n\nEnd`, `# Keys\n\nTest host:\n${T}\n\nEnd`, `# Keys\n\nTest host:\n${B}\n\nEnd`],
   ['one heading over the same label rewritten', `## Prod\ntoken: ${A}\n\n## Staging\ntoken: ${B}`, `## Prod\ntoken: ${T}\n\n## Stage\ntoken: ${T}`, `## Prod\ntoken: ${A}\n\n## Stage\ntoken: ${B}`],
   ['labels after their secrets rewritten while the notes change places', `Intro\n\n${A} is prod\nnote a\n\n${B} is staging\nnote b\n\n${C} is dev`, `Intro\n\n${T} is stage\nnote b\n\n${T} is production\nnote a\n\n${T} is development`, 'refused'],
   ['the text above two labelled secrets rewritten', `old\nProd: ${A}\nolder\nTest: ${B}`, `new\nProd: ${T}\nnewer\nTest: ${T}`, `new\nProd: ${A}\nnewer\nTest: ${B}`],
@@ -62,6 +74,12 @@ const CASES: Array<[name: string, stored: string, sent: string, want: string]> =
 ];
 
 describe('restoreSecrets', () => {
+  test('two private keys above headings, padded as a read shows them', () => {
+    const pem = (n: number) => ['-----BEGIN ' + 'PRIVATE KEY-----', key(n).repeat(2), key(n + 1).repeat(2), '-----END ' + 'PRIVATE KEY-----'].join('\n');
+    const page = (one: string, two: string) => `# Prod\nkey:\n${one}\n## Test\nkey:\n${two}\n## Notes\nend`;
+    const shown = `<REDACTED:private_key_pem>${'\n'.repeat(3)}`;
+    expect(outcome(page(pem(1), pem(3)), page(shown, shown)) === page(pem(1), pem(3))).toBe(true);
+  });
   test('a thousand secrets on one line come back at once', () => {
     const line = Array.from({ length: 1000 }, (_, i) => key(100 + i)).join(' ');
     expect(outcome(line, line.replace(/ghp_\w{36}/g, T)) === line).toBe(true);

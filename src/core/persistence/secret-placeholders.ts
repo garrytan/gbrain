@@ -76,11 +76,11 @@ const HEADING = /^#{1,6}\s/;
 
 /**
  * The lines next to a mark, nearest first; blank lines, code fences and lines without a letter or digit say nothing. A
- * heading below a mark, with a blank line above it, starts what follows and says nothing about the mark.
+ * section heading below a mark starts what follows and says nothing about the mark; one `#` may be a comment.
  */
 function nearLines(text: string, backwards: boolean): string[] {
   const window = (backwards ? text.slice(-16_384) : text.slice(0, 16_384)).split('\n').map(line => line.trim());
-  const next = backwards ? -1 : window.findIndex((line, i) => i > 1 && HEADING.test(line) && window[i - 1] === '');
+  const next = backwards ? -1 : window.findIndex((line, i) => i > 0 && /^#{2,6}\s/.test(line));
   const lines = (next === -1 ? window : window.slice(0, next)).filter(line => /[\p{L}\p{N}]/u.test(line) && !/^(?:```|~~~)/.test(line));
   return (backwards ? lines.reverse() : lines).slice(0, CONTEXT_LINES);
 }
@@ -174,15 +174,50 @@ function likelyPairs(sent: Mark[], stored: Mark[]): { pairs: Array<[Mark, Mark]>
   return { pairs, left: left.slice(missing.length - secrets.length) };
 }
 
+/** Every line that stands once in `text`, with where it starts. */
+function singleLines(text: string): Map<string, number> {
+  const lines = new Map<string, number>();
+  for (let at = 0; at <= text.length;) {
+    const end = text.indexOf('\n', at) === -1 ? text.length : text.indexOf('\n', at);
+    const line = text.slice(at, end).trim();
+    if (/[\p{L}\p{N}]/u.test(line)) lines.set(line, lines.has(line) ? -1 : at);
+    at = end + 1;
+  }
+  return lines;
+}
+
+/**
+ * Whether each line that stands once in both texts still has one of the secrets it stood between next to it. `pairs` are
+ * the marks of one kind and the secrets they stand for; words on a secret's own line decide alone when secrets moved.
+ */
+function linesStay(pairs: Array<[Mark, Mark]>, sent: Map<string, number>, stored: Map<string, number>): boolean {
+  const [now, then] = [[...pairs].sort(([a], [b]) => a.start - b.start), [...pairs].sort(([, a], [, b]) => a.start - b.start)];
+  const labels = new Set(pairs.map(([, one]) => one.label));
+  if (labels.size === pairs.length && now.some((pair, i) => pair !== then[i]) && pairs.every(([mark, one]) => one.label !== '' && mark.label === one.label)) return true;
+  const around = (list: Array<[Mark, Mark]>, side: 0 | 1, at: number) => {
+    let [low, high] = [0, list.length];
+    while (low < high) { const middle = (low + high) >> 1; if (list[middle]![side].start < at) low = middle + 1; else high = middle; }
+    return [list[low - 1]?.[1].value, list[low]?.[1].value];
+  };
+  for (const [line, at] of sent) {
+    const from = stored.get(line) ?? -1;
+    if (at === -1 || from === -1) continue;
+    const [[above, below], [wasAbove, wasBelow]] = [around(now, 0, at), around(then, 1, from)];
+    if (!(above === wasAbove && below === wasBelow) && !(above !== undefined && above === wasAbove) && !(below !== undefined && below === wasBelow)) return false;
+  }
+  return true;
+}
+
 /**
  * likelyPairs, refused when the text speaks for another pairing. A secret is known by the words on its own line, or else by
- * the lines next to it that no other secret has there. It is refused when a placeholder now has what another secret is
- * known by, and when two pairs or more lost such words or lines: labels rewritten in place can't be told from labels that
- * changed places. The lines next to
- * secrets without own words may all change while each keeps its own heading of one level, and those below also while all above stays.
+ * the lines next to it that no other secret has there; `kept` are the secrets the text holds as themselves. It is refused
+ * when a placeholder now has what another secret is known by, and when two pairs or more lost such words or lines: labels
+ * rewritten in place can't be told from labels that changed places. The lines next to secrets without own words may
+ * change while all of them but one keep their own heading of one level, and those below also while all above stays.
  */
-function pair(sent: Mark[], stored: Mark[]): ReturnType<typeof likelyPairs> {
-  const found = likelyPairs(sent, stored);
+function pair(sent: Mark[], candidates: Mark[], kept: Mark[]): ReturnType<typeof likelyPairs> {
+  const found = likelyPairs(sent, candidates);
+  const stored = [...candidates, ...kept];
   const several = stored.some(mark => mark.value !== stored[0]!.value);
   /** The secret each line, or each mark's own words, belongs to; null when it is next to more than one. */
   const holders = { before: new Map<string, string | null>(), after: new Map<string, string | null>(), label: new Map<string, string | null>() };
@@ -197,13 +232,13 @@ function pair(sent: Mark[], stored: Mark[]): ReturnType<typeof likelyPairs> {
   const keeps = (mark: Mark, one: Mark, side: Side) => own(one, side).length > 0 && mark[side].includes(own(one, side)[0]!);
   const lost = (mark: Mark, one: Mark, side: Side) => own(one, side).some(line => !mark[side].includes(line));
   const heading = (mark: Mark) => mark.before.find(line => HEADING.test(line));
-  const paired = new Set(found.pairs.map(([, one]) => one));
+  const paired = new Set([...found.pairs.map(([, one]) => one), ...kept]);
   const pairs = found.pairs.filter(([mark, one]) => several && !(labelled(one) && mark.label === one.label));
   const taken = pairs.some(([mark, one]) => {
     const [above, below, title] = [keeps(mark, one, 'before'), keeps(mark, one, 'after'), heading(mark)];
     const gone = SIDES.filter(side => lost(mark, one, side));
     return stored.some(mate => mate.value !== one.value && ((labelled(mate) && mark.label === mate.label)
-      || (title !== undefined && title !== heading(one) && own(mate, 'before').includes(title))
+      || (title !== undefined && heading(one) !== undefined && title !== heading(one) && own(mate, 'before').includes(title))
       || (paired.has(mate) && gone.some(side => own(mate, side).some(line => mark[side].includes(line))))
       || (!above && (keeps(mark, mate, 'before') || (!below && keeps(mark, mate, 'after'))))));
   });
@@ -212,7 +247,7 @@ function pair(sent: Mark[], stored: Mark[]): ReturnType<typeof likelyPairs> {
     const levels = new Set(changed.map(([, one]) => heading(one)?.indexOf(' ')));
     const sure = ([mark, one]: [Mark, Mark]) => !labelled(one) && ((levels.size === 1 && heading(one) !== undefined && heading(mark) === heading(one) && own(one, 'before').includes(heading(one)!))
       || (side === 'after' && one.before[0] !== undefined && own(one, 'before')[0] === one.before[0] && !lost(mark, one, 'before')));
-    return changed.length > 1 && !changed.every(sure);
+    return changed.length > 1 && changed.filter(changedPair => !sure(changedPair)).length > 1;
   });
   if (taken || unsure) throw new UnclearPlaceholder(sent[0]!.rule);
   return found;
@@ -250,13 +285,17 @@ export function restoreSecrets(stored: string, text: string, purpose?: Purpose):
   }
   const sentMarks = marksOf(text, [...sentTokens.map(token => ({ ...token, literal: true })), ...raw]);
   const absent = new Set(storedMarks);
+  const raws: Array<[Mark, Mark]> = [];
   for (const mark of sentMarks.filter(m => m.rule === '')) {
     const [match] = [...absent].filter(other => other.value === mark.value).sort((a, b) => score(mark, b) - score(mark, a));
-    if (match) absent.delete(match);
+    if (!match) continue;
+    absent.delete(match);
+    raws.push([mark, match]);
   }
   for (const mark of absent) if (!mark.literal && purpose?.names(mark.value)) absent.delete(mark);
   const leftover = new Set<string>();
   const pairs: Array<[Mark, Mark]> = [];
+  let lines: [Map<string, number>, Map<string, number>] | undefined;
   for (const rule of new Set(sentTokens.map(token => token.rule))) {
     const candidates = [...absent].filter(mark => mark.rule === rule);
     const marks = sentMarks.filter(mark => mark.rule === rule).map(mark => ({ mark, isNew: purpose?.isNew(rule, lineAt(text, mark)) ?? false }));
@@ -269,7 +308,10 @@ export function restoreSecrets(stored: string, text: string, purpose?: Purpose):
       for (const mark of candidates) absent.delete(mark);
       continue;
     }
-    const found = candidates.length ? pair(sent, candidates) : { pairs: [], left: sent };
+    const kept = raws.filter(([, secret]) => secret.rule === rule);
+    const found = candidates.length ? pair(sent, candidates, kept.map(([, secret]) => secret)) : { pairs: [], left: sent };
+    const placed = [...found.pairs, ...kept];
+    if (found.pairs.length && storedMarks.some(secret => secret.rule === rule && secret.value !== placed[0]![1].value) && !linesStay(placed, ...(lines ??= [singleLines(text), singleLines(stored)]))) throw new UnclearPlaceholder(rule);
     for (const [, secret] of found.pairs) absent.delete(secret);
     pairs.push(...found.pairs.filter(([, secret]) => !secret.literal));
     if (found.left.length > (purpose?.extra.get(rule) ?? 0)) leftover.add(rule);
