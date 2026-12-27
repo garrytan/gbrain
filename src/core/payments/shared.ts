@@ -110,7 +110,7 @@ export interface Amount {
 /** Every amount in a text, and every other number with decimals or groups. */
 export function amountsIn(shown: string, form: CurrencyForm): Amount[] {
   // Arabic, Persian and wide digits and signs, each for the one that is read below.
-  const text = shown.replace(/[\u0660-\u0669\u06f0-\u06f9\uff10-\uff19]/g, digit => String(digit.charCodeAt(0) & 15)).replace(/[\u066b\u066c\uffe5\uffe6]/g, sign => ({ '\u066b': '.', '\u066c': ',', '\uffe5': '\u00a5' }[sign] ?? '\u20a9'));
+  const text = shown.replace(/[\u0660-\u0669\u06f0-\u06f9\uff10-\uff19]/g, digit => String(digit.charCodeAt(0) & 15)).replace(/[\u066b\u066c\uff0e\uff0c\uffe5\uffe6]/g, sign => ({ '\u066b': '.', '\u066c': ',', '\uff0e': '.', '\uff0c': ',', '\uffe5': '\u00a5' }[sign] ?? '\u20a9'));
   type Mark = 'own' | 'own_sign' | 'unclear' | 'other';
   const marks = new Map<string, Mark>(form.others.map(sign => [sign, sign === '$' || sign === '\u00a5' ? 'unclear' : 'other']));
   for (const sign of [...form.signs, form.code]) marks.set(sign, sign === '$' ? 'own_sign' : 'own');

@@ -48,7 +48,7 @@ A yes is good for one payment, at that shop, for that total, for ten minutes. It
 
 | Result | What it means | What to do |
 |---|---|---|
-| **Paid** | The checkout is gone and the shop shows a page with this total, going by what GBrain sees | Your bank statement has the last word |
+| **Paid** | The shop left the checkout for a page that shows this total, going by what GBrain sees | Your bank statement has the last word |
 | **Not paid** | GBrain stopped before pressing the button, or was stopped itself, and says why | Ask again if you still want it |
 | **Finish it in Aside** | The shop opened another page after the button. Usually the bank wants a code there; sometimes it is already the shop's thank-you page | Look in Aside on the computer, then choose **Look for the order again** |
 | **Not sure** | The card was filled in, but no order page came | Look for an order email or in the bank's app **before** you ask again |
