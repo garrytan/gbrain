@@ -10,7 +10,7 @@ import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 import { withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { isRenamedKeySql, NAME_KEY_PAGE_DIRS, nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { opError } from '../ops/contract.ts';
-import { derivationPrivateSql, derivedPageSql, namesReadersSql, originAllowedSql, pageReadsToReadersOfSql, privacyPartSql } from '../search/private-visibility.ts';
+import { derivationPrivateSql, derivedPageSql, namesReadersSql, originAllowedSql, privacyPartSql } from '../search/private-visibility.ts';
 import { closedInputKeySql } from './private-fact-pages.ts';
 import { factProvenanceSlugSql } from './provenance-slug-sql.ts';
 import { unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
@@ -142,9 +142,9 @@ const memberReadsPageSql = (p: string, slug: string, ownerOnly: string) => {
  * fact there is the member's to read, and once the page is gone only this record says it is not (`cameFromClosedPageSql`). The member's page may be gone
  * itself, or closed to the member for now: its next fact, or the owner, brings it back with the facts still filed there. A quarantined page reads to nobody.
  */
-const readerKeysSql = (ownerOnly: string, key = 'j.page::text') => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p LEFT JOIN pages t ON t.source_id = f.source_id AND t.slug = f.source_markdown_slug
+const readerKeysSql = (ownerOnly: string, key = 'j.page::text') => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p
         WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND (p.source_id <> f.source_id OR COALESCE(p.frontmatter ? 'quarantine', false)
-          OR NOT COALESCE((t.id <> p.id AND t.page_readers && ARRAY['member:' || substr(t.slug, ${MEMBER_PAGE_PREFIX.length + 1})] AND ${pageReadsToReadersOfSql('p', 't', false)}) OR ${memberReadsPageSql('p', 'f.source_markdown_slug', ownerOnly)}, false))`;
+          OR NOT COALESCE(${memberReadsPageSql('p', 'f.source_markdown_slug', ownerOnly)}, false))`;
 
 /** What `narrowJudgedFacts` reads besides the pages and facts themselves. */
 const NARROWING_TABLES = ['needs_rederive', 'fact_withdrawals', 'fact_purges'] as const;

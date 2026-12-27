@@ -42,6 +42,7 @@ import { isHoldingSlug } from '../facts-fence.ts';
 import { MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG } from '../access/principals.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { describePlaces, recordPurgedFacts, searchPurgePlaces, type PurgePlace } from '../facts/purge-places.ts';
+import { privateFactLostInput } from '../facts/private-fact-pages.ts';
 import { recordFactWithdrawal } from '../facts/withdrawal.ts';
 import { PURGE_UNPROVEN_EXIT_CODE } from '../exit-codes.ts';
 import { readDerivedPurgeClaims, readReferencedPageDerivationInputs, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
@@ -357,8 +358,12 @@ async function readReplayedFact(tx: BrainEngine, intent: ReplayedIntent): Promis
     for (const t of otherTakes) if (!takes.includes(t)) named.named_takes.push({ id: t.id, slug: t.slug, row: t.row_num });
   }
   const tombstones = new Map<string, PurgeMirrorFact>();
+  // A private fact that lost a page it came from may have been `world` when its line was written, and the line may still say so: it holds that label too.
+  const wasWorld = new Set<number>();
+  for (const o of others) if (o.visibility === 'private' && await privateFactLostInput(tx, 'f.id = $1::bigint', [o.id])) wasWorld.add(o.id);
+  const holds = (o: SameStatement, visibility: string) => o.visibility === visibility || visibility === 'world' && wasWorld.has(o.id);
   const add = (fact_hash: string, visibility: string, subject: string) => {
-    if (!others.some(o => o.visibility === visibility && (subject === '*' || o.entity_slug === subject || o.slug === subject))) tombstones.set(`${fact_hash} ${visibility} ${subject}`, { fact_hash, visibility, subject });
+    if (!others.some(o => holds(o, visibility) && (subject === '*' || o.entity_slug === subject || o.slug === subject))) tombstones.set(`${fact_hash} ${visibility} ${subject}`, { fact_hash, visibility, subject });
   };
   for (const f of intent.facts) {
     // A purge under both labels took the row under both, whichever one the restored row has: about what it is about, and on a page only when that page holds facts about others.

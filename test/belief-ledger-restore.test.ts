@@ -120,7 +120,7 @@ async function heldState(b: BeliefBrain) {
 /** An ordinary page with a line X about itself and, without a line, a fact X about ABOUT, after the page both came from was deleted. */
 const STANDUP = 'meetings/standup-example';
 const deleteOrigin = (b: BeliefBrain, slug: string) => b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], () => tx.deletePages([slug], { sourceId: b.sourceId }), TEST_WRITE_ATTRIBUTION));
-async function seedStandup(b: BeliefBrain, later = false): Promise<void> {
+async function seedStandup(b: BeliefBrain, later = false, about: 'derived' | 'told' = 'derived'): Promise<void> {
   await b.put(ABOUT, beliefPage({ prose: 'Alice.' }));
   await b.put('notes/origin', beliefPage({ prose: 'Origin.', frontmatter: { visibility: 'private' } }));
   await b.put(STANDUP, beliefPage({ prose: 'Standup.' }));
@@ -132,7 +132,7 @@ async function seedStandup(b: BeliefBrain, later = false): Promise<void> {
       "INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, 'mcp:extract_facts', 'world')", [b.sourceId, STANDUP, ABOUT, X]);
     const rows = await tx.executeRaw<{ id: number; about: string }>('SELECT id, entity_slug AS about FROM facts WHERE source_id = $1 AND fact = $2', [b.sourceId, X]);
     expect(rows).toHaveLength(2);
-    for (const row of rows) await recordDerivationInputs(tx, { table: 'facts', id: row.id, sourceId: b.sourceId }, [{ table: 'pages', id: pages.find(p => p.slug === (later && row.about === ABOUT ? 'notes/later' : 'notes/origin'))!.id }]);
+    for (const row of rows) if (about === 'derived' || row.about !== ABOUT) await recordDerivationInputs(tx, { table: 'facts', id: row.id, sourceId: b.sourceId }, [{ table: 'pages', id: pages.find(p => p.slug === (later && row.about === ABOUT ? 'notes/later' : 'notes/origin'))!.id }]);
     await tx.deletePages(['notes/origin'], { sourceId: b.sourceId });
   }, TEST_WRITE_ATTRIBUTION));
   await disposePersistenceConsumer(b.engine);
@@ -349,6 +349,19 @@ describe('belief ledger restore (pglite archive)', () => {
     }));
     expect(r.restored).toEqual(r.live as Record<string, unknown>);
     expect(r.live).toEqual(STANDUP_AFTER);
+  }, 300_000);
+
+  test('a purge of a shared fact leaves an ordinary page the line about itself whose own page went, live and in the restored brain', async () => {
+    const r = await collect<Record<string, unknown>>(resolve => withFileBeliefBrain(SOURCE, async fb => {
+      await fb.open(b => seedStandup(b, false, 'told'));
+      let live: unknown;
+      const { restored, close } = await backupAndRestore(fb, () => fb.open(async b => { await purgeFact(b, X, ABOUT); live = await standupState(b); }));
+      const out = { live, restored: await standupState(restored) };
+      await close();
+      resolve(out);
+    }));
+    expect(r.restored).toEqual(r.live as Record<string, unknown>);
+    expect(r.live).toEqual({ ...STANDUP_AFTER, tombstones: [`world ${ABOUT}`] });
   }, 300_000);
 
   test('#4: an archive from before the ledger (v248) restores and replays tombstones and row removal', async () => {
