@@ -104,10 +104,10 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
   let leaveOut: string[] = [];
   let json = false;
   for (let i = 0; i < args.length; i++) {
-    const [flag, inline] = args[i]!.split(/=(.*)/s);
+    const flag = args[i]!;
     if (flag === '--json') json = true;
-    else if (flag === '--to') to = inline ?? args[++i];
-    else if (flag === '--leave-out') leaveOut = (inline ?? args[++i] ?? '').split(',').map(k => k.trim()).filter(Boolean);
+    else if (flag === '--to') to = args[++i];
+    else if (flag === '--leave-out') leaveOut = (args[++i] ?? '').split(',').map(k => k.trim()).filter(Boolean);
     else { err(`engine ${command}: unknown argument ${args[i]}.\n\n${HELP}`); return 2; }
   }
   if (!to) { err(`engine ${command}: --to <folder> is missing.\n\n${HELP}`); return 2; }
