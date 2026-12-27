@@ -24,6 +24,7 @@ import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { keepFactReadersWithoutPages } from '../src/core/facts/gone-page-readers.ts';
 import { factPageReasons } from '../src/core/facts/private-fact-pages.ts';
 import { planFactPurge, type PurgeTarget } from '../src/core/facts/purge.ts';
+import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { parseRescopeTokenArgs, rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
@@ -443,22 +444,28 @@ describe('facts and the pages they were derived from', () => {
 
   test('same readers for a fact on a member\'s own page', async () => {
     for (const engine of engines) for (const [path, remove] of Object.entries(PATHS).filter(([name]) => name !== 'removeSource')) for (const link of ['from', 'about'] as const) for (const [name, frontmatter] of Object.entries({
-      private: { visibility: 'private' }, others: { readable_by: ['member:charlie-example'] }, ...(link === 'about' ? { own: { readable_by: ['member:alice-example'] } } : {}), open: {},
+      private: { visibility: 'private' }, others: { readable_by: ['member:charlie-example'] }, ...(link === 'about' ? { own: { readable_by: ['member:alice-example'] }, group: { readable_by: ['group:orchard'] }, folder: { folder: true }, 'other group': { readable_by: ['group:harbor'] } } : {}), open: {},
     })) {
       const source = await newSource(engine), own = 'memory/members/alice-example', claim = `Orchardline member claim ${randomUUID()}`, entity = link === 'about' ? ORIGIN : own;
       for (const id of ['alice-example', 'charlie-example']) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1) ON CONFLICT DO NOTHING', [id]);
-      const originId = await putPage(engine, source, ORIGIN, frontmatter);
+      for (const id of ['orchard', 'harbor']) await engine.executeRaw('INSERT INTO access_groups (id) VALUES ($1) ON CONFLICT DO NOTHING', [id]);
+      await engine.executeRaw("INSERT INTO access_group_members (group_id, member_id) VALUES ('orchard', 'alice-example') ON CONFLICT DO NOTHING");
+      if (name === 'folder') await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT DO NOTHING', [source]);
+      if (name === 'folder') await engine.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'notes', $2, ARRAY['group:orchard']::text[], 1)", [source, ORIGIN]);
+      const originId = await putPage(engine, source, ORIGIN, name === 'folder' ? {} : frontmatter);
       await putPage(engine, source, own, { readable_by: ['member:alice-example'] });
       const [fact] = await engine.executeRaw<{ id: number }>( // gbrain-allow-direct-insert: a fact on a member's page
         `INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, 'mcp:remember', 'private') RETURNING id`, [source, own, entity, claim]);
       if (link === 'from') await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id: Number(fact!.id), sourceId: source }, [{ table: 'pages', id: originId }]));
+      expect((await engine.executeRaw<{ ruled: boolean }>('SELECT folder_rule_ids IS NOT NULL AS ruled FROM pages WHERE id = $1', [originId]))[0]!.ruled).toBe(name === 'folder');
       const alice = await tokenCaller(engine, [source], { member: 'alice-example' });
       const seen = async () => ({ kind: engine.kind, path, link, name, alice: (await alice('recall', { entity, source_id: source })).includes(claim), owner: (await ownerRecall(engine, source, entity)).includes(claim) });
-      const before = { kind: engine.kind, path, link, name, alice: name === 'own' || name === 'open', owner: true };
+      const before = { kind: engine.kind, path, link, name, alice: ['own', 'group', 'folder', 'open'].includes(name), owner: true };
       expect(await seen()).toEqual(before);
       await remove(engine, source, originId);
       const kept = path !== 'purge' || link === 'about';
       expect(await seen()).toEqual({ ...before, alice: before.alice && kept, owner: kept });
+      if (link === 'from') expect((await decideSingleFact(engine, source, { fact: claim, entity_slug: entity, page_slug: own, visibility: 'private' } as never, null, null, null, { excludePrivate: true })).status === 'duplicate').toBe(before.alice && kept);
     }
   }, 240_000);
 

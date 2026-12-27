@@ -129,12 +129,20 @@ const factsUnreachable = () => opError('facts_left_behind',
 /** Facts and the pages that judged them, recorded as inputs by page id (or by `key`): another page may take the slug later, never the id. */
 const recordJudgedSql = (keys = 'SELECT j.page::text') => `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
       SELECT DISTINCT 'facts', f.id::text, 'pages', k.key, f.source_id FROM judged j JOIN facts f ON f.id = ${factIdSql('j.id')} CROSS JOIN LATERAL (${keys}) k(key)`;
+/** The member whose own page is `t` may read page `p` by its readers and folder rules, named itself or by a group; `ownerOnly` adds, as ` OR ...`, what keeps `p` with the owner. */
+const memberReadsPageSql = (p: string, t: string, ownerOnly: string) => {
+  const member = `substr(${t}.slug, ${MEMBER_PAGE_PREFIX.length + 1})`;
+  const named = (readers: string) => `(${readers} && ARRAY['member:' || ${member}] OR EXISTS (SELECT 1 FROM access_group_members gm WHERE gm.member_id = ${member} AND 'group:' || gm.group_id = ANY(${readers})))`;
+  return `(${privacyPartSql(p)} AND ${originAllowedSql(p)} AND NOT (gbrain_access_pending_covers(${p}.source_id, ${p}.slug)${ownerOnly})
+    AND (${p}.page_readers IS NOT NULL OR ${p}.folder_rule_ids IS NOT NULL) AND (${p}.page_readers IS NULL OR ${named(`${p}.page_readers`)})
+    AND NOT EXISTS (SELECT 1 FROM unnest(${p}.folder_rule_ids) AS covering(id) WHERE NOT EXISTS (SELECT 1 FROM access_rules rule WHERE rule.source_id || ':' || rule.rule_id = covering.id AND ${named('rule.readable_by')})))`;
+};
 /**
  * The keys above, with one more for a fact on a member's own page that came from a page this member cannot read: a private
  * fact there is the member's to read, and once the page is gone only this record says it is not (`cameFromClosedPageSql`).
  */
-const readerKeysSql = (key = 'j.page::text') => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p JOIN pages t ON t.source_id = f.source_id AND t.slug = f.source_markdown_slug
-        WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND NOT ${pageReadsToReadersOfSql('p', 't', false)}`;
+const readerKeysSql = (ownerOnly: string, key = 'j.page::text') => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p JOIN pages t ON t.source_id = f.source_id AND t.slug = f.source_markdown_slug
+        WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND NOT ${pageReadsToReadersOfSql('p', 't', false)} AND NOT ${memberReadsPageSql('p', 't', ownerOnly)}`;
 
 /** What `narrowJudgedFacts` reads besides the pages and facts themselves. */
 const NARROWING_TABLES = ['needs_rederive', 'fact_withdrawals', 'fact_purges'] as const;
@@ -192,7 +200,7 @@ export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'execute
   await tx.executeRaw(`SELECT count(*) FROM (SELECT 1 FROM pages p WHERE ${scope} AND ($2::text IS NULL OR true) ORDER BY p.id FOR UPDATE) locked`, params);
   await narrowJudgedFacts(tx, judged, params, {
     only: 'AND f.source_id IS DISTINCT FROM $2::text', recordParams: retiredKey === undefined ? [] : [retiredKey],
-    record: `${recordJudgedSql(readerKeysSql(retiredKey === undefined ? undefined : '$3::text'))} WHERE f.source_id IS DISTINCT FROM $2::text ON CONFLICT DO NOTHING` });
+    record: `${recordJudgedSql(readerKeysSql(ownerOnly, retiredKey === undefined ? undefined : '$3::text'))} WHERE f.source_id IS DISTINCT FROM $2::text ON CONFLICT DO NOTHING` });
 }
 
 /**

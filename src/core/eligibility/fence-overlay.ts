@@ -260,7 +260,7 @@ export function heldNarrowerByRowSql(sourceId: string, slug: string, rowNum: str
 }
 
 export function heldNarrowerByClaimSql(sourceId: string, slug: string, claim: string, partial = 'false'): string {
-  return `EXISTS (SELECT 1 FROM facts hc WHERE hc.source_id = ${sourceId} AND hc.source_markdown_slug = ${slug} AND (hc.expired_at IS NULL OR ${endedWithoutInputSql('hc')})
+  return `EXISTS (SELECT 1 FROM facts hc WHERE hc.source_id = ${sourceId} AND hc.source_markdown_slug = ${slug} AND (hc.expired_at IS NULL OR ${endedWithoutInputSql('hc', heldStatesSql('hc', claim, partial))})
     AND ${heldNarrowerAdmitExclusionSql('hc')} AND ${heldStatesSql('hc', claim, partial)})`;
 }
 

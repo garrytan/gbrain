@@ -58,10 +58,11 @@ export function factInputGoneSql(f: string): string {
 
 /**
  * Private fact `f` was ended after a page it came from went. Its row in a page's text can still say `world`, so what holds
- * that row from other readers while the fact is active holds it afterwards too.
+ * that row from other readers while the fact is active holds it afterwards too. `states` says that the row states this fact;
+ * it comes first, so the inputs of a page's other ended facts are never read.
  */
-export const endedWithoutInputSql = (f: string): string =>
-  `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${factInputGoneSql(f)})`;
+export const endedWithoutInputSql = (f: string, states: string): string =>
+  `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`;
 
 /** The input a fact on a member's own page records for page id `id` (text), when that page went and the member could not read it. No page has such a key. */
 export const closedInputKeySql = (id: string): string => `('~closed:' || ${id})`;
