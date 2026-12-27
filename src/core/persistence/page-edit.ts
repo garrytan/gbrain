@@ -291,13 +291,13 @@ export function isUnpinnedSectionAdd(params: Record<string, unknown> | undefined
 /** parseEditTarget, plus the two fields that depend on each other: every edit names `expected_revision`, or is an unpinned section add with a `request_id`. */
 export function parseEditInput(params: Record<string, unknown>, remote: boolean): ParsedEditTarget {
   const target = parseEditTarget(params);
-  if (params.expected_revision !== undefined) return target;
   if (!isUnpinnedSectionAdd(params)) {
+    if (params.expected_revision !== undefined) return target;
     const why = target.kind === 'edits' ? 'edits replace text' : target.section.mode === 'replace' ? 'section.mode "replace" replaces text' : 'section.occurrence counts sections';
     throw new OperationError('invalid_params', `edit_page needs expected_revision here: ${why}, so the page must be the one you read.`,
       'Read the page with get_page and pass its revision as expected_revision. Only section.mode "append" or "prepend" without occurrence may omit it.');
   }
-  if (remote && params.request_id === undefined) {
+  if (remote && (params.request_id ?? '') === '') {
     throw new OperationError('invalid_params', 'edit_page needs request_id when expected_revision is omitted, so a retry never adds the text twice.',
       'Pass a new UUID as request_id, and reuse it only to retry this same call.');
   }

@@ -110,6 +110,7 @@ for (const kind of testBackends()) for (const [arm, repo, managed] of ARMS) {
         expect(refused.body.code).toBe('invalid_params');
         expect(refused.body.message).toContain('expected_revision');
       }
+      expect((await add('notes/refuse', 'Risks', '- x', { request_id: undefined, expected_revision: '' })).body.message).toContain('request_id');
       const unnamed = await add('notes/refuse', 'Risks', '- x', { request_id: undefined });
       expect(unnamed.body.code).toBe('invalid_params');
       expect(unnamed.body.message).toContain('request_id');
