@@ -96,7 +96,7 @@ describe('the yes', () => {
 
 describe('when the answer is lost while paying', () => {
   test('it looks for the order and never pays again', async () => {
-    for (const [found, status] of [['paid', 'paid'], ['unknown', 'unknown'], ['bank', 'bank'], ['no_answer', 'unknown']] as const) {
+    for (const [found, status] of [['paid', 'paid'], ['unknown', 'unknown'], ['bank', 'bank'], ['no_answer', 'unknown'], ['browser_restarted', 'unknown'], ['page_not_readable', 'unknown']] as const) {
       const it = await atTheYes({ lookAgain: async () => ({ code: found }) });
       const end = await it.payments.approve(it.id, it.assertion, it.sealed).done;
       expect(end.status, found).toBe(status);
@@ -176,7 +176,14 @@ test('finds the total on the button or on the page, and says what it can’t tel
   expect(findTotal('Pay $20.00', 'Lamp $89.00', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
   expect(findTotal('Pay $25.00', 'Lamp $20.00', usd, 2000)).toEqual({ missing: true, instead: 2500 });
   expect(findTotal('Pay', 'Lamp $20.00\nTotal $20.00', usd, 2000)).toMatchObject({ on_button: false, times: 2, notes: [] });
-  expect(findTotal('Pay', 'Before $30.00\nTotal $20.00 (€18.00)', usd, 2000)).toMatchObject({ times: 1, highest: 3000, notes: ['higher_amounts', 'other_currency'] });
+  expect(findTotal('Pay', 'Before $30.00\nTotal $20.00 (€18.00)', usd, 2000)).toMatchObject({ times: 1, higher: [3000], notes: ['higher_amounts', 'other_currency'] });
+  expect(findTotal('Pay', 'Subtotal $20.00\nTotal 25.00', usd, 2000)).toMatchObject({ higher: [2500], notes: ['higher_amounts'] });
+  expect(findTotal('Pay', 'Total $20.00\nRated 4.8 by 1,234 people', usd, 2000)).toMatchObject({ higher: [], notes: [] });
+  expect(findTotal('Pay $20.00', 'Total CAD 20.00', usd, 2000)).toMatchObject({ on_button: true, notes: ['other_currency'] });
+  expect(findTotal('Pay $100.00 (save $20.00)', '', usd, 2000)).toMatchObject({ notes: ['higher_amounts'] });
+  expect(findTotal('Pay €100.00 ($20.00 off)', '', usd, 2000)).toMatchObject({ notes: ['other_currency'] });
+  for (const wanted of [1900, 1999]) expect(findTotal('Pay $19 99', '', usd, wanted)).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
+  expect(findTotal('Pay USD 20.00', 'Total CAD 27.00', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
   expect(findTotal('Pay', 'Total (USD) 20.00', usd, 2000)).toMatchObject({ times: 1, notes: ['unclear_amount'] });
   expect(findTotal('Pay', 'Lamp $15.00, shipping $5.00', usd, 2000)).toEqual({ missing: true, instead: 1500 });
   expect(findTotal('Pay', 'Quantity 20', usd, 2000)).toEqual({ missing: true, instead: null });

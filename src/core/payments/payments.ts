@@ -14,7 +14,7 @@ export class PaymentRefused extends Error { constructor(readonly code: string) {
 
 /** The browser program ends with one of these only when it has not pressed the button. `already_used` isn't one: the first call may have. */
 const NOT_SENT = new Set(['browser_restarted', 'card_not_readable', 'card_not_valid', 'changed_shop', 'changed_total', 'changed_card_form', 'changed_filled', 'too_late',
-  'fill_failed', 'button_not_ready', 'page_not_readable', 'no_card_form', 'no_date_field', 'no_pay_button', 'more_than_one_pay_button']);
+  'fill_failed', 'button_not_ready', 'page_not_readable', 'no_card_form', 'no_date_field', 'no_pay_button', 'more_than_one_pay_button', 'next_not_needed']);
 /** How long the program watches the page after the click. With loading twice before and a look for the order after it, a call stays under Aside's 120 seconds. */
 const WATCH_MS = 40_000;
 const KEEP_OPEN_MS = 14 * 60_000;
@@ -148,7 +148,10 @@ export class CardPayments {
     try {
       if (!files.settings().enabled) { await this.letGo(id); return files.change(id, { status: 'refused', code: 'payments_off' }); }
       let end = await this.call(browser, 'pay', { snapshot, buttons, form, sealed, wait_ms: watchMs });
-      if (end.code === 'no_answer') end = await this.call(await this.browserFor(id), 'lookAgain', { snapshot, buttons, form });
+      if (end.code === 'no_answer') {
+        const seen = await this.call(await this.browserFor(id), 'lookAgain', { snapshot, buttons, form });
+        end = seen.code === 'paid' || seen.code === 'bank' ? seen : { ...seen, code: 'unknown' }; // whatever it says now, the button may have been pressed
+      }
       return await this.settle(id, end);
     } catch {
       log(`[payments] ${id} ended without an answer`);

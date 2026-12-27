@@ -96,6 +96,10 @@ export interface Amount {
   /** `own` is this currency for certain, `unclear` a bare sign that several share or no sign at all. */
   currency: 'own' | 'unclear' | 'other';
   signed: boolean;
+  /** Own only by a sign that other currencies use too, as the $ is. */
+  shared: boolean;
+  /** Written the way amounts are, with a sign or all its decimals. A rating or a number of reviews isn't. */
+  money: boolean;
 }
 
 /** Every amount in a text, and every other number with decimals or groups. */
@@ -132,7 +136,10 @@ export function amountsIn(text: string, form: CurrencyForm): Amount[] {
     const divided = /[.,]\d/.test(written), other = seen.some(entry => entry.mark === 'other' && (entry.sign || seen.length > 1 || divided));
     const signed = other || has('own') || has('own_sign') || has('unclear');
     if (!signed && !divided) continue;
-    found.push({ readings: readings(written, form.decimals), currency: has('own') && !other ? 'own' : other ? 'other' : has('own_sign') ? 'own' : 'unclear', signed });
+    // Raised cents: $19 99 can be 19.99.
+    const raised = signed && form.decimals === 2 && /^\d+$/.test(written) ? /^\s(\d\d)(?![\d.,])/.exec(text.slice(stop, stop + 4))?.[1] : undefined;
+    found.push({ readings: [...readings(written, form.decimals), ...(raised ? [Number(written + raised)] : [])], currency: has('own') && !other ? 'own' : other ? 'other' : has('own_sign') ? 'own' : 'unclear', signed,
+      shared: !other && !has('own') && has('own_sign'), money: signed || form.decimals > 0 && new RegExp(`[.,]\\d{${form.decimals}}$`).test(written) });
   }
   return found;
 }
@@ -145,8 +152,8 @@ export type TotalNote = 'unclear_amount' | 'higher_amounts' | 'other_currency';
 export interface Total {
   /** The button names the total itself. */
   on_button: boolean;
-  /** How often the page shows it, and the highest amount beside it. */
-  times: number; highest: number;
+  /** How often the page shows it, and the higher amounts beside it. */
+  times: number; higher: number[];
   notes: TotalNote[];
 }
 
@@ -155,11 +162,15 @@ export function findTotal(button: string, page: string, form: CurrencyForm, want
   const is = (amount: Amount): boolean => amount.currency !== 'other' && amount.readings.includes(wanted);
   const certain = (amount: Amount): boolean => amount.currency === 'own' && amount.readings.length === 1;
   const max = (amounts: Amount[]): number => Math.max(0, ...amounts.filter(amount => amount.signed && amount.currency !== 'other').flatMap(amount => amount.readings));
-  const onButton = amountsIn(button, form), onPage = amountsIn(page, form), highest = max(onPage);
-  if (onButton.some(is)) return { on_button: true, times: 1, highest, notes: onButton.some(amount => is(amount) && certain(amount)) ? [] : ['unclear_amount'] };
+  const onButton = amountsIn(button, form), onPage = amountsIn(page, form), foreign = onPage.some(amount => amount.currency === 'other') ? ['other_currency' as const] : [];
+  const higher = [...new Set(onPage.filter(amount => amount.money && amount.currency !== 'other' && !is(amount)).flatMap(amount => amount.readings).filter(amount => amount > wanted))];
+  const named = onButton.filter(is);
+  if (named.length > 0) return { on_button: true, times: 1, higher, notes: [...(named.some(certain) ? [] : ['unclear_amount' as const]),
+    ...(onButton.some(amount => amount.currency !== 'other' && !is(amount) && amount.readings.some(value => value > wanted)) ? ['higher_amounts' as const] : []),
+    ...(onButton.some(amount => amount.currency === 'other') ? ['other_currency' as const] : named.some(amount => certain(amount) && !amount.shared) ? [] : foreign)] };
   if (onButton.some(amount => amount.signed)) return { missing: true, instead: max(onButton) || null };
   const signed = onPage.filter(amount => amount.signed && is(amount)), hits = signed.length > 0 ? signed : onPage.filter(is);
-  if (hits.length === 0) return { missing: true, instead: highest || null };
-  return { on_button: false, times: hits.length, highest,
-    notes: [...(hits.some(certain) ? [] : ['unclear_amount' as const]), ...(highest > wanted ? ['higher_amounts' as const] : []), ...(onPage.some(amount => amount.currency === 'other') ? ['other_currency' as const] : [])] };
+  if (hits.length === 0) return { missing: true, instead: max(onPage) || null };
+  return { on_button: false, times: hits.length, higher,
+    notes: [...(hits.some(certain) ? [] : ['unclear_amount' as const]), ...(higher.length > 0 ? ['higher_amounts' as const] : []), ...foreign] };
 }

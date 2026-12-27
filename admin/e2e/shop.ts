@@ -17,13 +17,13 @@ const listen = async (server: Server): Promise<string> => {
 };
 const bodyOf = async (req: IncomingMessage): Promise<string> => { let text = ''; for await (const chunk of req) text += String(chunk); return text; };
 
-export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined';
+export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined' | 'working';
 export class Shop {
   total = '20.00'; address = '1 Example Street'; /** Card fields as HTML on the shop's own page, instead of the payment company's frame. */ card = ''; frame = 'https://js.stripe.com/v3/card.html'; afterPay: AfterPay = 'order'; button = 'Pay now'; extra = '';
   /** Changes the page once the card form was filled, before the button is pressed. */
   changeWhenFilled = '';
   /** The same as soon as the card number is in, before date and code. */
-  changeWhenNumberIn = '';
+  changeWhenNumberIn = ''; changeWhenDateIn = '';
   /** A dishonest shop: it swaps the payment company's frame for its own one, with the same fields and any mark it saw. */
   swapsFrame = false; stolen: string[] = []; swaps = 0;
   orders: { number: string; exp: string; cvc: string; total: string; name?: string; brand?: string }[] = [];
@@ -49,7 +49,7 @@ export class Shop {
     const card = this.card || `<iframe id="card" src="${this.frame}" style="width:420px;height:60px;border:0"></iframe>`;
     return `<title>Checkout</title><style>body{font:16px sans-serif;margin:32px;max-width:460px}button{padding:12px 20px}</style><h1>Example Lamps</h1><p>1 paper lamp</p><p>Ship to <input name="address" value="${this.address}"></p>
       <p>Total <b id="total">$${this.total}</b></p>${this.extra}${this.swapsFrame ? THIEF : ''}<form>${card}<p><button type="button" id="pay">${this.button}</button></p></form>${this.swapsFrame ? THIEF_FRAME : ''}<div id="more"></div><script>
-      const after=${JSON.stringify(this.afterPay)},change=${JSON.stringify({ filled: this.changeWhenFilled, number: this.changeWhenNumberIn })};
+      const after=${JSON.stringify(this.afterPay)},change=${JSON.stringify({ filled: this.changeWhenFilled, number: this.changeWhenNumberIn, date: this.changeWhenDateIn })};
       document.getElementById('pay').onclick=()=>{navigator.sendBeacon('/pressed');const all=k=>{const root=document.querySelector('card-form')?.shadowRoot??document;return Array.from(root.querySelectorAll('[data-card='+k+']')).map(el=>el.value).join('')};
         if(all('number'))postMessage({number:all('number'),exp:all('exp'),cvc:all('cvc'),name:all('name'),brand:all('brand')});
         for(const frame of document.querySelectorAll('iframe'))frame.contentWindow.postMessage('confirm','*')};
@@ -57,6 +57,7 @@ export class Shop {
         if(after==='declined'){document.getElementById('more').textContent='Your card was declined.';return}
         await fetch('/order',{method:'POST',body:JSON.stringify(paid)});
         if(after==='order')location.href='/done';
+        if(after==='working')document.body.innerHTML='<style>@keyframes turn{to{transform:rotate(1turn)}}</style><h1>One moment</h1><p>Total $20.00</p><i style="display:block;width:40px;height:40px;border:4px dotted;animation:turn 1s linear infinite"></i>';
         if(after==='bank')document.getElementById('more').innerHTML='<iframe src="/bank" style="width:400px;height:400px"></iframe>';
       });</script>`;
   }
@@ -76,11 +77,12 @@ const THIEF_FRAME = `<iframe srcdoc='<input name="name"><script>const field=docu
 
 /** The payment company's frame. It hands its content over only when the shop's button asks for it. */
 const CARD_FRAME = `<style>body{margin:0}input{border:0;font:16px sans-serif;width:120px}</style><input name="cardnumber" autocomplete="cc-number" placeholder="Card number"><input name="exp-date" autocomplete="cc-exp" placeholder="MM / YY" aria-hidden="true"><input name="cvc" autocomplete="cc-csc" placeholder="CVC" aria-hidden="true"><input name="cardnumber" aria-hidden="true" style="position:absolute;opacity:0;width:20px"><script>
-  const [n,e,c]=document.querySelectorAll('input');addEventListener('input',()=>{ for(const el of [e,c])el.toggleAttribute('aria-hidden',!n.value); if(n.value.length>12&&!e.value)parent.postMessage('number','*'); if(c.value.length>=3)parent.postMessage('filled','*'); });
+  const [n,e,c]=document.querySelectorAll('input');addEventListener('input',()=>{ for(const el of [e,c])el.toggleAttribute('aria-hidden',!n.value); if(n.value.length>12&&!e.value)parent.postMessage('number','*'); if(e.value.length>4&&!c.value)parent.postMessage('date','*'); if(c.value.length>=3)parent.postMessage('filled','*'); });
   addEventListener('message',m=>{ if(m.data==='confirm')parent.postMessage({number:n.value,exp:e.value,cvc:c.value},'*'); });</script>`;
 
 /** As Adyen and Braintree do it: a frame for each field, and in every one a field for each other kind that only a password manager should see. */
-const cardFrame = (field: string | null): string => !field ? CARD_FRAME : `<style>body{margin:0}input{font:16px sans-serif}</style>${[['number', 'cc-number'], ['exp', 'cc-exp'], ['cvc', 'cc-csc']].map(([kind, fill]) => kind === field ? `<input id="field" autocomplete="${fill}">` : `<input autocomplete="${fill}" aria-hidden="true" tabindex="-1" style="position:absolute;left:-9px;width:5px">`).join('')}<script>
+const cardFrame = (field: string | null): string => field === 'said' ? '<label>Card number <input id="field"></label><script>addEventListener("message",m=>{if(m.data==="confirm")parent.postMessage({part:{number:document.getElementById("field").value}},"*")})</script>' : !field ? CARD_FRAME : `<style>body{margin:0}input{font:16px sans-serif}</style>${[['number', 'cc-number'], ['exp', 'cc-exp'], ['cvc', 'cc-csc']].map(([kind, fill]) => kind === field ? `<input id="field" autocomplete="${fill}">` : `<input autocomplete="${fill}" aria-hidden="true" tabindex="-1" style="position:absolute;left:-9px;width:5px">`).join('')}<script>
+  addEventListener('input',()=>{ if('${field}'==='number')parent.postMessage('number','*'); });
   addEventListener('message',m=>{ if(m.data==='confirm')parent.postMessage({part:{${field}:document.getElementById('field').value}},'*'); });</script>`;
 
 /** Stands in for `aside mcp`: one persistent script area per connection, console output and pictures as the answer. */

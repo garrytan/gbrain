@@ -13,9 +13,9 @@ import A_1_assets_index_Bf5UQSRi_js from '../admin/dist/assets/index-Bf5UQSRi.js
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
 import A_2_assets_index_DwyltHoD_js from '../admin/dist/assets/index-DwyltHoD.js' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
-import A_3_assets_pay_CWoxcUpf_css from '../admin/dist/assets/pay-CWoxcUpf.css' with { type: 'file' };
+import A_3_assets_pay_CATo6TLC_js from '../admin/dist/assets/pay-CATo6TLC.js' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
-import A_4_assets_pay_CsN78zn5_js from '../admin/dist/assets/pay-CsN78zn5.js' with { type: 'file' };
+import A_4_assets_pay_CWoxcUpf_css from '../admin/dist/assets/pay-CWoxcUpf.css' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
 import A_5_index_html from '../admin/dist/index.html' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
@@ -30,8 +30,8 @@ export const ADMIN_ASSETS: Record<string, AdminAsset> = {
   "/admin/assets/index-BRzx3EBf.css": { path: A_0_assets_index_BRzx3EBf_css as unknown as string, mime: "text/css; charset=utf-8" },
   "/admin/assets/index-Bf5UQSRi.js": { path: A_1_assets_index_Bf5UQSRi_js as unknown as string, mime: "application/javascript; charset=utf-8" },
   "/admin/assets/index-DwyltHoD.js": { path: A_2_assets_index_DwyltHoD_js as unknown as string, mime: "application/javascript; charset=utf-8" },
-  "/admin/assets/pay-CWoxcUpf.css": { path: A_3_assets_pay_CWoxcUpf_css as unknown as string, mime: "text/css; charset=utf-8" },
-  "/admin/assets/pay-CsN78zn5.js": { path: A_4_assets_pay_CsN78zn5_js as unknown as string, mime: "application/javascript; charset=utf-8" },
+  "/admin/assets/pay-CATo6TLC.js": { path: A_3_assets_pay_CATo6TLC_js as unknown as string, mime: "application/javascript; charset=utf-8" },
+  "/admin/assets/pay-CWoxcUpf.css": { path: A_4_assets_pay_CWoxcUpf_css as unknown as string, mime: "text/css; charset=utf-8" },
   "/admin/index.html": { path: A_5_index_html as unknown as string, mime: "text/html; charset=utf-8" },
   "/admin/pay.html": { path: A_6_pay_html as unknown as string, mime: "text/html; charset=utf-8" },
 };

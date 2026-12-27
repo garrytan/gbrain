@@ -85,7 +85,7 @@ function Pay() {
       <a className="btn btn-primary pay-wide" href={`x-safari-${window.location.href}`}>Open in Safari</a>
     </>}
     {ready && purchase.notes?.map(note => <p key={note} className="pay-problem">{note}</p>)}
-    {ready && <Picture which="before" alt="The checkout as GBrain sees it now" />}
+    {ready && <Picture which="before" alt="The checkout as GBrain sees it now" stamp={purchase.snapshot!.expires_at} />}
     {lost && <p role="status"><span className="pay-spin" aria-hidden="true" />Asking GBrain whether your yes arrived…</p>}
     {ready && !lost && canUsePasskeys() && (left > 0 ? <form onSubmit={pay} autoComplete="off">
       <label htmlFor="cvc">3-digit code on the back of the card ending {purchase.card!.last4}</label>

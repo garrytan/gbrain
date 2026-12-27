@@ -88,6 +88,8 @@ async function noNumberAnywhere(home: string, texts: string[]): Promise<void> {
   }
 }
 
+const OWN = '<input autocomplete="cc-number" data-card="number"><input autocomplete="cc-exp" data-card="exp"><input autocomplete="cc-csc" data-card="cvc">';
+
 test('the agent asks, the owner says yes on the phone, and the shop is paid once', async ({ brain, shop, aside, agent }) => {
   const asked = await ask(agent, shop);
   expect(asked).toMatchObject({ status: 'requested', total: '$20.00', card: null });
@@ -104,14 +106,17 @@ test('the agent asks, the owner says yes on the phone, and the shop is paid once
 });
 
 test('a changed total, cart or address after the yes stops it before anything is filled in', async ({ shop, aside, agent }) => {
+  test.setTimeout(120_000);
   for (const [change, message] of [
     [() => { shop.total = '35.00'; }, 'The total changed after your yes.'],
+    [() => { shop.extra = '<p>Shipping $5.00</p><p>To pay $25.00</p>'; }, 'The total changed after your yes.'],
     [() => { shop.total = '35.00'; shop.button = 'Pay $35.00'; }, 'The total changed after your yes.'],
+    [() => { shop.extra = '<p>Total 20.00 GBP</p>'; }, 'The total changed after your yes.'],
     [() => { shop.address = '2 Other Street'; }, 'Something filled in at the checkout changed after your yes'],
     [() => { shop.frame = 'https://frames.example/card.html'; }, 'gone to someone else'],
     [() => { shop.card = OWN; }, 'gone to someone else'],
   ] as const) {
-    Object.assign(shop, { total: '20.00', button: 'Pay now', address: '1 Example Street', frame: 'https://js.stripe.com/v3/card.html', card: '' });
+    Object.assign(shop, { total: '20.00', extra: '', button: 'Pay now', address: '1 Example Street', frame: 'https://js.stripe.com/v3/card.html', card: '' });
     aside.beforePay = change;
     const asked = await ask(agent, shop, { pay_button: 'Pay' });
     await sayYes(asked);
@@ -125,10 +130,10 @@ test('a changed total, cart or address after the yes stops it before anything is
 });
 
 test('a total that changes while the card goes in stops it, and once the code is in too nobody says for certain that nothing was paid', async ({ shop, aside, agent }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   const change = "document.getElementById('total').textContent='$90.00'";
-  for (const [when, title, message] of [['changeWhenNumberIn', 'Not paid', 'The total changed after your yes.'], ['changeWhenFilled', 'Not sure', 'The shop still shows the checkout.']] as const) {
-    Object.assign(shop, { changeWhenNumberIn: '', changeWhenFilled: '', [when]: change });
+  for (const [when, title, message] of [['changeWhenNumberIn', 'Not paid', 'The total changed after your yes.'], ['changeWhenDateIn', 'Not sure', 'The shop still shows the checkout.'], ['changeWhenFilled', 'Not sure', 'The shop still shows the checkout.']] as const) {
+    Object.assign(shop, { changeWhenNumberIn: '', changeWhenDateIn: '', changeWhenFilled: '', [when]: change });
     await sayYes(await ask(agent, shop));
     await ends(title);
     await expect(phone.getByRole('status')).toContainText(message);
@@ -156,21 +161,73 @@ test('every box of a split card number is empty again after a declined payment',
   expect(await tab!.locator('[data-card]').evaluateAll(all => all.map(el => (el as HTMLInputElement).value))).toEqual(['', '', '', '', '', '']);
 });
 
-test('a shop that sends the order off by itself once the card is in is never called unpaid', async ({ shop, aside, agent }) => {
-  shop.changeWhenFilled = "document.getElementById('pay').remove();setTimeout(()=>fetch('/order',{method:'POST',body:'{}'}).then(()=>{location.href='/done'}),1500)";
+test('a shop that sends the order off by itself once the card is in gets no second press and is never called unpaid', async ({ shop, agent }) => {
+  test.setTimeout(150_000);
+  const pay = "document.getElementById('pay')", send = (after: string) => `setTimeout(()=>fetch('/order',{method:'POST',body:'{}'}).then(()=>{${after}}),2500)`;
+  for (const [change, title] of [[`${pay}.remove();${send("location.href='/done'")}`, 'Paid'], [`${pay}.disabled=true;${send(`${pay}.disabled=false`)}`, 'Not sure']] as const) {
+    shop.changeWhenFilled = change; shop.orders = [];
+    await sayYes(await ask(agent, shop));
+    await expect(phone.getByRole('heading', { name: title, exact: true })).toBeVisible({ timeout: 90_000 });
+    expect(shop.orders).toHaveLength(1);
+    expect(shop.presses).toBe(0);
+  }
+});
+
+test('a frame the owner wasn’t told about gets neither date nor code, even when it hides from every check', async ({ shop, aside, agent }) => {
+  test.setTimeout(90_000);
+  const frame = (host: string, field: string, hidden = '') => `<iframe ${hidden} src="https://${host}/part.html?field=${field}" style="width:300px;height:40px;border:0"></iframe>`;
+  shop.card = `${frame('js.stripe.com', 'number')}${frame('frames.example', 'exp', 'hidden')}${frame('frames.example', 'cvc', 'hidden')}`;
+  // It shows itself for one look and is then too narrow to be seen by the ones that compare.
+  shop.changeWhenNumberIn = "const all=document.querySelectorAll('[src*=\"frames.example\"]');all.forEach(el=>{el.hidden=false});let looks=0;new MutationObserver(()=>{if(++looks===1)setTimeout(()=>all.forEach(el=>{el.style.width='20px'}),100)}).observe(document.getElementById('pay'),{attributes:true,attributeFilter:['data-gbrain-pay']})";
+  const got: string[] = [];
+  let watching = true, seen = 0;
+  aside.beforePay = () => { void (async () => { while (watching) { for (const tab of aside.tabs) for (const part of tab.frames()) if (part.url().includes('frames.example')) { seen++; got.push(await part.locator('#field').inputValue({ timeout: 200 }).catch(() => '')); } await new Promise(resolve => setTimeout(resolve, 20)); } })(); };
   await sayYes(await ask(agent, shop));
   await ends('Not sure');
-  expect(shop.orders).toHaveLength(1);
+  watching = false;
+  expect(seen).toBeGreaterThan(50);
+  expect(got.filter(Boolean)).toEqual([]);
   expect(shop.presses).toBe(0);
+});
+
+test('a page on which the shop is still at work is no order', async ({ shop, agent }) => {
+  test.setTimeout(120_000);
+  shop.afterPay = 'working';
+  await sayYes(await ask(agent, shop));
+  await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
+  expect(shop.presses).toBe(1);
+});
+
+test('no picture is kept of a page that still shows the card number', async ({ shop, aside, agent }) => {
+  test.setTimeout(120_000);
+  shop.card = `${OWN}<p id="mirror"></p><script>document.querySelector('[data-card=number]').oninput=e=>{if(e.target.value)mirror.textContent=e.target.value.replace(/(.{4})/g,'$1 ')}</script>`;
+  shop.afterPay = 'nothing';
+  const asked = await ask(agent, shop);
+  await sayYes(asked);
+  await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
+  const status = (which: string) => phone.evaluate(async url => (await fetch(url)).status, `/pay/${asked.purchase_id}/picture/${which}`);
+  expect([await status('before'), await status('after')]).toEqual([200, 404]);
   expect(aside.tabs.size).toBe(0);
+});
+
+test('with the button that pays already there, no other one is pressed first', async ({ shop, agent }) => {
+  test.setTimeout(120_000);
+  // The second time it can't be pressed before the card is in, and the agent names it as both.
+  for (const [extra, next_button] of [['', 'Example'], ["<script>addEventListener('DOMContentLoaded',()=>{document.getElementById('pay').disabled=true})</script>", 'Pay now']] as const) {
+    shop.extra = extra;
+    await phone.goto(local((await ask(agent, shop, { next_button })).approve_url));
+    await ends('Not paid');
+    await expect(phone.getByRole('status')).toContainText('ask again without next_button');
+  }
 });
 
 /** Ways in which shops ask for a card, and what the shop then has to get. */
 const FORMS: [string, { card?: string; frame?: string; extra?: string; changeWhenFilled?: string; ask?: Record<string, string>; goesTo: string; order?: Record<string, string> }][] = [
-  ['on the shop’s own page, in German, without a hint for the browser, beside a gift card', { card: `<label>Geschenkkarte Nummer <input name="g1"></label><label>Kartennummer <input name="f1" data-card="number"></label><label>Gültig bis <input name="f2" placeholder="MM/JJJJ" data-card="exp"></label><label>Kod <input name="f3" data-card="cvc" maxlength="4"></label><label>Karteninhaber <input name="f4" data-card="name"></label>`, goesTo: 'this shop', order: { exp: '12/2034', name: 'Alice van Example' } }],
+  ['on the shop’s own page, in German, without a hint for the browser, beside a gift card', { card: `<label>Geschenkkarte Nummer <input name="g1"></label><label>Kartennummer <input name="f1" data-card="number"></label><label>Gültig bis <input name="f2" placeholder="MM/JJJJ" data-card="exp"></label><label>Kod <input name="f3" data-card="cvc" maxlength="4"></label><label>Karteninhaber <input name="f4" data-card="name"></label><label>Kartentyp <input name="f5" data-card="brand"></label>`, goesTo: 'this shop', order: { brand: '', exp: '12/2034', name: 'Alice van Example' } }],
   ['with the number in four boxes and lists for brand, month and year', { card: `<select name="cardType" data-card="brand"><option value="">Choose</option><option value="m">Mastercard</option><option value="v">Visa</option></select>${[1, 2, 3, 4].map(n => `<input name="cardNumber${n}" maxlength="4" size="4" data-card="number">`).join('')}
-    <select name="expMonth" data-card="exp"><option value="">Month</option>${Array.from({ length: 12 }, (_, n) => `<option value="${n}">${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[n]}</option>`).join('')}</select><select name="expYear" data-card="exp"><option value="">Year</option>${Array.from({ length: 12 }, (_, n) => `<option>${2026 + n}</option>`).join('')}</select><input name="cvv2" data-card="cvc">`, goesTo: 'this shop', order: { exp: '112034', brand: 'v' } }],
+    <select name="expiry1" data-card="exp"><option value="">Month</option>${Array.from({ length: 12 }, (_, n) => `<option value="${n}">${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[n]}</option>`).join('')}</select><select name="expiry2" data-card="exp"><option value="">Year</option>${Array.from({ length: 12 }, (_, n) => `<option>${2026 + n}</option>`).join('')}</select><input name="cvv2" data-card="cvc">`, goesTo: 'this shop', order: { exp: '112034', brand: 'v' } }],
   ['with a frame of its own for each field', { card: ['number', 'exp', 'cvc'].map(field => `<iframe src="https://frames.example/part.html?field=${field}" style="width:300px;height:40px;border:0"></iframe>`).join(''), goesTo: 'frames.example', order: { exp: '12/34' } }],
+  ['with a frame of its own for each field, one with only a label', { card: ['said', 'exp', 'cvc'].map(field => `<iframe src="https://frames.example/part.html?field=${field}" style="width:300px;height:40px;border:0"></iframe>`).join(''), goesTo: 'frames.example', order: { exp: '12/34' } }],
   ['in a web component, with date and code only once the number is in', { card: `<card-form></card-form><script>customElements.define('card-form',class extends HTMLElement{connectedCallback(){const root=this.attachShadow({mode:'open'});root.innerHTML='<input autocomplete="cc-number" data-card="number"><p hidden><input autocomplete="cc-exp" data-card="exp"><input autocomplete="cc-csc" data-card="cvc"></p>';root.querySelector('input').oninput=()=>setTimeout(()=>{root.querySelector('p').hidden=false},600)}})</script>`, goesTo: 'this shop', order: { exp: '12/34' } }],
   ['behind a choice, on a page that never stands still, with a notice over the button', { frame: 'https://frames.example/card.html', ask: { card_choice: 'Credit card' }, goesTo: 'frames.example', order: { exp: '12/34' },
     extra: `<p>Offer ends in <b id="clock">600</b> s. Others bought: lamp <i id="more-like">$12.00</i></p><label><input type="radio" name="how" value="p" checked>PayPal</label><label><input type="radio" name="how" value="c">Credit card or debit card</label><div style="position:fixed;inset:auto 0 0 0;height:560px;opacity:.1;background:#999">We use cookies</div>
@@ -178,7 +235,6 @@ const FORMS: [string, { card?: string; frame?: string; extra?: string; changeWhe
   ['with a last step after the card form', { ask: { next_button: 'Review order' }, goesTo: 'js.stripe.com', order: { exp: '12/34' },
     extra: `<script>addEventListener('DOMContentLoaded',()=>{const pay=document.getElementById('pay'),next=document.createElement('button');pay.hidden=true;next.type='button';next.textContent='Review order';pay.before(next);next.onclick=()=>{next.remove();setTimeout(()=>{pay.hidden=false},900)}})</script>` }],
 ];
-const OWN = '<input autocomplete="cc-number" data-card="number"><input autocomplete="cc-exp" data-card="exp"><input autocomplete="cc-csc" data-card="cvc">';
 for (const [name, { goesTo, order, ask: more, ...form }] of FORMS) test(`a card form ${name}`, async ({ shop, aside, agent }) => {
   Object.assign(shop, form);
   await phone.goto(local((await ask(agent, shop, more)).approve_url));

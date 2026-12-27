@@ -15,6 +15,7 @@ const WHY: Record<string, string> = {
   no_date_field: 'GBrain found no field for the card’s expiry date.',
   no_pay_button: 'The button that pays is not on the checkout.',
   more_than_one_pay_button: 'More than one button on the checkout fits that name. The agent has to name its full text.',
+  next_not_needed: 'The button that pays is already on the page with the card form, so no other one comes before it. The agent has to ask again without next_button.',
   no_total: 'The checkout shows no total in this currency.',
   other_total: 'The checkout doesn’t show the total that was asked for.',
   changed_shop: 'The checkout led to another address after your yes.',
@@ -47,7 +48,7 @@ export function tell(purchase: Pick<Purchase, 'status' | 'code'>): string {
     case 'opening': return 'GBrain is opening the checkout. Nothing is paid yet.';
     case 'ready': return 'The checkout is open and waits for the owner’s yes. Nothing is paid yet.';
     case 'paying': return 'Being paid now. Don’t start it again.';
-    case 'paid': return 'Paid: the shop shows the order with this total. The bank statement has the last word.';
+    case 'paid': return 'Paid, going by the shop’s page: the checkout is gone, and what came shows this total. The bank statement has the last word.';
     case 'bank': return 'The shop opened another page after paying. Usually the bank wants a code there, and sometimes it is already the shop’s thank-you page. It is open in Aside on the computer, where the owner finishes it. Don’t start it again.';
     case 'unknown': return purchase.code === 'checkout_still_open'
       ? 'Not sure. The shop still shows the checkout. That can mean it wasn’t paid, but some shops stay there after a payment too. Look for an order email or in the bank’s app before trying again.'
