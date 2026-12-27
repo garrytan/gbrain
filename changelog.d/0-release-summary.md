@@ -38,8 +38,10 @@
 - **In a context pack with a small `budget_tokens`,** the line saying newer mentions weren't loaded can appear although nothing was left out, and a saved fact is dropped to make room for it.
 - Going back to a version of a Google page that was saved before this update can still put old connector text into its notes.
 - After a deleted contact's page is purged, another contact of the same name can take the name and get what `gbrain remember` had saved about the first.
-- When an edit removes a fact and also renumbers the rows below it, `gbrain doctor` and `gbrain repair generations --since` don't report the lost fact.
+- `gbrain repair generations --mode restore` refuses a page whose facts table holds a line of your own, though `gbrain doctor` calls it restorable, and a lost fact whose write also renumbered the rows isn't reported.
 - `gbrain learned` names the same thin pages every night until they are filled, and without a known owner it gives no reason.
 - Without managed writes, a page you save while a Google sync is bringing in that same contact can lose your text. `gbrain history` still has it.
 - A search filtered by a type and a date can leave out some of the nearest pages without saying so.
+- When more than 50,000 characters of a saved session wait, atom extraction reads the newest 50,000. Synthesis still reads a long session whole.
+- After `gbrain pages unpurge` without managed writes, unchanged Google mail comes back only with its next message.
 - The other known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version. Fixed since then: #13161, #13330, #13401, #13452, #13468, #13501, #13568, #13736, the purge preview that could show less than a purge removes, and the part of #13603 about `sync.exclude`. The nightly cleanup now keeps a copy of each page it erases (`gbrain pages kept`). The fixes planned there for December 26 and December 30 aren't in this version.
