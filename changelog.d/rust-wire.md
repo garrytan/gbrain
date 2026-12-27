@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- If the opt-in engine is killed in the instant after it has moved a branch, its saves go into Git right after the next start. Git's lock on `HEAD` kept them waiting for up to a minute.
 - `edit_page` refusals (`edit_no_match`, `edit_ambiguous_match`, `edit_protected_span`, `edit_invalid`) are registered error codes now: the answer no longer calls them a server error or advises `gbrain doctor`.
 
 <!-- public-surface: no-behavior-change: the save commands answer from the rust-next engine only when config.json names that opt-in engine; every other brain saves as before -->
