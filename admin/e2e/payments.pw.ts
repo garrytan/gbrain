@@ -281,13 +281,16 @@ test('a refusal at an address of its own is not sure, and one beside the open ch
   }
 });
 
-test('a refusal that comes just as the fields are emptied is shown, and what the form says about them isn’t', async ({ shop, agent }) => {
-  test.setTimeout(120_000);
-  Object.assign(shop, { afterPay: 'nothing', card: `${OWN}<p id="hint"></p><p id="answer"></p><script>document.querySelector('[data-card=number]').oninput=e=>{if(e.target.value)return;hint.textContent='Your card number is incomplete.';answer.textContent='Your card was declined.'}</script>` });
-  const asked = await ask(agent, shop);
-  await sayYes(asked);
-  await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
-  expect(await shopSays(asked)).toBe('Your card was declined.');
+test('a refusal that comes just as the fields are emptied is shown and remembered, and what the form says about them isn’t', async ({ shop, agent }) => {
+  test.setTimeout(200_000);
+  for (const refusal of ['Your card was declined.', 'Payment failed']) {
+    Object.assign(shop, { afterPay: 'nothing', card: `${OWN}<p id="hint"></p><p id="answer"></p><script>document.querySelector('[data-card=number]').oninput=e=>{if(e.target.value)return;hint.textContent='Your card number is incomplete.';answer.textContent='${refusal}'}</script>` });
+    const asked = await ask(agent, shop);
+    await sayYes(asked);
+    await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
+    expect(await shopSays(asked)).toBe(refusal);
+    await expect(phone.getByRole('status')).toContainText('The shop says that the payment was refused');
+  }
 });
 
 test('an order at an address of its own is confirmed, whatever else that page says, and the owner and the agent read the shop’s words', async ({ shop, agent }) => {
@@ -551,9 +554,9 @@ test('no answer after paying: only the tab it paid in can confirm the order, it 
   expect(shop.orders).toHaveLength(1);
   expect(shop.presses).toBe(1);
   const again = await ask(agent, shop);
-  expect(again.earlier_unclear).toHaveLength(1);
+  expect(again.earlier_unclear).toHaveLength(2);
   await phone.goto(local(again.approve_url));
-  await expect(phone.getByText('An earlier payment here has no clear end')).toBeVisible();
+  await expect(phone.getByText('An earlier payment here has no clear end').first()).toBeVisible();
 
   const other = await newAgent(brain, request), theirs = await ask(other, shop, { item: '2 candles' });
   expect(theirs.earlier_unclear).toBeUndefined();

@@ -190,7 +190,7 @@ const STATUS = /^([^:]{0,20}?)(?:status|statut|état|estado|stato|状[态態況]
 /** Something went wrong, and only the rest of the page tells whether that was the payment or a map beside the order. */
 const ERROR = /went wrong|err(?:or|eur|o)|fehler|fout|エラー|[错錯][误誤]|오류/;
 /** What can fail on the page of an order that is paid. */
-const SOMETHING_ELSE = /\breturns?\b|e-?mail|newsletter|coupon|voucher|gutschein|rabatt|discount|promo|gift|cadeau|remise|cup[óo][nm]|descuento|desconto|correo|buono|sconto|korting|クーポン|メール|[优優]惠|[邮郵]件|쿠폰|이메일|할인/;
+const SOMETHING_ELSE = /\breturns\b|e-?mail|newsletter|coupon|voucher|gutschein|rabatt|discount|promo|gift|cadeau|remise|cup[óo][nm]|descuento|desconto|correo|buono|sconto|korting|クーポン|メール|[优優]惠|[邮郵]件|쿠폰|이메일|할인/;
 /** An order that is being packed, not a payment that isn't over. */
 const HANDLED = /process(ing|ed)|bearbeit|verarbeit|en cours|en proceso|procesando|processamento|processando|in corso|elaborazione|lavorazione|behandeling|verwerkt|処理|处理|處理|처리/g;
 const HANDLED_ALONE = /^((being )?processing|being processed|in bearbeitung|wird bearbeitet|en cours( de traitement)?|en proceso|procesando|em processamento|processando|in corso|in (e?laborazione|lavorazione)|in behandeling|wordt verwerkt|処理中|处理中|處理中|처리 ?중)$/;
@@ -320,7 +320,6 @@ export function owes(lines: string[]): boolean {
 export const isRefusal = (lines: string[]): boolean => lines.some(line => sayings([plain(line).replace(AGAIN, '')]).has('refused') && !aboutFields(line));
 /** Whether one of the lines tells of any other error, or that something didn't go through. */
 export const isTrouble = (lines: string[]): boolean => lines.some(line => { const said = sayings([line]); return (said.has('broken') || said.has('refused')) && !aboutFields(line); });
-export const isDeclined = (line: string): boolean => DECLINED.test(plain(line));
 /** Whether a line answers the payment, and isn't only about what stands in the card fields. */
 export const isAnswer = (line: string): boolean => verdict([line]) === 'thanks' || isRefusal([line]);
 

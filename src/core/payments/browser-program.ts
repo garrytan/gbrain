@@ -12,7 +12,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ANSWER } from './answer.ts';
 import { amountsIn, brandWords, canonicalSnapshot, cardFlaw, codeLength, findTotal, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard, type Total, type TotalNote } from './shared.ts';
-import { confirmation, forOwner, isAnswer, isDeclined, isOrder, isRefusal, isTrouble, lineKey, owes, verdict, type Confirmation } from './shop-says.ts';
+import { confirmation, forOwner, isAnswer, isOrder, isRefusal, isTrouble, lineKey, owes, verdict, type Confirmation } from './shop-says.ts';
 
 interface Locator { click(o?: object): Promise<unknown> }
 interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>>; locator(selector: string): Locator }
@@ -424,9 +424,9 @@ async function outcome(page: Page, input: LookInput, run: Run): Promise<'order' 
 }
 /** What the shop's page says that it didn't say before the card was in. */
 const newLines = (seen: Seen, run: Run): string[] => seen.said.filter(line => !run.said.has(lineKey(line)));
-/** Remembers a refusal and any other error. What the emptied form asks for is neither, unless it says that the card was declined. */
+/** Remembers a refusal and any other error. What the emptied form asks for is neither, unless it says that the payment was refused. */
 const hear = (lines: string[], run: Run): void => {
-  const heard = lines.filter(line => !run.complaints.has(lineKey(line)) || isDeclined(line));
+  const heard = lines.filter(line => !run.complaints.has(lineKey(line)) || isRefusal([line]));
   run.refused ||= isRefusal(heard);
   run.trouble ||= isTrouble(heard);
 };
