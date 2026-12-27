@@ -146,7 +146,8 @@ export class AsideStandIn {
     this.calls++; this.seen.push(code); this.output = []; this.pictures = [];
     if (code.includes('gbrainPay.pay(')) await this.beforePay?.();
     let isError = false;
-    try { await runInContext(`(async()=>{${code}\n})()`, area); } catch (error) { isError = true; this.output.push({ type: 'text', text: String(error) }); }
+    // The program watches the shop for 40 seconds after the press. No shop in here needs that long.
+    try { await runInContext(`(async()=>{${code.replace('"wait_ms":40000', '"wait_ms":15000')}\n})()`, area); } catch (error) { isError = true; this.output.push({ type: 'text', text: String(error) }); }
     const content = [...this.output, ...this.pictures];
     this.answers.push(JSON.stringify(this.output));
     return { content, isError };

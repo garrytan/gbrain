@@ -245,6 +245,7 @@ for (const [name, after] of [['thanks', `${HERE}<h2>Thank you</h2><p>CreditCard 
 
 for (const [name, after, extra, says] of [
   ['a refusal with a reference number', `${HERE}<p>Payment not completed</p><p>Reference 1042</p><p>Thank you for your patience.</p><p>Total $20.00</p>`, '', 'Payment not completed\nReference 1042\nThank you for your patience.'],
+  ['thanks for a payment that isn’t complete', `${HERE}<p>Thank you!</p><p>Your payment requires additional action.</p><p>Total $20.00</p>`, '', 'Thank you!\nYour payment requires additional action.'],
   ['a payment that is still pending', `${HERE}<p>Thank you!</p><p>Your payment is pending.</p><p>Total $20.00</p>`, '', 'Thank you!\nYour payment is pending.'],
   ['thanks that stood there all along', `${HERE}<p>Thank you for shopping with us, visitor 1043</p><p>Reference 7</p><p>Total $20.00</p>`, '<p>Thank you for shopping with us, visitor 1042</p>', 'Reference 7'],
   ['thanks without the total', `${HERE}<p>Thank you for your order</p>`, '', 'Thank you for your order'],
@@ -277,6 +278,21 @@ test('a refusal at an address of its own is not sure, and one beside the open ch
     await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
     expect(await shopSays(asked)).toBe(says);
   }
+});
+
+test('a refusal that comes just as the fields are emptied is shown, and what the form says about them isn’t', async ({ shop, agent }) => {
+  test.setTimeout(120_000);
+  Object.assign(shop, { afterPay: 'nothing', card: `${OWN}<p id="hint"></p><p id="answer"></p><script>document.querySelector('[data-card=number]').oninput=e=>{if(e.target.value)return;hint.textContent='Your card number is incomplete.';answer.textContent='Your card was declined.'}</script>` });
+  const asked = await ask(agent, shop);
+  await sayYes(asked);
+  await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
+  expect(await shopSays(asked)).toBe('Your card was declined.');
+});
+
+test('an order at an address of its own is paid, whatever else that page says', async ({ shop, agent }) => {
+  shop.done = '<h1>Your order is confirmed</h1><p>Sorry for the delay.</p><p>If you notice an error, contact us.</p><p>If your card is declined, we will email you.</p><p>Add another card</p><p>Total $20.00</p>';
+  await sayYes(await ask(agent, shop));
+  await ends('Paid');
 });
 
 test('a checkout that hides its form is no order', async ({ shop, agent }) => {

@@ -48,14 +48,14 @@ A yes is good for one payment, at that shop, for that total, for ten minutes. It
 
 | Result | What it means | What to do |
 |---|---|---|
-| **Paid** | The shop left the checkout for a page that shows this total and names no refusal. Or it stayed at the checkout's address, the card form is gone, and the page now says thanks and shows this total | Your bank statement has the last word |
+| **Paid** | The shop left the checkout for a page that shows this total and doesn't say that the payment was refused or failed. Or it stayed at the checkout's address, the card form is gone, and the page now says thanks and shows this total | Your bank statement has the last word |
 | **Not paid** | GBrain stopped before pressing the button, or was stopped itself, and says why | Ask again if you still want it |
 | **Finish it in Aside** | The shop opened another page after the button. Usually the bank wants a code there; sometimes it is already the shop's thank-you page | Look in Aside on the computer, then choose **Look for the order again** |
 | **Not sure** | The card was filled in, but the shop doesn't clearly say that it is paid. The page shows you what the shop says instead, such as "Your card was declined" | Look for an order email or in the bank's app **before** you ask again |
 
 GBrain never presses the button a second time, whatever happens, and not at all when the shop has already sent the order off by itself. Once the card has been in the page, GBrain takes no more pictures of it. If anything stops it once the number and date are in, the purchase ends as **Not sure**, because some shops send an order off by themselves once the card is complete. A declined card ends as **Not sure** too, because only the shop knows what it did with the order.
 
-**What the shop says** is read only after the card fields are empty or gone. GBrain knows the words for thanks, a refusal and "please wait" in about twenty languages, and only counts words that weren't on the page before. A page with a refusal on it never counts as **Paid**. In any other language, a payment at a shop that stays at the checkout's address ends as **Not sure**. If the text could hold more of the card number than its last four digits, GBrain drops it. The text shows only in the browser in which you saved the card, and your agent never gets it.
+**What the shop says** is read only after the card fields are empty or gone. GBrain knows the words for thanks, a refusal and "please wait" in English, German, French, Spanish, Portuguese, Italian, Dutch, Japanese, Chinese and Korean, and only counts words that weren't on the page before. At a shop that stays at the checkout's address, one doubtful sentence about the payment is enough for **Not sure**, and so is any other language. If more than four digits in a row of the card number stand in the text, GBrain drops all of it. The text shows only in the browser in which you saved the card, and your agent never gets it.
 
 Every attempt leaves a receipt on the Credentials page, also one that failed. To stop everything, set the **Card payments** switch there to **Off**; a request that is already waiting then can't be paid either.
 

@@ -2,85 +2,200 @@
  * What a shop's page says after the button that pays was pressed. The browser program uses it, so it imports nothing.
  *
  * It is a list of words, for one reason: a refusal taken for a payment, or a payment for a refusal, makes someone pay
- * twice or not at all, that can't be undone, and no model may look at a page that had a card in it. A language that
- * isn't in here says nothing for certain, and then the owner is told that it isn't certain.
+ * twice or not at all, that can't be undone, and no model may look at a page that had a card in it. It judges each
+ * sentence for itself, and one doubtful sentence about the payment is enough for "not certain". So is a language that
+ * isn't in here.
  */
 
-/** Per language: thanks or a confirmation, a refusal, and a payment that isn't over yet or waits for something. */
-const WORDS: Record<string, [thanks: string, refused: string, waiting: string]> = {
-  en: ['thank you|thanks for|<success|(order|payment|purchase|booking)~ (confirmed|completed?|received|accepted|approved|placed|processed)>',
-    `<(declined|refused|rejected|denied|failed|failure|unsuccessful(ly)?|error|unfortunately|sorry|invalid|expired|insufficient|retry|try again|went wrong)>|<(was|been) cancell?ed|(order|payment|purchase|transaction) (is )?cancell?ed|(another|different) (card|payment)|(<not|<cannot|<never|<unable|n't)( \\p{L}+){0,2} (success|process|complet|authori[sz]|approv|accept|charg|paid|pay|placed|confirm|possible|go through|gone through|receiv\\p{L}* (your |the |a )?payment)`,
-    `pending|processing|be(ing)? processed|<(await|wait)|one moment|in progress|(not|n't) (close|refresh|reload|leave)|<verif(y|ying)>|authenticat|authori[sz](e|ing)>|<approve |redirect|(confirm|review) (the|this|your) |under review|on hold|unpaid|<due>|<pay (now|by|within|with)>|place (your |the )?order`],
-  de: ['(vielen|herzlichen|besten) dank|danke (für|schön)|<dankeschön|(bestellung|zahlung|buchung|kauf)~(bestätigt|erhalten|eingegangen|erfolgreich|abgeschlossen|aufgegeben)|erfolgreich (bezahlt|bestellt|abgeschlossen)|bestellbestätigung',
-    'abgelehnt|fehlgeschlagen|verweigert|zurückgewiesen|nicht (erfolgreich|autorisiert|akzeptiert|möglich|abgeschlossen|durchgeführt|verarbeitet|belastet|bezahlt|bestätigt|angenommen)|konnten? (leider |~)nicht|leider|ein fehler|<fehler (ist|beim|bei)>|ungültig|abgelaufen|(wurde|ist) (storniert|abgebrochen)|versuchen? sie|versuche es|(andere|neue) (karte|zahlungs)',
-    'ausstehend|in bearbeitung|wird (gerade |derzeit )?(verarbeitet|bearbeitet|geprüft)|bitte warten|<moment>|nicht (schließen|neu laden)|<freig(eben|abe)|bestätigen sie|weitergeleitet|zahlungspflichtig|kostenpflichtig|jetzt (kaufen|bezahlen)|<überweis'],
-  fr: ["<merci (pour|d'avoir|beaucoup|de (votre|ta) (commande|achat|confiance))|<merci ?([!.,]|$)|(commande|paiement|achat)~(confirmé|reçu|accepté|réussi|effectué|validé|enregistré)",
-    "refusée?>|échou|échec|n'(a|ont|est|avons) (pas|pu)>|pas (abouti|été)|impossible|erreur|invalide|expirée?>|(été|est) (annulé|décliné)|réessay|une autre carte|malheureusement",
-    "en attente|en cours>|<patient(er|ez)>|veuillez|ne (fermez|quittez|rafraîch)|vérifi|authentifi|redirig|<payer>|passer (la |ma |votre )?commande|<virement"],
-  es: ['<gracias>(?! de antemano)|(pedido|pago|compra)~(confirmad|recibid|aprobad|aceptad|realizad|completad|exitos)|<con éxito',
-    '<(rechazad|denegad|declinad|fallid|falló|fallado)|fracas|<no (se|fue|ha|han|pudo|podemos|hemos|está)>~(pud|pod|realiz|complet|proces|autoriz|aprob|acept|cobr|pag|éxito)|imposible|<error|inválid|no válid|caducad|vencid[oa]>|(sido|fue|está) cancelad|<int[eé]nt|vuelv[ae] a intentar|otra (tarjeta|forma)|lamentablemente|lo sentimos|insuficiente',
-    '<pendiente|en proceso|procesando|<esper[ae]>|<un momento|en curso>|verific|autentic|<autori(ce|zar)|<confirm(a|e|ar) (el|la|tu|su) |no (cierre|actualice)|redirig|<pagar>|realizar (el )?pedido|finalizar (la |el )?(compra|pedido)|transferencia'],
-  pt: ['<obrigad[oa]>|(pedido|pagamento|compra)~(confirmad|recebid|aprovad|aceit|realizad|concluíd|efetuad)|<com sucesso',
-    '<(recusad|negad[oa]>|rejeitad|falh)|<não (foi|pôde|pode|conseguimos|pudemos|está)>|sem sucesso|<erro>|inválid|expirad|(foi|está) cancelad|tent(e|ar) novamente|outr[oa] (cartão|forma)|infelizmente|insuficiente',
-    '<pendente|process(ando|amento)|<aguard|<um momento|em andamento|em análise|verific|autentic|<confirm(e|ar) (o|a|seu|sua) |não (feche|atualize)|redirecion|<pagar>|<finalizar|transferência|<boleto'],
-  it: ['<grazie>|(ordine|pagamento|acquisto)~(confermat|ricevut|accettat|approvat|completat|effettuat|riuscit)|<con successo',
-    "rifiutat|<negat[oa]>|respint|<fallit|<non (è|riuscit|andat|autorizzat|accettat|valid|completat|possibile|siamo|abbiamo|ha)|impossibile|<errore|scadut|riprova|un'altra carta|purtroppo|(stato|è) annullat|insufficient[ei]",
-    "in attesa|in sospeso|in corso>|elaborazione|<attend[ia]|<un momento|verific|autentic|autorizza(re|zione)|<conferm(a|are) (il |la |l'|tuo |ordine)|non chiudere|reindirizz|<paga(re)? (ora|adesso)|<bonifico"],
-  nl: ['<bedankt|<dank (je|u|voor)|<dankjewel|(bestelling|betaling|aankoop)~(bevestigd|ontvangen|geslaagd|gelukt|voltooid|geplaatst|geaccepteerd)|<succesvol',
-    'geweigerd|mislukt|afgewezen|afgekeurd|<niet (gelukt|geslaagd|succesvol|voltooid|verwerkt|geaccepteerd|goedgekeurd|mogelijk|worden|afgerond|betaald)|helaas|<fout>|ongeldig|verlopen|(is|werd) geannuleerd|<probeer|opnieuw probeer|(andere|nieuwe) (kaart|betaal)',
-    'in behandeling|in afwachting|<wordt (nu )?(verwerkt|gecontroleerd)|even geduld|een moment|<wacht(?!woord)|<controleren|verifi|<bevestig (de|je|uw)|niet (sluiten|vernieuwen)|sluit (dit|deze)|doorgestuurd|nu betalen|bestelling plaatsen|overboeking|openstaand'],
-  sv: ['<tack (för|så)|^tack[!.]?$|(beställning|betalning|köp|order)\\p{L}*~(bekräftad|mottage|genomför|godkän|slutför|lyckades)',
-    '<nekad|avvisad|avböj|misslyck|<inte (genomför|godkän|slutför|behandla|lyckades|gick|kunde|möjlig)|kunde (tyvärr )?inte|gick inte|tyvärr|<fel>|ogiltig|gått ut|<avbr[öu]t|försök igen|annat kort|annan betal',
-    '<vänta|behandlas|bearbetas|pågår|ett ögonblick|verifier|<bekräfta (köp|betal|din)|stäng inte|omdirigera|betala nu|slutför köp'],
-  da_no: ['<(mange )?takk? (for|skal)|^(mange )?takk?[!.]?$|<(ordre|bestilling|betaling|køb|kjøp)\\p{L}*~(bekræftet|bekreftet|modtaget|mottatt|gennemført|gjennomført|godkendt|godkjent|fullført)',
-    'afvist|avvist|avslått|nægtet|mislyk|<(fejlede|feilet)|<ikke (gennemfør|gjennomfør|godkend|godkjen|fullfør|behandle|mulig|kunne|betalt)|(kunne|kan) (desværre |dessverre )?ikke|desværre|dessverre|<(fejl|feil)>|ugyldig|udløbet|utløpt|annulleret|kansellert|prøv (igen|igjen)|(et )?ann?[de]et kort',
-    'af?venter|<vent>|behandles|et ø[jy]eblikk?|verifi[cs]er|<bekræft (køb|betal|din)|<bekreft (kjøp|betal|din)|luk ikke|ikke lukk|omdiriger|viderestill|betal n[uå]>'],
-  pl: ['dziękuj|(zamówieni|płatnoś|zakup)\\p{L}*~(potwierdz|przyję|otrzyma|zrealizowa|zakończ|zaakceptowa|<uda|pomyśln|złożon|opłacon)|<pomyślnie',
-    'odrzucon|odm[oó]w|nieudan|niepowodzen|<nie (powiod|uda|został|może|można|jest)|<błąd|nieprawidłow|nieważn|wygas|anulowan|spróbuj|inn(ą|ej) kart|niestety',
-    '<oczek|przetwarza|w trakcie|w toku>|<czeka|<chwil|weryfik|uwierzyteln|<potwierdź|nie zamykaj|przekierow|<zapłać|<kupuję|<przelew'],
-  cs_sk: ['děkuj|ďakuj|(objednávk|platb|nákup)\\p{L}*~(potvrzen|přijat|<proběhl|<úspěšn|dokončen|zaplacen|prijat|<prebehl|potvrden)',
-    'zamítnut|odmítnut|zamietnut|odmietnut|nezdař|nepodař|<nebyl|neproběhl|neprebehl|neúspěš|neúspeš|selhal|zlyhal|<nelze|<chyb[aěou]>|neplatn|vypršel|(byl|bol)[ao]? zrušen|<zkuste|<skúste|jinou kart|bohužel|bohužiaľ',
-    '<če(ká|kej)|<čak|<vyčk|<počk|zpracov|spracov|probíhá|prebieha|<moment>|okamžik|<ověř|<over|<potvrďte|nezavírejte|přesměrov|<zaplatit|<převod'],
-  fi: ['<kiitos|<kiitämme|(tilau|maksu|osto)\\p{L}*~(vahvistettu|vastaanotettu|onnistui|hyväksytty|suoritettu|<valmis)',
-    '<hylät|<hylkä|epäonnist|<ei (onnistunut|voitu|hyväksytty|ole)|<virhe|vanhentunut|peruutettu|peruttu|yritä|toista korttia|valitettavasti',
-    '<odot|käsitel|käsittel|<hetki|<vahvista>|todenn|älä sulje|ohjataan|maksa nyt'],
-  tr: ['teşekkür|(sipariş|ödeme)\\p{L}*~(alındı|onaylandı|tamamlandı|başarı(lı|yla))',
-    'reddedil|başarısız|onaylanma(dı|mış)|tamamlanama|alınama|gerçekleş(tirileme|me)|yapılama|<hata|geçersiz|süresi (dol|geç)|iptal edildi|(tekrar|yeniden) dene|başka bir kart|maalesef|yetersiz',
-    '<bekl[ei]|işleniyor|işlemde|doğrula|<onaylayın|kapatmayın|yönlendiril|<ödeme yap|<havale'],
-  ru_uk: ['спасибо|благодар|дякуємо|(заказ|оплат|плат[еёі]ж|замовлен)\\p{L}*~(подтвержд[её]н|принят|получен|<прош[её]?л|<успешн|оформлен|оплачен|прийнят|підтверджен|отриман|<успішн)',
-    'отклон|отказ|<не (удал|прош|был|оплач|подтвержд|принят|выполн|уда[её]тся|может|вдал|пройш)|неудач|неуспешн|неуспішн|ошибк|недействит|ист[её]к|отмен[её]н|попробуйте|повторите|друг(ую|ой) карт|к сожалению|недостаточно|відхил|помилк|скасован|спробуйте|на жаль',
-    'ожида|обрабатыва|в обработке|подождите|провер[ья]|подтвердите|не закрывайте|перенаправ|<оплатить|очіку|обробля|зачекайте|перевір|підтвердіть|<сплатити'],
-  ja: ['ありがとうござい|(注文|支払い?|決済|購入)~(完了|受け付け|承りました|確定しました)',
-    '失敗|拒否|承認され(ませ|な)|できません|エラー|無効|期限切れ|キャンセルされ|もう一度(お試し|やり直)|別の(カード|お?支払)|ご利用いただけ|残念|申し訳',
-    '処理中|お待ち|保留|確認中|認証|閉じないで|リダイレクト|移動します|注文を確定(?!しま)|支払う|振込|未払'],
-  zh: ['感谢|感謝|谢谢|謝謝|(支付|付款|订单|訂單|下单|购买|購買|交易)~(成功|完成|已确认|已確認|已提交|已收到)',
-    '失败|失敗|拒绝|拒絕|未成功|不成功|未完成|未能|无法|無法|不能|错误|錯誤|无效|無效|过期|過期|已取消|重试|重試|再试|再試|(其他|另一)[^\\n]{0,2}(卡|支付|付款)|抱歉|遗憾|遺憾|不足',
-    '处理中|處理中|待(支付|付款|处理|處理|确认|確認)|等待|[请請]稍|稍[候等]|验证|驗證|[请請]勿|跳转|跳轉|提交(订单|訂單)|立即(支付|付款)|[确確][认認](支付|付款)|[转轉][账帳]'],
-  ko: ['감사합니다|(결제|주문|구매)~(완료|성공|확인되었|접수)',
-    '실패|거절|거부|승인되지|되지 않|할 수 없|못했|오류|유효하지|만료|취소되|다시 시도|다른 카드|죄송|부족',
-    '대기|처리 ?중|진행 ?중|기다려|잠시만|인증|닫지 마|이동합니다|결제하기|주문하기|입금'],
+interface Words {
+  /** A whole thank-you for an order. "Thank you for your patience" is none. */
+  thanks: string;
+  /** The payment, and the order. */
+  pay: string; order: string;
+  /** What has happened to them when all is well. */
+  done: string;
+  /** Soon after `not`: that it didn't happen. */
+  happen: string; not: string;
+  /** That it went wrong, when the sentence is about the payment or the order. `refused` says it without that. */
+  failed: string; refused: string;
+  /** It isn't over yet. `doubt` says so only about the payment. */
+  waiting: string; doubt: string;
+  /** What stands around a payment, such as the method. That one was accepted isn't a payment yet. */
+  around: string;
+  /** What only might happen, as in "If your card is declined". */
+  maybe: string;
+}
+/** `<` and `>` are the ends of a word in any alphabet, and `~` is a little of the same sentence. */
+const LANGUAGES: Record<string, Words> = {
+  en: {
+    thanks: "<(thank you|thanks)>(?!( \\p{L}+){0,3} (for|in advance|while)>)|<(thank you|thanks)( (so|very) much)? for (your |the |this |placing |making )*(recent |online |new )?(order(ing)?|purchase|payment|booking|reservation|donation)>|^success(ful)?$",
+    pay: '<(payment|card|transaction|debit|charged?|paid|pay|bank)>', order: '<(order|purchase|booking|reservation|donation)>',
+    done: '<(confirmed|completed?|received|accepted|approved|placed|processed|paid|succeeded|authori[sz]ed|captured|success(ful|fully)?|gone through|went through|charged)>',
+    happen: '<(process|complet|confirm|receiv|accept|approv|placed?|placing|paid|succe|authori[sz]|captur|charg|tak(e|en)>|made|make|(go|gone|going|went) through|finali[sz])', not: "<(not|cannot|never|unable|no|nothing)>|n't>",
+    failed: '<(failed|failure|fails|unsuccessful(ly)?|errors?|invalid|expired|insufficient|incomplete|wrong|voided|reversed)>|(<(is|was|been|status|payment|order|purchase|transaction)>:? ?)cancell?ed>',
+    refused: "<(declined|refused|rejected|denied)>|<(try|retry) again>|<(use|try|enter|choose|select|with) (another|a different) |went wrong|<error (has )?occurr?ed|<payment (is )?not possible|<do not honou?r",
+    waiting: "<(pending|processing|await\\p{L}*|wait|waiting|redirect\\p{L}*|unpaid|outstanding|owed|approve|verify|verifying|verification|incomplete|retry)>|being processed|one moment|<moment>|in progress|<(not|don't) (close|refresh|reload|leave|press)|authenticat|<authori[sz](e|ing)>|<confirm (the|this|your)>|<(review|complete|finish|submit|make|finali[sz]e|place) (the |this |your |a |my )?(order|payment|purchase|booking|transaction|transfer)>|(under|in) (review|consideration)|on hold|<(amount|balance|payment|is) due>|<due (on|by|now|today|date|in|upon)>|<pay (now|by|within|with|at|in|on|via|upon|later|cash|the|your)>|one (more|last) step|almost (there|done)|<(action|payment|steps?) (is |are )?(still )?(required|needed)|not yet",
+    doubt: "<(will|must|should|need|needs|needed|requires?|required|until|once|if|when|unless|shortly|soon|still|yet|action|please|being|to be|can|may|might|could|would|sorry|unfortunately|problem|issue|stopped|blocked|refund|refunded|hold|held|check|checking|reviewed|reviewing|investigat\\p{L}*|delayed|attempt|attempted|requested|remaining|without|but|only|subject to|partial|partially|timed out|timeout|aborted|abandoned|missing)>",
+    maybe: "<(if|in case|should (you|your|there|the))>.*|<(will not|won't)>.*|^.*<until>.*",
+    around: '<(method|details|info|information|request|type|number|credit|debit|gift|total)>',
+  },
+  de: {
+    thanks: '<(danke|dank|dankeschön)>(?!( \\p{L}+){0,2} (für|voor|im voraus|dass)>)|<(danke|dank|dankeschön)( schön| sehr| vielmals)? für (ihre|ihren|deine|deinen|eure|euren|die|den) (\\p{L}+ )?(bestellung|einkauf|kauf|zahlung|buchung|reservierung|spende|auftrag)>',
+    pay: 'zahlung|<zahl(en|e|t)>|bezahl|<karten?>|kreditkarte|transaktion|abbuchung|abgebucht|belast|<bank>|überweis|lastschrift|<betrag>', order: 'bestellung|buchung|<kauf>|einkauf|reservierung',
+    done: 'bestätigt|erhalten|eingegangen|erfolgreich|abgeschlossen|aufgegeben|akzeptiert|autorisiert|genehmigt|verbucht|<bezahlt',
+    happen: 'verarbeite|durchgeführt|durchführ|abgeschlossen|abschließ|bestätig|erhalten|eingegangen|erfolg|aufgegeben|akzeptier|autorisier|genehmig|verbuch|belaste|abgebucht|abbuch|angenommen|ausgeführt|ausführ|abgewickelt|geklappt|funktioniert|<bezahlt', not: '<(nicht|keine?|keinen|nie|nichts)>|<un(bestätigt|bezahlt)',
+    failed: 'fehlgeschlagen|gescheitert|ungültig|abgelaufen|(wurde|ist|sind) (storniert|widerrufen)|abgebrochen|unzureichend|unvollständig|erfolglos|missglückt|<fehler (ist|beim|bei)>|^fehler$',
+    refused: 'abgelehnt|verweigert|zurückgewiesen|<versuch(en|e) (sie )?es (\\p{L}+ )?(erneut|noch|später|wieder)|<(nutzen|nutze|verwenden|verwende|wählen|wähle|versuchen|versuche|mit)>~(andere|anderen|neue|neuen) (karte|zahlung)|<ein fehler|<fehler (ist )?aufgetreten|zahlung (ist )?(leider )?nicht möglich',
+    waiting: 'ausstehend|steh(t|en) (noch )?aus|<offen(en|e)?>|fällig|<unbezahlt|in bearbeitung|wird (gerade |derzeit |noch )?(verarbeitet|bearbeitet|geprüft)|warten>|<wartet>|<moment>|nicht (schließen|neu laden|verlassen)|<(über)?prüf(en|ung|t)>|<freig(eben|abe)|<bestätig(en|e) |weitergeleitet|zahlungspflichtig|kostenpflichtig|jetzt (kaufen|bezahlen)|<überweis(en|e|ung)>|<bezahlen sie|<zahlen sie|noch ein schritt|fast (geschafft|fertig)',
+    doubt: '<(wird|werden|muss|müssen|soll|sollte|sobald|sofern|falls|wenn|bis|noch|bitte|kann|können|konnte|konnten|erst|leider|problem|probleme|demnächst|bald|zu|versuch|nötig|erforderlich|benötigt|benötigen|ohne|aber|nur|teilweise)>|in kürze|gesperrt|blockiert|gestoppt|angehalten|erstatt|storn',
+    maybe: '<(wenn|falls|sollte|sollten|bei (fragen|problemen|fehlern))>.*',
+    around: 'anfrage|daten>|<zahlungsart|methode',
+  },
+  fr: {
+    thanks: "<merci>(?!( \\p{L}+)?( pour| de| d'| à| par avance))|<merci( beaucoup| bien)? (pour|de) (votre|ta|ton|cet|cette) (\\p{L}+ )?(commande|achat|paiement|réservation|don)>|<merci d'avoir (commandé|acheté|réservé)>",
+    pay: 'paiement|<pay(er|é|ée|ez)>|<cartes?>|transaction|<débit|<banque|<bancaire|virement|<prélèvement|<règlement', order: '<(commande|achat|réservation)>',
+    done: '<(confirmé|reçu|accepté|réussi|effectué|validé|enregistré|approuvé|autorisé|payé)e?>|<succès>|<abouti>',
+    happen: 'confirm|<reç|accept|réussi|effectu|valid|enregistr|approuv|autoris|succès|abouti|<trait|finalis|débit|encaiss|<payée?>|<passé', not: "<(ne|non|pas|aucune?|jamais|rien)>|<n'",
+    failed: '<échou|<échec|<erreur|invalide|expirée?>|incomplet|(été|est) annulée?>|insuffisan',
+    refused: "<(refusé|décliné|rejeté)e?s?>|<réessay|<(utilis|essay|choisi)\\p{L}*~autre (carte|moyen)|<erreur (est|s'est) |s'est produite|impossible de (trait|valid|effectu|débit|finalis)|paiement (est )?impossible",
+    waiting: "en attente|en cours|<patient(er|ez)>|<veuillez (patienter|confirmer|valider|régler|payer|effectuer|finaliser)|<ne (fermez|quittez|rafraîch|rechargez)|<vérifi|authentifi|redirig|<(payer|payez|régler|réglez|confirmer|confirmez|valider|validez|finaliser|finalisez)>|passer (la |ma |votre )?commande|<virement|à (payer|régler|effectuer|venir)|<impayé|presque (fini|terminé)|dernière étape|sous réserve|suspen",
+    doubt: "<(sera|seront|doit|doivent|devez|faut|si|dès|quand|lorsque|jusqu|avant|après|bientôt|encore|toujours|veuillez|être|peut|peuvent|pouvez|pu|malheureusement|désolé|désolés|problème|tentative|nécessaire|requise?|sans|mais|partiellement)>|<manqu|bloqué|rembours|<merci de ",
+    maybe: "<(si|s'il)>.*|<en cas d.*",
+    around: '<(demande|moyen|mode|coordonnées|informations|détails?|bancaire|crédit)>',
+  },
+  es: {
+    thanks: '<gracias>(?!( \\p{L}+)? (por|de antemano))|<(muchas )?gracias por (tu|su|la|el|esta|este|vuestra|vuestro|realizar tu|realizar su) (\\p{L}+ )?(compra|pedido|pago|reserva|donación)>|<gracias por (comprar|reservar)>',
+    pay: '<pagos?>|<pag(ar|ue|ado|ada|ó)>|<tarjeta|transacci|<cargo|<cobr|<banco>|<bancari|transferencia|<débito', order: '<(pedido|compra|orden|reserva)>',
+    done: '<(confirmad|recibid|aprobad|aceptad|realizad|completad|autorizad|procesad|efectuad)[oa]>|<exitos|con éxito|<pagad[oa]>',
+    happen: 'confirm|<recib|aprob|<acept|<realiz|complet|éxito|exitos|autoriz|<proces|efectu|<pagad|<cobr|<cargad|tramit|finaliz', not: '<(no|nunca|ningún|ninguna|tampoco)>',
+    failed: '<fall(ó|id[oa]|ado)>|<error>|<inválid|<no válid|caducad|vencid[oa]>|<(sido|fue|está) (cancelad|anulad|revertid)|insuficiente|<incomplet|<impagad',
+    refused: '<(rechazad|denegad|declinad)[oa]>|<(vuelv[ae]|vuelvas?) a intentar|<int[eé]nt(a|e|alo|elo|arlo) (de nuevo|otra vez|nuevamente|más tarde)|<(us|prueb|prob|utili[cz]|intent)\\p{L}*~otra (tarjeta|forma)|<(ha ocurrido|se ha producido|se produjo|hubo|ocurrió) un error|<error al |<imposible (procesar|completar|realizar)',
+    waiting: '<pendiente|en proceso|<procesando|<esper(a|e|ando|amos)>|<un momento|en curso|<verific|autentic|<autori(ce|za|zar|zación)>|<confirm(a|e|ar) |<revis(ando|ión)>|<revis(a|e) |<no (cierre|cierres|actualice|recargue)|redirig|<pagar>|<pag(a|ue) |<realizar (el |tu |su )?(pedido|pago)|<finali(zar|za|ce)>|<complet(a|e|ar) (el|la|tu|su)|transferencia|<por (pagar|confirmar)|<debes?>|<falta|último paso|<retenid|<impagad',
+    doubt: '<(debe|debes|deberá|hay que|requiere|si|cuando|hasta|pronto|aún|todavía|en breve|por favor|puede|puedes|podido|pudo|lamentablemente|lo sentimos|problema|intento|sin|pero|solo|parcialmente)>|<\\p{L}+(ará|erá|irá)n?>|<necesit|bloquead|detenid|reembols',
+    maybe: '<(si|en caso)>.*',
+    around: '<(solicitud|método|datos|forma|detalles|crédito|débito|bancaria)>',
+  },
+  pt: {
+    thanks: '<obrigad[oa]>(?!( \\p{L}+)? (por|pela|pelo|desde))|<obrigad[oa] (por|pela|pelo) ((a|o|sua|seu|tua|teu|esta|este|fazer) )*(\\p{L}+ )?(compra|pedido|pagamento|reserva|encomenda|doação)>',
+    pay: 'pagamento|<pag(ar|o|a|ue|ou)>|<cartão|transação|<cobran|<cobrad|<débito|<banco>|<bancári|transferência|<boleto|<pix>', order: '<(pedido|compra|encomenda|reserva)>',
+    done: '<(confirmad|recebid|aprovad|aceit|realizad|concluíd|efetuad|autorizad|processad|finalizad)[oa]>|com sucesso|<pag[oa]>',
+    happen: 'confirm|<receb|aprov|<aceit|<realiz|conclu|efetu|efetiv|sucesso|autoriz|<process|<pag[oa]>|finaliz|<cobr|<debit|complet', not: '<(não|nao|nunca|nenhum|nenhuma)>',
+    failed: '<falh(a|ou|ado)>|<erro>|inválid|expirad|<(foi|está|sido) (cancelad|estornad)|insuficiente|<incomplet',
+    refused: '<(recusad|negad|rejeitad)[oa]>|<tent(e|ar|a) (novamente|de novo|mais tarde)|<(us|tent|utiliz|escolh)\\p{L}*~outr[oa] (cartão|forma)|<(ocorreu|houve) um erro|<erro (ao|no pagamento)|<impossível (processar|concluir)',
+    waiting: '<pendente|<processando|<processamento|<aguard|<esper(e|ando)>|<um momento|em andamento|em análise|<analis|<verific|autentic|<confirm(e|ar) |<não (feche|atualize|recarregue)|redirecion|<(pagar|pague)>|<(finaliz|conclu)(e|a|ar|ir)>|transferência|<boleto|<pix>|<falta|em aberto|última etapa|<retid',
+    doubt: '<(deve|deverá|devem|precisa|precisam|precisamos|requer|necessário|necessária|se|quando|até|em breve|logo|ainda|por favor|pode|podem|infelizmente|desculpe|lamentamos|problema|tentativa|sem|mas|parcialmente)>|<\\p{L}+(ará|erá|irá|arão)>|bloquead|reembols',
+    maybe: '^se>.*|, ?se>.*|<(caso|em caso)>.*',
+    around: '<(solicitação|método|dados|forma|detalhes|crédito|débito)>',
+  },
+  it: {
+    thanks: "<grazie>(?!( \\p{L}+)? (per|in anticipo|di)>)|<grazie( mille)? (per il|per la|per l'|per aver) ?((tuo|suo|vostro|tua|sua|vostra) )?(\\p{L}+ )?(ordine|acquisto|pagamento|prenotazione|donazione|ordinato|acquistato)>",
+    pay: 'pagament|<pag(are|ato|ata)>|<carta>|transazion|addebit|<banca>|<bancari|<bonifico', order: '<(ordine|acquisto|prenotazione)>',
+    done: '<(confermat|ricevut|accettat|approvat|completat|effettuat|riuscit|autorizzat|pagat|elaborat)[oa]>|con successo|<a buon fine',
+    happen: 'conferm|<ricev|accett|approv|complet|effettu|riuscit|successo|autorizz|<pagat|buon fine|<elabor|<process|addebit|<conclus', not: "<(non|nessun|nessuna|mai)>",
+    failed: '<fallit|<errore|scadut|<(stato|stata|è) (annullat|stornat)|insufficient[ei]|<incomplet|<non valid',
+    refused: "rifiutat|<negat[oa]>|<respint|<riprov|<(us|prov|utilizz|scegl)\\p{L}*~altr[oa] (carta|metodo)|<(si è verificato|c'è stato) un errore|<errore (durante|nel pagamento)|<impossibile (elaborare|completare|processare|autorizzare|effettuare)|pagamento (è )?(impossibile|non possibile)",
+    waiting: "in attesa|in sospeso|in corso|<elaborazione|<attend|<aspett|<un momento|<verific|autentic|<autorizza(re|zione)?>|<conferm(a|are|i) (il |la |l'|tuo |ordine|pagamento)|<non (chiudere|aggiornare|ricaricare)|reindirizz|<paga(re)? |<bonifico|<da (effettuare|pagare|confermare|completare|saldare)|in (esame|revisione)|<manca|ultimo passo|<(effettua|completa|concludi) ",
+    doubt: '<(sarà|saranno|verrà|verranno|deve|devi|dovrà|bisogna|serve|occorre|richiede|se|quando|fino|finché|appena|presto|ancora|a breve|per favore|può|puoi|purtroppo|spiacenti|problema|tentativo|senza|ma|parzialmente)>|bloccat|rimbors',
+    maybe: '<(se|in caso)>.*',
+    around: '<(richiesta|metodo|dati|dettagli|credito)>',
+  },
+  nl: {
+    thanks: '<(bedankt|dank (je|u)( wel)?|dankjewel|dankuwel|hartelijk dank)>(?!( \\p{L}+)? (voor|alvast))|<(bedankt|dank (je|u)( wel)?|dankjewel|dankuwel|hartelijk dank) voor (je|uw|de|jouw|deze) (\\p{L}+ )?(bestelling|aankoop|betaling|boeking|reservering|donatie)>',
+    pay: 'betaling|betaal|betalen|<kaart>|bankpas|betaalpas|creditcard|transactie|afschrijving|afgeschreven|<bank>|overboeking|<ideal>', order: 'bestelling|aankoop|<order>|boeking|reservering',
+    done: '<(bevestigd|ontvangen|geslaagd|gelukt|voltooid|geplaatst|geaccepteerd|goedgekeurd|succesvol|betaald|verwerkt|afgerond)>',
+    happen: 'bevestig|ontvang|slaagd|gelukt|<lukt|voltooi|geplaatst|geaccepteerd|goedgekeurd|succes|<betaald|verwerk|afgerond|afrond|afgeschreven|uitgevoerd', not: '<(niet|geen|nooit|niets)>|<on(betaald|bevestigd)',
+    failed: 'mislukt|<fout>|ongeldig|verlopen|<(is|werd|zijn) (geannuleerd|teruggedraaid)|onvoldoende|onvolledig',
+    refused: 'geweigerd|afgewezen|afgekeurd|<probeer (het )?(later |dan )?(opnieuw|nogmaals|nog)|opnieuw (te )?prober|<(gebruik|kies|probeer|met)>~(andere|nieuwe) (kaart|betaal)|<fout opgetreden|<er is iets mis|<er ging iets (mis|fout)|betaling (is )?niet mogelijk',
+    waiting: 'in behandeling|in afwachting|<wordt (nu |nog )?(verwerkt|gecontroleerd|behandeld)|even geduld|een moment|<wacht(en|t)?>|<controle|<verifi|<bevestig (de|je|uw)|niet (sluiten|vernieuwen)|<sluit (dit|deze)|doorgestuurd|nu betalen|bestelling plaatsen|overboeking|openstaand|<staat (nog )?open|<onderzoek|<te (betalen|voldoen)|<betaal |laatste stap|bijna klaar|<(voltooi|rond) (de|je|uw)|<onbetaald',
+    doubt: '<(wordt|worden|zal|zullen|moet|moeten|dient|als|zodra|wanneer|totdat|tot|binnenkort|nog|straks|alsjeblieft|alstublieft|graag|kan|kunt|kunnen|kon|helaas|sorry|probleem|poging|nodig|vereist|zonder|maar|deels|gedeeltelijk)>|geblokkeerd|gestopt|terugbeta',
+    maybe: '<(als|indien|mocht)>.*',
+    around: '<verzoek|gegevens|methode|wijze>',
+  },
+  ja: {
+    thanks: '(注文|購入|買い?上げ|買い?物|支払い?|予約)[^、。]{0,12}ありがとうございま|^(どうも|誠に)?ありがとうございま(す|した)$',
+    pay: '決済|支払|カード|入金|請求|引き?落とし|銀行|振り?込|代金|取引', order: '注文|購入|予約',
+    done: '完了|受け?付けました|受け?付けいたしました|承りました|確定(いた)?しました|成功|承認され(まし|て)|確認(でき|され|いたし)ました|済み',
+    happen: '(?!)', not: 'ません|ない|なかった|未|できず|不可',
+    failed: '失敗|エラー|無効|期限切れ|キャンセルされ|取り消され|不足|中止',
+    refused: '拒否|(完了|成功|確定|承認|処理|決済|支払い?|確認|入金)[^、。後利]{0,6}(ません|ない|なかった|できず)|未(完了|承認|確定|決済)|もう一度|再度お?(試し|やり直)|別の(カード|お?支払)[^、。]{0,6}(試し|利用ください|使用|選択)|カード[^、。]{0,3}(ご)?利用(いただけ|でき)ません',
+    waiting: '処理中|待ち|保留|確認中|審査|検討|認証|閉じないで|リダイレクト|移動します|注文を確定(?!しま|いたしま)|支払う|振り?込|未払|未入金|手続き中',
+    doubt: 'ください|必要|まで|次第|場合|まだ|後ほど|まもなく|予定|申し訳|残念|問題|停止|返金|依頼|すると|たら|れば|中です',
+    maybe: '^.*(場合|際は).*',
+    around: '方法|情報|申請|クレジット',
+  },
+  zh: {
+    thanks: '(感谢|感謝|谢谢|謝謝)[^，。]{0,6}(订购|訂購|购买|購買|下单|下單|付款|支付|订单|訂單|预订|預訂)|^(非常|多)?(感谢|感謝|谢谢|謝謝)(您|你|大家)?$',
+    pay: '支付|付款|银行|銀行|交易|扣款|刷卡|信用卡|的卡|[转轉][账帳]', order: '订单|訂單|下单|下單|购买|購買|预订|預訂',
+    done: '成功|完成|已(确认|確認|收到|付款|支付|接受|批准)',
+    happen: '成功|完成|确认|確認|通过|通過|收到|处理|處理|扣款|批准|接受', not: '不|未|没|沒|无|無',
+    failed: '失败|失敗|错误|錯誤|无效|無效|过期|過期|[已被]取消|不足|异常|異常|中止',
+    refused: '拒绝|拒絕|(未|没有?|沒有?|不|未能|无法|無法|不能)(成功|完成|通过|通過|支付|付款|处理|處理|扣款)|[重再][试試]|[换換用][^，。]{0,4}(其他|另一)[^，。]{0,3}(卡|支付|付款)',
+    waiting: '[处處]理中|待(支付|付款|处理|處理|确认|確認|审|審)|等待|[请請]稍|稍[候等]|[验驗][证證]|[请請]勿|跳[转轉]|提交(订单|訂單)|立即(支付|付款)|(^|[请請])[确確][认認](支付|付款|订单|訂單)|[转轉][账帳]|[审審](核|查)|未(支付|付款)',
+    doubt: '[请請需将將会會尚还還待]|稍[后後]|即[将將]|可能|抱歉|[遗遺]憾|[问問][题題]|[冻凍][结結]|退款|正?在',
+    maybe: '(如果|如有|若|如需|如遇).*',
+    around: '方式|信息|資訊|[请請]求|信用卡',
+  },
+  ko: {
+    thanks: '(주문|구매|결제|예약)[^,.]{0,14}감사(합|드립)니다|^(대단히 |정말 )?감사(합|드립)니다$',
+    pay: '결제|카드|은행|입금|이체|청구|승인|거래|대금', order: '주문|구매|예약',
+    done: '완료|성공|확인되었|접수되|접수했|접수하였|승인되었',
+    happen: '완료|성공|확인|접수|승인|처리', not: '않|못|없|미(완료|결제|납|승인)|<안 |불가',
+    failed: '실패|오류|만료|취소되|부족|유효하지|중단',
+    refused: '거절|거부|(완료|승인|처리|결제|확인|성공)[^,. ]{0,3} ?(되지|하지) ?(않|못)|(완료|승인|처리|결제)[^,. ]{0,2} ?(할|될) 수 없|미(완료|승인)|(완료|승인|처리|결제)[^,. ]{0,2} 안 |다시 시도|(다른|새) (카드|결제)[^,.]{0,10}(사용|이용|시도|선택)',
+    waiting: '대기|(처리|진행|확인) ?중|기다려|잠시만|인증|닫지 마|이동합니다|결제하기|주문하기|입금|보류|검토|심사|미납|미결제',
+    doubt: '주세요|하세요|필요|까지|아직|곧|예정|될 것|됩니다|하면|되면|죄송|유감|문제|차단|환불|요청|중입니다|하고 있',
+    maybe: '^.*(경우|으면|다면).*',
+    around: '방법|정보|수단|신용',
+  },
 };
-/** In the list, `<` and `>` are the ends of a word in any alphabet, and `~` is a little of the same sentence. */
-const either = (index: 0 | 1 | 2): RegExp => new RegExp(Object.values(WORDS).map(row => row[index]).join('|').replace(/\u0131/g, 'i').replace(/[<>~]/g, sign => sign === '<' ? '(?<!\\p{L})' : sign === '>' ? '(?!\\p{L})' : '[^.!?。\\n]{0,40}'), 'mu');
-const THANKS = either(0), REFUSED = either(1), WAITING = either(2);
+const ENDS: Record<string, string> = { '<': '(?<!\\p{L})', '>': '(?!\\p{L})', '~': '.{0,40}' };
+const compile = (words: string): RegExp => new RegExp(words.replace(/[<>~]/g, sign => ENDS[sign]!), 'u');
+const KNOWN = Object.values(LANGUAGES).map(words => ({ ...Object.fromEntries(Object.entries(words).map(([name, value]) => [name, compile(value)])) as Record<keyof Words, RegExp>,
+  undone: compile(`(${words.not})\\p{L}{0,6}( [\\p{L}']+){0,3} ?(${words.happen})`),
+  noun: compile(`${words.pay}|${words.order}`), confirmed: compile(`(${words.pay}|${words.order}).{0,40}(${words.done})|(${words.done}) .{0,20}(${words.pay}|${words.order})`) }));
 
-const plain = (text: string): string => text.normalize('NFKC').toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/i\u0307|\u0131/g, 'i'); // in Turkish capitals
+const plain = (text: string): string => text.normalize('NFKC').toLowerCase().replace(/[\u2018\u2019]/g, "'");
 /** A line without its numbers, so that a countdown or a cart that grew is still the same line. */
 export const lineKey = (line: string): string => { const words = plain(line).replace(/\p{Nd}+/gu, '').trim(); return /\p{L}/u.test(words) ? words : line; };
 
-/** What the lines say. A refusal counts before everything else, and "please wait" before thanks. */
-export function verdict(lines: string[]): 'refused' | 'waiting' | 'thanks' | null {
-  const text = plain(lines.join('\n'));
-  return REFUSED.test(text) ? 'refused' : WAITING.test(text) ? 'waiting' : THANKS.test(text) ? 'thanks' : null;
+type Verdict = 'refused' | 'waiting' | 'thanks';
+/** What one sentence says to someone who knows this language. */
+function judge(sentence: string, is: typeof KNOWN[number]): Verdict | 'unclear' | null {
+  if (sentence.endsWith('?')) return null; // "Payment complete?"
+  // Chinese, Japanese and Korean don't put spaces between all words, so there three letters count as one.
+  const words = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]/.test(sentence) ? Math.ceil(sentence.length / 3) : sentence.match(/[\p{L}']+/gu)?.length ?? 0;
+  const certain = sentence.replace(is.maybe, '');
+  if (is.refused.test(certain) || (words <= 2 || is.noun.test(certain)) && (is.failed.test(certain) || is.undone.test(certain))) return 'refused';
+  const pays = is.pay.test(sentence), not = is.not.test(sentence), doubt = not || [is.doubt, is.failed, is.refused].some(sign => sign.test(sentence));
+  if (is.waiting.test(sentence) || doubt && (pays || words === 1)) return 'waiting';
+  const thanks = is.thanks.test(sentence) && !not, confirmed = is.confirmed.test(sentence);
+  // It says something about the payment that isn't understood here.
+  if (pays && !thanks && !confirmed && (words > 3 || words > 1 && !is.around.test(sentence)) && !/\p{Nd}/u.test(sentence)) return 'unclear';
+  return thanks || confirmed && !doubt && !is.around.test(sentence) ? 'thanks' : null;
 }
 
+/** What the lines say. A refusal in one sentence counts before everything else, and "please wait" before thanks. */
+export function verdict(lines: string[]): Verdict | null {
+  const sentences = plain(lines.join('\n')).split(/\n|\u3002|[.!;](?=\s|$)|(?<=\?)/).map(sentence => sentence.trim()).filter(Boolean);
+  const said = new Set(sentences.flatMap(sentence => {
+    const each = KNOWN.map(is => judge(sentence, is));
+    // Two languages can share a word for the payment, and then only one of them understands the rest.
+    return each.map(kind => kind === 'unclear' ? each.includes('thanks') ? null : 'waiting' : kind);
+  }));
+  return (['refused', 'waiting', 'thanks'] as const).find(kind => said.has(kind)) ?? null;
+}
+/** Whether a line is about the payment for certain, and not only about what stands in the card fields. */
+export const isAnswer = (line: string): boolean => verdict([line]) === 'thanks' || KNOWN.some(is => is.refused.test(plain(line)));
+
 /**
- * The part of these lines that matters most, for the owner to read. Null when there is nothing, or when more of the
- * card number may stand in it than its last four digits.
+ * The part of these lines that matters most, for the owner to read. Null when there is nothing, or when more than four
+ * digits in a row of the card number stand in it.
  */
 export function forOwner(lines: string[], number: string, cvc: string): string | null {
-  const text = lines.join('\n').normalize('NFKC'), digits = text.replace(/\D/g, '');
+  // NFKC makes wide digits plain. Arabic and Persian ones stay as they are, so they come after it.
+  const readable = (text: string): string => text.normalize('NFKC').replace(/[\u0660-\u0669\u06f0-\u06f9]/g, digit => String(digit.charCodeAt(0) & 15));
+  const digits = readable(lines.join('\n')).replace(/\D/g, '');
   for (let at = 0; at + 5 <= number.length; at++) if (digits.includes(number.slice(at, at + 5))) return null;
   const from = Math.max(0, lines.findIndex(line => verdict([line]) !== null) - 1);
-  return lines.slice(from).join('\n').normalize('NFKC').replace(new RegExp(`(?<!\\d)${cvc}(?!\\d)`, 'g'), '•'.repeat(cvc.length)).slice(0, 600).trim() || null;
+  return readable(lines.slice(from).join('\n')).replace(new RegExp(`(?<!\\d)${cvc}(?!\\d)`, 'g'), '•'.repeat(cvc.length)).slice(0, 600).trim() || null;
 }

@@ -170,9 +170,9 @@ export function amountsIn(shown: string, form: CurrencyForm): Amount[] {
       continue;
     }
     if (!signed && !divided) continue;
-    // Raised cents: $19 99 can be 19.99, and so can $19. with the 99 on the next line. In "$20, 12 items" the 12 is something else.
+    // Raised cents: $19 99 can be 19.99, and so can $19. with the 99 on the next line.
     const bare = bareOf(written), after = stop - written.length + bare.length;
-    const raised = signed && form.decimals === 2 && whole.test(bare) ? /^(?:\s|\s?[.,]\n|\s[.,]|\s?[.,][^\S\n](?=\d\d[^\S\n]*(?:\n|$)))(\d\d)(?!\d|[.,]\d)/.exec(text.slice(after, after + 12))?.[1] : undefined;
+    const raised = signed && form.decimals === 2 && whole.test(bare) ? /^(?:\s|[.,]\s|\s[.,]\s?)(\d\d)(?!\d|[.,]\d)/.exec(text.slice(after, after + 7))?.[1] : undefined;
     // The same with the currency behind it: 99, and on the next line 19 €.
     const last = numbers[index - 1], ahead = last ? bareOf(last.written) : '', split = !before && behind && form.decimals === 2 && /^\d\d$/.test(bare) && whole.test(ahead) && /^\s?[.,]\s$/.test(text.slice(last!.end - last!.written.length + ahead.length, start)) ? Number(ahead.replace(/\D/g, '') + bare) : undefined;
     found.push({ readings: [...new Set([...readings(written, form.decimals), ...(raised ? [Number(bare.replace(/\D/g, '') + raised)] : []), ...(cents !== undefined ? [cents] : []), ...(split !== undefined ? [split] : [])])], currency: has('own') && !other ? 'own' : other ? 'other' : has('own_sign') ? 'own' : 'unclear', signed,

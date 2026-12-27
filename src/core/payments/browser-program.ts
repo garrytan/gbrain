@@ -12,7 +12,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ANSWER } from './answer.ts';
 import { amountsIn, brandWords, canonicalSnapshot, cardFlaw, codeLength, findTotal, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard, type Total, type TotalNote } from './shared.ts';
-import { forOwner, lineKey, verdict } from './shop-says.ts';
+import { forOwner, isAnswer, lineKey, verdict } from './shop-says.ts';
 
 interface Locator { click(o?: object): Promise<unknown> }
 interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>>; locator(selector: string): Locator }
@@ -260,8 +260,8 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   const numbers = all.filter(({ read }) => (read.fields.number ?? 0) > 1 || read.fields.number && (dated || !buttons.choice)).sort((a, b) => b.read.fields.number! - a.read.fields.number!);
   const number = numbers.find(({ read }) => read.fields.exp || read.fields.month) ?? numbers[0] ?? (begun ? all.find(({ read }) => read.fields.exp || read.fields.month || read.fields.year || read.fields.cvc) : undefined), fields: Partial<Record<Field, Place>> = {};
   if (number) for (const field of ['number', 'type', 'exp', 'month', 'year', 'cvc', 'name', 'first', 'last', 'zip'] as Field[]) {
-    // The parts of one form lie in frames of the same kind.
-    const near = ({ read }: { read: Read }): number => read.origin !== number.read.origin ? 0 : read.bare === number.read.bare ? 2 : 1;
+    // The parts of one form lie in frames of the same kind, unless only a label says what the field is.
+    const near = ({ read }: { read: Read }): number => read.origin !== number.read.origin ? 0 : read.bare === number.read.bare && read.fields[field]! > 1 ? 2 : 1;
     const holder = number.read.fields[field] ? number : field === 'number' ? undefined
       : all.filter(({ read }) => read.fields[field]).sort((a, b) => near(b) - near(a) || b.read.fields[field]! - a.read.fields[field]!)[0];
     if (holder) fields[field] = { frame: holder.frame, origin: holder.read.origin };
@@ -478,7 +478,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   };
   /** The shop's own words, once the fields are empty. */
   const says = async (): Promise<{ shop_says?: string }> => {
-    const now = await read(), text = now?.origin === snapshot.shop ? forOwner(newLines(now, run).filter(line => !complaints.has(lineKey(line)) || verdict([line]) === 'thanks'), number, cvc) : null;
+    const now = await read(), text = now?.origin === snapshot.shop ? forOwner(newLines(now, run).filter(line => !complaints.has(lineKey(line)) || isAnswer(line)), number, cvc) : null;
     return text ? { shop_says: text } : {};
   };
   const stop = async (code: string): Promise<Record<string, unknown>> => {
