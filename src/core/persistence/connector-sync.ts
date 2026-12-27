@@ -51,7 +51,7 @@ import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/conce
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { readJournalLimits } from './limits.ts';
-import { withCoordinatedWrite } from './context.ts';
+import { withCoordinatedWrite, withTrustKeep } from './context.ts';
 import { maintenanceAttribution, suppliedTrustMarkerView } from './attribution.ts';
 import { readConnectorV2Cutoff } from './connector-checkpoint-migration.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
@@ -59,7 +59,7 @@ import { intentCarriesPurgedContent } from './purged-intent.ts';
 import { PERSISTENCE_IPC_MAX_BYTES } from './ipc.ts';
 import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.ts';
 import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
-import type { GoogleSourceConfig } from '../google/types.ts';
+import type { GoogleSourceConfig } from '../google/types.ts'; import { carryOwnText } from '../google/own-text.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
 import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
@@ -1383,7 +1383,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await tx.softDeletePage(row.slug, { sourceId: row.source_id });
+        await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, { sourceId: row.source_id }));
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };
@@ -1419,15 +1419,15 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const storedFence = snapshot && !hasFence(parsed.compiled_truth) && (hasFence(snapshot.page.compiled_truth) || hasFence(snapshot.page.timeline));
   const hold = storedFence ? conceptPreservationHold(snapshot!.page) : null;
   if (hold) throw connectorFenceRefusal(row.source_id, row.slug, hold);
-  const fenced = storedFence && hasFence(snapshot!.page.compiled_truth)
-    ? preserveCanonicalFences(snapshot!.page, parsed.compiled_truth) : parsed.compiled_truth;
-  const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, (carried.materialized || storedTimeline || fenced !== parsed.compiled_truth) && snapshot
-    ? serializePageToMarkdown({ ...snapshot.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : snapshot.page.type }, parsed.tags)
+  const provided = storedFence && hasFence(snapshot!.page.compiled_truth) ? preserveCanonicalFences(snapshot!.page, parsed.compiled_truth) : parsed.compiled_truth;
+  const fenced = p.connector === 'google' ? await carryOwnText(engine, row.source_id, row.slug, snapshot?.page, parsed, provided) : provided;
+  const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, fenced !== provided || (carried.materialized || storedTimeline || fenced !== parsed.compiled_truth) && snapshot
+    ? serializePageToMarkdown({ ...snapshot?.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit || !snapshot ? parsed.type : snapshot.page.type } as Page, parsed.tags)
     : rendered, p.sourcePath);
   let prepared: PreparedContentImport | undefined;
   const tier = 'external_untrusted';
   const result = await importFromContent(engine, row.slug, content, { sourceId: row.source_id, sourcePath: p.sourcePath,
-    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: `${CONNECTOR_AUTHOR_PREFIX}${p.connector}`,
+    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: fenced === provided ? `${CONNECTOR_AUTHOR_PREFIX}${p.connector}` : null,
     // #5575 A3: connector free text (mail bodies, invite descriptions, issue text) is external and gated.
     writeGate: { tier, origin: { channel: `connector:${p.connector}`, connector: String(p.connector), source_uri: p.sourcePath }, requestId: row.id },
     prepareFrontmatter: page => {

@@ -20,6 +20,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { maintenanceTransaction } from './attribution.ts';
+import { withTrustKeep } from './context.ts';
 
 export const SYNC_DELETE_TOMBSTONE_OP = 'sync-delete-tombstone';
 
@@ -31,14 +32,13 @@ export async function recordKeptDeletions(tx: Pick<BrainEngine, 'executeRaw'>, s
   if (keeping.getStore() && slugs.length) await recordSyncDeleteTombstone(tx, { source_id: sourceId, slug: slugs }, { unexplainedClaim: true });
 }
 /**
- * For a connector (GitHub, Google, API), whose classic sync removes a page for good when its item is gone upstream:
- * inside `keepingDeletions(true, …)`, soft-deletes and records the pages instead and returns true; false otherwise, and
- * the caller deletes.
+ * Hides the pages of an unmanaged connector (GitHub, Google, API) whose items are gone upstream; managed ones go through
+ * ManagedConnectorSync. What the owner added on the brain stays with the hidden page: an item that comes back has it
+ * again, and otherwise the purge keeps it in its copy (kept-pages.ts), as for every deleted page. Hiding writes no text, so
+ * the page still says who wrote it.
  */
-export async function keepDeletedPages(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<boolean> {
-  if (!keeping.getStore()) return false;
-  await maintenanceTransaction(engine, async tx => recordKeptDeletions(tx, sourceId, await tx.softDeletePages(slugs, { sourceId })));
-  return true;
+export async function hideGonePages(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<void> {
+  await maintenanceTransaction(engine, async tx => recordKeptDeletions(tx, sourceId, await withTrustKeep(tx, ['pages'], () => tx.softDeletePages(slugs, { sourceId }))));
 }
 
 /**

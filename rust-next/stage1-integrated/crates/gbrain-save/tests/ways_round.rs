@@ -395,3 +395,348 @@ fn a_last_cell_that_ends_with_a_bar_is_struck_out_as_a_whole() {
         "{read}"
     );
 }
+
+/// Bob does the same to a page with a hidden row and to one without, hears the same, and finds his fact.
+fn same_for_both(b: &Test, pages: [&str; 2], ask: &dyn Fn(&str) -> (&'static str, Value)) {
+    let bob = member("bob", "team");
+    let [one, two] = pages.map(|slug| {
+        let (what, params) = ask(slug);
+        let said = match b.ask(&bob, what, params) {
+            Ok(v) => format!("saved {}", v["id"].is_string()),
+            Err(e) => format!("{e:?}").replace(slug, "PAGE"),
+        };
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        (said, read["content"].as_str().unwrap().to_owned())
+    });
+    assert_eq!(one, two);
+    assert!(one.0 == "saved true", "{one:?}");
+}
+
+#[test]
+fn a_nul_in_what_somebody_writes_makes_no_marker() {
+    let b = Test::new("nul-marker");
+    let mark = "<!--- gbrain\0:facts:end -->";
+    b.write("team", "p", &table(&format!("{OPEN}{HIDDEN}")));
+    b.write("team", "t", &table(OPEN));
+    same_for_both(&b, ["p", "t"], &|slug| {
+        (
+            "remember",
+            json!({ "fact": "x", "provenance": mark, "entity": slug, "source_id": "team", "request_id": slug }),
+        )
+    });
+    let bob = member("bob", "team");
+    for slug in ["p", "t"] {
+        let say = json!({ "fact": "likes tea", "provenance": "chat", "entity": slug, "source_id": "team", "request_id": format!("{slug} 2") });
+        let id = b.ok(&bob, "remember", say)["id"].clone();
+        b.ok(
+            &bob,
+            "forget",
+            json!({ "fact_id": id, "reason": mark, "request_id": format!("{slug} 3") }),
+        );
+        let say = json!({ "fact": "still works", "provenance": "chat", "entity": slug, "source_id": "team", "request_id": format!("{slug} 4") });
+        assert!(b.ok(&bob, "remember", say)["id"].is_string());
+    }
+    assert!(b.text("team", "p").unwrap().contains(HIDDEN));
+}
+
+#[test]
+fn a_row_goes_below_one_that_has_the_marker_in_its_line() {
+    let b = Test::new("glued");
+    let glued =
+        |rows: &str| table(rows).replace("|\n<!--- gbrain:facts:end", "|<!--- gbrain:facts:end");
+    b.write("team", "p", &glued(&format!("{OPEN}{HIDDEN}")));
+    b.write("team", "t", &table(OPEN));
+    b.write("team", "o", &glued(OPEN));
+    for other in ["t", "o"] {
+        same_for_both(&b, ["p", other], &|slug| {
+            (
+                "remember",
+                json!({ "fact": format!("note {other}"), "provenance": "chat", "entity": slug, "source_id": "team", "request_id": format!("{slug} {other}") }),
+            )
+        });
+        if other == "t" {
+            b.ok(&member("bob", "team"), "remember", json!({ "fact": "note t", "provenance": "chat", "entity": "o", "source_id": "team", "request_id": "o first" }));
+        }
+    }
+    assert!(b.text("team", "p").unwrap().contains(HIDDEN));
+}
+
+#[test]
+fn an_example_of_a_table_and_what_is_below_it_stay_beside_a_hidden_one() {
+    let b = Test::new("example");
+    let above = "```\n<!--- gbrain:facts:begin -->\n| example |\n<!--- gbrain:facts:end -->\n```\nimportant prose\n";
+    b.write("team", "p", &format!("{above}{}", table(HIDDEN)));
+    b.write("team", "t", above);
+    let bob = member("bob", "team");
+    let read = |slug: &str| {
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        read["content"].as_str().unwrap().trim_end().to_owned()
+    };
+    assert_eq!(read("p"), read("t"));
+    assert!(read("p").contains("| example |") && read("p").contains("important prose"));
+    for slug in ["p", "t"] {
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        b.ok(&bob, "put_page", json!({ "slug": slug, "source_id": "team", "content": "---\ntitle: P\n---\nnew\n", "expected_revision": read["revision"], "request_id": slug }));
+    }
+    assert_eq!(read("p"), read("t"));
+    assert!(b.text("team", "p").unwrap().contains(HIDDEN));
+}
+
+#[test]
+fn what_is_no_page_is_refused_beside_a_hidden_row_too_and_what_he_was_given_never() {
+    let b = Test::new("given");
+    let bob = member("bob", "team");
+    b.write("team", "p", &format!("{}---\n", table(HIDDEN)));
+    b.write("team", "t", "---\n");
+    let [one, two] = ["p", "t"].map(|slug| {
+        let asked = over(&b, slug, "---\nvisibility: world\n", slug);
+        format!("{:?}", b.ask(&bob, "put_page", asked).unwrap_err())
+    });
+    assert_eq!(one, two);
+    b.write(
+        "team",
+        "q",
+        &format!("\u{feff}{}\"\n## Facts\n", table(HIDDEN)),
+    );
+    let read = b.ok(
+        &bob,
+        "get_page",
+        json!({ "slug": "q", "include_content": true }),
+    );
+    b.ok(
+        &bob,
+        "put_page",
+        over(&b, "q", read["content"].as_str().unwrap(), "same"),
+    );
+    assert!(b.text("team", "q").unwrap().contains(HIDDEN));
+}
+
+#[test]
+fn a_backtick_makes_no_code_of_a_marker_in_the_line_of_a_row() {
+    let b = Test::new("tick");
+    let bob = member("bob", "team");
+    let tea = "| 1 | likes tea | fact | 1.0 | world | medium |  |  | chat |  |\n";
+    let rome = "| 3 | lives in Rome | fact | 1.0 | world | medium |  |  | chat |  |";
+    let ill = "| 4 | uses `emacs | fact | 1.0 | private | medium |  |  | chat |  |";
+    let glued = |rows: &str| table(rows).trim_end().to_owned() + "\n\nend\n";
+    b.write("team", "p", &glued(&format!("{tea}{HIDDEN}{rome}")));
+    b.write("team", "t", &glued(&format!("{tea}{rome}")));
+    b.write("team", "q", &glued(&format!("{tea}{ill}")));
+    b.write("team", "u", &glued(tea));
+    for slug in ["p", "t", "q", "u"] {
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        let new = read["content"]
+            .as_str()
+            .unwrap()
+            .replace("end -->", "end --> `note");
+        b.ok(&bob, "put_page", over(&b, slug, &new, slug));
+    }
+    for slug in ["p", "t"] {
+        let same = json!({ "fact": "lives in Rome", "provenance": "chat", "entity": slug, "source_id": "team", "request_id": format!("{slug} 2") });
+        let id = b.ok(&bob, "remember", same)["id"].clone();
+        b.ok(
+            &bob,
+            "forget",
+            json!({ "fact_id": id, "reason": "`", "request_id": format!("{slug} 3") }),
+        );
+    }
+    for slug in ["p", "t", "q", "u"] {
+        let same = json!({ "fact": "likes tea", "provenance": "chat", "entity": slug, "source_id": "team", "request_id": format!("{slug} 4") });
+        let said = b.ok(&bob, "remember", same);
+        assert!(
+            said["status"] == "duplicate" && said["id"].is_string(),
+            "{slug}: {said}"
+        );
+    }
+    assert!(
+        b.text("team", "p").unwrap().contains(HIDDEN) && b.text("team", "q").unwrap().contains(ill)
+    );
+}
+
+#[test]
+fn a_nul_in_a_text_is_refused_the_same_beside_a_hidden_row() {
+    let b = Test::new("nul-text");
+    b.write("team", "p", &table(HIDDEN));
+    b.write("team", "t", "");
+    let [one, two] = ["p", "t"].map(|slug| {
+        let asked = over(&b, slug, "---\n{title: X}\n---\n\0", slug);
+        format!(
+            "{:?}",
+            b.ask(&member("bob", "team"), "put_page", asked)
+                .unwrap_err()
+        )
+    });
+    assert_eq!(one, two);
+}
+
+/// The store takes a byte order mark for a space, and Rust doesn't.
+#[test]
+fn a_fact_that_the_store_would_read_as_none_or_as_struck_out_is_refused() {
+    let b = Test::new("blank");
+    let bob = member("bob", "team");
+    for (n, fact) in ["\u{feff}", "~~likes tea~~\u{feff}", "<br>"]
+        .into_iter()
+        .enumerate()
+    {
+        let say = json!({ "fact": fact, "provenance": "chat", "source_id": "team", "request_id": format!("r{n}") });
+        assert_eq!(
+            b.ask(&bob, "remember", say).unwrap_err().code,
+            "invalid_params"
+        );
+    }
+    let say = json!({ "fact": "\u{85}likes tea", "provenance": "chat", "source_id": "team", "request_id": "r" });
+    let id = b.ok(&bob, "remember", say)["id"].clone();
+    b.ok(
+        &bob,
+        "forget",
+        json!({ "fact_id": id, "request_id": "gone" }),
+    );
+}
+
+#[test]
+fn a_page_sent_back_as_it_was_given_stays_the_same_file() {
+    let b = Test::new("same");
+    let bob = member("bob", "team");
+    let head = "---\ntitle: P\n---\n";
+    let glued = table(&format!("{OPEN}{HIDDEN}"))
+        .replace("|\n<!--- gbrain:facts:end", "|<!--- gbrain:facts:end");
+    for (slug, file) in [
+        ("p", format!("{head}{glued}")),
+        ("t", format!("{head}{}", table(OPEN))),
+        ("q", format!("{head}intro{}", table(HIDDEN))),
+        ("u", format!("{head}intro\n")),
+    ] {
+        b.write("team", slug, &file);
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        let said = b.ok(
+            &bob,
+            "put_page",
+            over(&b, slug, read["content"].as_str().unwrap(), slug),
+        );
+        assert_eq!(
+            (&said["noop"], &said["revision"]),
+            (&json!(true), &read["revision"]),
+            "{slug}"
+        );
+        assert_eq!(b.text("team", slug).unwrap(), file);
+    }
+}
+
+#[test]
+fn a_heading_of_his_own_is_not_taken_for_that_of_a_hidden_table() {
+    let b = Test::new("heading");
+    let bob = member("bob", "team");
+    let whole = table(HIDDEN);
+    let broken = whole.replace("<!--- gbrain:facts:end -->\n", "");
+    for (slug, file) in [
+        ("p", format!("intro\n\n{broken}")),
+        ("q", format!("intro\n\n{whole}")),
+        ("t", "intro\n\n".into()),
+    ] {
+        b.write("team", slug, &file);
+        b.ok(
+            &bob,
+            "put_page",
+            over(&b, slug, "hello\n\n## Facts\n", slug),
+        );
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        let read = read["content"].as_str().unwrap();
+        assert!(
+            read.trim_end().ends_with("hello\n\n## Facts"),
+            "{slug}: {read:?}"
+        );
+        assert_eq!(b.text("team", slug).unwrap().contains(HIDDEN), slug != "t");
+    }
+}
+
+/// Whatever Bob sends, he sees the same on both pages afterwards, and both say the same about it.
+#[test]
+fn a_text_without_its_last_line_break_or_with_other_ones_is_saved_the_same() {
+    let b = Test::new("breaks");
+    let bob = member("bob", "team");
+    let head = "---\ntitle: P\n---\n";
+    let hidden = format!("## Facts\n\n{}", table(HIDDEN));
+    let glued = table(&format!("{OPEN}{HIDDEN}"))
+        .replace("|\n<!--- gbrain:facts:end", "|<!--- gbrain:facts:end");
+    let marked = "---\ntitle: P\ntrust_tier: agent_written\n---\n";
+    let cases = [
+        (
+            format!("{marked}{glued}"),
+            format!("{marked}{}", table(OPEN)),
+            format!("{head}{}", table(OPEN)),
+        ),
+        (
+            format!("{head}intro\n{hidden}"),
+            format!("{head}intro\n"),
+            format!("{head}intro"),
+        ),
+        (
+            format!("{head}intro\n{hidden}"),
+            format!("{head}intro\n"),
+            format!("{head}new"),
+        ),
+        (
+            format!("{head}{hidden}"),
+            head.into(),
+            "---\ntitle: P\n---".into(),
+        ),
+        (
+            format!("intro\n{}", hidden.replace('\n', "\r\n")),
+            "intro\n".into(),
+            "new\n".into(),
+        ),
+        (
+            format!("---\n{{title: P}}\n---\nintro\n{hidden}"),
+            "---\n{title: P}\n---\nintro\n".into(),
+            "---\n{title: P}\n---\nintro".into(),
+        ),
+    ];
+    for (n, (hers, his, new)) in cases.into_iter().enumerate() {
+        let [one, two] = [("p", hers), ("t", his)].map(|(name, file)| {
+            let slug = format!("{name}{n}");
+            b.write("team", &slug, &file);
+            let said = b.ok(&bob, "put_page", over(&b, &slug, &new, &slug));
+            let read = b.ok(
+                &bob,
+                "get_page",
+                json!({ "slug": slug, "include_content": true }),
+            );
+            assert_eq!(said["revision"], read["revision"]);
+            (
+                said["noop"].clone(),
+                read["revision"].clone(),
+                read["content"].clone(),
+            )
+        });
+        assert_eq!(one, two, "{n}");
+        assert!(
+            b.text("team", &format!("p{n}"))
+                .unwrap()
+                .contains(HIDDEN.trim_end())
+        );
+    }
+}

@@ -97,11 +97,17 @@ export interface FenceOverlayRow { row_num: number; page_tier: string | null; ro
  */
 export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId: string; slug: string }, incoming: readonly FenceOverlayIncomingRow[], opts: { hideHeld: boolean }): Promise<FenceOverlayRow[]> {
   if (!incoming.length) return [];
+  // #14549: one read of the page's facts that are not world, then two hashed lookups per incoming row. A correlated EXISTS
+  // read every fact of the page again for each incoming row.
+  const narrowerFacts = trustedSql(opts.hideHeld
+    ? `, n AS MATERIALIZED (SELECT hn.row_num, hn.fact FROM facts hn, v WHERE hn.source_id = v.source_id AND hn.source_markdown_slug = v.slug
+      AND hn.expired_at IS NULL AND hn.visibility <> 'world')`
+    : '');
   const narrowerCand = trustedSql(opts.hideHeld
-    ? "EXISTS (SELECT 1 FROM facts hn WHERE hn.source_id = v.source_id AND hn.source_markdown_slug = v.slug AND hn.expired_at IS NULL AND hn.visibility <> 'world' AND (hn.row_num = i.row_num OR hn.fact = i.claim))"
+    ? '(i.row_num IN (SELECT n.row_num FROM n WHERE n.row_num IS NOT NULL) OR i.claim IN (SELECT n.fact FROM n)) IS TRUE'
     : 'false');
   const flagged = trustedSql(activationSuppressedSql('facts', 'f'));
-  const { text, params } = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)
+  const { text, params } = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)${narrowerFacts}
   SELECT i.row_num,
     (SELECT p.trust_tier FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug LIMIT 1) AS page_tier,
     (SELECT f.trust_tier FROM facts f WHERE f.source_id = v.source_id AND f.source_markdown_slug = v.slug AND f.row_num = i.row_num

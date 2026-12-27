@@ -1,0 +1,117 @@
+/**
+ * Text somebody wrote on a Google page. The page's mail, event or contact is rendered again whenever it changes, and that
+ * render never has this text, so every write moves it into one section at the end and carries the section along.
+ *
+ * What somebody wrote is what the page holds and the text the connector last wrote does not. The page's origin says whether
+ * that text is still there as written; otherwise the newest saved version with a connector origin has it. A page from
+ * before origins were recorded is compared with its oldest version of the same messages and with the new render. Without
+ * any version to compare with, all the new render lacks is kept, unless a message is gone: its text must not come back as a
+ * note, and the version saved before this write still has what somebody wrote.
+ */
+import type { BrainEngine } from '../engine.ts';
+import { stripFactsFence } from '../facts-fence.ts';
+import type { ParsedMarkdown } from '../markdown.ts';
+import { materializeSegmentedBody } from '../page-body/ingest.ts';
+import { bodyUnread } from '../page-body/page-shape.ts';
+import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
+import { stableJson } from '../persistence/digest.ts';
+import { stripTakesFence } from '../takes-fence.ts';
+import type { Page } from '../types.ts';
+import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
+import { connectorOriginSql, connectorTextSql, LABELS, pagesLeftFor } from '../connectors/owner-labels.ts';
+
+const HEADING = '## Notes added to this page';
+/** Provider text can't hold these as they are: `neutralizeOutsideText` changes gbrain's marks. */
+const BEGIN = '<!--- gbrain:own-text:begin -->';
+const END = '<!--- gbrain:own-text:end -->';
+const SECTION_RE = new RegExp(`(?:^${HEADING}[ \\t]*\\n\\s*)?^${BEGIN}[ \\t]*$\\n?([\\s\\S]*)^${END}[ \\t]*$`, 'm');
+
+type Rendered = Pick<ParsedMarkdown, 'compiled_truth' | 'title' | 'frontmatter'>;
+
+/** Header fields gbrain or a page write sets by itself; the page's labels are carried by `withStoredLabels`. */
+const SYSTEM_KEYS = new Set<string>([...HASH_EPHEMERAL_FRONTMATTER_KEYS, ...LABELS, 'title', 'type', 'tags', 'slug', 'trust_tier', 'source_kind', 'ingested_via', 'source_uri',
+  'gmail_attachment_receipts', 'speaker_owner', 'thread_incomplete', 'noise', 'ingest_tier', 'facts_backstop', 'extract_atoms', 'conversation_parseable']);
+
+/** The provider's part of a page's text, without gbrain's own fences, and what the section holds. */
+function split(body: string): { provider: string; section: string } {
+  return { provider: stripTakesFence(stripFactsFence(body.replace(SECTION_RE, ''))).replace(/^## (?:Facts|Takes)[ \t]*$/gm, ''), section: SECTION_RE.exec(body)?.[1]?.trim() ?? '' };
+}
+
+/** A page's text without the section, for a reader that wants only the provider's. */
+export const withoutOwnText = (body: string): string => body.replace(SECTION_RE, '').trimEnd();
+
+/** The parts of `text` whose lines are in none of `known`; a line that is there twice counts twice. */
+function added(text: string, known: string[]): string[] {
+  const left = new Map<string, number>();
+  for (const one of known) {
+    const seen = new Map<string, number>();
+    for (const line of one.split('\n').map(l => l.trim())) seen.set(line, (seen.get(line) ?? 0) + 1);
+    for (const [line, n] of seen) left.set(line, Math.max(n, left.get(line) ?? 0));
+  }
+  const parts: string[][] = [[]];
+  for (const line of text.split('\n')) {
+    const n = left.get(line.trim()) ?? 0;
+    if (line.trim() && n > 0) { left.set(line.trim(), n - 1); parts.push([]); } else parts.at(-1)!.push(line);
+  }
+  return parts.map(part => part.join('\n').replace(/^\s*\n|\s+$/g, '')).filter(Boolean);
+}
+
+/** The title and header fields that none of `known` has, as lines of text. */
+function addedFields(page: Rendered, known: Rendered[]): string {
+  const value = (v: unknown) => typeof v === 'string' ? v : stableJson(v);
+  const fields = Object.entries(page.frontmatter ?? {}).filter(([key, v]) => !SYSTEM_KEYS.has(key) && v != null
+    && known.every(k => k.frontmatter[key] == null || value(k.frontmatter[key]) !== value(v)));
+  return [...(page.title && known.every(k => k.title !== page.title) ? [`title: ${page.title}`] : []), ...fields.map(([key, v]) => `${key}: ${value(v)}`)].join('\n');
+}
+
+/** The text the connector last wrote. 'page': the stored page is it. `sure`: an origin says so. Null: no version tells. */
+async function lastRender(engine: BrainEngine, page: Page): Promise<{ sure: boolean; text: Rendered } | 'page' | null> {
+  const sameMessages = ['message_ids', 'message_id', 'message_count'].map(key => `v.frontmatter->'${key}' IS NOT DISTINCT FROM p.frontmatter->'${key}'`).join(' AND ');
+  const [row] = await engine.executeRaw<{ rendered: boolean; no_origin: boolean; id: number | null; sure: boolean; compiled_truth: string | null; title: string | null; frontmatter: unknown; segmented: boolean; body_generation: number | string | null }>(
+    `SELECT ${connectorTextSql('p')} OR ${connectorOriginSql('p')} AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM page_versions WHERE page_id = p.id ORDER BY id DESC LIMIT 1) h
+          WHERE h.compiled_truth = p.compiled_truth AND NOT ${connectorOriginSql('h')}) AS rendered,
+        p.write_origin IS NULL AND p.version_history_gap_at IS NULL AS no_origin, v.id, ${connectorOriginSql('v')} AS sure, v.compiled_truth, v.title, v.frontmatter, v.body_storage = 'segmented' AS segmented, v.body_generation
+      FROM pages p LEFT JOIN page_versions v ON v.page_id = p.id AND (${connectorOriginSql('v')} OR p.version_history_gap_at IS NULL AND ${sameMessages})
+      WHERE p.id = $1 ORDER BY ${connectorOriginSql('v')} DESC, CASE WHEN ${connectorOriginSql('v')} THEN -v.id ELSE v.id END LIMIT 1`, [page.id]);
+  if (!row || row.rendered) return 'page';
+  // No writer was recorded and no other text was ever saved for these messages: nobody has written on the page.
+  if (row.id === null) return row.no_origin ? 'page' : null;
+  const compiled = row.segmented ? (await materializeSegmentedBody(engine, Number(page.id), page.source_id, { generation: Number(row.body_generation) })).compiled_truth : row.compiled_truth;
+  return { sure: row.sure, text: { compiled_truth: compiled ?? '', title: row.title ?? '', frontmatter: ((typeof row.frontmatter === 'string' ? JSON.parse(row.frontmatter) : row.frontmatter) ?? {}) as Record<string, unknown> } };
+}
+
+const messageIds = (frontmatter: Record<string, unknown> | undefined) => [frontmatter?.message_ids].flat().filter(id => typeof id === 'string');
+
+/** What somebody wrote on a stored page that `render` replaces. */
+async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered): Promise<string[]> {
+  const { provider, section } = split(bodyUnread(page) ? (await materializeSegmentedBody(engine, Number(page.id), page.source_id)).compiled_truth : page.compiled_truth ?? '');
+  const last = await lastRender(engine, page);
+  const found: string[] = [];
+  if (last !== 'page' && (last || messageIds(page.frontmatter).every(id => messageIds(render.frontmatter).includes(id)))) {
+    const known = [...(last ? [last.text] : []), ...(last?.sure ? [] : [render])];
+    found.push(...added(provider, known.map(k => split(k.compiled_truth).provider)), addedFields(page as Rendered, last?.sure ? [last.text, render] : known));
+  }
+  return [section, ...found].filter(Boolean);
+}
+
+/**
+ * `body`, the text `render` is about to give the page at `slug`, with what somebody wrote on the page stored there. An item
+ * that gets a new address, as an event does with its day or title and a contact with its name, takes the text along from
+ * the page it leaves, which is deleted next. An item that comes back takes it from its hidden page.
+ */
+export async function carryOwnText(engine: BrainEngine, sourceId: string, slug: string, stored: Page | null | undefined, render: Rendered, body: string): Promise<string> {
+  const pages = stored && !stored.deleted_at ? [stored] : [];
+  if (!pages.length) for (const left of await pagesLeftFor(engine, sourceId, render.frontmatter, slug)) {
+    const page = await engine.getPage(left, { sourceId, includeDeleted: true });
+    if (page) pages.push(page);
+  }
+  const own: string[] = [];
+  for (const page of pages) own.push(...await ownTextOf(engine, page, render));
+  const text = [...new Set(own)].join('\n\n').split('\n').filter(line => ![BEGIN, END].includes(line.trim())).join('\n').trim();
+  return text ? `${body.trimEnd()}\n\n${HEADING}\n\n${BEGIN}\n${text}\n${END}` : body;
+}
+
+/** Records that a write the managed gate doesn't stamp was the connector's. */
+export async function markRendered(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<void> {
+  await tx.executeRaw(`UPDATE pages SET write_origin = jsonb_build_object('channel', '${CONNECTOR_AUTHOR_PREFIX}google') WHERE source_id = $1 AND slug = $2 AND NOT ${connectorOriginSql('pages')}`, [sourceId, slug]);
+}

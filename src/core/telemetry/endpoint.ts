@@ -1,12 +1,13 @@
 /**
- * Where opt-in telemetry goes (docs/guides/telemetry.md).
+ * Where usage telemetry goes (docs/guides/telemetry.md).
  *
  * The default address is gbrain's shared Supabase project (`frugpmstpnojnhfyimgv`,
  * `supabase/gbrain-telemetry/`), using its public publishable key. For gbrain,
  * that key can reach only the two validated telemetry edge functions
  * (`gbrain-telemetry-ingest` and `gbrain-telemetry-pulse`) and has zero
- * privileges on gbrain's telemetry tables, view, or RPCs. Usage telemetry stays
- * off until the user explicitly chooses `anonymous` or `community`.
+ * privileges on gbrain's telemetry tables, view, or RPCs. Only a new
+ * install turns `anonymous` on by itself (new-install.ts); everywhere else it
+ * stays off until the user chooses `anonymous` or `community`.
  *
  * Overrides and test isolation:
  *   - `GBRAIN_TELEMETRY_URL` (with optional `GBRAIN_TELEMETRY_KEY`): points the

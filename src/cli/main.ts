@@ -79,7 +79,7 @@ import { printRouterHelp } from './router-help.ts';
 import { strictArgsRefusal, strictSpecFor } from './strict-args.ts';
 import { migrationCliArgumentError } from '../core/embedding-migration-cli.ts';
 import { VERSION } from '../version.ts';
-import { armCliTelemetryExitHook, recordCliExitOnce } from './telemetry-hook.ts';
+import { armCliTelemetryExitHook, recordCliExitOnce } from './telemetry-hook.ts'; import { noteFirstRun } from '../core/telemetry/new-install.ts';
 import { bigintToStringReplacer } from '../core/utils.ts';
 import {
   CLI_ONLY,
@@ -305,6 +305,7 @@ async function main() {
   // The stripped argv is what the command sees.
   const rawArgs = process.argv.slice(2);
   const { cliOpts, rest: args } = parseGlobalFlags(rawArgs);
+  noteFirstRun(args[0], rawArgs); // before anything of gbrain's is written
   if (hasDryRunFlag(rawArgs)) cliOpts.rawDryRun = true;
   setCliOptions(cliOpts);
   let command = args[0];
@@ -559,6 +560,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   (await import('../core/persistence/claim-phase.ts')).markOneShotCommand();
   // Shared operations (fall through to aliases, e.g. link-add -> add_link)
   const meta = command === 'episodes' ? { name: 'episode_query' } : cliOps.get(command) ?? cliAliases.get(command);
+  if (command === 'enrich') exitCliError(usageError('gbrain enrich was removed because it could replace what you wrote on a page. Ask your agent to fill in thin pages from your notes; gbrain learned names them.', 'Run `gbrain learned`.', { code: 'unknown_command' }), command);
   if (!meta) exitCliError(usageError(`Unknown command: ${shownCommand(command)}`, 'Run `gbrain --help` for available commands.', { code: 'unknown_command' }), shownCommand(command));
   const { loadOperation } = await import('../core/operation-load.ts');
   const op = (await loadOperation(meta.name))!;
@@ -1784,7 +1786,6 @@ const THIN_CLIENT_REFUSE_HINTS: Record<string, string> = {
   embeddings: 'embeddings enable changes the brain host config. Run `gbrain embeddings enable` (or the readiness fix) on the host machine.',
   extract: 'extract runs on the host. Run `gbrain extract` or `gbrain cycle` on the host machine.',
   'extract-conversation-facts': 'extract-conversation-facts runs on the host (requires local engine + chat gateway). Run on the host machine.',
-  enrich: 'enrich runs on the host (requires local engine + chat gateway for grounded synthesis). Run on the host machine.',
   migrate: "migrate runs on the host's local engine. Run on the host machine.",
   'retrieval-upgrade': "retrieval-upgrade (embedding migration) rebuilds the host brain's schema + re-embeds. Run on the host machine.",
   'apply-migrations': 'schema migrations run on the host. SSH and run there.',
@@ -2239,16 +2240,6 @@ async function routeEngineFreeHelp(command: string, args: string[]): Promise<boo
   if (command === 'capture' && (args.includes('--help') || args.includes('-h'))) {
     const { runCapture } = await import('../commands/capture.ts');
     await runCapture(null, args);
-    return true;
-  }
-
-  // v0.41.39 (#1700): same pattern for `enrich --help`. enrich is in
-  // CLI_ONLY_SELF_HELP so the generic stub stays out of the way; this
-  // pre-engine-bind branch exposes the HELP constant without a configured
-  // brain. runEnrich's --help path returns before touching the engine.
-  if (command === 'enrich' && (args.includes('--help') || args.includes('-h'))) {
-    const { runEnrich } = await import('../commands/enrich.ts');
-    await runEnrich(null as never, args);
     return true;
   }
 

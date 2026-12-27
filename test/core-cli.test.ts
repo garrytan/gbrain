@@ -129,12 +129,12 @@ describe('gbrain core CLI', () => {
 });
 
 describe('delivery sensitivity policy', () => {
-  test('contact details are redacted in place; a credential withholds the page with a visible line', async () => {
-    await put('notes/contact', page('Contact', 'Reach the user at alice@example.com.', { always_load: true }), false);
+  test('an address stays and a phone number is redacted in place; a credential withholds the page with a visible line', async () => {
+    await put('notes/contact', page('Contact', 'Reach the user at alice@example.com or 555-123-4567.', { always_load: true }), false);
     await put('notes/key', page('Key', `Deploy key ghp_${'a1B2c3D4e5F6g7H8i9J0'.repeat(2)}`, { always_load: true }), false);
     const block = await loadCoreBlock(engine, { sessionSourceId: 'default' });
-    expect(block.text).toContain('[redacted email]');
-    expect(block.text).not.toContain('alice@example.com');
+    expect(block.text).toContain('Reach the user at alice@example.com or [redacted phone].');
+    expect(block.text).not.toContain('555-123-4567');
     expect(block.text).toContain('[core page default:notes/key withheld: secret:');
     expect(block.text).not.toContain('ghp_');
   });

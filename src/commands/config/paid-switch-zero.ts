@@ -33,7 +33,6 @@ const OTHER_ZEROS: Readonly<Record<string, readonly string[]>> = {
   'dream.edge_contradictions.mode': ['dream.edge_contradictions.max_usd'],
   'dream.drift.enabled': ['dream.drift.budget'],
   'autopilot.auto_drain.enabled': ['autopilot.auto_drain.max_usd_per_day'],
-  'cycle.enrich_thin.enabled': ['cycle.enrich_thin.max_cost_usd', 'cycle.enrich_thin.max_total_cost_usd', 'cycle.enrich_thin.max_daily_cost_usd'],
   'cycle.conversation_facts_backfill.enabled': ['cycle.conversation_facts_backfill.max_cost_usd', 'cycle.conversation_facts_backfill.max_total_cost_usd'],
   'cycle.synthesize_people.enabled': ['cycle.synthesize_people.max_daily_cost_usd'],
   'decide.provider': ['decide.budget.daily_usd'],

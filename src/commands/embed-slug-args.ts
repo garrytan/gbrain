@@ -1,7 +1,8 @@
+import { CAP_FLAGS } from '../core/consent.ts';
 import { opError } from '../core/ops/contract.ts';
 
 /** The flags a single-page run (`gbrain embed <slug>`) reads; the value flags take the next argument. */
-const SLUG_VALUE_FLAGS = new Set(['--source', '--batch-size', '--priority', '--max-usd', '--max-cost', '--pace-max-concurrency']);
+const SLUG_VALUE_FLAGS = new Set(['--source', '--batch-size', '--priority', ...CAP_FLAGS, '--pace-max-concurrency']);
 const SLUG_BOOLEAN_FLAGS = new Set(['--dry-run', '--catch-up', '--yes', '--json', '--background', '--follow', '--pace', '--include-null-signature', '--non-interactive']);
 
 /** `--start-over` and `--continue-run` choose the run of `--all`; a value that got lost must not turn "only the rest" into every page. */

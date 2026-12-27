@@ -42,9 +42,6 @@ export const MOVED_CAPS: Readonly<Record<string, Omit<SpendLimit, 'usd'>>> = {
   'cycle.standing_questions.budget_usd': run('standing_questions', 'questions_refresh', 'questions_pin', 'questions'),
   'cycle.synthesize_concepts.budget_usd': run('synthesize_concepts'),
   'cycle.extract_atoms.budget_usd': run('extract_atoms', 'extract-atoms-drain'),
-  'cycle.enrich_thin.max_cost_usd': { ...run('enrich_thin'), each: 'source' },
-  'cycle.enrich_thin.max_total_cost_usd': run('enrich_thin'),
-  'cycle.enrich_thin.max_daily_cost_usd': day('enrich_thin'),
   'cycle.conversation_facts_backfill.max_cost_usd': { ...run('conversation_facts_backfill'), each: 'source' },
   'cycle.conversation_facts_backfill.max_total_cost_usd': run('conversation_facts_backfill'),
   'cycle.synthesize_people.max_daily_cost_usd': day('synthesize_people'),
@@ -74,7 +71,7 @@ export const SPEND_LIMITS_END = '2027-01-12';
 /** Dollar settings the program can't count, because GBrain doesn't tell it the page, the skill or the share. */
 export const STAY: readonly string[] = ['cycle.skillopt.per_skill_cap_usd', 'embed.max_usd_per_page', 'derive.max_usd_per_page', 'skills.resolver.router_max_usd_per_day', 'decide.budget.remote_share'];
 /** GBrain reads these with `parseFloat`, so `2 usd` limits them to $2. */
-const LENIENT = ['cycle.enrich_thin.max_cost_usd', 'cycle.enrich_thin.max_total_cost_usd', 'cycle.enrich_thin.max_daily_cost_usd', 'cycle.synthesize_people.max_daily_cost_usd', 'autopilot.auto_drain.max_usd_per_day'];
+const LENIENT = ['cycle.synthesize_people.max_daily_cost_usd', 'autopilot.auto_drain.max_usd_per_day'];
 /** Only the queue of a PGLite brain reads these. */
 const PGLITE_ONLY = ['facts.drain_budget_usd', 'facts.drain_daily_budget_usd'];
 /** What GBrain's own limits count for a model without a price: the Sonnet rate. */

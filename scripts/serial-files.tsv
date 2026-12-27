@@ -21,6 +21,7 @@ test/enforced-member-refusals.serial.test.ts	global-state	global-state: spawns r
 test/enforced-member-writes-setting.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts under GBRAIN_ENFORCED_MEMBER) that each open one on-disk PGLite brain and take its file lock in a temp GBRAIN_HOME, or one isolated Postgres database; the cases seed and read that one brain in order
 test/enforced-member-writes.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts under GBRAIN_ENFORCED_MEMBER) that each open one on-disk PGLite brain and take its file lock in a temp GBRAIN_HOME, or one isolated Postgres database; the cases seed and read that one brain in order
 test/enforced-member-commit-push.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts under GBRAIN_ENFORCED_MEMBER) that each open one on-disk PGLite brain and take its file lock in a temp GBRAIN_HOME, or one isolated Postgres database; the cases seed and read that one brain in order (split from test/enforced-member-writes.serial.test.ts)
+test/enforced-member-link-unlink.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts under GBRAIN_ENFORCED_MEMBER) that each open one on-disk PGLite brain and take its file lock in a temp GBRAIN_HOME, or one isolated Postgres database; the cases seed and read that one brain in order (split from test/enforced-member-commit-push.serial.test.ts)
 test/enforced-member-receipts.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts under GBRAIN_ENFORCED_MEMBER) that each open one on-disk PGLite brain and take its file lock in a temp GBRAIN_HOME, or one isolated Postgres database; the cases seed and read that one brain in order (split from test/enforced-member-writes.serial.test.ts)
 test/access-binding.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (auth create|rescope|register-client, access member) that each open one on-disk PGLite brain and take its file lock in a temp GBRAIN_HOME; later cases read the bindings earlier ones wrote
 test/admin-grant-outcome.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; binds local servers/ports
@@ -335,7 +336,7 @@ test/migrate-quiet-replay.serial.test.ts	R1	R1: mutates process.env (GBRAIN_MIGR
 test/migration-in-process.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect
 test/migration-v0-29-1.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
 test/migrations-fresh-install-audit.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll
-test/minions-spend-authorization.serial.test.ts	R2	R2: mock.module replaces the enrich core for the enrich-handler exhaustion case
+test/minions-spend-authorization.serial.test.ts	global-state	global-state: sets the process-wide group-pressure retry delay and spies on process.stderr.write
 test/minions/delegated-execution.serial.test.ts	global-state	global-state: process-wide test seams __setChatTransportForTests
 test/model-config.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_MODEL, OPENAI_API_KEY)
 test/models-newer-hint.serial.test.ts	R1	R1: mutates process.env (GBRAIN_MODEL)
@@ -566,3 +567,5 @@ test/sync-no-embed-14120.serial.test.ts	global-state	global-state: process-wide 
 test/whoknows-clear-matches.serial.test.ts	global-state	global-state: configures the module-level AI gateway and replaces its embedding and rerank transports, and sets GBRAIN_SOURCE via withEnv
 test/stop-approved-run.serial.test.ts	global-state	global-state: spawns a real gbrain CLI child that opens one on-disk PGLite brain in a temp GBRAIN_HOME, then signals it and counts the calls a slow HTTP listener in this process receives; the timing needs the machine to itself
 test/keep-ignored-files.serial.test.ts	global-state	global-state: replaces console.error and the process-wide CLI exit verdict around a real gbrain upgrade of a clone; restored in finally
+test/hook-long-sessions.serial.test.ts	R1	R1: the hooks read GBRAIN_HOME, GBRAIN_SOURCE and the database variables from process.env, and the chat transport override is process-wide
+test/typed-cost-cap-13605.serial.test.ts	R2	R2: mock.module(../src/core/skillopt/orchestrator.ts) replaces modules for every file in the process

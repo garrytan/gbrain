@@ -6,6 +6,7 @@ use crate::page::revision;
 use crate::{Result, refuse, time};
 use gbrain_git::{Base, Bytes, File};
 use gbrain_pages::Files;
+use gbrain_pages::text::trim;
 use gbrain_records::files::Pages;
 use gbrain_records::rows::{self, Withdrawal};
 use serde_json::{Value, json};
@@ -145,6 +146,13 @@ impl Ask<'_> {
             );
         };
         let claim = claim.as_str();
+        if claim.is_empty() {
+            return refuse(
+                "invalid_params",
+                "The fact has no words. Nothing was saved.",
+                "Pass fact with the words to remember.",
+            );
+        }
         let provenance = self.need("provenance", self.p.provenance.as_ref())?.trim();
         if provenance.chars().count() > PROVENANCE_MOST {
             return refuse(
@@ -420,7 +428,7 @@ impl Ask<'_> {
         all.retain(|f| {
             f.active
                 && Some(f.row) != new
-                && f.claim == fact.text.trim()
+                && f.claim == trim(&fact.text)
                 && f.visibility == fact.visibility
         });
         if all.iter().any(|f| f.entity != all[0].entity) {
@@ -452,7 +460,7 @@ impl Ask<'_> {
         for id in now.unchecked().facts_of(page)? {
             let Some(f) = now
                 .read_fact(&self.who.caller, id)?
-                .filter(|f| f.page == page && f.text.trim() == text("claim"))
+                .filter(|f| f.page == page && trim(&f.text) == text("claim"))
             else {
                 continue;
             };

@@ -123,7 +123,9 @@ test/consolidate-same-instant-6023.test.ts
 test/consolidate-undated-chain-gst4049.test.ts
 test/contact-rename-keeps-decision-13325.test.ts
 test/contact-rows-drift-8109.test.ts
+test/context-names-and-emails.test.ts
 test/context-pack-entity-text-11552.test.ts
+test/context-pack-facts-first-13257.test.ts
 test/conversation-facts-keep-quiet-gst3170.test.ts
 test/conversation-facts-outcome-marker-purge-7778.test.ts
 test/conversation-facts-oversized-sidecar.test.ts
@@ -188,6 +190,7 @@ test/doctor-write-gate-holds-stranded.test.ts
 test/dream-page-marks.test.ts
 test/dry-run-locks-12396.test.ts
 test/dry-run-sources-files-12321.test.ts
+test/duplicate-check-nearest-first-14121.test.ts
 test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
@@ -203,6 +206,7 @@ test/embedding-disabled-no-provider-9715.test.ts
 test/embedding-disabled-rechecks-9715.test.ts
 test/embeddings-paid-once-12110.serial.test.ts
 test/enforced-member-commit-push.serial.test.ts
+test/enforced-member-link-unlink.serial.test.ts
 test/enforced-member-receipts.serial.test.ts
 test/enforced-member-refusals.serial.test.ts
 test/enforced-member-writes-setting.serial.test.ts
@@ -549,6 +553,7 @@ test/fence-fact-append.test.ts
 test/fence-first-generation-8819.test.ts
 test/fence-hold-clears-in-sync-10067.test.ts
 test/fence-lossy-rewrite-refusal.test.ts
+test/fence-overlay-private-rows-14549.test.ts
 test/fence-repair-receipts.test.ts
 test/fenced-embed-reuse-6961.test.ts
 test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
@@ -565,12 +570,14 @@ test/folder-holding-page-gst2492.test.ts
 test/forecast-journal.test.ts
 test/foreign-database-refusal-12629.test.ts
 test/forget-door-landed-gst2517.test.ts
+test/forget-large-source-13271.test.ts
 test/forget-one-id-9738.test.ts
 test/frontmatter-reserved-keys-6454.test.ts
 test/fts-language-stamp.serial.test.ts
 test/full-sync-follows-renames-13399.test.ts
 test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
+test/gate-evidence-index-14573.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
 test/gbev267-fixes-gst6435.test.ts
 test/generation-release-held-owner-edits-13265.test.ts
@@ -605,6 +612,7 @@ test/git-gap-direction-evidence-d4.test.ts
 test/github-open-pull-keeps-facts-13634.test.ts
 test/google-classic-purged-item-8644.test.ts
 test/google-connector-facts-fence-7292.test.ts
+test/google-pages-keep-own-text.test.ts
 test/google-withdrawn-fence-carry-8645.test.ts
 test/grade-takes-window.test.ts
 test/graduation-copy.test.ts
@@ -643,6 +651,7 @@ test/hold-page-id-migration.test.ts
 test/hold-page-id-postgres.test.ts
 test/holding-page-saves-gst2497.test.ts
 test/holding-read-transient-gst2667.test.ts
+test/hook-long-sessions.serial.test.ts
 test/hosted-repo-g7b2.test.ts
 test/household-replace-blank-selector.test.ts
 test/identity-backfill-gst3216.test.ts
@@ -886,6 +895,7 @@ test/mount-init-safety-wave-part3.serial.test.ts
 test/mounted-brain-own-direct-route.test.ts
 test/moved-pages-gst2584.test.ts
 test/n3-sql-move-parity.test.ts
+test/named-entity-facts-13172.test.ts
 test/notifier-fair-slice-and-stall-status.serial.test.ts
 test/notifier-passed-freshness-marker-7941.test.ts
 test/notifier-retry-unwatched-gst2515.test.ts
@@ -1098,6 +1108,7 @@ test/persistence-write-stall.test.ts
 test/persistence-writer-fences.test.ts
 test/pglite-leftover-proof-12630.test.ts
 test/pglite-timestamptz-utc-binding.test.ts
+test/phantom-keeps-heading-text.test.ts
 test/phantom-redirect-residue-protection.test.ts
 test/physical-root-birth-tolerance-6501.test.ts
 test/physical-root-container-copy.test.ts
@@ -1238,6 +1249,7 @@ test/repair-file-drift-whole-class.test.ts
 test/repair-frontmatter-keys-sweep-6454.test.ts
 test/repair-frontmatter.test.ts
 test/repair-generations-managed-release-preview-9842.test.ts
+test/repair-generations-restore-only-lost-14574.test.ts
 test/repair-ghost-database-ahead-gbra133.test.ts
 test/repair-import-originals-13398.test.ts
 test/repair-lost-fence-rows.test.ts
@@ -1454,6 +1466,7 @@ test/takes-graded-in-database-12355.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts
 test/terminal-failures-scale-11104.test.ts
+test/thin-page-filling-removed.test.ts
 test/think-readings-crowded-out-13377.test.ts
 test/think-remote-model.test.ts
 test/think-save-managed.test.ts

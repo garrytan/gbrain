@@ -583,7 +583,7 @@ export interface SalienceResult {
 }
 
 /**
- * v0.41.39 (issue #1700) — `gbrain enrich --thin` candidate selection.
+ * v0.41.39 (issue #1700) — thin person and company pages, ranked (the nightly learning note's thin contacts and duplicate questions).
  *
  * One source-aware SQL query enumerates thin (stub) pages of the given
  * types, computes a source-correct inbound-link count per page, applies an
