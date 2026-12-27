@@ -8,7 +8,7 @@
 
 **Large brains are quicker.** Saving a fact about a person or company with thousands of facts, searching for them by name, opening their page and saving a large page no longer take many seconds, and a date or type filter on a large Postgres brain keeps its closest matches far more often.
 
-**`--max-cost-usd` is now obeyed.** `gbrain embed`, `reindex`, `book-mirror`, `jobs submit` and `doctor --remediate` accepted it and ignored it, so a run with `--yes` had no limit.
+**The spending program an upgrade installed no longer stops calls that none of your limits covers, search included.** `--max-cost-usd` is now obeyed too: `gbrain embed`, `reindex`, `book-mirror`, `jobs submit` and `doctor --remediate` accepted it and ignored it, so a run with `--yes` had no limit.
 
 **Several agents can add to one page at the same moment without colliding,** messages other agents wrote are no longer saved as your words, and imports keep email addresses and names.
 
@@ -17,10 +17,10 @@
 **Before you upgrade:**
 - Restart `gbrain serve` if it runs all the time. The upgrade builds new indexes; on Postgres GBrain keeps running while it does.
 - `gbrain enrich` and the nightly `enrich_thin` step are gone, because they could replace what you wrote with the model's reply. Remove `gbrain enrich` and `gbrain jobs submit enrich` from scripts and cron jobs (the second one doesn't tell you it's gone); your agent fills thin pages now.
+- After you upgrade: if you have run `gbrain extract links --source db` before, as the v0.60.887.0 notes suggested, run it once more. An earlier run could show people again at companies they had left; this one brings the end dates back. It calls no model.
 - If your config says `engine: rust`, this version can't open that brain. [Export it](https://github.com/garrytan/gbrain/blob/master/docs/guides/recover-old-rust-brain.md), or go back with `gbrain init --pglite`.
 
 ### Known issues
-- **The example spending program can stop paid calls on a slow disk.** If you had set dollar limits or a guest's daily budget, GBrain made that program your `spend.hook`. When it fails or doesn't answer within 2 seconds, the call isn't made, and search then matches words only ([#14665](https://github.com/garrytan/gbrain/issues/14665)). To remove it: `gbrain config unset spend.hook`. GBrain's own limits and your settings stay.
 - Forgetting a fact about one person also ends the same fact about someone who has no page. Saving it for them again reports success, but it stays ended ([#14660](https://github.com/garrytan/gbrain/issues/14660)).
 - When `gbrain sync` reads a page, it keeps only the facts the model rates highest and drops the others, after the call was paid. `gbrain put` keeps them ([#14663](https://github.com/garrytan/gbrain/issues/14663)).
 - Some facts read from a Slack day or a meeting stay lost when the old text comes back ([#14572](https://github.com/garrytan/gbrain/issues/14572)).
@@ -29,7 +29,6 @@
 - Card payments are new. We tried them with test cards and test shop forms, not yet with a real card at a real shop, and [some checkouts don't work](https://github.com/garrytan/gbrain/blob/master/docs/guides/card-payments.md#checkouts-that-dont-work).
 - **Your agent can't read a page after marking it private.** This happens on a normal install for one person. You can still read the page with the `gbrain` command.
 - **On a shared brain, someone who marks a page private can't read it any more, not even in their own source.** Until this is fixed, only the brain's owner should use the mark.
-- The opt-in `rust-next` engine is still an experiment: saving a page without its facts table deletes the page's facts ([#14668](https://github.com/garrytan/gbrain/issues/14668)). Use it only on a test brain.
 - With `particle-1`, a pasted text that claims the user confirmed it can still be saved as the user's own words (2 of 59 test texts).
 - When a take isn't in its page's takes table, the next takes step still retires it. Its claim and outcome are kept, but the drift decision and the citations that refer to it are removed. This happens on renamed and unrenamed pages alike, as before.
 - A connection that accepts only entries from a certain trust level can still see a less trusted entry in a page's text. No change is planned.
