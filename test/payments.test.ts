@@ -186,6 +186,9 @@ test('finds the total on the button or on the page, and says what it can’t tel
   for (const page of ['Item $19.00\nTotal $19 99.', 'Item $1,900.00\nTotal $1,900 50']) expect(findTotal('Pay', page, usd, page.includes('1,') ? 190000 : 1900), page).toMatchObject({ times: 2, notes: ['unclear_amount'] });
   for (const [page, code, wanted] of [['Item KWD 1.20\nTotal 1.200', 'KWD', 1200], ['Item CA$20.00\nTotal $20.00', 'CAD', 2000], ['Item JPY 2,000\nTotal ¥2,000', 'JPY', 2000]] as const) expect(findTotal('Pay', page, currencyForm(code), wanted), page).toMatchObject({ on_button: false, notes: ['unclear_amount'] });
   expect(findTotal('Pay', 'Lamp 20.00\nTotal $20.00', usd, 2000)).toMatchObject({ notes: [] });
+  expect(findTotal('USD$20.00', '', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
+  expect(findTotal('PAY$20.00', '', usd, 2000)).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
+  expect(findTotal('CAD$20.00', '', usd, 2000)).toMatchObject({ missing: true });
   expect(findTotal('Pay $20 00', '', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
   expect(findTotal('Pay $999.00 (save $20.00)', 'Before $30.00\nTotal $20.00', usd, 2000)).toMatchObject({ on_button: true, higher: [99900], notes: ['higher_amounts'] });
   expect(findTotal('Pay USD 20.00', 'Total CAD 27.00', usd, 2000)).toMatchObject({ on_button: true, notes: [] });

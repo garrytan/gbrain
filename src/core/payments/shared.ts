@@ -118,8 +118,9 @@ export function amountsIn(text: string, form: CurrencyForm): Amount[] {
     for (let size = Math.min(longest, end); size > 0; size--) {
       const written = text.slice(end - size, end), mark = marks.get(written), left = text.slice(Math.max(0, end - size - 4), end - size);
       if (!mark || (!isSign(written) && /[A-Za-z]$/.test(left))) continue;
-      // C$20 is another dollar. Total$20 is a word right before the sign.
-      return { mark: isSign(written) && /(^|[^A-Za-z])[A-Z]{1,3}$/.test(left) ? 'other' : mark, sign: isSign(written) };
+      // C$20 is another dollar and USD$20 is this one. PAY$20 may be either. Total$20 is a word right before the sign.
+      const prefix = isSign(written) ? /(?:^|[^A-Za-z])([A-Z]{1,3})$/.exec(left)?.[1] : undefined;
+      return { mark: !prefix ? mark : prefix.length < 3 ? 'other' : marks.get(prefix) ?? 'unclear', sign: isSign(written) };
     }
     return null;
   };
@@ -144,7 +145,7 @@ export function amountsIn(text: string, form: CurrencyForm): Amount[] {
     // Raised cents: $19 99 can be 19.99.
     const raised = signed && form.decimals === 2 && /^(\d+|\d{1,3}([.,'\u2019]\d{3})+)$/.test(written) ? /^\s(\d\d)(?!\d|[.,]\d)/.exec(text.slice(stop, stop + 5))?.[1] : undefined;
     found.push({ readings: [...new Set([...readings(written, form.decimals), ...(raised ? [Number(written.replace(/\D/g, '') + raised)] : [])])], currency: has('own') && !other ? 'own' : other ? 'other' : has('own_sign') ? 'own' : 'unclear', signed,
-      shared: !other && !has('own') && has('own_sign'), money: signed || form.decimals > 0 && new RegExp(`[.,]\\d{${form.decimals}}$`).test(written) });
+      shared: !other && !has('own') && has('own_sign'), money: signed || form.decimals > 0 && /[.,](\d+)$/.exec(written)?.[1]!.length === form.decimals });
   }
   return found;
 }

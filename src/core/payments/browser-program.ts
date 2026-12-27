@@ -27,7 +27,7 @@ type Place = { frame: Frame; origin: string };
 /** The texts by which the agent named what to press: the button that pays, one that comes before it, and a choice such as "Credit card". */
 export interface Buttons { pay: string; next: string | null; choice: string | null }
 type Pressable = { frame: Frame; label: string; able: boolean };
-interface Seen { origin: string; page: string; filled: string; big: number; fields: Partial<Record<Field, Place>>; /** The field for the code, also once the number is out of sight. */ code: Place | undefined; goes_to: string[]; pay: Pressable | null; next: Pressable | null; same_name: boolean; choice: boolean; busy: boolean; warns: boolean; total: ReturnType<typeof findTotal> }
+interface Seen { origin: string; page: string; filled: string; big: number; fields: Partial<Record<Field, Place>>; goes_to: string[]; pay: Pressable | null; next: Pressable | null; same_name: boolean; choice: boolean; busy: boolean; warns: boolean; total: ReturnType<typeof findTotal> }
 export interface PrepareInput { id: string; url: string; buttons: Buttons; amount_minor: number; form: CurrencyForm; seed: string }
 export interface LookInput { snapshot: PurchaseSnapshot; buttons: Buttons; form: CurrencyForm }
 export interface PayInput extends LookInput { sealed: SealedCard; wait_ms: number }
@@ -92,7 +92,7 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
       if (all.length === 0) continue;
       const kind = all.includes('month') && all.includes('year') ? 'exp' : all[0]!;
       // A list can't hold a whole date. The one with a number above twelve is the year.
-      return { kind: kind === 'exp' && isSelect(el) ? Array.from(el.options).some(({ text, value }) => /^20\d\d\b/.test(value) || /^\d+$/.test(text.trim()) && Number(text) > 12) ? 'year' : 'month' : kind, score };
+      return { kind: kind === 'exp' && isSelect(el) ? Array.from(el.options).some(({ text, value }) => /^20\d\d(?!\d)/.test(value) || /^20\d\d(?!\d)/.test(text.trim()) || /^\d+$/.test(text.trim()) && Number(text) > 12) ? 'year' : 'month' : kind, score };
     }
     return null;
   };
@@ -153,8 +153,10 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
   } else if (put && target) {
     const { field, value } = put, digits = (text: string): string => text.replace(/\D/g, ''), hint = words(target).join(' ');
     if (isSelect(target)) {
-      const options = Array.from(target.options), real = options.filter(option => !option.disabled && option.value !== ''), numbered = options.findIndex(option => Number(digits(option.text)) === Number(value));
-      done = pick(target, field === 'month' ? numbered >= 0 ? numbered : real.length === 12 || real.length === 13 ? options.indexOf(real[real.length - 13 + Number(value)]!) : options.findIndex(option => Number(digits(option.value)) === Number(value))
+      const options = Array.from(target.options), called = options.map(option => option.text.trim().toLowerCase().replace(/\.$/, ''));
+      const names = field === 'month' ? [document.documentElement.lang, 'en'].flatMap(lang => { try { return [new Intl.DateTimeFormat(lang || 'en', { month: 'long' }).format(new Date(2000, Number(value) - 1, 1)).toLowerCase()]; } catch { return []; } }) : []; // silent-read-ok: a page can name a language that doesn't exist
+      const named = options.findIndex((option, index) => Number(digits(option.text)) === Number(value) || called[index]!.length > 2 && names.some(name => name.startsWith(called[index]!) || called[index]!.startsWith(name)));
+      done = pick(target, field === 'month' ? named >= 0 ? named : options.length === 12 || options.length === 13 ? options.length - 13 + Number(value) : options.findIndex(option => Number(digits(option.value)) === Number(value))
         : field === 'year' ? options.findIndex(option => [option.text, option.value].some(text => new RegExp(`^(20)?${value}\\D*$`).test(text.trim())))
         : field === 'type' ? options.findIndex(option => new RegExp(value, 'i').test(`${option.text} ${option.value}`)) : -1);
     } else if (field === 'type') done = true; // the shop shows the brand there itself
@@ -234,8 +236,8 @@ function readyForOneClick({ mark, name }: { mark: string; name: string }): 'no' 
 /** The mark on the buttons. The shop's page can read it, and it opens nothing. */
 const newTag = (): string => toBase64url(sha256(bytes(`${Math.random()}${Date.now()}${Math.random()}`))).slice(0, 12);
 
-/** Reads the whole checkout as it is now, with every frame in it. */
-async function look(page: Page, { buttons, form }: { buttons: Buttons; form: CurrencyForm }, amount: number, tag: string): Promise<Seen | null> {
+/** Reads the whole checkout as it is now, with every frame in it. Once GBrain has `begun` to fill it in, the number may be out of sight. */
+async function look(page: Page, { buttons, form }: { buttons: Buttons; form: CurrencyForm }, amount: number, tag: string, begun = false): Promise<Seen | null> {
   const main = page.mainFrame(), all: { frame: Frame; read: Read }[] = [];
   for (const frame of page.frames()) {
     const read = await quietly(() => frame.evaluate(inFrame, { mark: MARK, tag, wanted: [buttons.pay, buttons.next, buttons.choice], put: null, choose: null }));
@@ -246,7 +248,7 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   // A label alone is only a card number with an expiry date somewhere.
   const dated = all.some(({ read }) => read.fields.exp || read.fields.month);
   const numbers = all.filter(({ read }) => (read.fields.number ?? 0) > 1 || read.fields.number && dated).sort((a, b) => b.read.fields.number! - a.read.fields.number!);
-  const number = numbers.find(({ read }) => read.fields.exp || read.fields.month) ?? numbers[0], fields: Partial<Record<Field, Place>> = {};
+  const number = numbers.find(({ read }) => read.fields.exp || read.fields.month) ?? numbers[0] ?? (begun ? all.find(({ read }) => read.fields.exp || read.fields.month || read.fields.cvc) : undefined), fields: Partial<Record<Field, Place>> = {};
   if (number) for (const field of ['number', 'type', 'exp', 'month', 'year', 'cvc', 'name', 'first', 'last', 'zip'] as Field[]) {
     const holder = number.read.fields[field] ? number : field === 'number' ? undefined
       : all.filter(({ read }) => read.fields[field]).sort((a, b) => Number(b.read.origin === number.read.origin) - Number(a.read.origin === number.read.origin) || b.read.fields[field]! - a.read.fields[field]!)[0];
@@ -254,7 +256,6 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   }
   if (fields.exp) { delete fields.month; delete fields.year; }
   if (fields.first && fields.last) delete fields.name; else { delete fields.first; delete fields.last; }
-  const code = all.filter(({ read }) => read.fields.cvc).sort((a, b) => b.read.fields.cvc! - a.read.fields.cvc!)[0];
   let same_name = false;
   const button = (index: number): Pressable | null => {
     const lowest = Math.min(9, ...all.map(({ read }) => read.labels[index]!.rank)), hits = all.filter(({ read }) => read.labels[index]!.rank === lowest);
@@ -266,25 +267,23 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   const pay = button(0), next = buttons.next ? button(1) : null;
   // A frame without an address of its own belongs to the page around it.
   const goes_to = [...new Set((['number', 'exp', 'month', 'year', 'cvc'] as Field[]).flatMap(field => fields[field] ? [fields[field].origin === 'null' ? top.origin : fields[field].origin] : []))].sort();
-  return { origin: top.origin, page: top.page, filled: toBase64url(sha256(bytes(top.filled))), big: top.big, fields, code: code && { frame: code.frame, origin: code.read.origin }, goes_to, pay, next, same_name, choice: all.some(({ read }) => read.choice), busy: all.some(({ read }) => read.busy), warns: all.some(({ read }) => read.warns),
+  return { origin: top.origin, page: top.page, filled: toBase64url(sha256(bytes(top.filled))), big: top.big, fields, goes_to, pay, next, same_name, choice: all.some(({ read }) => read.choice), busy: all.some(({ read }) => read.busy), warns: all.some(({ read }) => read.warns),
     total: findTotal(pay?.label ?? '', all.map(({ read }) => read.text).join('\n'), form, amount) };
 }
 const flaw = (seen: Seen, buttons: Buttons): string | null => !seen.fields.number ? 'no_card_form' : buttons.next && seen.pay && (seen.pay.able || seen.pay.label === seen.next?.label) ? 'next_not_needed' : (buttons.next ? seen.next : seen.pay) ? null : seen.same_name ? 'more_than_one_pay_button' : 'no_pay_button';
 
 /** Higher amounts that weren't there before the yes. */
 const added = ({ total }: Seen, known: Total): number[] => 'missing' in total ? [] : total.higher.filter(amount => !known.higher.includes(amount));
-const withHigher = (seen: Seen, higher: number[]): Seen => 'missing' in seen.total ? seen : { ...seen, total: { ...seen.total, higher, notes: seen.total.notes.filter(note => note !== 'higher_amounts' || higher.length > 0) } };
 /**
- * Offers that take turns are not part of the bill. So a new higher amount is watched for a few seconds: an offer goes
- * again, a changed bill stays. Null while that is open.
+ * Offers that take turns are not part of the bill, and a bill can change twice. So a new higher amount is watched until it
+ * is gone, and one that stays is a changed bill. On a page that showed higher amounts before the yes already, and told
+ * the owner so, a third one after two that went again is an offer too. Null while that is open.
  */
 const steady = (looks: Seen[], known: Total): Seen | null => {
-  const now = looks[looks.length - 1]!, before = looks[looks.length - 2], fresh = added(now, known);
-  if (fresh.length === 0) return now;
-  const old = before ? added(before, known) : [], stay = looks.length > 6 ? fresh.filter(amount => looks.slice(-7).every(look => added(look, known).includes(amount))) : [];
-  if (stay.length > 0) return withHigher(now, stay);
-  if (looks.length > 2 && old.length > 0 && !fresh.some(amount => old.includes(amount))) return withHigher(now, []);
-  return looks.length > 12 ? now : null;
+  const now = looks[looks.length - 1]!, fresh = added(now, known);
+  if (fresh.length === 0 || looks.length > 12 || 'missing' in now.total || now.total.on_button) return now;
+  const gone = new Set(looks.flatMap(look => added(look, known)).filter(amount => !fresh.includes(amount)));
+  return known.higher.length > 0 && gone.size > 1 ? { ...now, total: { ...now.total, higher: now.total.higher.filter(amount => !fresh.includes(amount)) } } : null;
 };
 /** Looks twice, and longer when there is a new higher amount. */
 async function lookTwice(page: Page, input: LookInput, tag: string, known: Total): Promise<Seen | null> {
@@ -316,8 +315,11 @@ async function settled(page: Page, input: { buttons: Buttons; form: CurrencyForm
     looks.push(seen);
     before = now;
     if (same >= 2 && (!('missing' in seen.total) || Date.now() - began > 10_000)) { // a total is often the last to load
-      if (!known) return withHigher(seen, [...new Set(looks.flatMap(({ total }) => 'missing' in total ? [] : total.higher))]);
-      const now = steady(looks, known);
+      if (!known) { // every higher amount that showed up meanwhile, so that he is told, and none of them counts as new later
+        const { total } = seen, higher = [...new Set(looks.flatMap(look => 'missing' in look.total ? [] : look.total.higher))];
+        return 'missing' in total || higher.length === 0 || total.on_button ? seen : { ...seen, total: { ...total, higher, notes: [...new Set([...total.notes, 'higher_amounts' as const])] } };
+      }
+      const now = steady(looks.slice(-1 - same), known);
       if (now) return now;
     }
   }
@@ -468,7 +470,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   if (refused) return stop(refused);
   // Many forms show the date and the code only once the number is in.
   const until = async (there: () => unknown): Promise<void> => {
-    for (const end = Date.now() + 4000; Date.now() < end && !there(); await sleep(400)) { const now = await quietly(() => look(page, input, snapshot.amount_minor, tag)); if (now?.fields.number) fields = now.fields; else if (now?.code) fields = { ...fields, cvc: now.code }; }
+    for (const end = Date.now() + 4000; Date.now() < end && !there(); await sleep(400)) { fields = { ...fields, ...(await quietly(() => look(page, input, snapshot.amount_minor, tag, true)))?.fields }; }
   };
   await until(() => (fields.exp || fields.month && fields.year) && fields.cvc);
   if (!fields.exp && !(fields.month && fields.year)) return stop('no_date_field');

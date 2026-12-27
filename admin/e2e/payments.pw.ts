@@ -142,8 +142,8 @@ test('a higher bill is noticed beside an offer that was dearer all along', async
     await expect(phone.getByRole('status')).toContainText('The total changed after your yes.');
   }
   expect(shop.presses).toBe(0);
-  // It comes between the two looks right before the press.
-  shop.changeWhenFilled = "new MutationObserver((_,all)=>{all.disconnect();setTimeout(()=>{document.getElementById('more').textContent='Amount due $25.00'},100)}).observe(document.getElementById('pay'),{attributes:true,attributeFilter:['data-gbrain-pay']})";
+  // It comes between the two looks right before the press, and grows once more.
+  shop.changeWhenFilled = "new MutationObserver((_,all)=>{all.disconnect();const due=at=>text=>setTimeout(()=>{document.getElementById('more').textContent=text},at);due(100)('Amount due $25.00');due(700)('Amount due $27.50')}).observe(document.getElementById('pay'),{attributes:true,attributeFilter:['data-gbrain-pay']})";
   aside.beforePay = null;
   Object.assign(shop, { extra: '', button: 'Pay now' });
   await sayYes(await ask(agent, shop));
@@ -284,10 +284,10 @@ const FORMS: [string, { card?: string; frame?: string; extra?: string; changeWhe
     <script>let n=600;setInterval(()=>{clock.textContent=--n;document.getElementById('more-like').textContent='$'+(n%90+30)+'.00'},300);addEventListener('DOMContentLoaded',()=>{const card=document.getElementById('card');card.style.display='none';for(const el of document.querySelectorAll('[name=how]'))el.onchange=()=>{card.style.display=el.value==='c'?'block':'none'}})</script>` }],
   ['with a last step after the card form', { ask: { next_button: 'Review order' }, goesTo: 'js.stripe.com', order: { exp: '12/34' },
     extra: `<script>addEventListener('DOMContentLoaded',()=>{const pay=document.getElementById('pay'),next=document.createElement('button');pay.hidden=true;next.type='button';next.textContent='Review order';pay.before(next);next.onclick=()=>{next.remove();setTimeout(()=>{pay.hidden=false},900)}})</script>` }],
-  ['in five boxes, with lists whose months have numbers of their own', { goesTo: 'this shop', card: `<input name="cardNumber" maxlength="3" data-card="number">${[3, 3, 3, 4].map((size, n) => `<input name="part${n}" maxlength="${size}" data-card="number">`).join('')}
-    <select name="expiry1" data-card="exp">${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'].map((month, n) => `<option value="${n + 101}">${month}</option>`).join('')}<option disabled>Month</option></select><select name="expiry2" data-card="exp">${[2030, 2031, 2032, 2033, 2034, 2035].map(year => `<option value="${year}">${year}年</option>`).join('')}</select><input name="cvv" data-card="cvc">`, order: { exp: '1122034' } }],
-  ['with the code only after the date and the number out of sight by then, beside an offer that changes every few seconds', { goesTo: 'this shop', order: { exp: '12/34' },
-    card: `<input autocomplete="cc-number" data-card="number"><input autocomplete="cc-exp" data-card="exp"><p hidden><input autocomplete="cc-csc" data-card="cvc"></p><script>document.querySelector('[data-card=exp]').oninput=e=>setTimeout(()=>{e.target.previousElementSibling.hidden=true;e.target.nextElementSibling.hidden=false},900)</script>`,
+  ['in five boxes, with lists whose months count from nought', { goesTo: 'this shop', card: `<input name="cardNumber" maxlength="3" data-card="number">${[3, 3, 3, 4].map((size, n) => `<input name="part${n}" maxlength="${size}" data-card="number">`).join('')}
+    <select name="expiry1" data-card="exp">${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'].map((month, n) => `<option value="${n}" ${n < 3 ? 'disabled' : ''}>${month}</option>`).join('')}<option value="0" selected>Month</option></select><select name="expiry2" data-card="exp">${[2030, 2031, 2032, 2033, 2034, 2035].map(year => `<option value="${year - 2000}">${year}年</option>`).join('')}</select><input name="cvv" data-card="cvc">`, order: { exp: '1134' } }],
+  ['that shows number, date and code one after the other, beside an offer that changes every few seconds', { goesTo: 'this shop', order: { exp: '12/34' },
+    card: `<input autocomplete="cc-number" data-card="number"><p hidden><input autocomplete="cc-exp" data-card="exp"></p><p hidden><input autocomplete="cc-csc" data-card="cvc"></p><script>for(const [from,at] of [['number',0],['exp',1]])document.querySelector('[data-card='+from+']').oninput=e=>{if(!e.target.value)return;setTimeout(()=>{(from==='number'?e.target:e.target.parentElement).hidden=true;document.querySelectorAll('form p')[at].hidden=false},900)}</script>`,
     extra: `<p>Others bought: <b id="offer">$50.00</b></p><script>let n=50;setInterval(()=>{offer.textContent='$'+(++n)+'.00'},2500)</script>` }],
 ];
 for (const [name, { goesTo, order, ask: more, ...form }] of FORMS) test(`a card form ${name}`, async ({ shop, aside, agent }) => {
