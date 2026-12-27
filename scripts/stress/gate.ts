@@ -52,8 +52,8 @@ export const RACE_SHARD_BUDGET_MS = 36 * 60_000;
 export const RACE_BASE_SHARDS = 6;
 export const RACE_MAX_SHARDS = 12;
 export const RACE_MIN_ITERATIONS = 3;
-/** Only the 3-iteration floor may exceed RACE_MAX_SHARDS: 56 × 36 minutes keeps the 1,980 shard-minute floor with one shard to spare. */
-export const RACE_FLOOR_MAX_SHARDS = 56;
+/** Only the 3-iteration floor may exceed RACE_MAX_SHARDS: 96 × 36 minutes (3,456 shard-minutes, 8 waves) fits the whole listed floor, 1,176 arms in 74 shards on 2026-12-27, with room to grow. */
+export const RACE_FLOOR_MAX_SHARDS = 96;
 export const EXEMPTION_LABELS = ['master-red', 'flake', 'nightly-red'];
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const BOT = 'github-actions[bot]';
@@ -231,7 +231,8 @@ export function raceHuntHelperImporters(root: string, since = '26 hours ago'): {
  * with 6 shards and grows to 12, budgeting 36 minutes per 65-minute job.
  * If 10 iterations do not fit, spare capacity above the 3-iteration floor
  * rotates by day. When even the floor does not fit 12 shards, the planner
- * queues up to 56 shards in at most 5 waves (stress.yml max-parallel: 12).
+ * queues up to RACE_FLOOR_MAX_SHARDS (96) shards in at most 8 waves
+ * (stress.yml max-parallel: 12).
  * Listed files take the floor before helper importers, so a widely
  * imported helper can never push a listed arm out. Files are never dropped:
  * what does not fit is `unrun` and the job fails "race hunt over budget".
