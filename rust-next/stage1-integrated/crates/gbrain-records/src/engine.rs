@@ -470,6 +470,11 @@ impl Inner {
         })
     }
 
+    /// After a write that failed. It can be read as before, and saves nothing until it's opened again.
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(SeqCst)
+    }
+
     /// Brings the store's file up to date, so a restart has little to read from the log.
     pub fn checkpoint(&self) -> Result<u64> {
         let _one = self.checkpointing.lock().unwrap();

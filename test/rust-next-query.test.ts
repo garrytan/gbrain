@@ -295,3 +295,13 @@ describe('gbrain serve', () => {
     } finally { p.kill(); await p.exited; }
   }, 60_000);
 });
+
+test('a disk that is too full to open the brain is named', async () => {
+  const full = join(root, 'full');
+  mkdirSync(full);
+  writeFileSync(join(full, 'engine'), '#!/bin/sh\nexit 74\n', { mode: 0o755 });
+  config({ database_path: full, rust_next_bin: join(full, 'engine') });
+  const { err, code } = await gbrain(['query', 'kettle', '--json']);
+  expect(code).not.toBe(0);
+  expect(err).toContain('The disk with the rust-next brain is full');
+});

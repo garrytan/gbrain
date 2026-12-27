@@ -6,7 +6,7 @@
 use crate::disk::{Io, open_private};
 use crate::files::{Head, OnDisk};
 use crate::rows::{Member, OtherNames, PrivateTexts, Saving, Settings, Source};
-use crate::store::{Error, Result, STORE, Store, hex, refuse};
+use crate::store::{self, Error, Result, STORE, Store, hex, refuse};
 use gbrain_git::{Base, Bytes, File, InGit};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -240,6 +240,9 @@ pub(crate) fn took(all: &mut AllWaiting, lsn: u64, at: u64, s: Saving) {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Beside {
     format: u64,
+    /// The format of the store it was beside. An older program that finds this file alone mustn't make its own store from it.
+    #[serde(default)]
+    store: u64,
     brain: String,
     salt: [u8; 32],
     /// The newest change it knows of.
@@ -264,6 +267,7 @@ impl Beside {
     pub fn new(brain: u128, salt: [u8; 32]) -> Self {
         Self {
             format: FORMAT,
+            store: store::FORMAT,
             brain: format!("{brain:032x}"),
             salt,
             applied: 1,
@@ -324,10 +328,20 @@ impl Beside {
         if hex(&Sha256::digest(what)).as_bytes() != sum {
             return refuse(format!("{NAME}_damaged: {} can't be read", from.display()));
         }
-        let it: Self = serde_json::from_slice(what)?;
-        if it.format != FORMAT {
-            return refuse(format!("{NAME}_newer: made by a newer version of GBrain"));
+        // Before the rest, which can have another shape there.
+        #[derive(Deserialize)]
+        struct Made {
+            format: u64,
+            #[serde(default)]
+            store: u64,
         }
-        Ok(Some(it))
+        let made: Made = serde_json::from_slice(what)?;
+        if made.format != FORMAT || made.store > store::FORMAT {
+            return refuse(format!(
+                "brain_newer: a newer version of GBrain wrote {}. Nothing was changed. Open the brain with that version or a later one",
+                from.display()
+            ));
+        }
+        Ok(Some(serde_json::from_slice(what)?))
     }
 }

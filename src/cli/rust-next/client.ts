@@ -14,6 +14,8 @@ const SOCKET_PATH_MOST = 103;
 const START_MS = 120_000;
 /** What the program exits with when another one has the brain. */
 const BRAIN_IN_USE = 75;
+/** And when the disk is too full to open the brain. Its log is on that disk, so the reason may not be in there. */
+const DISK_FULL = 74;
 /** An engine that is stopping, or was just started, has this long to let go of the brain or to answer. */
 const IN_USE_MS = 30_000;
 /** An engine started by one command stays this long for the next, and long enough to push what that one saved: it does so once a minute. */
@@ -76,6 +78,7 @@ async function connect(config: RustNextConfig): Promise<Socket> {
     }
     await new Promise(r => setTimeout(r, 10));
   }
+  if (ended === DISK_FULL) throw opError('config_error', 'The disk with the rust-next brain is full, so it can\'t be opened. What was saved is safe.', 'Make room on that disk, then try again.');
   const said = lastError(log);
   throw opError('config_error', `The rust-next engine didn't start${said?.message ? `: ${said.message}` : '.'}`, `Read ${log}, and check that rust_next_bin is a gbrain-engine program of this release.`);
 }
