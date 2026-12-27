@@ -101,6 +101,7 @@ fn goes(
         to: to.into(),
         new_path: path.into(),
         opens: false,
+        seen: None,
     };
     let mut s = save("m1", "x", Base::Nothing, None);
     s.files.clear();

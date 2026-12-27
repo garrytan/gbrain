@@ -49,8 +49,8 @@ const COMMANDS: Array<{ name: string; reads?: true; description: string; propert
   { name: 'cancel_write_request', required: ['request_id'], description: 'Give up a save of yours that waits to be merged, because Git\'s version is right or both are merged now. Its text is nowhere else after that. In a source that is yours, also one that somebody else made.', properties: { request_id: text('The one in list_write_conflicts.'), reason } },
 ];
 const READS = COMMANDS.filter(c => c.reads).map(c => c.name);
-/** The `request_id` of all others names an earlier save. */
-const SAVES = COMMANDS.filter(c => !c.reads && c.name !== 'cancel_write_request').map(c => c.name);
+/** The `request_id` of all others names an earlier save. `move_page` is no tool: only `gbrain pages move` has it, on the brain's own machine. */
+const SAVES = [...COMMANDS.filter(c => !c.reads && c.name !== 'cancel_write_request').map(c => c.name), 'move_page'];
 
 export const isCommand = (name: string) => COMMANDS.some(c => c.name === name);
 export const isRead = (name: string) => READS.includes(name);
@@ -64,17 +64,18 @@ export function commandTools(key: Key) {
 
 export async function runRustNextCommand(config: GBrainConfig, caller: Caller, key: Key, name: string, given: Record<string, unknown>): Promise<Record<string, unknown>> {
   const id = given.request_id ?? randomUUID();
-  const params = SAVES.includes(name) ? { ...given, request_id: id } : given;
+  const saves = SAVES.includes(name) && given.preview !== true;
+  const params = saves ? { ...given, request_id: id } : given;
   const unknown = (why: string) => opError('internal_error', `It isn't known whether this was saved: ${why}`, `Ask get_write_request for ${id}, or repeat the same call with request_id ${id}: it is saved once at most.`, { retryable: true });
   let reply;
   try {
     reply = await ask(rustNextConfig(config), { op: 'do', caller, key, name, params });
   } catch (e) {
-    if (!SAVES.includes(name) || (e instanceof OperationError && e.code !== 'internal_error')) throw e;
+    if (!saves || (e instanceof OperationError && e.code !== 'internal_error')) throw e;
     throw unknown((e as Error).message);
   }
   const refused = reply.refused as { code: string; message: string; suggestion: string } | undefined;
-  if (refused?.code === 'internal_error' && SAVES.includes(name)) throw unknown(refused.message);
+  if (refused?.code === 'internal_error' && saves) throw unknown(refused.message);
   if (refused) throw new OperationError(refused.code, refused.message, refused.suggestion);
   return reply.answer as Record<string, unknown>;
 }

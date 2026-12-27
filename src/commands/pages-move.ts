@@ -9,9 +9,15 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { cliOptsToProgressOptions, getCliOptions } from '../core/cli-options.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { createProgress } from '../core/progress.ts';
-import { applyPageMove, planPageMove, type MoveOutcome, type MovePlan } from '../core/persistence/page-move.ts';
+import { applyPageMove, planPageMove, type MoveOutcome, type MovePlan, type MovePlanPage } from '../core/persistence/page-move.ts';
 
 const USAGE = 'gbrain pages move <slug...> --from <source> --to <source> [--open] [--apply --expect <hash>] [--json]';
+
+type PageFacts = Pick<MovePlanPage, 'slug' | 'old_file' | 'new_path' | 'made_from' | 'private'> & { marks_private: MovePlanPage['marks_private'] | 'mark_missing'; counts: Partial<MovePlanPage['counts']> };
+/** What a preview shows and binds. Each engine makes its own. */
+export type ShownPlan = Pick<MovePlan, 'from' | 'to' | 'open' | 'blocked' | 'already_moved' | 'unfinished' | 'old_files' | 'hash'> & { pages: PageFacts[] };
+/** How an engine looks at the pages, and moves them. */
+export interface Mover<P extends ShownPlan> { plan: (args: MoveArgs) => Promise<P>; apply: (plan: P, tick: (slug: string) => void) => Promise<MoveOutcome[]> }
 
 export interface MoveArgs { slugs: string[]; from: string; to: string; open: boolean; apply: boolean; expect: string | null; json: boolean }
 
@@ -41,16 +47,17 @@ export function parseMoveArgs(args: readonly string[]): MoveArgs {
 
 const command = (a: MoveArgs) => ['gbrain', 'pages', 'move', ...a.slugs, '--from', a.from, '--to', a.to, ...(a.open ? ['--open'] : [])];
 const historyNote = (from: string) => `The commits of ${from} so far still hold these texts, and so does every copy of that repository.`;
-const movable = (plan: MovePlan): boolean => plan.pages.length + plan.unfinished.length + plan.old_files.length > 0;
+const movable = (plan: ShownPlan): boolean => plan.pages.length + plan.unfinished.length + plan.old_files.length > 0;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-function describePlan(plan: MovePlan, args: MoveArgs): string {
+function describePlan(plan: ShownPlan, args: MoveArgs): string {
   const lines: string[] = [plan.pages.length ? `Would move ${plural(plan.pages.length, 'page')} from ${plan.from} to ${plan.to}:` : `Nothing to move from ${plan.from} to ${plan.to}.`];
   for (const page of plan.pages) {
     const notes = [page.old_file ? (page.new_path === page.old_file.path ? `file ${page.new_path}` : `file ${page.old_file.path} -> ${page.new_path}`) : page.new_path ? `gets the file ${page.new_path}` : 'no file, only in the database',
       ...(page.counts.facts ? [plural(page.counts.facts, 'fact')] : []), ...(page.private ? ['private'] : []), ...(page.made_from ? [`made from ${page.made_from}`] : [])];
     lines.push(`  ${page.slug} (${notes.join(', ')})`);
     if (page.marks_private === 'leaves_private_source') lines.push(`    gets visibility: private first, because ${plan.from} is a private source; --open leaves it without the mark`);
+    if (page.marks_private === 'mark_missing') lines.push('    gets visibility: private first, because it is private and its file no longer says so');
     if (page.marks_private === 'origin_stays') lines.push('    gets visibility: private first, because it is private only through the page it was made from');
     if (page.counts.facts_elsewhere) lines.push(`    ${plural(page.counts.facts_elsewhere, 'fact')} about it that ${page.counts.facts_elsewhere === 1 ? 'isn\'t' : 'aren\'t'} on the page ${page.counts.facts_elsewhere === 1 ? 'stays' : 'stay'} in ${plan.from}`);
     if (page.counts.loops_kept) lines.push(`    ${plural(page.counts.loops_kept, 'open loop')} already in ${plan.to} stay as they are`);
@@ -63,7 +70,7 @@ function describePlan(plan: MovePlan, args: MoveArgs): string {
   return lines.join('\n');
 }
 
-const OUTCOME: Record<MoveOutcome['status'], (o: MoveOutcome, plan: MovePlan) => string> = {
+const OUTCOME: Record<MoveOutcome['status'], (o: MoveOutcome, plan: ShownPlan) => string> = {
   moved: () => 'moved',
   moved_old_file_kept: (o, plan) => `moved, but the old file stays in ${plan.from}: ${o.why}`,
   moved_old_file_pending: (o, plan) => `moved; the old file in ${plan.from} is removed by GBrain's writer shortly`,
@@ -71,11 +78,14 @@ const OUTCOME: Record<MoveOutcome['status'], (o: MoveOutcome, plan: MovePlan) =>
   failed: o => `not moved: ${o.why}`,
 };
 
-export async function runPagesMove(engine: BrainEngine, args: string[]): Promise<void> {
+export const runPagesMove = (engine: BrainEngine, args: string[]): Promise<void> =>
+  movePages({ plan: parsed => planPageMove(engine, parsed), apply: (plan, tick) => applyPageMove(engine, plan, tick) }, args);
+
+export async function movePages<P extends ShownPlan>(mover: Mover<P>, args: string[]): Promise<void> {
   const json = args.includes('--json');
   try {
     const parsed = parseMoveArgs(args);
-    const plan = await planPageMove(engine, parsed);
+    const plan = await mover.plan(parsed);
     if (!parsed.apply) {
       console.log(json ? JSON.stringify({ status: 'preview', ...plan, apply: movable(plan) ? [...command(parsed), '--apply', '--expect', plan.hash] : null, history_kept: plan.from }) : describePlan(plan, parsed));
       if (!plan.pages.length && plan.blocked.length) setCliExitVerdict(1);
@@ -84,7 +94,7 @@ export async function runPagesMove(engine: BrainEngine, args: string[]): Promise
     if (parsed.expect !== plan.hash) throw opError('preview_changed', 'The pages changed since that preview.', `Look at a new one: ${shellQuote(command(parsed))}. Nothing was moved.`);
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
     progress.start('pages.move', plan.pages.length + plan.unfinished.length + plan.old_files.length);
-    const outcomes = await applyPageMove(engine, plan, slug => progress.tick(1, slug)).finally(() => progress.finish());
+    const outcomes = await mover.apply(plan, slug => progress.tick(1, slug)).finally(() => progress.finish());
     const moved = [...plan.unfinished, ...plan.pages].filter(page => outcomes.some(o => o.slug === page.slug && o.status.startsWith('moved')));
     // A page that was open goes back open; one that was private carries its own mark by now. A run that only removed old files has nothing to undo.
     const undo = moved.length ? ['gbrain', 'pages', 'move', ...moved.map(page => page.slug), '--from', plan.to, '--to', plan.from, ...(moved.some(page => !page.private) ? ['--open'] : [])] : null;

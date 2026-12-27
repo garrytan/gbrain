@@ -1,6 +1,6 @@
 //! Reading, writing, deleting and restoring whole pages.
 
-use crate::commands::{Ask, Plan, Shown, expect, name_taken, notice};
+use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, notice};
 use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
 use crate::page::{
     Mark, body, edited, is_open, mark, revision, with_mark, with_section, with_trust_of,
@@ -11,8 +11,9 @@ use gbrain_pages::Files;
 use gbrain_records::files::Pages;
 use gbrain_records::rows::Page;
 use gbrain_records::store::Called;
-use gbrain_sources::State;
+use gbrain_sources::{Move, State};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 
 const NOT_THERE: &str = "There is no such page, or you can't read it.";
 
@@ -452,6 +453,96 @@ impl Ask<'_> {
         };
         self.save_with(make, |source, save, answer, check| {
             self.host.purge(source, save, answer, check)
+        })
+    }
+
+    /// To another source, under the same name. Only on the brain's own machine: whoever reads that source reads the page from then on.
+    pub fn move_page(&self) -> Result<Value> {
+        let slug = self.slug()?;
+        if !self.who.caller.local {
+            return refuse(
+                "permission_denied",
+                "A page is moved to another source only on the brain's own machine. Nothing was moved.",
+                format!("Ask the brain's owner to run gbrain pages move {slug}."),
+            );
+        }
+        let from = self.need("source_id", self.p.source_id.as_ref())?;
+        let to = self.need("to", self.p.to.as_ref())?;
+        if from == to {
+            return refuse(
+                "invalid_params",
+                "Both sources are the same. Nothing was moved.",
+                "Name another source to move the page to.",
+            );
+        }
+        // What the plan was made for.
+        let which = RefCell::new(None);
+        let make = || {
+            let access = self.access();
+            self.may_write(&access, from)?;
+            self.may_write(&access, to)?;
+            let Some(old) = self.page(from, &slug)? else {
+                if self.page(to, &slug)?.is_some() {
+                    return refuse(
+                        "already_moved",
+                        format!("{slug} isn't in {from} but in {to}. Nothing was moved."),
+                        format!("Read it with source_id: {to}."),
+                    );
+                }
+                return self.gone(from, &slug);
+            };
+            if self.p.expected_revision.is_some() {
+                expect(&self.p, Some(&old.seen))?;
+            }
+            if self.page(to, &slug)?.is_some() {
+                return refuse(
+                    "page_identity_changed",
+                    format!("{to} already has a page named {slug}. Nothing was moved."),
+                    "Bring the two texts together in one page and delete the other, then try again.",
+                );
+            }
+            let was_private = old.is_private();
+            let m = Move {
+                by: self.who.caller.clone(),
+                from: from.into(),
+                path: old.path.clone(),
+                to: to.into(),
+                new_path: old.path.clone(),
+                // One that says itself that it's private stays so. Only its own text opens it.
+                opens: self.p.open && !was_private,
+                seen: old.newest.bytes.clone(),
+            };
+            let mut plan = Plan {
+                source: to.into(),
+                files: Vec::new(),
+                is_private: false,
+                answer: Value::Null,
+            };
+            let new = self
+                .host
+                .would_move(&m, self.finished("preview", &hash(&["preview"]), &plan)?)?;
+            let is_marked = Some(&new) != m.seen.as_ref();
+            let text = as_the_store(&String::from_utf8_lossy(&new)).into_owned();
+            plan.is_private = !is_open(&text);
+            let facts = self.host.store().snapshot()?;
+            let facts = facts.unchecked().facts_of(old.number)?.len();
+            plan.answer = json!({
+                "slug": old.page.slug, "status": "moved", "from": from, "to": to, "path": old.path, "revision": revision(&text), "facts": facts,
+                "was": { "revision": revision(&old.seen), "visibility": self.visibility(from, was_private), "marked": was_private },
+                "visibility": self.visibility(to, plan.is_private), "marks_private": is_marked, "noop": false,
+            });
+            which.replace(Some(m));
+            Ok(plan)
+        };
+        if self.p.preview {
+            let mut answer = make()?.answer;
+            answer["status"] = "preview".into();
+            return Ok(answer);
+        }
+        self.need("expected_revision", self.p.expected_revision.as_ref())?;
+        self.save_with(make, |_, save, answer, check| match &*which.borrow() {
+            Some(m) => self.host.move_to(m, save, answer, check),
+            None => self.gone(from, &slug),
         })
     }
 

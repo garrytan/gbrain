@@ -2512,8 +2512,9 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
  * @cliPipelineStage
  */
 async function connectCliOnlyEngine(command: string, args: string[]): Promise<BrainEngine | null> {
-  if ((command === 'serve' || command === 'embed') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+  if ((command === 'serve' || command === 'embed' || (command === 'pages' && args[0] === 'move')) && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
     if (command === 'serve') return await (await import('./rust-next/serve.ts')).runRustNextServe(loadConfig()!, args);
+    if (command === 'pages') { await (await import('./rust-next/move.ts')).runRustNextMove(loadConfig()!, args.slice(1)); return null; }
     await (await import('./rust-next/embed.ts')).runRustNextEmbed(loadConfig()!, args); return null;
   } catch (e) { exitCliError(e, command); }
   // All remaining CLI-only commands need a DB connection.
