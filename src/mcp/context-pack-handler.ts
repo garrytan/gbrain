@@ -273,7 +273,8 @@ export function makeContextPackIpcHandler(
 
     const result = await assembleContextPack(engine, {
       sourceId: sessionSource,
-      entities,
+      // Only the names this pack looks up, each once: the rest of the bank is mostly words of the conversation, and the pack would count them as not loaded (#13257).
+      entities: [...new Map(entities.map((name) => [name.trim().toLowerCase(), name])).values()].slice(0, PUSH_PACK_MAX_ENTITIES),
       sessionId: sessionId ?? undefined,
       since: state?.last_wake_at ?? undefined,
       maxEntities: PUSH_PACK_MAX_ENTITIES,

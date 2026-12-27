@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { runHook } from '../src/commands/hook.ts';
 import { __setChatTransportForTests, type ChatResult } from '../src/core/ai/gateway.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
+import { freezeSessionSource } from '../src/core/context/corpus-source.ts';
 import { readHeartbeatTail } from '../src/core/context/hook-heartbeat.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -150,6 +151,65 @@ for (const backend of testBackends()) describe(`the saved text reaches the model
     expect(savedText()).toContain('SAID_AT_THE_START');
     await sweep();
     for (const text of ['SAID_AT_THE_START', 'DONE_THEN', 'SAID_AFTER_THE_RESUME']) expect([text, sent(text)]).toEqual([text, 1]);
+  });
+
+  test('a session closed, opened again and then compacted is read once', async () => {
+    for (const day of ['MONDAY', 'TUESDAY']) {
+      say(user(`${day}_MORNING`));
+      if (day === 'TUESDAY') { await hook('compact'); await sweep(); say(BOUNDARY); }
+      output(3);
+      say(user(`${day}_EVENING`));
+      await hook('session-end');
+      await sweep();
+    }
+    // Compacted before anything new is said, there is nothing left to read, and the file is done.
+    const read = inputs.length;
+    await hook('compact');
+    await sweep();
+    expect(inputs.length).toBe(read);
+    say(user('WEDNESDAY_MORNING'));
+    await hook('compact');
+    await sweep();
+    for (const text of ['MONDAY_MORNING', 'MONDAY_EVENING', 'TUESDAY_MORNING', 'TUESDAY_EVENING', 'WEDNESDAY_MORNING']) expect([text, sent(text)]).toEqual([text, 1]);
+    const done = inputs.length;
+    await sweep();
+    expect(inputs.length).toBe(done);
+  });
+
+  test('what no model answered when the session closed is read from the compaction', async () => {
+    say(user('SAID_AT_THE_START'));
+    await hook('session-end');
+    say(user('SAID_AFTER_THE_RESUME'));
+    await hook('compact');
+    await sweep();
+    for (const text of ['SAID_AT_THE_START', 'SAID_AFTER_THE_RESUME']) expect([text, sent(text) >= 1]).toEqual([text, true]);
+  });
+
+  test('a session whose source is found after its first save is read once', async () => {
+    delete process.env.GBRAIN_SOURCE;
+    say(user('SAID_AT_THE_START'));
+    await hook('session-end');
+    await sweep();
+    freezeSessionSource(corpusDir(), 'long', 'default', 'engine');
+    say(user('SAID_AFTER_THE_RESUME'));
+    await hook('session-end');
+    expect(files()).toHaveLength(2);
+    await sweep();
+    for (const text of ['SAID_AT_THE_START', 'SAID_AFTER_THE_RESUME']) expect([text, sent(text)]).toEqual([text, 1]);
+  });
+
+  test('a session read into one source is read again for the source its folder gets later', async () => {
+    delete process.env.GBRAIN_SOURCE;
+    say(user('SAID_AT_THE_START'));
+    await hook('session-end');
+    await sweep();
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path) VALUES ('project', 'project', $1)", [join(home, 'project')]);
+    try {
+      say(user('SAID_AFTER_THE_RESUME'));
+      await hook('compact');
+      await sweep();
+    } finally { await engine.executeRaw("DELETE FROM sources WHERE id = 'project'"); }
+    expect([sent('SAID_AT_THE_START'), sent('SAID_AFTER_THE_RESUME')]).toEqual([2, 1]);
   });
 
   test('the same short answer to another question, and the same request made again, are read again', async () => {

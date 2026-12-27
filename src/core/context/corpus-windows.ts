@@ -29,7 +29,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { MAX_TURN_TEXT_CHARS } from '../facts/extract.ts';
 import type { runFactsPipeline } from '../facts/backstop.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
@@ -38,8 +38,8 @@ import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode }
 import { findSessionStartPullSpans, projectTextSpans } from './ambient-recall-strip.ts';
 import { VERSION } from '../../version.ts';
 import {
-  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureJson, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
-  corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
+  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureJson, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP,
+  corpusFileCompletion, corpusFileFinished, corpusFileSessionId, corpusFileStamp, parseCorpusProgress, parseWbFileName, readCorpusFailure, sessionCorpusFileName, type CorpusFailureRecord,
 } from './corpus-segments.ts';
 import { breakStaleLock, corpusLockText, corpusMarksAreOwn, replaceFile } from './corpus-marks.ts';
 
@@ -292,6 +292,24 @@ export async function readCorpusProgress(full: string): Promise<CorpusProgress |
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw e;
   }
+}
+
+/**
+ * The turns at the start of a new file that the model already got from the session's own file. A session closed and opened
+ * again is saved from the same start a second time: by its next compaction, or under the source that was found since
+ * (#13871). What was read into another source is read again for this one, and so is what no model has answered (#6786).
+ */
+async function readInSessionFile(full: string, turns: CorpusTurn[], source?: CorpusProgressSource): Promise<Pick<CorpusProgress, 'turns' | 'entity_slugs'> | null> {
+  const name = basename(full);
+  for (const stamp of new Set([corpusFileStamp(name), CORPUS_UNRESOLVED_STAMP])) {
+    const file = join(dirname(full), sessionCorpusFileName(corpusFileSessionId(name), stamp));
+    const progress = file === full ? null : await readCorpusProgress(file).catch(() => null); // silent-read-ok: without that record the new file is read from its start, as before
+    if (!progress || (source && progress.source && (progress.source.id !== source.id || progress.source.incarnation !== source.incarnation))) continue;
+    const saved = parseCorpusTurns(await readFile(file, 'utf8').catch(() => ''));
+    const read = saved.slice(0, resumePoint(saved, { ...rewindNonTerminal(progress), generation: 0 }).turn);
+    if (read.length > 0 && read.length <= turns.length && read.every((t, i) => t.sha256 === turns[i].sha256)) return { turns: mergeTurns([], read), entity_slugs: progress.entity_slugs };
+  }
+  return null;
 }
 
 /** The earliest file time trusted as when a session was written. */
@@ -754,16 +772,17 @@ export async function runCorpusWindows(opts: {
   const owner = `${process.pid}:${randomUUID()}`;
   const now = Date.now();
   let sourceChanged = false;
+  const turns = parseCorpusTurns(opts.raw);
+  const read = await readCorpusProgress(full) ? null : await readInSessionFile(full, turns, source);
   let state = await updateProgress(full, (cur) => {
     if (source && cur?.source && (cur.source.id !== source.id || cur.source.incarnation !== source.incarnation)) {
       sourceChanged = true;
       return null;
     }
     if (cur?.lease && cur.lease.owner !== owner && now - cur.lease.at < CORPUS_PROGRESS_LEASE_STALE_MS) return null;
-    return { ...(cur ? rewindNonTerminal(cur) : freshProgress()), ...(source && !cur?.source ? { source } : {}), lease: { owner, at: now } };
+    return { ...(cur ? rewindNonTerminal(cur) : { ...freshProgress(), ...read }), ...(source && !cur?.source ? { source } : {}), lease: { owner, at: now } };
   });
   const scrubOpts = { scrubberMode: opts.scrubberMode ?? ('on' as const) };
-  const turns = parseCorpusTurns(opts.raw);
   if (!state) {
     const cur = await readCorpusProgress(full).catch(() => null);
     const remaining = planCorpusWindows(turns, resumePoint(turns, cur), MAX_TURN_TEXT_CHARS, retiredTurns(cur), scrubOpts).filter((w) => w.text).length;
