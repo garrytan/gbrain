@@ -66,6 +66,13 @@ const savedFrontmatterRows = (tx: Tx, pageId: number, sourceId: string) => tx.ex
   `SELECT f.slug AS from_slug, t.slug AS to_slug, l.link_type, l.link_source, l.origin_field FROM ${OWNED_LINKS_SQL} AND l.link_source = 'frontmatter' ORDER BY l.id`,
   [pageId, sourceId, temporalLinkTypes()]);
 
+const isObject = (value: unknown) => typeof value === 'object' && value !== null && !(value instanceof Date);
+
+/** Whether the page's text or a relationship object in its frontmatter names another page, perhaps by a slug it no longer has. */
+const namesPages = (body: TemporalBody, frontmatter: Record<string, unknown>): boolean =>
+  body.lines.length > 0 || body.narrative.length > 0 || body.ranged.length > 0
+  || Object.values(frontmatter).some(value => Array.isArray(value) ? value.some(isObject) : isObject(value));
+
 /** Old slugs of the renamed pages this page's temporal links and explicit lines name. One that a live page has now isn't old. */
 async function oldSlugs(tx: Tx, pageId: number, sourceId: string, explicit: readonly string[]): Promise<OldSlugs> {
   const rows = await tx.executeRaw<{ alias_slug: string; canonical_slug: string }>(
@@ -89,12 +96,12 @@ export async function applyTemporalEvidence(
   const pageId = Number(page.id);
   const sourceId = page.source_id ?? 'default';
   const body = opts.body ?? temporalBodyOf({ compiled_truth: page.compiled_truth ?? '', timeline: page.timeline });
+  const frontmatter = (page.frontmatter ?? {}) as Record<string, unknown>;
   const [saved, old] = await pipelined(tx, [
     () => opts.includeFrontmatter === false ? savedFrontmatterRows(tx, pageId, sourceId) : Promise.resolve([]),
-    () => oldSlugs(tx, pageId, sourceId, explicitTargetSlugs(body.lines)),
+    () => namesPages(body, frontmatter) ? oldSlugs(tx, pageId, sourceId, explicitTargetSlugs(body.lines)) : Promise.resolve(new Map()),
   ]) as [OwnedRow[], OldSlugs];
   const owned = rows.map(r => ({ from_slug: r.from_slug, to_slug: r.to_slug, link_type: r.link_type, link_source: r.link_source ?? 'markdown', origin_field: r.origin_field ?? null }));
-  const frontmatter = (page.frontmatter ?? {}) as Record<string, unknown>;
   const evidence = temporalEvidenceFrom({ slug: page.slug, frontmatter }, body, [...saved, ...owned], undefined, old);
   const bodyRows = rows.filter(r => (r.link_source ?? 'markdown') !== 'frontmatter');
   const inline = !opts.inlineRanges ? { transitions: [], unmatched: [] }
