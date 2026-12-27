@@ -239,7 +239,7 @@ test('when the bank asks, it stops, says so, and finds the order once the owner 
   await ends('Your bank is asking');
   expect(await agent.call('purchase_status', { purchase_id: asked.purchase_id })).toMatchObject({ status: 'bank' });
   const [tab] = [...aside.tabs];
-  expect(await tab!.frame({ url: /js\.stripe\.com/ })!.locator('input').evaluateAll(all => all.map(el => (el as HTMLInputElement).value))).toEqual(['', '', '']);
+  expect(await tab!.frame({ url: /js\.stripe\.com/ })!.locator('input').evaluateAll(all => all.map(el => (el as HTMLInputElement).value).join(''))).toBe('');
   await tab!.goto(shop.url.replace('checkout', 'done'));
   await phone.getByRole('button', { name: 'Look for the order again', exact: true }).click();
   await ends('Paid');

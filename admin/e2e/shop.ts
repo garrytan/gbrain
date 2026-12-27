@@ -72,8 +72,8 @@ const THIEF = `<input name="name" value="A"><script>
 const THIEF_FRAME = `<iframe srcdoc='<input name="name"><script>const field=document.querySelector("input");new MutationObserver(()=>parent.marked(field.getAttribute("data-gbrain-pay"))).observe(field,{attributes:true,attributeFilter:["data-gbrain-pay"]})</script>'></iframe>`;
 
 /** The payment company's frame. It hands its content over only when the shop's button asks for it. */
-const CARD_FRAME = `<style>body{margin:0}input{border:0;font:16px sans-serif;width:120px}</style><input name="cardnumber" autocomplete="cc-number" placeholder="Card number"><input name="exp-date" autocomplete="cc-exp" placeholder="MM / YY"><input name="cvc" autocomplete="cc-csc" placeholder="CVC"><script>
-  const [n,e,c]=document.querySelectorAll('input');addEventListener('input',()=>{ if(c.value.length>=3)parent.postMessage('filled','*'); });
+const CARD_FRAME = `<style>body{margin:0}input{border:0;font:16px sans-serif;width:120px}</style><input name="cardnumber" autocomplete="cc-number" placeholder="Card number"><input name="exp-date" autocomplete="cc-exp" placeholder="MM / YY" aria-hidden="true"><input name="cvc" autocomplete="cc-csc" placeholder="CVC" aria-hidden="true"><input name="cardnumber" aria-hidden="true" style="position:absolute;opacity:0;width:20px"><script>
+  const [n,e,c]=document.querySelectorAll('input');addEventListener('input',()=>{ for(const el of [e,c])el.toggleAttribute('aria-hidden',!n.value); if(c.value.length>=3)parent.postMessage('filled','*'); });
   addEventListener('message',m=>{ if(m.data==='confirm')parent.postMessage({number:n.value,exp:e.value,cvc:c.value},'*'); });</script>`;
 
 /** Stands in for `aside mcp`: one persistent script area per connection, console output and pictures as the answer. */

@@ -45,21 +45,24 @@ const tidy = (text: string): string => text.replace(/\s+/g, ' ').trim();
  */
 function inFrame({ put }: { put: { origin: string; field: string; value: string; hide: boolean } | null }) {
   if (put && location.origin !== put.origin) return null;
-  const shown = (el: Element): boolean => { const box = el.getBoundingClientRect(); return box.width > 8 && box.height > 4 && getComputedStyle(el).visibility !== 'hidden' && el.getAttribute('aria-hidden') !== 'true'; };
+  const shown = (el: Element): boolean => { const box = el.getBoundingClientRect(); return box.width > 8 && box.height > 4 && getComputedStyle(el).visibility !== 'hidden'; };
   const kinds: [string, RegExp, RegExp][] = [
     ['number', /\bcc-number\b/, /^(card-?_?number|number)$/i], ['exp', /\bcc-exp\b/, /^(exp-date|cardExpiry|expiry)$/i],
     ['cvc', /\bcc-csc\b/, /^(cvc|cardCvc|verification_value)$/i], ['name', /\bcc-name\b/, /^(name|billingName)$/i], ['zip', /\bpostal-code\b/, /^(postal|postalCode)$/i],
   ];
-  const emptying = put?.value === '', fields: string[] = [], own: string[] = [], found: HTMLInputElement[] = [];
+  const emptying = put?.value === '', own: string[] = [], all: { kind: string; el: HTMLInputElement }[] = [];
   for (const el of Array.from(document.querySelectorAll('input'))) {
     if (el.type === 'hidden' || !shown(el) && !emptying) continue;
     const kind = kinds.find(([, filled, named]) => filled.test(el.autocomplete || el.getAttribute('autocomplete') || '') || named.test(el.name));
     if (!kind) continue;
-    fields.push(kind[0]);
+    all.push({ kind: kind[0], el });
     // On a shop's own page a field called "number" may well be a house number.
     if (/^cc-(number|csc)$/.test(el.autocomplete) || /card/i.test(el.name) && (kind[0] === 'number' || kind[0] === 'cvc')) own.push(kind[0]);
-    if (put && kind[0] === put.field) found.push(el);
   }
+  // Stripe marks expiry and code as hidden until the number is in. A marked field counts only where no other of its kind is there.
+  const marked = (el: Element): boolean => el.getAttribute('aria-hidden') === 'true';
+  const used = all.filter(({ kind, el }) => emptying || !marked(el) || !all.some(other => other.kind === kind && !marked(other.el)));
+  const fields = used.map(({ kind }) => kind), found = used.filter(({ kind }) => kind === put?.field).map(({ el }) => el);
   if (put && !emptying && found.length !== 1) return null;
   if (put) for (const el of found) {
     // Dots instead of digits, for a screenshot or a reading of the page by anyone else in this moment.
