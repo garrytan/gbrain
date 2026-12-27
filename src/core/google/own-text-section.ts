@@ -11,6 +11,10 @@ const MARK_RE = new RegExp(`(?:^${OWN_TEXT_HEADING}[ \\t\\r]*\\n\\s*)?^${OWN_TEX
 /** The heading at the end of a row before the one its section begins in. */
 const HEADING_LAST_RE = new RegExp(`^${OWN_TEXT_HEADING}\\s*$(?![\\s\\S])`, 'm');
 
+/** Notes without lines that are marks, by the same rule for a line as MARK_RE, so that they can't end their own section. */
+const MARK_LINE_RE = new RegExp(`^[ \\t]*(?:${OWN_TEXT_BEGIN}|${OWN_TEXT_END})[ \\t]*$`, 'gm');
+export const withoutMarkLines = (notes: string): string => notes.replace(MARK_LINE_RE, '').trim();
+
 /** One section, from the row and offset its begin mark (or heading) starts at to where its end mark stops. */
 export interface OwnTextSpan { from: number; start: number; notes: number; to: number; end: number; endMark: number }
 

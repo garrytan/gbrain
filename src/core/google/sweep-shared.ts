@@ -319,7 +319,7 @@ export async function importRendered(
       noEmbed: true, // embeds handled by the size gate below, like sync
       sourceId: deps.sourceId,
       ...(activePack ? { activePack } : {}),
-      content_author: !ownText ? `${CONNECTOR_AUTHOR_PREFIX}google` : parsed.timeline?.trim() ? null : `${CONNECTOR_NOTES_AUTHOR_PREFIX}google`,
+      content_author: !ownText ? `${CONNECTOR_AUTHOR_PREFIX}google` : parseMarkdown(markdown, relPath).timeline?.trim() ? null : `${CONNECTOR_NOTES_AUTHOR_PREFIX}google`,
     };
     const result = databaseOnly
       ? await importFromContent(deps.engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })

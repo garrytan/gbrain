@@ -19,7 +19,7 @@ import { stripTakesFence } from '../takes-fence.ts';
 import type { Page } from '../types.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { connectorOriginSql, connectorTextSql, LABELS, pagesLeftFor } from '../connectors/owner-labels.ts';
-import { OWN_TEXT_BEGIN, OWN_TEXT_END, OWN_TEXT_HEADING, splitOwnText } from './own-text-section.ts';
+import { OWN_TEXT_BEGIN, OWN_TEXT_END, OWN_TEXT_HEADING, splitOwnText, withoutMarkLines } from './own-text-section.ts';
 
 type Rendered = Pick<ParsedMarkdown, 'compiled_truth' | 'title' | 'frontmatter'>;
 
@@ -100,7 +100,7 @@ export async function carryOwnText(engine: BrainEngine, sourceId: string, slug: 
   }
   const own: string[] = [];
   for (const page of pages) own.push(...await ownTextOf(engine, page, render));
-  const text = [...new Set(own)].join('\n\n').split('\n').filter(line => ![OWN_TEXT_BEGIN, OWN_TEXT_END].includes(line.trim())).join('\n').trim();
+  const text = withoutMarkLines([...new Set(own)].join('\n\n'));
   return text ? `${body.trimEnd()}\n\n${OWN_TEXT_HEADING}\n\n${OWN_TEXT_BEGIN}\n${text}\n${OWN_TEXT_END}` : body;
 }
 
