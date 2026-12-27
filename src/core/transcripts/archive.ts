@@ -76,7 +76,7 @@ import { daysMissingTurns, pinLedgerDays } from './archive-day-pins.ts';
 import { largerUnread, unreadMessage, type UnreadKind, type UnreadSessions } from './archive-unread.ts';
 import { collectDayVoiceLinks, upsertPageVoiceRefLinks, type VoiceRefLinkInput } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
-import { deleteStaleTranscriptPart, keepPartSettings, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
+import { deleteStaleTranscriptPart, keepPartSettings, releaseOwnerFacts, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import { redactAgain, type KnownRedaction } from './known-secrets.ts';
 import {
   addDays, archiveDayHash, assertTimeZone, isOlderCopy, keepSavedDay, localDay, maybeKeepPlainArchiveDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
@@ -1310,6 +1310,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     }
     try {
       await (opts.commitPaths ?? defaultCommit)(root, paths, 'gbrain: archive ' + writes.filter(w => w.ledger).length + ' conversation day(s)');
+      for (const w of writes) await releaseOwnerFacts(engine, sourceId, w.parts);
       await (opts.syncSource ?? defaultSync)(engine, sourceId, root);
     } catch (err) {
       const e = err as { code?: string; message?: string };
@@ -1342,6 +1343,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         try {
           if (!await mayWrite(w)) continue;
           await keepSettings(w);
+          if (writeMode !== 'coordinator') await releaseOwnerFacts(engine, sourceId, w.parts);
           // A page can be embedded as soon as it is published, and this run can stop before it holds it: hold its new text first.
           if (w.hold === 'backfill') await applyHold(w);
           for (const part of w.parts) {
