@@ -12,6 +12,8 @@ export interface AIInvocation {
   cacheWriteTtl?: '5m' | '1h';
   /** The input tokens the request is estimated at, for meters when the provider reports no usage. */
   estimatedInputTokens?: number;
+  /** The embedding of a search's own words, not of a page. */
+  forSearch?: boolean;
   /** What the call costs when its price isn't by tokens (a web search). */
   estimatedCostUsd?: number;
   /** `batch`: the call is an Anthropic batch, billed at the batch rate (model-pricing.ts pricingForRoute). */

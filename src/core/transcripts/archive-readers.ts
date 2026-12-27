@@ -156,8 +156,10 @@ export async function loadSession(
     })) {
       if (session.meta.harness !== harness || session.meta.sessionId !== sessionId) continue;
       await opts.pinDays?.(session);
-      // #12768: a file with only a teammate's messages says nothing about the turns in the session's other files.
-      if (session.meta.ownerBasis || session.messages.some(m => m.role === 'user' && !m.fromAgent) || !session.messages.some(m => m.fromAgent)) bases.add(session.meta.ownerBasis);
+      // #12768: a file with only a teammate's messages says nothing about the turns in the session's other files. A tool's
+      // result is a user-role turn too, so where nobody typed (`savedOwnerBasis`) such turns don't count.
+      const onlyAgents = session.messages.some(m => m.fromAgent) && (session.meta.savedOwnerBasis !== undefined || !session.messages.some(m => m.role === 'user' && !m.fromAgent));
+      if (session.meta.ownerBasis || !onlyAgents) bases.add(session.meta.ownerBasis);
       const last = session.messages[session.messages.length - 1]?.timestamp ?? '';
       if (!meta || last > metaNewest) { meta = session.meta; metaNewest = last; }
       for (const m of session.messages) {

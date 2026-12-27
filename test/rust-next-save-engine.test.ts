@@ -255,6 +255,33 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     await bob.end();
   }, 60_000);
 
+  test('a page saved again without its facts and takes keeps them, whoever saves it, and says so', async () => {
+    const takes = '<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\n| 1 | the harbor grows | take | me | 0.5 | 2026-01-01 |\n<!--- gbrain:takes:end -->';
+    const text = (about: string, more = '') => `---\ntitle: K\n---\nK runs the ${about}.\n${more}`;
+    const [bob, agent] = await Promise.all([session('bob', 'bob'), session(undefined, 'team')]);
+    for (const [slug, source_id, visibility] of [['kept/open', 'team', 'world'], ['kept/own', 'bob', 'world'], ['kept/private', 'bob', 'private']] as const) {
+      const place = ['--source', source_id];
+      const first = text('harbor', `\n${takes}\n`).replace('---\n', `---\nvisibility: ${visibility}\n`);
+      expect((await gbrain(['put', slug, ...place], first)).code).toBe(0);
+      expect((await gbrain(['remember', 'Allergic to nuts', '--entity', slug, '--provenance', 'chat', ...place, '--visibility', visibility, '--json'])).json()).toMatchObject({ page: slug });
+      const had = (await gbrain(['get', slug, ...place])).out;
+      const typed = await gbrain(['put', slug, ...place, '--force'], text('shed'));
+      expect({ slug, code: typed.code, codes: typed.json().notices.map((n: { code: string }) => n.code) }).toMatchObject({ code: 0, codes: expect.arrayContaining(['facts_kept', 'takes_kept']) });
+      const who = source_id === 'bob' ? bob : agent;
+      const said = await who.call('put_page', { slug, source_id, content: text('mill'), force: true });
+      expect({ slug, refused: said.refused, notices: said.notices }).toMatchObject({ refused: undefined, notices: expect.arrayContaining([expect.objectContaining({ code: 'facts_kept' }), expect.objectContaining({ code: 'takes_kept' })]) });
+      const now = (await gbrain(['get', slug, ...place])).out;
+      expect(now).toContain('K runs the mill.');
+      expect(now.split('\n').filter(l => l.startsWith('|'))).toEqual(had.split('\n').filter(l => l.startsWith('|')));
+      expect(parseFactsFenceFor(now, { slug })).toMatchObject({ warnings: [], facts: [{ claim: 'Allergic to nuts', visibility, active: true }] });
+      // A table without rows takes them away.
+      const none = now.split('\n').filter(l => !l.startsWith('| 1 |')).join('\n');
+      expect((await gbrain(['put', slug, ...place, '--force'], none)).code).toBe(0);
+      expect((await gbrain(['get', slug, ...place])).out).toBe(none);
+    }
+    await Promise.all([bob.end(), agent.end()]);
+  }, 60_000);
+
   test('the engine takes every argument that a tool shows', async () => {
     const agent = await session(undefined, 'team');
     for (const { name, inputSchema } of (await agent.tools()).filter(t => t.name !== 'query')) {

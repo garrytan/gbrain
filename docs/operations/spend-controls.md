@@ -241,7 +241,9 @@ asking again. Calls already sent finish, and their answers are saved.
 
 **If the program fails,** is missing, prints something else or takes longer than 2 seconds, GBrain tries it once more.
 If that fails too, it counts as "stop" and the message names the program and how to remove it. An "after" event that
-fails is only reported. `gbrain doctor` (check `spend_hook`) lists what waits because of the hook, and since when.
+fails is only reported. The [example program](#an-example-program-and-limits-you-had-set), as long as you haven't changed it, is
+gentler: GBrain doesn't ask it about a call none of its limits covers, and when it is too slow to answer, a search goes
+ahead, isn't counted, and the log says so. `gbrain doctor` (check `spend_hook`) lists what waits because of the hook, and since when.
 
 The built-in limits below work as before, next to the hook, until they are removed.
 
@@ -278,6 +280,10 @@ that script's `~/.gbrain/spend-limits.json`, installs the script as `spend.hook`
 - `cycle.skillopt.per_skill_cap_usd`, `embed.max_usd_per_page`, `derive.max_usd_per_page`,
   `skills.resolver.router_max_usd_per_day` and `decide.budget.remote_share` can't be copied. After the built-in limits end, the paid work they limit stops until you
   unset them.
+- A copy of the script you haven't changed is brought up to date by the first command after an upgrade. One you changed
+  stays as it is.
+- Only calls a limit covers are counted, so a new limit starts at 0. The count is written without waiting for the disk: a
+  power cut can lose the last amounts.
 - `gbrain config unset spend.hook` removes the script from use, and it isn't installed again for that brain.
 - The setting holds full paths. If two machines or containers share one `~/.gbrain` under different paths, the script isn't
   found on one of them and its paid calls stop: give each its own `GBRAIN_HOME`, or unset the hook.

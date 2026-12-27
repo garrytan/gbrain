@@ -4746,6 +4746,7 @@
           "deferSettle?: boolean | undefined",
           "estimatedCostUsd?: number | undefined",
           "estimatedInputTokens?: number | undefined",
+          "forSearch?: boolean | undefined",
           "kind: \"chat\" | \"decide\" | \"embedding\" | \"multimodal\" | \"rerank\" | \"transcription\" | \"web_search\"",
           "maxInputTokens?: number | undefined",
           "maxOutputTokens?: number | undefined",

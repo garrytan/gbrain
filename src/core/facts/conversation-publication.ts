@@ -898,12 +898,15 @@ async function blockedConversationClaims(tx: BrainEngine, sourceId: string, slug
   const rowSources = rows.map(row => row.source ?? null);
   const rowValidFrom = rows.map(row => row.valid_from ? new Date(row.valid_from).toISOString() : null);
   const anySubject = `(n.entity_slug IS NULL OR ${unbackedEntitySql('n', '$1')})`;
-  const withdrawals = (visibility: string, unbacked: string) => `SELECT 1 FROM fact_withdrawals w WHERE w.source_id=$1 AND ${visibility}
-        AND ${withdrawalCoversRowSql('w', 'n', unbacked)} AND w.fact_hash IN (gbrain_fact_fingerprint(n.fact), gbrain_fact_fingerprint_v1(n.fact))`;
+  // #12768: a withdrawal on a member page stays on it. A claim this page itself filed there stays withdrawn when the page's speakers are corrected and the claim loses that subject.
+  const refiled = `(${anySubject} AND EXISTS (SELECT 1 FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$5 AND f.entity_slug=w.subject
+        AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)))`;
+  const withdrawals = (visibility: string, unbacked: string, or = 'false') => `SELECT 1 FROM fact_withdrawals w WHERE w.source_id=$1 AND ${visibility}
+        AND (${withdrawalCoversRowSql('w', 'n', unbacked)} OR ${or}) AND w.fact_hash IN (gbrain_fact_fingerprint(n.fact), gbrain_fact_fingerprint_v1(n.fact))`;
   const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_withdrawn: boolean; is_guarded: boolean; is_superseded: boolean }>(`SELECT n.ord,
       EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1
         AND (p.subject IN ('*', n.entity_slug) OR ${anySubject}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
-      EXISTS (${withdrawals("w.visibility IN ('private', 'world')", anySubject)}) AS is_withdrawn,
+      EXISTS (${withdrawals("w.visibility IN ('private', 'world')", anySubject, refiled)}) AS is_withdrawn,
       EXISTS (${withdrawals('w.visibility=n.visibility', unbackedEntitySql('n', '$1'))}) AS is_guarded,
       EXISTS (SELECT 1 FROM facts f
         WHERE f.source_id=$1 AND f.source_markdown_slug=$5
