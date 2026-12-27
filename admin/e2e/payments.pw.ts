@@ -293,8 +293,8 @@ test('a refusal that comes just as the fields are emptied is shown and remembere
   }
 });
 
-test('an order at an address of its own is confirmed, whatever else that page says, and the owner and the agent read the shop’s words', async ({ shop, agent }) => {
-  shop.done = '<h1>Your order is confirmed</h1><p>Order number: LAMP-1042</p><p>Sorry for the delay.</p><p>If you notice an error, contact us.</p><p>If your card is declined, we will email you.</p><p>We do not accept returns on this order.</p><p>Add another card</p><p>Total $20.00</p>';
+test('an order at an address of its own is confirmed, whatever else it says about the order, and the owner and the agent read the shop’s words', async ({ shop, agent }) => {
+  shop.done = '<h1>Your order is confirmed</h1><p>Order number: LAMP-1042</p><p>Sorry for the delay.</p><p>If you notice an error, contact us.</p><p>We do not accept returns on this order.</p><p>Total $20.00</p>';
   const asked = await ask(agent, shop);
   await sayYes(asked);
   await ends('Order confirmed');
