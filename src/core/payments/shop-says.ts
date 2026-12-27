@@ -202,8 +202,8 @@ const OWED = "(?<!(gift ?card|card|credit|account|points?|rewards?|wallet|loyalt
   + '|残高|残額|未払い?(額|金額)?|[余餘][额額]|欠款|[未待]付(款|金[额額])?|잔액|미납(금|액)?|미결제 ?(금액|액)?';
 const GOT = "<paid>|<payments?( (received|made))?>|<(money|amount) received>|<charged>|<(bereits |davon )?(be|ge|ange)zahlt>|<zahlung(en)?>|<(déjà )?(payée?|réglée?|versée?)>|<paiements?( reçus?)?>|<(pagad|abonad)[oa]>|<pagos?>|<pag[oa]>|<pagamentos?>|<pagat[oa]>|<pagament[oi]>|<betaald>|<betaling(en)?>|<voldaan>"
   + '|支払い?済み?(額|金額)?|(支払い?|入)金額|[实實已]付(款|金[额額])?|支付金[额額]|결제 ?(금액|액)|입금 ?액';
-const AMOUNT = '[\\s:=–—-]*(?:<(?:of|is|now|today|so far|to date|von|heute|de|di|van)>[\\s:]*)*(?<money>(?:\\p{Sc}|\\p{L}{1,3}\\p{Sc}?)? ?(?<figure>\\p{Nd}[\\p{Nd}.,]*)(?: ?\\p{Sc}| ?(?:eur|usd|gbp|chf|cad|aud|kr|zł)>|[円元원])?)';
-const owedOrNot = compile(`(?:${OWED})${AMOUNT}`, 'gu'), gotOrNot = compile(`(?:${GOT})${AMOUNT}`, 'gu'), OWED_AFTER = compile('(\\p{Sc} ?\\p{Nd}[\\p{Nd}.,]*|\\p{Nd}[\\p{Nd}.,]* ?\\p{Sc}) (is |are |still |noch )*<(due|owed|outstanding|remaining|unpaid|left to pay|to pay|offen|fällig)>');
+const AMOUNT = '[\\s:=–—-]*(?:<(?:of|is|now|today|so far|to date|von|heute|de|di|van)>[\\s:]*)*(?<money>(?:\\p{Sc}|\\p{L}{1,3}\\p{Sc}?)? ?(?<figure>\\p{Nd}[\\p{Nd}.,]{0,14})(?: ?\\p{Sc}| ?(?:eur|usd|gbp|chf|cad|aud|kr|zł)>|[円元원])?)';
+const owedOrNot = compile(`(?:${OWED})${AMOUNT}`, 'gu'), gotOrNot = compile(`(?:${GOT})${AMOUNT}`, 'gu'), OWED_AFTER = compile('(\\p{Sc} ?\\p{Nd}[\\p{Nd}.,]{0,14}|\\p{Nd}[\\p{Nd}.,]{0,14} ?\\p{Sc}) (is |are |still |noch )*<(due|owed|outstanding|remaining|unpaid|left to pay|to pay|offen|fällig)>');
 const isZero = (figure: string): boolean => !/[^0.,]/.test(figure);
 /** Free of charge, and not that nothing was charged. */
 const FREE = /\b(no|without( any)?) (extra|additional) (charges?|costs?|fees?|payments?)\b|\bfree of charge\b|^(free )?(shipping|delivery|returns?):? (at )?no charge$/g;
