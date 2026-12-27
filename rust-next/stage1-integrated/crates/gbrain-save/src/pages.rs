@@ -559,9 +559,12 @@ impl Ask<'_> {
         let now = self.page(source, &slug)?;
         let is_there = self.host.file(source, &file.path)?.bytes.is_some();
         let owns = self.owns(&self.access(), source);
+        // One that has no text at all takes away a page, and not everybody may know that there was one.
+        let says_nothing = held.is_none() && before.is_none();
         if !self.reads(source)
             || !owns
-                && (held.iter().chain(&before).any(|t| !is_open(t)) || is_there && now.is_none())
+                && (held.iter().chain(&before).any(|t| !is_open(t))
+                    || (is_there || says_nothing) && now.is_none())
         {
             return Ok(None);
         }

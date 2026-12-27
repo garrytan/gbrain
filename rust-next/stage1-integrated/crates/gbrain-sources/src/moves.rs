@@ -152,6 +152,9 @@ impl Inner {
         if m.opens && is_marked {
             return refuse(format!("still_marked: {} says it's private", m.path));
         }
+        if m.opens && has_lost_it {
+            return refuse("changed_meanwhile");
+        }
         if !is_marked && !m.opens && (has_lost_it || leaves) {
             let marked = self.pages.marked_private(&bytes);
             bytes = marked.or_else(|why| refuse(format!("mark_missing: {}: {why}", m.path)))?;
@@ -186,15 +189,14 @@ impl Inner {
         self.go_along(all, &slug, (&m.to, &new_slug), &mut save.files)?;
         save.check().or_else(refuse)?;
 
-        let there = match at {
-            Some(at) => from.repo.read_all(at, &names)?,
-            None => Vec::new(),
-        };
-        let gone: Vec<File> = names
-            .iter()
-            .zip(there)
-            .filter_map(|(path, b)| Some(new(path, None, Base::Bytes(Bytes(b?)))))
-            .collect();
+        // Without its text: whoever is shown a save that Git didn't take may not be one who reads the page.
+        let mut gone = Vec::new();
+        if let Some(at) = at {
+            let there = from.repo.read_all(at, &names)?;
+            for (path, _) in names.iter().zip(there).filter(|(_, b)| b.is_some()) {
+                gone.push(new(path, None, Base::Commit(at.into())));
+            }
+        }
         let left = Saving {
             opens: names,
             after: save.id.clone(),

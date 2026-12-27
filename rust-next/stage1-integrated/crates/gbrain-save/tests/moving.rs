@@ -214,3 +214,30 @@ fn what_cannot_move_stays_where_it_is() {
     assert_eq!(b.text("team", "notes/plan").as_deref(), Some(PLAN));
     assert_eq!(b.text("bob", "notes/plan"), None);
 }
+
+#[test]
+fn a_move_that_git_did_not_take_shows_a_private_page_to_nobody_else() {
+    for unmarked in [false, true] {
+        let b = Test::new(&format!("moving-held-{unmarked}"));
+        all_bobs(&b);
+        b.write("team", "notes/plan", PRIVATE);
+        if unmarked {
+            b.write("team", "notes/plan", PLAN);
+        }
+        b.by_hand("bob", "notes/plan", "another\n");
+        moved(&b, "team", "bob", false, "r1");
+        b.commit("bob");
+        assert!(!b.brain().held("bob").is_empty());
+        b.commit("team");
+        let carol = member("carol", "team");
+        let hears = || {
+            let all = b.ok(&carol, "list_write_conflicts", json!({}));
+            assert_eq!(all["conflicts"], json!([]), "{unmarked}");
+        };
+        hears();
+        b.git("team", &["rm", "-q", "--ignore-unmatch", "notes/plan.md"]);
+        b.git("team", &["commit", "-q", "--allow-empty", "-m", "gone"]);
+        b.commit("team");
+        hears();
+    }
+}
