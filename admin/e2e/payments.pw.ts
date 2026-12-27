@@ -10,10 +10,19 @@ interface Asked { purchase_id: string; approve_url: string; status: string; mess
 interface Agent { call: (tool: string, args: Record<string, unknown>) => Promise<Asked & { error?: string }>; heard: string[] }
 
 /** One brain and one phone for the file, as the owner has. Every test gets its own shop and its own Aside. */
-const test = base.extend<{ shop: Shop; aside: AsideStandIn; agent: Agent }, {}>({
+const test = base.extend<{ shop: Shop; aside: AsideStandIn; agent: Agent }, { owner: void }>({
   shop: async ({}, use) => { const shop = await new Shop().start(); await use(shop); shop.stop(); },
   aside: async ({ browser }, use) => { const aside = await new AsideStandIn(browser).start(); await use(aside); await aside.stop(); },
   agent: async ({ brain, request }, use) => { await use(await newAgent(brain, request)); },
+  /** Made once for each worker. As a hook, it would make Playwright share out the tests in blocks and not one by one. */
+  owner: [async ({ browser }, use) => {
+    phone = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+    passkeys = await phone.context().newCDPSession(phone);
+    await passkeys.send('WebAuthn.enable');
+    ({ authenticatorId } = await passkeys.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, automaticPresenceSimulation: true } }));
+    await use();
+    await phone.context().close();
+  }, { scope: 'worker', auto: true }],
 });
 async function newAgent(brain: { url: string; loginLink: () => Promise<string> }, request: APIRequestContext): Promise<Agent> {
   await request.get(await brain.loginLink());
@@ -37,14 +46,6 @@ let phone: Page, passkeys: CDPSession, authenticatorId: string;
 const local = (url: string) => url.replace('127.0.0.1', 'localhost');
 const open = async (brain: { url: string; loginLink: () => Promise<string> }) => { await phone.goto(local(await brain.loginLink())); await phone.goto(`${local(brain.url)}/admin/#credentials`); };
 const state = async (brain: { url: string }, id: string) => await (await fetch(`${brain.url}/pay/${id}/state`)).json() as { status: string; code: string | null };
-
-test.beforeAll(async ({ browser }) => {
-  phone = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
-  passkeys = await phone.context().newCDPSession(phone);
-  await passkeys.send('WebAuthn.enable');
-  ({ authenticatorId } = await passkeys.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, automaticPresenceSimulation: true } }));
-});
-test.afterAll(async () => { await phone.context().close(); });
 
 test.beforeEach(async ({ brain, aside }) => {
   await open(brain);

@@ -122,9 +122,9 @@ export function amountsIn(text: string, form: CurrencyForm): Amount[] {
       // C$20 is another dollar and USD$20 is this one. PAY$20 may be either. Total$20 is a word right before the sign.
       const prefix = isSign(written) ? /(?:^|[^A-Za-z])([A-Z]{1,3})$/.exec(left)?.[1] : undefined;
       // CAD $20 and Total (CAD): $20 name the dollar too. TRY $20 doesn't, because no lira is written that way.
-const apart = isSign(written) && !prefix ? /(?:^|[^A-Za-z])([A-Z]{3})\)?:?(\s{0,2})$/.exec(left) : null;
+      const apart = isSign(written) && !prefix ? /(?:^|[^A-Za-z])([A-Z]{3})\)?:?(\s{0,2})$/.exec(left) : null;
       // In a table, the code can stand in the cell before. Behind a number it belongs to that one.
-      const beside = apart && marks.has(`${apart[1]!.slice(0, 2)}${written}`) && !(apart[2]!.includes('\n') && /\d[\s(]*$/.test(left.slice(0, apart.index + apart[0].indexOf(apart[1]!)))), code = prefix ?? (beside ? apart[1] : undefined);
+      const beside = apart && marks.has(`${apart[1]!.slice(0, 2)}${written}`) && !(apart[2]!.includes('\n') && /\d(?:[^\S\n]|\()*$/.test(left.slice(0, apart.index + apart[0].indexOf(apart[1]!)))), code = prefix ?? (beside ? apart[1] : undefined);
       const named = code ? marks.get(code) : undefined;
       const fits = mark !== 'unclear' || (written === '\u00a5' ? /^(JPY|CNY)$/.test(form.code) : form.signs.some(sign => sign.endsWith(written))); // JPY$2,000 is neither
       return { mark: !code || mark === 'other' ? mark : code.length < 3 ? 'other' : named === 'own' && !fits ? 'unclear' : named ?? 'unclear', sign: isSign(written) };
@@ -157,7 +157,11 @@ const apart = isSign(written) && !prefix ? /(?:^|[^A-Za-z])([A-Z]{3})\)?:?(\s{0,
     // A code can also be a word, as in ALL 3 items, so on its own it needs an amount with decimals or groups.
     const divided = /[.,]\d/.test(written), other = seen.some(entry => entry.mark === 'other' && (entry.sign || seen.length > 1 || divided));
     const signed = other || has('own') || has('own_sign') || has('unclear');
-    if (!signed && !divided) continue;
+    if (!signed && !divided) {
+      // 149 €99 is 149.99 too, and the 99 is read for itself next, because the first number can be a quantity.
+      if (cents !== undefined && inner) found.push({ readings: [cents], currency: inner === 'own_sign' ? 'own' : inner, signed: true, shared: inner === 'own_sign', money: true });
+      continue;
+    }
     // Raised cents: $19 99 can be 19.99.
     const raised = signed && form.decimals === 2 && whole.test(written) ? /^\s(\d\d)(?!\d|[.,]\d)/.exec(text.slice(stop, stop + 5))?.[1] : undefined;
     found.push({ readings: [...new Set([...readings(written, form.decimals), ...(raised ? [Number(written.replace(/\D/g, '') + raised)] : []), ...(cents !== undefined ? [cents] : [])])], currency: has('own') && !other ? 'own' : other ? 'other' : has('own_sign') ? 'own' : 'unclear', signed,

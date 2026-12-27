@@ -49,7 +49,7 @@ export function tell(purchase: Pick<Purchase, 'status' | 'code'>): string {
     case 'ready': return 'The checkout is open and waits for the owner’s yes. Nothing is paid yet.';
     case 'paying': return 'Being paid now. Don’t start it again.';
     case 'paid': return 'Paid, going by the shop’s page: the checkout is gone, and what came shows this total. The bank statement has the last word.';
-    case 'bank': return 'The shop opened another page after paying. Usually the bank wants a code there, and sometimes it is already the shop’s thank-you page. It is open in Aside on the computer, where the owner finishes it. Don’t start it again.';
+    case 'bank': return 'The shop opened another page after paying. Usually the bank wants a code there, and sometimes it is already the shop’s thank-you page. It is open in Aside on the computer and has to be finished there. Don’t start it again.';
     case 'unknown': return purchase.code === 'checkout_still_open'
       ? 'Not sure. The shop still shows the checkout. That can mean it wasn’t paid, but some shops stay there after a payment too. Look for an order email or in the bank’s app before trying again.'
       : 'Not sure whether it was paid. Look for an order email or in the bank’s app before trying again.';

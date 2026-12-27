@@ -25,10 +25,12 @@ const KEEP_OPEN_MS = 14 * 60_000;
  */
 export function currencyForm(code: string): CurrencyForm {
   allSigns ??= new Map(Intl.supportedValuesOf('currency').map(currency => [currency, signsOf(currency)]));
-  const signs = allSigns.get(code) ?? signsOf(code), word = wordOf(code), shared = word && [...allSigns.keys()].some(currency => currency !== code && wordOf(currency) === word) ? [word] : [];
-  const mine = [...new Set([...signs, ...(word ? [word] : [])])];
+  const signs = allSigns.get(code) ?? signsOf(code), home = homeSign(code), shared = home && [...allSigns].some(([currency, other]) => currency !== code && (homeSign(currency) === home || other.includes(home))) ? [home] : [];
+  const mine = [...new Set([...signs, ...(home ? [home] : [])])];
+  // One letter alone, as the K of Zambia, is mostly something else on a page.
+  const foreign = [...allSigns].flatMap(([currency, other]) => currency === code ? [] : [currency, ...other, ...[homeSign(currency) ?? ''].filter(sign => /../.test(sign) || /[^A-Za-z]/.test(sign))]);
   return { code, signs: mine.filter(sign => sign !== '¥' && !shared.includes(sign)), shared, decimals: new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits ?? 2,
-    others: [...new Set([...allSigns].flatMap(([currency, other]) => currency === code ? [] : [currency, ...other, ...((wordOf(currency) ?? '').length > 1 ? [wordOf(currency)!] : [])]))].concat('¥').filter((sign, index, all) => (sign === '¥' || !mine.includes(sign)) && all.indexOf(sign) === index) };
+    others: [...new Set([...foreign.filter(sign => sign !== '¥' && !mine.includes(sign)), '¥'])] };
 }
 let allSigns: Map<string, string[]> | undefined;
 const partOf = (code: string, currencyDisplay: 'symbol' | 'narrowSymbol'): string => new Intl.NumberFormat('en-US', { style: 'currency', currency: code, currencyDisplay }).formatToParts(1).find(part => part.type === 'currency')!.value;
@@ -36,10 +38,10 @@ function signsOf(code: string): string[] {
   const narrow = partOf(code, 'narrowSymbol');
   return [...new Set([partOf(code, 'symbol'), ...(/[A-Za-z]/.test(narrow) ? [] : [`${code.slice(0, 2)}${narrow}`])])].filter(entry => entry !== code && !entry.includes('¤'));
 }
-/** What a country writes at home, such as Kč, zł or kr. */
-function wordOf(code: string): string | undefined {
+/** What a country writes at home, such as Kč, kr or ₺. The $ and the ¥ of many countries are settled above. */
+function homeSign(code: string): string | undefined {
   const narrow = partOf(code, 'narrowSymbol');
-  return narrow !== code && /[A-Za-z]/.test(narrow) ? narrow : undefined;
+  return [code, partOf(code, 'symbol'), '$', '¥'].includes(narrow) || narrow.includes('¤') ? undefined : narrow;
 }
 export function moneyText(minor: number, currency: string): string {
   const format = new Intl.NumberFormat('en-US', { style: 'currency', currency });
