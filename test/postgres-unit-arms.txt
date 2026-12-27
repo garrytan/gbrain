@@ -615,6 +615,7 @@ test/google-classic-purged-item-8644.test.ts
 test/google-connector-facts-fence-7292.test.ts
 test/google-moved-item-keeps-records.test.ts
 test/google-pages-keep-own-text.test.ts
+test/google-purged-item-stays-gone.test.ts
 test/google-withdrawn-fence-carry-8645.test.ts
 test/grade-takes-window.test.ts
 test/graduation-copy.test.ts
