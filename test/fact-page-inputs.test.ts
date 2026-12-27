@@ -8,7 +8,7 @@
  *    fact with only open pages changes readers, or `repair open-facts` plans to open one it left private before.
  * 3. Real seams: PGLite, and Postgres when DATABASE_URL is set.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -61,6 +61,13 @@ beforeAll(async () => {
     await engine.setConfig('brain.audience', 'shared');
   }
 }, 240_000);
+/** A local call in one test starts a consumer under that test's home, which never takes the writes of a checkout another home claimed. */
+beforeEach(async () => {
+  for (const engine of engines) {
+    await disposePersistenceConsumer(engine);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+  }
+});
 afterAll(async () => { resetGateway(); await teardown(); });
 
 const HOLDER = 'notes/holder';
