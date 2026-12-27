@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { createVectorCascadeState, INDEX_WALK_ATTEMPT_BUDGET_MS, INDEX_WALK_ESCALATIONS, indexWalkMaxScanTuples, POOL_MAX_SCAN_TUPLES, readVectorPool, searchIndexWalk, searchVectorPool, type VectorPoolAttempt, type VectorPoolBatch } from '../../src/core/search/vector-pool.ts';
+import { createVectorCascadeState, INDEX_WALK_ATTEMPT_BUDGET_MS, INDEX_WALK_ESCALATIONS, indexWalkMaxScanTuples, POOL_MAX_SCAN_TUPLES, readVectorPool, searchIndexWalk, searchVectorPool, VectorFallbackAdmission, type VectorPoolAttempt, type VectorPoolBatch } from '../../src/core/search/vector-pool.ts';
 import { supportsHnswIterativeScan } from '../../src/core/vector-index.ts';
 import type { SearchOpts } from '../../src/core/types.ts';
 
@@ -165,6 +165,42 @@ describe('bounded vector candidate safety', () => {
       }, async () => { throw new Error('unexpected exhaustion probe'); }, undefined, true, cascade);
       expect(rows).toEqual(page);
     }
+  });
+
+  test('#14616: a filled pool stays usable when the extra check times out or is shed', async () => {
+    for (const [stop, lastEvent] of [
+      ['probe', 'pool_timeout'], ['exact', 'exact_timeout'], ['admission', 'exact_admission_shed'],
+    ] as const) {
+      const admission = new VectorFallbackAdmission({ maxExact: stop === 'admission' ? 0 : 1 });
+      const events: string[] = [];
+      const cascade = createVectorCascadeState({}, { admission, onEvent: e => events.push(e.kind) });
+      const metas: PoolMeta[] = [];
+      const page = [{ page_id: 1 }, { page_id: 2 }];
+      const timeout = Object.assign(new Error('statement timeout'), { code: '57014' });
+      const rows = await searchVectorPool(2, 100, true, true, 'postgres', async attempt => {
+        if (attempt.exact) throw timeout;
+        return { rows: page, candidatePool: 38 };
+      }, async () => {
+        if (stop === 'probe') throw timeout;
+        return true;
+      }, m => metas.push(m), true, cascade);
+      expect(rows).toEqual(page);
+      expect(metas).toEqual([]);
+      expect(events.at(-1)).toBe(lastEvent);
+      expect(admission.snapshot().activeExact).toBe(0);
+    }
+  });
+
+  test('#14616: the probe and exact scan share at most one second after filling a page', async () => {
+    const budgets: number[] = [];
+    const page = [{ page_id: 1 }];
+    await searchVectorPool(1, 100, true, true, 'postgres', async attempt => {
+      if (attempt.exact) budgets.push(attempt.remainingMs);
+      return { rows: page, candidatePool: 38 };
+    }, async (_, ms) => { budgets.push(ms); return true; }, undefined, true, createVectorCascadeState({}));
+    expect(budgets).toHaveLength(2);
+    expect(budgets[0]!).toBeLessThanOrEqual(1_000);
+    expect(budgets[1]!).toBeLessThanOrEqual(budgets[0]!);
   });
 
   test('#10500: an HNSW-ordered window that comes back short goes straight to the exact fallback instead of widening', async () => {

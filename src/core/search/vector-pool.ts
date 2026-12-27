@@ -227,6 +227,9 @@ export async function searchIndexWalk(
  */
 export const POOL_MAX_SCAN_TUPLES = 20_000;
 
+/** Once the requested page is full, share this much of the remaining deadline across the probe, queue and exact scan. */
+const FILLED_PAGE_CHECK_MS = 1_000;
+
 export function remainingVectorBudget(deadline: number): number {
   const remaining = Math.floor(deadline - performance.now());
   if (remaining <= 0) throw Object.assign(new Error('Vector candidate deadline exhausted'), { code: '57014' });
@@ -275,6 +278,7 @@ export async function searchVectorPool(
     ? { rows: cascade.partialRows, candidatePool: cascade.partialCandidatePool }
     : { rows: [], candidatePool: 0 };
   let batch: VectorPoolBatch = bestBatch;
+  let filledPage: VectorPoolBatch['rows'] | undefined;
   let innerLimit = initialLimit;
   let escalations = 0;
   let exactFallback = false;
@@ -328,14 +332,16 @@ export async function searchVectorPool(
       batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: rem, exact: false });
       updateBest(batch);
       emitVectorCascadeEvent(cascade, { kind: 'pool_ok', rows: batch.rows.length, candidatePool: batch.candidatePool });
-      // A short HNSW window can fill the page with distant hits even when
-      // nearer chunks are missing (#14616). Check exhaustion before accepting
-      // it, unless we're already recovering from a timeout or under pressure.
       const pressureNow = isUnderWalkPressure();
-      const shortWindow = hnswOrdered && batch.candidatePool < innerLimit;
-      if (batch.rows.length >= limit && (!shortWindow || needsSerializedPool || pressureNow)) {
-        recordSearchArmSuccess('vector');
-        return batch.rows;
+      if (batch.rows.length >= limit) {
+        if (!hnswOrdered || batch.candidatePool >= innerLimit || needsSerializedPool || pressureNow) {
+          recordSearchArmSuccess('vector');
+          return batch.rows;
+        }
+        // A short HNSW window can fill a page with distant hits (#14616).
+        // Check for nearer chunks, keeping this page if the check runs out of time.
+        filledPage = batch.rows;
+        deadline = Math.min(deadline, performance.now() + FILLED_PAGE_CHECK_MS);
       }
       if (batch.candidatePool < innerLimit) {
         if (!indexed) {
@@ -412,6 +418,10 @@ export async function searchVectorPool(
     reason = 'deadline';
   } finally {
     releasePostTimeoutPool?.();
+  }
+  if (filledPage) {
+    recordSearchArmSuccess('vector');
+    return filledPage;
   }
   if (reason === 'deadline') recordSearchArmStatus('vector', 'timeout');
   recordVectorPoolUnderfilled();
