@@ -504,6 +504,41 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
       expect((await day('claude-code'))!.frontmatter.speaker_owner).toMatchObject({ turns: 1 });
     });
 
+    test('a session resumed in a second file, where only a teammate wrote and the agent used a tool, stays the owner\'s', async () => {
+      const files = [[claudeLine('user', at(0, OLD), PROMPT), claudeLine('assistant', at(1, OLD), 'Started two helpers.')],
+        [claudeLine('user', at(30, OLD), LEAD + TEAMMATE), claudeLine('assistant', at(31, OLD), [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }]),
+          claudeLine('user', at(32, OLD), [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }]), claudeLine('assistant', at(33, OLD), 'The build is fine.')]];
+      for (const [i, lines] of files.entries()) {
+        jsonl(`resumed-${backend}/-tmp-example/part-${i}.jsonl`, lines);
+        expect(await nextDay([root(`resumed-${backend}`, 'claude-code')])).toMatchObject({ written: 1, errors: [] });
+        expect((await day('claude-code'))!.frontmatter.speaker_owner).toMatchObject({ label: 'User' });
+      }
+      expect((await day('claude-code'))!.body.match(/^\*\*[^*]+\*\*/gm)).toEqual(['**User**', '**Assistant**', '**Another agent**', '**Assistant**', '**User**', '**Assistant**']);
+      expect(await nextDay([root(`resumed-${backend}`, 'claude-code')])).toMatchObject({ written: 0, unchanged: 1, errors: [] });
+    });
+
+    test('facts on a day long enough to be stored in segments leave the owner once the day is corrected', async () => {
+      await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\nemails: [alice@example.com]\n---\n\nBrain owner.\n', { noEmbed: true, sourceId: 'default' });
+      const turns: Turn[] = Array.from({ length: 12 }, (_, i) => [i % 2 ? 'assistant' : 'user', at(i + 1, OLD), `${i % 2 ? 'Answer' : 'Request'} ${i}.` + ' word'.repeat(24_000)]);
+      await nextDay([owned('codex', 'long', turns)]);
+      const { slug, frontmatter } = (await day('codex'))!;
+      expect(frontmatter.speaker_owner).toMatchObject({ turns: 6 });
+      const source = await archiveSource();
+      const extract = async (entity: string | null) => {
+        await runExtractConversationFactsCore(engine, { sourceId: source, slugs: [slug], sleepMs: 0, overrideDisabled: true,
+          extractor: async () => [{ fact: 'Wants the risks listed', kind: 'preference', confidence: 0.9, entity_slug: entity, attributed_to: 'user', source: 'test', notability: 'high' } as unknown as ExtractedFact] });
+        return (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM facts WHERE source_markdown_slug = $1 AND entity_slug = 'memory/members/alice-example' AND expired_at IS NULL", [slug]))[0]!.n;
+      };
+      expect(await extract('memory/members/alice-example')).toBeGreaterThan(0);
+      const lines = [codexLines('long', { source: 'vscode', originator: 'Claude Code' }, OLD)[0], ...turns.map(([type, timestamp, text]) => (type === 'user'
+        ? { type: 'event_msg', timestamp, payload: { type: 'user_message', message: text } }
+        : { type: 'response_item', timestamp, payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } }))];
+      jsonl(`long-${backend}/rollout-long.jsonl`, lines);
+      expect(await nextDay([root(`long-${backend}`, 'codex')])).toMatchObject({ written: 1, errors: [] });
+      expect((await day('codex'))!.frontmatter.speaker_owner).toBeUndefined();
+      expect(await extract('memory/members/alice-example')).toBe(0);
+    });
+
     test('a day with a teammate\'s message closes the next day like any other', async () => {
       leadFile('close');
       const readers = [root('close', 'claude-code')];
