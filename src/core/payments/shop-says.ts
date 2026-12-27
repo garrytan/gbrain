@@ -186,16 +186,17 @@ const ERROR = /went wrong|err(or|eur|o)|fehler|fout|エラー|[错錯][误誤]|�
 /** What can fail on the page of an order that is paid. */
 const SOMETHING_ELSE = /e-?mail|newsletter|coupon|voucher|gutschein|rabatt|discount|promo|gift|cadeau|remise|cup[óo][nm]|descuento|desconto|correo|buono|sconto|korting|クーポン|メール|[优優]惠|[邮郵]件|쿠폰|이메일|할인/;
 /** An order that is being packed, not a payment that isn't over. */
-const HANDLED = /process|bearbeit|verarbeit|en cours|en proceso|procesando|in corso|elaborazione|behandeling|verwerkt|処理|处理|處理|처리/;
+const HANDLED = /process(ing|ed)|bearbeit|verarbeit|en cours|en proceso|procesando|processamento|processando|in corso|elaborazione|lavorazione|behandeling|verwerkt|処理|处理|處理|처리/g;
+const HANDLED_ALONE = /^(processing|in progress|in bearbeitung|wird bearbeitet|en cours( de traitement)?|en proceso|procesando|em processamento|processando|in corso|in (e?laborazione|lavorazione)|in behandeling|wordt verwerkt|処理中|处理中|處理中|처리 ?중)$/;
 /** Something is wrong with the payment or still has to happen, and it isn't only "The charge may take a few days to appear". */
 const OPEN = compile("problem|issue|stopped|blocked|<held>|on hold|check(ed|ing)>|review|verif|authori[sz]|investigat|delayed|attempt|remaining|partial|<timed? ?out|abort|abandon|missing|<refunded>|sorry|unfortunately|<(must|still|being|requires?|required|needs|need to)>"
   + '|prüf|gesperrt|blockiert|gestoppt|angehalten|leider|teilweise|<(muss|müssen|noch)>|erforderlich|erstattet|storniert'
   + '|problème|vérif|contrôl|bloqué|remboursé|malheureusement|désolé|tentative|<manqu|<(doit|encore|toujours)>'
-  + '|revis|analis|anális|bloquead|detenid|reembolsad|parcial|lamentable|<intento>|<(debe|aún|todavía)>|infelizmente|tentativa|<(deve|ainda)>|<precis'
-  + '|controll|bloccat|rimborsat|parzial|purtroppo|<tentativo|<ancora>|probleem|geblokkeerd|gestopt|terugbetaald|gedeeltelijk|deels|helaas|<(moet|nog|poging)>'
+  + '|revis|anali[sz]|anális|bloquead|detenid|reembolsad|parcial|lamentable|<intento>|<(debe|aún|todavía)>|infelizmente|tentativa|<(deve|ainda)>|<precis'
+  + '|controll?|bloccat|rimborsat|parzial|purtroppo|<tentativo|<ancora>|probleem|geblokkeerd|gestopt|terugbetaald|gedeeltelijk|deels|helaas|<(moet|nog|poging)>'
   + '|審査|確認中|問題|停止|返金され|残念|申し訳|まだ|必要|审核|審核|问题|冻结|凍結|已退款|抱歉|[遗遺]憾|尚|正在|검토|문제|차단|환불되|죄송|유감|아직|필요');
 /** Every other footer has it. */
-const OFFER = /\bbuy now,? (and )?pay later\b|\bpay in (\d+|three|four|installments|instalments)\b/g;
+const OFFER = /\bbuy now,? (and )?pay later\b|\bpay in (\d+|three|four|installments|instalments)\b|^payment method:? pay (by|with) (credit |debit )?card/g;
 const CART = compile('<(cart|basket|bag)>|warenkorb|<panier>|<carrito>|<cesta>|<carrinho>|<carrello>|winkelwagen|winkelmand|カート|购物车|購物車|장바구니');
 /** A list of earlier orders, where one of them can be paid and cost the same. */
 const EARLIER = compile('<((my|your|past|previous|recent|earlier|all) (orders|purchases)|(order|purchase|payment|transaction) history|orders|purchases|transactions)>|<bestellungen>|bestell(verlauf|übersicht|historie)|<commandes>|<historique|<pedidos>|<historial|<hist[oó]rico|<compras>|<ordini>|<storico|<acquisti>|<bestellingen>|bestel(geschiedenis|overzicht)|(注文|購入)(履歴|一覧)|(我的|历史|歷史|全部|所有)[订訂][单單]|[订訂][单單]列表|주문 ?(내역|목록|조회)');
@@ -220,7 +221,8 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
   // Chinese, Japanese and Korean don't put spaces between all words, so there three letters count as one.
   const words = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]/.test(sentence) ? Math.ceil(sentence.length / 3) : sentence.match(/[\p{L}']+/gu)?.length ?? 0;
   const pays = is.pay.test(sentence), orders = is.order.test(sentence), not = is.not.test(sentence), doubt = not || [is.doubt, is.failed, is.refused].some(sign => sign.test(sentence));
-  if (is.waiting.test(sentence.replace(OFFER, ''))) return orders && !pays && HANDLED.test(sentence) ? 'handled' : 'waiting';
+  const own = sentence.replace(OFFER, '');
+  if (is.waiting.test(own)) return orders && !pays && !is.waiting.test(own.replace(HANDLED, '')) ? 'handled' : 'waiting';
   if (doubt && (pays || words === 1) || orders && is.later.test(sentence)) return pays && OPEN.test(sentence) ? 'waiting' : 'doubtful';
   // "Order placed" and "Order #1000 completed" stand in every list of earlier orders.
   if (is.confirmed.test(sentence) && !doubt && !is.around.test(sentence)) return !/\p{Nd}|:/u.test(sentence) && (pays || words > 3) ? 'placed' : 'confirmed';
@@ -234,7 +236,7 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
 /** What the lines say, each sentence for itself. */
 function sayings(lines: string[]): Set<Said> {
   const sentences = plain(lines.join('\n')).split(/\n|\u3002|[.!;](?=\s|$)|(?<=\?)/).map(sentence => sentence.trim()).filter(Boolean)
-    .flatMap(sentence => { const [, of, value] = STATUS.exec(sentence) ?? []; return value && !SOMETHING_ELSE.test(of!) && !(HANDLED.test(value) && KNOWN.some(is => is.order.test(of!) && !is.pay.test(of!))) ? [sentence, value] : [sentence]; });
+    .flatMap(sentence => { const [, of, value] = STATUS.exec(sentence) ?? []; return value && !SOMETHING_ELSE.test(of!) && !(HANDLED_ALONE.test(value) && KNOWN.some(is => is.order.test(of!) && !is.pay.test(of!))) ? [sentence, value] : [sentence]; });
   return new Set(sentences.flatMap((sentence): Said[] => {
     const each = KNOWN.map(is => judge(sentence, is));
     // Two languages can share a word for the payment, and then only one of them understands the rest.
