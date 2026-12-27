@@ -260,10 +260,10 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   const numbers = all.filter(({ read }) => (read.fields.number ?? 0) > 1 || read.fields.number && (dated || !buttons.choice)).sort((a, b) => b.read.fields.number! - a.read.fields.number!);
   const number = numbers.find(({ read }) => read.fields.exp || read.fields.month) ?? numbers[0] ?? (begun ? all.find(({ read }) => read.fields.exp || read.fields.month || read.fields.year || read.fields.cvc) : undefined), fields: Partial<Record<Field, Place>> = {};
   if (number) for (const field of ['number', 'type', 'exp', 'month', 'year', 'cvc', 'name', 'first', 'last', 'zip'] as Field[]) {
-    // The parts of one form lie in frames of the same kind, unless only a label says what the field is.
-    const near = ({ read }: { read: Read }): number => read.origin !== number.read.origin ? 0 : read.bare === number.read.bare && read.fields[field]! > 1 ? 2 : 1;
+    // The parts of one form lie in frames of the same kind, so between two that look equally right, that decides.
+    const from = ({ read }: { read: Read }): number => Number(read.origin === number.read.origin), alike = ({ read }: { read: Read }): number => Number(read.bare === number.read.bare);
     const holder = number.read.fields[field] ? number : field === 'number' ? undefined
-      : all.filter(({ read }) => read.fields[field]).sort((a, b) => near(b) - near(a) || b.read.fields[field]! - a.read.fields[field]!)[0];
+      : all.filter(({ read }) => read.fields[field]).sort((a, b) => from(b) - from(a) || b.read.fields[field]! - a.read.fields[field]! || alike(b) - alike(a))[0];
     if (holder) fields[field] = { frame: holder.frame, origin: holder.read.origin };
   }
   if (fields.exp) { delete fields.month; delete fields.year; }
@@ -279,7 +279,7 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   const pay = button(0), next = buttons.next ? button(1) : null;
   const goes_to = [...new Set((['number', 'exp', 'month', 'year', 'cvc'] as Field[]).flatMap(field => fields[field] ? [fields[field].origin] : []))].sort();
   return { origin: top.origin, page: top.page, filled: toBase64url(sha256(bytes(top.filled))), big: top.big, fields, goes_to, pay, next, same_name, choice: all.some(({ read }) => read.choice), busy: all.some(({ read }) => read.busy),
-    card_field: all.some(({ read }) => ['number', 'exp', 'month', 'year', 'cvc'].some(field => read.fields[field])), said: all.filter(({ read }) => read.origin === top.origin).flatMap(({ read }) => read.text.split('\n')).filter(Boolean),
+    card_field: all.some(({ read }) => ['number', 'type', 'exp', 'month', 'year', 'cvc', 'name', 'first', 'last'].some(field => read.fields[field])), said: all.filter(({ read }) => read.origin === top.origin).flatMap(({ read }) => read.text.split('\n')).filter(Boolean),
     total: findTotal(pay?.label ?? '', all.map(({ read }) => read.text).join('\n'), form, amount) };
 }
 const flaw = (seen: Seen, buttons: Buttons): string | null => !seen.fields.number ? 'no_card_form' : buttons.next && seen.pay && (seen.pay.able || seen.pay.label === seen.next?.label) ? 'next_not_needed' : (buttons.next ? seen.next : seen.pay) ? null : seen.same_name ? 'more_than_one_pay_button' : 'no_pay_button';
