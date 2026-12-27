@@ -302,6 +302,38 @@ fn somebody_elses_lock_is_respected_and_our_own_is_not() {
     q.save(&new("s4", "z4.md", "z\n"));
     assert_eq!(q.pass(), []);
     clean(&repo);
+    // Killed after it moved the branch, and before it let go of HEAD.
+    fs::write(repo.join(".git/HEAD.lock"), "").unwrap();
+    let mut q = Queue::open(&d.0, no_step());
+    q.save(&new("s5", "z5.md", "z\n"));
+    assert_eq!(q.pass(), []);
+    clean(&repo);
+    // But not that of a person who changes branches, or whose own commit is there.
+    let theirs = repo.join(".git/HEAD.lock");
+    fs::write(&theirs, "ref: refs/heads/other\n").unwrap();
+    let pass = |q: &mut Queue| {
+        let head = q.repo.head().unwrap();
+        let waiting = q.waiting.clone();
+        q.repo
+            .pass(
+                &waiting,
+                head.as_deref(),
+                |_| false,
+                |_, _| true,
+                Default::default(),
+            )
+            .unwrap_err()
+            .to_string()
+    };
+    q.save(&new("s6", "z6.md", "z\n"));
+    assert!(pass(&mut q).contains("locked") && theirs.exists());
+    fs::remove_file(&theirs).unwrap();
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "by hand"]);
+    fs::write(&theirs, "").unwrap();
+    assert!(pass(&mut q).contains("locked") && theirs.exists());
+    fs::remove_file(&theirs).unwrap();
+    assert_eq!(q.pass(), []);
+    clean(&repo);
 }
 
 /// `git add` doesn't wait for a lock, it fails. So it must work at every step of a pass but the short one in which the index is swapped.
