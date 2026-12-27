@@ -25,6 +25,7 @@ import { PROTECTED_PAIRS, renderFactsRegion, sanitizeRemoteBody } from '../remot
 import { sanitizeText } from '../batch-rows.ts';
 import { stripMaterializedMarkers } from '../timeline-marker.ts';
 import { protectedRegions } from '../fence-scan.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { ATOMS_TRANSCRIPT_READ_OP } from '../op-checkpoint.ts';
 import { createHash } from 'node:crypto';
 
@@ -291,6 +292,7 @@ export async function readTranscriptWatermark(engine: BrainEngine, sourceId: str
     [ATOMS_TRANSCRIPT_READ_OP, transcriptReadKey(sourceId, item), sourceId]);
     return row ? { pipelineVersion: Number(row.version), bytes: Number(row.bytes), sha256: row.sha256 } : null;
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     console.error(`[extract_atoms] could not read how far a saved session was read (reading its head): ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
@@ -304,6 +306,7 @@ export async function commitTranscriptPlan(engine: BrainEngine, sourceId: string
       ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()`,
     [ATOMS_TRANSCRIPT_READ_OP, transcriptReadKey(sourceId, item), sourceId, JSON.stringify({ version: EXTRACTION_PIPELINE_VERSION.extract_atoms, ...plan.next })]);
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     console.error(`[extract_atoms] could not record how far a saved session was read: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
