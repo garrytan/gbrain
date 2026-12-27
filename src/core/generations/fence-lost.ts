@@ -7,7 +7,7 @@
  * generation that write publishes retires nothing, so a second run finds nothing.
  *
  * A retired row is lost unless one of these answers it:
- *   - its claim is on the page (at any visibility; a struck row counts, the strike is the answer), or the row lives elsewhere;
+ *   - its claim is on the page (at any visibility, for a take by the same holder; a struck row counts, the strike is the answer), or the row lives elsewhere;
  *   - it had already ended, was superseded, withdrawn or purged, or is a take `takes remove` left a reservation row for;
  *   - the same write put a new claim at its row number: it was reworded in place. Those are counted, never restored;
  *     `--key page:<slug>` undoes a page's last change whole.
@@ -50,7 +50,7 @@ async function retiredRows(db: BrainEngine, kind: FenceGenerationKind, ids: read
       ORDER BY i.generation_id, (i.preimage->>'row_num')::int, i.item_key`
     : `SELECT i.generation_id, i.item_key, i.preimage, false AS withdrawn, NULL AS fact,
          COALESCE((i.preimage->>'active')::boolean, true) AND i.preimage->>'superseded_by' IS NULL AND NOT EXISTS (SELECT 1 FROM takes k JOIN pages p ON p.id=k.page_id
-           WHERE p.source_id=g.source_id AND p.slug=${slug} AND k.claim=i.preimage->>'claim') AS lost
+           WHERE p.source_id=g.source_id AND p.slug=${slug} AND k.claim=i.preimage->>'claim' AND k.holder=i.preimage->>'holder') AS lost
        FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
       WHERE i.generation_id=ANY($1::bigint[]) AND jsonb_typeof(i.preimage)='object'
       ORDER BY i.generation_id, (i.preimage->>'row_num')::int, i.item_key`, [[...ids]]);
@@ -91,7 +91,7 @@ export async function scanLostFenceGenerations(db: BrainEngine, kind: FenceGener
     let reworded = 0;
     for (const row of retired) {
       const n = Number(row.preimage.row_num);
-      if (!row.lost || reserved.has(n) || rows.some(seen => seen.claim === claimOf(row))) continue;
+      if (!row.lost || reserved.has(n) || rows.some(seen => seen.claim === claimOf(row) && seen.take?.holder === row.preimage.holder)) continue;
       if (row.withdrawn && await isFactWithdrawn(db, generation.source_id, String(row.preimage.visibility), claimOf(row), row.fact!.entity_slug ?? slug, slug)) continue;
       const known = new Set(retired.flatMap(other => keysAt(kind, other, n)));
       if (keys.some(key => key.startsWith(`row:${n}:`) && !known.has(key))) { reworded++; continue; }
