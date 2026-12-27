@@ -1,7 +1,7 @@
 /**
  * #13581: every folder below a source belongs to that source. The lookup compared paths with a hardcoded `/`, and Windows
  * paths use `\`, so there only the source's top folder matched and a save from a subfolder went to `default`. Real folders,
- * so the Windows job of test.yml runs this with Windows paths.
+ * so a run on Windows uses Windows paths.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
