@@ -127,7 +127,8 @@ describe.skipIf(!url)('JIT off for statements past the JIT cost thresholds (#627
       for (const op of ['search', 'query', 'recall']) {
         // A transaction's engine inherits this override, so the statement it sends must go to the engine it came from (its
         // transaction's connection). Sending it to the outer engine instead puts a statement of an open transaction on a
-        // pooled connection: the vector and fact arms of `query` then hold both connections of this two-connection pool.
+        // pooled connection: the fact search's keyword read and its nearest-vector read then hold both connections of this
+        // two-connection pool.
         engine.executeRaw = (async function (this: PostgresEngine, sql: string, params?: unknown[], opts?: unknown) {
           if (sql.includes('AS refuse')) (seen[op] ??= []).push(await compiles(sql, params, opts));
           return ownExecuteRaw.call(this, sql, params, opts as never);
