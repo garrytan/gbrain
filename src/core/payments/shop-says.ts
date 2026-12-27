@@ -177,7 +177,7 @@ const MONEYS = '<money>(?!.back)|<geld>(?!.(zurück|terug))|<(argent|dinero|dinh
 const KNOWN = Object.values(LANGUAGES).map(words => ({ ...Object.fromEntries(Object.entries(words).map(([name, value]) => [name, compile(value)])) as Record<keyof Words, RegExp>,
   /** For example "Not approved" and nothing else. */
   alone: compile(`^(${words.status})$`), undone: compile(`(${words.not})\\p{L}{0,6}( [\\p{L}']+){0,3} ?(${words.happen})`), later: compile(`(${words.doubt}).{0,30}(${words.done})`),
-  noun: compile(`${words.pay}|${words.order}`), wrong: compile(`(${words.order}).{0,20}(${words.failed})|(${MONEYS}).{0,15}(${words.failed})`), confirmed: compile(`(${words.pay}|${words.order}).{0,40}(${words.done})|(?!<complete>)(${words.done}) .{0,20}(${words.pay}|${words.order})`) }));
+  noun: compile(`${words.pay}|${words.order}`), wrong: compile(`(${words.order}).{0,20}(${words.failed})|(${MONEYS}).{0,30}(${words.failed})|(${words.failed}).{0,30}(${MONEYS})`), confirmed: compile(`(${words.pay}|${words.order}).{0,40}(${words.done})|(?!<complete>)(${words.done}) .{0,20}(${words.pay}|${words.order})`) }));
 
 /** The payment in some more languages. What is said about it there isn't understood here. */
 const PAYMENT_ELSEWHERE = compile('płatno|<kart[ayęou]>|platb|betalning|<kort(et)?>|maksu|kortti|ödeme|<kart(ınız)?>|оплат|плат[её]ж|платіж|<карт|πληρωμ|κάρτα|<plăt|<plata>|fizetés|kártya|plaćanj|plačil|плаћањ|الدفع|البطاقة|תשלום|כרטיס|ชำระ|บัตร|thanh toán|<thẻ>|pembayaran|<kartu>|भुगतान|पेमेंट');
@@ -241,7 +241,7 @@ type Said = Verdict | 'order' | 'placed' | 'confirmed' | 'doubtful' | 'handled' 
 /** What one sentence says to someone who knows this language. */
 function judge(sentence: string, is: typeof KNOWN[number]): Said {
   if (sentence.endsWith('?')) return null; // "Payment complete?"
-  if (SPAM.test(sentence) && !is.noun.test(sentence) && !DECLINED.test(sentence) && !BILL.test(sentence)) return null; // "Check your spam folder or try again"
+  if (SPAM.test(sentence) && !is.noun.test(sentence) && !DECLINED.test(sentence) && !BILL.test(sentence) && !is.refused.test(sentence.replace(AGAIN, ''))) return null; // "Check your spam folder or try again"
   if (/^(bestellung|kauf|buchung) widerrufen$/.test(sentence)) return 'waiting'; // a link to withdraw, or an order that was withdrawn
   const certain = sentence.replace(is.maybe, ''), happened = is.needless.test(certain) || SOMETHING_ELSE.test(certain) ? '' : certain;
   if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && (SOMETHING_ELSE.test(certain) || !is.order.test(certain))) return 'broken';
