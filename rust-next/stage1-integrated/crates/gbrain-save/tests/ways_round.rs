@@ -608,3 +608,67 @@ fn a_fact_that_the_store_would_read_as_none_or_as_struck_out_is_refused() {
         json!({ "fact_id": id, "request_id": "gone" }),
     );
 }
+
+#[test]
+fn a_page_sent_back_as_it_was_given_stays_the_same_file() {
+    let b = Test::new("same");
+    let bob = member("bob", "team");
+    let head = "---\ntitle: P\n---\n";
+    let glued = table(&format!("{OPEN}{HIDDEN}"))
+        .replace("|\n<!--- gbrain:facts:end", "|<!--- gbrain:facts:end");
+    for (slug, file) in [
+        ("p", format!("{head}{glued}")),
+        ("t", format!("{head}{}", table(OPEN))),
+        ("q", format!("{head}intro{}", table(HIDDEN))),
+        ("u", format!("{head}intro\n")),
+    ] {
+        b.write("team", slug, &file);
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        let said = b.ok(
+            &bob,
+            "put_page",
+            over(&b, slug, read["content"].as_str().unwrap(), slug),
+        );
+        assert_eq!(
+            (&said["noop"], &said["revision"]),
+            (&json!(true), &read["revision"]),
+            "{slug}"
+        );
+        assert_eq!(b.text("team", slug).unwrap(), file);
+    }
+}
+
+#[test]
+fn a_heading_of_his_own_is_not_taken_for_that_of_a_hidden_table() {
+    let b = Test::new("heading");
+    let bob = member("bob", "team");
+    let whole = table(HIDDEN);
+    let broken = whole.replace("<!--- gbrain:facts:end -->\n", "");
+    for (slug, file) in [
+        ("p", format!("intro\n\n{broken}")),
+        ("q", format!("intro\n\n{whole}")),
+        ("t", "intro\n\n".into()),
+    ] {
+        b.write("team", slug, &file);
+        b.ok(
+            &bob,
+            "put_page",
+            over(&b, slug, "hello\n\n## Facts\n", slug),
+        );
+        let read = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": slug, "include_content": true }),
+        );
+        let read = read["content"].as_str().unwrap();
+        assert!(
+            read.trim_end().ends_with("hello\n\n## Facts"),
+            "{slug}: {read:?}"
+        );
+        assert_eq!(b.text("team", slug).unwrap().contains(HIDDEN), slug != "t");
+    }
+}

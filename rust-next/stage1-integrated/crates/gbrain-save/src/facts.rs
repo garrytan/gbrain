@@ -490,6 +490,10 @@ pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
     // Hidden rows could make a page of what is none.
     with_mark(false, new)?;
     let seen = shown_to_others(old);
+    // He sends back what he was given.
+    if new == seen {
+        return Ok(old.into());
+    }
     let shown = |file: &str| -> Vec<String> {
         shown_to_others(file)
             .lines()
@@ -498,7 +502,7 @@ pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
             .collect()
     };
     let written: Vec<&str> = new.lines().filter(|l| !trim(l).is_empty()).collect();
-    let is_it = |file: &String| shown(file) == written;
+    let is_it = |file: &String| shown(file) == written && has_all_of(old, file).is_ok();
     // A marker that he adds could hide his own text. In an example that is there already, it does no harm.
     let has_none =
         matches!(table(new), Ok(None)) && (around(new).is_none() || around(&seen).is_some());
@@ -518,7 +522,7 @@ pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
                 Some(body(new)),
             ];
             let nl = end_of_line(new);
-            let put = |to: usize| {
+            let put = |to: usize, heading: &str| {
                 let above = new[..to].trim_start_matches(BOM);
                 let gap = if above.is_empty() || above.ends_with('\n') {
                     ""
@@ -530,13 +534,19 @@ pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
                 } else {
                     nl
                 };
-                format!("{}{gap}{}{end}{}", &new[..to], &old[at.clone()], &new[to..])
+                format!(
+                    "{}{gap}{heading}{}{end}{}",
+                    &new[..to],
+                    &old[at.clone()],
+                    &new[to..]
+                )
             };
             places
                 .into_iter()
                 .flatten()
                 .filter(|to| *to >= body(new))
-                .map(put)
+                // A heading of his just above would be taken for the table's, unless it has its own.
+                .flat_map(|to| ["", "## Facts\n\n"].map(|heading| put(to, heading)))
                 .find(is_it)
         }
         (None, Ok(Some(s)), Ok(Some(n))) if seen[s.all.clone()] == new[n.all.clone()] => {
@@ -1130,9 +1140,24 @@ mod tests {
                 seen.replace("text", "new"),
             ] {
                 let saved = |old: &str| {
-                    let file = with_trust_of(Some(old), &with_facts_of(old, &new)?)?;
+                    let mut file = with_facts_of(old, &new)?;
+                    if file != as_the_store(old) {
+                        file = with_trust_of(Some(old), &file)?;
+                    }
                     has_all_of(old, &file).map(|()| file)
                 };
+                // As if the page were just what he sees. A broken table that code goes through is its owner's to mend, and so
+                // is one beside fields that nobody closed.
+                let is_begun = new.trim_start_matches(BOM).starts_with("---")
+                    && gbrain_pages::fields(&new).is_none();
+                if is_whole || !clean.contains(['`', '~']) && !is_begun {
+                    let is_same = |old: &str| saved(old).map(|f| f == as_the_store(old)).ok();
+                    assert_eq!(
+                        is_same(&old),
+                        is_same(&seen),
+                        "{old:?}\n+ {new:?}\n=> {seen:?}"
+                    );
+                }
                 if is_twin {
                     assert_eq!(
                         saved(&old).is_ok(),
@@ -1154,11 +1179,13 @@ mod tests {
                     all.as_object_mut().unwrap().remove("trust_tier");
                     all
                 };
-                assert_eq!(
-                    fields(&file),
-                    fields(&new),
-                    "{old:?}\n+ {new:?}\n=> {file:?}"
-                );
+                if file != clean {
+                    assert_eq!(
+                        fields(&file),
+                        fields(&new),
+                        "{old:?}\n+ {new:?}\n=> {file:?}"
+                    );
+                }
                 assert!(is_open_to_all(&file, &shown_to_others(&file)), "{file:?}");
             }
         }
