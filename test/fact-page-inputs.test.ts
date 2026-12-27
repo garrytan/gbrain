@@ -93,21 +93,27 @@ const factFrom = async (engine: BrainEngine, sourceId: string, input: number | s
   else await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id: Number(row!.id), sourceId }, [{ table: 'pages', id: input }]));
   return { id: Number(row!.id), text };
 };
-/** A token granted the private facts of `sources`, and its recall of an entity as serve --http makes the call. */
-const grantedToken = async (engine: BrainEngine, sources: string[]) => {
+/** What an MCP call made with a fresh token for `sources` returns, as serve --http makes it. */
+const tokenCaller = async (engine: BrainEngine, sources: string[], opts: { privateFacts?: boolean; member?: string } = {}) => {
   const name = `reader-${randomUUID().slice(0, 8)}`;
   const minted = await mintLegacyToken(engine, { name, scopes: ['read'], takesHolders: ['world'], sourceGrant: sources });
   await readsUnscopedOnPurpose(engine, minted.id);
-  await rescopeLegacyToken(engine, parseRescopeTokenArgs([name, '--private-facts', 'granted-sources']));
+  if (opts.privateFacts) await rescopeLegacyToken(engine, parseRescopeTokenArgs([name, '--private-facts', 'granted-sources']));
+  if (opts.member) await engine.executeRaw('UPDATE access_tokens SET member_id = $2 WHERE id = $1::uuid', [minted.id, opts.member]);
   const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
-  return async (sourceId: string, entity: string) => {
+  return async (op: string, params: Record<string, unknown> & { source_id: string }) => {
     __resetPrivateVisibilityCacheForTests();
     const auth = await provider.verifyAccessToken(minted.token) as unknown as AuthInfo;
-    const out = await dispatchToolCall(engine, 'recall', { entity, source_id: sourceId },
-      { remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? sourceId, takesHoldersAllowList: ['world'] });
+    const out = await dispatchToolCall(engine, op, params,
+      { remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? params.source_id, takesHoldersAllowList: ['world'] });
     expect(out.isError ?? false).toBe(false);
     return out.content.map(c => c.text).join('\n');
   };
+};
+/** A token granted the private facts of `sources`, and its recall of an entity. */
+const grantedToken = async (engine: BrainEngine, sources: string[]) => {
+  const call = await tokenCaller(engine, sources, { privateFacts: true });
+  return (sourceId: string, entity: string) => call('recall', { entity, source_id: sourceId });
 };
 const ownerRecall = async (engine: BrainEngine, sourceId: string, entity: string) =>
   (await dispatchToolCall(engine, 'recall', { entity, source_id: sourceId }, { remote: false, sourceId })).content.map(c => c.text).join('\n');
@@ -394,6 +400,65 @@ describe('facts and the pages they were derived from', () => {
       expect(before).toEqual({ kind: engine.kind, label: 'world', factIds: [ids[0]!], pages: [shared], rows: [[shared, 2, about[1]]] });
       await engine.deletePages([ORIGIN], { sourceId: source });
       expect(await plan()).toEqual({ ...before, label: 'private' });
+    }
+  }, 240_000);
+
+  test('a page that holds facts about others never shows a row its reader could not read, once the owner takes the claim back', async () => {
+    for (const engine of engines) for (const page of ['memory/unattributed', 'memory/scope']) for (const by of ['the fact', 'a copy']) for (const how of ['forget', 'purge']) {
+      const source = await newSource(engine), about = 'people/alice-example', claim = `The orchardline pilot starts in May ${randomUUID()}`, kept = `The orchardline office is in Lisbon ${randomUUID()}`;
+      await putPage(engine, source, about);
+      const originId = await putPage(engine, source, ORIGIN, { visibility: 'private' }), named = page === 'memory/unattributed';
+      const body = `Shared notes.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |${named ? ' entity |' : ''}\n|---|---|---|---|---|---|---|---|---|---|${named ? '---|' : ''}\n`
+        + [claim, kept].map((text, i) => `| ${i + 1} | ${text} | fact | 0.9 | world | medium | | | cli | |${named ? ` ${about} |` : ''}\n`).join('') + '<!--- gbrain:facts:end -->\n';
+      await engine.putPage(page, { type: 'note', title: 'Shared', timeline: '', compiled_truth: body }, { sourceId: source });
+      const insert = async (text: string, row: number | null, visibility: string) => Number((await engine.executeRaw<{ id: number }>( // gbrain-allow-direct-insert: the facts of a shared page's rows, and a copy of one
+        `INSERT INTO facts (source_id, source_markdown_slug, row_num, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, $5, 'cli', $6) RETURNING id`, [source, row ? page : null, row, about, text, visibility]))[0]!.id);
+      const id = await insert(claim, 1, 'world');
+      await insert(kept, 2, 'world');
+      const copy = by === 'a copy' ? await insert(claim, null, 'private') : id;
+      await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id, sourceId: source }, [{ table: 'pages', id: originId }]));
+      const plain = await tokenCaller(engine, [source]), granted = await tokenCaller(engine, [source], { privateFacts: true });
+      const seen = async () => {
+        const out: Record<string, [boolean, boolean]> = {};
+        for (const [name, call] of Object.entries({ plain, granted })) for (const [op, params] of [['get_page', { slug: page }], ['recall', { entity: about }]] as const) {
+          const text = await call(op, { ...params, source_id: source });
+          out[`${name} ${op}`] = [text.includes(claim), text.includes(kept)];
+        }
+        return { kind: engine.kind, page, by, how, ...out };
+      };
+      const gone = { kind: engine.kind, page, by, how, 'plain get_page': [false, true], 'plain recall': [false, true], 'granted get_page': [false, true], 'granted recall': [false, true] };
+      await engine.deletePages([ORIGIN], { sourceId: source });
+      expect(await seen()).toEqual(gone);
+      if (how === 'forget') await recordFactWithdrawal(engine, copy, source);
+      else {
+        const call = async (params: Record<string, unknown>) => JSON.parse((await dispatchToolCall(engine, 'purge_fact', { id: copy, ...params }, { remote: false, sourceId: source })).content[0]!.text) as Record<string, unknown>;
+        const preview = await call({ dry_run: true });
+        expect(await call({ confirm: preview.confirm_token, expected_revision: preview.expected_revision, request_id: randomUUID() })).not.toHaveProperty('error');
+      }
+      expect(await seen()).toEqual(gone);
+      await runExtractFacts(engine, { sourceId: source, slugs: [page] } as never);
+      expect(await seen()).toEqual(gone);
+    }
+  }, 240_000);
+
+  test('same readers for a fact on a member\'s own page', async () => {
+    for (const engine of engines) for (const [path, remove] of Object.entries(PATHS).filter(([name]) => name !== 'removeSource')) for (const link of ['from', 'about'] as const) for (const [name, frontmatter] of Object.entries({
+      private: { visibility: 'private' }, others: { readable_by: ['member:charlie-example'] }, ...(link === 'about' ? { own: { readable_by: ['member:alice-example'] } } : {}), open: {},
+    })) {
+      const source = await newSource(engine), own = 'memory/members/alice-example', claim = `Orchardline member claim ${randomUUID()}`, entity = link === 'about' ? ORIGIN : own;
+      for (const id of ['alice-example', 'charlie-example']) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1) ON CONFLICT DO NOTHING', [id]);
+      const originId = await putPage(engine, source, ORIGIN, frontmatter);
+      await putPage(engine, source, own, { readable_by: ['member:alice-example'] });
+      const [fact] = await engine.executeRaw<{ id: number }>( // gbrain-allow-direct-insert: a fact on a member's page
+        `INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, 'mcp:remember', 'private') RETURNING id`, [source, own, entity, claim]);
+      if (link === 'from') await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id: Number(fact!.id), sourceId: source }, [{ table: 'pages', id: originId }]));
+      const alice = await tokenCaller(engine, [source], { member: 'alice-example' });
+      const seen = async () => ({ kind: engine.kind, path, link, name, alice: (await alice('recall', { entity, source_id: source })).includes(claim), owner: (await ownerRecall(engine, source, entity)).includes(claim) });
+      const before = { kind: engine.kind, path, link, name, alice: name === 'own' || name === 'open', owner: true };
+      expect(await seen()).toEqual(before);
+      await remove(engine, source, originId);
+      const kept = path !== 'purge' || link === 'about';
+      expect(await seen()).toEqual({ ...before, alice: before.alice && kept, owner: kept });
     }
   }, 240_000);
 

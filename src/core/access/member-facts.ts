@@ -20,7 +20,7 @@ import { ownerOnlyFactSql, ownerOnlyPageSql } from './owner-only.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
+import { cameFromClosedPageSql, factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
 import { nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { ACCESS_TABLES_READABLE_SQL, factDerivationInputGuardSql, factDerivationInputPageMatchSql, factDerivationInputPagesExistSql, factKeyRuledSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factRenamedOriginPageArmsSql, ORIGIN_AUX_TABLES_READABLE_SQL, pagePolicyColsSql, PAGES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
 import { ownedMemoryPageRowSql, unbackedEntitySql, withdrawalCoversRowSql, withdrawalReachedRowSql } from '../facts/withdrawal-schema.ts';
@@ -170,7 +170,7 @@ export function memberFactAdmitSql(alias: string): string {
     SELECT 1 FROM pages member_page WHERE member_page.source_id = ${alias}.source_id AND member_page.slug = ${alias}.source_markdown_slug
       AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY['member:${member}']::text[]
       AND ${privatePagesFilterForCaller('member_page')}
-      AND ${factOriginAllowedOnTargetSql(alias, 'member_page')}))`;
+      AND ${factOriginAllowedOnTargetSql(alias, 'member_page')} AND NOT ${cameFromClosedPageSql(alias)}))`;
 }
 
 /**

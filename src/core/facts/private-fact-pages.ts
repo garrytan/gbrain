@@ -57,6 +57,19 @@ export function factInputGoneSql(f: string): string {
 }
 
 /**
+ * Private fact `f` was ended after a page it came from went. Its row in a page's text can still say `world`, so what holds
+ * that row from other readers while the fact is active holds it afterwards too.
+ */
+export const endedWithoutInputSql = (f: string): string =>
+  `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${factInputGoneSql(f)})`;
+
+/** The input a fact on a member's own page records for page id `id` (text), when that page went and the member could not read it. No page has such a key. */
+export const closedInputKeySql = (id: string): string => `('~closed:' || ${id})`;
+/** Fact `f` came from a page its member could not read, which is gone now (`closedInputKeySql`). */
+export const cameFromClosedPageSql = (f: string): string => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
+    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`;
+
+/**
  * Whether a page that one of the private facts matching `where` (of `f`) came from is gone. That fact may have been `world` before, its row in
  * a page's text may still say so, and so may a copy of it, so what takes its claim back covers both labels.
  */

@@ -10,7 +10,8 @@ import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 import { withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { isRenamedKeySql, NAME_KEY_PAGE_DIRS, nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { opError } from '../ops/contract.ts';
-import { derivationPrivateSql, derivedPageSql, originAllowedSql, privacyPartSql } from '../search/private-visibility.ts';
+import { derivationPrivateSql, derivedPageSql, originAllowedSql, pageReadsToReadersOfSql, privacyPartSql } from '../search/private-visibility.ts';
+import { closedInputKeySql } from './private-fact-pages.ts';
 import { factProvenanceSlugSql } from './provenance-slug-sql.ts';
 import { unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
 
@@ -126,8 +127,14 @@ const factsUnreachable = () => opError('facts_left_behind',
   'Run the same command again with a database login that owns the brain\'s tables.');
 
 /** Facts and the pages that judged them, recorded as inputs by page id (or by `key`): another page may take the slug later, never the id. */
-const recordJudgedSql = (key = 'j.page::text') => `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
-      SELECT DISTINCT 'facts', f.id::text, 'pages', ${key}, f.source_id FROM judged j JOIN facts f ON f.id = ${factIdSql('j.id')}`;
+const recordJudgedSql = (keys = 'SELECT j.page::text') => `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+      SELECT DISTINCT 'facts', f.id::text, 'pages', k.key, f.source_id FROM judged j JOIN facts f ON f.id = ${factIdSql('j.id')} CROSS JOIN LATERAL (${keys}) k(key)`;
+/**
+ * The keys above, with one more for a fact on a member's own page that came from a page this member cannot read: a private
+ * fact there is the member's to read, and once the page is gone only this record says it is not (`cameFromClosedPageSql`).
+ */
+const readerKeysSql = (key = 'j.page::text') => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p JOIN pages t ON t.source_id = f.source_id AND t.slug = f.source_markdown_slug
+        WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND NOT ${pageReadsToReadersOfSql('p', 't', false)}`;
 
 /** What `narrowJudgedFacts` reads besides the pages and facts themselves. */
 const NARROWING_TABLES = ['needs_rederive', 'fact_withdrawals', 'fact_purges'] as const;
@@ -185,7 +192,7 @@ export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'execute
   await tx.executeRaw(`SELECT count(*) FROM (SELECT 1 FROM pages p WHERE ${scope} AND ($2::text IS NULL OR true) ORDER BY p.id FOR UPDATE) locked`, params);
   await narrowJudgedFacts(tx, judged, params, {
     only: 'AND f.source_id IS DISTINCT FROM $2::text', recordParams: retiredKey === undefined ? [] : [retiredKey],
-    record: `${recordJudgedSql(retiredKey === undefined ? undefined : '$3::text')} WHERE f.source_id IS DISTINCT FROM $2::text ON CONFLICT DO NOTHING` });
+    record: `${recordJudgedSql(readerKeysSql(retiredKey === undefined ? undefined : '$3::text'))} WHERE f.source_id IS DISTINCT FROM $2::text ON CONFLICT DO NOTHING` });
 }
 
 /**

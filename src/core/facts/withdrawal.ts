@@ -197,6 +197,10 @@ export async function recordFactWithdrawal(
       const expiredIds: number[] = [];
       for (const label of labels) expiredIds.push(...(await tx.expireFactsByWithdrawal(sourceId, label, row.fact, row.subject)).map(r => Number(r.id)));
       expiredCount = expiredIds.length;
+      // A row on an owned memory page is read again under that page, whose own withdrawals alone cover it there.
+      if (labels.length > 1 && expiredIds.length) await tx.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
+        SELECT DISTINCT w.source_id,w.visibility,f.source_markdown_slug,w.fact_hash,w.withdrawn_at FROM fact_withdrawals w JOIN facts f ON f.source_id=w.source_id AND f.id=ANY($3::bigint[])
+          WHERE w.source_id=$1 AND w.fact_hash=gbrain_fact_fingerprint($2) AND w.subject=$4 AND ${onOwnedMemoryPageSql('f')} AND f.source_markdown_slug<>$4 ON CONFLICT DO NOTHING`, [sourceId, row.fact, expiredIds, row.subject]);
       noteBelief({ kind: 'withdrawn', factIds: expiredIds });
       await dropWithdrawnLabels(tx, sourceId, expiredIds);
       if (!inserted.length) {
