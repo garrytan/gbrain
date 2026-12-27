@@ -1016,7 +1016,7 @@ async function handleSessionTail(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2T
   let page = readPage();
   if (!page.ok) return page.result;
 
-  if (waitMs > 0 && page.events.length === 0 && !page.raw.truncated) {
+  if (waitMs > 0 && page.events.length === 0 && !page.raw.truncated && !page.hasMore) {
     const deadline = nowFn() + waitMs;
     let lastDataVersion = store.getDataVersion();
     while (nowFn() < deadline && !opts.signal?.aborted) {
@@ -1048,7 +1048,7 @@ async function handleSessionTail(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2T
         lastDataVersion = dv;
         page = readPage();
         if (!page.ok) return page.result;
-        if (page.events.length > 0 || page.raw.truncated) break;
+        if (page.events.length > 0 || page.raw.truncated || page.hasMore) break;
       }
     }
   }
