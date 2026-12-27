@@ -44,7 +44,8 @@ import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
 import { planPageFileRemovals } from '../connectors/page-file-removal.ts';
 import { withStoredLabels } from '../connectors/owner-labels.ts';
 import { slugifyPath } from '../sync.ts';
-import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { canHandOver } from '../connectors/fence-carry.ts';
+import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, keptApart, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 export { googleStateFile, loadPrivateSenders, myAddressSet, readGoogleState } from './sweep-shared.ts';
@@ -1055,6 +1056,11 @@ async function reconcileGmailDeletes(
 
 /** `movedTo`: the page the thread has now, when these are the pages it had before. */
 async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>, movedTo?: string): Promise<number> {
+  if (movedTo) {
+    // One at a time: the first page's records count when the next one hands its own over.
+    if (pages.length > 1) { let deleted = 0; for (const page of pages) deleted += await deleteEmailPages(deps, [page], movedTo); return deleted; }
+    if (pages[0] && !await canHandOver(deps.engine, deps.sourceId, pages[0].slug, movedTo)) { deps.log(keptApart(pages[0].slug, movedTo)); return 0; }
+  }
   if (deps.managed) {
     let deleted = 0;
     for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path, movedTo)) deleted++;

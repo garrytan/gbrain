@@ -15,7 +15,7 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { fileWithoutPage, planPageFileRemovals, replaceableFileWithoutPage } from '../connectors/page-file-removal.ts';
-import { carryStoredFences, pageItemLeaves, storedConnectorPage, withStoredFactsFence } from '../connectors/fence-carry.ts';
+import { canHandOver, carryStoredFences, pageItemLeaves, storedConnectorPage, withStoredFactsFence } from '../connectors/fence-carry.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
@@ -213,6 +213,9 @@ function assertContained(dir: string, path: string): void {
   }
 }
 
+export const keptApart = (slug: string, movedTo: string): string =>
+  `[google] ${slug} stays next to ${movedTo}: both are pages of one item, and each holds facts, takes or tags the other lacks`;
+
 /**
  * Write a page's temp file privately: a stale `.tmp` left by a crash is
  * removed first (never followed), then the temp file is created exclusively at
@@ -363,6 +366,7 @@ export async function deletePageByRelPath(
     `SELECT slug, source_path FROM pages WHERE source_id = $1 AND (source_path = $2 OR $4::boolean AND source_path IS NULL AND slug = $3) AND deleted_at IS NULL`,
     [deps.sourceId, relPath, slugifyPath(relPath), !!deps.managed],
   );
+  if (movedTo) for (const row of rows) if (!await canHandOver(deps.engine, deps.sourceId, row.slug, movedTo)) { deps.log(keptApart(row.slug, movedTo)); return; }
   if (deps.managed) {
     for (const row of rows) if (await deps.managed.delete(row.slug, row.source_path, movedTo)) summary.deleted++;
     return;

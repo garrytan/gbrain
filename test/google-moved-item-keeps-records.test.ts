@@ -6,15 +6,18 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { hideGonePages } from '../src/core/persistence/sync-delete-tombstones.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
@@ -101,11 +104,11 @@ for (const backend of testBackends()) describe(`what the brain holds about a Goo
       expect(rows).toHaveLength(1);
       return rows[0]!;
     };
-    const sync = (change: () => void) => quietly(async () => {
+    const sync = (change: () => void, live = page) => quietly(async () => {
       change();
       await runGoogleSync(engine, id, parseGoogleSourceConfig(config, dir), { ...options, sourceId: id } as never, withGoogleAccount(item.fetch as never, OWNER));
       if (managed) await settleConnectorWrites(engine, id);
-      return page();
+      return live();
     });
     const minted = await mintLegacyToken(engine, { name: `agent-example-${n}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [id] });
     const oauth = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
@@ -123,7 +126,7 @@ for (const backend of testBackends()) describe(`what the brain holds about a Goo
     const tags = async (page: { id: number }) => (await engine.executeRaw<{ tag: string }>('SELECT tag FROM tags WHERE page_id=$1', [page.id])).map(row => row.tag);
     const timeline = async (page: { id: number }) => (await engine.executeRaw<{ summary: string }>('SELECT summary FROM timeline_entries WHERE page_id=$1', [page.id])).map(row => row.summary);
     const file = (slug: string) => { const path = join(dir, `${slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : ''; };
-    return { id, quietly, sync, call, add, facts, tags, timeline, file };
+    return { id, dir, quietly, sync, call, add, facts, tags, timeline, file };
   }
 
   const OPEN = 'The harbor trip starts on Friday', OWN = 'The spare key is under the blue pot', LATER = 'The ferry leaves at nine';
@@ -207,6 +210,64 @@ for (const backend of testBackends()) describe(`what the brain holds about a Goo
       for (const row of ['Prefers the window seat', 'The harbor plan will hold']) expect(s.file(second.slug).split(row)).toHaveLength(2);
       expect(await s.call(false, 'recall', { entity: second.slug })).toContain(OPEN);
       for (const { slug } of [first, second]) expect(await s.call(true, 'recall', { entity: slug })).not.toContain(OPEN);
+    }, 60_000);
+
+    for (const inText of [true, false]) test(`two pages of one item keep every fact: ${inText ? 'facts in their text stay with each page' : 'other facts come together on the one that stays'}`, async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      const second = await s.sync(item.move), text = s.file(second.slug);
+      await s.sync(item.move);
+      if (!managed) writeFileSync(join(s.dir, `${second.slug}.md`), text);
+      const [gone] = await engine.executeRaw<{ revision: string }>('SELECT knowledge_revision AS revision FROM pages WHERE id=$1', [second.id]);
+      await s.add(false, 'restore_page', { slug: second.slug, expected_revision: gone!.revision });
+      const note = async (slug: string, fact: string) => {
+        if (!inText) return s.add(false, 'remember', { fact, entity: slug, provenance: 'a call' });
+        const read = JSON.parse(await s.call(false, 'get_page', { slug, include_content: true })) as { revision: string; content: string };
+        await s.add(false, 'put_page', { slug, expected_revision: read.revision, content: `${read.content.trimEnd()}\n\n${TABLES.replace('Prefers the window seat', fact)}\n` });
+      };
+      await note(first.slug, OPEN);
+      await note(second.slug, LATER);
+      const live = async () => (await engine.executeRaw<{ id: number; slug: string }>('SELECT id, slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY id', [s.id]))[0]!;
+      for (const move of [item.move, () => item.say('zebracorn two')]) {
+        await s.sync(move, live);
+        expect([await s.facts(first.slug), await s.facts(second.slug)]).toEqual(inText ? [[OPEN], [LATER]] : [[], [LATER, OPEN]]);
+        expect(await engine.getPage(first.slug, { sourceId: s.id }) !== null).toBe(inText);
+      }
+    }, 60_000);
+
+    test('a fact read from the page text alone goes along and outlives the old page, and nothing leaves for a page that is gone', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      const extracted = (tx: BrainEngine) => tx.executeRaw(`INSERT INTO facts (source_id, fact, kind, source, context, source_session, visibility)
+        VALUES ($1, $2, 'fact', 'mcp:put_page', $3 || ' — page extraction', 'put_page:' || $3, 'world')`, [s.id, OPEN, first.slug]);
+      await engine.transaction(async tx => managed ? withCoordinatedWrite(tx, [s.id], () => extracted(tx), await maintenanceAttribution(tx)) : extracted(tx));
+      if (!managed) {
+        await expect(hideGonePages(engine, s.id, [first.slug], 'people/nobody-example')).rejects.toMatchObject({ code: 'revision_conflict' });
+        expect(await engine.getPage(first.slug, { sourceId: s.id })).not.toBeNull();
+      }
+      await s.sync(item.move);
+      await s.quietly(() => purgeDeletedPagesCoordinated(engine, 0));
+      expect(await engine.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [s.id, OPEN])).toHaveLength(1);
+    }, 60_000);
+
+    test('a fact only its owner may read, though the page text says otherwise, is not shown under the new name', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      const read = JSON.parse(await s.call(false, 'get_page', { slug: first.slug, include_content: true })) as { revision: string; content: string };
+      await s.add(false, 'put_page', { slug: first.slug, expected_revision: read.revision, content: `${read.content.trimEnd()}\n\n${TABLES.replace('Prefers the window seat', OWN)}\n` });
+      expect(await s.facts(first.slug)).toEqual([OWN]);
+      const narrow = (tx: BrainEngine) => tx.executeRaw("UPDATE facts SET visibility='private' WHERE source_id=$1 AND fact=$2", [s.id, OWN]);
+      await engine.transaction(async tx => managed ? withCoordinatedWrite(tx, [s.id], () => narrow(tx), await maintenanceAttribution(tx)) : narrow(tx));
+      const second = await s.sync(item.move, async () => (await engine.executeRaw<{ id: number; slug: string }>('SELECT id, slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY id DESC', [s.id]))[0]!);
+      expect(second.slug).not.toBe(first.slug);
+      for (const { slug } of [first, second]) {
+        expect(await s.call(true, 'recall', { entity: slug })).not.toContain(OWN);
+        expect(await s.call(true, 'get_page', { slug, include_content: true })).not.toContain(OWN);
+      }
+      expect(await s.facts(first.slug)).toEqual([OWN]);
     }, 60_000);
   });
 });

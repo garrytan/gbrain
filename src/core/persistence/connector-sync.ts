@@ -52,7 +52,7 @@ import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { readJournalLimits } from './limits.ts';
 import { withCoordinatedWrite, withTrustKeep } from './context.ts';
-import { pageItemLeaves } from '../connectors/fence-carry.ts';
+import { canHandOver, pageItemLeaves } from '../connectors/fence-carry.ts';
 import { carryPageRecords } from '../page-state/carry-records.ts';
 import { markMovedOn } from './moved-on.ts';
 import { maintenanceAttribution, suppliedTrustMarkerView } from './attribution.ts';
@@ -785,6 +785,7 @@ export class ManagedConnectorSync {
   /** `movedTo`: the item's page has this name now, so everything else the deleted page holds goes there first (#13087). */
   async delete(slug: string, sourcePath: string | null, movedTo?: string): Promise<boolean> {
     slug = slugifyPath(`${slug}.md`);
+    if (movedTo && !await canHandOver(this.engine, this.sourceId, slug, movedTo)) return false;
     const done = await this.submit('connector_v2_delete', slug, sourcePath, movedTo ? { movedTo } : {});
     if (!done.row) return false;
     return done.pending || done.row.outcome?.noop !== true;
@@ -1392,6 +1393,8 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
         const last = await tx.createVersion(row.slug, { sourceId: row.source_id });
         if (p.movedTo && !await tx.getPage(p.movedTo, { sourceId: row.source_id })) throw connectorPublicationRefusal('revision_conflict', 'The page that replaced this one is gone.', row,
           `Page ${p.movedTo} in ${row.source_id} was deleted before ${row.slug} could hand its records over, so ${row.slug} stays.`);
+        if (p.movedTo && !await canHandOver(tx, row.source_id, row.slug, p.movedTo)) throw connectorPublicationRefusal('revision_conflict', 'Two pages of one item hold different records.', row,
+          `${row.slug} and ${p.movedTo} in ${row.source_id} each hold facts, takes or tags the other lacks, so ${row.slug} stays.`);
         if (p.movedTo) await tx.createVersion(p.movedTo, { sourceId: row.source_id });
         const moved = p.movedTo ? await carryPageRecords(tx, row.source_id, row.slug, p.movedTo) : undefined;
         // The history went along; the text this delete starts from stays with the deleted page.

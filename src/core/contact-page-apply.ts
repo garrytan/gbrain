@@ -45,10 +45,10 @@ export interface ContactPageIO {
   applied(): void;
 }
 
-/** Records that a contact's page moved, then links the new page to the group a "same" decision puts it in before a contacts linker looks at it. */
-export async function recordContactMove(engine: BrainEngine, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+/** `before` runs in the same transaction, while the move is not on record yet. Records that a contact's page moved, then links the new page to the group a "same" decision puts it in before a contacts linker looks at it. */
+export async function recordContactMove(engine: BrainEngine, sourceId: string, oldSlug: string, newSlug: string, before?: (tx: BrainEngine) => Promise<unknown>): Promise<void> {
   await engine.transaction(async tx => {
-    const record = () => recordRenameAlias(tx, sourceId, oldSlug, newSlug);
+    const record = async () => { await before?.(tx); await recordRenameAlias(tx, sourceId, oldSlug, newSlug); };
     const attribution = await maintenanceAttribution(tx);
     return await managedPersistenceEnabled(tx) ? withCoordinatedWrite(tx, [sourceId], record, attribution) : withWriteAttribution(tx, attribution, record);
   });

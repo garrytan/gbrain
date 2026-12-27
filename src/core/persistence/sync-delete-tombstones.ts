@@ -20,6 +20,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { markBeliefCommits } from '../belief/append.ts';
+import { canHandOver } from '../connectors/fence-carry.ts';
+import { opError } from '../ops/contract.ts';
 import { carryPageRecords } from '../page-state/carry-records.ts';
 import { maintenanceTransaction } from './attribution.ts';
 import { markMovedOn } from './moved-on.ts';
@@ -43,7 +45,11 @@ export async function recordKeptDeletions(tx: Pick<BrainEngine, 'executeRaw'>, s
 export async function hideGonePages(engine: BrainEngine, sourceId: string, slugs: string[], movedTo?: string): Promise<void> {
   const publications = await maintenanceTransaction(engine, async tx => {
     const moved = [];
-    if (movedTo) for (const slug of slugs) moved.push(await carryPageRecords(tx, sourceId, slug, movedTo));
+    if (movedTo && !await tx.getPage(movedTo, { sourceId })) throw opError('revision_conflict', 'The page that replaced this one is gone.', `Page ${movedTo} in ${sourceId} was deleted before ${slugs.join(', ')} could hand its records over, so that page stays; the next sync tries again.`);
+    if (movedTo) for (const slug of slugs) {
+      if (!await canHandOver(tx, sourceId, slug, movedTo)) throw opError('revision_conflict', 'Two pages of one item hold different records.', `${slug} and ${movedTo} in ${sourceId} each hold facts, takes or tags the other lacks, so ${slug} stays.`);
+      moved.push(await carryPageRecords(tx, sourceId, slug, movedTo));
+    }
     await recordKeptDeletions(tx, sourceId, await withTrustKeep(tx, ['pages'], () => tx.softDeletePages(slugs, { sourceId })));
     for (const page of moved) if (page) await markMovedOn(tx, page.from, page.to);
     return moved.flatMap(page => page?.publication ?? []);

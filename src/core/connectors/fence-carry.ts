@@ -1,13 +1,14 @@
 /** Carrying what the brain added to a connector page into its re-render (shared by every unmanaged connector). */
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, replaceOrInsertFactsFence } from '../facts-fence.ts';
 import type { StoredBody } from '../facts/file-body-guard.ts';
-import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
+import { parseTakesFence, TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/concept-publication.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 import type { BrainEngine } from '../engine.ts';
 import { pagesLeftFor } from './owner-labels.ts';
+import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import type { Page } from '../types.ts';
 
 /** The stored page a connector renders over, its body whole: one stored in segments is read back as strings, up to 24 MiB (#13252), and marked as such; its `body_bytes` still says it was in segments. `hidden`: also a page a sync hid, whose additions go into the render of an item that comes back. */
@@ -23,9 +24,38 @@ export async function storedConnectorPage(engine: BrainEngine, sourceId: string,
 export async function pageItemLeaves(engine: BrainEngine, sourceId: string, slug: string, render: Record<string, unknown>, site: string): Promise<{ page: Page; tags: string[] } | null> {
   for (const left of await pagesLeftFor(engine, sourceId, render, slug)) {
     const page = left === slug ? null : await storedConnectorPage(engine, sourceId, left, site);
-    if (page) return { page, tags: await engine.getTags(left, { sourceId }) };
+    if (page && !await holdsBackRows(engine, sourceId, page)) return { page, tags: await engine.getTags(left, { sourceId }) };
   }
   return null;
+}
+
+/** Whether readers get less of the page's facts table than its text says; a copy of that text would show them the rest. */
+const holdsBackRows = async (engine: BrainEngine, sourceId: string, page: Page): Promise<boolean> =>
+  !!(await loadFenceChunkOverlay(engine, { sourceId, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline }, { hideHeld: true }))?.omit.size;
+
+/**
+ * Whether what `from` holds can go to `to`, the page its item has now: the text of `to` has every fact, take and tag of
+ * `from`, and no row of its own under the same number. Otherwise `from` stays live, as with two earlier pages that both
+ * hold facts. True when either page is gone, which the move itself answers.
+ */
+export async function canHandOver(engine: BrainEngine, sourceId: string, from: string, to: string): Promise<boolean> {
+  const old = await storedConnectorPage(engine, sourceId, from, 'Google connector hand-over'), now = await engine.getPage(to, { sourceId });
+  if (!old || !now) return true;
+  if (await holdsBackRows(engine, sourceId, old)) return false;
+  // Compared as text: on a brain that does not manage its writes, the rows of the new text are read into tables later.
+  const tables = (page: Page) => [page.compiled_truth, page.timeline ?? ''].map(text => ({ facts: parseFactsFence(text).facts, takes: parseTakesFence(text).takes }));
+  const rows = (page: Page) => new Map<string, { claim: string; active: boolean }>(tables(page).flatMap(t => [...t.facts.map(f => [`facts ${f.rowNum}`, f] as const), ...t.takes.map(f => [`takes ${f.rowNum}`, f] as const)]));
+  const before = rows(old), after = rows(now);
+  for (const [key, row] of before) if (row.active ? after.get(key)?.claim !== row.claim : after.get(key)?.active && after.get(key)!.claim !== row.claim) return false;
+  const held = await engine.executeRaw<{ key: string; text: string; slug: string; active: boolean }>(`SELECT 'facts ' || row_num AS key, fact AS text, source_markdown_slug AS slug, expired_at IS NULL AS active
+      FROM facts WHERE source_id = $1 AND source_markdown_slug IN ($2, $3) AND row_num IS NOT NULL
+    UNION ALL SELECT 'takes ' || row_num, claim, CASE WHEN page_id = $4 THEN $2::text ELSE $3::text END, active FROM takes WHERE page_id IN ($4, $5)`, [sourceId, from, to, old.id, now.id]);
+  const there = new Map(held.filter(row => row.slug === to && row.active).map(row => [row.key, row.text]));
+  for (const row of held.filter(row => row.slug === from)) {
+    if (row.active && !after.has(row.key) || there.has(row.key) && there.get(row.key) !== row.text) return false;
+  }
+  const tags = new Set(await engine.getTags(to, { sourceId }));
+  return (await engine.getTags(from, { sourceId })).every(tag => tags.has(tag));
 }
 
 export const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(begin => (text ?? '').includes(begin));
