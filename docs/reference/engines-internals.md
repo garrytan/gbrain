@@ -2239,6 +2239,9 @@ behind them, have today's names and answers. They take fewer options, and refuse
   A deleted private page keeps its name until it's restored or purged, because nothing else has its text.
 - **Private facts on an open page.** Only the source's owner sees such a row that is there already. A new one is refused, because it would be in Git for everybody: `remember` with `visibility: private` keeps it apart. Whoever
   doesn't own the source can't change the facts table of a page with `put` or `edit`, whether or not something in it is hidden from him: he sends it back as he read it, and uses `remember` and `forget` for facts. Rows he can't see stay where they are.
+- **A page saved without its tables.** If the new text has no facts table, or no takes table, the page keeps the one it had, as on the other engines, and the notice `facts_kept` or `takes_kept` says so. It goes back where it was, or before the timeline.
+  A table in the new text counts: the source's owner takes one fact away by leaving out its row, and all of them with a table without rows. A table that can't be read any more, such as one with a marker missing, is refused with `invalid_fence`, and nothing is saved.
+  A commit made outside GBrain counts as it is, also without its table.
 - **Who wrote a page.** A save by an agent adds `trust_tier: agent_written` to the page's fields, as today. An agent can't take the line away or raise it.
 - **Names.** A page is called what its file is called: `Notes/Café` is saved as `notes/cafe.md`. A name whose file wouldn't be read as a page, such as `log` or `build/plan`, is refused.
   Whoever changes a page uses the name it has now. With an older one he is told the new name. Reading works with both.
