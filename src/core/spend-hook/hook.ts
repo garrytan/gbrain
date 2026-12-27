@@ -64,7 +64,7 @@ const KIND: Record<AIInvocation['kind'], BudgetKind> = {
 };
 
 /** What a failed program said: the line that names the error (Bun and Node print source lines before it), or the end. */
-const errorLine = (err: string): string => (/^\w*error\b.*$/im.exec(err)?.[0] ?? err.trim().slice(-300)).slice(0, 300);
+const errorLine = (err: string): string => (/^(?:\w*[Ee]rror|E[A-Z]{3,})\b.*$/m.exec(err)?.[0] ?? err.trim().slice(-300)).slice(0, 300);
 
 /** One run of the program. Rejects with what went wrong; resolves with its whole output. */
 function runHook(argv: string[], event: SpendHookEvent): Promise<string> {

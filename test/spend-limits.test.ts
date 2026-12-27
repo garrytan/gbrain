@@ -12,7 +12,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as childProcess from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -107,9 +107,9 @@ describe('the installed example on a slow disk (#14665)', () => {
   const QUERY: Partial<AIInvocation> = { kind: 'embedding', operation: 'gateway.embed', forSearch: true, model: 'voyage:voyage-4-large', estimatedInputTokens: 12, estimatedCostUsd: 0.0001 };
   const DRIFT: SpendLimit = { usd: 0.5, per: 'run', feature: 'drift' };
   const install = (text: string, ...entries: SpendLimit[]) => { writeFileSync(at('spend-limits.mjs'), text); writeFileSync(at('spend-limits.json'), JSON.stringify({ limits: entries })); };
-  /** Runs the program through a shell that counts its runs and first does `slow`. */
-  const through = (slow: string) => {
-    const runner = join(hook.home, 'runner.sh');
+  /** Runs the program through a stand-in for Bun, or a program of the user's own (`name`), that counts its runs and first does `slow`. */
+  const through = (slow: string, name = 'bun') => {
+    const runner = join(hook.home, name);
     writeFileSync(runner, `#!/bin/sh\necho x >> '${join(hook.home, 'asked')}'\n${slow}\nexec '${process.execPath}' "$@"\n`);
     chmodSync(runner, 0o755);
     hook.set([runner, at('spend-limits.mjs')]);
@@ -149,6 +149,31 @@ describe('the installed example on a slow disk (#14665)', () => {
     expect(asked()).toBe(2);
     await here(async () => refreshExampleProgram());
     expect(readFileSync(at('spend-limits.mjs'), 'utf8')).toEndWith('// mine\n');
+  });
+
+  test('a program of the user that hands the event on to the unchanged example is asked about every call', async () => {
+    install(EXAMPLE_PROGRAM, DRIFT);
+    through(`echo '{"stop":true,"reason":"my own limit"}'; exit 0`, 'my-limit.sh');
+    expect(await inRun(async () => [await pay('search', QUERY), await pay('enrich')])).toEqual([false, false]);
+    expect(asked()).toBe(2);
+  });
+
+  test('the script named by itself can still be run after it is replaced', async () => {
+    install(readFileSync(join(import.meta.dir, 'fixtures/spend-limits-0.60.890.mjs.txt'), 'utf8'), DRIFT);
+    chmodSync(at('spend-limits.mjs'), 0o755);
+    await here(async () => refreshExampleProgram());
+    expect(readFileSync(at('spend-limits.mjs'), 'utf8')).toBe(EXAMPLE_PROGRAM);
+    expect(statSync(at('spend-limits.mjs')).mode & 0o777).toBe(0o755);
+    hook.set([at('spend-limits.mjs')]);
+    expect(await inRun(async () => [await pay('drift'), await pay('drift'), await pay('enrich')])).toEqual([true, false, true]);
+  });
+
+  test('the message names the real error when the limits file is gone', async () => {
+    install(EXAMPLE_PROGRAM, DRIFT);
+    rmSync(at('spend-limits.json'));
+    hook.set([process.execPath, at('spend-limits.mjs')]);
+    const why = await inRun(() => withAIAttribution({ effect: 'drift' }, () => invokeAI(CHAT, async () => 'answer', () => USED)).then(() => '', error => (error as Error).message));
+    expect(why).toContain('exit code 1: ENOENT');
   });
 
   test('the count needs no flush, and a damaged count file is set aside instead of stopping everything', async () => {

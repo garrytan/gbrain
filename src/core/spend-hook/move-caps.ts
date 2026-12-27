@@ -7,7 +7,7 @@
  * already named stays, and so does a file of that name GBrain didn't write; the notice then only lists the amounts. What
  * is in `spend-limits.json` is his: the copy only adds the limits that are missing.
  */
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import program from '../../../examples/spend-limits/spend-limits.mjs' with { type: 'text' };
 import { configPath, gbrainPath, saveConfig, type GBrainConfig } from '../config.ts';
@@ -84,10 +84,10 @@ const markerFile = () => gbrainPath('spend-caps-moved.json');
 function readJson<T>(file: string): T | null {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as T : null;
 }
-function writeFile(file: string, text: string): void {
+function writeFile(file: string, text: string, mode = 0o600): void {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, text, { mode: 0o600 });
+  writeFileSync(tmp, text, { mode });
   renameSync(tmp, file);
 }
 /** Gives `from` the name `file` too, never over a file that is there. */
@@ -213,7 +213,7 @@ export function refreshExampleProgram(): void {
   const file = exampleProgramPath();
   try {
     const text = readFileSync(file, 'utf8');
-    if (text !== EXAMPLE_PROGRAM && isShippedExample(text)) writeFile(file, EXAMPLE_PROGRAM);
+    if (text !== EXAMPLE_PROGRAM && isShippedExample(text)) writeFile(file, EXAMPLE_PROGRAM, statSync(file).mode & 0o777);
   } catch { /* silent-read-ok: no copy here, or a folder nobody can write; the earlier version goes on working */ }
 }
 

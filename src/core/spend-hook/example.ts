@@ -4,6 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { exampleProgramPath, type SpendHookSetting } from './setting.ts';
 
@@ -18,9 +19,11 @@ export const isShippedExample = (text: string): boolean => SHIPPED_EXAMPLES.incl
 interface Asked { feature: string; kind: string; run: { job: string | null; limit_usd: number | null }; caller: { client: string | null } }
 interface Limit { feature?: string | string[]; kind?: string; client?: string; job?: string }
 
-/** Whether `setting` runs the example as GBrain shipped it. */
+/** Whether `setting` runs the example as GBrain shipped it, by itself or with Bun or GBrain. Any other program that is given its path is the user's own. */
 export function runsShippedExample(setting: SpendHookSetting): boolean {
-  if (!('argv' in setting) || !setting.argv.includes(exampleProgramPath())) return false;
+  if (!('argv' in setting) || setting.argv.at(-1) !== exampleProgramPath() || setting.argv.length > 2) return false;
+  const [runner] = setting.argv;
+  if (setting.argv.length === 2 && runner !== process.execPath && !/^(?:bun|gbrain)(?:\.exe)?$/i.test(basename(runner!))) return false;
   try { return isShippedExample(readFileSync(exampleProgramPath(), 'utf8')); } catch { return false; } // silent-read-ok: a program nobody can read is reported by running it
 }
 
