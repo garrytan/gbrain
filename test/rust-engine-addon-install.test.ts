@@ -128,8 +128,10 @@ describe('after an upgrade', () => {
 test('the installer is gone, and nothing that reads an addon can download one', () => {
   const folder = join(import.meta.dir, '..', 'src/core/rust-engine');
   expect(existsSync(join(import.meta.dir, '..', 'src/core/rust-engine/addon-install.ts'))).toBe(false);
+  // test-reads-source-ok[structural]: proving that no addon module can download needs their text; no call shows an absent network path
   const readers = readdirSync(folder).filter((name) => name.startsWith('addon-')).map((name) => readFileSync(join(folder, name), 'utf8'));
   expect(readers.length).toBeGreaterThan(0);
+  // test-reads-source-ok[structural]: proving that no addon module can download needs their text; no call shows an absent network path
   for (const text of [...readers, readFileSync(join(import.meta.dir, '..', 'src/commands/engine-install.ts'), 'utf8')]) expect(text).not.toMatch(/\bfetch\(|node:https?|https?:\/\//);
 });
 
