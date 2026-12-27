@@ -13,6 +13,7 @@ import { runRustNextCommand } from './save.ts';
 const MOST = 200;
 /** What stops all of them. Anything else that is wrong keeps only that one page from moving. */
 const OF_ALL = ['unknown_source', 'permission_denied', 'internal_error', 'config_error', 'engine_capability_missing'];
+const isOfOnePage = (e: unknown): e is OperationError => e instanceof OperationError && !OF_ALL.includes(e.code);
 
 interface Shown { slug: string; path: string; facts: number; marks_private: boolean; revision: string; was: { revision: string; visibility: string; marked: boolean } }
 type Plan = ShownPlan & { pages: Array<ShownPlan['pages'][number] & { was: string; becomes: string }> };
@@ -35,7 +36,7 @@ export async function runRustNextMove(config: GBrainConfig, args: string[]): Pro
           plan.pages.push({ slug: page.slug, old_file: { path: page.path, hash: page.was.revision }, new_path: page.path, made_from: null, private: page.was.visibility === 'private', was: page.was.revision, becomes: page.revision,
             marks_private: !page.marks_private ? null : page.was.marked ? 'mark_missing' : 'leaves_private_source', counts: { facts: page.facts } });
         } catch (e) {
-          if (!(e instanceof OperationError) || OF_ALL.includes(e.code)) throw e;
+          if (!isOfOnePage(e)) throw e;
           if (e.code === 'already_moved') plan.already_moved.push(slug);
           else plan.blocked.push({ slug, code: e.code, why: e.message, fix: e.suggestion ?? '' });
         }
