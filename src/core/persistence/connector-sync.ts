@@ -61,7 +61,7 @@ import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.t
 import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
 import type { GoogleSourceConfig } from '../google/types.ts'; import { carryOwnText } from '../google/own-text.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
-import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
+import { CONNECTOR_AUTHOR_PREFIX, CONNECTOR_NOTES_AUTHOR_PREFIX } from './content-author-schema.ts';
 import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 
 interface ConnectorLease { handle: DbLockHandle; signal: AbortSignal; }
@@ -1427,7 +1427,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   let prepared: PreparedContentImport | undefined;
   const tier = 'external_untrusted';
   const result = await importFromContent(engine, row.slug, content, { sourceId: row.source_id, sourcePath: p.sourcePath,
-    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: fenced === provided ? `${CONNECTOR_AUTHOR_PREFIX}${p.connector}` : null,
+    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: `${fenced === provided ? CONNECTOR_AUTHOR_PREFIX : CONNECTOR_NOTES_AUTHOR_PREFIX}${p.connector}`,
     // #5575 A3: connector free text (mail bodies, invite descriptions, issue text) is external and gated.
     writeGate: { tier, origin: { channel: `connector:${p.connector}`, connector: String(p.connector), source_uri: p.sourcePath }, requestId: row.id },
     prepareFrontmatter: page => {

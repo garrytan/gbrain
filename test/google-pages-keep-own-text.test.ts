@@ -9,7 +9,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
+import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
+import { parseGoogleSourceConfig, runGoogleAttachmentBackfill, runGoogleSync } from '../src/core/google/google-source.ts';
+import { readSpeakerOwners } from '../src/core/identity/speaker-owner.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { materializeSegmentedBody } from '../src/core/page-body/ingest.ts';
 import { bodyUnread } from '../src/core/page-body/page-shape.ts';
@@ -32,8 +34,8 @@ const OWNER = 'owner@example.invalid';
 const HEADING = '## Notes added to this page';
 const NOTE = 'She prefers mornings.\n\n- Ask about the harbor trip\n- Door code 4512';
 
-/** One item of the provider: `say` changes its text, `move` gives its page another address, `shorten` takes a part of it away, `gone` deletes it or brings it back. */
-interface Item { services: string; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; gone(isGone: boolean): void; shorten?(): void }
+/** One item of the provider: `say` changes its text, `move` gives its page another address, `shorten` takes a part of it away, `reply` is a mail the owner sent, `gone` deletes it or brings it back. */
+interface Item { services: string; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; gone(isGone: boolean): void; shorten?(): void; reply?(text: string): void }
 
 const items: Record<string, () => Item> = {
   gmail: () => {
@@ -47,6 +49,7 @@ const items: Record<string, () => Item> = {
       say: text => { thread.messages.push({ ...thread.messages[0]!, id: `19bb0000000c1${String(thread.messages.length).padStart(3, '0')}`, ms: NOW - 48 * HOUR + edits * HOUR, body: text }); changed(); },
       move: () => { thread.messages[0]!.subject = 'Beta planning'; changed(); },
       gone: isGone => { if (isGone) fake.threads.delete(id); else fake.threads.set(id, thread); changed(); },
+      reply: text => { thread.messages.push({ ...thread.messages[0]!, id: `19bb0000000c1${String(thread.messages.length).padStart(3, '0')}`, ms: NOW - 48 * HOUR + edits * HOUR, body: text, from: `Owner Example <${OWNER}>`, labelIds: ['SENT'] }); changed(); },
       shorten: () => { thread.messages.splice(1, 1); changed(); } };
   },
   calendar: () => {
@@ -159,7 +162,21 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       const stored = (await engine.getPage(await slugOf(), { sourceId: id }))!;
       return bodyUnread(stored) ? (await materializeSegmentedBody(engine, stored.id, id)).compiled_truth : stored.compiled_truth;
     };
-    return { id, dir, page, sync, remove, write, append, whole, file: async () => { const path = join(dir, `${(await page()).slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; } };
+    /** Everything the facts model gets of the page, and whether the page's owner marker counts. `managed: false` reads a page in several rows one row after another. */
+    const extraction = async (enabled = managed) => {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [enabled]);
+      const inputs: string[] = [];
+      const slug = await slugOf();
+      try {
+        const result = await quietly(() => runExtractConversationFactsCore(engine, { sourceId: id, slugs: [slug], types: ['email'], sleepMs: 0, force: true,
+          extractor: async input => { inputs.push(input.turnText); return []; } }));
+        expect(result.failed_pages).toEqual([]);
+      } finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [managed]); }
+      return inputs.join('\n');
+    };
+    const owner = async () => (await readSpeakerOwners(engine, [{ source_id: id, slug: await slugOf() }]))[0]!.status;
+    const receipts = () => quietly(() => runGoogleAttachmentBackfill(engine, id, parseGoogleSourceConfig(config, dir), {}, withGoogleAccount(item.fetch as never, OWNER)));
+    return { id, dir, page, extraction, owner, receipts, sync, remove, write, append, whole, file: async () => { const path = join(dir, `${(await page()).slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; } };
   }
   const append = (text: string) => (content: string) => `${content.trimEnd()}\n\n${text}\n`;
 
@@ -277,6 +294,52 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
     for (const kept of ['Long note', 'Door code 4512', 'She prefers mornings.', 'zebracorn three']) expect(text.split(kept)).toHaveLength(2);
     expect(text.split(HEADING)).toHaveLength(2);
     expect(text.slice(text.indexOf(HEADING))).not.toContain('zebracorn');
+  }, 120_000);
+
+  for (const managed of [true, false]) test(`a note on a mail page is not read as the last sender's words, and the owner's mails stay the owner's, managed writes ${managed ? 'on' : 'off'}`, async () => {
+    const item = items.gmail!();
+    const s = await start(item, managed);
+    await s.sync(() => { item.say('zebracorn one'); item.reply!('I will send the plan on Friday.'); });
+    expect(await s.owner()).toBe('trusted');
+    const before = await s.extraction();
+    await s.write(true, append(NOTE));
+    expect(await s.owner()).toBe('untrusted_writer');
+    const page = await s.sync(() => item.reply!('zebracorn two'));
+    expect(page.notes).toContain(NOTE);
+    expect(await s.owner()).toBe('trusted');
+    const read = await s.extraction();
+    for (const text of ['zebracorn one', 'I will send the plan on Friday.', 'zebracorn two']) expect(read).toContain(text);
+    expect(before).toContain('I will send the plan on Friday.');
+    for (const text of [HEADING, 'mornings', 'Door code', 'own-text']) expect(read).not.toContain(text);
+    if (managed) {
+      expect(await s.receipts()).toMatchObject({ status: 'complete' });
+      expect((await s.page()).frontmatter.gmail_attachment_receipts).toBeDefined();
+      expect(await s.owner()).toBe('trusted');
+    }
+    // An agent that writes on such a page, in the notes or outside, makes it its own text again.
+    await s.write(true, content => content.replace('She prefers mornings.', 'She prefers evenings.'));
+    expect(await s.owner()).toBe('untrusted_writer');
+    await s.sync(() => item.say('zebracorn three'));
+    expect(await s.owner()).toBe('trusted');
+    expect(await s.extraction()).not.toContain('evenings');
+  }, 60_000);
+
+  test('a note on a mail page in several rows is not read as mail either', async () => {
+    const item = items.gmail!();
+    const s = await start(item, true);
+    await s.sync(() => { item.say('zebracorn one'); item.reply!('I will send the plan on Friday.'); });
+    await s.append(true, `Long note\n${'We walked along the harbor and talked about the trip.\n'.repeat(21_000)}The end of the note.`);
+    expect(await s.owner()).toBe('untrusted_writer');
+    await s.whole(() => item.reply!('zebracorn two'));
+    const [stored] = await engine.executeRaw<{ body_storage: string; rows: number }>(`SELECT body_storage, (SELECT count(*)::int FROM page_body_manifest m WHERE m.page_id=p.id AND m.gen_to IS NULL) AS rows FROM pages p WHERE source_id=$1`, [s.id]);
+    expect(stored!.body_storage).toBe('segmented');
+    expect(stored!.rows).toBeGreaterThan(2);
+    expect(await s.owner()).toBe('trusted');
+    for (const enabled of [true, false]) {
+      const read = await s.extraction(enabled);
+      for (const text of ['zebracorn one', 'I will send the plan on Friday.', 'zebracorn two']) expect([enabled, text, read.includes(text)]).toEqual([enabled, text, true]);
+      for (const text of [HEADING, 'Long note', 'harbor', 'The end of the note', 'own-text']) expect([enabled, text, read.includes(text)]).toEqual([enabled, text, false]);
+    }
   }, 120_000);
 
   test('without any version to compare with, a note stays and a removed message does not', async () => {

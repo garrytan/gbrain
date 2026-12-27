@@ -28,7 +28,7 @@ const ITEM_IDS = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_i
 
 /** SQL: a connector wrote the text of page or version `alias` last. An attachment-receipt patch changes only the header. */
 export const connectorOriginSql = (alias: string) => `COALESCE(starts_with(${alias}.write_origin->>'channel', '${CONNECTOR_AUTHOR_PREFIX}') AND strpos(${alias}.write_origin->>'channel', 'receipts') = 0, false)`;
-/** SQL: the text of page `alias` is a connector's. One that carries somebody's notes has no author, only the origin, which a deletion by the connector sets too. */
+/** SQL: the text of page `alias` is a connector's. One that carries somebody's notes has another author (CONNECTOR_NOTES_AUTHOR_PREFIX) and only the origin, which a deletion by the connector sets too. */
 export const connectorTextSql = (alias: string) => `(COALESCE(${alias}.content_author LIKE '${CONNECTOR_AUTHOR_PREFIX}%' AND ${alias}.content_author_hash = ${alias}.content_hash, false) OR ${alias}.deleted_at IS NULL AND ${connectorOriginSql(alias)})`;
 const has = (frontmatter: Frontmatter, key: string) => frontmatter[key] != null || (COUNT_WHEN_EMPTY.includes(key) && key in frontmatter);
 const labelsOf = (frontmatter: Frontmatter): Frontmatter => Object.fromEntries(LABELS.filter(key => has(frontmatter, key)).map(key => [key, frontmatter[key]]));

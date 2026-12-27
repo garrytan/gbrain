@@ -19,12 +19,7 @@ import { stripTakesFence } from '../takes-fence.ts';
 import type { Page } from '../types.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { connectorOriginSql, connectorTextSql, LABELS, pagesLeftFor } from '../connectors/owner-labels.ts';
-
-const HEADING = '## Notes added to this page';
-/** Provider text can't hold these as they are: `neutralizeOutsideText` changes gbrain's marks. */
-const BEGIN = '<!--- gbrain:own-text:begin -->';
-const END = '<!--- gbrain:own-text:end -->';
-const SECTION_RE = new RegExp(`(?:^${HEADING}[ \\t]*\\n\\s*)?^${BEGIN}[ \\t]*$\\n?([\\s\\S]*)^${END}[ \\t]*$`, 'm');
+import { OWN_TEXT_BEGIN, OWN_TEXT_END, OWN_TEXT_HEADING, OWN_TEXT_RE } from './own-text-section.ts';
 
 type Rendered = Pick<ParsedMarkdown, 'compiled_truth' | 'title' | 'frontmatter'>;
 
@@ -34,11 +29,8 @@ const SYSTEM_KEYS = new Set<string>([...HASH_EPHEMERAL_FRONTMATTER_KEYS, ...LABE
 
 /** The provider's part of a page's text, without gbrain's own fences, and what the section holds. */
 function split(body: string): { provider: string; section: string } {
-  return { provider: stripTakesFence(stripFactsFence(body.replace(SECTION_RE, ''))).replace(/^## (?:Facts|Takes)[ \t]*$/gm, ''), section: SECTION_RE.exec(body)?.[1]?.trim() ?? '' };
+  return { provider: stripTakesFence(stripFactsFence(body.replace(OWN_TEXT_RE, ''))).replace(/^## (?:Facts|Takes)[ \t]*$/gm, ''), section: OWN_TEXT_RE.exec(body)?.[1]?.trim() ?? '' };
 }
-
-/** A page's text without the section, for a reader that wants only the provider's. */
-export const withoutOwnText = (body: string): string => body.replace(SECTION_RE, '').trimEnd();
 
 /** The parts of `text` whose lines are in none of `known`; a line that is there twice counts twice. */
 function added(text: string, known: string[]): string[] {
@@ -107,8 +99,8 @@ export async function carryOwnText(engine: BrainEngine, sourceId: string, slug: 
   }
   const own: string[] = [];
   for (const page of pages) own.push(...await ownTextOf(engine, page, render));
-  const text = [...new Set(own)].join('\n\n').split('\n').filter(line => ![BEGIN, END].includes(line.trim())).join('\n').trim();
-  return text ? `${body.trimEnd()}\n\n${HEADING}\n\n${BEGIN}\n${text}\n${END}` : body;
+  const text = [...new Set(own)].join('\n\n').split('\n').filter(line => ![OWN_TEXT_BEGIN, OWN_TEXT_END].includes(line.trim())).join('\n').trim();
+  return text ? `${body.trimEnd()}\n\n${OWN_TEXT_HEADING}\n\n${OWN_TEXT_BEGIN}\n${text}\n${OWN_TEXT_END}` : body;
 }
 
 /** Records that a write the managed gate doesn't stamp was the connector's. */
