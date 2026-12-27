@@ -61,6 +61,7 @@ import { pageDatabaseOnlyPublication, pageFix, pageRefusal, preparePageMutation,
 import { submitPageMutation } from './page-mutations.ts';
 import { stagedUploadText } from './page-upload.ts';
 import { assertSplicedTablesKeepTheirKind } from './hidden-text.ts';
+import { keepSplicedSecrets, type SentText } from './secret-placeholders.ts';
 import { isWriteRequestId } from './types.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
@@ -176,7 +177,7 @@ function parseAppendInput(input: AppendPageInput): AppendIntent {
  * Admit one append (append_page, and lane 3b's commit_page_upload for mode 'append' with `body_ref`) and wait for its
  * receipt as put_page does. A `tail_changed` refusal carries the current tail digest when the caller may see it.
  */
-export async function admitPageAppend(ctx: OperationContext, input: AppendPageInput, opts: { stagedBody?: true; includeDanglingLinks?: true; unsourcedForkGuard?: true } = {}): Promise<Record<string, unknown>> {
+export async function admitPageAppend(ctx: OperationContext, input: AppendPageInput, opts: { stagedBody?: true; includeDanglingLinks?: true; unsourcedForkGuard?: true; sentText?: SentText } = {}): Promise<Record<string, unknown>> {
   const intent = parseAppendInput(input);
   const params = { slug: input.slug, ...(input.source_id !== undefined ? { source_id: input.source_id } : {}), request_id: input.request_id,
     ...(input.wait_ms !== undefined ? { wait_ms: input.wait_ms } : {}), ...intent };
@@ -450,6 +451,7 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
       // Only a code fence in the text, or text joined to the page's last line, can change what code the page's tables sit in.
       const joined = tail.bytes.length > 0 && tail.bytes[tail.bytes.length - 1] !== 0x0a && !separatorFor(tail);
       if (remote && (joined || /```|~~~/.test(text))) await assertSplicedTablesKeepTheirKind(engine, row, stored.page, replacements);
+      await keepSplicedSecrets(engine, row, stored, replacements);
       return { replacements, appendTo: region, outcome: { appended_bytes: bytes.length, region } };
     } });
     if (prepared) {

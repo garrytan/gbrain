@@ -600,6 +600,27 @@ describe('identity and person-page facts (repo-less brain)', () => {
     await engine.executeRaw("DELETE FROM facts WHERE source_id='default' AND source='owner-note' AND entity_slug IS NULL");
   });
 
+  test('a new contact with the name of a deleted one gets a page of its own, and the sync names the hidden page once', async () => {
+    await deletePeople();
+    const s = freshStub();
+    s.upsert('c-alice', ALICE);
+    for (let i = 1; i <= 4; i++) s.upsert('c' + i, contact(i));
+    const { id, cfg } = await contactsSource(s);
+    const lines: string[] = [];
+    const sync = (opts = {}) => run(id, cfg, opts, { log: (line: string) => lines.push(line) });
+    await sync();
+    const first = (await live(id)).find(page => page.id === 'c-alice')!.slug;
+    s.remove('c-alice');
+    await sync();
+    s.upsert('c-other', ALICE);
+    await sync();
+    await sync({ full: true });
+    const pages = await contactPages(id);
+    expect(pages.find(page => page.slug === first)).toMatchObject({ id: 'c-alice', deleted: true });
+    expect(pages.find(page => page.id === 'c-other')).toMatchObject({ deleted: false });
+    expect(lines.filter(line => line.includes(`gbrain get ${first} --source-id ${id} --include-deleted`))).toHaveLength(1);
+  });
+
   test('an owner copy that differs only in case and spacing also counts as known and stays active', async () => {
     await deletePeople();
     await personPage('people/alice-example', { email: 'alice@example.invalid' });

@@ -862,8 +862,40 @@ function registerSuite(backend: TestBackend) {
         s.clear(first!.slug);
         await s.sync(() => { list = [contact('c2', 'zebracorn2')]; });
         const [second] = await s.pages();
-        expect({ slug: second!.slug, id: second!.frontmatter.google_contact_id, readers: second!.frontmatter.readable_by }).toEqual({ slug: first!.slug, id: 'people/c2', readers: undefined });
+        expect({ slug: second!.slug, id: second!.frontmatter.google_contact_id, readers: second!.frontmatter.readable_by }).toEqual({ slug: 'people/bob-example-3b4cbd4f', id: 'people/c2', readers: undefined });
         expect(await bob.reads({ slug: second!.slug, text: 'zebracorn2' })).toBe(false);
+      }, 180_000);
+
+      for (const how of ['deleted', 'one of two deleted', 'renamed'] as const) test(`google contacts: another contact of the same name has a page of its own when the first is ${how}, ${on}`, async () => {
+        const contact = (id: string, organization: string, name = 'Bob Example', deleted = false) => ({ resourceName: `people/${id}`, names: [{ displayName: name }], emailAddresses: [{ value: `${id}@example.invalid` }],
+          organizations: [{ name: organization }], metadata: { deleted } });
+        let list = [contact('c1', 'zebracorn1'), ...(how === 'one of two deleted' ? [contact('c2', 'zebracorn0')] : [])];
+        const s = await start({ ...google('contacts', async url => json(new URL(url).pathname.endsWith('/people/me/connections') ? { connections: list, nextSyncToken: 'next' } : { contactGroups: [] })), say: () => {} }, managed);
+        await s.sync();
+        const { slug } = (await s.pages()).find(page => page.frontmatter.google_contact_id === 'people/c1')!;
+        const read = (await s.call('get_page', { slug, include_content: true }, false)).text;
+        const { revision, content } = JSON.parse(read) as { revision: string; content: string };
+        for (const [name, params] of [['put_page', { slug, expected_revision: revision, content: `${content.trimEnd()}\n\nA firstnote of mine.\n` }], ['remember', { fact: 'Bob keeps firstfact to himself', entity: slug, provenance: 'a call' }],
+          ['add_tag', { slug, tag: 'firsttag' }], ['takes_add', { slug, claim: 'firsttake will hold', kind: 'take', holder: 'world' }], ['add_timeline_entry', { slug, date: '2026-01-20', summary: 'firstentry at the harbor' }]] as const) {
+          const added = await s.call(name, params, false);
+          expect(added.isError ? added.text : '').toBe('');
+        }
+        if (how === 'renamed') await s.sync(() => { list = [contact('c1', 'zebracorn1', 'Bob Sample'), contact('c2', 'zebracorn2')]; });
+        else if (how === 'one of two deleted') await s.sync(() => { list = [contact('c1', 'x', 'Bob Example', true), contact('c2', 'zebracorn2')]; });
+        else {
+          await s.sync(() => { list = [contact('c1', 'x', 'Bob Example', true)]; });
+          s.clear(slug);
+          await s.sync(() => { list = [contact('c2', 'zebracorn2')]; });
+        }
+        const other = (await s.pages()).find(page => page.frontmatter.google_contact_id === 'people/c2')!;
+        expect(await s.agentReads({ slug: other.slug, text: 'zebracorn2' })).toBe(true);
+        const at = other.slug, given: string[] = [];
+        for (const [name, params] of [['get_page', { slug: at }], ['get_versions', { slug: at, include_body: true }], ['get_tags', { slug: at }], ['get_timeline', { slug: at }], ['takes_list', { page_slug: at }],
+          ['recall', { entity: at }], ['recall', { entity: at, include_expired: true }]] as const) {
+          const found = /first(?:note|fact|tag|take|entry)/.exec((await s.call(name, params, true)).text)?.[0];
+          if (found) given.push(`${name} ${JSON.stringify(params)}: ${found}`);
+        }
+        expect(given).toEqual([]);
       }, 180_000);
 
       test(`two private pages of one item stay private together, ${on}`, async () => {
