@@ -1024,7 +1024,7 @@ gbrain put notes/example --request-id 7f3c0e9a-0000-4000-8000-000000000001 --wai
 <a id="partial-page-edits-edit_page"></a>
 #### Partial page edits: edit_page (additive)
 
-`edit_page {slug, expected_revision, edits?: [{old_text, new_text, expect_matches?}], section?: {heading, mode, content, occurrence?, create_if_missing?}, request_id?}`
+`edit_page {slug, expected_revision?, edits?: [{old_text, new_text, expect_matches?}], section?: {heading, mode, content, occurrence?, create_if_missing?}, request_id?}`
 changes part of an existing page without resending it; agents should prefer it
 over `put_page` for small changes. Pass either `edits` or `section` (mutually
 exclusive) with `expected_revision` from `get_page`. Each `edits[]` item
@@ -1045,6 +1045,19 @@ against their sanitized view, so private facts and non-world takes are never
 matched, echoed or diffed. The write goes through the same receipts, revision check,
 fences, write-through and grants as `put_page`, with revision-bound editing
 semantics: removing a materialized timeline bullet removes its timeline row.
+
+To add text under a heading, omit `expected_revision`: a `section` with `mode`
+`append` or `prepend` and no `occurrence` adds to the page as it is when the
+write lands. Agents that add at the same moment, to one section or to several,
+all keep their text; nothing is replaced. Such a call needs a `request_id`
+(repeating it adds once) and, when the connection reads several sources, a
+`source_id`. A missing heading is refused with the page's headings, unless
+`create_if_missing: true`. Every other edit still needs `expected_revision`.
+
+```json
+→ edit_page {"slug": "projects/example", "source_id": "default", "request_id": "c41d…",
+             "section": {"heading": "Status", "mode": "append", "content": "- Tests are green"}}
+```
 
 Success returns the committed receipt with the new `revision` and `diff`, a
 unified diff of your view capped at 8 KB (`diff_truncated: true` when cut).
