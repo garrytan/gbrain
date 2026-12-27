@@ -195,7 +195,11 @@ test('finds the total on the button or on the page, and says what it can’t tel
   for (const text of ['USD $20.00', 'Total (USD): $20.00', 'TRY $20.00', 'NOW $20.00', '$20.00 (USD)']) expect(findTotal(text, '', usd, 2000), text).toMatchObject({ on_button: true, notes: [] });
   const eur = currencyForm('EUR');
   for (const [text, wanted] of [['Payer 149\u20ac99', 14999], ['Payer 1.299\u20ac00', 129900], ['Payer 15\u20ac10\u20ac', 1000]] as const) expect(findTotal(text, '', eur, wanted), text).toMatchObject({ on_button: true, notes: [] });
-  expect(findTotal('Payer 149\u20ac99', '', eur, 9900)).toMatchObject({ missing: true, instead: 14999 });
+  for (const text of ['Payer 149\u20ac99', 'Payer 149\u20ac99, TVA incluse', 'Payer 149\u20ac99.']) expect(findTotal(text, '', eur, 9900), text).toMatchObject({ missing: true, instead: 14999 });
+  for (const page of ['Total (CAD)\n$20.00', 'Total CAD\n$20.00']) expect(findTotal('Pay', page, usd, 2000), page).toMatchObject({ missing: true });
+  expect(findTotal('Pay', 'Before 27.00 CAD\n$20.00', usd, 2000)).toMatchObject({ times: 1 });
+  for (const [text, code, wanted, notes] of [['Zaplatit 1\u00a0299 K\u010d', 'CZK', 129900, []], ['Zap\u0142a\u0107 99 z\u0142', 'PLN', 9900, []], ['Betala 1 299 kr', 'SEK', 129900, ['unclear_amount']], ['Fizet\u00e9s 9 990 Ft', 'HUF', 999000, []]] as const) expect(findTotal(text, '', currencyForm(code), wanted), text).toMatchObject({ on_button: true, notes: [...notes] });
+  expect(findTotal('Betala 20,00 kr', '', usd, 2000)).toMatchObject({ missing: true });
   for (const wanted of [14900, 14999]) expect(findTotal('Payer 149 \u20ac 99', '', eur, wanted)).toMatchObject({ notes: ['unclear_amount'] });
   expect(findTotal('Payer 149 \u20ac 99', '', eur, 9900)).toMatchObject({ notes: ['higher_amounts'] });
   for (const [text, code, wanted] of [['CAD$20.00', 'CAD', 2000], ['JPY\u00a52,000', 'JPY', 2000]] as const) expect(findTotal(text, '', currencyForm(code), wanted), text).toMatchObject({ on_button: true, notes: [] });

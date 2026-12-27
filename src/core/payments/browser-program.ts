@@ -82,6 +82,8 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
     const root = el.getRootNode() as Document | ShadowRoot, by = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => root.getElementById(id)?.textContent ?? '');
     return [el.getAttribute('placeholder') ?? '', el.getAttribute('aria-label') ?? '', ...by, ...Array.from(el.labels ?? []).map(label => label.textContent ?? ''), el.title].map(squeeze).filter(Boolean);
   };
+  /** 2034, 34, 2034年 or Année 34. */
+  const yearIn = (text: string): string | undefined => /^\D*(20\d\d|\d\d)(?!\d)/.exec(text)?.[1];
   const kindOf = (el: Entry): { kind: string; score: number } | null => {
     const fill = el.getAttribute('autocomplete') ?? '', names = [el.name, el.id].map(name => name.toLowerCase().replace(/[^a-z\d]/g, '')).filter(Boolean), said = words(el);
     // A gift card has a number too, and a birthday a month.
@@ -93,7 +95,7 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
       if (all.length === 0) continue;
       const kind = all.includes('month') && all.includes('year') ? 'exp' : all[0]!;
       // A list can't hold a whole date. The one with a number above twelve is the year.
-      return { kind: kind === 'exp' && isSelect(el) ? Array.from(el.options).some(option => [option.text.trim(), option.value].some(text => /^20\d\d(?!\d)/.test(text) || Number(/^\d\d(?=\D*$)/.exec(text)?.[0]) > 12)) ? 'year' : 'month' : kind, score };
+      return { kind: kind === 'exp' && isSelect(el) ? Array.from(el.options).some(option => [option.text, option.value].some(text => { const year = yearIn(text); return year !== undefined && (year.length === 4 || Number(year) > 12); })) ? 'year' : 'month' : kind, score };
     }
     return null;
   };
@@ -160,7 +162,7 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
       const whole = options.findIndex((option, index) => Number(digits(option.text)) === Number(value) || names.includes(called[index]!));
       const partly = called.flatMap((option, index) => option.length > 2 && names.some(name => name.startsWith(option) || option.startsWith(name)) ? [index] : []), named = whole >= 0 ? whole : partly.length === 1 ? partly[0]! : -1;
       done = pick(target, field === 'month' ? named >= 0 ? named : options.length === 12 || options.length === 13 ? options.length - 13 + Number(value) : options.findIndex(option => Number(digits(option.value)) === Number(value))
-        : field === 'year' ? options.findIndex(option => [option.text, option.value].some(text => new RegExp(`^(20)?${value}\\D*$`).test(text.trim())))
+        : field === 'year' ? options.findIndex(option => [option.text, option.value].some(text => yearIn(text)?.slice(-2) === value))
         : field === 'type' ? options.findIndex(option => new RegExp(value, 'i').test(`${option.text} ${option.value}`)) : -1);
     } else if (field === 'type') done = true; // the shop shows the brand there itself
     else if (field === 'number') {
@@ -293,7 +295,7 @@ async function lookTwice(page: Page, input: LookInput, tag: string, known: Total
   const looks: Seen[] = [];
   for (let count = 0; count < 13; count++) {
     if (count > 0) await sleep(count === 1 ? 300 : 700);
-    const now = await quietly(() => look(page, input, input.snapshot.amount_minor, tag));
+    const now = await quietly(() => look(page, input, input.snapshot.amount_minor, tag, true));
     if (now) looks.push(now); else if (count > 0) return null;
     const done = now && count > 0 ? steady(looks, known) : null;
     if (done) return done;
@@ -397,27 +399,27 @@ async function press(page: Page, input: LookInput, which: 0 | 1, tag: string, wa
 }
 
 /** What the tab shows now. Only the shop's own page with this total, at rest and without anything of the checkout, counts as an order. */
-async function outcome(page: Page, input: LookInput, run: Run | undefined, fresh = false): Promise<'order' | 'other_window' | 'checkout' | 'elsewhere' | 'unreadable'> {
+async function outcome(page: Page, input: LookInput, run: Run | undefined): Promise<'order' | 'other_window' | 'checkout' | 'elsewhere' | 'unreadable'> {
   const { snapshot, buttons } = input, seen = await quietly(() => look(page, { ...input, buttons: { ...buttons, pay: snapshot.button, next: null } }, snapshot.amount_minor, newTag()));
   if (!seen) return 'unreadable';
   if (seen.origin !== snapshot.shop) return 'elsewhere';
   if (seen.big > (run?.frames ?? 0)) return 'other_window';
   if (seen.fields.number || seen.pay || seen.same_name || seen.choice) return 'checkout';
   const path = (url: string): string => url.split(/[?#]/)[0]!;
-  // In the tab, where the checkout was, a refusal can stand as well as the thanks. So that address has to show the order when it is loaded anew.
-  return 'missing' in seen.total || seen.busy || path(seen.page) === path(snapshot.page) && !fresh ? 'unreadable' : 'order';
+  // Where the checkout was, a refusal can stand as well as the thanks. Loaded anew, most shops lead from there to the order.
+  return 'missing' in seen.total || seen.busy || path(seen.page) === path(snapshot.page) ? 'unreadable' : 'order';
 }
 
 /**
  * A page that says it is still working on the payment looks like an order too, so it has to stay as it is for a while.
  * So does a review page, so with a step before the last button only a page after that one can be the order.
  */
-async function orderShown(page: Page, input: LookInput, run: Run | undefined, fresh = false): Promise<boolean> {
+async function orderShown(page: Page, input: LookInput, run: Run | undefined): Promise<boolean> {
   if (input.buttons.next && !run?.finished) return false;
   const read = () => quietly(() => page.evaluate(() => `${location.href}\n${document.body.innerText.replace(/\d/g, '')}`, null)); // a countdown may go on
   let before: string | undefined;
   for (let seconds = 0; seconds <= 6; seconds++, await sleep(1000)) {
-    if (await outcome(page, input, run, fresh) !== 'order') return false;
+    if (await outcome(page, input, run) !== 'order') return false;
     const now = await read();
     if (seconds > 0 && now !== before) return false;
     before = now;
@@ -531,7 +533,7 @@ async function findOrder(input: LookInput, run: Run | undefined): Promise<boolea
   const page = await quietly(() => openTab(input.snapshot.page));
   if (!page) return false;
   await sleep(4000);
-  const shown = await orderShown(page, input, run, true);
+  const shown = await orderShown(page, input, run);
   await close(page);
   return shown;
 }

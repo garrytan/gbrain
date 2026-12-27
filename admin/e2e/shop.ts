@@ -37,7 +37,10 @@ export class Shop {
     if (path === '/swapped') { this.swaps++; return void res.end(); }
     if (path === '/stolen') { void bodyOf(req).then(body => { this.stolen.push(body); res.end(); }); return; }
     if (path === '/order' && req.method === 'POST') { void bodyOf(req).then(body => { this.orders.push({ ...JSON.parse(body), total: this.total }); res.end('{}'); }); return; }
-    if (path === '/done' || (this.orders.length > 0 && this.afterPay === 'nothing_but_paid')) return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end(`<title>Thanks</title><h1 role="alert">Thank you for your order</h1><p>1 paper lamp</p><p>Total $${this.total}</p>`);
+    // Loaded again after the order, a checkout leads to it.
+    if (path === '/checkout' && this.orders.length > 0 && this.afterPay === 'nothing_but_paid') return void res.writeHead(302, { Location: '/done' }).end();
+    if (path === '/checkout' && this.orders.length > 0 && this.afterPay === 'refused_here') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end('<h1>Payment not completed</h1><p>Your card was declined.</p><p>Total $20.00</p>');
+    if (path === '/done') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end(`<title>Thanks</title><h1 role="alert">Thank you for your order</h1><p>1 paper lamp</p><p>Total $${this.total}</p>`);
     if (path === '/bank') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end('<h1>Your bank</h1><p>Type the code we sent you</p>');
     this.loads++;
     res.setHeader('Content-Type', 'text/html; charset=utf-8').end(this.page());

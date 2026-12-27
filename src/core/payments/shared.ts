@@ -61,8 +61,8 @@ const BRANDS: [string, RegExp][] = [['visa', /^4/], ['master', MASTER], ['amex|a
 /** What a shop's list calls this kind of card, as a pattern. Empty for one that isn't here: then the list stays as it is. */
 export const brandWords = (number: string): string => BRANDS.find(([, start]) => start.test(number))?.[0] ?? '';
 
-/** How a currency is written on a page: the signs that mean it, its number of decimals, and the signs and codes of all others. */
-export interface CurrencyForm { code: string; signs: string[]; decimals: number; others: string[] }
+/** How a currency is written on a page: the signs that mean it, those it shares with others by a word such as kr, its number of decimals, and the signs and codes of all others. */
+export interface CurrencyForm { code: string; signs: string[]; shared: string[]; decimals: number; others: string[] }
 
 const NUMBER = /\d[\d.,'\u2019]*/g;
 const SEPARATORS = ".,'\u2019";
@@ -112,16 +112,19 @@ export function amountsIn(text: string, form: CurrencyForm): Amount[] {
   type Mark = 'own' | 'own_sign' | 'unclear' | 'other';
   const marks = new Map<string, Mark>(form.others.map(sign => [sign, sign === '$' || sign === '\u00a5' ? 'unclear' : 'other']));
   for (const sign of [...form.signs, form.code]) marks.set(sign, sign === '$' ? 'own_sign' : 'own');
+  for (const sign of form.shared) marks.set(sign, 'unclear');
   const longest = Math.max(...[...marks.keys()].map(sign => sign.length));
   const isSign = (mark: string): boolean => /[^A-Za-z .]/.test(mark);
   const endingAt = (end: number): { mark: Mark; sign: boolean } | null => {
     for (let size = Math.min(longest, end); size > 0; size--) {
-      const written = text.slice(end - size, end), mark = marks.get(written), left = text.slice(Math.max(0, end - size - 8), end - size);
+      const written = text.slice(end - size, end), mark = marks.get(written), left = text.slice(Math.max(0, end - size - 14), end - size);
       if (!mark || (!isSign(written) && /[A-Za-z]$/.test(left))) continue;
       // C$20 is another dollar and USD$20 is this one. PAY$20 may be either. Total$20 is a word right before the sign.
       const prefix = isSign(written) ? /(?:^|[^A-Za-z])([A-Z]{1,3})$/.exec(left)?.[1] : undefined;
       // CAD $20 and Total (CAD): $20 name the dollar too. TRY $20 doesn't, because no lira is written that way.
-      const apart = !isSign(written) || prefix ? undefined : /(?:^|[^A-Za-z])([A-Z]{3})\)?:?[^\S\n]{0,2}$/.exec(left)?.[1], code = prefix ?? (apart && marks.has(`${apart.slice(0, 2)}${written}`) ? apart : undefined);
+const apart = isSign(written) && !prefix ? /(?:^|[^A-Za-z])([A-Z]{3})\)?:?(\s{0,2})$/.exec(left) : null;
+      // In a table, the code can stand in the cell before. Behind a number it belongs to that one.
+      const beside = apart && marks.has(`${apart[1]!.slice(0, 2)}${written}`) && !(apart[2]!.includes('\n') && /\d[\s(]*$/.test(left.slice(0, apart.index + apart[0].indexOf(apart[1]!)))), code = prefix ?? (beside ? apart[1] : undefined);
       const named = code ? marks.get(code) : undefined;
       const fits = mark !== 'unclear' || (written === '\u00a5' ? /^(JPY|CNY)$/.test(form.code) : form.signs.some(sign => sign.endsWith(written))); // JPY$2,000 is neither
       return { mark: !code || mark === 'other' ? mark : code.length < 3 ? 'other' : named === 'own' && !fits ? 'unclear' : named ?? 'unclear', sign: isSign(written) };
@@ -139,9 +142,9 @@ export function amountsIn(text: string, form: CurrencyForm): Amount[] {
   const found: Amount[] = [];
   const numbers = numbersIn(text), whole = /^(\d+|\d{1,3}([.,'\u2019]\d{3})+)$/;
   for (let index = 0; index < numbers.length; index++) {
-    const { written, start, end: stop } = numbers[index]!, next = numbers[index + 1], between = next ? text.slice(stop, next.start) : '', inner = isSign(between.trim()) && !between.includes('\n') ? marks.get(between.trim()) : undefined;
+    const { written, start, end: stop } = numbers[index]!, next = numbers[index + 1], rest = next?.written.replace(/[.,'\u2019]+$/, ''), between = next ? text.slice(stop, next.start) : '', inner = isSign(between.trim()) && !between.includes('\n') ? marks.get(between.trim()) : undefined;
     // In France, 149€99 is 149.99. In 15€10€ the second amount has its own sign.
-    const cents = inner && !endingAt(start) && whole.test(written) && next!.written.length === form.decimals && /^\d+$/.test(next!.written) && !startingAt(next!.end, true) ? Number(written.replace(/\D/g, '') + next!.written) : undefined;
+    const cents = inner && !endingAt(start) && whole.test(written) && rest!.length === form.decimals && /^\d+$/.test(rest!) && !startingAt(next!.start + rest!.length, true) ? Number(written.replace(/\D/g, '') + rest) : undefined;
     if (cents !== undefined && inner && between.length === between.trim().length) {
       found.push({ readings: [cents], currency: inner === 'own_sign' ? 'own' : inner, signed: true, shared: inner === 'own_sign', money: true });
       index++;
