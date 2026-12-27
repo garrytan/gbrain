@@ -36,4 +36,8 @@
 - A page that is edited while the model reads it is judged again, and paid for again, if the edit changed the part the model reads.
 - **If an agent may read only a small part of your brain,** a search can return far-off pages in place of the right one. The same question can give either answer.
 - **In a context pack with a small `budget_tokens`,** the line saying newer mentions weren't loaded can appear although nothing was left out, and a saved fact is dropped to make room for it.
+- Going back to a version of a Google page that was saved before this update can still put old connector text into its notes.
+- After a deleted contact's page is purged, another contact of the same name can take the name and get what `gbrain remember` had saved about the first.
+- When an edit removes a fact and also renumbers the rows below it, `gbrain doctor` and `gbrain repair generations --since` don't report the lost fact.
+- `gbrain learned` names the same thin pages every night until they are filled, and without a known owner it gives no reason.
 - The other known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version. Fixed since then: #13161, #13330, #13401, #13452, #13468, #13501, #13568, #13736, the purge preview that could show less than a purge removes, and the part of #13603 about `sync.exclude`. The nightly cleanup now keeps a copy of each page it erases (`gbrain pages kept`). The fixes planned there for December 26 and December 30 aren't in this version.
