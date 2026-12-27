@@ -954,6 +954,7 @@ async function migrateConsent(engine: BrainEngine, args: string[], flags: Return
     preview_argv: ['gbrain', 'migrate', 'embeddings', ...args.filter(a => a !== '--yes' && a !== '--json'), '--dry-run', '--json'],
     est_usd: plan.price_known ? plan.est_cost_usd : null,
     args,
+    zero_cap_runs_free_steps: true,
   }, {
     json: flags.json,
     env: engineConsentEnv(engine, {

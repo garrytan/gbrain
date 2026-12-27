@@ -19,10 +19,9 @@ import type { BrainEngine } from '../engine.ts';
 import { LIBRARY_REPLY_WITHHELD, withheldText } from '../libraries/session-mark.ts';
 import { archiveMessageId, namedLines } from './archive-message-id.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
-import { loadPatterns } from '../skillpack/harvest-lint.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
-import { pageTurns, readOwnText, readSavedParts, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
+import { LABEL_MARK, labelBefore, maskedBefore, pageTurns, readOwnText, readSavedParts, shownBefore, USER_MARK, wasMasked, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
 import { isRelayedMessageText } from './claude-code-jsonl.ts';
 import { OTHER_AGENT_SPEAKER, fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
 
@@ -284,7 +283,7 @@ function keepMarks(saved: readonly SavedTurn[], messages: readonly TranscriptMes
     const [label, minute, text] = [speakerLabel(m), minuteOf(times[i]!), pageText(m.text)];
     for (let k = 0; k < open.length; k++) {
       const turn = open[k]!;
-      if ((turn.label !== label && turn.label !== maskedLabel(label)) || (dated && m.timestamp && turn.minute !== minute) || (turn.long && !longerThanAPart(text))) continue;
+      if ((turn.label !== label && turn.label !== labelBefore(label)) || (dated && m.timestamp && turn.minute !== minute) || (turn.long && !longerThanAPart(text))) continue;
       const fillers = (turn.long ? fillLong(turn.text, text) : onPage?.[i] ? fillWhole(turn.text, text) : fillWords(turn.text, text))?.filter(f => !isMark(text.slice(f.from, f.to)));
       if (!fillers?.some(f => namedByContext(f.rule))) continue;
       const secret = (f: Filler) => { const value = text.slice(f.from, f.to); return value.length >= 16 && /\d/.test(value) && !/^https?:/.test(value); };
@@ -521,44 +520,17 @@ function startOf(text: string, chars: number): string {
   return text.slice(0, end);
 }
 
-/** Earlier versions of the import also masked these two, meant for published skills: an agent's name, email addresses. */
-const FORMERLY_MASKED = loadPatterns().slice(0, 2).map(pattern => pattern.regex);
-const USER_MARK = '<REDACTED:user-pattern>';
-
-/** A text in pieces: what was masked then has `was`. */
-function maskedBefore(text: string): Array<{ text: string; was?: string }> {
-  let pieces: Array<{ text: string; was?: string }> = [{ text }];
-  for (const pattern of FORMERLY_MASKED) {
-    pieces = pieces.flatMap(piece => {
-      if (piece.was) return [piece];
-      const out: typeof pieces = [];
-      let at = 0;
-      for (const hit of piece.text.matchAll(pattern)) {
-        out.push({ text: piece.text.slice(at, hit.index) }, { text: hit[0], was: USER_MARK });
-        at = hit.index + hit[0].length;
-      }
-      return [...out, { text: piece.text.slice(at) }];
-    });
-  }
-  return pieces;
-}
-
-/** A speaker's label as an earlier version saved it: `speakerLabel` takes the colon out of the mark. */
-const maskedLabel = (label: string) => maskedBefore(label).map(piece => piece.was?.replace(':', ' ') ?? piece.text).join('');
-const wasMasked = (text: string) => maskedBefore(text).every(piece => piece.was || !piece.text);
-
 /**
  * The saved turns with the names and addresses an earlier version masked, taken from the file's own message. Only a turn
  * that is that message as it was masked then: a mark of the user's own pattern, or one the file no longer explains, stays.
  */
 function unmaskFormer(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], times: readonly string[], dated: boolean): SavedTurn[] {
   const out = [...saved];
-  if (!saved.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(USER_MARK.replace(':', ' ')))) return out;
-  const shown = (pieces: ReturnType<typeof maskedBefore>) => pieces.map(piece => piece.was ?? piece.text).join('');
+  if (!saved.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(LABEL_MARK))) return out;
   const file = messages.map((m, i) => {
     const pieces = maskedBefore(pageText(m.text));
     const label = speakerLabel(m);
-    return { label, was: maskedLabel(label), minute: minuteOf(times[i]!), pieces, key: stripped(shown(pieces)), taken: false };
+    return { label, was: labelBefore(label), minute: minuteOf(times[i]!), pieces, key: stripped(shownBefore(pageText(m.text))), taken: false };
   });
   const cut = (pieces: ReturnType<typeof maskedBefore>, from: number, to: number) => {
     let [text, at] = ['', 0];

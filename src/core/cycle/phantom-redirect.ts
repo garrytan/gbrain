@@ -207,7 +207,7 @@ function withoutFactsBlock(body: string): string {
         headingStart = prevLineStart;
         continue;
       }
-      if (/^#{1,6}\s+facts\s*$/i.test(prevLine)) {
+      if (/^#{1,6}\s+facts\s*:?\s*$/i.test(prevLine)) {
         headingStart = prevLineStart;
       }
       break;
@@ -220,11 +220,12 @@ function withoutFactsBlock(body: string): string {
 
 /**
  * The title and first heading of a page that are more than its own name or the canonical page's: a redirect would
- * delete them with the page (`# Alice moved out, door code 4512` in `alice.md`).
+ * delete them with the page (`# Alice moved out, door code 4512` in `alice.md`). A name can have signs of its own
+ * (`# Harbor & Sons`, `# **Bella**`); any other sign beside it says something (`# Alice?`, `# Alice ❌`).
  */
 function ownHeadline(page: Page, canonical: Page | null): string[] {
   const names = [page.slug, canonical?.slug.split('/').pop() ?? '', canonical?.title ?? ''].map(slugifySegment);
-  const isName = (text: string) => names.includes(slugifySegment(text)) && !/[^\p{L}\p{M}\p{N}\s'’.,_-]/u.test(text);
+  const isName = (text: string) => names.includes(slugifySegment(text)) && !/[^\p{L}\p{M}\p{N}\s'’‘"“”„«»`*&/()!.,_-]/u.test(text);
   return [page.title ?? '', LEADING_H1_RE.exec(withoutFactsBlock(page.compiled_truth ?? ''))?.[1] ?? '']
     .filter(text => text.trim() && !isName(text) && text.trim() !== canonical?.title.trim());
 }

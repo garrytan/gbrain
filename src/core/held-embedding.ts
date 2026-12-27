@@ -29,7 +29,7 @@
  */
 import type { BrainEngine } from './engine.ts';
 import { cliRenderContext, renderAction, type Action, type RenderContext, type RenderedAction } from './agent-output.ts';
-import { parseConsentFlags, unreadableCapError } from './consent.ts';
+import { parseConsentFlags, unreadableCapError, withoutCaps } from './consent.ts';
 import { opError } from './ops/contract.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
@@ -229,7 +229,7 @@ export async function heldEmbedArgv(engine: BrainEngine, args: readonly string[]
     const approval = approvalAmount(limited.reduce((sum, row) => sum + row.pending_chars, 0), await approvalBasis());
     const usd = approvedUsd === 'auto' ? approval.max_usd : approvedUsd;
     say(`[embed] Approved without an amount: releasing ${limited.length} page(s) for about $${approval.est_usd.toFixed(2)}. Each page keeps a limit of its own.`);
-    rest = [...rest.filter((a, i) => !/^--max-(usd|cost)(=|$)/.test(a) && !/^--max-(usd|cost)$/.test(rest[i - 1] ?? '')), '--max-usd', String(usd)];
+    rest = [...withoutCaps(rest), '--max-usd', String(usd)];
   }
   return { argv: [...rest, '--source', sources[0]!, '--slugs', ...limited.map(row => row.slug)] };
 }

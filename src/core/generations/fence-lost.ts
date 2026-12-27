@@ -9,7 +9,7 @@
  * A retired row is lost unless one of these answers it:
  *   - its claim is on the page (at any visibility, for a take by the same holder; a struck row counts, the strike is the answer), or the row lives elsewhere.
  *     A fact's other row that was there before the loss answers it only at the same number, while it holds from the same day, or when it ended after the lost one began: "Lives in Lisbon",
- *     struck before it was true again, or last month's "Paid the rent" say nothing about the row that is gone;
+ *     struck or replaced before it was true again (a row without a day began when it was saved), or last month's "Paid the rent" say nothing about the row that is gone;
  *   - it had already ended, was superseded, withdrawn or purged, or is a take `takes remove` left a reservation row for;
  *   - the same write put a new claim at its row number: it was reworded in place. Those are counted, never restored;
  *     `--key page:<slug>` undoes a page's last change whole.
@@ -41,7 +41,7 @@ async function retiredRows(db: BrainEngine, kind: FenceGenerationKind, ids: read
          i.preimage->>'expired_at' IS NULL AND f.expired_at IS NOT NULL AND f.superseded_by IS NULL AND NOT EXISTS (SELECT 1 FROM facts o
            WHERE o.source_id=g.source_id AND o.source_markdown_slug=${slug} AND o.fact=f.fact AND (o.expired_at IS NULL OR o.row_num IS NOT NULL)
              AND (o.created_at >= g.created_at OR o.row_num=(i.preimage->>'row_num')::int OR o.expired_at IS NULL AND o.valid_from IS NOT DISTINCT FROM f.valid_from
-               OR o.expired_at IS NOT NULL AND (f.valid_from IS NULL OR o.expired_at >= f.valid_from + interval '1 day'))) AS lost,
+               OR o.expired_at IS NOT NULL AND LEAST(o.valid_until, o.expired_at) >= COALESCE(f.valid_from, f.created_at) + interval '1 day')) AS lost,
          EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=g.source_id AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)))
            OR EXISTS (SELECT 1 FROM fact_purges w WHERE w.source_id=g.source_id AND w.fact_hash=gbrain_fact_fingerprint(f.fact)) AS withdrawn,
          jsonb_build_object('kind', f.kind, 'visibility', f.visibility, 'notability', f.notability, 'context', f.context, 'valid_from', f.valid_from, 'valid_until', f.valid_until,
