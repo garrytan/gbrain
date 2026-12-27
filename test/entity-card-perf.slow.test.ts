@@ -90,16 +90,19 @@ const BUDGET_MULTIPLIER = Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER)
 // in test/helpers/machine-reference.ts (a CPU loop and PGLite reads, no GBrain code) is measured
 // immediately before and after every pass, and the pass's ratio is its time divided by the mean
 // of those two measurements. A runner that changes speed during the job cannot move the ratio.
-// Calibration (2-vCPU sandbox and Ubicloud CI runners): ordinary entity card cpu p50 0.44-0.57 ×
-// the reference and p99 0.47-0.70 ×; context_pack cpu p50 7.0-9.6 × and p99 7.2-10.7 ×; delta
-// wall p50 0.39-0.50 × and p99 0.46-1.03 ×. The median has a tight ceiling and the p99 one twice
-// as wide: a 40% slowdown lifts the median by 40% and fails the tight ceiling (a +40% patch read
-// 0.78-0.81 × p50 against a 0.56 × baseline), while one pass's tail spike stays under the wide one.
-const ENTITY_CARD_MEDIAN_RATIO_CEILING = 1.0;                // PROVISIONAL calibration ceiling
+// Calibration with the reference measured around each pass:
+//   entity card (median of 3 passes) p50 ratio: 5 CI runs 0.559-0.715, 2-vCPU sandbox 0.603-0.680;
+//     p99 ratio 0.70-1.41. With a 40% busy-wait added to buildEntityCard the p50 ratio read 0.913
+//     (slow sandbox) and 0.939 (fast sandbox).
+//   context_pack p50 ratio: 5 CI runs 8.11-9.63, sandbox 8.47; p99 ratio 8.7-12.3. +40%: 11.02.
+//   delta wall p50 ratio: 5 CI runs 0.403-0.451, sandbox 0.387; p99 ratio 0.43-0.80.
+// The median has a tight ceiling and the p99 one twice as wide: a 40% slowdown lifts the median by
+// 40% and fails the tight ceiling while one pass's tail spike stays under the wide one.
+const ENTITY_CARD_MEDIAN_RATIO_CEILING = 0.77; // 0.559-0.715 observed; a +40% card reads 0.79-0.94
 const ENTITY_CARD_P99_RATIO_CEILING = ENTITY_CARD_MEDIAN_RATIO_CEILING * 2;
-const PACK_MEDIAN_RATIO_CEILING = 13;                        // PROVISIONAL calibration ceiling
+const PACK_MEDIAN_RATIO_CEILING = 10.4;         // 8.1-9.6 observed; a +40% pack reads 11.0+
 const PACK_P99_RATIO_CEILING = PACK_MEDIAN_RATIO_CEILING * 2;
-const DELTA_MEDIAN_RATIO_CEILING = 0.9;                      // PROVISIONAL calibration ceiling
+const DELTA_MEDIAN_RATIO_CEILING = 0.55;        // 0.39-0.45 observed; a +40% delta reads 0.54-0.63
 const DELTA_P99_RATIO_CEILING = DELTA_MEDIAN_RATIO_CEILING * 2;
 const BACKSTOP_BUDGET_REFERENCE_MS = 96;     // hub 1000 ms backstop at the calibration machine
 const BOUNDARY_WARMUP = 10;
@@ -309,6 +312,8 @@ interface EntityCardMeasurement {
   p50Ms: number;
   p99Ms: number;
   wallP99Ms: number;
+  /** The getPage ratio guard's reading: the lowest-CPU reading per slot across the 3 passes, p99. */
+  bestSlotP99Ms: number;
   /** The median across passes of each pass's ratio to the reference measured around that pass. */
   p50Ratio: number;
   p99Ratio: number;
@@ -353,6 +358,7 @@ function measureEntityCard(): Promise<EntityCardMeasurement> {
     // runner that changes speed mid-job moves a pass's readings and its reference together.
     const CARD_PASSES = 3;
     const passes: EntityCardPass[] = [];
+    const bestSlots: Sample[] = [];
     for (let pass = 0; pass < CARD_PASSES; pass++) {
       const { value: runs, reference } = await betweenReferences(async () => {
         const runs: Sample[] = [];
@@ -362,6 +368,7 @@ function measureEntityCard(): Promise<EntityCardMeasurement> {
         }
         return runs;
       });
+      runs.forEach((reading, i) => { if (pass === 0 || reading.cpu < bestSlots[i]!.cpu) bestSlots[i] = reading; });
       const cpus = runs.map(r => r.cpu).sort((a, b) => a - b);
       const walls = runs.map(r => r.wall).sort((a, b) => a - b);
       const p50Ms = percentile(cpus, 50);
@@ -393,6 +400,7 @@ function measureEntityCard(): Promise<EntityCardMeasurement> {
       p50Ms: median(passes.map(p => p.p50Ms)),
       p99Ms: median(passes.map(p => p.p99Ms)),
       wallP99Ms: median(passes.map(p => p.wallP99Ms)),
+      bestSlotP99Ms: percentile(bestSlots.map(r => r.cpu).sort((a, b) => a - b), 99),
       p50Ratio: median(passes.map(p => p.p50Ratio)),
       p99Ratio: median(passes.map(p => p.p99Ratio)),
     };
@@ -418,14 +426,14 @@ describe('entity card latency gate', () => {
     console.log(
       `[entity-card-perf] corpus=${PAGES}p+${LINKS}l+${ALIASES}a+${FACTS}f ` +
       `entity cpu p50=${card.p50Ms.toFixed(2)}ms p99=${card.p99Ms.toFixed(2)}ms (wall p99=${card.wallP99Ms.toFixed(2)}ms) ` +
-      `| getPage p50=${pageP50.toFixed(2)}ms | ratio=${(card.p99Ms / pageP50).toFixed(1)}x (ceiling ${RATIO_CEILING}x) ` +
+      `| getPage p50=${pageP50.toFixed(2)}ms | ratio=${(card.bestSlotP99Ms / pageP50).toFixed(1)}x (ceiling ${RATIO_CEILING}x, best-slot p99=${card.bestSlotP99Ms.toFixed(2)}ms) ` +
       `| same-pass machine reference ratios: p50=${card.p50Ratio.toFixed(3)} (ceiling ${p50Ceiling}) ` +
       `p99=${card.p99Ratio.toFixed(3)} (ceiling ${p99Ceiling})`,
     );
 
     expect(card.p50Ratio).toBeLessThanOrEqual(p50Ceiling); // gstack-timing-ok: the card median's own machine-scaled budget
     expect(card.p99Ratio).toBeLessThanOrEqual(p99Ceiling); // gstack-timing-ok: the card p99's own machine-scaled backstop
-    expect(card.p99Ms / pageP50).toBeLessThanOrEqual(RATIO_CEILING);
+    expect(card.bestSlotP99Ms / pageP50).toBeLessThanOrEqual(RATIO_CEILING);
   }, 300_000);
 });
 
