@@ -23,7 +23,8 @@ import { loadPatterns } from '../skillpack/harvest-lint.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
 import { pageTurns, readOwnText, readSavedParts, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
-import { fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
+import { isRelayedMessageText } from './claude-code-jsonl.ts';
+import { OTHER_AGENT_SPEAKER, fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
 
 /** What a reply said that is left out because it followed library text. */
 export const leftOutWords = (m: TranscriptMessage): readonly string[] => (m.text === LIBRARY_REPLY_WITHHELD ? withheldText(m) : []);
@@ -630,6 +631,12 @@ export interface KeptSession {
   removed: number;
 }
 
+/** A page saved before #12768 shows a teammate's message under `User`: such a turn goes by the label it has now, unless the user typed the same words. */
+function relabelRelayed(saved: readonly SavedTurn[], now: readonly TranscriptMessage[]): SavedTurn[] {
+  const typed = new Set(now.filter(m => m.role === 'user' && !m.fromAgent).map(m => stripped(pageText(m.text))));
+  return saved.map(turn => (turn.label === 'User' && isRelayedMessageText(turn.text) && !typed.has(stripped(turn.text)) ? { ...turn, label: OTHER_AGENT_SPEAKER } : turn));
+}
+
 /** Whether the page already has these messages, word for word. */
 export const sameWords = (saved: SavedTurns, messages: readonly TranscriptMessage[]) =>
   saved.turns.map(turn => stripped(turn.text)).join('') === messages.map(m => stripped(m.text)).join('')
@@ -666,7 +673,7 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   const times = timesOf(mine);
   const hidden = (only ?? session.messages.map((_, i) => i)).map(i => leftOutWords(session.messages[i]!));
   const said = (messages: readonly TranscriptMessage[]) => messages.flatMap((m, i) => (hidden[i]?.length ? hidden[i].map(text => ({ ...m, text })) : [m]));
-  const turns = joinContinued(unmaskFormer(saved.turns, mine, times, dated), said(mine));
+  const turns = joinContinued(unmaskFormer(relabelRelayed(saved.turns, [...mine, ...session.messages]), mine, times, dated), said(mine));
   const onPage = known && (only ?? session.messages.map((_, i) => i)).map(i => known(session.messages[i]!));
   const unexplained = unexplainedTurns(turns, explains);
   const safe = keepMarks(turns, mine, times, dated, unexplained, onPage);
@@ -675,10 +682,10 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   // One redaction over the saved turns, what was taken back and the file: a secret any of them names is removed from all.
   const roles = new Map<string, TranscriptMessage['role']>();
   for (const m of session.messages) { const label = speakerLabel(m); roles.set(label, roles.get(label) === 'assistant' ? 'assistant' : m.role); }
-  const roleOf = (label: string) => roles.get(label) ?? (label === 'User' ? 'user' : 'assistant');
+  const roleOf = (label: string) => roles.get(label) ?? (label === 'User' || label === OTHER_AGENT_SPEAKER ? 'user' : 'assistant');
   // A turn without a speaker's name shows its role, which no redaction rule applies to.
   const named = new Set(session.messages.map(m => m.speaker));
-  const speakerOf = (label: string) => (!named.has(label) && label === (roleOf(label) === 'user' ? 'User' : 'Assistant') ? {} : { speaker: label });
+  const speakerOf = (label: string) => (!named.has(label) && label === (roleOf(label) === 'user' ? 'User' : 'Assistant') ? {} : { speaker: label, ...(label === OTHER_AGENT_SPEAKER ? { fromAgent: true as const } : {}) });
   const stop: TranscriptMessage = { role: 'assistant', timestamp: '', text: '' };
   const removed = filteredMessages(session);
   const lead: TranscriptMessage[] = [

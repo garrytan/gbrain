@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { INDEX_WALK_ATTEMPT_BUDGET_MS, INDEX_WALK_ESCALATIONS, indexWalkMaxScanTuples, POOL_MAX_SCAN_TUPLES, readVectorPool, searchIndexWalk, searchVectorPool, type VectorPoolAttempt, type VectorPoolBatch } from '../../src/core/search/vector-pool.ts';
+import { INDEX_WALK_ATTEMPT_BUDGET_MS, INDEX_WALK_ESCALATIONS, indexWalkMaxScanTuples, POOL_MAX_SCAN_TUPLES, readVectorPool, searchIndexWalk, searchVectorPool, SHORT_WINDOW_EXACT_BUDGET_MS, createVectorCascadeState, type VectorPoolAttempt, type VectorPoolBatch } from '../../src/core/search/vector-pool.ts';
 import { supportsHnswIterativeScan } from '../../src/core/vector-index.ts';
 import type { SearchOpts } from '../../src/core/types.ts';
 
@@ -132,6 +132,47 @@ describe('bounded vector candidate safety', () => {
     expect(attempts).toHaveLength(1);
     expect(attempts[0]!.maxScanTuples).toBe(POOL_MAX_SCAN_TUPLES);
     expect(attempts[0]!.maxScanTuples * 0.1).toBeGreaterThanOrEqual(attempts[0]!.innerLimit);
+  });
+
+  test('#14616: a short HNSW window that fills the page is checked against the exact scan', async () => {
+    const pages = (...ids: number[]) => ids.map(page_id => ({ page_id }));
+    const ann = pages(1, 2, 3, 4, 5, 6), nearest = pages(1, 7, 8, 9, 10, 11);
+    const timeout = () => Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    const search = async (opts: { eligible?: number; pool?: number; ordered?: boolean; slow?: 'probe' | 'exact' } = {}) => {
+      const attempts: VectorPoolAttempt[] = [], events: PoolMeta[] = [];
+      let probes = 0;
+      const rows = await searchVectorPool(6, 100, true, true, 'postgres', async attempt => {
+        attempts.push(attempt);
+        if (attempt.exact && opts.slow === 'exact') throw timeout();
+        return attempt.exact ? { rows: nearest, candidatePool: 133, exhausted: true } : { rows: ann, candidatePool: opts.pool ?? 38 };
+      }, async (n, remainingMs) => {
+        probes++;
+        expect(remainingMs).toBeLessThanOrEqual(SHORT_WINDOW_EXACT_BUDGET_MS);
+        if (opts.slow === 'probe') throw timeout();
+        return (opts.eligible ?? 133) > n;
+      }, meta => events.push(meta), opts.ordered ?? true);
+      expect(events).toEqual([]);
+      for (const attempt of attempts.filter(a => a.exact)) expect(attempt.remainingMs).toBeLessThanOrEqual(SHORT_WINDOW_EXACT_BUDGET_MS);
+      return { rows, exact: attempts.map(a => a.exact), probes };
+    };
+    expect(await search()).toEqual({ rows: nearest, exact: [false, true], probes: 1 });
+    expect(await search({ eligible: 38 })).toEqual({ rows: ann, exact: [false], probes: 1 });
+    expect(await search({ pool: 100 })).toEqual({ rows: ann, exact: [false], probes: 0 });
+    expect(await search({ ordered: false })).toEqual({ rows: ann, exact: [false], probes: 0 });
+    expect(await search({ slow: 'exact' })).toEqual({ rows: ann, exact: [false, true], probes: 1 });
+    expect(await search({ slow: 'probe' })).toEqual({ rows: ann, exact: [false], probes: 1 });
+  });
+
+  test('#14616: after a walk timeout or under pressure a full page answers at once', async () => {
+    for (const flag of ['walkTimedOut', 'walkBypassed', 'walkOverran'] as const) {
+      const cascade = createVectorCascadeState({});
+      cascade[flag] = true;
+      const rows = [{ page_id: 1 }, { page_id: 2 }];
+      expect(await searchVectorPool(2, 100, true, true, 'postgres', async attempt => {
+        expect(attempt.exact).toBe(false);
+        return { rows, candidatePool: 38 };
+      }, async () => { throw new Error('unexpected probe'); }, undefined, true, cascade)).toEqual(rows);
+    }
   });
 
   test('#10500: an HNSW-ordered window that comes back short goes straight to the exact fallback instead of widening', async () => {
