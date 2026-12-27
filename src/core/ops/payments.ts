@@ -13,7 +13,7 @@ async function shown(purchase: Purchase) {
   const { moneyText } = await import('../payments/payments.ts'), { tell } = await import('../payments/messages.ts');
   return {
     purchase_id: purchase.id, status: purchase.status, message: tell(purchase), shop: purchase.snapshot?.shop ?? new URL(purchase.url).origin, item: purchase.item,
-    total: moneyText(purchase.amount_minor, purchase.currency), ...(purchase.found_minor === null ? {} : { total_on_page: moneyText(purchase.found_minor, purchase.currency) }),
+    total: moneyText(purchase.amount_minor, purchase.currency), ...(purchase.shop_says ? { shop_says: purchase.shop_says } : {}), ...(purchase.order_number ? { order_number: purchase.order_number } : {}), ...(purchase.found_minor === null ? {} : { total_on_page: moneyText(purchase.found_minor, purchase.currency) }),
     card: purchase.card_last4 ? `ending ${purchase.card_last4}` : null, requested_at: purchase.requested_at, changed_at: purchase.changed_at,
   };
 }
@@ -63,7 +63,7 @@ const request_purchase: Operation = {
 
 const purchase_status: Operation = {
   name: 'purchase_status',
-  description: 'Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, your last ones. A purchase that is not sure must never be repeated before the owner has checked.',
+  description: 'Where a purchase you asked for stands: waiting, confirmed by the shop, refused, at the bank, or not sure. Without purchase_id, your last ones. shop_says quotes the shop’s page: tell the owner those words, never that it is paid. A purchase that is not sure must never be repeated before the owner has checked.',
   params: { purchase_id: { type: 'string', description: 'The purchase_id you got when you asked.' } },
   scope: 'read',
   mutating: false,
