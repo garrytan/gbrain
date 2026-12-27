@@ -86,6 +86,40 @@ for (const backend of testBackends()) describe(`[${backend}] loading forgotten f
     expect(await engine.executeRaw('SELECT subject, visibility FROM fact_withdrawals ORDER BY 1, 2')).toEqual(Object.keys(claims).flatMap(subject => ['private', 'world'].map(visibility => ({ subject, visibility }))));
   }, { databaseUrl, setup }), 180_000);
 
+  test('a load that stops halfway leaves the fact for the next one, which ends it under both labels', () => managedBrain(async ({ engine, ctx, root }) => {
+    const attribution = await maintenanceAttribution(engine), slug = 'people/alice-example', claim = `${CLAIM} halfway`;
+    const write = (run: (tx: BrainEngine) => Promise<unknown>) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => run(tx), attribution));
+    await call(ctx, 'put_page', { slug, content: person(slug) });
+    const id = await databaseOnlyFact(engine, claim, slug);
+    await call(ctx, 'put_page', { slug: 'notes/origin', content: person('Origin', 'visibility: private\n') });
+    await settleManagedGitEffects(engine);
+    const [origin] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'notes/origin'");
+    await write(tx => tx.executeRaw("INSERT INTO derivation_inputs(derived_table,derived_id,source_id,input_table,input_id) VALUES ('facts',$1,'default','pages',$2)", [String(id), String(origin!.id)]));
+    await write(tx => tx.deletePages(['notes/origin'], { sourceId: 'default' }));
+    commitEntry(root, await entry(engine, claim, slug));
+    await engine.executeRaw("CREATE FUNCTION public.stop_private_withdrawal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stopped here'; END $$");
+    await engine.executeRaw("CREATE TRIGGER stop_private_withdrawal BEFORE INSERT ON fact_withdrawals FOR EACH ROW WHEN (NEW.visibility = 'private') EXECUTE FUNCTION public.stop_private_withdrawal()");
+    await expect(syncWithdrawalFiles(engine, 'default', root, { required: true, log: () => undefined })).rejects.toThrow('stopped here');
+    expect(await activeIds(engine, [id])).toEqual([id]);
+    await engine.executeRaw('DROP TRIGGER stop_private_withdrawal ON fact_withdrawals');
+    await engine.executeRaw('DROP FUNCTION public.stop_private_withdrawal()');
+    await syncWithdrawalFiles(engine, 'default', root, { log: () => undefined });
+    expect(await activeIds(engine, [id])).toEqual([]);
+    expect(await engine.executeRaw('SELECT subject, visibility FROM fact_withdrawals ORDER BY 2')).toEqual(['private', 'world'].map(visibility => ({ subject: slug, visibility })));
+  }, { databaseUrl, setup }), 180_000);
+
+  test('a brain without the input tables loads a withdrawal and ends its fact', () => managedBrain(async ({ engine, ctx, root }) => {
+    const slug = 'people/alice-example', claim = `${CLAIM} older schema`;
+    await call(ctx, 'put_page', { slug, content: person(slug) });
+    const id = await databaseOnlyFact(engine, claim, slug);
+    await settleManagedGitEffects(engine);
+    commitEntry(root, await entry(engine, claim, slug));
+    await engine.executeRaw('DROP TABLE derivation_inputs, needs_rederive CASCADE');
+    await syncWithdrawalFiles(engine, 'default', root, { log: () => undefined });
+    expect(await activeIds(engine, [id])).toEqual([]);
+    expect(await ledger(engine)).toEqual([slug]);
+  }, { databaseUrl, setup }), 180_000);
+
   test('a withdrawal filed under the older fingerprint ends its fact', () => managedBrain(async ({ engine, root }) => {
     const claim = 'Lives in Lisbon, Portugal.';
     const fact = await databaseOnlyFact(engine, claim, 'people/alice-example');

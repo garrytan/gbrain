@@ -222,10 +222,13 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al
   const discovered = await discoverWithdrawalTargets(engine, target.source_id,
     labels.map(visibility => ({ visibility, fact_hash: target.fact_hash, subject, claim: target.fact }))).catch(withdrawalDiscoveryFailure);
   const known = new Set(discovered.map(p => p.page_id));
-  const extra = takes.map(t => t.page_id).filter(id => !known.has(id));
-  const takePages = extra.length ? await engine.executeRaw<{ slug: string; page_id: number; revision: string }>(
+  // The purge writes its tombstone for the page that holds each of these facts too, so what that page loses is planned with the rest.
+  const holders = (await engine.executeRaw<{ page_id: number }>(`SELECT DISTINCT p.id AS page_id FROM facts f JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug
+    WHERE f.id=ANY($1::bigint[]) AND ${ownPageSubjectSql('f')}`, [factIds])).map(row => Number(row.page_id));
+  const extra = [...new Set([...takes.map(t => t.page_id), ...holders])].filter(id => !known.has(id));
+  const otherPages = extra.length ? await engine.executeRaw<{ slug: string; page_id: number; revision: string }>(
     'SELECT slug,id AS page_id,knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[])', [target.source_id, extra]) : [];
-  const pages = [...discovered, ...takePages.map(p => ({ ...p, page_id: Number(p.page_id) }))].sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
+  const pages = [...discovered, ...otherPages.map(p => ({ ...p, page_id: Number(p.page_id) }))].sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
   const [versions] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM page_versions v JOIN pages p ON p.id=v.page_id
     WHERE p.source_id=$1 AND (${carriesClaimSql('v', 2)} OR strpos(lower(v.change_reason),$2)>0 OR strpos(lower(v.change_reason),$4)>0
       OR (v.body_storage='segmented' AND ${SEGMENTED_VERSION_CARRIES}))`, [target.source_id, ...claimNeedles(target.fact), reasonNeedle(target.fact)]);

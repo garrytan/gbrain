@@ -356,7 +356,9 @@ async function readReplayedFact(tx: BrainEngine, intent: ReplayedIntent): Promis
     if (!others.some(o => o.visibility === visibility && (subject === '*' || o.entity_slug === subject || o.slug === subject))) tombstones.set(`${fact_hash} ${visibility} ${subject}`, { fact_hash, visibility, subject });
   };
   for (const f of intent.facts) {
-    for (const r of own) for (const subject of [r.entity_slug ?? '*', r.slug]) if (subject !== null) add(f.fact_hash, r.visibility, subject);
+    // A purge under both labels took the row under both, whichever one the restored row has.
+    const labels = new Set(intent.facts.filter(other => other.fact_hash === f.fact_hash).map(other => other.visibility));
+    for (const r of own) for (const subject of [r.entity_slug ?? '*', r.slug]) if (subject !== null) for (const label of labels.size > 1 ? labels : [r.visibility]) add(f.fact_hash, label, subject);
     const page = pageNames.get(f);
     if (page) add(f.fact_hash, f.visibility, page);
     // Someone else may have the name the fact had when it was purged.

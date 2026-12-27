@@ -405,6 +405,33 @@ describe('facts and the pages they were derived from', () => {
     }
   }, 240_000);
 
+  test('the preview of a purge names the page that holds a copy about a bare name, and what that page loses', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine), claim = `The orchardline pilot starts in May ${randomUUID()}`, about = 'people/alice-example', other = 'people/charlie-example', shared = 'memory/unattributed';
+      for (const slug of [about, other]) await putPage(engine, source, slug);
+      const originId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+      const body = `Shared notes.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | entity |\n|---|---|---|---|---|---|---|---|---|---|---|\n`
+        + [BARE, other].map((slug, i) => `| ${i + 1} | ${claim} | fact | 0.9 | private | medium | | | cli | | ${slug} |\n`).join('') + '<!--- gbrain:facts:end -->\n';
+      await engine.putPage(shared, { type: 'note', title: 'Shared', timeline: '', compiled_truth: body }, { sourceId: source });
+      const insert = async (page: string | null, row: number | null, entity: string, visibility: string) => Number((await engine.executeRaw<{ id: number }>( // gbrain-allow-direct-insert: one claim about three names, two of them rows of a shared page
+        `INSERT INTO facts (source_id, source_markdown_slug, row_num, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, $5, 'cli', $6) RETURNING id`, [source, page, row, entity, claim, visibility]))[0]!.id);
+      const id = await insert(null, null, about, 'world');
+      const bare = await insert(shared, 1, BARE, 'private');
+      await insert(shared, 2, other, 'private');
+      await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id, sourceId: source }, [{ table: 'pages', id: originId }]));
+      await engine.deletePages([ORIGIN], { sourceId: source });
+      const [row] = await engine.executeRaw<PurgeTarget>('SELECT *, gbrain_fact_fingerprint(fact) AS fact_hash FROM facts WHERE id = $1', [id]);
+      const plan = await planFactPurge(engine, { ...row!, id }, false);
+      expect({ kind: engine.kind, factIds: plan.factIds, pages: plan.pages.map(p => p.slug), rows: plan.tableRows.map(r => [r.page, r.row, r.about]) })
+        .toEqual({ kind: engine.kind, factIds: [id, bare], pages: [shared, about], rows: [[shared, 2, other]] });
+      const call = async (params: Record<string, unknown>) => JSON.parse((await dispatchToolCall(engine, 'purge_fact', { id, ...params }, { remote: false, sourceId: source })).content[0]!.text) as Record<string, unknown>;
+      const preview = await call({ dry_run: true });
+      expect(await call({ confirm: preview.confirm_token, expected_revision: preview.expected_revision, request_id: randomUUID() })).not.toHaveProperty('error');
+      const [after] = await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE source_id = $1 AND slug = $2', [source, shared]);
+      expect({ kind: engine.kind, claim: after!.body.includes(claim), rest: after!.body.includes('Shared notes.') }).toEqual({ kind: engine.kind, claim: false, rest: true });
+    }
+  }, 240_000);
+
   test('a page that holds facts about others never shows a row its reader could not read, once the owner takes the claim back', async () => {
     for (const engine of engines) for (const page of ['memory/unattributed', 'memory/scope']) for (const by of ['the fact', 'a copy']) for (const how of ['forget', 'purge']) {
       const source = await newSource(engine), about = 'people/alice-example', claim = `The orchardline pilot starts in May ${randomUUID()}`, kept = `The orchardline office is in Lisbon ${randomUUID()}`;
