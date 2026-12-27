@@ -54,18 +54,23 @@ export const SYNC_PREPARATION_DEFAULT_MS = 120_000;
 const BUDGET_TTL_MS = 5000;
 /** How long the budget's own row may take to read (and to wait for a connection): a pool another session's lock holds must not hold a sync past its budget. */
 export const SYNC_PREPARATION_READ_MS = 2_000;
-let budgets = new WeakMap<object, { at: number; read: Promise<string | null | undefined> }>();
+let budgets = new WeakMap<object, { at: number; read: Promise<BudgetRow> }>();
+/** `persistence.sync_preparation_ms` as the read found it: `read: false` when the read itself failed or ran past `ms`. */
+type BudgetRow = { read: true; value: string | null } | { read: false };
 /**
- * `persistence.sync_preparation_ms`: the stored text, null when unset, undefined when the read itself failed or ran past
- * `ms` (server-side, and on the wait for a free connection).
+ * `persistence.sync_preparation_ms`: the stored text (null when unset), the request snapshot first, else a read the server
+ * ends at `ms` and that gives up on a connection at `ms`.
  */
-function budgetRow(engine: Pick<BrainEngine, 'getConfig' | 'executeRaw'>, now: number, ms: number): Promise<string | null | undefined> {
+function budgetRow(engine: Pick<BrainEngine, 'getConfig' | 'executeRaw'>, now: number, ms: number): Promise<BudgetRow> {
   const held = budgets.get(engine);
   if (held && now - held.at < BUDGET_TTL_MS) return held.read;
   const read = requestConfigValue(engine, SYNC_PREPARATION_MS_KEY)
     .then(value => value !== undefined ? value : engine.executeRaw<{ value: string | null }>('SELECT value FROM config WHERE key = $1', [SYNC_PREPARATION_MS_KEY],
       { timeoutMs: ms, signal: AbortSignal.timeout(ms) }).then(rows => rows[0]?.value ?? null))
-    .catch((): undefined => undefined);
+    .then((value): BudgetRow => ({ read: true, value }))
+    // silent-read-ok: an unreadable budget row is the documented default (or the caller's own preparation deadline).
+    // capability-refusal-ok: the default budget is right on every engine, a bounded read or not.
+    .catch((): BudgetRow => ({ read: false }));
   budgets.set(engine, { at: now, read });
   return read;
 }
@@ -75,12 +80,12 @@ function budgetRow(engine: Pick<BrainEngine, 'getConfig' | 'executeRaw'>, now: n
  * left: the read ends at SYNC_PREPARATION_READ_MS, so a pool a lock holds cannot hold the sync while it waits for it.
  */
 export function syncPreparationBudgetMs(engine: Pick<BrainEngine, 'getConfig' | 'executeRaw'>, now = Date.now(), opts: { required?: boolean } = {}): Promise<number> {
-  return budgetRow(engine, now, SYNC_PREPARATION_READ_MS).then(value => {
-    if (value === undefined) {
+  return budgetRow(engine, now, SYNC_PREPARATION_READ_MS).then(row => {
+    if (!row.read) {
       if (opts.required) throw new SyncPreparationBudgetUnreadable();
       return SYNC_PREPARATION_DEFAULT_MS;
     }
-    const n = Number(value?.trim());
+    const n = Number(row.value?.trim());
     return Number.isInteger(n) && n > 0 ? n : SYNC_PREPARATION_DEFAULT_MS;
   });
 }
