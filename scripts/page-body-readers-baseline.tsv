@@ -610,6 +610,7 @@ src/core/persistence/hidden-text.ts	readUnchanged	field	SEGW	called from keepHid
 src/core/persistence/hidden-text.ts	readViews	call:serializePageToMarkdown	INLINE	inline page only: a segmented page is read through segmentedMarkdownDocument and segmentedReadDocument
 src/core/persistence/hidden-text.ts	readViews	field	INLINE	inline page only: a segmented page is read through segmentedMarkdownDocument and segmentedReadDocument
 src/core/persistence/hidden-text.ts	sectionsOf	field	NONE	splits a parsed read view (parseMarkdown output); no stored page body is read
+src/core/persistence/hidden-text.ts	writerView	call:serializePageToMarkdown	NONE	renders a body already read through storedBodyChunks (segments or inline) and cut to what the writer's reads show; the page's own body fields are taken off first (withoutBody)
 src/core/persistence/import-prepare.ts	prepareManagedImportMutation	call:serializePageToMarkdown	SEGW	
 src/core/ops/kept-copies-hint.ts	missingFromFile	call:serializePageToMarkdown	NONE	renders a deleted page to count the lines a file at its path lacks; a page whose body is not read whole (bodyUnread) returns before this
 src/core/persistence/kept-import-file.ts	fields	field	NONE	not a stored page body: the parsed markdown of the file an import read, and the page prepared from it
