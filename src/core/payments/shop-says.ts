@@ -196,13 +196,13 @@ const OPEN = compile("problem|issue|stopped|blocked|<held>|on hold|check(ed|ing)
   + '|controll?|bloccat|rimborsat|parzial|purtroppo|<tentativo|<ancora>|probleem|geblokkeerd|gestopt|terugbetaald|gedeeltelijk|deels|helaas|<(moet|nog|poging)>'
   + '|審査|確認中|問題|停止|返金され|残念|申し訳|まだ|必要|审核|審核|问题|冻结|凍結|已退款|抱歉|[遗遺]憾|尚|正在|검토|문제|차단|환불되|죄송|유감|아직|필요');
 /** What the shop still wants, and what it got so far, each with an amount after it or on the next line. */
-const OWED = "(?<!(gift ?card|card|credit|account|points?|rewards?|wallet|loyalty)\\s)<balance( due)?>|<(amount|total|payment) (due|owed|outstanding|remaining|open)>|<remaining>|<outstanding>|(?<!<total )<(left |still )?to pay>|<you (still )?owe>"
-  + '|<(offener|offen|ausstehender|ausstehend)( betrag)?>|<restbetrag|(?<!<gesamt )<(noch )?zu zahlen>|<saldo>|<sie schulden( uns)?>|<solde>|<reste( à payer)?>|<(restant )?dû>|<à payer>|<vous( nous)? devez>'
+const OWED = "(?<!((gift ?card|points?|rewards?|wallet|loyalty)\\s|(card|credit|account) ))<balance( due)?>|<(amount|total|payment) (due|owed|outstanding|remaining|open)>|<remaining>|<outstanding>|<(left |still )?to pay>|<you (still )?owe>"
+  + '|<(offener|offen|ausstehender|ausstehend)( betrag)?>|<restbetrag|<(noch )?zu zahlen>|<saldo>|<sie schulden( uns)?>|<solde>|<reste( à payer)?>|<(restant )?dû>|<à payer>|<vous( nous)? devez>'
   + '|<pendiente( de pago)?>|<(por|a) pagar>|<adeudad[oa]>|<usted debe>|<(valor )?em aberto>|<você deve>|<da pagare>|<residuo>|<(importo )?dovuto>|<openstaand( bedrag)?>|<(nog )?te betalen>|<restbedrag|<verschuldigd>'
   + '|残高|残額|未払い?(額|金額)?|[余餘][额額]|欠款|[未待]付(款|金[额額])?|잔액|미납(금|액)?|미결제 ?(금액|액)?';
 const GOT = "<paid>|<payments?( (received|made))?>|<(money|amount) received>|(?<!<(tax|vat|fees?|shipping) )<charged>|<(bereits |davon )?(be|ge|ange)zahlt>|<zahlung(en)?>|<(déjà )?(payée?|réglée?|versée?)>|<paiements?( reçus?)?>|<(pagad|abonad)[oa]>|<pagos?>|<pag[oa]>|<pagamentos?>|<pagat[oa]>|<pagament[oi]>|<betaald>|<betaling(en)?>|<voldaan>"
   + '|支払い?済み?(額|金額)?|(支払い?|入)金額|[实實已]付(款|金[额額])?|支付金[额額]|결제 ?(금액|액)|입금 ?액';
-const CODE = '(?:eur|usd|gbp|chf|cad|aud|nzd|sek|nok|dkk|kr|pln|zł|jpy|cny|krw|brl|inr|mxn)';
+const CODE = '(?:eur|usd|gbp|chf|cad|aud|nzd|sek|nok|dkk|isk|kr|pln|zł|czk|huf|ron|bgn|try|uah|rub|jpy|cny|rmb|krw|hkd|twd|sgd|myr|thb|idr|php|vnd|inr|pkr|aed|sar|qar|kwd|ils|egp|zar|ngn|kes|brl|mxn|ars|clp|cop|pen)';
 const AMOUNT = `[\\s:=–—-]*(?:<(?:of|is|now|today|so far|to date|von|heute|de|di|van)>[\\s:]*)*(?<money>(?:\\p{L}{0,2}\\p{Sc}|<${CODE})? ?(?<figure>\\p{Nd}[\\p{Nd}.,]{0,14})(?!\\p{Nd}|[:/%])(?: ?\\p{Sc}| ?${CODE}>|[円元원])?)`;
 const owedOrNot = compile(`(?:${OWED})${AMOUNT}`, 'gu'), gotOrNot = compile(`(?:${GOT})${AMOUNT}`, 'gu');
 const owedAfter = compile('(?:\\p{Sc} ?(?<figure>\\p{Nd}[\\p{Nd}.,]{0,14})|(?<!\\p{Nd}|[.,])(?<earlier>\\p{Nd}[\\p{Nd}.,]{0,14}) ?\\p{Sc}) (?:is |are |still |noch )*<(?:due|owed|outstanding|remaining|unpaid|left to pay|to pay|offen|fällig)>', 'gu');
@@ -237,7 +237,7 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
   if (/^(bestellung|kauf|buchung) widerrufen$/.test(sentence)) return 'waiting'; // a link to withdraw, or an order that was withdrawn
   const certain = sentence.replace(is.maybe, ''), happened = is.needless.test(certain) || SOMETHING_ELSE.test(certain) ? '' : certain;
   if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && (SOMETHING_ELSE.test(certain) || !is.order.test(certain))) return 'broken';
-  if (is.refused.test(certain) || is.alone.test(sentence) || (is.noun.test(happened) || MONEY.test(happened)) && is.undone.test(happened) || is.pay.test(happened) && is.failed.test(happened) || is.wrong.test(happened)) return 'refused';
+  if (is.refused.test(certain) || is.alone.test(sentence) || (is.noun.test(happened) || MONEY.test(happened)) && is.undone.test(happened) || (is.pay.test(happened) || MONEY.test(happened)) && is.failed.test(happened) || is.wrong.test(happened)) return 'refused';
   // Chinese, Japanese and Korean don't put spaces between all words, so there three letters count as one.
   const words = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]/.test(sentence) ? Math.ceil(sentence.length / 3) : sentence.match(/[\p{L}']+/gu)?.length ?? 0;
   const pays = is.pay.test(sentence), orders = is.order.test(sentence), not = is.not.test(sentence), doubt = not || [is.doubt, is.failed, is.refused].some(sign => sign.test(sentence));
@@ -291,7 +291,7 @@ export function isOrder(lines: string[]): boolean {
 /** Whether the page shows money that is still open, or that nothing was paid so far. It takes all lines, because an amount may have stood there before. */
 export function owes(lines: string[]): boolean {
   const text = plain(lines.join('\n')), rest = (found: RegExpExecArray): string => text.slice(found.index + found[0].length);
-  return [...text.matchAll(owedOrNot)].some(found => !isZero(found.groups!.figure!) && isMoney(found.groups!.money!, rest(found)))
+  return /\bpaid:? ?0 ?%/.test(text) || [...text.matchAll(owedOrNot)].some(found => !isZero(found.groups!.figure!) && isMoney(found.groups!.money!, rest(found)))
     || [...text.matchAll(gotOrNot)].some(found => isZero(found.groups!.figure!) && (isMoney(found.groups!.money!, rest(found)) || !found[0].includes('\n')))
     || [...text.matchAll(owedAfter)].some(({ groups }) => !isZero((groups!.figure ?? groups!.earlier)!));
 }
