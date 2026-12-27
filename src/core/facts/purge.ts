@@ -33,7 +33,7 @@ import { scrubCapturedPages } from '../persistence/capture-scrub.ts';
 import { contentHash, rowToPage } from '../utils.ts';
 import { rewriteLiveSegmentedFences, rewriteSegmentedGeneration, segmentedBodyContains } from '../page-body/segment-rewrite.ts';
 import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
-import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from './withdrawal-discovery.ts';
+import { discoverWithdrawalTargets, factRowReadsWorld, withdrawalDiscoveryFailure } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN } from '../takes-fence.ts';
@@ -139,11 +139,12 @@ const dryRunScope = (p: DryRunOf) => [...(p.allSubjects ? ['--all-subjects'] : [
 const dryRunArgs = (p: DryRunOf) => ['gbrain', 'forget', p.rawId, '--purge', '--dry-run', ...dryRunScope(p)];
 const dryRunFix = (p: DryRunOf, why: string) => readFix(why, { argv: [...dryRunArgs(p), '--json'] });
 
+/** The fact, under the label its row on the page that holds it still reads: the rows of that label are what a purge drops from the text. */
 async function loadTarget(engine: BrainEngine, id: number, sourceId: string): Promise<PurgeTarget | null> {
   const [row] = await engine.executeRaw<PurgeTarget>(`SELECT id,source_id,visibility,fact,entity_slug,source_markdown_slug,
       gbrain_fact_fingerprint(fact) AS fact_hash,embedding::text AS embedding,embedding_model
     FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${outcomeMarkerSql('facts')}`, [id, sourceId]);
-  return row ? { ...row, id: Number(row.id) } : null;
+  return row ? { ...row, id: Number(row.id), ...(await factRowReadsWorld(engine, id, sourceId) ? { visibility: 'world' as const } : {}) } : null;
 }
 
 /** @internal Work the cross-part staging scan does, for its bound test: parts visited and bytes read. Counts, not time. */
@@ -208,7 +209,7 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al
     'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [target.source_id, target.entity_slug])).length === 0;
   const subject = allSubjects || unbacked ? '*' : target.entity_slug ?? '*';
   const facts = await engine.planFactPurgeIds(target.source_id, target.visibility, target.fact_hash, subject);
-  const factIds = facts.map(f => Number(f.id));
+  const factIds = [...new Set([target.id, ...facts.map(f => Number(f.id))])].sort((a, b) => a - b);
   const takes = (await engine.executeRaw<{ id: number; page_id: number }>(`SELECT DISTINCT k.id,k.page_id FROM takes k JOIN pages p ON p.id=k.page_id
     WHERE p.source_id=$1 AND (k.id IN (SELECT consolidated_into FROM facts WHERE id=ANY($2::bigint[]) AND consolidated_into IS NOT NULL)
       OR (gbrain_fact_fingerprint(k.claim)=$3 AND ($4='*' OR p.slug=$4))) ORDER BY k.id`,

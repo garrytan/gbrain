@@ -8,6 +8,7 @@ import { FENCE_MAX_BYTES } from '../page-body/limits.ts';
 import type { BodyRegion } from '../page-body/types.ts';
 import { claimChunkKeySql, claimKeySql, holdsFactsFenceSql } from './withdrawal-schema.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { factInputGoneSql } from './private-fact-pages.ts';
 import type { WithdrawalDiscoveryCandidate, WithdrawalDiscoveryKey } from '../engine-sql/withdrawal-discovery.ts';
 
 export { WITHDRAWAL_LIMITS, chunkJsonRows, withdrawalMatchBatches };
@@ -234,4 +235,23 @@ export function withdrawalDiscoveryFailure(error: unknown): never {
 export function forgetDiscoveryFailure(error: unknown): never {
   if (getCode(error) === '57014' || (error instanceof OperationError && error.message === WITHDRAWAL_TIME_LIMIT.message)) refuseTimeLimit(FORGET_TIME_LIMIT);
   throw error;
+}
+
+/**
+ * Fact `id` is private because a page it came from is gone (gone-page-readers.ts), while its row on the page that holds it
+ * still reads world. What takes the fact back has to reach that row too, or the next read of the page saves the claim again.
+ */
+export async function factRowReadsWorld(engine: BrainEngine, id: number, sourceId: string): Promise<boolean> {
+  const [held] = await engine.executeRaw<{ fact: string; row_num: number; page_id: number; segmented: boolean; compiled_truth: string | null; timeline: string | null }>(
+    `SELECT f.fact, f.row_num, p.id AS page_id, p.body_storage = 'segmented' AS segmented, p.compiled_truth, p.timeline
+      FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug
+      WHERE f.id = $1 AND f.source_id = $2 AND f.visibility = 'private' AND f.row_num IS NOT NULL AND ${factInputGoneSql('f')}`, [id, sourceId]);
+  if (!held) return false;
+  const reads = (text: string | null) => !!text && withdrawalFenceBlocks(text)
+    .some(block => block.parsed.facts.some(row => row.rowNum === Number(held.row_num) && row.visibility === 'world' && row.claim === held.fact));
+  if (!held.segmented) return reads(held.compiled_truth) || reads(held.timeline);
+  let world = false;
+  const { rewriteLiveSegmentedFences } = await import('../page-body/segment-rewrite.ts');
+  await rewriteLiveSegmentedFences(engine, Number(held.page_id), async fence => { world ||= reads(fence); return fence; });
+  return world;
 }

@@ -3,7 +3,7 @@ import type { ParsedFact } from '../facts-fence.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { strikeFactsFenceRows, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
-import { ambiguousFenceClaims, discoverWithdrawalTargets, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
+import { ambiguousFenceClaims, discoverWithdrawalTargets, factRowReadsWorld, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
@@ -70,8 +70,16 @@ function withdrawalAdmitSql(excludePrivate?: boolean): string {
   return `AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}`;
 }
 
+type Label = 'private' | 'world';
+/** The labels a withdrawal of fact `id` covers its claim under: the fact's own, and `world` where its row on the page still reads that (factRowReadsWorld). */
+export async function withdrawnLabels(engine: BrainEngine, id: number, sourceId: string): Promise<Label[]> {
+  const [fact] = await engine.executeRaw<{ visibility: Label }>('SELECT visibility FROM facts WHERE id=$1 AND source_id=$2', [id, sourceId]);
+  if (!fact) return [];
+  return await factRowReadsWorld(engine, id, sourceId) ? [fact.visibility, 'world'] : [fact.visibility];
+}
+
 /**
- * What withdrawing fact `id` changes: its claim (visibility, fingerprint, subject), whether a withdrawal already
+ * What withdrawing fact `id` changes: its claim (the labels it is withdrawn under, fingerprint, subject), whether a withdrawal already
  * covers it, the pages discovery finds carrying the claim for that subject (`affected`), and every page key the
  * withdrawal holds (`slugs`: those pages and the belief streams of the facts it expires). Null when the fact is not
  * visible to the caller. Read-only; forget's preparation (persistence/forget-prepare.ts) and the withdrawal share it.
@@ -86,28 +94,31 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   // Discovery is keyed on the claim and its subject: a subject-scoped
   // withdrawal changes only that entity's pages and its facts' provenance.
   // Only an existing withdrawal covering this subject makes it a no-op.
-  const existing = (await engine.executeRaw(`SELECT 1 FROM fact_withdrawals
-    WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1`,
-  [sourceId, visibility, fact_hash, subject, fact])).length > 0;
-  const affected = existing ? [] : await discoverWithdrawalTargets(engine, sourceId, [{ visibility, fact_hash, subject, claim: fact }]).catch(forgetDiscoveryFailure);
+  const labels: Label[] = loadedSubject === undefined ? await withdrawnLabels(engine, id, sourceId) : [visibility];
+  const covered = new Set((await engine.executeRaw<{ visibility: Label }>(`SELECT DISTINCT visibility FROM fact_withdrawals
+    WHERE source_id=$1 AND visibility=ANY($2::text[]) AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4)`,
+  [sourceId, labels, fact_hash, subject, fact])).map(row => row.visibility));
+  const claims = labels.filter(label => !covered.has(label)).map(label => ({ visibility: label, fact_hash, subject, claim: fact }));
+  const existing = !claims.length;
+  const affected = existing ? [] : await discoverWithdrawalTargets(engine, sourceId, claims).catch(forgetDiscoveryFailure);
   // The belief ledger's streams of the facts this withdrawal expires (fence pages and database-only subjects), locked with the pages.
   const streams = (await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
-    WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')}) OR (${onOwnedMemoryPageSql('facts')} AND source_markdown_slug=$4)) AND expired_at IS NULL
-      AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL`, [sourceId, visibility, fact_hash, subject]))
+    WHERE source_id=$1 AND visibility=ANY($2::text[]) AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')}) OR (${onOwnedMemoryPageSql('facts')} AND source_markdown_slug=$4)) AND expired_at IS NULL
+      AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL`, [sourceId, labels, fact_hash, subject]))
     .map(r => r.slug).filter(slug => { try { validateSlug(slug); return true; } catch { return false; } });
   const slugs = [...new Set([...affected.map(page => page.slug), ...streams])].sort();
-  return { visibility, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
+  return { labels, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
 }
 
 /** Whether withdrawing fact `id` would expire another active fact with it, among the rows `expireFactsByWithdrawal` reaches. */
 export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourceId: string): Promise<boolean> {
   const rows = await engine.executeRaw(
     `SELECT 1
-       FROM (SELECT visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
-       JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1
+       FROM (SELECT gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
+       JOIN facts o ON o.source_id = $2 AND o.visibility = ANY($3::text[]) AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1
         AND (t.subject = '*' OR o.entity_slug = t.subject OR (${unbackedEntitySql('o')} AND NOT ${ownedMemorySubjectSql('t.subject')}) OR (${onOwnedMemoryPageSql('o')} AND o.source_markdown_slug = t.subject))
         AND o.expired_at IS NULL AND (o.valid_until IS NULL OR o.valid_until > now()) AND NOT ${outcomeMarkerSql('o')}
-      LIMIT 1`, [id, sourceId]);
+      LIMIT 1`, [id, sourceId, await withdrawnLabels(engine, id, sourceId)]);
   return rows.length > 0;
 }
 
@@ -137,7 +148,7 @@ export async function recordFactWithdrawal(
       if (opts.commitMeta) { opts.commitMeta.found = false; opts.commitMeta.expiredIds = []; }
       return { withdrawn: false, pages: [] };
     }
-    const { affected, slugs } = plan;
+    const { affected, slugs, labels } = plan;
     if (opts.publication) {
       if (JSON.stringify(slugs) !== JSON.stringify([...opts.publication.expectedSlugs].sort())) {
         throw new OperationError('revision_conflict', 'The pages this withdrawal changes moved during preparation.',
@@ -170,9 +181,9 @@ export async function recordFactWithdrawal(
       // source-wide ('*'), and so does one on an unbacked name key (GBRA-574),
       // whose rows every withdrawal of the claim reaches, except one on an owned memory page.
       const inserted = await tx.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
-        VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash`, [sourceId,row.visibility,row.fact,row.subject,opts.publication?.withdrawnAt ?? opts.loaded?.withdrawnAt ?? null]);
-      const expired = await tx.expireFactsByWithdrawal(sourceId, row.visibility, row.fact, row.subject);
-      const expiredIds = expired.map(r => Number(r.id));
+        SELECT $1,label,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now()) FROM unnest($2::text[]) AS label ON CONFLICT DO NOTHING RETURNING fact_hash`, [sourceId,labels,row.fact,row.subject,opts.publication?.withdrawnAt ?? opts.loaded?.withdrawnAt ?? null]);
+      const expiredIds: number[] = [];
+      for (const label of labels) expiredIds.push(...(await tx.expireFactsByWithdrawal(sourceId, label, row.fact, row.subject)).map(r => Number(r.id)));
       expiredCount = expiredIds.length;
       noteBelief({ kind: 'withdrawn', factIds: expiredIds });
       await dropWithdrawnLabels(tx, sourceId, expiredIds);
@@ -233,7 +244,7 @@ export async function recordFactWithdrawal(
       for (const invalidate of withdrawalInvalidations) await invalidate(tx, { sourceId, factId: id, subject: row.subject, pages: committed });
       if (opts.commitMeta) {
         opts.commitMeta.subject = row.subject;
-        opts.commitMeta.visibility = row.visibility;
+        opts.commitMeta.visibility = labels.includes('world') ? 'world' : row.visibility;
         opts.commitMeta.expiredIds = expiredIds;
       }
       return { withdrawn: true, pages: committed };

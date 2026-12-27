@@ -21,7 +21,7 @@ import { verbError } from '../ops/contract.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { planFactWithdrawal, recordFactWithdrawal, withdrawsOtherFacts } from '../facts/withdrawal.ts';
+import { planFactWithdrawal, recordFactWithdrawal, withdrawnLabels, withdrawsOtherFacts } from '../facts/withdrawal.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { projectionEligibleSql, WITHDRAWALS_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -63,13 +63,14 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
   const runScoped = <T>(fn: () => Promise<T>) => (excludePrivate ? withEngineScope(tx, fn) : fn());
   const unbacked = fact.entity_slug !== null && (await tx.executeRaw<{ unbacked: boolean }>(
     `SELECT ${unbackedEntitySql('u')} AS unbacked FROM facts u WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId]))[0]?.unbacked === true;
+  const labels = await withdrawnLabels(tx, id, sourceId);
   if (fact.entity_slug === null || unbacked) {
     const linked = await runScoped(() => tx.executeRaw<{ id: number; entity_slug: string }>(`SELECT l.id,l.entity_slug FROM facts u
-      JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
+      JOIN facts l ON l.source_id=u.source_id AND l.visibility=ANY($4::text[]) AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
         AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
         AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
       WHERE u.id=$1 AND u.source_id=$2 AND ${projectionEligibleSql('facts', 'l', undefined)} AND ($3::boolean=false OR l.visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('l')} AND ${remoteEntityFloorSql('l', true)}` : ''}
-      ORDER BY l.id LIMIT 5`, [id, sourceId, remote]));
+      ORDER BY l.id LIMIT 5`, [id, sourceId, remote, labels]));
     if (linked.length) {
       const named = linked.map(row => `#${row.id} (${row.entity_slug})`).join(', ');
       throw verbError('invalid_params',
@@ -84,11 +85,11 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
       : `(${projectionEligibleSql('facts', 'l', undefined)})`;
     return tx.executeRaw(`SELECT 1 FROM facts u
     CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject) q
-    JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.id<>u.id AND l.expired_at IS NULL
+    JOIN facts l ON l.source_id=u.source_id AND l.visibility=ANY($3::text[]) AND l.id<>u.id AND l.expired_at IS NULL
       AND (((u.entity_slug IS NULL OR ${unbackedEntitySql('u')} OR l.entity_slug=u.entity_slug) AND (l.valid_until IS NULL OR l.valid_until > now()))
         OR ${withdrawalReachedFactSql('q', 'l')})
       AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
-    WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR (${withdrawnFactHiddenSql('l')} AND NOT ${visibleCopy})) LIMIT 1`, [id, sourceId]);
+    WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR (${withdrawnFactHiddenSql('l')} AND NOT ${visibleCopy})) LIMIT 1`, [id, sourceId, labels]);
   });
   if (hidden.length) throw claimActiveElsewhere(id);
 }
@@ -101,9 +102,9 @@ const claimActiveElsewhere = (id: number) => verbError('invalid_params',
 export async function refuseMemberForgetReachingOtherCopies(tx: BrainEngine, sourceId: string, id: number, excludePrivate: boolean, ownPage: string, storedAuthority?: WriteAuthority): Promise<void> {
   const reached = await tx.executeRaw<{ id: number }>(`SELECT l.id FROM facts u
     CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject) q
-    JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.id<>u.id AND l.expired_at IS NULL
+    JOIN facts l ON l.source_id=u.source_id AND l.visibility=ANY($3::text[]) AND l.id<>u.id AND l.expired_at IS NULL
       AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact) AND ${withdrawalReachedFactSql('q', 'l')}
-    WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR ${withdrawnFactHiddenSql('l')})`, [id, sourceId]);
+    WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR ${withdrawnFactHiddenSql('l')})`, [id, sourceId, await withdrawnLabels(tx, id, sourceId)]);
   for (const copy of reached) {
     if (!await readForgetTarget(tx, Number(copy.id), sourceId, true, excludePrivate, false, ownPage, true, storedAuthority)) throw claimActiveElsewhere(id);
   }
@@ -117,10 +118,10 @@ export async function refuseMemberForgetReachingOtherCopies(tx: BrainEngine, sou
 export async function moreTrustedCopyTier(tx: BrainEngine, sourceId: string, id: number): Promise<TrustTier | null> {
   const copies = await tx.executeRaw<{ trust_tier: string }>(`SELECT DISTINCT facts.trust_tier FROM facts u
     CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject) q
-    JOIN facts ON facts.source_id=u.source_id AND facts.visibility=u.visibility AND facts.id<>u.id AND facts.expired_at IS NULL
+    JOIN facts ON facts.source_id=u.source_id AND facts.visibility=ANY($3::text[]) AND facts.id<>u.id AND facts.expired_at IS NULL
       AND gbrain_fact_fingerprint(facts.fact)=gbrain_fact_fingerprint(u.fact)
       AND ${withdrawalReachedFactSql('q', 'facts')}
-    WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId]);
+    WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId, await withdrawnLabels(tx, id, sourceId)]);
   return copies.map(c => storedTrustTier(c.trust_tier)).filter(t => supersessionGuarded('agent_written', t)).sort(compareTrust).at(-1) ?? null;
 }
 
@@ -245,7 +246,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   if (!plan) throw missing();
   // The files are struck with this timestamp, and the ledger row records it, so the file and the read overlay agree.
   const withdrawnAt = new Date().toISOString();
-  const withdrawal: PageWithdrawal = { visibility: plan.visibility, fact_hash: plan.fact_hash, withdrawn_at: withdrawnAt };
+  const withdrawals: PageWithdrawal[] = plan.labels.map(visibility => ({ visibility, fact_hash: plan.fact_hash, withdrawn_at: withdrawnAt }));
   const struck = new Set(plan.affected.map(page => page.slug));
   const strike = async (slug: string, snapshot: PageSnapshot | null): Promise<PageMutationFile | undefined> => {
     if (!snapshot || snapshot.page.deleted_at || !row.worktree_id || !struck.has(slug) || (plan.subject !== '*' && plan.subject !== slug)) return undefined;
@@ -253,14 +254,14 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
     if (isSegmentedPage(snapshot.page)) {
       // A segmented page's file is streamed from its segments under the ledger plus this withdrawal (export's overlay),
       // never rendered as one string, so a page of any size can be struck.
-      const struckFile = await unreadPageFile(engine, snapshot, undefined, { ...snapshotLedger(snapshot), withdrawals: [...snapshot.withdrawals, withdrawal] });
+      const struckFile = await unreadPageFile(engine, snapshot, undefined, { ...snapshotLedger(snapshot), withdrawals: [...snapshot.withdrawals, ...withdrawals] });
       if (struckFile.hash === (await unreadPageFile(engine, snapshot)).hash) return undefined;
       const file = await prepareFileTarget(engine, target, snapshot, struckFile, undefined, { allowMissing: true, remote, multiPageTargets });
       return file && file.content !== null && existsSync(file.path) ? file : undefined;
     }
     const page = await materializedPage(engine, snapshot.page);
     const query = <T,>(sql: string, params?: unknown[]) => engine.executeRaw<T & Record<string, unknown>>(sql, params) as Promise<T[]>;
-    const bodies = await overlayCanonicalBodies(query, page.compiled_truth, page.timeline ?? '', [...snapshot.withdrawals, withdrawal],
+    const bodies = await overlayCanonicalBodies(query, page.compiled_truth, page.timeline ?? '', [...snapshot.withdrawals, ...withdrawals],
       { sourceId, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals });
     if (bodies.compiled_truth === page.compiled_truth && bodies.timeline === (page.timeline ?? '')) return undefined;
     const file = await prepareFileTarget(engine, target, snapshot, serializePageToMarkdown({ ...page, ...bodies }, snapshot.tags), undefined, { allowMissing: true, remote, multiPageTargets });

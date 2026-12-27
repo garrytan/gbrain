@@ -10,7 +10,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
@@ -63,6 +63,7 @@ afterAll(async () => { resetGateway(); await teardown(); });
 
 const HOLDER = 'notes/holder';
 const ORIGIN = 'notes/origin';
+const BARE = 'orchard';
 
 const newSource = async (engine: BrainEngine) => {
   const id = `s${randomUUID().replace(/-/g, '').slice(0, 14)}`;
@@ -107,14 +108,14 @@ const reasons = async (engine: BrainEngine, id: number) => {
   return Object.entries(row!).filter(([, on]) => on).map(([name]) => name);
 };
 
-const PATHS: Record<string, (engine: BrainEngine, sourceId: string, id: number) => Promise<unknown>> = {
-  purge: async (engine, sourceId, id) => {
-    await engine.softDeletePage(ORIGIN, { sourceId });
+const PATHS: Record<string, (engine: BrainEngine, sourceId: string, id: number, slug?: string) => Promise<unknown>> = {
+  purge: async (engine, sourceId, id, slug = ORIGIN) => {
+    await engine.softDeletePage(slug, { sourceId });
     await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '73 hours' WHERE id = $1", [id]);
     await purgeDeletedPagesCoordinated(engine, 72);
   },
-  deletePages: (engine, sourceId) => engine.deletePages([ORIGIN], { sourceId }),
-  deletePage: (engine, sourceId) => engine.deletePage(ORIGIN, { sourceId }),
+  deletePages: (engine, sourceId, _id, slug = ORIGIN) => engine.deletePages([slug], { sourceId }),
+  deletePage: (engine, sourceId, _id, slug = ORIGIN) => engine.deletePage(slug, { sourceId }),
   removeSource: (engine, sourceId) => deleteSourceRow(engine, sourceId),
 };
 
@@ -315,6 +316,54 @@ describe('facts and the pages they were derived from', () => {
     await importFile(engine, file, `${HOLDER}.md`, { noEmbed: true, sourceId: source });
     await runExtractFacts(run, { sourceId: source, slugs: [HOLDER] });
   };
+
+  for (const how of ['forget', 'forget_fact', 'purge_fact'] as const) test(`a fact the owner takes back after its page went stays gone when the page that holds it is edited (${how})`, async () => withEnv({ ...env, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
+    try {
+      for (const engine of engines) for (const label of ['private', 'world'] as const) {
+        const origin = await newSource(engine), home = await newSource(engine), checkout = join(root, home), file = join(checkout, `${HOLDER}.md`);
+        const claim = `The orchardline pilot starts in May ${randomUUID()}`, kept = `The orchardline office is in Lisbon ${randomUUID()}`;
+        const originId = await putPage(engine, origin, ORIGIN, { visibility: label });
+        mkdirSync(checkout);
+        await registerLocalWriter(engine, 'cli');
+        await engine.executeRaw('UPDATE sources SET local_path = $2 WHERE id = $1', [home, checkout]);
+        await claimWorktree(engine, home, checkout);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+        const call = async (op: string, params: Record<string, unknown>) => {
+          const out = await dispatchToolCall(engine, op, params, { remote: false, sourceId: home }), text = out.content.map(c => c.text).join('\n');
+          expect({ kind: engine.kind, label, op, error: out.isError ? text : null }).toEqual({ kind: engine.kind, label, op, error: null });
+          return JSON.parse(text) as Record<string, unknown>;
+        };
+        const save = async (content: string) => {
+          const now = await engine.readPageSnapshot(HOLDER, { sourceId: home, includeDeleted: true });
+          await call('put_page', { slug: HOLDER, content, request_id: randomUUID(), ...(now ? { expected_revision: now.revision } : {}) });
+        };
+        const recall = await grantedToken(engine, [home]);
+        const seen = async () => { const [remote, owner] = [await recall(home, HOLDER), await ownerRecall(engine, home, HOLDER)];
+          return { kind: engine.kind, label, remote: remote.includes(claim), owner: owner.includes(claim), keptRemote: remote.includes(kept), keptOwner: owner.includes(kept) }; };
+        try {
+          await save(`---\ntype: note\ntitle: Holder\n---\nFirst text.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n`
+            + `|---|---|---|---|---|---|---|---|---|---|\n| 1 | ${claim} | fact | 0.9 | world | medium | | | mcp:put_page | |\n| 2 | ${kept} | fact | 0.9 | world | medium | | | mcp:put_page | |\n<!--- gbrain:facts:end -->\n`);
+          const facts = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND expired_at IS NULL ORDER BY row_num', [home]);
+          for (const fact of facts) await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id: Number(fact.id), sourceId: home }, [{ table: 'pages', id: originId }]));
+          await engine.transaction(tx => withCoordinatedWrite(tx, [origin], () => tx.deletePages([ORIGIN], { sourceId: origin }), TEST_WRITE_ATTRIBUTION));
+          expect(await seen()).toEqual({ kind: engine.kind, label, remote: label === 'world', owner: true, keptRemote: label === 'world', keptOwner: true });
+          const id = Number(facts[0]!.id);
+          if (how === 'purge_fact') {
+            const preview = await call('purge_fact', { id, dry_run: true });
+            await call('purge_fact', { id, confirm: preview.confirm_token, expected_revision: preview.expected_revision, request_id: randomUUID() });
+          } else await call(how, how === 'forget' ? { id: String(id) } : { id });
+          await save(readFileSync(file, 'utf8').replace('First text.', 'Second text.'));
+          expect({ ...await seen(), active: await engine.executeRaw('SELECT visibility FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL', [home, claim]),
+            row: readFileSync(file, 'utf8').split('\n').find(line => line.startsWith('| 1 |'))?.includes(`~~${claim}~~`) ?? null })
+            .toEqual({ kind: engine.kind, label, remote: false, owner: false, keptRemote: label === 'world', keptOwner: true, active: [], row: how === 'purge_fact' ? null : true });
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+          await disposePersistenceConsumer(engine);
+        }
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }), 240_000);
 
   for (const page of ['ruled', 'concept'] as const) test(`a re-read of the holding page keeps the readers after its input page gave its name or links away (${page})`, async () => {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
@@ -727,24 +776,43 @@ describe('facts and the pages they were derived from', () => {
     }
   }, 240_000);
 
-  test('a delete and a withdrawal in the same source take their locks in the same order', async () => {
-    for (const engine of engines.filter(e => e.kind === 'postgres')) {
-      const source = await newSource(engine);
-      await putPage(engine, source, ORIGIN, { visibility: 'private' });
+  test('a fact about a page with a bare name stays with the owner when its claim was forgotten as private about something else', async () => {
+    for (const engine of engines) for (const [path, remove] of Object.entries({ deletePages: PATHS.deletePages!, deletePage: PATHS.deletePage!, purge: PATHS.purge! })) {
+      const source = await newSource(engine), text = `Orchardline ${randomUUID()}`, other = `Orchardline ${randomUUID()}`;
       await putPage(engine, source, HOLDER);
-      const fact = await factFrom(engine, source, { provenance: ORIGIN }, 'world');
+      const originId = await putPage(engine, source, BARE, { visibility: 'private' });
+      for (const fact of [text, other]) await engine.executeRaw("INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, 'mcp:remember', 'world')", [source, HOLDER, BARE, fact]); // gbrain-allow-direct-insert: fact fixture about a name
+      await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', 'notes/other', gbrain_fact_fingerprint($2))", [source, text]);
+      const recall = await grantedToken(engine, [source]);
+      const owner = async () => { const seen = await ownerRecall(engine, source, BARE); return [text, other].map(fact => seen.includes(fact)); };
+      expect({ kind: engine.kind, path, owner: await owner() }).toEqual({ kind: engine.kind, path, owner: [true, true] });
+      await remove(engine, source, originId, BARE);
+      expect({ kind: engine.kind, path, pages: await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [originId]), owner: await owner(), other: (await recall(source, BARE)).includes(other) })
+        .toEqual({ kind: engine.kind, path, pages: [], owner: [true, true], other: false });
+    }
+  }, 240_000);
+
+  test('a delete and a withdrawal in the same source take their locks in the same order', async () => {
+    for (const engine of engines.filter(e => e.kind === 'postgres')) for (const label of ['world', 'private'] as const) for (const path of ['deletePages', 'deletePage', 'engine purge'] as const) {
+      const source = await newSource(engine);
+      const originId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+      await putPage(engine, source, HOLDER);
+      const fact = await factFrom(engine, source, { provenance: ORIGIN }, label);
+      if (path === 'engine purge') await engine.executeRaw(RETIRED, [[originId]]);
       let removal: Promise<unknown> = Promise.resolve();
       await engine.transaction(async tx => {
         await tx.executeRaw('SELECT id FROM sources WHERE id = $1 FOR UPDATE', [source]);
-        removal = engine.deletePages([ORIGIN], { sourceId: source });
+        removal = path === 'engine purge' ? engine.purgeDeletedPages(72) : PATHS[path]!(engine, source, originId);
         removal.catch(() => undefined);
         for (let waited = false; !waited;) {
           await Bun.sleep(50);
           waited = (await engine.executeRaw("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).length > 0;
         }
         expect(await tx.executeRaw('SELECT id::int AS id FROM facts WHERE id = $1 FOR UPDATE NOWAIT', [fact.id])).toEqual([{ id: fact.id }]);
+        expect(await tx.executeRaw('SELECT id::int AS id FROM pages WHERE id = $1 FOR UPDATE NOWAIT', [originId])).toEqual([{ id: originId }]);
       });
-      expect(await removal).toEqual([ORIGIN]);
+      await removal;
+      expect({ path, label, pages: await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [originId]) }).toEqual({ path, label, pages: [] });
       expect(await engine.executeRaw('SELECT visibility FROM facts WHERE id = $1', [fact.id])).toEqual([{ visibility: 'private' }]);
     }
   }, 60_000);

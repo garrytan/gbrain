@@ -222,6 +222,7 @@ export async function putPage(
 export async function deletePage(exec: SqlExecutor, slug: string, opts?: { sourceId?: string }): Promise<void> {
     const sourceId = opts?.sourceId ?? 'default';
     await exec.transaction(async (tx) => {
+      await tx.run(sqlFragment`SELECT id FROM sources WHERE id = ${sourceId} FOR KEY SHARE`); // before the page, as a withdrawal or purge takes them
       const { rows } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ${slug} AND source_id = ${sourceId} FOR UPDATE`);
       const ids = rows.map(r => Number(r.id));
       await keepFactReadersWithoutPages(tx, { ids });
@@ -247,6 +248,7 @@ export async function deletePages(exec: SqlExecutor, slugs: string[], opts: { so
       );
     }
     return exec.transaction(async (tx) => {
+      await tx.run(sqlFragment`SELECT id FROM sources WHERE id = ${opts.sourceId} FOR KEY SHARE`); // before the pages, as a withdrawal or purge takes them
       const { rows: candidates } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId} ORDER BY id FOR UPDATE`);
       const ids = candidates.map(r => Number(r.id));
       const secrets = await pageSecretOccurrences(tx, candidates.map(r => r.id));
@@ -425,6 +427,7 @@ async function purgeDuePages(exec: SqlExecutor, hours: number, excluded: SqlFrag
           AND ${trustedSql(derivedRetirementPurgeHold('pages'))}
           -- GST-2689: an origin whose derived pages could not be labelled private stays parked (derivedOriginPurgeHold).
           AND ${trustedSql(derivedOriginPurgeHold('pages'))}${excluded}`;
+      await tx.run(sqlFragment`SELECT id FROM sources WHERE id IN (SELECT source_id FROM pages${due}) ORDER BY id FOR KEY SHARE`); // before the pages, as a withdrawal or purge takes them
       const { rows: leaving } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages${due} ORDER BY id FOR UPDATE`);
       const ids = leaving.map(r => Number(r.id));
       await keepFactReadersWithoutPages(tx, { ids });
