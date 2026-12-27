@@ -7,4 +7,5 @@
 
 ### Changed
 - A config that says `engine: rust` refuses in every command, also when the environment names a database. The brain folder and the config's engine stay as they are, and the message says how to [export the brain](docs/guides/recover-old-rust-brain.md).
+- `gbrain post-upgrade` on such a brain prints that message, runs no database migrations and succeeds, so an upgrade does not report itself unfinished.
 - `gbrain engine shadow stop` removes what shadow mode left in a Postgres brain's database. With `--delete` it also removes the copy of the brain on this machine. `gbrain doctor` reports both under `shadow_leftovers`.
