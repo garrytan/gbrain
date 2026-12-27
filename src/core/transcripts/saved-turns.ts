@@ -19,10 +19,9 @@ import type { BrainEngine } from '../engine.ts';
 import { LIBRARY_REPLY_WITHHELD, withheldText } from '../libraries/session-mark.ts';
 import { archiveMessageId, namedLines } from './archive-message-id.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
-import { loadPatterns } from '../skillpack/harvest-lint.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
-import { pageTurns, readOwnText, readSavedParts, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
+import { maskedBefore, pageTurns, readOwnText, readSavedParts, shownBefore, USER_MARK, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
 import { isRelayedMessageText } from './claude-code-jsonl.ts';
 import { OTHER_AGENT_SPEAKER, fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
 
@@ -519,28 +518,6 @@ function startOf(text: string, chars: number): string {
   return text.slice(0, end);
 }
 
-/** Earlier versions of the import also masked these two, meant for published skills: an agent's name, email addresses. */
-const FORMERLY_MASKED = loadPatterns().slice(0, 2).map(pattern => pattern.regex);
-const USER_MARK = '<REDACTED:user-pattern>';
-
-/** A text in pieces: what was masked then has `was`. */
-function maskedBefore(text: string): Array<{ text: string; was?: string }> {
-  let pieces: Array<{ text: string; was?: string }> = [{ text }];
-  for (const pattern of FORMERLY_MASKED) {
-    pieces = pieces.flatMap(piece => {
-      if (piece.was) return [piece];
-      const out: typeof pieces = [];
-      let at = 0;
-      for (const hit of piece.text.matchAll(pattern)) {
-        out.push({ text: piece.text.slice(at, hit.index) }, { text: hit[0], was: USER_MARK });
-        at = hit.index + hit[0].length;
-      }
-      return [...out, { text: piece.text.slice(at) }];
-    });
-  }
-  return pieces;
-}
-
 /**
  * The saved turns with the names and addresses an earlier version masked, taken from the file's own message. Only a turn
  * that is that message as it was masked then: a mark of the user's own pattern, or one the file no longer explains, stays.
@@ -548,11 +525,10 @@ function maskedBefore(text: string): Array<{ text: string; was?: string }> {
 function unmaskFormer(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], times: readonly string[], dated: boolean): SavedTurn[] {
   const out = [...saved];
   if (!saved.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(USER_MARK))) return out;
-  const shown = (pieces: ReturnType<typeof maskedBefore>) => pieces.map(piece => piece.was ?? piece.text).join('');
   const file = messages.map((m, i) => {
     const pieces = maskedBefore(pageText(m.text));
     const label = speakerLabel(m);
-    return { label, was: shown(maskedBefore(label)), minute: minuteOf(times[i]!), pieces, key: stripped(shown(pieces)), taken: false };
+    return { label, was: shownBefore(label), minute: minuteOf(times[i]!), pieces, key: stripped(shownBefore(pageText(m.text))), taken: false };
   });
   const cut = (pieces: ReturnType<typeof maskedBefore>, from: number, to: number) => {
     let [text, at] = ['', 0];

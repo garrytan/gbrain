@@ -151,6 +151,23 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(status(await archive('2026-11-10T14', [...morning, noon]))).toBe('written');
   }, 120_000);
 
+  test.each([['restored', false, false], ['unpurged', true, false], ['restored before a run by hand', false, true]] as const)('a day %s days later gets what was said while it was deleted from the next upkeep', async (_, purge, byHand) => {
+    const turns = [...morning, noon, nextDay];
+    const upkeep = (at: string) => local(() => runArchiveMaintenance(engine, { runner: 'test', now: new Date(`${at}:00:00Z`), readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns)])] }));
+    const slug = await save();
+    await remove(slug, purge);
+    for (const at of ['2026-11-10T22', '2026-11-12T22', '2026-11-20T22']) expect((await upkeep(at)).record).toMatchObject({ status: 'ok', errors: [] });
+    expect((await pages()).map(p => p.slug)).not.toContain(slug);
+    await (purge ? op('unpurge_page', { slug }) : op('restore_page', { slug, force: true }));
+    if (byHand) await archive('2026-11-21T08', turns);
+    expect((await upkeep('2026-11-21T09')).record).toMatchObject({ status: 'ok', errors: [] });
+    const body = (await pages()).find(p => p.slug === slug)?.body ?? '';
+    for (const words of [SECRET, 'that is all for today']) expect(body.split(words).length).toBe(2);
+    const state = await engine.getConfig('transcripts.archive.backfill_state');
+    expect((await upkeep('2026-11-21T20')).record?.written).toBe(0);
+    expect(JSON.parse(state!).through >= '2026-11-19').toBe(true);
+  }, 120_000);
+
   test('a page of something else under the name of a deleted day is left as it is', async () => {
     const slug = await save();
     await remove(slug, false);

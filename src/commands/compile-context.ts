@@ -640,6 +640,9 @@ export async function runCompileContext(
         `compile-context: wrote ${meta.entries_used} entr${meta.entries_used === 1 ? 'y' : 'ies'} ` +
           `(${meta.total_output_tokens} tokens, budget ${meta.requested_budget}) → ${outPath}${outFile.path === outPath ? '' : ` (${outFile.path})`}\n`,
       );
+      if (meta.dropped) {
+        process.stdout.write(`${meta.dropped} more page${meta.dropped === 1 ? ' does' : 's do'} not fit in ${meta.requested_budget} tokens and ${meta.dropped === 1 ? 'is' : 'are'} not in the file. To get more of them in, run it again with a higher --budget.\n`);
+      }
       if (flags.target === 'claude-code') {
         const rel = relative(cwd, outPath);
         process.stdout.write(`Add this line to CLAUDE.md to load it: @${rel}\n`);
