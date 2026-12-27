@@ -40,4 +40,6 @@
 - After a deleted contact's page is purged, another contact of the same name can take the name and get what `gbrain remember` had saved about the first.
 - When an edit removes a fact and also renumbers the rows below it, `gbrain doctor` and `gbrain repair generations --since` don't report the lost fact.
 - `gbrain learned` names the same thin pages every night until they are filled, and without a known owner it gives no reason.
+- Without managed writes, a page you save while a Google sync is bringing in that same contact can lose your text. `gbrain history` still has it.
+- A search filtered by a type and a date can leave out some of the nearest pages without saying so.
 - The other known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version. Fixed since then: #13161, #13330, #13401, #13452, #13468, #13501, #13568, #13736, the purge preview that could show less than a purge removes, and the part of #13603 about `sync.exclude`. The nightly cleanup now keeps a copy of each page it erases (`gbrain pages kept`). The fixes planned there for December 26 and December 30 aren't in this version.
