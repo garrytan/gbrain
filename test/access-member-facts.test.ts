@@ -42,6 +42,7 @@ import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { readingEveryName, untimed } from './helpers/card-every-name.ts';
 import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
 
 const DIMS = 1536;
@@ -164,6 +165,21 @@ for (const kind of testBackends()) {
       expect(out.isError).toBe(false);
       const [row] = await engine.executeRaw<Record<string, unknown>>('SELECT visibility, source_markdown_slug FROM facts WHERE fact LIKE $1', ['%' + CANARY.bob + '%']);
       expect(row).toMatchObject({ visibility: 'private', source_markdown_slug: 'memory/members/bob-example' });
+    }, 60_000);
+
+    test('an entity with no world fact: its card lists the member\'s own saved fact and nobody else\'s, as reading every name does', async () => {
+      const [world] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM facts WHERE entity_slug = $1 AND visibility = 'world'", [ACME]);
+      expect(world!.n).toBe(0);
+      for (const [name, own] of [['alice', 'alice'], ['bobToken', 'bob'], ['bob', 'bob'], ['bare', null], ['unbound', null]] as const) {
+        for (const [op, params] of [['entity', { name: ACME }], ['context_pack', { entities: [ACME] }]] as const) {
+          if (op === 'entity' && !['bobToken', 'unbound'].includes(name)) continue;
+          const read = () => call(who[name](), op, params);
+          const out = await read();
+          expect({ name, op, isError: out.isError, alice: out.text.includes(CANARY.alice), bob: out.text.includes(CANARY.bob) })
+            .toEqual({ name, op, isError: false, alice: own === 'alice', bob: own === 'bob' });
+          expect(untimed(out.text)).toBe(untimed((await readingEveryName(engine, read)).text));
+        }
+      }
     }, 60_000);
 
     test('each member recalls only its own facts; the bare client and an unbound credential recall neither', async () => {
