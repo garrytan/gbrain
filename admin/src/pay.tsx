@@ -83,7 +83,8 @@ function Pay() {
     {ready && <Picture which="before" alt="The checkout as GBrain sees it now" />}
     {ready && canUsePasskeys() && (left > 0 ? <form onSubmit={pay} autoComplete="off">
       <label htmlFor="cvc">3-digit code on the back of the card ending {purchase.card!.last4}</label>
-      <input id="cvc" inputMode="numeric" autoComplete="off" maxLength={4} value={cvc} disabled={busy !== ''} onChange={event => setCvc(event.target.value.replace(/\D/g, ''))} />
+      <input id="cvc" inputMode="numeric" autoComplete="off" maxLength={4} value={cvc} disabled={busy !== ''} aria-describedby="cvc-amex" onChange={event => setCvc(event.target.value.replace(/\D/g, ''))} />
+      <p id="cvc-amex" className="grant-help">American Express: the 4 digits on the front.</p>
       <button type="submit" className="btn btn-primary pay-wide" disabled={busy !== '' || cvc.length < 3}>{busy === 'yes' ? 'Confirm on your phone…' : `Pay ${purchase.total}`}</button>
       <button type="button" className="btn btn-secondary pay-wide" disabled={busy !== ''} onClick={() => void run('no', () => ask('decline', {}))}>No, don’t pay</button>
       <p className="grant-help">Your yes pays once, only here and only this total. It runs out in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.</p>

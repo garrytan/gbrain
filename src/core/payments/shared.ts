@@ -36,12 +36,23 @@ export interface SealedCard { key: string; iv: string; data: string }
 export const CARD_KEY_INFO = 'gbrain-card-1';
 export const SEAL_KEY_INFO = 'gbrain-pay-1';
 
-/** This version takes only the public test numbers of payment companies. The phone and the browser program both check it. */
-const TEST_CARDS = [
-  '4242424242424242', '4000056655665556', '5555555555554444', '2223003122003222', '5200828282828210', '4000000000000002',
-  '4000000000009995', '4000002500003155', '4000002760003184', '4000000000003220', '4000000000003063', '4111111111111111',
-];
-export const isTestCard = (number: string): boolean => TEST_CARDS.includes(number);
+export type CardFlaw = 'number' | 'date' | 'over';
+const isAmex = (number: string): boolean => /^3[47]/.test(number);
+/** What a shop would refuse about a card before it asks the bank. `exp` is MMYY. The phone and the browser program both check it. */
+export function cardFlaw({ number, exp }: { number: string; exp: string }, now = new Date()): CardFlaw | null {
+  const lengths = isAmex(number) ? [15] : /^4/.test(number) ? [13, 16, 19] : /^(5[1-5]|2[2-7])/.test(number) ? [16] : [12, 13, 14, 15, 16, 17, 18, 19];
+  let sum = 0;
+  for (let index = 0; index < number.length; index++) {
+    const digit = Number(number[number.length - 1 - index]) * (index % 2 + 1);
+    sum += digit > 9 ? digit - 9 : digit;
+  }
+  if (!/^[1-9]\d+$/.test(number) || !lengths.includes(number.length) || sum % 10 !== 0) return 'number';
+  const month = Number(exp.slice(0, 2)), year = 2000 + Number(exp.slice(2));
+  if (!/^\d{4}$/.test(exp) || month < 1 || month > 12 || year > now.getFullYear() + 20) return 'date';
+  return new Date(year, month, 1) <= now ? 'over' : null;
+}
+/** American Express prints four digits on the front, everyone else three on the back. */
+export const codeLength = (number: string): number => isAmex(number) ? 4 : 3;
 
 /** How a currency is written on a page: the signs that mean it and its number of decimals. */
 export interface CurrencyForm { code: string; signs: string[]; decimals: number }
@@ -49,22 +60,26 @@ export interface CurrencyForm { code: string; signs: string[]; decimals: number 
 const NUMBER = /\d[\d.,'\u2019\u00a0\u202f]*/g;
 const SEPARATORS = ".,'\u2019\u00a0\u202f";
 
-/** A written number in the currency's smallest unit, or null when it can't be read for certain. */
-function minorUnits(written: string, decimals: number): number | null {
+/** A written number in the currency's smallest unit, or infinity when it can't be read for certain. */
+function minorUnits(written: string, decimals: number): number {
   let end = written.length;
   while (SEPARATORS.includes(written[end - 1]!)) end--;
-  const text = written.slice(0, end);
-  const last = Math.max(text.lastIndexOf('.'), text.lastIndexOf(','));
-  const after = last < 0 ? '' : text.slice(last + 1);
-  const hasDecimals = decimals > 0 && after.length === decimals;
-  const whole = hasDecimals ? text.slice(0, last) : text;
-  const groups = whole.split(/[.,'\u2019\u00a0\u202f]/);
-  if (groups.some((group, index) => index === 0 ? group.length === 0 || (groups.length > 1 && group.length > 3) : group.length !== 3)) return null;
-  const value = Number(groups.join('') + (hasDecimals ? after : '0'.repeat(decimals)));
-  return Number.isSafeInteger(value) ? value : null;
+  const text = written.slice(0, end), last = Math.max(text.lastIndexOf('.'), text.lastIndexOf(',')), mark = text[last];
+  const once = last >= 0 && text.indexOf(mark!) === last;
+  // With three decimals, 1,234 on its own can be both. It counts as the larger one, so a small yes never covers it.
+  const alsoGroup = decimals === 3 && mark === ',' && !/[.'\u2019\u00a0\u202f]/.test(text);
+  const hasDecimals = decimals > 0 && once && !alsoGroup && text.length - last - 1 === decimals;
+  const groups = (hasDecimals ? text.slice(0, last) : text).split(/[.,'\u2019\u00a0\u202f]/);
+  // In India the groups before the last one have two digits, as in 1,23,456.
+  const fits = groups.every((group, index) => groups.length === 1 || (index === 0 ? group.length > 0 && group.length <= 3 : index === groups.length - 1 ? group.length === 3 : group.length === 2 || group.length === 3));
+  const value = Number(groups.join('') + (hasDecimals ? text.slice(last + 1) : '0'.repeat(decimals)));
+  return fits && Number.isSafeInteger(value) ? value : Infinity;
 }
 
-/** Every amount in this currency that the text shows. A sign with other letters before it, as in CA$, is another currency. */
+/**
+ * Every amount in this currency that the text shows. A sign with other letters before it, as in CA$, is another currency.
+ * One that can't be read is infinity, so it can't be overlooked when the highest amount has to be the total.
+ */
 export function amountsIn(text: string, form: CurrencyForm): number[] {
   const signs = [...form.signs, form.code];
   const signEndsAt = (end: number): boolean => signs.some(sign => text.endsWith(sign, end) && !/[A-Za-z]/.test(text[end - sign.length - 1] ?? ''));
@@ -74,8 +89,7 @@ export function amountsIn(text: string, form: CurrencyForm): number[] {
     const end = index + written.length;
     const before = signEndsAt(index) || (/\s/.test(text[index - 1] ?? '') && signEndsAt(index - 1));
     const behind = !/[.,]/.test(text[index - 1] ?? '') && (signStartsAt(end) || (/\s/.test(text[end] ?? '') && signStartsAt(end + 1)));
-    const value = before || behind ? minorUnits(written, form.decimals) : null;
-    if (value !== null) found.push(value);
+    if (before || behind) found.push(minorUnits(written, form.decimals));
   }
   return found;
 }

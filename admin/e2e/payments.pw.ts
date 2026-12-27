@@ -3,7 +3,6 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { APIRequestContext, CDPSession, Page } from '@playwright/test';
 import { test as base, expect } from './fixtures';
-import { BROWSER_PROGRAM } from '../../src/core/payments/browser-program.generated';
 import { AsideStandIn, Shop } from './shop';
 
 const NUMBER = '4242424242424242', CODE = '987';
@@ -54,7 +53,7 @@ test.beforeEach(async ({ brain, aside }) => {
     await form.getByLabel('Card number', { exact: true }).fill('4111 1111 1111 1112');
     await form.getByLabel('Expiry date', { exact: true }).fill('12/34');
     await form.getByRole('button', { name: 'Save with a passkey', exact: true }).click();
-    await expect(form.getByRole('alert')).toContainText('This version only takes test cards');
+    await expect(form.getByRole('alert')).toContainText('That card number isn’t right');
     await form.getByLabel('Card number', { exact: true }).fill('4242 4242 4242 4242');
     await form.getByRole('button', { name: 'Save with a passkey', exact: true }).click();
     await expect(section.getByRole('status')).toContainText('The card ending 4242 is saved');
@@ -98,7 +97,7 @@ test('the agent asks, the owner says yes on the phone, and the shop is paid once
   expect(shop.presses).toBe(1);
   expect(await agent.call('purchase_status', { purchase_id: asked.purchase_id })).toMatchObject({ status: 'paid', card: 'ending 4242' });
   await expect(phone.getByAltText('What the shop showed afterwards')).toBeVisible();
-  await noNumberAnywhere(brain.home, [...agent.heard, brain.printed(), ...aside.sent(BROWSER_PROGRAM), ...aside.answers, await phone.content()]);
+  await noNumberAnywhere(brain.home, [...agent.heard, brain.printed(), ...aside.seen, ...aside.answers, await phone.content()]);
   await open(brain);
   await expect(phone.getByRole('table', { name: 'Card payment receipts', exact: true })).toContainText('1 paper lamp');
 });
@@ -130,6 +129,15 @@ test('a total or shop that changes once the card is in empties the fields and pa
   await ends('Not paid');
   await expect(phone.getByRole('status')).toContainText('The total changed after your yes.');
   expect(shop.orders).toEqual([]);
+  expect(shop.presses).toBe(0);
+  expect(aside.tabs.size).toBe(0);
+});
+
+test('a shop that sends the order off by itself once the card is in is never called unpaid', async ({ shop, aside, agent }) => {
+  shop.changeWhenFilled = "document.getElementById('pay').remove();setTimeout(()=>fetch('/order',{method:'POST',body:'{}'}).then(()=>{location.href='/done'}),1500)";
+  await sayYes(await ask(agent, shop));
+  await ends('Not sure');
+  expect(shop.orders).toHaveLength(1);
   expect(shop.presses).toBe(0);
   expect(aside.tabs.size).toBe(0);
 });

@@ -2,7 +2,7 @@
  * The card on the phone. Only this file ever has it in the clear, for the moment between typing or unlocking it and
  * encrypting it. The key is made by the owner's passkey (WebAuthn PRF), so nothing GBrain stores can open the card.
  */
-import { canonicalSnapshot, CARD_KEY_INFO, isTestCard, SEAL_KEY_INFO, type CardForBrowser, type PurchaseSnapshot, type SealedCard } from '../../../src/core/payments/shared.ts';
+import { canonicalSnapshot, CARD_KEY_INFO, cardFlaw, codeLength, SEAL_KEY_INFO, type CardForBrowser, type PurchaseSnapshot, type SealedCard } from '../../../src/core/payments/shared.ts';
 
 export interface StoredCard { last4: string; credential_id: string; prf_salt: string; iv: string; data: string }
 export type CardFields = Omit<CardForBrowser, 'cvc'>;
@@ -17,15 +17,14 @@ const random = (length: number) => crypto.getRandomValues(new Uint8Array(length)
 export const canUsePasskeys = (): boolean => window.isSecureContext && 'PublicKeyCredential' in window && !!navigator.credentials;
 export const onPhone = (): boolean => /iPhone|iPad|Android/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
 
+const FLAWS = { number: 'That card number isn’t right. Compare it with the card.', date: 'Type the expiry date as month and year, such as 08/30.', over: 'That expiry date is over.' };
 const digits = (text: string) => text.replace(/\D/g, '');
 /** Says what is wrong with what was typed, or gives the card. */
 export function readCard(typed: { number: string; exp: string; name: string; zip: string }): CardFields {
-  const number = digits(typed.number), exp = digits(typed.exp);
-  if (!isTestCard(number)) throw new CardProblem('This version only takes test cards, such as 4242 4242 4242 4242. Don’t type a real card here yet.');
-  const month = Number(exp.slice(0, 2)), year = 2000 + Number(exp.slice(-2));
-  if ((exp.length !== 4 && exp.length !== 6) || month < 1 || month > 12) throw new CardProblem('Type the expiry date as month and year, such as 08/30.');
-  if (new Date(year, month, 1) <= new Date()) throw new CardProblem('That expiry date is over.');
-  return { number, exp: exp.slice(0, 2) + exp.slice(-2), name: typed.name.trim(), zip: typed.zip.trim() };
+  const number = digits(typed.number), date = digits(typed.exp), exp = date.length === 6 && date.slice(2, 4) === '20' ? date.slice(0, 2) + date.slice(4) : date;
+  const flaw = cardFlaw({ number, exp });
+  if (flaw) throw new CardProblem(FLAWS[flaw]);
+  return { number, exp, name: typed.name.trim(), zip: typed.zip.trim() };
 }
 
 interface PrfResult { prf?: { enabled?: boolean; results?: { first?: ArrayBuffer } } }
@@ -75,7 +74,8 @@ export async function approve(snapshot: PurchaseSnapshot, card: StoredCard, cvc:
   const given = await touch(digest, card.credential_id, card.prf_salt), secret = secretOf(given), response = given.response as AuthenticatorAssertionResponse;
   if (!secret) throw new CardProblem(NO_PRF);
   const full: CardForBrowser = { ...await unlock(secret, card), cvc };
-  if (!isTestCard(full.number)) throw new CardProblem('This version only pays with test cards.');
+  if (cvc.length !== codeLength(full.number)) throw new CardProblem(codeLength(full.number) === 4 ? 'An American Express card has a 4-digit code on the front. Type that one.' : 'The code of this card has 3 digits.');
+  if (cardFlaw(full)) throw new CardProblem('The saved card is not valid any more. Add the new one on the Credentials page.');
   const once = await crypto.subtle.generateKey({ name: 'X25519' }, false, ['deriveBits']) as CryptoKeyPair;
   const browser = await crypto.subtle.importKey('raw', decode(snapshot.browser_key), { name: 'X25519' }, false, []);
   const shared = await crypto.subtle.deriveBits({ name: 'X25519', public: browser }, once.privateKey, 256);

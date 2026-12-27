@@ -20,7 +20,7 @@ async function shown(purchase: Purchase) {
 
 const request_purchase: Operation = {
   name: 'request_purchase',
-  description: "Ask the owner to pay for one thing with the card saved in GBrain. Get the checkout ready first (cart, address, shipping), then call this with its address, total and pay button. Returns approve_url: send it to the owner. GBrain pays only after their yes on their phone; you never see or type the card. Test cards only for now.",
+  description: "Ask the owner to pay for one thing with the card saved in GBrain. Get the checkout ready first (cart, address, shipping), then call this with its address, total and pay button. Returns approve_url: send it to the owner. GBrain pays only after their yes on their phone; you never see or type the card.",
   params: {
     url: { type: 'string', required: true, description: 'Address of the checkout page that has the card form. It must open ready to pay in the browser on the owner’s computer.' },
     item: { type: 'string', required: true, description: 'What is being bought, in a few words the owner understands.' },

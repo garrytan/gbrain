@@ -10,7 +10,7 @@ import { x25519 } from '@noble/curves/ed25519.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ANSWER } from './answer.ts';
-import { amountsIn, canonicalSnapshot, isTestCard, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard } from './shared.ts';
+import { amountsIn, canonicalSnapshot, cardFlaw, codeLength, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard } from './shared.ts';
 
 interface Locator { click(o?: object): Promise<unknown> }
 interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>> }
@@ -162,7 +162,7 @@ async function prepare(input: PrepareInput): Promise<Record<string, unknown>> {
   // A picture only of a checkout. Any other page, a signed-in one for instance, is nobody's business here.
   if (!seen.ok) { await close(page); return { code: seen.code }; }
   await picture(page);
-  if (seen.amounts.length !== 1 || seen.amounts[0] !== input.amount_minor) { await close(page); return { code: seen.amounts.length === 0 ? 'no_total' : 'other_total', amount_minor: seen.amounts[0] ?? null }; }
+  if (seen.amounts.length !== 1 || seen.amounts[0] !== input.amount_minor) { await close(page); return { code: seen.amounts.some(Number.isFinite) ? 'other_total' : 'no_total', amount_minor: seen.amounts.find(Number.isFinite) ?? null }; }
   // Two halves, so that neither the shop's page nor whoever carries this call knows the key.
   const half = await quietly(() => page.evaluate(() => Array.from(crypto.getRandomValues(new Uint8Array(32))), null));
   if (!half || half.length !== 32) { await close(page); return { code: 'page_not_readable' }; }
@@ -216,7 +216,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   const { page } = run, tag = newTag();
   let card: CardForBrowser;
   try { card = open(run, snapshot, input.sealed); } catch { await close(page); return { code: 'card_not_readable' }; } finally { run.secret.fill(0); }
-  if (!isTestCard(card.number)) { await close(page); return { code: 'not_a_test_card' }; }
+  if (cardFlaw(card) || card.cvc.length !== codeLength(card.number)) { await close(page); return { code: 'card_not_valid' }; }
   await quietly(() => page.goto(snapshot.page, { timeout: 25_000 }));
   const seen = await settled(page, run.button, form, tag);
   const same = (now: Seen): string | null => !now.ok ? now.code
@@ -229,7 +229,15 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   if (Date.now() > Date.parse(snapshot.expires_at)) { await close(page); return { code: 'too_late' }; }
 
   const values: [Field, string, number][] = [['number', card.number, card.number.length], ['exp', card.exp, 4], ['cvc', card.cvc, card.cvc.length], ['name', card.name, 0], ['zip', card.zip, 0]];
-  const stop = async (code: string): Promise<Record<string, unknown>> => { await empty(seen.fields); await picture(page); await close(page); return { code }; };
+  // A shop may send the order off by itself once the last field is filled. If the checkout is gone, nobody knows that nothing was paid.
+  const stop = async (code: string): Promise<Record<string, unknown>> => {
+    await empty(seen.fields);
+    await sleep(3000);
+    const now = await quietly(() => page.evaluate(() => ({ origin: location.origin, page: location.href.split('#')[0]! }), null)), stayed = now?.page === snapshot.page && await outcome(page, snapshot, form, run.frames) !== 'order';
+    if (now?.origin === snapshot.shop) await picture(page);
+    await close(page);
+    return { code: stayed ? code : 'unknown' };
+  };
   for (const [field, value, digits] of values) {
     const place = seen.fields[field];
     if (!place || !value) continue;

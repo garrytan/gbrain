@@ -86,8 +86,6 @@ export class AsideStandIn {
   pressesTwice = false;
   /** Uses the payment company's real frame instead of the made-up one. */
   realFrames = false;
-  /** Every script it got, without the program itself, which names the public test numbers. */
-  sent(program: string): string[] { return this.seen.map(code => code.replaceAll(program, '')); }
   tabs = new Set<Page>();
   private context!: BrowserContext;
   private transports = new Map<string, StreamableHTTPServerTransport>();

@@ -7,7 +7,7 @@ import { readAnswer, type BrowserAnswer, type PaymentBrowser } from '../src/core
 import { tell } from '../src/core/payments/messages.ts';
 import { verifyApproval, type Assertion } from '../src/core/payments/passkey.ts';
 import { CardPayments, checkoutUrl, currencyForm, readTotal } from '../src/core/payments/payments.ts';
-import { amountsIn, canonicalSnapshot } from '../src/core/payments/shared.ts';
+import { amountsIn, canonicalSnapshot, cardFlaw, codeLength } from '../src/core/payments/shared.ts';
 import { PaymentFiles, type Purchase } from '../src/core/payments/store.ts';
 import { paymentsOperations } from '../src/core/ops/payments.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -146,15 +146,42 @@ test('reads amounts as shops write them', () => {
   expect(amountsIn('Total US$ 20', usd)).toEqual([2000]);
   expect(amountsIn('CA$20.00 A$20.00', usd)).toEqual([]);
   expect(amountsIn('Summe 1.234,50 €', eur)).toEqual([123450]);
-  expect(amountsIn('¥1,200', jpy)).toEqual([1200]);
-  expect(amountsIn('$1.2.3', usd)).toEqual([]);
+  expect(amountsIn('JP¥1,200, 1,200 JPY', jpy)).toEqual([1200, 1200]);
+  expect(amountsIn('₹1,23,456.00', currencyForm('INR'))).toEqual([12345600]);
   expect([readTotal('19.99', 'USD'), readTotal('20', 'USD'), readTotal('1200', 'JPY')]).toEqual([1999, 2000, 1200]);
   for (const bad of ['0', '-5', '19.999', '1,000', '$5', '1e3', '']) expect(readTotal(bad, 'USD'), bad).toBeNull();
 });
 
+test('a yes in one currency never covers a total in another', () => {
+  const owners = new Map<string, string>();
+  // Cuba's convertible peso, withdrawn in 2021, would share CU$ with the peso.
+  for (const code of Intl.supportedValuesOf('currency').filter(code => code !== 'CUC')) for (const sign of currencyForm(code).signs) {
+    expect(owners.get(sign), `${sign} means ${code} and another currency`).toBeUndefined();
+    owners.set(sign, code);
+  }
+  for (const code of ['COP', 'MXN', 'CLP', 'CAD', 'AUD']) expect(amountsIn('Pay $1,000.00', currencyForm(code)), code).toEqual([]);
+  for (const code of ['CNY', 'JPY']) expect(amountsIn('Pay ¥1,000', currencyForm(code)), code).toEqual([]);
+  expect(amountsIn('CO$1,000.00 or COP 1,000.00', currencyForm('COP'))).toEqual([100000, 100000]);
+});
+
+test('an amount that can be read in two ways, or not at all, is never the smaller one', () => {
+  const kwd = currencyForm('KWD'), usd = currencyForm('USD');
+  expect(amountsIn('Pay KWD 1,234', kwd)).toEqual([1234000]);
+  expect(amountsIn('KWD 1.234, KWD 1,234.500, KWD 1.234,500, 1,234,567 KWD', kwd)).toEqual([1234, 1234500, 1234500, 1234567000]);
+  expect(amountsIn('Lamp $20.00, total $1.2.3 or $1,234,56', usd)).toEqual([2000, Infinity, Infinity]);
+});
+
+test('a card is checked as a shop would check it', () => {
+  const now = new Date(2026, 11, 27), flaw = (number: string, exp = '1230') => cardFlaw({ number, exp }, now);
+  for (const good of ['4242424242424242', '5555555555554444', '2223003122003222', '378282246310005', '6011111111111117', '3056930009020004']) expect(flaw(good), good).toBeNull();
+  for (const bad of ['4242424242424241', '424242424242424', '37828224631000', '0000000000000000', '', '42424242x4242424']) expect(flaw(bad), bad).toBe('number');
+  expect(['1226', '1126', '1326', '0030', '123', '1260'].map(exp => flaw('4242424242424242', exp))).toEqual([null, 'over', 'date', 'date', 'date', 'date']);
+  expect([codeLength('378282246310005'), codeLength('4242424242424242')]).toEqual([4, 3]);
+});
+
 test('a page full of separators is read in one pass', () => {
   const started = performance.now();
-  for (const text of ["1'".repeat(200_000), `$1${"'".repeat(200_000)}1`]) expect(amountsIn(text, currencyForm('USD'))).toEqual([]);
+  for (const [text, amounts] of [["1'".repeat(200_000), []], [`$1${"'".repeat(200_000)}1`, [Infinity]]] as const) expect(amountsIn(text, currencyForm('USD'))).toEqual([...amounts]);
   expect(performance.now() - started).toBeLessThan(2_000);
 });
 

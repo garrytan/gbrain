@@ -13,16 +13,20 @@ import { APPROVAL_MINUTES, type PaymentFiles, type Purchase } from './store.ts';
 export class PaymentRefused extends Error { constructor(readonly code: string) { super(code); } }
 
 /** The browser program ends with one of these only when it has not pressed the button. `already_used` isn't one: the first call may have. */
-const NOT_SENT = new Set(['browser_restarted', 'card_not_readable', 'not_a_test_card', 'changed_shop', 'changed_total', 'changed_card_form', 'changed_button', 'changed_page', 'too_late',
+const NOT_SENT = new Set(['browser_restarted', 'card_not_readable', 'card_not_valid', 'changed_shop', 'changed_total', 'changed_card_form', 'changed_button', 'changed_page', 'too_late',
   'fill_failed', 'button_not_ready', 'page_not_readable', 'no_card_form', 'more_than_one_card_form', 'card_fields_not_protected', 'no_pay_button', 'more_than_one_pay_button']);
 /** How long the program watches the page after the click. With loading twice before and a look for the order after it, a call stays under Aside's 120 seconds. */
 const WATCH_MS = 40_000;
 const KEEP_OPEN_MS = 14 * 60_000;
 
+/**
+ * The signs that mean this currency and no other. A bare $ is only the US dollar and never a peso, and a bare ¥ is
+ * nobody's, because shops write yen and yuan the same way.
+ */
 export function currencyForm(code: string): CurrencyForm {
   const sign = (currencyDisplay: 'symbol' | 'narrowSymbol'): string => new Intl.NumberFormat('en-US', { style: 'currency', currency: code, currencyDisplay }).formatToParts(1).find(part => part.type === 'currency')!.value;
-  const narrow = sign('narrowSymbol'), signs = new Set([sign('symbol'), narrow, `${code.slice(0, 2)}${narrow}`]);
-  return { code, signs: [...signs].filter(entry => entry !== code), decimals: new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits ?? 2 };
+  const own = sign('symbol'), narrow = sign('narrowSymbol'), signs = new Set([own, ...(/[A-Za-z]/.test(narrow) ? [] : [`${code.slice(0, 2)}${narrow}`])]);
+  return { code, signs: [...signs].filter(entry => entry !== code && entry !== '¥'), decimals: new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits ?? 2 };
 }
 export function moneyText(minor: number, currency: string): string {
   const { decimals } = currencyForm(currency);

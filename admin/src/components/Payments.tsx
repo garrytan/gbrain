@@ -24,7 +24,7 @@ export function Payments() {
   };
   return <section aria-labelledby="payments-title" style={{ marginTop: 36 }}>
     <h2 id="payments-title" style={{ fontSize: 18, marginBottom: 6 }}>Card payments</h2>
-    <p className="grant-help" style={{ fontSize: 13, marginBottom: 16 }}>Your agent can ask to buy something. You say yes on your phone, and GBrain fills the checkout in your Aside browser. The agent never gets the card. Test cards only for now.</p>
+    <p className="grant-help" style={{ fontSize: 13, marginBottom: 16 }}>Your agent can ask to buy something. You say yes on your phone, and GBrain fills the checkout in your Aside browser. The agent never gets the card. It works only while that computer is on with Aside open. The switch below stops it at once.</p>
     {error && !open && <p role="alert" style={{ color: 'var(--error)', marginBottom: 12 }}>{error}</p>}
     {notice && <p role="status" style={{ marginBottom: 12 }}>{notice}</p>}
     {now && <div className="card" style={{ marginBottom: 16, display: 'grid', gap: 12 }}>
@@ -83,7 +83,7 @@ function CardForm({ state, busy, problem, onClose, onSave }: { state: PaymentSta
     {!canUsePasskeys() ? <p>This browser can’t make a passkey. Open this page over https in Safari on your phone.</p> : <form onSubmit={submit} autoComplete="off">
       <p style={{ marginBottom: 12 }}>Use a card with its own low limit or a virtual card, not your main one. The limit is what protects you if something goes wrong.</p>
       {!onPhone() && <p style={{ marginBottom: 12, color: 'var(--error)' }}>Do this on your phone. A passkey made on a computer where your agent works could be within its reach.</p>}
-      {field('number', 'Card number', '4242 4242 4242 4242', true)}
+      {field('number', 'Card number', '1234 5678 9012 3456', true)}
       {field('exp', 'Expiry date', 'MM/YY', true)}
       {field('name', 'Name on the card (optional)', '')}
       {field('zip', 'Billing ZIP or postal code (optional)', '')}
