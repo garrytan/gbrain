@@ -13,7 +13,7 @@ on:
       - 'rust-next/Cargo.toml'
       - 'src/cli/rust-next/**'
       - 'src/core/rust-next/**'
-      - 'test/rust-next-query*.test.ts'
+      - 'test/rust-next-*.test.ts'
       - '.github/workflows/rust-next.yml'
   push:
     branches: [master]
@@ -22,7 +22,7 @@ on:
       - 'rust-next/Cargo.toml'
       - 'src/cli/rust-next/**'
       - 'src/core/rust-next/**'
-      - 'test/rust-next-query*.test.ts'
+      - 'test/rust-next-*.test.ts'
       - '.github/workflows/rust-next.yml'
   workflow_dispatch:
 
@@ -109,13 +109,16 @@ jobs:
         working-directory: rust-next/stage1-integrated
         run: |
           cargo test --workspace --release --locked
+        env:
+          # Also cuts the power and fills the disk, on disks of its own.
+          GBRAIN_POWER: '1'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Ask the real engine through gbrain query
+      - name: Ask, save, embed and move with the real engine through gbrain
         shell: bash
         run: |
           set -euo pipefail
@@ -125,6 +128,9 @@ jobs:
           $command
           export GBRAIN_TEST_RUST_NEXT_BIN="$GITHUB_WORKSPACE/rust-next/stage1-integrated/target/release/gbrain-engine"
           bash scripts/run-with-receipt.sh rust-next query-engine -- bun test --timeout=600000 test/rust-next-query-engine.test.ts
+          bash scripts/run-with-receipt.sh rust-next save-engine -- bun test --timeout=600000 test/rust-next-save-engine.test.ts
+          bash scripts/run-with-receipt.sh rust-next embed-engine -- bun test --timeout=600000 test/rust-next-embed-engine.test.ts
+          bash scripts/run-with-receipt.sh rust-next move-engine -- bun test --timeout=600000 test/rust-next-move-engine.test.ts
           bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" rust-next
         env:
           GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'
