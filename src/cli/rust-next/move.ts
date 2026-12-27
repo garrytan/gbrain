@@ -11,8 +11,8 @@ import { embedLater } from './embed.ts';
 import { runRustNextCommand } from './save.ts';
 
 const MOST = 200;
-/** What is wrong with one page keeps only that one from moving. Everything else is about all of them. */
-const OF_ONE_PAGE = ['page_not_found', 'page_identity_changed', 'revision_conflict', 'visibility_not_applied', 'invalid_frontmatter'];
+/** What stops all of them. Anything else that is wrong keeps only that one page from moving. */
+const OF_ALL = ['unknown_source', 'permission_denied', 'internal_error', 'config_error', 'engine_capability_missing'];
 
 interface Shown { slug: string; path: string; facts: number; marks_private: boolean; revision: string; was: { revision: string; visibility: string; marked: boolean } }
 type Plan = ShownPlan & { pages: Array<ShownPlan['pages'][number] & { was: string; becomes: string }> };
@@ -25,6 +25,7 @@ export async function runRustNextMove(config: GBrainConfig, args: string[]): Pro
   const move = (params: Record<string, unknown>) => runRustNextCommand(config, { local: true }, { program: 'gbrain' }, 'move_page', params);
   await movePages<Plan>({
     async plan({ slugs, from, to, open }) {
+      if (from === to) throw opError('invalid_params', `Both sources are ${from}.`, 'Name another source with --to. Nothing was moved.');
       const names = [...new Set(slugs)];
       if (names.length > MOST) throw opError('invalid_params', `${names.length} pages are more than the ${MOST} that move in one run.`, 'Move them in smaller groups. Nothing was moved.');
       const plan: Omit<Plan, 'hash'> = { from, to, open, pages: [], blocked: [], already_moved: [], unfinished: [], old_files: [] };
@@ -34,10 +35,9 @@ export async function runRustNextMove(config: GBrainConfig, args: string[]): Pro
           plan.pages.push({ slug: page.slug, old_file: { path: page.path, hash: page.was.revision }, new_path: page.path, made_from: null, private: page.was.visibility === 'private', was: page.was.revision, becomes: page.revision,
             marks_private: !page.marks_private ? null : page.was.marked ? 'mark_missing' : 'leaves_private_source', counts: { facts: page.facts } });
         } catch (e) {
-          if (!(e instanceof OperationError)) throw e;
+          if (!(e instanceof OperationError) || OF_ALL.includes(e.code)) throw e;
           if (e.code === 'already_moved') plan.already_moved.push(slug);
-          else if (OF_ONE_PAGE.includes(e.code)) plan.blocked.push({ slug, code: e.code, why: e.message, fix: e.suggestion ?? '' });
-          else throw e;
+          else plan.blocked.push({ slug, code: e.code, why: e.message, fix: e.suggestion ?? '' });
         }
       }
       return { ...plan, hash: digest(['rust-next-page-move-v1', plan]) };

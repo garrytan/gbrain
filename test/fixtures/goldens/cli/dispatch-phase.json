@@ -712,7 +712,7 @@
             "unconditionalFor": []
           },
           {
-            "condition": "(command === 'serve' || command === 'embed' || (command === 'pages' && args[0] === 'move')) && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "condition": "(command === 'serve' || command === 'embed') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -1440,7 +1440,7 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "(command === 'serve' || command === 'embed' || (command === 'pages' && args[0] === 'move')) && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "condition": "command === 'pages' && args[0] === 'move' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
@@ -1929,7 +1929,7 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "(command === 'serve' || command === 'embed' || (command === 'pages' && args[0] === 'move')) && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "condition": "(command === 'serve' || command === 'embed') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
