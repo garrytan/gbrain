@@ -45,7 +45,7 @@ import { afterConnectorPublish, connectorDryRunResult, deleteConnectorPage, publ
 import { slugifyPath } from '../sync.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
-import { applyContactPage, ownerOfLeftPage, recordContactMove } from '../contact-page-apply.ts';
+import { applyContactPage, hiddenPageKept, ownerOfLeftPage, recordContactMove } from '../contact-page-apply.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-key.ts';
 import { appleContactsError, appleContactsHelper, AppleContactsCursorExpiredError, AppleContactsShapeDriftError, readAppleContactsToken, type AppleContactsHelper } from '../apple/contacts-client.ts';
@@ -208,6 +208,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     },
     moved: async (oldSlug: string, newSlug: string) => { await recordContactMove(engine, sourceId, oldSlug, newSlug); apart = undefined; },
     remove: removePage,
+    setApart: async (named: string, slug: string) => { const line = await hiddenPageKept(engine, sourceId, named, slug); if (line) log(`[apple-contacts] ${line}`); },
     skippedHandAuthored: (relPath: string) => log(`[apple-contacts] skipping hand-authored ${relPath}`),
     applied: () => {},
   });

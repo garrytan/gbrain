@@ -277,6 +277,8 @@ export function extractAtomsInput(item: ExtractAtomsItem, maxInputChars: number,
   }
   const text = extractableCorpusText(item.filePath, item.content);
   const plan = planExtraction(text, watermark, { cap: maxInputChars, pipeline: 'extract_atoms', emptyTail: 'head' });
+  // A session goes on where this read ended, so what it did not get to is read with the next text.
+  if (plan.mode === 'head' && plan.truncated?.reason !== 'no_new_text') plan.next = { bytes: Buffer.byteLength(plan.text), sha256: createHash('sha256').update(plan.text).digest('hex') };
   return { promptContent: plan.text, truncated: plan.mode !== 'full', inputChars: text.length, plan };
 }
 
@@ -325,15 +327,16 @@ export function legacyAtomInputDigest(body: string): string {
 export function inputTruncatedLine(originLabel: string, input: ExtractAtomsInput, maxInputChars: number): string | null {
   const cut = input.plan?.truncated;
   if (input.plan && !cut) return null;
+  const session = !input.inputSha256;
   if (cut?.kind === 'tail_window') {
     return `[extract_atoms] ${originLabel}: ${cut.total_chars} chars were appended since the last extraction; the model read ${cut.processed_chars < maxInputChars * 0.9 - 1 ? `${cut.processed_chars} of them, with long messages cut` : `the newest ${cut.processed_chars}`}. `
-      + `Atoms are kept, the item is not marked complete, and doctor's extraction_input_truncated lists it: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
+      + `Atoms are kept, the item is not marked complete${session ? '. To read more at once' : ", and doctor's extraction_input_truncated lists it"}: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
   }
   // Below the cap only when long messages were clipped and the thread then fit.
   const clipped = input.promptContent.length < maxInputChars - 1;
   const read = clipped ? input.promptContent.length : maxInputChars;
   return `[extract_atoms] ${originLabel}: input truncated to ${read} of ${input.inputChars} chars; the model did not read ${clipped ? 'the rest of its long messages' : 'the tail'}. ` +
-    `Atoms from ${clipped ? 'the text it read' : 'the head'} are kept, the item is not marked complete and is skipped until the cap rises: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
+    `Atoms from ${clipped ? 'the text it read' : 'the head'} are kept, the item is not marked complete and is skipped until ${session ? 'the session goes on or ' : ''}the cap rises: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
 }
 
 /**

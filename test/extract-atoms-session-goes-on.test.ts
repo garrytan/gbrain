@@ -63,6 +63,17 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
     expect(atoms.map(atom => atom.title)).toEqual(DAYS.map(day => `Idea of ${day}`).sort());
   });
 
+  brain('what a night did not get to is read with the next text, also when the session was long already or its start changed', async (_engine, night) => {
+    expect(read(await night(DAYS.slice(0, 2)))).toEqual(['Monday', 'Tuesday']);
+    const next = await night(DAYS.slice(0, 2), false, text => `${text}One more word.\n`);
+    expect(next).toContain('We walked the Tuesday plan again');
+    expect(next).toContain('One more word.');
+    expect(next).not.toContain('We walked the Monday plan again');
+    const changed = (text: string) => text.replace('learn on Monday', 'learn that Monday');
+    expect(await night(DAYS.slice(0, 2), false, changed)).toContain('We walked the Monday plan again');
+    expect(await night(DAYS.slice(0, 2), false, text => `${changed(text)}One more word.\n`)).toContain('We walked the Tuesday plan again');
+  });
+
   brain('a night that failed is read again, and a session whose start changed is read from its head', async (_engine, night) => {
     await night(DAYS.slice(0, 1));
     expect(read(await night(DAYS.slice(0, 2), true))).toEqual(['Tuesday']);

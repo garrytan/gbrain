@@ -102,10 +102,12 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       await withEnv({ GBRAIN_HOME: home }, () => claimWorktree(engine, id, dir));
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     }
+    const lines: string[] = [];
     const quietly = async <T>(work: () => Promise<T>): Promise<T> => {
-      const error = console.error;
-      console.error = () => {};
-      try { return await withEnv({ GBRAIN_HOME: home, CONNECTOR_TEST_TOKEN: 'synthetic' }, work); } finally { console.error = error; }
+      const error = console.error, write = process.stderr.write;
+      console.error = (...args) => { lines.push(args.join(' ')); };
+      process.stderr.write = ((text: string) => { lines.push(String(text)); return true; }) as never;
+      try { return await withEnv({ GBRAIN_HOME: home, CONNECTOR_TEST_TOKEN: 'synthetic' }, work); } finally { console.error = error; process.stderr.write = write; }
     };
     const page = async () => {
       const rows = await engine.executeRaw<{ id: number; slug: string }>('SELECT id, slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]);
@@ -188,7 +190,7 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
     };
     const owner = async () => (await readSpeakerOwners(engine, [{ source_id: id, slug: await slugOf() }]))[0]!.status;
     const receipts = () => quietly(() => runGoogleAttachmentBackfill(engine, id, parseGoogleSourceConfig(config, dir), {}, withGoogleAccount(item.fetch as never, OWNER)));
-    return { id, dir, page, extraction, owner, receipts, sync, run, remove, write, revert, append, whole, file: async () => { const path = join(dir, `${(await page()).slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; } };
+    return { id, dir, lines, page, extraction, owner, receipts, sync, run, remove, write, revert, append, whole, file: async () => { const path = join(dir, `${(await page()).slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; } };
   }
   const append = (text: string) => (content: string) => `${content.trimEnd()}\n\n${text}\n`;
 
@@ -287,6 +289,21 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
       expect(written).toEqual([null, null, NOTE, NOTE]);
     }, 60_000);
 
+    for (const remote of [true, false]) test(`a correction ${remote ? 'over a connection' : 'on this machine'} stays when it makes the page equal to an older version`, async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const older = await s.sync(() => item.say('zebracorn one'));
+      const newer = await s.sync(() => { if (item.shorten) item.shorten(); else item.say('zebracorn two'); });
+      expect(newer.compiled_truth).not.toContain('zebracorn one');
+      await s.write(remote, content => content.replace(newer.compiled_truth.trim(), older.compiled_truth.trim()));
+      expect((await s.page()).compiled_truth.trim()).toBe(older.compiled_truth.trim());
+      for (const text of ['zebracorn three', 'zebracorn four']) {
+        const page = await s.sync(() => item.say(text));
+        expect(page.provided).toContain(text);
+        expect(page.notes).toContain('zebracorn one');
+      }
+    }, 60_000);
+
     test('a page nobody wrote on gets no notes, and its fields and line edits are kept when somebody did', async () => {
       const item = make();
       const s = await start(item, managed);
@@ -323,6 +340,10 @@ for (const backend of testBackends()) describe(`text somebody wrote on a Google 
     expect(other.frontmatter.google_contact_id).toBe('people/c2');
     expect([other.notes, await engine.getTags(other.slug, { sourceId: s.id })]).toEqual([null, expect.not.arrayContaining(['bad-payer'])]);
     expect(other.compiled_truth).not.toContain('Door code');
+    const named = () => s.lines.filter(line => line.includes(`gbrain get ${first.slug} --source-id ${s.id} --include-deleted`)).length;
+    expect(named()).toBe(1);
+    await s.run(undefined, true);
+    expect(named()).toBe(1);
     await s.run(() => { item.gone(false); item.say('zebracorn two'); });
     const back = (await engine.getPage(first.slug, { sourceId: s.id }))!;
     expect(back.frontmatter.google_contact_id).toBe('people/c1');

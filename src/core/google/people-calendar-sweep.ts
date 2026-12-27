@@ -23,7 +23,7 @@ import { abortsManagedRun, type ConnectorHoldSession } from '../connectors/conne
 import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
-import { applyContactPage, ownerOfLeftPage, recordContactMove } from '../contact-page-apply.ts';
+import { applyContactPage, hiddenPageKept, ownerOfLeftPage, recordContactMove } from '../contact-page-apply.ts';
 import { slugifyPath } from '../sync.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
@@ -312,6 +312,10 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
       if (movedTo && !await canHandOver(deps.engine, deps.sourceId, slugifyPath(relPath), movedTo)) { deps.log(keptApart(slugifyPath(relPath), movedTo)); return; }
       await unlinkGoogleContactPage(deps.engine, deps.sourceId, slugifyPath(relPath));
       await deletePageByRelPath(deps, relPath, sweep.summary, movedTo);
+    },
+    setApart: async (named, slug) => {
+      const line = await storedSlug(deps, slug) && await hiddenPageKept(deps.engine, deps.sourceId, named, slug);
+      if (line) deps.log(`[google] ${line}`);
     },
     skippedHandAuthored: (relPath) => deps.log(`[google] skipping hand-authored ${relPath}`),
     applied: () => deps.tick(`contact ${c.resourceName}`),

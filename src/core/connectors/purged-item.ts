@@ -67,6 +67,7 @@ export function purgedItemSkipped(sourceId: string, slug: string, purged: Purged
   const [what, whose] = purged.byName
     ? ['a page of this name was purged by an earlier version, which did not record whose it was', 'If this is another one than you purged, let it in']
     : [`${purged.slug === slug ? 'its page' : `the page of this item, ${purged.slug},`} was purged`, 'To let it back in'];
+  const again = purged.byName ? '. If the purged one is still there, it comes back too: purge its page again' : '';
   return `skipped ${slug}: ${what}, so the item stays out of the brain; the rest of the sync continues. `
-    + `${whose}: gbrain pages unpurge ${purged.slug} --source ${sourceId}, then ${readAllAgain(sourceId, connector, managed)}`;
+    + `${whose}: gbrain pages unpurge ${purged.slug} --source ${sourceId}, then ${readAllAgain(sourceId, connector, managed)}${again}`;
 }
