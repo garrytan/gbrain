@@ -6,6 +6,7 @@ import { restoreSecrets, UnclearPlaceholder } from '../src/core/persistence/secr
 const key = (n: number) => `ghp_${createHash('sha256').update(`key-${n}`).digest('hex').slice(0, 36)}`;
 const T = '<REDACTED:github_token>';
 const [A, B, C] = [key(1), key(2), key(3)];
+const [X, Y] = [4, 5].map(n => `sk-ant-api03-${createHash('sha512').update(`key-${n}`).digest('hex').slice(0, 93)}AA`);
 const SAME = Array.from({ length: 12 }, (_, i) => `setting_${i}: on\n`).join('');
 const outcome = (stored: string, sent: string) => {
   try { const { text, leftover, missing } = restoreSecrets(stored, sent); return leftover.size && missing ? 'refused' : text; } catch (error) {
@@ -41,6 +42,16 @@ const CASES: Array<[name: string, stored: string, sent: string, want: string]> =
   ['two labels rewritten above the same note', `Prod: ${A}\nRotate monthly.\n## Next\nStaging: ${B}\nRotate monthly.\nEnd`, `Stage: ${T}\nRotate monthly.\n## Next\nProduction: ${T}\nRotate monthly.\nEnd`, 'refused'],
   ['headed sections in another order above a last line', `## Prod\ntoken: ${A}\n\n## Test\ntoken: ${B}\n\n## Dev\ntoken: ${C}\n\nEnd`, `## Dev\ntoken: ${T}\n\n## Test\ntoken: ${T}\n\n## Prod\ntoken: ${T}\n\nEnd`, 'refused'],
   ['a headed section deleted', `## Prod\ntoken: ${A}\n\n## Test\ntoken: ${B}\n\n## Dev\ntoken: ${C}`, `## Prod\ntoken: ${T}\n\n## Dev\ntoken: ${T}`, `## Prod\ntoken: ${A}\n\n## Dev\ntoken: ${C}`],
+  ['comments below the same label that changed places', `API_KEY=${A}\n# prod\nENV=prod\n\nAPI_KEY=${B}\n# test\nENV=test`, `API_KEY=${T}\n# test\nENV=test\n\nAPI_KEY=${T}\n# prod\nENV=prod`, `API_KEY=${B}\n# test\nENV=test\n\nAPI_KEY=${A}\n# prod\nENV=prod`],
+  ['headings that changed places above lines that stay', `## Prod\nowner: alice-example\n${A}\n\n## Test\nowner: charlie-example\n${B}`, `## Test\nowner: alice-example\n${T}\n\n## Prod\nowner: charlie-example\n${T}`, 'refused'],
+  ['headings rewritten above lines that stay', `## Prod\nowner: alice-example\n${A}\n\n## Test\nowner: charlie-example\n${B}`, `## Tests\nowner: alice-example\n${T}\n\n## Production\nowner: charlie-example\n${T}`, 'refused'],
+  ['words below the secrets that changed places under headings that stay', `# Keys\n${A}\nProd key\n\n## Next\n${B}\nTest key`, `# Keys\n${T}\nTest key\n\n## Next\n${T}\nProd key`, 'refused'],
+  ['headings that changed places above numbered secrets', `## Prod\n1. ${A}\n\n## Test\n2. ${B}`, `## Test\n1. ${T}\n\n## Prod\n2. ${T}`, 'refused'],
+  ['two secrets on one line and nothing changed', `Keys: ${A}, ${B}`, `Keys: ${T}, ${T}`, `Keys: ${A}, ${B}`],
+  ['two kinds of secret on each row and nothing changed', `| Prod | ${A} | ${X} |\n| Test | ${B} | ${Y} |`, `| Prod | ${T} | <REDACTED:anthropic> |\n| Test | ${T} | <REDACTED:anthropic> |`, `| Prod | ${A} | ${X} |\n| Test | ${B} | ${Y} |`],
+  ['the note above the secret of every headed section rewritten', `## Prod\nin the hall\n${A}\nnew in May\n\n## Test\nin the attic\n${B}\nnew in June`, `## Prod\non the wall\n${T}\nnew in May\n\n## Test\non the roof\n${T}\nnew in June`, `## Prod\non the wall\n${A}\nnew in May\n\n## Test\non the roof\n${B}\nnew in June`],
+  ['headed sections with two kinds of secret that change places', `## Prod\n- github: ${A}\n- anthropic: ${X}\n\n## Test\n- github: ${B}\n- anthropic: ${Y}`, `## Test\n- github: ${T}\n- anthropic: <REDACTED:anthropic>\n\n## Prod\n- github: ${T}\n- anthropic: <REDACTED:anthropic>`, `## Test\n- github: ${B}\n- anthropic: ${Y}\n\n## Prod\n- github: ${A}\n- anthropic: ${X}`],
+  ['list items rewritten above lines that stay', `- Prod\n  - alice-example\n  - ${A}\n- Test\n  - charlie-example\n  - ${B}`, `- Tests\n  - alice-example\n  - ${T}\n- Production\n  - charlie-example\n  - ${T}`, 'refused'],
   ['one heading over the same label rewritten', `## Prod\ntoken: ${A}\n\n## Staging\ntoken: ${B}`, `## Prod\ntoken: ${T}\n\n## Stage\ntoken: ${T}`, `## Prod\ntoken: ${A}\n\n## Stage\ntoken: ${B}`],
   ['labels after their secrets rewritten while the notes change places', `Intro\n\n${A} is prod\nnote a\n\n${B} is staging\nnote b\n\n${C} is dev`, `Intro\n\n${T} is stage\nnote b\n\n${T} is production\nnote a\n\n${T} is development`, 'refused'],
   ['the text above two labelled secrets rewritten', `old\nProd: ${A}\nolder\nTest: ${B}`, `new\nProd: ${T}\nnewer\nTest: ${T}`, `new\nProd: ${A}\nnewer\nTest: ${B}`],
@@ -51,5 +62,9 @@ const CASES: Array<[name: string, stored: string, sent: string, want: string]> =
 ];
 
 describe('restoreSecrets', () => {
+  test('a thousand secrets on one line come back at once', () => {
+    const line = Array.from({ length: 1000 }, (_, i) => key(100 + i)).join(' ');
+    expect(outcome(line, line.replace(/ghp_\w{36}/g, T)) === line).toBe(true);
+  });
   test.each(CASES)('%s', (_name, stored, sent, want) => { expect(outcome(stored, sent)).toBe(want); });
 });
