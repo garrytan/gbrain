@@ -669,7 +669,7 @@ async function assembleCard(
       `SELECT DISTINCT entity_slug FROM facts WHERE source_id = $1 AND entity_slug = ANY($2::text[]) AND expired_at IS NULL${worldOnly ? ` AND visibility = 'world'` : ''}`,
       [sourceId, factSlugs])
     .then(rs => factSlugs.filter(slug => rs.some(r => r.entity_slug === slug)))
-    .catch(() => factSlugs);
+    .catch(orElse(factSlugs));
   const inboundPrivacy = (strictWorldOnly
     ? ` AND ${remoteReadFloorSql('f')} AND ${privateLinkOriginFilterFragment('l')}`
     : excludePrivate
