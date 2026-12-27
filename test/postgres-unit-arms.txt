@@ -1478,7 +1478,6 @@ test/timeline-placement-drift.test.ts
 test/timeline-save-matches-get-timeline.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
-test/transcripts-other-agents-words-12768-12725.test.ts
 test/transcripts-archive-catch-up-12354.test.ts
 test/transcripts-archive-grok-growth-12639.test.ts
 test/transcripts-archive-left-out-report.test.ts
@@ -1489,6 +1488,7 @@ test/transcripts-gemini-compression-13408.test.ts
 test/transcripts-gemini-legacy-resume-12640.test.ts
 test/transcripts-keep-emails-and-names.test.ts
 test/transcripts-openclaw-long-messages-13413.test.ts
+test/transcripts-other-agents-words-12768-12725.test.ts
 test/transcripts-reimport-keeps-additions.test.ts
 test/transcripts-resumed-session-pages-12714.test.ts
 test/transcripts-saved-turns-13414.test.ts

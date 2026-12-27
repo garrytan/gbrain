@@ -977,7 +977,7 @@ export interface TimedTurn {
   text: string;
   /** ISO 8601 from the line's `timestamp` field; '' when the line lacks one. */
   timestamp: string;
-  /** #12768: a user-role message an agent-team teammate sent. */
+  /** #12768: an agent-team teammate sent it, on a user line; its role is the hooks' (`assistant`). */
   fromAgent?: true;
 }
 
@@ -1085,7 +1085,7 @@ export function parseClaudeSessionFile(
         userEntrypoints.add(e.entrypoint);
       }
       if (parsedTurn.genuineUser || (parsedTurn.turn.role === 'user' && !parsedTurn.fromAgent && parsedTurn.turn.text.includes('<command-name>'))) typedTurns++; // a slash command is typed too
-      turns.push(keepParsedTurn(library, { role: parsedTurn.turn.role, text: parsedTurn.turn.text, timestamp, ...(parsedTurn.fromAgent ? { fromAgent: true as const } : {}) }, parsedTurn));
+      turns.push(keepParsedTurn(library, { role: parsedTurn.fromAgent ? 'assistant' : parsedTurn.turn.role, text: parsedTurn.turn.text, timestamp, ...(parsedTurn.fromAgent ? { fromAgent: true as const } : {}) }, parsedTurn));
     }
   }
   return {

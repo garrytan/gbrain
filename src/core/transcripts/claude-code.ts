@@ -226,7 +226,7 @@ export const claudeCodeAdapter: TranscriptAdapter = {
           ...(r.interactive ? { [r.drivenByAgent ? 'savedOwnerBasis' : 'ownerBasis']: 'session_user' as const } : {}),
         },
         messages: r.turns.map((t) => carryWithheld(t, {
-          role: t.role,
+          role: t.fromAgent ? 'user' : t.role,
           timestamp: utcTimestamp(t.timestamp),
           text: t.text,
           ...(t.fromAgent ? { speaker: OTHER_AGENT_SPEAKER, fromAgent: true as const } : {}),
