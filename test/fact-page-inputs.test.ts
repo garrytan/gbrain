@@ -330,13 +330,16 @@ describe('facts and the pages they were derived from', () => {
         await claimWorktree(engine, home, checkout);
         await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
         const call = async (op: string, params: Record<string, unknown>) => {
-          const out = await dispatchToolCall(engine, op, params, { remote: false, sourceId: home }), text = out.content.map(c => c.text).join('\n');
+          const args = { request_id: randomUUID(), ...params }, ask = () => dispatchToolCall(engine, op, args, { remote: false, sourceId: home });
+          let out = await ask();
+          for (let tries = 0; tries < 60 && out.isError && out.content.some(c => c.text.includes('"error": "write_pending"')); tries++) { await Bun.sleep(500); out = await ask(); }
+          const text = out.content.map(c => c.text).join('\n');
           expect({ kind: engine.kind, label, op, error: out.isError ? text : null }).toEqual({ kind: engine.kind, label, op, error: null });
           return JSON.parse(text) as Record<string, unknown>;
         };
         const save = async (content: string) => {
           const now = await engine.readPageSnapshot(HOLDER, { sourceId: home, includeDeleted: true });
-          await call('put_page', { slug: HOLDER, content, request_id: randomUUID(), ...(now ? { expected_revision: now.revision } : {}) });
+          await call('put_page', { slug: HOLDER, content, ...(now ? { expected_revision: now.revision } : {}) });
         };
         const recall = await grantedToken(engine, [home]);
         const seen = async () => { const [remote, owner] = [await recall(home, HOLDER), await ownerRecall(engine, home, HOLDER)];
@@ -351,7 +354,7 @@ describe('facts and the pages they were derived from', () => {
           const id = Number(facts[0]!.id);
           if (how === 'purge_fact') {
             const preview = await call('purge_fact', { id, dry_run: true });
-            await call('purge_fact', { id, confirm: preview.confirm_token, expected_revision: preview.expected_revision, request_id: randomUUID() });
+            await call('purge_fact', { id, confirm: preview.confirm_token, expected_revision: preview.expected_revision });
           } else await call(how, how === 'forget' ? { id: String(id) } : { id });
           await save(readFileSync(file, 'utf8').replace('First text.', 'Second text.'));
           expect({ ...await seen(), active: await engine.executeRaw('SELECT visibility FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL', [home, claim]),
