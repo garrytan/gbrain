@@ -406,6 +406,7 @@ impl Writer<'_> {
                     truth: was.truth,
                     timeline: was.timeline,
                     open: was.open,
+                    kept: Value::Null,
                 };
                 let n = self.next("row")?;
                 self.put(page, n, &v)?;
@@ -484,6 +485,16 @@ impl Writer<'_> {
         }
         let id = self.next("row")?;
         self.put(page, id, &link)?;
+        self.link_is_there(page, id, &link, &row.source)
+    }
+    /// Notes by what it's found, and what it was made from.
+    pub(crate) fn link_is_there(
+        &mut self,
+        page: u64,
+        id: u64,
+        link: &Link,
+        source: &str,
+    ) -> Result<()> {
         let made = Made {
             kind: Link::KIND,
             owner: page,
@@ -494,13 +505,13 @@ impl Writer<'_> {
         } else if !link.stated_on.is_empty() {
             // That page may come later. Then this goes with it.
             let page = Origin {
-                source: row.source.clone(),
+                source: source.into(),
                 slug: link.stated_on.clone(),
                 stays: false,
             };
             self.made_from(made, [&page])?;
         }
-        let at = self.link_note(page, id, &link, &row.source);
+        let at = self.link_note(page, id, link, source);
         self.note(&at, 0)
     }
     /// By which it's found from where it points at.

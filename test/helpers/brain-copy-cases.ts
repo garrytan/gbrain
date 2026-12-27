@@ -1,0 +1,120 @@
+import { beforeAll, expect, test } from 'bun:test';
+import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../../src/core/brain-copy/read-postgres.ts';
+import { COPIED, FATES, KEPT_WITH_PAGE, KEPT_WITH_ROW, LEFT_OUT, NOT_NEEDED, REFUSED } from '../../src/core/brain-copy/tables.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { withEngineScope } from '../../src/core/engine-scope.ts';
+import { fillBrain } from './brain-with-everything.ts';
+
+type Line = Record<string, any>;
+const column = (model: string, dims: number) => `${model}_${dims}`;
+
+export function brainCopyCases(get: () => BrainEngine): void {
+  let ids: Record<string, number>;
+  const atOnce = <T>(run: (tx: BrainEngine) => Promise<T>) => get().transaction(tx => withEngineScope(tx, async () => { await atOneMoment(tx); return run(tx); }), { readOnly: true });
+  const look = (...leaveOut: string[]) => atOnce(tx => survey(tx, column, leaveOut));
+  const read = () => atOnce(async tx => {
+    const seen: Survey = await survey(tx, column, []);
+    const sent: Sent = nothingSent();
+    const lines: Line[] = [];
+    for await (const line of readBrain(tx, seen, 0, sent)) lines.push(JSON.parse(line) as Line);
+    return { seen, sent, lines, counted: await countAgain(tx), page: (slug: string) => lines.find(l => l.page && (l.page.id === ids[slug]))!.page as Line };
+  });
+  beforeAll(async () => { ids = await fillBrain(get()); }, 120_000);
+
+  test('every table is in exactly one list', async () => {
+    const tables = (await get().executeRaw<{ t: string }>("SELECT c.relname AS t FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition")).map(r => r.t);
+    const listed = [...COPIED, ...Object.keys(KEPT_WITH_PAGE), ...KEPT_WITH_ROW, ...Object.values(LEFT_OUT).flatMap(l => l.tables), ...Object.keys(REFUSED), ...NOT_NEEDED];
+    expect(tables.filter(t => !FATES.has(t))).toEqual([]);
+    expect(listed.filter((t, i) => listed.indexOf(t) !== i)).toEqual([]);
+  });
+
+  test('no row is lost: each is copied, or kept as it is', async () => {
+    const { lines, counted, sent, seen } = await read();
+    const found: Record<string, number> = {};
+    const add = (table: string, rows: number) => { found[table] = (found[table] ?? 0) + rows; };
+    for (const line of lines) {
+      const row = line.page?.page ?? line.fact?.fact ?? line.source ?? line.member;
+      for (const [table, rows] of Object.entries((row?.kept.rows ?? {}) as Record<string, string[]>)) add(table, rows.length);
+      if (line.page) for (const [table, of] of [['pages', [0]], ['page_versions', 'versions'], ['links', 'links'], ['timeline_entries', 'entries'], ['takes', 'takes']] as const) add(table, typeof of === 'string' ? line.page[of].length : 1);
+      if (line.fact) add('facts', 1);
+      if (line.source) add('sources', 1);
+      if (line.member) add('access_members', 1);
+    }
+    for (const [table, rows] of seen.rows) if (FATES.get(table) === 'kept' || found[table]) expect({ table, rows: found[table] }).toEqual({ table, rows });
+    expect(lines.flatMap(l => l.page?.chunks ?? []).length).toBe(counted.chunks!);
+    expect(lines.filter(l => l.purged)).toEqual([{ purged: { source: 'default', content_hash: 'aa11' } }]);
+    expect(lines.filter(l => l.withdrawn).map(l => l.withdrawn.fingerprint)).toEqual(['bb22', 'cc33']);
+    expect(lines.at(-1)).toEqual({ end: {} });
+    expect(sent.zero_embeddings).toBe(1);
+    // No number is rounded on the way.
+    expect(lines.find(l => l.page?.id === ids['people/alice-example'])!.page.page.frontmatter).toContain('12345678901234567890');
+    expect(JSON.stringify(lines)).toContain('\\"big\\": 12345678901234567890');
+  });
+
+  test('what only the owner may read is marked, and an open page has no private word in it', async () => {
+    const { page, lines } = await read();
+    for (const slug of ['meetings/secret', 'notes/labelled', 'ledger/notes/plan']) expect({ slug, private: page(slug).private, open: page(slug).open }).toEqual({ slug, private: true, open: false });
+    for (const slug of ['hers/notes/plan', 'alone/notes/plan', 'notes/deleted']) expect(page(slug).open).toBe(false);
+    const alice = page('people/alice-example');
+    expect(alice.open).toBe(true);
+    expect(alice.body.truth).toContain('leave quietly');
+    expect(alice.body.open[0]).toContain('Alice works at Acme');
+    expect(alice.body.open[0]).not.toContain('leave quietly');
+    expect(alice.versions.map((v: Line) => v[1])).toEqual([false, true, false]);
+    expect(alice.versions[2][2].open[0]).not.toContain('leave quietly');
+    // Only the owner gets `kept`; everything else here is for whoever reads the page.
+    const shown = JSON.stringify([alice.links, alice.entries].map(rows => rows.map(([, r]: [number, Line]) => ({ ...r, kept: null }))));
+    expect(shown).not.toContain('quietly');
+    expect(shown).not.toContain('lighthouse');
+    expect(alice.page.kept.rows.timeline_entries[0]).toContain('lighthouse');
+    expect(alice.page.other_names).toEqual([{ slug: 'ally', moved: false }, { slug: 'people/ally', moved: false }, { slug: 'people/a', moved: true }, { slug: 'people/b', moved: true }]);
+    const facts = lines.filter(l => l.fact).map(l => l.fact);
+    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Somebody sails', 'world']]);
+    expect(facts[0].fact.superseded_by).toBe(facts[4].id);
+    expect(facts[0].id).toBeGreaterThan(Math.max(...Object.values(ids)));
+    expect([facts[0].fact.valid_from, facts[0].fact.valid_until]).toEqual(['2026-01-01', '2026-05-01T10:30:00.000Z']);
+    const source = (id: string) => { const { kept: _, ...rest } = lines.find(l => l.source?.id === id)!.source as Line; return rest; };
+    expect(['hers', 'ledger', 'alone', 'work', 'old'].map(source)).toEqual([{ id: 'hers', private_to: 'alice' }, { id: 'ledger', private_to: 'owner' }, { id: 'alone', owner_only: true }, { id: 'work', owners: ['bob'] }, { id: 'old', archived: true }]);
+  });
+
+  test('a page stored in pieces comes back whole, and only with its newest pieces', async () => {
+    const long = (await read()).page('notes/long');
+    expect(long.body).toEqual({ truth: '# Long\n\nThe first half.\nThe second half, with an ü.\n', timeline: '- 2026-02-01 | It was long.\n' });
+    expect(long.chunks.map((c: Line) => c.text)).toEqual(['The first half.']);
+    expect(long.versions[0][2].truth).toBe(long.body.truth);
+  });
+
+  test('refuses what the copy can\'t hold, by name, until its owner leaves it out', async () => {
+    await get().executeRaw("INSERT INTO tasks (owner_id, task_id, title) VALUES ('alice', 't1', 'Call Bob')");
+    await get().executeRaw("INSERT INTO take_purges (source_id, claim_hash) VALUES ('default', 'dd44')");
+    const [was] = await get().executeRaw<{ model: string }>('SELECT model FROM content_chunks LIMIT 1');
+    await get().executeRaw("UPDATE content_chunks SET model = 'other:model-9' WHERE id = (SELECT min(id) FROM content_chunks)");
+    try {
+      await expect(look()).rejects.toThrow(/tasks \(1 rows\)/);
+      await expect(look('tasks', 'other-embeddings')).rejects.toThrow(/purged-takes \(1 rows\)/);
+      await expect(look('tasks', 'purged-takes')).rejects.toThrow(/other-embeddings \(1 rows\)/);
+      await expect(look('everything')).rejects.toThrow(/no kind everything/);
+      expect((await look('tasks', 'purged-takes', 'other-embeddings')).leftOut.map(l => l.kind).sort()).toEqual(['other-embeddings', 'purged-takes', 'tasks']);
+    } finally {
+      await get().executeRaw('DELETE FROM tasks');
+      await get().executeRaw('DELETE FROM take_purges');
+      await get().executeRaw('UPDATE content_chunks SET model = $1', [was!.model]);
+    }
+  });
+
+  test('never copies a brain with pages that only some people may read, or with a table it doesn\'t know', async () => {
+    const all = Object.keys(LEFT_OUT);
+    await get().executeRaw("UPDATE pages SET frontmatter = '{\"readable_by\": [\"member:bob\"]}' WHERE id = $1", [ids['companies/acme-example']]);
+    await expect(look(...all)).rejects.toThrow(/1 pages that name who may read them/);
+    await get().executeRaw("UPDATE pages SET frontmatter = '{}' WHERE id = $1", [ids['companies/acme-example']]);
+    await get().executeRaw('CREATE TABLE something_new (id int)');
+    await get().executeRaw('INSERT INTO something_new VALUES (1)');
+    await expect(look(...all)).rejects.toThrow(/something_new \(1 rows\): this version doesn't know/);
+    await get().executeRaw('DROP TABLE something_new');
+    await look();
+  });
+
+  test('can\'t write to the brain it reads', async () => {
+    await expect(atOnce(tx => tx.executeRaw("UPDATE pages SET title = 'x'"))).rejects.toThrow(/read-only/);
+  });
+}

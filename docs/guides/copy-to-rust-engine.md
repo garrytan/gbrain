@@ -1,0 +1,56 @@
+# Copy a Postgres brain into the new Rust engine
+
+> **This copy can only be searched.** Its pages can't be opened by name or changed. It is not a moved brain: keep the Postgres brain, and keep
+> saving there.
+
+`gbrain engine copy` reads a whole Postgres brain, writes it into a new folder of the [opt-in Rust engine](../reference/engines-internals.md#the-rust-next-engine-a-preview),
+and then compares both sides, row by row. It is for trying the new engine's search on what you really have. Postgres stays your engine, and the
+command changes nothing in it: it reads in one read-only transaction.
+
+## Do it
+
+1. Build the program from a checkout of this repository, of the same release as your `gbrain`:
+
+   ```bash
+   cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo.toml -p gbrain-query --bin gbrain-engine
+   export GBRAIN_RUST_NEXT_BIN="$PWD/rust-next/stage1-integrated/target/release/gbrain-engine"
+   ```
+
+2. Copy, where `~/.gbrain/config.json` names the Postgres brain. The folder is new, and only you can open it. It holds your whole brain, private pages included, so
+   treat it like the brain itself.
+
+   ```bash
+   gbrain engine copy --to ~/brain-copy
+   ```
+
+3. Read the end. `Everything is there.` and exit code 0 mean that every row is the same on both sides. Exit code 1 means that something
+   differs or that the command failed. The rows that differ are named, private marks first.
+
+To search the copy, give it a home of its own (`GBRAIN_HOME=/somewhere/else`) with a `config.json` as in
+[the preview's reference](../reference/engines-internals.md#the-rust-next-engine-a-preview), and `database_path` set to the folder. Leave the config of your real brain alone.
+
+## What it can't bring over
+
+Nothing is dropped without a word. The copy holds pages with all their versions, links, timelines, takes, facts, sources, members, names and embeddings. What the engine has no field for
+stays beside its page, fact or source as the row it was, for the brain's owner only.
+
+- **Kinds the engine can't hold yet**, such as tasks, attached files, sign-ins or shared skills. If your brain has any, the command stops before it writes, and names each kind
+  with its number of rows. To copy the rest, name them: `--leave-out tasks,connections`.
+- **Pages, folders or members limited to certain readers.** Such a brain is always refused, because the copy would show those pages to more people.
+- **Logs, jobs, caches and settings.** Only Postgres needs them. The end lists them by name.
+
+Three things are different in the copy, and the end counts them where there are any:
+
+- Embeddings are stored in half precision, as the engine always does. The comparison allows for that rounding and nothing more.
+- Everybody who may read a page also reads the takes on it that somebody else holds.
+- A timeline entry or take from a private page, on a page others may read, is kept beside that page for the owner and isn't found by a search.
+
+## If it stops, or the brain changes
+
+Run the same command again. It goes on after the last saved row and compares everything at the end. If somebody saved to the Postgres brain in between, it says so and
+wants an empty folder.
+
+`gbrain engine compare --to ~/brain-copy` does the comparison again later. A Postgres brain that has changed since the copy shows as different: there is no
+sync between the two. `--json` answers in JSON, for both commands.
+
+To undo it, delete the folder. Nothing else was changed.

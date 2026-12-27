@@ -287,8 +287,12 @@ impl Snapshot<'_> {
         })
     }
     pub fn read_chunks(&self, caller: &Caller, id: u64) -> Result<Vec<Chunk>> {
-        self.of_page(caller, id, || {
-            Ok(self.reader.children(id)?.into_iter().map(|c| c.1).collect())
+        self.looking(caller, |look| {
+            if !look.page(id)? {
+                return Ok(Vec::new());
+            }
+            let all = self.reader.children::<Chunk>(id)?.into_iter();
+            all.map(|(_, c)| look.give(c)).collect()
         })
     }
     /// The texts a page had before. One that was private then is for whoever owns the page, also if that is open today.
@@ -305,7 +309,9 @@ impl Snapshot<'_> {
                     (v.truth, v.timeline) = open;
                 }
             }
-            Ok(all)
+            (all.into_iter())
+                .map(|(n, v)| Ok((n, look.give(v)?)))
+                .collect()
         })
     }
     /// The save that last changed the text of a page, or that last changed a fact, if this caller may read it.

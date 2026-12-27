@@ -15,6 +15,7 @@ pub mod engine;
 mod facts;
 pub mod files;
 pub mod follow;
+pub mod load;
 mod log;
 mod names;
 mod private_texts;
