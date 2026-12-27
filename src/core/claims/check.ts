@@ -14,7 +14,9 @@
  * when every number is, conflicts when any number is contradicted, otherwise not_found. Every number is checked, a year
  * included, so a skipped number can never let a contradicted one read as supported. A percent
  * never matches a plain number, digits inside a word (Q3) are not numbers, and a comma between digits ($2,100,000) is
- * a thousands separator, not a clause break.
+ * a thousands separator, not a clause break. A minus (- or \u2212) right before a number or its currency symbol is its sign
+ * (-8%, -$2.1M, $-2.1M); a hyphen after a digit, a letter or a number's own unit (10-12, B-8, 10%-12%, 10 €-12 €)
+ * or followed by a space (a list bullet) is not.
  */
 
 export interface AllowedLine { slug: string; source_id: string; line: number; date: string; text: string }
@@ -28,7 +30,7 @@ export interface ClaimCheck {
 interface Num { value: number; unit: string }
 
 const ISO_DATE = /\b\d{4}-\d{2}-\d{2}\b/g;
-const NUMBER = /([$€£])?\s?(?<![A-Za-z0-9_])(\d[\d,]*(?:\.\d+)?)\s?(%|percent\b|k\b|m\b|bn\b|b\b|thousand\b|million\b|billion\b)?/gi;
+const NUMBER = /(?:(?<![A-Za-z0-9_%$€£])([-\u2212])(?=[$€£]?\d))?([$€£])?\s?(?:(?<=(?<!\d)[$€£])([-\u2212])(?!\d(?:[\d,.]*\d)?\s?(?:k|m|bn|b|thousand|million|billion)?\s?[$€£]))?(?<![A-Za-z0-9_])(\d[\d,]*(?:\.\d+)?)\s?(%|percent\b|k\b|m\b|bn\b|b\b|thousand\b|million\b|billion\b)?/gi;
 const SCALE: Record<string, number> = { k: 1e3, thousand: 1e3, m: 1e6, million: 1e6, b: 1e9, bn: 1e9, billion: 1e9 };
 const DATED_LINE = /^\s*(?:[-*]\s+)?(\d{4}-\d{2}-\d{2})\s*[:\u2013\u2014-]\s*(.+)$/;
 const STOPWORDS = new Set(('the and for with that this from have has had our are was were will been about into than then they them their '
@@ -38,10 +40,10 @@ const MAX_CONFLICTS = 3;
 function numbers(text: string): Num[] {
   const out: Num[] = [];
   for (const m of text.replace(ISO_DATE, ' ').matchAll(NUMBER)) {
-    const raw = Number(m[2]!.replace(/,/g, ''));
+    const raw = (m[1] || m[3] ? -1 : 1) * Number(m[4]!.replace(/,/g, ''));
     if (!Number.isFinite(raw)) continue;
-    const suffix = m[3]?.toLowerCase();
-    const unit = m[1] ? 'currency' : suffix === '%' || suffix === 'percent' ? 'percent' : '';
+    const suffix = m[5]?.toLowerCase();
+    const unit = m[2] ? 'currency' : suffix === '%' || suffix === 'percent' ? 'percent' : '';
     out.push({ value: raw * (suffix ? SCALE[suffix] ?? 1 : 1), unit });
   }
   return out;

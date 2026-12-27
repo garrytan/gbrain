@@ -23,8 +23,10 @@ import { federatedSearchScope, parseSourceIdParam } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import type { FactRow } from '../engine.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
+import { boundLibraryEvidenceBundle as boundLibraryEvidenceBundleInline } from '../libraries/render.ts';
+import { appliesRemoteReadPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
 import { currentCallerAccess, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
-import { currentReadMode, scopeReadAccess } from '../access/scope-read.ts';
+import { currentReadMode, scopeReadAccess, scopeReadLabelledOnlyRefused } from '../access/scope-read.ts';
 import { callerMember, memberPageSlug, ownMemberFactIds, SCOPE_PAGE_SLUG } from '../access/member-facts.ts';
 import { markedScopeSources, sourceNotAttested, withoutScopeSources } from '../access/attest-sources.ts';
 import { ACTOR_ARGUMENT, ACTOR_HEADER } from '../access/actor-model.ts';
@@ -130,7 +132,7 @@ type ReadPolicy = { excludePrivate: boolean; eligibility: Awaited<ReturnType<typ
 
 /** The caller's own facts written in the last 24 hours on its member page, newest first; none outside a member caller. */
 async function ownRecentFacts(ctx: OperationContext, sources: string[], read: ReadPolicy): Promise<FactRow[]> {
-  const member = ctx.remote === false ? null : callerMember();
+  const member = !appliesRemoteReadPolicy(ctx.remote) ? null : callerMember();
   if (!member) return [];
   const since = new Date(Date.now() - OWN_RECENT_WINDOW_HOURS * 3_600_000);
   const lists = await Promise.all(sources.map(src => ctx.engine.listFactsSince(src, since, {
@@ -153,13 +155,13 @@ async function recallSources(ctx: OperationContext, p: Record<string, unknown>):
 }
 
 async function recallFacts(ctx: OperationContext, query: string, maxChars: number, sources: string[], asScope: boolean): Promise<{ facts: RecallFact[]; truncated: boolean; text: string }> {
-  const remote = ctx.remote !== false;
+  const remote = appliesRemoteReadPolicy(ctx.remote);
   const read: ReadPolicy = { excludePrivate: asScope && remote ? true : await resolveExcludePrivatePages(ctx.engine, ctx.remote), eligibility: await resolveReadEligibility(ctx, {}) };
   const own = asScope || !sources.length ? [] : await ownRecentFacts(ctx, sources, read);
   const { rankFactsByQuestion } = await import('../facts/question-recall.ts');
   const ranked = query && sources.length ? (await rankFactsByQuestion(ctx, {
     question: query, params: { question: query }, factSources: sources, limit: MEMORY_RECALL_ARM_LIMIT, entity: null, sessionId: null, since: null, grep: null,
-    scope: { sourceIds: sources, worldOnly: remote, excludePrivate: read.excludePrivate, minTrust: read.eligibility.floor, suppressFlagged: read.eligibility.suppressFlagged },
+    scope: { sourceIds: sources, worldOnly: worldOnlyFacts(ctx.remote), excludePrivate: read.excludePrivate, minTrust: read.eligibility.floor, suppressFlagged: read.eligibility.suppressFlagged },
   })).rows : [];
   const seen = new Set<number>();
   const rows = [...own.map(r => ({ ...r, arm: 'own' as const })), ...ranked.map(r => ({ ...r, arm: 'ranked' as const }))].filter(r => !seen.has(r.id) && !!seen.add(r.id));
@@ -195,8 +197,11 @@ const memory_recall: Operation = {
     const { sources, named } = await recallSources(ctx, p);
     const mode = currentReadMode();
     const cut = queryTruncated === undefined ? {} : { query_truncated: queryTruncated };
-    if (!named || ctx.remote === false || mode) return { ...await recallFacts(ctx, query, maxChars, sources, named && mode !== 'person'), ...cut };
-    return { ...await withCallerAccess(await scopeReadAccess(ctx.engine), () => recallFacts(ctx, query, maxChars, sources, true)), ...cut };
+    if (!named || !appliesRemoteReadPolicy(ctx.remote) || mode) return { ...await recallFacts(ctx, query, maxChars, sources, named && mode !== 'person'), ...cut };
+    if (currentCallerAccess().labelledOnly) throw scopeReadLabelledOnlyRefused('memory_recall');
+    const scopeAccess = await scopeReadAccess(ctx.engine);
+    const access = currentCallerAccess().applyRemoteReadPolicy ? { ...scopeAccess, applyRemoteReadPolicy: true } : scopeAccess;
+    return { ...await withCallerAccess(access, () => recallFacts(ctx, query, maxChars, sources, true)), ...cut };
   },
 };
 
@@ -478,6 +483,7 @@ const memory_propose: Operation = {
   },
 };
 
+const SOURCE_CLOSED_TEXT = 'Closed after a restore until the owner decides. This does not mean that there are no notes.';
 /**
  * A successful memory_recall or memory_write result as QM reads it: the model's text alone in `content` (notices stay
  * in `_meta.gbrain_notices`, so memory_recall's text stays within max_chars) and the result in `structuredContent`.
@@ -500,7 +506,9 @@ export function qmMemoryToolResult<T extends { content: Array<{ type: 'text'; te
   if (Array.isArray(result)) return { ...out, structuredContent: { results: result } };
   if (!TEXT_RESULT_OPS.has(name)) return { ...out, structuredContent: result as Record<string, unknown> };
   const { text, ...structured } = result as Record<string, unknown>;
-  return { ...out, content: [{ type: 'text', text: typeof text === 'string' ? text : '' }], structuredContent: structured };
+  // A model that reads only this text must not take a closed source for an empty one.
+  const closed = !text && ((out as { _meta?: { gbrain_notices?: Array<{ code?: string }> } })._meta?.gbrain_notices ?? []).some(n => n.code === 'source_closed');
+  return { ...out, content: [{ type: 'text', text: closed ? SOURCE_CLOSED_TEXT : typeof text === 'string' ? text : '' }], structuredContent: structured };
 }
 
 /** The empty memory_recall an unlinked attested person gets (dispatch's actorRefusal seam): a success QM reads by its code. */
@@ -517,12 +525,15 @@ export const qmMemoryOperations: Operation[] = [memory_recall, memory_write, mem
  * `entity_unspecified` keep only the facts and entities still delivered.
  */
 export function boundRecallChars<T extends { facts: Array<{ id?: unknown; fact: string }>; total: number; results?: Array<{ chunk?: unknown }>;
+  library_evidence?: import('../libraries/types.ts').LibraryEvidenceBundle;
   facts_groups?: Array<{ source_id: string; entity_slug: string | null; fact_ids: string[] }>;
   entity_unspecified?: { candidates: Array<{ source_id: string; entity_slug: string }> } }>(out: T, maxChars: number): T & { truncated: boolean } {
   const lines = [...out.facts.map(f => f.fact), ...(out.results ?? []).map(r => String(r.chunk ?? ''))];
-  const { kept } = boundFactLines(lines, maxChars);
+  const { kept, text: keptText } = boundFactLines(lines, maxChars);
   const facts = out.facts.slice(0, kept);
-  const bounded = { ...out, facts, total: facts.length, ...(out.results ? { results: out.results.slice(0, Math.max(0, kept - out.facts.length)) } : {}), truncated: kept < lines.length };
+  const keptResults = out.results ? out.results.slice(0, Math.max(0, kept - out.facts.length)) : undefined;
+  const libTrim = out.library_evidence ? boundLibraryEvidenceBundleInline(out.library_evidence, Math.max(0, maxChars - keptText.length)) : null;
+  const bounded = { ...out, facts, total: facts.length, ...(keptResults ? { results: keptResults } : {}), ...(libTrim ? { library_evidence: libTrim.bundle } : {}), truncated: kept < lines.length || Boolean(libTrim?.truncated) };
   if (facts.length === out.facts.length || !out.facts_groups) return bounded;
   const ids = new Set(facts.map(f => String(f.id)));
   const facts_groups = out.facts_groups.map(g => ({ ...g, fact_ids: g.fact_ids.filter(id => ids.has(id)) })).filter(g => g.fact_ids.length);

@@ -26,7 +26,7 @@
  * 3. Real seams: real Git sparse checkouts + bare remotes, `runCli`, `gitConvergenceCheck`,
  *    `readCheckoutState`, `dispatchToolCall`, `makeContext`, `runImport`, PGLite and real Postgres.
  */
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -197,8 +197,21 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
     rmSync(workDir, { recursive: true, force: true });
   }, 120_000);
 
+  let heldHome: { prior: string | undefined } | undefined;
+  // Hold GBRAIN_HOME at this brain's home for the whole test: a write sits in the brain's shared queue, and whichever
+  // process polls first prepares it, with the host id from this process's current GBRAIN_HOME, so this process must
+  // never prepare it under another home.
+  const holdHome = (home: string) => { heldHome = { prior: process.env.GBRAIN_HOME }; process.env.GBRAIN_HOME = home; };
+  afterEach(async () => {
+    if (!heldHome) return;
+    await disposePersistenceConsumer(engine);
+    if (heldHome.prior === undefined) delete process.env.GBRAIN_HOME; else process.env.GBRAIN_HOME = heldHome.prior;
+    heldHome = undefined;
+  });
+
   test('fresh-install proof: non-canonical sparse checkout preflight, unsourced edit/append/upload redirect, remote=true zero oracle, and trust preservation', async () => {
     const { canonical, secondary, home } = makeTwoCloneFixture(workDir, 'fresh');
+    holdHome(home);
     await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('vault', 'vault', $1, '{"federated": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false`, [canonical]);
 
     // Seed one page in vault (operator_curated) and one scratch page in default (#3070 flip).
@@ -373,6 +386,7 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
 
   test('v0.60.851.0-shape upgrade proof: existing operator_curated page & legacy sparse clone upgrade without silent rewrites and enforce all guards', async () => {
     const { canonical, secondary, home } = makeTwoCloneFixture(workDir, 'upgrade');
+    holdHome(home);
     const opsSlug = 'ops-status-example';
     await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('ops-vault', 'ops-vault', $1, '{"federated": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false`, [canonical]);
     await importFromContent(engine, opsSlug, md('Ops Status Example', 'Current milestone: phase-1.'), { sourceId: 'ops-vault', noEmbed: true });
@@ -514,6 +528,7 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
 
   test('B3 regression: localWriterAllowedSourceIds fails closed (empty Set) on revoked/tampered local CLI writer', async () => {
     const { canonical: vaultCanon, secondary: vaultSparse, home: regHome } = makeTwoCloneFixture(workDir, 'b3');
+    holdHome(regHome);
     await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ('vault-b3', 'vault-b3', $1, '{\"federated\": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false", [vaultCanon]);
     await withEnv({ GBRAIN_HOME: regHome }, async () => {
       const reg = await registerLocalWriter(engine, 'cli', {
@@ -630,6 +645,7 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
 
   test('B5 regression: pageWriteCaller, duplicateOriginImportRefusal, and enforced-member mode enforce localWriterAllowedSourceIds and GBRAIN_ENFORCED_MEMBER', async () => {
     const { canonical: vaultCanon, secondary: vaultSparse, home: regHome } = makeTwoCloneFixture(workDir, 'b5');
+    holdHome(regHome);
     await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ('vault-b5', 'vault-b5', $1, '{\"federated\": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false", [vaultCanon]);
     const prevCwd = process.cwd();
     await withEnv({ GBRAIN_HOME: regHome }, async () => {
@@ -671,5 +687,49 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
         process.chdir(prevCwd);
       }
     });
+  });
+
+  test('monorepo subdir canonical brain: sibling sparse workspace publishes non-brain paths with explicit --path while brain paths and ambient cwd stay blocked', async () => {
+    const monoRemote = join(workDir, `mono-${backend}-remote.git`);
+    const monoCanon = join(workDir, `mono-${backend}-canon`);
+    const monoBrain = join(monoCanon, 'brain');
+    const monoSibling = join(workDir, `mono-${backend}-sibling`);
+    const monoHome = join(workDir, `mono-${backend}-home`);
+    holdHome(monoHome);
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', monoRemote]);
+    execFileSync('git', ['clone', '-q', monoRemote, monoCanon], { stdio: 'ignore' });
+    git(monoCanon, 'checkout', '-q', '-b', 'main');
+    mkdirSync(join(monoBrain, 'people'), { recursive: true });
+    mkdirSync(join(monoCanon, 'scripts'), { recursive: true });
+    writeFileSync(join(monoBrain, 'people', 'alice-example.md'), md('Alice Example', 'Canonical.'));
+    writeFileSync(join(monoCanon, 'scripts', 'check.ts'), 'export const ok = 1;\n');
+    git(monoCanon, 'add', '.');
+    git(monoCanon, 'commit', '-qm', 'seed monorepo');
+    git(monoCanon, 'push', '-q', '-u', 'origin', 'main');
+
+    execFileSync('git', ['clone', '-q', '--sparse', monoRemote, monoSibling], { stdio: 'ignore' });
+    git(monoSibling, 'sparse-checkout', 'set', '--cone', 'scripts');
+
+    withEnv({ GBRAIN_HOME: monoHome }, () => {
+      recordManagedRoots('00000000-0000-4000-8000-000000007049', [{ local_path: monoBrain, source_id: 'mono-brain' }]);
+    });
+
+    writeFileSync(join(monoSibling, 'scripts', 'check.ts'), 'export const ok = 2;\n');
+    // Ambient cwd without --path stays refused.
+    const ambient = await runCli(['git', 'commit-push', '--json', '-m', 'ambient', '--', 'scripts/check.ts'], { cwd: monoSibling, home: monoHome, env: GIT_ID });
+    expect(ambient.exitCode).toBe(1);
+    expect(JSON.parse(ambient.stdout).code).toBe('checkout_not_a_source');
+
+    // Explicit --path for non-brain path succeeds.
+    const explicit = await runCli(['git', 'commit-push', '--json', '--path', monoSibling, '-m', 'update check', '--', 'scripts/check.ts'], { cwd: workDir, home: monoHome, env: GIT_ID });
+    expect(explicit.exitCode, explicit.stdout + explicit.stderr).toBe(0);
+    expect(JSON.parse(explicit.stdout)).toMatchObject({ outcome: 'pushed', paths: ['scripts/check.ts'] });
+
+    // Explicit --path targeting brain subtree stays refused checkout_not_a_source.
+    mkdirSync(join(monoSibling, 'brain', 'people'), { recursive: true });
+    writeFileSync(join(monoSibling, 'brain', 'people', 'alice-example.md'), md('Alice Example', 'Blocked.'));
+    const blockedBrain = await runCli(['git', 'commit-push', '--json', '--path', monoSibling, '-m', 'brain write', '--', 'brain/people/alice-example.md'], { cwd: workDir, home: monoHome, env: GIT_ID });
+    expect(blockedBrain.exitCode).toBe(1);
+    expect(JSON.parse(blockedBrain.stdout).code).toBe('checkout_not_a_source');
   });
 });

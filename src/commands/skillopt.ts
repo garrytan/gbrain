@@ -170,7 +170,7 @@ export async function runSkillOptCommand(engine: BrainEngine | null, args: strin
         engine,
         skillsDir,
         perSkillMaxCostUsd: parsed.maxCostUsd,
-        maxCostSource: parsed.maxCostSource === 'user' || parsed.brainWideMaxCostUsd !== undefined ? 'user' : 'default',
+        maxCostSource: (parsed.maxCostSource === 'user' && parsed.maxCostUsd > 0) || parsed.brainWideMaxCostUsd !== undefined ? 'user' : 'default',
         brainWideMaxCostUsd: parsed.brainWideMaxCostUsd ?? 10.0,
         optimizerModel,
         targetModel,

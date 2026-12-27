@@ -45,16 +45,17 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
     return;
   }
 
-  const { loadConfig } = await import('../../core/config.ts');
   const { getCliOptions } = await import('../../core/cli-options.ts');
   const { resolveBrainId } = await import('../../core/brain-resolver.ts');
   const { loadMounts } = await import('../../core/brain-registry.ts');
+  const { loadConfig } = await import('../../core/config.ts');
   const { persistenceConfigForBrain } = await import('../../core/persistence/local-client.ts');
   const { inspectLockHolder } = await import('../../core/pglite-lock.ts');
   const brainId = resolveBrainId(getCliOptions().brain, process.cwd());
-  const config = persistenceConfigForBrain(loadConfig(), brainId, brainId === 'host' ? [] : loadMounts());
-  if (config?.engine === 'pglite' && config.database_path && !config.database_url) {
-    const holder = inspectLockHolder(config.database_path);
+  const config = persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts());
+  const { inspectPgliteDatabasePath } = await import('../../core/pglite-path-inspect.ts');
+  if (config?.engine === 'pglite' && typeof config.database_path === 'string' && !config.database_url && inspectPgliteDatabasePath(config.database_path) === null) {
+    const holder = inspectLockHolder(config.database_path.trim());
     if (holder.held) {
       // #6803: the preview counts come from the resident's own projection_status (null: an older resident, or none listening).
       const { persistenceSocketPathForConfig, requestPersistenceProjectionStatus } = await import('../../core/persistence/ipc.ts');

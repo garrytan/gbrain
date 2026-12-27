@@ -51,8 +51,10 @@ afterAll(async () => {
 });
 
 interface Repo { remote: string; root: string; sibling: string }
-function repo(name: string): Repo {
-  const remote = join(dir, `${name}.git`), root = join(dir, name), sibling = join(dir, `${name}-sibling`);
+function repo(name: string, opts: { managedClone?: boolean } = {}): Repo {
+  const clonesBase = join(dir, '.gbrain', 'clones');
+  if (opts.managedClone) mkdirSync(clonesBase, { recursive: true });
+  const remote = join(dir, `${name}.git`), root = opts.managedClone ? join(clonesBase, name) : join(dir, name), sibling = join(dir, `${name}-sibling`);
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
   execFileSync('git', ['clone', '-q', remote, root], { stdio: 'ignore' });
   git(root, 'checkout', '-q', '-b', 'main');
@@ -69,7 +71,7 @@ const commit = (root: string, file: string, content: string) => {
 const siblingPush = (r: Repo, file: string, content: string) => { git(r.sibling, 'pull', '-q', '--no-rebase', 'origin', 'main'); const sha = commit(r.sibling, file, content); git(r.sibling, 'push', '-q', 'origin', 'main'); return sha; };
 const tip = (r: Repo) => git(r.remote, 'rev-parse', 'refs/heads/main');
 const onRemote = (remote: string, sha: string) => { try { git(remote, 'merge-base', '--is-ancestor', sha, 'refs/heads/main'); return true; } catch { return false; } };
-const reconcile = (engine: BrainEngine, opts: Parameters<typeof reconcileSources>[1] = {}) => withEnv({ GBRAIN_JOB_CHILD_CLI: childCli }, () => reconcileSources(engine, opts));
+const reconcile = (engine: BrainEngine, opts: Parameters<typeof reconcileSources>[1] = {}) => withEnv({ GBRAIN_JOB_CHILD_CLI: childCli, GBRAIN_HOME: dir }, () => reconcileSources(engine, opts));
 const livePage = async (engine: BrainEngine, sourceId: string, slug: string) =>
   (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]))[0].n === 1;
 async function statusJson(engine: BrainEngine, sourceId: string): Promise<Record<string, unknown>> {
@@ -82,7 +84,7 @@ async function statusJson(engine: BrainEngine, sourceId: string): Promise<Record
 
 test('an unmanaged source opted out keeps its local commits unpublished and still syncs and fast-forwards; the other source publishes', async () => {
   for (const engine of engines) {
-    const kept = repo(`kept-${engine.kind}`), other = repo(`other-${engine.kind}`);
+    const kept = repo(`kept-${engine.kind}`, { managedClone: true }), other = repo(`other-${engine.kind}`, { managedClone: true });
     const keptId = `kept-${engine.kind}`, otherId = `other-${engine.kind}`;
     await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb),($4,$4,$5,$6::text::jsonb)',
       [keptId, kept.root, JSON.stringify({ remote_url: kept.remote, managed_clone: true }), otherId, other.root, JSON.stringify({ remote_url: other.remote, managed_clone: true })]);
@@ -177,7 +179,7 @@ test('a managed member opted out: refresh and git-reconcile never publish the wo
 test('the global key and set-sync off behave as before, and an opt-out set to true changes no default', async () => {
   const engine = plain;
   {
-    const owned = repo('owned'), foreign = repo('foreign');
+    const owned = repo('owned', { managedClone: true }), foreign = repo('foreign');
     await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb),($4,$4,$5,$6::text::jsonb)',
       ['owned', owned.root, JSON.stringify({ remote_url: owned.remote, managed_clone: true }), 'foreign', foreign.root, JSON.stringify({ remote_url: foreign.remote })]);
     await engine.setConfig(optOut('owned'), 'true');

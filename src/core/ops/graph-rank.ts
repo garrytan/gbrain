@@ -16,6 +16,7 @@ import { assertSourceInCallerScope, linkReadScopeOpts, localFederatedScope, reso
 import { ALL_SOURCES } from '../source-id.ts';
 import { NON_RANKING_LINK_TYPES } from '../link-ranking-policy.ts';
 import { rankEntitiesStatement, type RankDirection, type RankEntityRow } from '../engine-sql/graph-rank.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import type { EntityTypeFilter } from '../schema-pack/entity-types.ts';
 
 export const RANK_ENTITIES_DEFAULT_LIMIT = 20;
@@ -106,7 +107,7 @@ function parseFolded(value: unknown): Array<{ slug: string; reason: string }> {
 async function readCoverage(ctx: OperationContext, sourceIds: string[] | undefined, includeMentions: boolean, excludePrivate: boolean): Promise<Coverage> {
   const targets: Array<string | undefined> = sourceIds ?? [undefined];
   if (targets.length > COVERAGE_SOURCE_CAP) return { state: 'unread', reason: 'too_many_sources' };
-  if (ctx.remote !== false) return readRemoteCoverage(ctx, sourceIds, includeMentions, excludePrivate);
+  if (appliesRemoteReadPolicy(ctx.remote)) return readRemoteCoverage(ctx, sourceIds, includeMentions, excludePrivate);
   const { readExtractionLag } = await import('../extraction-lag.ts');
   const sum = { total: 0, actionable: 0, attendance_blocked: 0, held: 0, mention_due: null as number | null };
   try {
@@ -158,7 +159,7 @@ async function attachDuplicates(ctx: OperationContext, rows: RankedEntity[], fil
     const duplicates = await readPossibleDuplicates(ctx.engine, row.source_id, { slug: row.slug, title: row.title, type: row.type, frontmatter: null }, {
       selectColumns: 'slug, title, type, frontmatter',
       entityTypes: new Set(typesFor(filter, row.source_id)),
-      omitQuarantined: ctx.remote !== false,
+      omitQuarantined: appliesRemoteReadPolicy(ctx.remote),
       privatePredicate: excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '',
       retirementPrivacy: excludePrivate ? 'caller' : 'none',
     });
@@ -202,7 +203,7 @@ const rank_entities: Operation = {
       includeMentions: params.includeMentions,
       limit: params.limit,
       foldedCap: RANK_ENTITIES_FOLDED_CAP,
-      ...(ctx.remote !== false ? { remote: { excludePrivate } } : {}),
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { remote: { excludePrivate } } : {}),
     });
     let raw: RankEntityRow[];
     try {

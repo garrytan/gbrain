@@ -24,8 +24,12 @@
  */
 
 import { describe, test, expect, beforeEach, afterAll } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import postgres from '#postgres';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import * as db from '../../src/core/db.ts';
+import { GBrainError } from '../../src/core/types.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers.ts';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const skip = !DATABASE_URL;
@@ -146,4 +150,55 @@ describe.skipIf(skip)('PostgresEngine.disconnect idempotency + module-singleton 
     await owner.disconnect();
     expect(() => db.getConnection()).toThrow(/No database connection/);
   });
+
+  test('mismatched database_url fails closed (never silently reads the wrong database), while poolSize opens an isolated pool (#12953)', async () => {
+    assertSafeE2eDatabaseUrl(DATABASE_URL!);
+    const otherDb = `gbrain_test_url_mismatch_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const admin = postgres(DATABASE_URL!, { max: 1, prepare: false });
+    await admin.unsafe(`CREATE DATABASE ${otherDb}`);
+    const otherUrlObj = new URL(DATABASE_URL!);
+    otherUrlObj.pathname = `/${otherDb}`;
+    const otherUrl = otherUrlObj.toString();
+
+    const owner = new PostgresEngine();
+    const stray = new PostgresEngine();
+    const isolated = new PostgresEngine();
+    const warns: string[] = [];
+    const origWarn = console.warn;
+    console.warn = (...args: unknown[]) => { warns.push(args.map(String).join(' ')); };
+    try {
+      await owner.connect({ database_url: DATABASE_URL! });
+      const [{ db: primaryDb }] = await owner.executeRaw<{ db: string }>('SELECT current_database() AS db');
+      expect(primaryDb).not.toBe(otherDb);
+
+      // Direct db.connect() to a different database fails closed instead of silently returning the primary singleton.
+      const dbErr = await db.connect({ database_url: otherUrl }).then(() => null, (e: unknown) => e);
+      expect(dbErr).toBeInstanceOf(GBrainError);
+      expect((dbErr as GBrainError).reason).toBe('database_url_mismatch');
+
+      // PostgresEngine.connect() without poolSize also fails closed and leaves the primary singleton intact.
+      const engErr = await stray.connect({ database_url: otherUrl }).then(() => null, (e: unknown) => e);
+      expect(engErr).toBeInstanceOf(GBrainError);
+      expect((engErr as GBrainError).reason).toBe('database_url_mismatch');
+      expect(stray.connectedDatabaseUrl).toBeUndefined();
+      await stray.disconnect();
+
+      expect(warns.filter(w => w.includes('different database_url') || w.includes('Using existing connection'))).toEqual([]);
+      expect((await owner.executeRaw<{ db: string }>('SELECT current_database() AS db'))[0]?.db).toBe(primaryDb);
+
+      // Explicit poolSize opens an isolated pool pointed at otherDb without disturbing the primary singleton.
+      await isolated.connect({ database_url: otherUrl, poolSize: 1 });
+      expect((await isolated.executeRaw<{ db: string }>('SELECT current_database() AS db'))[0]?.db).toBe(otherDb);
+      expect((await owner.executeRaw<{ db: string }>('SELECT current_database() AS db'))[0]?.db).toBe(primaryDb);
+      await isolated.disconnect();
+      expect((await owner.executeRaw<{ db: string }>('SELECT current_database() AS db'))[0]?.db).toBe(primaryDb);
+    } finally {
+      console.warn = origWarn;
+      await isolated.disconnect().catch(() => undefined);
+      await stray.disconnect().catch(() => undefined);
+      await owner.disconnect().catch(() => undefined);
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${otherDb} WITH (FORCE)`);
+      await admin.end();
+    }
+  }, 60_000);
 });

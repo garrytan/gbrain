@@ -7,7 +7,7 @@
  * 100% generic synthetic fixtures only (R34/R133/R153). Runs on PGLite and
  * Postgres (`testBackends()`), plus a real fresh-install CLI journey.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -984,6 +984,8 @@ for (const backend of testBackends()) {
 }
 
 describe('GST-6991 Pass 3 PGLite-specific regressions (red-team#2 & red-team#3)', () => {
+  afterEach(() => { __resetFactsDrainNoticesForTests(); });
+  afterAll(() => { __resetFactsDrainNoticesForTests(); });
   test('red-team#2: PGLite runFactsDrain dead-letters destination refusals on attempt 1 with structured job.result.refusal', () => managedBrain(async (brain) => {
     const { engine, root } = brain;
     await engine.setConfig('facts.extraction_enabled', 'true');

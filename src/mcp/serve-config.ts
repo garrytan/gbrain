@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../core/engine.ts';
-import { loadConfig, loadConfigWithEngine, type GBrainConfig } from '../core/config.ts';
+import { loadConfigWithEngine, type GBrainConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { isEngineDegraded } from '../core/degraded-marker.ts';
 
 /**
@@ -9,7 +10,7 @@ import { isEngineDegraded } from '../core/degraded-marker.ts';
  * serve restart (D18). A degraded engine keeps the file plane.
  */
 export async function loadServeConfigs(engine: BrainEngine): Promise<{ fileConfig: GBrainConfig | null; operationConfig: GBrainConfig | undefined }> {
-  const fileConfig = loadConfig();
+  const fileConfig = tryLoadConfig();
   const operationConfig = isEngineDegraded(engine) ? fileConfig
     : await loadConfigWithEngine(engine, fileConfig ?? { engine: engine.kind } as GBrainConfig);
   return { fileConfig, operationConfig: operationConfig ?? undefined };

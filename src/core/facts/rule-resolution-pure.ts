@@ -13,6 +13,8 @@ const RULE_META_PREFIX = 'rule_meta:';
 const MAX_SUPERSESSION_HOPS = 16;
 
 export type RuleScopeLevel = 'global' | 'source' | 'project' | 'entity' | 'task' | 'session';
+export type RuleAudienceScope = 'owner_direct' | 'project_shared' | 'world';
+export const INVALID_AUDIENCE_SCOPE = '__invalid_audience_scope__' as const;
 
 export interface RuleScopeDescriptor {
   level: RuleScopeLevel;
@@ -21,6 +23,10 @@ export interface RuleScopeDescriptor {
   action_class?: string | null;
   signal_category?: string | null;
   applies_to_signals?: string[];
+  /** Fail-closed room/audience boundary for scoped owner corrections. */
+  audience_scope?: RuleAudienceScope | typeof INVALID_AUDIENCE_SCOPE | null;
+  /** Optional normalized room identifier paired with audience_scope. */
+  room_key?: string | null;
 }
 
 export interface RuleException {
@@ -38,6 +44,8 @@ export interface RuleMetaEnvelope {
   exceptions?: RuleException[];
   quoted?: boolean;
   rule_ref?: string | null;
+  /** Optional predecessor claim text carried forward across CAS supersession. */
+  replaces_claim?: string | null;
 }
 
 export type RuleAuthorityClass =
@@ -111,6 +119,8 @@ export interface RuleResolutionResult {
   rejected_lower_authority: ResolvedRuleCandidate[];
   conflicting: ResolvedRuleCandidate[];
   uncertainty: RuleUncertainty | null;
+  /** Internal diagnostic flag indicating one or more withdrawn/superseded rows existed (never exposed on normalized silent wire). */
+  removed_or_revoked?: boolean;
   coverage: {
     status: 'complete' | 'partial' | 'degraded' | 'opaque_unknown';
     empty_means_never_told: false;
@@ -164,6 +174,7 @@ export interface SaveScopedCorrectionInput {
   write_channel?: string;
   quoted?: boolean;
   rule_ref?: string | null;
+  replaces_claim?: string | null;
   extra_context?: string | null;
 }
 
@@ -228,6 +239,15 @@ export function normalizeScope(scope: Partial<RuleScopeDescriptor> | null | unde
   const normSignal = normalizeScopeIdentifier(scope?.signal_category);
   const normProject = normalizeToken(scope?.project_id);
   const normEntity = normalizeToken(scope?.entity_slug);
+  const hasRawAudience = scope?.audience_scope !== undefined && scope?.audience_scope !== null;
+  const rawAudience = typeof scope?.audience_scope === 'string' ? scope.audience_scope.trim().toLowerCase() : '';
+  const normAudience: RuleAudienceScope | typeof INVALID_AUDIENCE_SCOPE | null =
+    rawAudience === 'owner_direct' || rawAudience === 'project_shared' || rawAudience === 'world'
+      ? rawAudience
+      : hasRawAudience
+        ? INVALID_AUDIENCE_SCOPE
+        : null;
+  const normRoom = normalizeToken(scope?.room_key);
   return {
     level,
     ...(normProject ? { project_id: normProject } : {}),
@@ -235,6 +255,8 @@ export function normalizeScope(scope: Partial<RuleScopeDescriptor> | null | unde
     ...(normAction ? { action_class: normAction } : {}),
     ...(normSignal ? { signal_category: normSignal } : {}),
     ...(applies && applies.length > 0 ? { applies_to_signals: applies } : {}),
+    ...(normAudience ? { audience_scope: normAudience } : {}),
+    ...(normRoom ? { room_key: normRoom } : {}),
   };
 }
 
@@ -266,7 +288,10 @@ export function encodeRuleContext(meta: RuleMetaEnvelope, extraContext?: string 
     disposition: meta.disposition.trim().toLowerCase(),
     ...(meta.exceptions && meta.exceptions.length > 0 ? { exceptions: normalizeExceptions(meta.exceptions) } : {}),
     ...(meta.quoted ? { quoted: true } : {}),
-    ...(meta.rule_ref ? { rule_ref: meta.rule_ref } : {}),
+    ...(typeof meta.rule_ref === 'string' && meta.rule_ref.trim().length > 0 ? { rule_ref: meta.rule_ref.trim() } : {}),
+    ...(typeof meta.replaces_claim === 'string' && meta.replaces_claim.trim()
+      ? { replaces_claim: meta.replaces_claim.trim().slice(0, 240) }
+      : {}),
   };
   const encoded = `${RULE_META_PREFIX}${JSON.stringify(clean)}`;
   const extra = extraContext?.trim();
@@ -289,7 +314,10 @@ export function parseRuleContext(context: string | null | undefined): RuleMetaEn
       disposition: parsed.disposition.trim().toLowerCase(),
       ...(parsed.exceptions ? { exceptions: normalizeExceptions(parsed.exceptions) } : {}),
       ...(parsed.quoted === true ? { quoted: true } : {}),
-      ...(typeof parsed.rule_ref === 'string' ? { rule_ref: parsed.rule_ref } : {}),
+      ...(typeof parsed.rule_ref === 'string' && parsed.rule_ref.trim().length > 0 ? { rule_ref: parsed.rule_ref.trim() } : {}),
+      ...(typeof parsed.replaces_claim === 'string' && parsed.replaces_claim.trim()
+        ? { replaces_claim: parsed.replaces_claim.trim() }
+        : {}),
     };
   } catch {
     return null;
@@ -543,11 +571,35 @@ function findMatchedException(
   return null;
 }
 
-function matchAndScoreScope(
+export function matchAndScoreScope(
   ruleScope: RuleScopeDescriptor,
   exceptions: readonly RuleException[],
   queryScope: Partial<RuleScopeDescriptor> | undefined,
 ): { matches: boolean; specificity: number; matchedException: RuleException | null } {
+  // Fail-closed audience_scope boundary: a rule carrying an explicit non-world audience_scope
+  // NEVER matches an unscoped (undefined) or mismatched-audience/mismatched-room query.
+  if (ruleScope.audience_scope && ruleScope.audience_scope !== 'world') {
+    if (
+      ruleScope.audience_scope !== 'owner_direct' &&
+      ruleScope.audience_scope !== 'project_shared'
+    ) {
+      return { matches: false, specificity: 0, matchedException: null };
+    }
+    const qAudience = typeof queryScope?.audience_scope === 'string' ? queryScope.audience_scope.trim().toLowerCase() : null;
+    if (!qAudience) {
+      return { matches: false, specificity: 0, matchedException: null };
+    }
+    if (ruleScope.audience_scope === 'owner_direct' && qAudience !== 'owner_direct') {
+      return { matches: false, specificity: 0, matchedException: null };
+    }
+    if (ruleScope.audience_scope === 'project_shared' && qAudience !== 'project_shared' && qAudience !== 'owner_direct') {
+      return { matches: false, specificity: 0, matchedException: null };
+    }
+  }
+  if (ruleScope.room_key && ruleScope.room_key !== normalizeToken(queryScope?.room_key)) {
+    return { matches: false, specificity: 0, matchedException: null };
+  }
+
   if (!queryScope) {
     return { matches: true, specificity: 1, matchedException: null };
   }
@@ -686,20 +738,27 @@ export function resolveRuleCandidatesPure(
       hops += 1;
     }
     if (hops >= MAX_SUPERSESSION_HOPS && !chainTruncated) {
-      failures.push({
-        code: 'supersede_chain_truncated',
-        observable: true,
-        affects_completeness: true,
-        reason: `Supersession chain for ${c.id} exceeded ${MAX_SUPERSESSION_HOPS} hops.`,
-      });
+      if (matchAndScoreScope(c.scope, c.exceptions, queryScope).matches) {
+        failures.push({
+          code: 'supersede_chain_truncated',
+          observable: true,
+          affects_completeness: true,
+          reason: `Supersession chain for ${c.id} exceeded ${MAX_SUPERSESSION_HOPS} hops.`,
+        });
+      }
     }
   }
 
   const superseded: ResolvedRuleCandidate[] = [];
   const remaining: ResolvedRuleCandidate[] = [];
   for (const c of candidates) {
-    if (supersededIds.has(c.id)) superseded.push(c);
-    else remaining.push(c);
+    if (supersededIds.has(c.id)) {
+      if (matchAndScoreScope(c.scope, c.exceptions, queryScope).matches) {
+        superseded.push(c);
+      }
+    } else {
+      remaining.push(c);
+    }
   }
 
   const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -724,10 +783,15 @@ export function resolveRuleCandidatesPure(
     });
   }
 
-  const digestHash = createHash('sha256')
-    .update(JSON.stringify(candidates.map((c) => [c.id, c.version, c.superseded_by, c.expired_at]).sort()))
-    .digest('hex')
-    .slice(0, 16);
+  // Hash ONLY in-scope matched candidates (never out-of-scope rules from other
+  // projects, entities, or rooms) so silent/none results never leak existence of
+  // out-of-scope rules via revision_digest or evaluation_fingerprint.
+  const digestHash = matched.length === 0
+    ? 'none'
+    : createHash('sha256')
+        .update(JSON.stringify(matched.map((c) => [c.id, c.version, c.superseded_by, c.expired_at]).sort()))
+        .digest('hex')
+        .slice(0, 16);
 
   if (matched.length === 0) {
     return {

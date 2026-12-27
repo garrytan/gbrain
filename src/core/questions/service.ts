@@ -12,9 +12,10 @@
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { hostOnlyError, invalidParam, readFix, rejectDryRun } from '../ops/op-fix.ts';
-import { assertSourceInCallerScope, assertSourceInCallerWriteScope, enforceClientSlugFence, readHolders, sourceScopeOpts } from '../ops/context.ts';
-import { callerIsOwner, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { assertSourceInCallerScope, assertSourceInCallerWriteScope, enforceClientSlugFence, localFederatedScope, readHolders, sourceScopeOpts } from '../ops/context.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { readConsentPreapprovals } from '../consent-preapproval.ts';
+import { paidCallsOffHere } from '../paid-calls-off.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from '../cycle/budget-meter.ts';
 import { MAX_QUESTION_CHARS, normalizeQuestion, parseQuestionId, questionSlug, type QuestionScope } from './identity.ts';
@@ -53,7 +54,7 @@ const OWNER_READ_OPS = new Set(['questions_list', 'questions_status']);
  * question or answer.
  */
 export async function requireOwnerCapable(ctx: OperationContext, op: string, cli: string[]): Promise<CallerAccess> {
-  if (ctx.remote === false) {
+  if (!appliesRemoteReadPolicy(ctx.remote)) {
     const scope = sourceScopeOpts(ctx);
     return { readableSources: scope.sourceIds ?? null, remote: false };
   }
@@ -66,7 +67,7 @@ export async function requireOwnerCapable(ctx: OperationContext, op: string, cli
       'Pinned questions and their answers are private to the brain owner in this version. This connection is a restricted grant (it cannot read private pages' +
       `${restricted ? ', or it is slug-fenced or delegated' : ''}), so the owner runs the command on the brain host. A credential bound to the brain owner (gbrain auth rescope --member <owner>) lists pins and reads their status; an operator who wants this MCP connection to manage pins sets search.remote_private_pages=visible, which also shows it every private page.`);
   }
-  const scope = sourceScopeOpts(ctx);
+  const scope = ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
   const readable = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
   return { readableSources: readable, remote: true, ...(ownerRead ? { ownerRead: { takesHolders: readHolders(ctx) } } : {}) };
 }
@@ -171,7 +172,8 @@ export async function pinQuestion(ctx: OperationContext, p: Record<string, unkno
       typeof p.id === 'string' ? ['gbrain', 'questions', 'pin', '--id', p.id, '--publish'] : ['gbrain', 'questions', 'list'], 'Publishing a draft-only pin changes what context_pack serves, so only the owner decides it.');
   }
   const preapproved = readConsentPreapprovals().paid !== undefined;
-  const desired = local || preapproved ? { state: 'active' as const, inactiveReason: null } : { state: 'inactive' as const, inactiveReason: 'awaiting_consent' as const };
+  // A client whose paid model calls are off can't activate a pin: the next refresh would pay for its question.
+  const desired = local || (preapproved && !paidCallsOffHere()) ? { state: 'active' as const, inactiveReason: null } : { state: 'inactive' as const, inactiveReason: 'awaiting_consent' as const };
   let pin: PinRow;
   let created = false;
   if (p.id !== undefined) {

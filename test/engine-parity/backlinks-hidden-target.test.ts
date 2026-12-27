@@ -17,7 +17,7 @@
  *    the referrer read (raw SQL), so the handler cases declare `requires: 'raw_sql'` and the Rust arm must stop on
  *    that typed refusal; the MCP case runs on every arm and compares the hidden and missing answers byte for byte.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,7 +49,7 @@ async function seed(engine: BrainEngine): Promise<void> {
 }
 
 function remoteCtx(engine: BrainEngine, backend: ParityBackend, extra: Partial<OperationContext> = {}): OperationContext {
-  return { engine, config: { engine: backend === 'rust' ? 'pglite' : backend }, remote: true, transport: 'stdio', dryRun: false,
+  return { engine, config: { engine: backend }, remote: true, transport: 'stdio', dryRun: false,
     sourceId: 'default', takesHoldersAllowList: ['world'], logger: { info() {}, warn() {}, error() {} }, emitNotice() {}, ...extra } as unknown as OperationContext;
 }
 
@@ -73,6 +73,8 @@ const READS: Array<Record<string, unknown>> = [
 ];
 
 describe('engine parity: get_backlinks hidden target equals missing target', () => {
+  afterEach(() => { __resetFactsDrainNoticesForTests(); });
+  afterAll(() => { __resetFactsDrainNoticesForTests(); });
   parityTest('a hidden target answers like a missing one, on every read shape', { methods: ['putPage'], requires: 'raw_sql' }, async (engine, backend) => {
     await seed(engine);
     const ctx = remoteCtx(engine, backend);

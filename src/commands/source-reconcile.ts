@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
+import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { flushDirectory } from '../core/fs-durable.ts';
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
@@ -263,7 +264,7 @@ export async function runReconcileCli(args: string[], connected?: BrainEngine): 
     if (!brain) throw opError('invalid_params', 'Select the brain explicitly with --brain <id> (use --brain host for the local brain).',
       'Add --brain host to reconcile the local brain, or --brain with a mounted brain ID from the command in fix.',
       { fix: readFix('Lists the mounted brains and their IDs.', { argv: ['gbrain', 'mounts', 'list', '--json'] }) });
-    const config = persistenceConfigForBrain(loadConfig(), brain, brain === 'host' ? [] : loadMounts());
+    const config = persistenceConfigForBrain(brain === 'host' ? loadConfig() : null, brain, brain === 'host' ? [] : loadMounts());
     if (!config) throw opError('invalid_params', 'The selected brain has no configuration.',
       `Brain '${brain}' is not configured on this machine. Use --brain host for the local brain, or a mounted brain ID from the command in fix.`,
       { fix: readFix('Lists the mounted brains and their IDs.', { argv: ['gbrain', 'mounts', 'list', '--json'] }) });
@@ -287,6 +288,7 @@ export async function runReconcileCli(args: string[], connected?: BrainEngine): 
           owned = await createEngine(toEngineConfig(config));
         }
         await owned.connect(toEngineConfig(config));
+        await adoptBrainFtsLanguage(owned);
       }
       const engine = isPreview
         ? (await import('../core/read-only-engine.ts')).createReadOnlyEngine(connected ?? owned!, 'source-reconcile:' + parsed.operation)

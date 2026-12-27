@@ -1,0 +1,197 @@
+//! A page that is saved again without its facts or takes table keeps them, whoever saves it (issue 14668).
+
+mod common;
+
+use common::{Test, local, member, new_page, with};
+use gbrain_records::access::Caller;
+use gbrain_records::files::Pages;
+use gbrain_save::commands::Who;
+use serde_json::{Value, json};
+
+const TAKES: &str = "## Takes\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\n| 1 | the harbor grows | take | me | 0.5 | 2026-01-01 |\n<!--- gbrain:takes:end -->\n";
+const HARBOR: &str = "---\ntitle: Alice\n---\nAlice runs the harbor.\n";
+const SHED: &str = "---\ntitle: Alice\n---\nAlice runs the shed.\n";
+
+fn remember(b: &Test, who: &Who, source: &str, claim: &str, more: Value) {
+    let p = json!({ "fact": claim, "entity": "people/alice", "provenance": "chat", "source_id": source, "request_id": claim });
+    b.ok(who, "remember", with(&p, more));
+}
+fn save(source: &str, text: &str, r: &str) -> Value {
+    with(
+        &new_page("people/alice", text, r),
+        json!({ "source_id": source, "force": true }),
+    )
+}
+/// The active facts and the takes that the store has on the page.
+fn known(b: &Test, source: &str) -> (Vec<String>, usize) {
+    let store = b.brain().engine().store.snapshot().unwrap();
+    let all = store.unchecked();
+    let page = all.page_at(source, "people/alice").unwrap().unwrap();
+    let mut facts: Vec<String> = all
+        .facts_of(page)
+        .unwrap()
+        .into_iter()
+        .filter_map(|f| store.read_fact(&Caller::local(), f).unwrap())
+        .filter(|f| f.expired_at.is_empty())
+        .map(|f| f.text)
+        .collect();
+    facts.sort();
+    let text = b.text(source, "people/alice").unwrap();
+    let read = gbrain_pages::Files
+        .read("", "page.md", text.as_bytes())
+        .unwrap()
+        .unwrap();
+    (facts, read.content.takes.map_or(0, |t| t.len()))
+}
+fn codes(answer: &Value) -> Vec<&str> {
+    let all = answer["notices"].as_array().into_iter().flatten();
+    all.map(|n| n["code"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn a_page_keeps_its_facts_and_takes_whoever_saves_it_without_them() {
+    let olga = member("olga", "team");
+    let nobody = Who {
+        caller: Caller {
+            sources: Some(["team".to_owned()].into()),
+            ..Caller::default()
+        },
+        source: Some("team".into()),
+        now: local().now,
+        ..Who::default()
+    };
+    for (name, who, source, private) in [
+        ("line", local(), "team", false),
+        ("line-private", local(), "team", true),
+        ("owner", olga.clone(), "team", false),
+        ("owner-private", olga, "team", true),
+        ("member", member("bob", "team"), "team", false),
+        ("own", member("bob", "bob"), "bob", false),
+        ("own-private", member("bob", "bob"), "bob", true),
+        ("nobody", nobody, "team", false),
+    ] {
+        let mut b = Test::new(&format!("kept-{name}"));
+        let first = format!("{HARBOR}\n{TAKES}");
+        let first = if private {
+            first.replacen("---\n", "---\nvisibility: private\n", 1)
+        } else {
+            first
+        };
+        b.write(source, "people/alice", &first);
+        remember(&b, &who, source, "allergic to nuts", json!({}));
+        remember(&b, &who, source, "likes tea", json!({}));
+        let had = known(&b, source);
+        assert_eq!((had.0.len(), had.1), (2, 1), "{name}");
+
+        let answer = b.ok(&who, "put_page", save(source, SHED, "again"));
+        let mut told = vec!["facts_kept", "takes_kept"];
+        told.extend(private.then_some("visibility_kept"));
+        assert_eq!(codes(&answer), told, "{name}");
+        assert_eq!(known(&b, source), had, "{name}");
+        let text = b.text(source, "people/alice").unwrap();
+        assert!(
+            text.contains("the shed") && !text.contains("the harbor."),
+            "{text}"
+        );
+        assert_eq!(
+            b.ok(&who, "put_page", save(source, SHED, "third"))["noop"],
+            true,
+            "{name}"
+        );
+        // What get_page gives may be sent back, and is the revision of the answer.
+        let read = b.ok(
+            &who,
+            "get_page",
+            json!({ "slug": "people/alice", "source_id": source, "include_content": true }),
+        );
+        assert_eq!(read["revision"], answer["revision"], "{name}");
+
+        b.rebuilt();
+        assert_eq!(known(&b, source), had, "{name}");
+        remember(&b, &who, source, "sails", json!({}));
+        assert_eq!(known(&b, source).0.len(), 3, "{name}");
+    }
+}
+
+#[test]
+fn only_a_table_takes_facts_away() {
+    let b = Test::new("kept-less");
+    let olga = member("olga", "team");
+    b.write("team", "people/alice", HARBOR);
+    for claim in ["one", "two", "three"] {
+        remember(&b, &olga, "team", claim, json!({}));
+    }
+    let text = b.text("team", "people/alice").unwrap();
+    let less: String = text
+        .split_inclusive('\n')
+        .filter(|l| !l.contains("| two |"))
+        .collect();
+    assert_eq!(
+        codes(&b.ok(&olga, "put_page", save("team", &less, "less"))),
+        [""; 0]
+    );
+    assert_eq!(known(&b, "team").0, ["one", "three"]);
+
+    let half = less.replace("| one | fact | 1.0", "| one");
+    assert_eq!(
+        b.code(&olga, "put_page", save("team", &half, "half")),
+        "invalid_fence"
+    );
+    let open = less.replace("<!--- gbrain:facts:end -->\n", "");
+    assert_eq!(
+        b.code(&olga, "put_page", save("team", &open, "open")),
+        "invalid_fence"
+    );
+    assert_eq!(known(&b, "team").0, ["one", "three"]);
+
+    let bare = format!("{SHED}\n<!--- gbrain:facts:begin -->\n<!--- gbrain:facts:end -->\n");
+    assert_eq!(
+        codes(&b.ok(&olga, "put_page", save("team", &bare, "bare"))),
+        [""; 0]
+    );
+    assert_eq!(known(&b, "team").0, [""; 0]);
+    remember(&b, &olga, "team", "four", json!({}));
+    assert_eq!(known(&b, "team").0, ["four"]);
+}
+
+#[test]
+fn nobody_learns_of_a_hidden_row_from_what_is_kept() {
+    let bob = member("bob", "team");
+    let row = |n: u64, claim: &str, who: &str| {
+        format!("| {n} | {claim} | fact | 1.0 | {who} | medium |  |  | chat |\n")
+    };
+    let page = |rows: &str| {
+        format!(
+            "{HARBOR}\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source |\n|--|--|--|--|--|--|--|--|--|\n{rows}<!--- gbrain:facts:end -->\n"
+        )
+    };
+    let hidden = row(1, "a secret", "private");
+    for (name, rows, told) in [
+        (
+            "some",
+            hidden.clone() + &row(2, "likes tea", "world"),
+            vec!["facts_kept"],
+        ),
+        ("all", hidden, vec![]),
+    ] {
+        let b = Test::new(&format!("kept-hidden-{name}"));
+        b.write("team", "people/alice", &page(&rows));
+        let had = known(&b, "team");
+        let answer = b.ok(&bob, "put_page", save("team", SHED, "again"));
+        assert_eq!(codes(&answer), told, "{name}");
+        assert_eq!(known(&b, "team"), had, "{name}");
+        let seen = b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": "people/alice", "source_id": "team", "include_content": true }),
+        );
+        for said in [&answer, &seen] {
+            assert!(!said.to_string().contains("secret"), "{said}");
+        }
+        assert_eq!(
+            seen["content"].as_str().unwrap().contains("gbrain:facts"),
+            name == "some"
+        );
+        assert_eq!(seen["revision"], answer["revision"]);
+    }
+}

@@ -1513,11 +1513,32 @@ CREATE TABLE IF NOT EXISTS dream_synthesis_completions (
 );
 CREATE TABLE IF NOT EXISTS page_extraction_state (
   page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
-  pipeline TEXT NOT NULL CHECK (pipeline IN ('facts_backstop','extract_atoms','conversation_facts')),
+  pipeline TEXT NOT NULL CHECK (pipeline IN ('facts_backstop','extract_atoms','conversation_facts','embeddings','links','remote_mention_links','synopsis','dream_summary')),
   pipeline_version INTEGER NOT NULL,
   watermark_bytes BIGINT CHECK (watermark_bytes >= 0),
   watermark_sha256 TEXT,
   input_truncated JSONB,
+  covered_revision TEXT,
+  covered_extractable_hash TEXT,
+  policy_hash TEXT,
+  lineage_hash TEXT,
+  outcome TEXT CHECK (outcome IS NULL OR outcome IN ('pending','deferred','failed','uncertain_reconciling','covered_populated','covered_empty','partial_truncated','skipped_policy','budget_exhausted','ambiguous_held')),
+  first_pending_at TIMESTAMPTZ,
+  last_attempted_revision TEXT,
+  last_attempted_at TIMESTAMPTZ,
+  next_retry_at TIMESTAMPTZ,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  failure_budget_spent INTEGER NOT NULL DEFAULT 0,
+  last_error_code TEXT,
+  authority_request_id UUID,
+  write_policy JSONB,
+  in_flight_attempt_id UUID,
+  in_flight_owner TEXT,
+  in_flight_lease_expires_at TIMESTAMPTZ,
+  dispatched_at TIMESTAMPTZ,
+  in_flight_idempotency_key TEXT,
+  provider_batch_ref TEXT,
+  watermark_updated_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (page_id, pipeline)
 );
@@ -3235,13 +3256,200 @@ BEGIN
   END IF;
 END \$rls\$;
 
+CREATE TABLE IF NOT EXISTS tasks (
+  owner_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  source_id TEXT NOT NULL DEFAULT 'default',
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'cancelled')),
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  correction_seq INTEGER NOT NULL DEFAULT 0,
+  lease_epoch INTEGER NOT NULL DEFAULT 1,
+  active_harness TEXT,
+  rule_revision_digest TEXT NOT NULL DEFAULT 'empty',
+  constraints_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  requires_confirmed_send BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (owner_id, task_id)
+);
+CREATE TABLE IF NOT EXISTS task_corrections (
+  owner_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  correction_seq INTEGER NOT NULL,
+  actor_id TEXT NOT NULL,
+  actor_device_id TEXT,
+  summary TEXT NOT NULL,
+  patch_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  rule_revision_digest TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (owner_id, task_id, correction_seq),
+  FOREIGN KEY (owner_id, task_id) REFERENCES tasks (owner_id, task_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS action_intents (
+  owner_id TEXT NOT NULL,
+  intent_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  op_id TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  intent_kind TEXT NOT NULL,
+  audience_json JSONB NOT NULL,
+  audience_sha256 TEXT NOT NULL,
+  effect_slot TEXT NOT NULL,
+  payload_json JSONB NOT NULL,
+  payload_sha256 TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN (
+    'proposed',
+    'approved',
+    'claiming',
+    'confirmed',
+    'failed',
+    'uncertain_reconciling',
+    'invalidated',
+    'expired',
+    'cancelled'
+  )),
+  proposed_by_harness TEXT,
+  proposed_correction_seq INTEGER NOT NULL,
+  proposed_rule_revision_digest TEXT NOT NULL,
+  approved_by TEXT,
+  approved_at TIMESTAMPTZ,
+  approval_expires_at TIMESTAMPTZ,
+  approved_correction_seq INTEGER,
+  approved_rule_revision_digest TEXT,
+  approved_lease_epoch INTEGER,
+  approval_signature_ref TEXT,
+  claim_attempt INTEGER NOT NULL DEFAULT 0,
+  claimed_at TIMESTAMPTZ,
+  claimed_by_harness TEXT,
+  claim_lease_expires_at TIMESTAMPTZ,
+  provider_idempotency_key TEXT,
+  provider_receipt_json JSONB,
+  failure_code TEXT,
+  failure_detail TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (owner_id, intent_id),
+  UNIQUE (owner_id, op_id),
+  FOREIGN KEY (owner_id, task_id) REFERENCES tasks (owner_id, task_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_owner_status_updated ON tasks (owner_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_action_intents_task_state ON action_intents (owner_id, task_id, state);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_action_intents_active_effect_slot
+  ON action_intents (owner_id, task_id, effect_slot)
+  WHERE state IN ('approved', 'claiming', 'confirmed', 'uncertain_reconciling');
+REVOKE ALL ON tasks FROM PUBLIC;
+REVOKE ALL ON task_corrections FROM PUBLIC;
+REVOKE ALL ON action_intents FROM PUBLIC;
+DO \$rls\$
+DECLARE target TEXT;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+    FOREACH target IN ARRAY ARRAY['tasks','task_corrections','action_intents'] LOOP
+      IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass(quote_ident(target)) AND NOT c.relrowsecurity) THEN
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', target);
+      END IF;
+    END LOOP;
+  END IF;
+END \$rls\$;
+
+CREATE TABLE IF NOT EXISTS libraries (
+  library_id TEXT PRIMARY KEY,
+  library_slug TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  backend TEXT NOT NULL CHECK (backend IN ('s3', 'local')),
+  endpoint TEXT,
+  region TEXT,
+  bucket TEXT,
+  prefix TEXT NOT NULL DEFAULT '',
+  local_path TEXT,
+  credential_ref TEXT,
+  adapter_id TEXT NOT NULL,
+  manifest_path TEXT,
+  status TEXT NOT NULL DEFAULT 'attached' CHECK (status IN ('attached', 'disconnected')),
+  access_epoch BIGINT NOT NULL DEFAULT 1,
+  disconnect_epoch BIGINT NOT NULL DEFAULT 0,
+  active_snapshot_id TEXT,
+  metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  attached_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  disconnected_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS library_grants (
+  library_id TEXT NOT NULL REFERENCES libraries(library_id) ON DELETE CASCADE,
+  principal TEXT NOT NULL,
+  granted_by TEXT,
+  granted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  revoked_at TIMESTAMPTZ,
+  revoked_by TEXT,
+  PRIMARY KEY (library_id, principal)
+);
+CREATE TABLE IF NOT EXISTS library_session_taint (
+  session_id TEXT NOT NULL,
+  library_slug TEXT NOT NULL,
+  tainted_from_ts TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (session_id, library_slug)
+);
+CREATE INDEX IF NOT EXISTS idx_libraries_status ON libraries (status);
+CREATE INDEX IF NOT EXISTS idx_library_grants_principal_active ON library_grants (principal, library_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_library_session_taint_slug ON library_session_taint (library_slug, tainted_from_ts);
+REVOKE ALL ON libraries FROM PUBLIC;
+REVOKE ALL ON library_grants FROM PUBLIC;
+REVOKE ALL ON library_session_taint FROM PUBLIC;
+DO \$rls\$
+DECLARE target TEXT;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+    FOREACH target IN ARRAY ARRAY['libraries','library_grants','library_session_taint'] LOOP
+      IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass(quote_ident(target)) AND NOT c.relrowsecurity) THEN
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', target);
+      END IF;
+    END LOOP;
+  END IF;
+END \$rls\$;
+
+CREATE TABLE IF NOT EXISTS kept_pages (
+  id BIGSERIAL PRIMARY KEY,
+  source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  slug TEXT NOT NULL,
+  page_id BIGINT NOT NULL,
+  deleted_at TIMESTAMPTZ NOT NULL,
+  kept_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  closed BOOLEAN NOT NULL DEFAULT true,
+  limited BOOLEAN NOT NULL DEFAULT true,
+  restored_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS kept_page_rows (
+  id BIGSERIAL PRIMARY KEY,
+  kept_id BIGINT NOT NULL REFERENCES kept_pages(id) ON DELETE CASCADE,
+  tbl TEXT NOT NULL,
+  data JSONB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kept_pages_slug ON kept_pages (source_id, slug);
+CREATE INDEX IF NOT EXISTS idx_kept_pages_page ON kept_pages (page_id);
+CREATE INDEX IF NOT EXISTS idx_kept_page_rows_kept ON kept_page_rows (kept_id, tbl);
+REVOKE ALL ON kept_pages FROM PUBLIC;
+REVOKE ALL ON kept_page_rows FROM PUBLIC;
+DO \$rls\$
+DECLARE target TEXT;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+    FOREACH target IN ARRAY ARRAY['kept_pages','kept_page_rows'] LOOP
+      IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass(quote_ident(target)) AND NOT c.relrowsecurity) THEN
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', target);
+      END IF;
+    END LOOP;
+  END IF;
+END \$rls\$;
+
 DO \$harden\$
 DECLARE f RECORD;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure AS sig, substr(c.setting, 13) AS path
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace CROSS JOIN LATERAL unnest(p.proconfig) AS c(setting)
     WHERE n.nspname = 'public' AND p.prokind = 'f' AND c.setting IN ('search_path=pg_catalog, public', 'search_path=pg_catalog')
-      AND p.proname IN ('auto_enable_rls', 'bump_page_generation_clock_fn', 'bump_page_generation_fn', 'enforce_minion_queue_protocol', 'gbrain_access_derive_page_readers', 'gbrain_access_folder_rules', 'gbrain_access_lineage_rules', 'gbrain_access_mark_restricted', 'gbrain_access_norm_readers', 'gbrain_access_origin_closed_for', 'gbrain_access_origin_hidden_for', 'gbrain_access_origin_labelled_for', 'gbrain_access_origin_restricted', 'gbrain_access_pending_covers', 'gbrain_access_readers', 'gbrain_access_refresh_serves', 'gbrain_access_refresh_serves_trigger', 'gbrain_access_stamp_folder_rules', 'gbrain_access_state_unreadable', 'gbrain_advance_page_revision', 'gbrain_advance_tag_revision', 'gbrain_bump_trust_generation', 'gbrain_chunk_fts_sync_chunk', 'gbrain_chunk_fts_sync_page_routing', 'gbrain_clear_atom_page_state', 'gbrain_concept_inputs_private', 'gbrain_count_git_canonical_sources', 'gbrain_count_modifications', 'gbrain_forget_page_retrievals', 'gbrain_fts_input', 'gbrain_graduation_fence', 'gbrain_guard_content_author', 'gbrain_guard_deferred_request', 'gbrain_guard_effect_protocol', 'gbrain_guard_guest_records', 'gbrain_guard_inserted_facts', 'gbrain_guard_protocol_activation', 'gbrain_guard_request_protocol', 'gbrain_guard_skill_publication', 'gbrain_lease_shared_skill_delivery', 'gbrain_mark_derivation_scope_entry', 'gbrain_note_writer', 'gbrain_owner_only_held', 'gbrain_owner_only_hold', 'gbrain_owner_only_lineage', 'gbrain_owner_only_lineage_strict', 'gbrain_owner_only_mark_derived', 'gbrain_owner_only_marks_denied', 'gbrain_owner_only_read_mode', 'gbrain_owner_only_reads_complete', 'gbrain_owner_only_row_deleted', 'gbrain_owner_only_source_changed', 'gbrain_preserve_fact_withdrawal', 'gbrain_queue_page_projection', 'gbrain_refuse_purged_fact', 'gbrain_refuse_purged_page', 'gbrain_refuse_purged_take', 'gbrain_refuse_purging_derivation', 'gbrain_release_refresh_barrier', 'gbrain_require_managed_writer', 'gbrain_require_persistence_protocol', 'gbrain_snapshot_version_trust', 'gbrain_stamp_revision_attribution', 'gbrain_stamp_trust_tier', 'gbrain_stamp_version_attribution', 'gbrain_stamp_write_attribution', 'gbrain_try_jsonb', 'notify_minion_job_change', 'update_chunk_search_vector', 'update_page_search_vector')
+      AND p.proname IN ('auto_enable_rls', 'bump_page_generation_clock_fn', 'bump_page_generation_fn', 'enforce_minion_queue_protocol', 'gbrain_access_derive_page_readers', 'gbrain_access_folder_rules', 'gbrain_access_keep_closing_marks', 'gbrain_access_lineage_rules', 'gbrain_access_mark_restricted', 'gbrain_access_norm_readers', 'gbrain_access_origin_closed_for', 'gbrain_access_origin_hidden_for', 'gbrain_access_origin_labelled_for', 'gbrain_access_origin_restricted', 'gbrain_access_pending_covers', 'gbrain_access_readers', 'gbrain_access_refresh_serves', 'gbrain_access_refresh_serves_trigger', 'gbrain_access_stamp_folder_rules', 'gbrain_access_state_unreadable', 'gbrain_advance_page_revision', 'gbrain_advance_tag_revision', 'gbrain_bump_trust_generation', 'gbrain_chunk_fts_sync_chunk', 'gbrain_chunk_fts_sync_page_routing', 'gbrain_clear_atom_page_state', 'gbrain_concept_inputs_private', 'gbrain_count_git_canonical_sources', 'gbrain_count_modifications', 'gbrain_forget_page_retrievals', 'gbrain_fts_input', 'gbrain_graduation_fence', 'gbrain_guard_content_author', 'gbrain_guard_deferred_request', 'gbrain_guard_effect_protocol', 'gbrain_guard_guest_records', 'gbrain_guard_inserted_facts', 'gbrain_guard_protocol_activation', 'gbrain_guard_request_protocol', 'gbrain_guard_skill_publication', 'gbrain_lease_shared_skill_delivery', 'gbrain_mark_derivation_scope_entry', 'gbrain_note_writer', 'gbrain_owner_only_held', 'gbrain_owner_only_hold', 'gbrain_owner_only_lineage', 'gbrain_owner_only_lineage_strict', 'gbrain_owner_only_mark_derived', 'gbrain_owner_only_marks_denied', 'gbrain_owner_only_read_mode', 'gbrain_owner_only_reads_complete', 'gbrain_owner_only_row_deleted', 'gbrain_owner_only_source_changed', 'gbrain_preserve_fact_withdrawal', 'gbrain_person_keys', 'gbrain_queue_page_projection', 'gbrain_refuse_purged_fact', 'gbrain_refuse_purged_page', 'gbrain_refuse_purged_take', 'gbrain_refuse_purging_derivation', 'gbrain_release_refresh_barrier', 'gbrain_require_managed_writer', 'gbrain_require_persistence_protocol', 'gbrain_snapshot_version_trust', 'gbrain_stamp_revision_attribution', 'gbrain_stamp_trust_tier', 'gbrain_stamp_version_attribution', 'gbrain_stamp_write_attribution', 'gbrain_try_jsonb', 'notify_minion_job_change', 'update_chunk_search_vector', 'update_page_search_vector')
       AND pg_has_role(current_user, p.proowner, 'USAGE')
     ORDER BY 1
   LOOP

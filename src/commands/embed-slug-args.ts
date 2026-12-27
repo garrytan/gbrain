@@ -1,8 +1,21 @@
+import { CAP_FLAGS } from '../core/consent.ts';
 import { opError } from '../core/ops/contract.ts';
 
 /** The flags a single-page run (`gbrain embed <slug>`) reads; the value flags take the next argument. */
-const SLUG_VALUE_FLAGS = new Set(['--source', '--batch-size', '--priority', '--max-usd', '--max-cost', '--pace-max-concurrency']);
+const SLUG_VALUE_FLAGS = new Set(['--source', '--batch-size', '--priority', ...CAP_FLAGS, '--pace-max-concurrency']);
 const SLUG_BOOLEAN_FLAGS = new Set(['--dry-run', '--catch-up', '--yes', '--json', '--background', '--follow', '--pace', '--include-null-signature', '--non-interactive']);
+
+/** `--start-over` and `--continue-run` choose the run of `--all`; a value that got lost must not turn "only the rest" into every page. */
+export function checkEmbedAllFlags(args: readonly string[]): void {
+  const flags = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+  const continueAt = flags.indexOf('--continue-run');
+  if (flags.includes('--start-over') && !flags.includes('--all')) {
+    throw opError('invalid_params', '--start-over goes with --all.', 'It makes gbrain embed --all ignore a stopped run and embed every page again. Nothing was embedded.');
+  }
+  if (continueAt >= 0 && !(flags.includes('--all') && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(flags[continueAt + 1] ?? ''))) {
+    throw opError('invalid_params', '--continue-run goes with --all and needs the start of the run to continue.', 'Use the command exactly as gbrain printed it. Nothing was embedded.');
+  }
+}
 
 /**
  * GST-2767: the page a single-page run embeds. The slug is the first argument that is neither a flag nor a flag's value,

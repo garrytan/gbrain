@@ -8,10 +8,12 @@
  */
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { rejectDryRun } from './op-fix.ts';
+import { appliesRemoteReadPolicy, callerIsOwner } from '../search/private-visibility.ts';
 
 /** True when the caller is the bound install's owner (see the header). */
 export async function callerIsInstallOwner(ctx: OperationContext): Promise<boolean> {
-  if (ctx.remote === false) return true;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return true;
+  if (ctx.remote === false) return callerIsOwner();
   const { memberIdentityFor } = await import('../access/caller.ts');
   const { ownerMemberId } = await import('../access/owner.ts');
   const localStdio = ctx.transport === 'stdio' && !ctx.auth?.principal && ctx.auth?.member === undefined;

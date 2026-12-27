@@ -6,8 +6,7 @@
  *  - Contract: transaction commit / rollback-on-throw behaviour, idempotent
  *    schema initialisation, reconnect data survival and the shutdown-hook
  *    registration contract are the same on every engine arm (PGLite always;
- *    Postgres with DATABASE_URL; a Rust arm later through
- *    test/engine-parity/harness.ts).
+ *    Postgres with DATABASE_URL).
  *  - Regression: an engine whose transaction leaks writes after a throw,
  *    swallows the thrown error, loses data when initSchema runs on an
  *    initialised brain (every CLI start does this), or drops data on

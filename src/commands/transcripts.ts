@@ -22,7 +22,8 @@ import type { CliDispatchContext } from '../cli/command-table.ts';
 import type { RecentTranscript } from '../core/transcripts.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { parseTranscriptMaxBytes } from '../core/transcripts/byte-cap.ts';
-import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, type TranscriptFormat } from '../core/transcripts/types.ts';
+import { TOOL_RESULTS_MISSING } from '../core/libraries/session-mark.ts';
+import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, unclearRemovalsNote, type TranscriptFormat } from '../core/transcripts/types.ts';
 import { runTranscriptsIngest, type TranscriptsIngestResult } from '../core/transcripts/ingest.ts';
 import { isOpenclawCheckpointFile } from '../core/transcripts/openclaw.ts';
 import { isGrokSessionSidecarStrict } from '../core/transcripts/grok.ts';
@@ -209,6 +210,7 @@ const HELP = `Usage:
   gbrain transcripts status              # found vs imported gap table
   gbrain transcripts recover codex       # restore user turns lost to #5163 (preview; --apply)
   gbrain transcripts audit-secrets       # list imported pages that still carry a credential (read-only)
+  gbrain transcripts audit-unwritten     # measure unkept memory promises & unwritten corrections (read-only, engine-free)
   gbrain transcripts accept-fences       # review fence rows on imported transcripts in one pass (preview; --yes --expect)
   gbrain transcripts archive run|backfill|status|adopt-legacy|on|off   # day-sliced conversation archive (on by default on a personal brain, offered on a shared one)
   gbrain transcripts recent [options]
@@ -357,6 +359,8 @@ export function fmtSummary(r: TranscriptsIngestResult): string {
   );
   if (r.redactions > 0) lines.push(`redactions: ${r.redactions} secrets/patterns redacted before write`);
   if (r.imperatives > 0) lines.push(`flagged: ${r.imperatives} agent-directed imperative(s) noted in frontmatter`);
+  if (r.keptTurns) lines.push(`kept: ${r.keptTurns} saved turn(s) that the chat files no longer hold`);
+  if (r.unclearRemovals) lines.push(unclearRemovalsNote(r.unclearRemovals));
   if (r.subagentRollouts > 0) lines.push(`${r.subagentRollouts} sub-agent rollouts (no user turns by design)`);
   if ((r.guardianReviewSkipped ?? 0) > 0) lines.push(`${r.guardianReviewSkipped} Codex guardian_review rollout(s) skipped by default (pass --include-guardian to import)`);
   if (r.driftFiles > 0) {
@@ -397,6 +401,9 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
     setCliExitVerdict(2);
     return;
   }
+  // #12641: taken before any file is listed or read. A turn stamped from here on
+  // can be in a file this run has already read, so the watermark never passes it.
+  const readFrom = new Date(Date.now() - 1).toISOString();
   // The watermark fingerprint binds the USER-STATED spec, captured BEFORE
   // discovery expands it — binding expanded file lists would mint a new
   // fingerprint every time a harness writes a new session, so the all-lane
@@ -515,8 +522,14 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
         if (!sinceIso || v > sinceIso) sinceIso = v;
       }
     }
+    // An earlier release recorded a session stamped ahead of the clock as the
+    // watermark. It hid sessions no run has read, so it bounds nothing here.
+    const aheadOfClock = sinceIso !== undefined && sinceIso > readFrom;
+    if (aheadOfClock) sinceIso = undefined;
     if (!sinceIso && !parsed.quiet) {
-      console.error('transcripts ingest: no previous clean run for this scope — full scan');
+      console.error(aheadOfClock
+        ? 'transcripts ingest: the previous watermark is ahead of the clock — full scan'
+        : 'transcripts ingest: no previous clean run for this scope — full scan');
     }
   }
 
@@ -561,10 +574,12 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
   // Watermark: advance ONLY on a clean, untruncated, non-dry scan — and only
   // when the run ATTESTED full coverage (no since bound, or since=last). An
   // explicit since run never scanned below its cutoff and must not vouch for
-  // sessions there.
+  // sessions there. The newest turn seen can be later than what was read (a
+  // file read last holds a turn written during the run, or a clock is ahead),
+  // so the watermark stops at the moment the run started reading.
   const attestsCoverage = parsed.since === undefined || parsed.since === 'last';
   if (result.cleanScan && result.maxSessionTs && attestsCoverage) {
-    await recordCompleted(engine, checkpointKey, [`since:${result.maxSessionTs}`]);
+    await recordCompleted(engine, checkpointKey, [`since:${result.maxSessionTs < readFrom ? result.maxSessionTs : readFrom}`]);
   }
 
   // --facts: ONE extractor invocation over every touched slug (including
@@ -594,12 +609,18 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
         ? 'facts: stopped because a model has no pricing; pages after the stop have no facts yet (raising --max-cost-usd cannot fix this)'
         : `facts: stopped at the ${factsSummary.budgetReason ?? 'cost'} budget; pages after the stop have no facts yet (re-run with a higher --max-cost-usd to continue)`);
       if (factsSummary.pagesSkippedTooLarge) console.log(`facts: ${factsSummary.pagesSkippedTooLarge} page(s) skipped as too large to extract`);
+      if (factsSummary.pagesSkippedRetryPaused || factsSummary.pagesRetryPaused) console.log(`facts: ${factsSummary.pagesRetryPaused ?? 0} newly paused, ${factsSummary.pagesSkippedRetryPaused ?? 0} paused and skipped`);
       if (factsSummary.pagesLockSkipped) console.log(`facts: ${factsSummary.pagesLockSkipped} page(s) skipped while another run held them (re-run to finish them)`);
     }
     const firstImported = result.files.flatMap((f) => f.sessions).find((s) => !s.error && s.baseSlug);
     if (firstImported && !parsed.dryRun) {
       console.log(`try it: gbrain get ${firstImported.baseSlug} --source-id ${sourceId}`);
     }
+  }
+
+  const unsaved = result.files.flatMap((f) => f.sessions).filter((s) => s.code === TOOL_RESULTS_MISSING).length;
+  if (parsed.quiet && !parsed.json && unsaved > 0) {
+    console.error(`gbrain transcripts ingest: ${unsaved} conversation(s) not saved, because gbrain could not check them for text from a reference library; run again without --quiet to see which`);
   }
 
   const allFailed =
@@ -661,6 +682,11 @@ export async function runTranscripts(engine: BrainEngine, args: string[], dispat
     await runTranscriptsAuditSecrets(engine, args.slice(1));
     return;
   }
+  if (sub === 'audit-unwritten') {
+    const { runTranscriptsAuditUnwritten } = await import('./transcripts-audit-unwritten.ts');
+    await runTranscriptsAuditUnwritten(args.slice(1), { engine });
+    return;
+  }
   if (sub === 'accept-fences') {
     const { runTranscriptsAcceptFences } = await import('./transcripts-accept-fences.ts');
     await runTranscriptsAcceptFences(engine, args.slice(1));
@@ -679,7 +705,7 @@ export async function runTranscripts(engine: BrainEngine, args: string[], dispat
   if (sub !== 'recent') {
     if (sub !== '--help' && sub !== '-h' && args.includes('--json')) {
       const { exitCliError, usageError } = await import('../cli/cli-error.ts');
-      exitCliError(usageError(sub && !sub.startsWith('-') ? `Unknown transcripts subcommand: ${sub}` : 'gbrain transcripts needs a subcommand: ingest, status, recover, audit-secrets, accept-fences, archive or recent.',
+      exitCliError(usageError(sub && !sub.startsWith('-') ? `Unknown transcripts subcommand: ${sub}` : 'gbrain transcripts needs a subcommand: ingest, status, recover, audit-secrets, audit-unwritten, accept-fences, archive or recent.',
         'Run `gbrain transcripts recent --json` to list recent transcripts, or `gbrain transcripts --help`.'), 'transcripts', { json: true });
     }
     console.log(HELP);
@@ -716,7 +742,7 @@ function renderRecentTranscripts(rows: RecentTranscript[], json: boolean): strin
 export async function runDelegatedTranscriptsRecent(args: string[]): Promise<boolean> {
   const parsed = parseRecentArgs(args);
   if ('help' in parsed) return false;
-  const { loadConfig } = await import('../core/config.ts');
+  const { tryLoadConfig } = await import('../cli/safe-config.ts');
   const { getCliOptions } = await import('../core/cli-options.ts');
   const { runDelegatedCliOperation } = await import('./persistence-delegate.ts');
   const params: Record<string, unknown> = {
@@ -725,6 +751,6 @@ export async function runDelegatedTranscriptsRecent(args: string[]): Promise<boo
     summary: !parsed.full,
     ...(parsed.json ? { json: true } : {}),
   };
-  return runDelegatedCliOperation('get_recent_transcripts', params, loadConfig(), { brain: getCliOptions().brain },
+  return runDelegatedCliOperation('get_recent_transcripts', params, tryLoadConfig(), { brain: getCliOptions().brain },
     (_op, result) => `${renderRecentTranscripts(Array.isArray(result) ? result as RecentTranscript[] : [], parsed.json === true)}\n`);
 }

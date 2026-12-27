@@ -10,12 +10,15 @@
  * Host brain only: mounts route through cli.ts's `connectMountEngine`, and
  * status-only serve applies to the host brain alone.
  */
+import { isRustNext } from './rust-next/kind.ts';
+import { rustNextRefusal } from './rust-next/refusal.ts';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import type { BrainEngine } from './engine.ts';
 import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from './config.ts';
+import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 import { buildGatewayConfig } from './ai/build-gateway-config.ts';
 import { claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeConfigDir } from './bootstrap/host-specs.ts';
 import { opError } from './ops/contract.ts';
@@ -23,11 +26,13 @@ import { openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { assertNotForeignDatabase } from './foreign-database-guard.ts';
+import { adoptBrainFtsLanguage } from './fts-language-stamp.ts';
+import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 
 /** The CLI-owned pieces the connect records into (cli.ts passes its dispatch context). */
 export interface EngineConnectHooks {
   /** The config each connected engine was opened with; read by startup completion and makeContext. */
-  SELECTED_CONFIG_BY_ENGINE: WeakMap<BrainEngine, GBrainConfig>;
+  SELECTED_CONFIG_BY_ENGINE: Pick<WeakMap<BrainEngine, GBrainConfig>, 'get'> & { set(engine: BrainEngine, config: GBrainConfig): unknown };
   /** Migrations, retired-marker cleanup and the DB-plane config merge after the connect. */
   completeStartup(engine: BrainEngine, opts?: EngineConnectOptions): Promise<void>;
 }
@@ -81,6 +86,8 @@ export interface EngineConnectOptions {
    * against a non-closing live serve.
    */
   liveServeWaitMs?: number;
+  /** A waiting server opens the brain on its own: leave a damaged write-ahead log to an open somebody asked for. */
+  unasked?: boolean;
 }
 
 export function resolveLiveServeWaitMs(defaultMs: number, env?: NodeJS.ProcessEnv): number {
@@ -645,6 +652,8 @@ export function detectRemoteGbrainMcp(
 
 /** No config on this machine: the classified error with the keyless-init fix (omitted when remote MCP is configured). */
 export function noBrainError(cwd: string | null = safeCwd(), opts?: RemoteMcpDetectOptions) {
+  const badHome = diagnoseInvalidGbrainHome();
+  if (badHome) return opError('config_error', badHome.message, badHome.suggestion, { reason: badHome.reason });
   const scan = scanRemoteGbrainMcp(cwd, undefined, opts);
   if (scan.detected) {
     const harnessLabel = REMOTE_MCP_HARNESS_LABEL[scan.detected.harness];
@@ -685,14 +694,30 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
     throw opError('requires_local_engine', `This install is a thin client of ${config.remote_mcp!.mcp_url}; it has no local brain to open.`,
       'Run the server on the brain host, or connect this agent to the remote MCP URL.');
   }
+  if (isRustNext(config)) throw rustNextRefusal('this command');
   // The gateway is configured before the connect: initSchema needs the embedding dimensions.
   const { configureGateway } = await import('./ai/gateway.ts');
   configureGateway(buildGatewayConfig(config));
   const readOnly = opts.readOnly === true;
   const probeOnly = opts.probeOnly === true || readOnly;
-  const engineConfig = !opts.oneShotRead ? toEngineConfig(config)
-    : config.engine === 'pglite' ? { ...toEngineConfig(config), pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS }
-    : { ...toEngineConfig(config), ...(process.env.GBRAIN_POOL_SIZE ? {} : { pool_max: ONE_SHOT_READ_POOL_MAX }) };
+  let effectiveConfig = config;
+  switch (config.engine) {
+    case 'pglite':
+      if (config.database_path !== undefined) {
+        effectiveConfig = { ...config, database_path: assertValidPgliteDatabasePath(config.database_path as string) };
+      }
+      break;
+    case 'postgres':
+    case 'rust':
+      break;
+    default: {
+      const unreachable: never = config.engine;
+      void unreachable;
+    }
+  }
+  const engineConfig = !opts.oneShotRead ? { ...toEngineConfig(effectiveConfig), ...(opts.unasked ? { pglite_wal_repair: false } : {}) }
+    : effectiveConfig.engine === 'pglite' ? { ...toEngineConfig(effectiveConfig), pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS }
+    : { ...toEngineConfig(effectiveConfig), ...(process.env.GBRAIN_POOL_SIZE ? {} : { pool_max: ONE_SHOT_READ_POOL_MAX }) };
   const engine = readOnly
     ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
     : await (await import('./engine-factory.ts')).createEngine(engineConfig);
@@ -724,6 +749,7 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
       case 'pglite': case 'rust': break;
       default: { const unreachable: never = config.engine; void unreachable; }
     }
+    await adoptBrainFtsLanguage(guarded ?? engine);
     if (!probeOnly && opts.oneShotRead) {
       const snapshot = openRequestConfigSnapshot(engine);
       startupSnapshots.set(engine, snapshot);

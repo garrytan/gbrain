@@ -42,9 +42,11 @@ import { asOwner } from './helpers/owner-tier.ts';
  * read grant, so `id` stays): search 3408 -> 3356 (3196 measured), query
  * 3669 -> 3593 (3421). #9412 (the keyword count line now rides on every
  * query call, as it already did on search): query 3593 -> 3870 (3685
- * measured); search unchanged.
+ * measured); search unchanged. #12897 (search.evidence_date_header now
+ * defaults on, adding one [observed ...] header line per delivered row):
+ * search 3356 -> 3609 (3437 measured), query 3870 -> 4073 (3879 measured).
  */
-const CEILINGS = { search: 3356, query: 3870 };
+const CEILINGS = { search: 3609, query: 4073 };
 /**
  * The keyless fixture also gets the operator contract's degraded_recall
  * notice (F3) on every HTTP call. It is bounded on its own so the ceilings

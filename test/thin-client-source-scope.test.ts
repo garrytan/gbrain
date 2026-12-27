@@ -132,6 +132,15 @@ describe('applyThinClientSourceScope (#2098)', () => {
     });
   });
 
+  test('list_skills: ambient scope never leaks into its schema_version 2 source_id selector', async () => {
+    await withEnv({ GBRAIN_SOURCE: 'wiki' }, () => {
+      const op = operationsByName.list_skills;
+      const params: Record<string, unknown> = {};
+      expect(applyThinClientSourceScope(op, params, '/')).toBeNull();
+      expect(params.source_id).toBeUndefined();
+    });
+  });
+
   test('no scope from any tier leaves params unchanged', async () => {
     await withEnv({ GBRAIN_SOURCE: undefined }, () => {
       const params = parseOpArgs(queryOp, ['find things']);

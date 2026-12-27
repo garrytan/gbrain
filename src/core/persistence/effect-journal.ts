@@ -11,9 +11,14 @@ import { fileContentHash } from './large-file.ts';
 import { isGitHeadPin, PARK_AFTER_FAILURES, REMOTE_AUTO_LINKS_KEY, REMOTE_MENTION_OPERATIONS, WITHHELD_BY_MIRROR, type EffectKind, type GitHeadPin, type PersistenceEffect, type EffectRequest } from './effect-model.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 import { recordChronicleDecision } from '../chronicle/ledger.ts';
-import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { loadConfig } from '../config.ts';
-import { resolveDefaultVisibility } from '../facts/visibility.ts';
+import { FACTS_DEFAULT_VISIBILITY_KEY, type FactVisibility } from '../facts/visibility.ts';
+import { PAGE_WRITE_NOTABILITY_FILTER_DEFAULT, PAGE_WRITE_NOTABILITY_FILTER_KEY, parseNotabilityFilter } from '../facts/notability-filter.ts';
+import { isConnectorIntentKind } from './connector-identity.ts';
+import { connectorFactsSession } from '../facts/retire.ts';
+import { advanceCoveredRevisionOnNonBodyWriteSql, clearStaleFactsAuthorityOnSkipSql } from '../engine-sql/derived-coverage.ts';
+import { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } from '../facts/durable-coverage.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { claimOwner, EXPIRED_PREPARING_CHARGE_SQL } from './claim-phase.ts';
@@ -22,6 +27,18 @@ import { pageBatchChildRequestIds } from './page-batch-id.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { selectClaimableCheckoutEffect } from '../engine-sql/persistence-effect-scans.ts';
+import { holdPaidCallsOffPage } from '../page-embedding-budget.ts';
+
+const NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
+  'add_tag', 'remove_tag',
+  'add_link', 'remove_link',
+  'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve', 'takes_remove',
+  'remember', 'forget', 'forget_fact',
+  'loops_close', 'decide_proposal', 'trust_owner_page', 'trust_release',
+  'relink_facts', 'retire_connector_facts', 'extract_facts',
+  'restore_page', 'revert_version',
+]);
 
 /**
  * `snapshot` is the publication's final read of the page, including deleted rows, in this transaction.
@@ -92,7 +109,10 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
         for (const f of pinnedFiles) headPins[relative(ownerPath, f.path).split(sep).join('/')] = f.expectedHeadPin!;
       }
     }
-    queue('git', { version: 2, targets: opts.pageTargets, ...(opts.pushOnly ? { push_only: true } : {}), ...(headPins ? { head_pins: headPins } : {}) });
+    // facts_in_place (#13031): this version changes a facts table line by line. An effect without it may have left a rendered table (unimported-file.ts).
+    // A connector's page that only gained or lost a database fact has nothing to commit and may have no file at all.
+    const untouched = !prepared?.file && prepared?.databaseOnlyReason === 'connector_page';
+    queue('git', { version: 2, targets: untouched ? opts.pageTargets.filter(target => target.slug !== row.slug) : opts.pageTargets, facts_in_place: true, ...(opts.pushOnly ? { push_only: true } : {}), ...(headPins ? { head_pins: headPins } : {}) });
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
   } else if (prepared?.file && row.worktree_id) {
     const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
@@ -108,17 +128,119 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
   }
   if (snapshot && !snapshot.page.deleted_at) {
-    if (!prepared?.deferEmbedding && !prepared?.embeddingCurrent) queue('embedding', opts.pageTargets ? { version: 2, targets: opts.pageTargets } : {});
-    outcome.embedding_state = await embeddingDisabled(tx) ? 'disabled' : prepared?.deferEmbedding ? 'deferred' : prepared?.embeddingCurrent ? 'current' : 'queued';
+    const embeds = !prepared?.deferEmbedding && !prepared?.embeddingCurrent, unpaid = embeds && row.authority?.paidCallsOff === true;
+    if (unpaid) await holdPaidCallsOffPage(tx, opts.pageTargets?.map(target => target.page_id) ?? [Number(snapshot.page.id)]);
+    else if (embeds) queue('embedding', opts.pageTargets ? { version: 2, targets: opts.pageTargets } : {});
+    outcome.embedding_state = await embeddingDisabled(tx) ? 'disabled' : prepared?.deferEmbedding || unpaid ? 'deferred' : prepared?.embeddingCurrent ? 'current' : 'queued';
+    const lockedPage = { id: Number(snapshot.page.id), knowledgeRevision: snapshot.revision, deletedAt: null };
     if ((outcome.facts_backstop as { queued?: boolean } | undefined)?.queued) {
-      if (!(await isFactsExtractionEnabled(tx))) outcome.facts_backstop = { skipped: 'extraction_disabled' };
-      else queue('facts-backstop', { visibility: await resolveDefaultVisibility(tx) });
+      const connector = isConnectorIntentKind(row.intent?.kind);
+      const cfgKeys = connector
+        ? ['facts.extraction_enabled', FACTS_DEFAULT_VISIBILITY_KEY]
+        : ['facts.extraction_enabled', FACTS_DEFAULT_VISIBILITY_KEY, PAGE_WRITE_NOTABILITY_FILTER_KEY];
+      const cfgRows = await tx.getConfigValues(cfgKeys);
+      const cfgMap = new Map(cfgRows.map(entry => [entry.key, entry.value]));
+      const enabledRaw = cfgMap.get('facts.extraction_enabled');
+      const extractionEnabled = enabledRaw == null || !['false', '0', 'no', 'off'].includes(enabledRaw.trim().toLowerCase());
+      if (!extractionEnabled) {
+        outcome.facts_backstop = { skipped: 'extraction_disabled' };
+        if (prepared?.observedRevision !== null) {
+          await clearStaleFactsAuthorityOnSkipSql(tx, {
+            pageId: Number(snapshot.page.id),
+            revision: snapshot.revision,
+            reason: 'extraction_disabled',
+            inTransaction: true,
+            lockedPage,
+          }).catch(err => {
+            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+          });
+        }
+      } else {
+        const visRaw = cfgMap.get(FACTS_DEFAULT_VISIBILITY_KEY);
+        const visibility: FactVisibility = visRaw != null && visRaw.trim().toLowerCase() === 'world' ? 'world' : 'private';
+        const nfRaw = cfgMap.get(PAGE_WRITE_NOTABILITY_FILTER_KEY);
+        const notabilityFilter = connector
+          ? 'high-only'
+          : ((nfRaw == null ? null : parseNotabilityFilter(nfRaw)) ?? PAGE_WRITE_NOTABILITY_FILTER_DEFAULT);
+        const originKind = connector ? 'sync:import' : 'mcp:put_page';
+        const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind });
+        const segmented = isSegmentedPage(snapshot.page);
+        const marked = await markFactsPending(tx, {
+          pageId: Number(snapshot.page.id),
+          revision: snapshot.revision,
+          compiledTruth: segmented ? null : snapshot.page.compiled_truth,
+          segmented,
+          bodyGeneration: segmented ? (snapshot.bodyGeneration ?? null) : null,
+          policyHash,
+          authorityRequestId: row.id,
+          inTransaction: true,
+          lockedPage,
+          writePolicy: {
+            origin_kind: originKind,
+            authority_revision: snapshot.revision,
+            notability_filter: notabilityFilter,
+            visibility,
+            remote_write: row.authority?.remote !== false,
+            session_key: connector ? connectorFactsSession(row.source_id, snapshot.page.slug) : `put_page:${snapshot.page.slug}`,
+            ...(row.principal_kind ? { principal_kind: row.principal_kind } : {}),
+            ...(row.principal_id ? { principal_id: row.principal_id } : {}),
+          },
+        }).catch(err => {
+          if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+          return { noopAdvanced: false, held: false };
+        });
+        if (marked.noopAdvanced) {
+          outcome.facts_backstop = { skipped: 'body_unchanged' };
+        } else if (marked.held) {
+          outcome.facts_backstop = { skipped: 'held' };
+        } else {
+          queue('facts-backstop', { visibility });
+        }
+      }
+    } else if (prepared?.observedRevision !== null) {
+      const skipReason = typeof (outcome.facts_backstop as { skipped?: unknown } | undefined)?.skipped === 'string'
+        ? String((outcome.facts_backstop as { skipped: string }).skipped)
+        : undefined;
+      if (skipReason === undefined) {
+        const isNonBodyOp =
+          NON_BODY_COVERAGE_ADVANCE_OPERATIONS.has(row.operation ?? '')
+          || (row.operation === 'submit_job' && String(row.intent?.kind ?? '').startsWith('managed_maintenance_'));
+        if (isNonBodyOp) {
+          const seg = isSegmentedPage(snapshot.page);
+          await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
+            pageId: Number(snapshot.page.id),
+            readRevision: snapshot.revision,
+            extractableHash: seg ? null : computeExtractableContentHash(snapshot.page.compiled_truth),
+            bodyGeneration: seg ? (snapshot.bodyGeneration ?? null) : null,
+            inTransaction: true,
+            lockedPage,
+          }).catch(err => {
+            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+          });
+        }
+      } else if (skipReason !== 'backstop_error') {
+        const segSkip = isSegmentedPage(snapshot.page);
+        await clearStaleFactsAuthorityOnSkipSql(tx, {
+          pageId: Number(snapshot.page.id),
+          revision: snapshot.revision,
+          reason: skipReason,
+          preserveCovered: skipReason === 'body_unchanged',
+          ...(skipReason === 'body_unchanged' && !segSkip ? { extractableHash: computeExtractableContentHash(snapshot.page.compiled_truth) } : {}),
+          inTransaction: true,
+          lockedPage,
+        }).catch(err => {
+          if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+        });
+      }
     }
     // The links effect is inserted with the others, gated in SQL on auto_link and mcp.remote_auto_links.
     if (queuesMentionLinks(row, prepared)) queued.push({ kind: 'links', data: { ...data, ...(prepared?.mentionRange ? { range: prepared.mentionRange } : {}) }, gated: true });
     // #5876: the Life Chronicle decision is a ledger row, not an effect; the `chronicle` cycle phase executes it.
     await recordChronicleDecision(tx, row, snapshot, outcome);
-  } else if (opts.pageTargets?.length && !prepared?.deferEmbedding) queue('embedding', { version: 2, targets: opts.pageTargets });
+  } else if (opts.pageTargets?.length && !prepared?.deferEmbedding) {
+    if (row.authority?.paidCallsOff) await holdPaidCallsOffPage(tx, opts.pageTargets.map(target => target.page_id));
+    else queue('embedding', { version: 2, targets: opts.pageTargets });
+  }
   const inserted = queued.length ? await tx.insertPublicationEffects({ requestId: row.id, revision: revision ?? null, sourceId: row.source_id,
     sourceIncarnation: row.source_incarnation, worktreeId: row.worktree_id, effects: queued }) : [];
   if (queued.some(effect => effect.kind === 'links')) {
@@ -172,7 +294,9 @@ export async function queueLinksReconcile(tx: Pick<BrainEngine, 'rearmLinksEffec
  * never arrive.
  */
 async function embeddingDisabled(tx: BrainEngine): Promise<boolean> {
-  if (loadConfig()?.embedding_disabled === true) return true;
+  let fileDisabled = false;
+  try { fileDisabled = loadConfig()?.embedding_disabled === true; } catch { /* silent-read-ok: mounted brain checks DB embedding_disabled when host config.json is unreadable */ }
+  if (fileDisabled) return true;
   return (await tx.getConfig('embedding_disabled')) === 'true';
 }
 
@@ -195,10 +319,10 @@ export const effectClaimStamp = (token: string) => JSON.stringify({ token, owner
  * Claims release their database connection before waiting for a filesystem lock/provider. Nothing on a refresh-fenced worktree is claimed.
  * `deadOwners` (GBRA-133): owner keys the consumer proved dead, whose running effects are claimable before their lease lapses.
  */
-export async function claimPersistenceEffect(engine: BrainEngine, hostId: string, deadOwners: readonly string[] = []): Promise<PersistenceEffect | null> {
+export async function claimPersistenceEffect(engine: BrainEngine, hostId: string, deadOwners: readonly string[] = [], checkoutOnly = false): Promise<PersistenceEffect | null> {
   return engine.transactionDirect(async tx => {
     await declarePersistenceProtocol(tx);
-    const candidate = await tx.selectClaimableEffect<PersistenceEffect>(hostId, deadOwners);
+    const candidate = checkoutOnly ? await selectClaimableCheckoutEffect<PersistenceEffect>(tx, hostId, deadOwners) : await tx.selectClaimableEffect<PersistenceEffect>(hostId, deadOwners);
     if (!candidate) return null;
     const token = randomUUID();
     const claimed = await tx.stampEffectClaim<PersistenceEffect>({ id: candidate.id, token, ownerJson: effectClaimStamp(token) });

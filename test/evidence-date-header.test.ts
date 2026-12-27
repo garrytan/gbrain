@@ -147,13 +147,18 @@ describe('ops on PGLite', () => {
 
   afterAll(async () => { await engine.disconnect(); }, 240_000);
 
-  test('default off: no header, no meta key, recall facts unchanged', async () => {
-    const rows = await op('search').handler(ctxOf(), { query: 'walrus', return_unit: 'page' }) as SearchResult[];
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.some(r => HEADER_LINE.test(r.chunk_text))).toBe(false);
-    expect(lastMeta!.delivery.date_header).toBeUndefined();
-    const recall = await op('recall').handler(ctxOf(), { entity: 'notes/walrus-dated' }) as Record<string, any>;
-    expect(recall.facts[0].date_header).toBeUndefined();
+  test('explicit opt-out (false): no header, no meta key, recall facts unchanged', async () => {
+    await engine.setConfig(EVIDENCE_DATE_HEADER_KEY, 'false');
+    try {
+      const rows = await op('search').handler(ctxOf(), { query: 'walrus', return_unit: 'page' }) as SearchResult[];
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.some(r => HEADER_LINE.test(r.chunk_text))).toBe(false);
+      expect(lastMeta!.delivery.date_header).toBeUndefined();
+      const recall = await op('recall').handler(ctxOf(), { entity: 'notes/walrus-dated' }) as Record<string, any>;
+      expect(recall.facts[0].date_header).toBeUndefined();
+    } finally {
+      await engine.unsetConfig(EVIDENCE_DATE_HEADER_KEY);
+    }
   });
 
   test('on: query/search blocks carry observed dates; recall facts carry their validity window', async () => {

@@ -162,6 +162,8 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   storage_find: { query: 'WORLDMARK' },
   storage_get: { id: 'dataset-a' },
   storage_list: {},
+  library_list: {},
+  library_cite: { citation_id: 'cit:v1:nonexistent:0000000000000000:newspaper-ocr-v1:doc#raw_bytes=0-1;slice=0000000000000000' },
   search: { query: 'WORLDSWEEP' },
   // 'SWEEP_' is inside every PRIVATE sentinel too: the literal scan must still return only world text.
   search_exact: { phrase: 'SWEEP_' },
@@ -193,6 +195,8 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   policy_check: { verb: 'send' },
   log_action: { verb: 'send', summary: 'Sent the sweep note', request_id: '6007a5e0-0000-4000-8000-0000000000a1' },
   policy_reserve: { verb: 'spend', amount: 1, currency: 'USD', summary: 'Sweep hold', request_id: '6007a5e0-0000-4000-8000-0000000000a2' },
+  task_context: { task_id: '00000000-0000-0000-0000-000000000000' },
+  action_propose: { task_id: '00000000-0000-0000-0000-000000000000', op_id: 'sweep-intent-1', intent_kind: 'calendar.event.create', channel: 'calendar', audience: ['a@example.com'], payload: { title: 'sweep' } },
   get_action: { action_id: 'actions/2026/01/01kdz00000aaaaaaaaaaaaaaaa' },
   episode_query: { source_id: 'default', project: 'demo', view: 'timeline' },
   volunteer_context: { window: 'Recent discussion about WORLDSWEEP topics and pages.' },
@@ -243,6 +247,7 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   memory_conversation_mode: { mode: 'all' },
   household_add: { kind: 'supply', title: 'Sweep supply', cadence: '7d' },
   correct: { rule: 'Sweep rule: call the sweep page by its title.', scope: 'team' },
+  save_scoped_correction: { correction: 'Prepare the sweep digest as a draft only.', provenance: 'sweep chat' },
   household_mark: { slug: 'household/supplies/sweep-missing', event: 'bought' },
 };
 
@@ -254,7 +259,7 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
 const COORDINATED_WRITES = new Set(['put_page', 'put_pages', 'capture', 'delete_page', 'restore_page', 'revert_version', 'edit_page', 'append_page',
   'remember', 'forget', 'add_tag', 'remove_tag', 'add_timeline_entry',
   'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve',
-  'get_write_request', 'list_write_requests', 'cancel_write_request', 'household_add', 'household_mark', 'correct']);
+  'get_write_request', 'list_write_requests', 'cancel_write_request', 'household_add', 'household_mark', 'correct', 'save_scoped_correction']);
 
 const EXPECTED_BY_SHAPE: Record<string, Partial<Record<Shape, Outcome>>> = {
   whoami: { scalar: 'error', federated: 'ok' },
@@ -287,8 +292,14 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   storage_find: 'ok',
   storage_get: 'error',
   storage_list: 'ok',
+  // GBLIB-289767: no reference libraries attached in this sweep fixture; list returns empty, cite returns opaque not_found.
+  library_list: 'ok',
+  library_cite: 'error',
   // GST-2988: no token in the sweep holds the by-name reveal grant, so the op refuses.
   reveal_secret: 'error',
+  // Card payments: no card is saved here, so a request is refused, and the list of this connection's own purchases is empty.
+  request_purchase: 'error',
+  purchase_status: 'ok',
   search: 'data',
   search_exact: 'data',
   query: 'data',
@@ -332,6 +343,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   ledger_entries: 'ok',
   log_action: 'ok',
   policy_reserve: 'ok',
+  task_context: 'ok',
+  action_propose: 'error', // continuity_task_not_found: sweep passes a synthetic non-existent task_id
   sources_list: 'ok',
   sources_status: 'ok',
   sources_resolve_path: 'error',
@@ -474,6 +487,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   at_risk: 'ok',
   // C2: an unbound credential's rule is saved proposed (the owner approves it), so the call succeeds.
   correct: 'ok',
+  // Remote callers only ever propose a private correction, so the call succeeds and shows it to no agent.
+  save_scoped_correction: 'ok',
   household_mark: 'error',
   loops_mute: 'error',
   loops_unmute: 'error',

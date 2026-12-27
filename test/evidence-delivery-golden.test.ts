@@ -39,6 +39,13 @@ async function withChunkConfig<T>(e: PGLiteEngine, run: () => Promise<T>): Promi
   }
 }
 
+async function withDateHeaderOff<T>(e: PGLiteEngine, run: () => Promise<T>): Promise<T> {
+  await e.setConfig('search.evidence_date_header', 'false');
+  try { return await run(); } finally {
+    await e.executeRaw(`DELETE FROM config WHERE key = 'search.evidence_date_header'`);
+  }
+}
+
 beforeAll(async () => {
   engine = new PGLiteEngine();
   await engine.connect({});
@@ -57,7 +64,7 @@ afterAll(async () => {
 
 describe('evidence delivery off path', () => {
   test('a config-level chunk unit is byte-identical to the pre-feature release', async () => {
-    const got = await withChunkConfig(engine, () => captureOffPath(engine));
+    const got = await withDateHeaderOff(engine, () => withChunkConfig(engine, () => captureOffPath(engine)));
     if (process.env.GBRAIN_TEST_UPDATE_GOLDENS === '1') {
       mkdirSync(dirname(FIXTURE), { recursive: true });
       writeFileSync(FIXTURE, JSON.stringify(got, null, 2) + '\n');
@@ -69,7 +76,7 @@ describe('evidence delivery off path', () => {
 
   test('an explicit return_unit chunk is byte-identical to the pre-feature release', async () => {
     const want = JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, string>;
-    const got = await captureOffPath(engine);
+    const got = await withDateHeaderOff(engine, () => captureOffPath(engine));
     const keys = Object.keys(want).filter(k => k.endsWith(':chunk'));
     expect(keys.length).toBeGreaterThan(5);
     for (const key of keys) expect(`${key}: ${got[key]}`).toBe(`${key}: ${withCostWave(key, want[key])}`);
@@ -85,7 +92,7 @@ describe('evidence delivery off path', () => {
 
   test('the implied auto default expands only the conversation page; every other row is the frozen chunk row', async () => {
     const want = JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, string>;
-    const got = await captureOffPath(engine);
+    const got = await withDateHeaderOff(engine, () => captureOffPath(engine));
     let expanded = 0;
     for (const key of ['search', 'search-remote', 'query', 'query-low']) {
       const frozen = (JSON.parse(withCostWave(key, want[key])) as { result: SearchResult[] }).result;
@@ -110,8 +117,8 @@ describe('evidence delivery off path', () => {
   test('a once-per-process notice landing on recall leaves the frozen recall bytes intact', async () => {
     const want = JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, string>;
     __resetProcessNoticeLedgerForTests();
-    const res = await withChunkConfig(engine, () => withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
-      dispatchToolCall(engine, 'recall', { query: 'ocelot' }, { remote: true, transport: 'stdio', sourceId: 'default' })));
+    const res = await withDateHeaderOff(engine, () => withChunkConfig(engine, () => withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+      dispatchToolCall(engine, 'recall', { query: 'ocelot' }, { remote: true, transport: 'stdio', sourceId: 'default' }))));
     expect(res._meta?.gbrain_notices).toBeDefined();
     expect(offPathMcpBytes(res)).toBe(withCostWave('mcp-recall', want['mcp-recall']));
   });

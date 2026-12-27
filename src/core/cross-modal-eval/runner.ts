@@ -74,7 +74,7 @@ export interface SlotConfig {
   model: string;
 }
 
-/** Output cap floor for native Anthropic adaptive-only judges (Opus 5.5, Fable 5.x); mirrors grade-takes.ts. */
+/** Output cap floor for native Anthropic adaptive-only judges (Opus 5.5, Opus and Sonnet 5.6, Fable 5.x); mirrors grade-takes.ts. */
 export const CROSS_MODAL_ADAPTIVE_MAX_TOKENS = 4096;
 
 export interface CrossModalSlotCallOptions {
@@ -527,17 +527,15 @@ export function buildPrompt(task: string, dimensions: string[], output: string):
     '  3-4:  Poor — missing important elements',
     '  1-2:  Failed',
     '',
-    'Then list exactly 10 specific, actionable improvements — concrete changes with examples, prioritized by impact.',
-    '',
     'Return exactly one strict valid JSON object (no prose, no markdown fences, and no trailing commas), using EXACTLY these keys under "scores":',
     '{',
     '  "scores": {',
     scoreKeys,
     '  },',
     '  "overall": N,',
-    '  "improvements": ["1. ...", "2. ...", ... "10. ..."]',
+    '  "improvements": []',
     '}',
-    'Schema rules: "scores" must be a JSON object mapping every listed dimension key to { "score": <integer 1-10>, "feedback": "<string>" }. Never assign a bare number to "scores", never nest "scores" inside "scores", and never use "scores" as a dimension key.',
+    'Schema rules: "scores" must be a JSON object mapping every listed dimension key to { "score": <integer 1-10>, "feedback": "<string>" }. Never assign a bare number to "scores", never nest "scores" inside "scores", and never use "scores" as a dimension key. "improvements" must be a JSON array of zero or more concrete strings (empty when there are no genuine improvements).',
     '',
     'You are grading the candidate output. Do not answer or continue the original task. Your entire response must be the JSON object.',
   ].join('\n');

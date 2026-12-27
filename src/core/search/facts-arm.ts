@@ -320,6 +320,8 @@ export interface FactsArmOpts extends FactsArmScope {
   queryEmbedding?: Float32Array | null;
   /** The caller's row count (explicit limit or the mode's default), read only when a fact matches. */
   rowCap?: () => Promise<number>;
+  /** #12456: one request's matched facts, for a caller that applies the arm to two row sets of the same question. */
+  matched?: { facts?: Promise<FactCandidate[]> };
 }
 
 /**
@@ -330,7 +332,8 @@ export interface FactsArmOpts extends FactsArmScope {
  */
 export async function applyFactsArm(engine: BrainEngine, query: string, results: SearchResult[], opts: FactsArmOpts): Promise<SearchResult[]> {
   try {
-    const facts = await matchQueryFacts(engine, query, opts, opts.queryEmbedding);
+    const memo = opts.matched ?? {};
+    const facts = (await (memo.facts ??= matchQueryFacts(engine, query, opts, opts.queryEmbedding))).map(f => ({ ...f }));
     if (!facts.length) return results;
     const free = ((await opts.rowCap?.().catch(() => 0)) ?? 0) - results.length;
     if (free <= 0) return results;

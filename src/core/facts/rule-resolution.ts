@@ -9,7 +9,7 @@
  *   - Fact supersession intervals & atomic CAS expiry (expireFactsByIds + linkSupersededFact)
  *   - Standing rule pages & confirmations (src/core/rules/section.ts)
  *   - Durable fact withdrawal (src/core/facts/withdrawal.ts)
- *   - Zero raw SQL (uses BrainEngine typed methods only -> full PGLite + Postgres + Rust parity)
+ *   - Zero raw SQL
  *   - Zero DB migrations (metadata encoded compatibly in existing facts.context; old clients unaffected)
  *
  * Disabled by default: gated behind memory_moment.rule_resolution (false).
@@ -26,6 +26,7 @@ import { loadStandingRules } from '../rules/section.ts';
 import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { effectiveWriteTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
+import { ownerCorrectionTransaction } from './owner-correction-write.ts';
 import {
   classifyRuleAuthority,
   effectiveFromMs,
@@ -33,6 +34,7 @@ import {
   isRowEffectiveAt,
   makeDisabledResult,
   makeOpaqueUnknownResult,
+  matchAndScoreScope,
   normalizeScope,
   parseAsOfDate,
   parseRuleContext,
@@ -74,27 +76,35 @@ function parseBooleanFlag(raw: string | null | undefined): boolean | null {
  * Fail-closed per-feature switch for PR #3 rule resolution (default OFF = false).
  * Callers may pass `opts.env` for immediate env-override rollback without core reading process.env.
  */
+const RULE_ENABLED_READ_TIMED_OUT = Symbol('rule-resolution-enabled-read-timeout');
+
 export async function isRuleResolutionEnabled(
   engine: Pick<BrainEngine, 'getConfig'>,
-  opts: { env?: Record<string, string | undefined> } = {},
+  opts: { env?: Record<string, string | undefined>; deadlineAtMs?: number } = {},
 ): Promise<boolean> {
   const envVal = parseBooleanFlag(readMemoryMomentEnvRaw(RULE_RESOLUTION_ENABLED_ENV, opts.env));
   if (envVal !== null) return envVal;
 
+  const remainingMs = opts.deadlineAtMs === undefined
+    ? ENABLED_READ_TIMEOUT_MS
+    : opts.deadlineAtMs - Date.now();
+  if (remainingMs <= 0) return true;
+
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const cfgPromise = engine.getConfig(RULE_RESOLUTION_ENABLED_KEY);
-    cfgPromise.catch(() => {}); // silent-read-ok: avoid unhandled rejection if timeout wins race; outer catch fails closed
-    const raw = await Promise.race<string | null>([
+    cfgPromise.catch(() => {}); // silent-read-ok: avoid unhandled rejection if the deadline wins the race
+    const raw = await Promise.race<string | null | typeof RULE_ENABLED_READ_TIMED_OUT>([
       cfgPromise,
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), ENABLED_READ_TIMEOUT_MS);
+      new Promise<typeof RULE_ENABLED_READ_TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(RULE_ENABLED_READ_TIMED_OUT), remainingMs);
       }),
     ]);
+    if (raw === RULE_ENABLED_READ_TIMED_OUT) return true;
     return parseBooleanFlag(raw) === true;
-  } catch (err) { // silent-read-ok: feature switch must fail closed (OFF) on unreadable config
+  } catch (err) { // silent-read-ok: a failed read is not a setting that was read as off
     rethrowCapabilityRefusal(err);
-    return false;
+    return true;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -173,13 +183,14 @@ export async function saveScopedCorrection(
       ...(input.exceptions?.length ? { exceptions: input.exceptions } : {}),
       ...(input.quoted ? { quoted: true } : {}),
       ...(input.rule_ref ? { rule_ref: input.rule_ref } : {}),
+      ...(input.replaces_claim ? { replaces_claim: input.replaces_claim } : {}),
     },
     input.extra_context,
   );
 
   const replacesId = input.replaces ?? null;
 
-  const result = await maintenanceTransaction(engine, async (tx) => {
+  const write = async (tx: BrainEngine): Promise<SaveScopedCorrectionResult> => {
     // Respect any enclosing transaction's write-trust ceiling (withWriteTrust nests via min)
     // before checking replacement authority or returning the saved authority.
     const enclosingTrust = await currentWriteTrust(tx);
@@ -272,7 +283,7 @@ export async function saveScopedCorrection(
       attributed_to: input.attributed_to ?? null,
     };
 
-    const doInsert = () => withWriteTrust(tx, writeTrust, () => tx.insertFact(newFact, { source_id: sourceId }));
+    const doInsert = () => withWriteTrust(tx, writeTrust, () => tx.insertFact(newFact, { source_id: sourceId })); // gbrain-allow-direct-insert: a scoped correction has no page fence; the owner's confirmed save runs inside one coordinated transaction
     const inserted = writeTrust.tier === 'user_confirmed' && input.owner_confirmed === true
       ? await withTrustPromotion(tx, 'user_confirmed', doInsert)
       : await doInsert();
@@ -299,9 +310,10 @@ export async function saveScopedCorrection(
       valid_until: validUntil ? validUntil.toISOString() : null,
       embedding_present: false as const,
     };
-  });
-
-  return result;
+  };
+  return input.owner_confirmed === true
+    ? ownerCorrectionTransaction(engine, sourceId, { op: 'scoped_correction_save', entity: input.entity_slug ?? null, ...(replacesId !== null ? { factIds: [replacesId] } : {}) }, write)
+    : maintenanceTransaction(engine, write);
 }
 
 
@@ -353,7 +365,8 @@ async function appendStandingRuleCandidates(
       const confirmedAt = entry.confirmed_at || new Date(0).toISOString();
       if (Date.parse(confirmedAt) > asOfMs) continue;
       const normText = entry.text.trim().toLowerCase();
-      const normEnt = entry.corrects ? entry.corrects.trim().toLowerCase() : '';
+      const trimmedEntity = entry.corrects ? entry.corrects.trim() : '';
+      const normEnt = trimmedEntity.toLowerCase();
       if (
         ownerFactRefs.has(`${src}::${entry.id}`) ||
         ownerFactClaimKeys.has(`${src}::${normEnt}::${normText}`)
@@ -370,8 +383,11 @@ async function appendStandingRuleCandidates(
         claim: entry.text,
         disposition: 'standing_rule',
         scope: normalizeScope({
-          level: entry.corrects ? 'entity' : 'global',
-          entity_slug: entry.corrects,
+          level: trimmedEntity ? 'entity' : 'global',
+          entity_slug: trimmedEntity || null,
+          // Entity-scoped standing rules apply across action classes for their target entity;
+          // global or blank-corrects standing rules keep action_class unset so they never hijack unrelated turns.
+          ...(trimmedEntity ? { action_class: '*' } : {}),
         }),
         exceptions: [],
         matched_exception: null,
@@ -477,15 +493,91 @@ async function scanPreferenceRuleRows(
   return { allRows, deadlineExceeded };
 }
 
+function collectInScopeAndChainRowIds(
+  allRows: FactRow[],
+  allById: Map<number, FactRow>,
+  flaggedIds: Set<number>,
+  queryScope: RuleResolutionQuery['scope'],
+): { inScopeRowIds: Set<number>; neededForChainIds: Set<number> } {
+  const inScopeRowIds = new Set<number>();
+  const neededForChainIds = new Set<number>();
+  for (const row of allRows) {
+    if (flaggedIds.has(row.id)) continue;
+    const meta = parseRuleContext(row.context);
+    if (!meta && row.kind !== 'preference') continue;
+    const rowScope: RuleScopeDescriptor = meta
+      ? meta.scope
+      : normalizeScope({
+          level: row.entity_slug ? 'entity' : 'global',
+          entity_slug: row.entity_slug,
+        });
+    if (matchAndScoreScope(rowScope, meta?.exceptions ?? [], queryScope).matches) {
+      inScopeRowIds.add(row.id);
+      let nextId = row.superseded_by;
+      const seen = new Set<number>([row.id]);
+      let hops = 0;
+      while (nextId !== null && !seen.has(nextId) && hops < 20) {
+        seen.add(nextId);
+        neededForChainIds.add(nextId);
+        const target = allById.get(nextId);
+        if (!target) break;
+        nextId = target.superseded_by;
+        hops += 1;
+      }
+    }
+  }
+  return { inScopeRowIds, neededForChainIds };
+}
+
+async function lookupRowWithdrawnCached(
+  engine: BrainEngine,
+  row: FactRow,
+  cache: Map<string, boolean>,
+): Promise<{ ok: true; withdrawn: boolean } | { ok: false }> {
+  const key = `${row.source_id}::${row.visibility}::${row.entity_slug ?? ''}::${row.fact}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) return { ok: true, withdrawn: cached };
+  try {
+    const withdrawn = await isFactWithdrawn(engine, row.source_id, row.visibility, row.fact, row.entity_slug);
+    cache.set(key, withdrawn);
+    return { ok: true, withdrawn };
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return { ok: false };
+  }
+}
+
+const EXPIRED_DIAGNOSTIC_BATCH = 8;
+const EXPIRED_DIAGNOSTIC_MAX_ROWS = 32;
+
+async function detectExpiredInScopeWithdrawal(
+  engine: BrainEngine,
+  rows: FactRow[],
+  cache: Map<string, boolean>,
+  deadlineAtMs: number | null,
+): Promise<boolean> {
+  const capped = rows.slice(0, EXPIRED_DIAGNOSTIC_MAX_ROWS);
+  for (let i = 0; i < capped.length; i += EXPIRED_DIAGNOSTIC_BATCH) {
+    if (deadlineAtMs !== null && Date.now() >= deadlineAtMs) return false;
+    const batch = capped.slice(i, i + EXPIRED_DIAGNOSTIC_BATCH);
+    const results = await Promise.all(batch.map((r) => lookupRowWithdrawnCached(engine, r, cache)));
+    if (results.some((r) => r.ok && r.withdrawn)) return true;
+  }
+  return false;
+}
+
 export async function resolveCurrentRules(
   engine: BrainEngine,
   query: RuleResolutionQuery = {},
 ): Promise<RuleResolutionResult> {
   const { date: asOfDate, iso: asOfIso, isHistorical } = parseAsOfDate(query.as_of);
+  const deadlineAtMs = typeof query.deadline_at_ms === 'number' && Number.isFinite(query.deadline_at_ms)
+    ? query.deadline_at_ms
+    : null;
 
   const enabled = query.flag_override !== undefined
     ? query.flag_override
-    : await isRuleResolutionEnabled(engine, { env: query.env });
+    : await isRuleResolutionEnabled(engine, { env: query.env, deadlineAtMs: deadlineAtMs ?? undefined });
   if (!enabled) {
     return makeDisabledResult(asOfIso);
   }
@@ -527,9 +619,6 @@ export async function resolveCurrentRules(
   }
 
   const extraFailures: RuleCoverageFailure[] = [];
-  const deadlineAtMs = typeof query.deadline_at_ms === 'number' && Number.isFinite(query.deadline_at_ms)
-    ? query.deadline_at_ms
-    : null;
   let allRows: FactRow[] = [];
   let deadlineExceeded = false;
 
@@ -619,7 +708,18 @@ export async function resolveCurrentRules(
   const asOfMs = asOfDate.getTime();
   const candidates: ResolvedRuleCandidate[] = [];
   const preSuperseded: ResolvedRuleCandidate[] = [];
+  const expiredInScopeCandidates: FactRow[] = [];
   const withdrawalCache = new Map<string, boolean>();
+  let inScopeRemovedOrRevoked = false;
+
+  // Pre-compute in-scope row IDs and any successor IDs reachable from in-scope rows so
+  // out-of-scope rows never execute sequential isFactWithdrawn DB queries or poison diagnostics.
+  const { inScopeRowIds, neededForChainIds } = collectInScopeAndChainRowIds(
+    allRows,
+    allById,
+    flaggedIds,
+    query.scope,
+  );
 
   for (const row of allRows) {
     if (deadlineExceeded || (deadlineAtMs !== null && Date.now() >= deadlineAtMs)) {
@@ -628,40 +728,10 @@ export async function resolveCurrentRules(
     }
     if (flaggedIds.has(row.id)) continue;
     const meta = parseRuleContext(row.context);
-    // Only consider explicit rule/preference facts or rows carrying anchored rule_meta.
     if (!meta && row.kind !== 'preference') continue;
-    if (!isRowEffectiveAt(row, asOfMs, isHistorical, allById)) continue;
 
-    const authority = classifyRuleAuthority({
-      trust_tier: row.trust_tier,
-      write_origin: row.write_origin ?? null,
-      attributed_to: row.attributed_to ?? null,
-      source: row.source,
-      quoted: meta?.quoted === true,
-    });
-    // Fail-closed: if trust-flag enrichment failed, admit only owner-floor tiers (immune to write-gate flagging).
-    if (trustEnrichmentFailed && !authority.is_owner_authority) continue;
-
-    // Durable withdrawal check (FAIL-CLOSED for BOTH current and historical as_of queries):
-    // an explicitly revoked/forgotten claim MUST NEVER resurface even when querying an earlier as_of date.
-    const wKey = `${row.source_id}::${row.visibility}::${row.entity_slug ?? ''}::${row.fact}`;
-    let withdrawn = withdrawalCache.get(wKey);
-    if (withdrawn === undefined) {
-      try {
-        withdrawn = await isFactWithdrawn(engine, row.source_id, row.visibility, row.fact, row.entity_slug);
-        withdrawalCache.set(wKey, withdrawn);
-      } catch (err) {
-        rethrowCapabilityRefusal(err);
-        extraFailures.push({
-          code: 'store_unavailable',
-          observable: true,
-          affects_completeness: true,
-          reason: 'withdrawal_check_unavailable',
-        });
-        continue;
-      }
-    }
-    if (withdrawn) continue;
+    const isInScope = inScopeRowIds.has(row.id);
+    if (!isInScope && !neededForChainIds.has(row.id)) continue;
 
     const scope: RuleScopeDescriptor = meta
       ? meta.scope
@@ -670,6 +740,38 @@ export async function resolveCurrentRules(
           entity_slug: row.entity_slug,
         });
     const exceptions = meta?.exceptions ?? [];
+    const rowInScope = () => isInScope;
+
+    if (!isRowEffectiveAt(row, asOfMs, isHistorical, allById)) {
+      if (row.expired_at !== null && row.superseded_by === null && rowInScope()) {
+        expiredInScopeCandidates.push(row);
+      }
+      continue;
+    }
+
+    const authority = classifyRuleAuthority({
+      trust_tier: row.trust_tier,
+      write_origin: row.write_origin ?? null,
+      attributed_to: row.attributed_to ?? null,
+      source: row.source,
+      quoted: meta?.quoted === true,
+    });
+    if (trustEnrichmentFailed && !authority.is_owner_authority) continue;
+
+    const withdrawalCheck = await lookupRowWithdrawnCached(engine, row, withdrawalCache);
+    if (!withdrawalCheck.ok) {
+      extraFailures.push({
+        code: 'store_unavailable',
+        observable: true,
+        affects_completeness: true,
+        reason: 'withdrawal_check_unavailable',
+      });
+      continue;
+    }
+    if (withdrawalCheck.withdrawn) {
+      if (!inScopeRemovedOrRevoked && rowInScope()) inScopeRemovedOrRevoked = true;
+      continue;
+    }
     const disposition = meta?.disposition ?? 'apply_preference';
     const candidate: ResolvedRuleCandidate = {
       id: `fact:${row.source_id}:${row.id}`,
@@ -712,7 +814,7 @@ export async function resolveCurrentRules(
           quoted: succMeta?.quoted === true,
         });
         if (succAuth.rank >= authority.rank) {
-          preSuperseded.push(candidate);
+          if (rowInScope()) preSuperseded.push(candidate);
           continue;
         }
       }
@@ -741,6 +843,19 @@ export async function resolveCurrentRules(
     const seenSup = new Set(resolved.superseded.map((s) => s.id));
     for (const ps of preSuperseded) {
       if (!seenSup.has(ps.id)) resolved.superseded.push(ps);
+    }
+  }
+  if (resolved.status === 'none') {
+    if (!inScopeRemovedOrRevoked && expiredInScopeCandidates.length > 0 && !deadlineExceeded) {
+      inScopeRemovedOrRevoked = await detectExpiredInScopeWithdrawal(
+        engine,
+        expiredInScopeCandidates,
+        withdrawalCache,
+        deadlineAtMs,
+      );
+    }
+    if (inScopeRemovedOrRevoked) {
+      resolved.removed_or_revoked = true;
     }
   }
   if (extraFailures.length > 0) {

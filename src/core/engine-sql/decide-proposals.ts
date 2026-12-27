@@ -1,8 +1,7 @@
 /**
  * The decide proposal tables: `decide_proposals` (supersede proposals the conflict sweep leaves for the owner),
- * `decide_review_proposals` (the review lane's), the review lane's work queue `decide_review_queue` and the conflict
- * sweep's retry table `decide_sweep_deferred`. SQL once for both engines, so a store that is not SQL serves the same
- * members (rust/docs/store/decide-proposals.md).
+ * `decide_review_proposals` (the review lane's), the review lane's work queue `decide_review_queue` and the
+ * conflict sweep's retry table `decide_sweep_deferred`.
  *
  * What is here: the proposal inserts, reads, listings and compare-and-set transitions, the doctor's review-rate
  * counts, the queue's enqueue, due read, clear and defer, and the sweep-deferred table's due read, defer, relink
@@ -192,10 +191,10 @@ export async function transitionDecideReviewProposal(tx: Raw, id: number, from: 
   return rows.length > 0;
 }
 
-/** The pending review proposals of one sweep, by id; withdrawals only when asked. */
+/** The pending or accepting review proposals of one sweep, by id; withdrawals only when asked. */
 export async function listDecideReviewProposalIds(tx: Raw, sweepId: string, includeWithdrawals: boolean): Promise<number[]> {
   const rows = await tx.executeRaw<{ id: number | string }>(
-    `SELECT id FROM decide_review_proposals WHERE sweep_id = $1 AND status = 'pending' AND ($2::boolean OR kind <> 'withdraw') ORDER BY id`,
+    `SELECT id FROM decide_review_proposals WHERE sweep_id = $1 AND status IN ('pending', 'accepting') AND ($2::boolean OR kind <> 'withdraw') ORDER BY id`,
     [sweepId, includeWithdrawals]);
   return rows.map((r) => Number(r.id));
 }

@@ -16,6 +16,7 @@ import type { DoctorContext, DoctorEntry } from '../context.ts';
 import { checkMountPathBoundary, inspectMountsFileBoundary, shellQuotePath } from '../../../core/mount-boundary-guard.ts';
 import { getMountsPath, HOST_BRAIN_ID } from '../../../core/brain-registry.ts';
 import { configDir as defaultConfigDir } from '../../../core/config.ts';
+import { diagnoseInvalidGbrainHome } from '../../../core/gbrain-home-guard.ts';
 import { isTrustedDotfile, realpathOrResolve } from '../../../core/path-confine.ts';
 
 const CHECK_NAME = 'mount_path_boundary';
@@ -40,10 +41,15 @@ function collectBoundaryAncestors(startDir: string, out: Set<string>): void {
 
 function findUnsafeBoundaryDotfiles(opts?: { home?: string; configDir?: string }): UnsafeDotfileFinding[] {
   const home = realpathOrResolve(resolve(opts?.home ?? process.env.HOME ?? homedir()));
-  const cfg = realpathOrResolve(resolve(opts?.configDir ?? defaultConfigDir()));
+  let cfg: string | undefined;
+  try {
+    cfg = realpathOrResolve(resolve(opts?.configDir ?? defaultConfigDir()));
+  } catch { // silent-read-ok: invalid GBRAIN_HOME is diagnosed separately by connection/config checks
+    cfg = undefined;
+  }
   const dirSet = new Set<string>();
   collectBoundaryAncestors(home, dirSet);
-  collectBoundaryAncestors(cfg, dirSet);
+  if (cfg) collectBoundaryAncestors(cfg, dirSet);
   const dirs = Array.from(dirSet);
   const findings: UnsafeDotfileFinding[] = [];
   for (const dir of dirs) {
@@ -73,7 +79,25 @@ function findUnsafeBoundaryDotfiles(opts?: { home?: string; configDir?: string }
 export function buildMountPathBoundaryCheck(
   opts?: { mountsPath?: string; home?: string; configDir?: string; explicitOnly?: boolean },
 ): Check | null {
-  const mountsPath = opts?.mountsPath ?? getMountsPath();
+  if (!opts?.mountsPath && !opts?.configDir && diagnoseInvalidGbrainHome()) {
+    if (!opts?.explicitOnly) return null;
+    return {
+      name: CHECK_NAME,
+      status: 'warn',
+      message: 'Skipped mount path boundary check because GBRAIN_HOME is invalid (see connection check).',
+    };
+  }
+  let mountsPath: string;
+  try {
+    mountsPath = opts?.mountsPath ?? getMountsPath();
+  } catch { // silent-read-ok: invalid GBRAIN_HOME is diagnosed separately by connection/config checks
+    if (!opts?.explicitOnly) return null;
+    return {
+      name: CHECK_NAME,
+      status: 'warn',
+      message: 'Skipped mount path boundary check because GBRAIN_HOME is invalid (see connection check).',
+    };
+  }
   const home = opts?.home ?? process.env.HOME;
   const inspection = inspectMountsFileBoundary(mountsPath, {
     home,
@@ -94,7 +118,7 @@ export function buildMountPathBoundaryCheck(
     return {
       name: CHECK_NAME,
       status: 'warn',
-      message: `mounts.json at ${inspection.mountsPath} could not be parsed (${inspection.parseError}). Ambient routing falls back safely to the host brain until mounts.json is repaired; no databases or files were moved.`,
+      message: `mounts.json at ${inspection.mountsPath} could not be parsed (${inspection.parseError}). Ambient routing fails closed until mounts.json is repaired (pass --brain host explicitly to override); no databases or files were moved.`,
       details: { mounts_path: inspection.mountsPath, parse_error: inspection.parseError },
     };
   }

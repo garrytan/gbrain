@@ -26,6 +26,7 @@ import { resolveBoostMap, resolveHardExcludes } from '../source-boost.ts';
 import { resolveEmbeddingColumn } from '../embedding-column.ts';
 import { resolveVectorLegacyGuard } from '../vector-legacy-guard.ts';
 import { resolveHnswIterativeScan } from '../hnsw-iterative-scan.ts';
+import { readVectorHalfvecIndex, resolveVectorHalfvecIndex } from '../vector-halfvec-index.ts';
 import { resolveCjkKeywordDeadlineMs } from '../cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from '../date-bounds.ts';
 import { type DecideSearchContext, decideMetaFor, resolveAndLaunchDecide } from '../decide-stage.ts';
@@ -220,8 +221,15 @@ export async function resolveHybridRequest(
   // Failing cfg load (pre-config brain, mid-migration, no engine.getConfig)
   // falls through to the file-plane sync loadConfig() — same shape, just
   // misses DB-plane overrides.
-  const mergedCfg = await loadConfigWithEngine(engine).catch(() => null);
-  const cfgForColumn = mergedCfg ?? ((await import('../../config.ts')).loadConfig()) ?? null;
+  const { loadConfig } = await import('../../config.ts');
+  let safeFileCfg: GBrainConfig | null = null;
+  try {
+    safeFileCfg = loadConfig();
+  } catch { // silent-read-ok: mounted brain search must not crash when host config.json is unreadable
+    safeFileCfg = null;
+  }
+  const mergedCfg = await loadConfigWithEngine(engine, safeFileCfg ?? ({ engine: engine.kind } as GBrainConfig)).catch(() => null);
+  const cfgForColumn = mergedCfg ?? safeFileCfg ?? null;
   const resolvedCol = cfgForColumn
     ? resolveEmbeddingColumn(opts, cfgForColumn)
     : resolveEmbeddingColumn(opts, { engine: 'pglite' });
@@ -317,6 +325,9 @@ export async function resolveHybridRequest(
     // #5824 rollback switch, latched once per process from env/config.
     vectorLegacyGuard: resolveVectorLegacyGuard(engine, cfgForColumn),
     hnswIterativeScan: resolveHnswIterativeScan(engine, cfgForColumn),
+    vectorHalfvecIndex: opts?.vectorHalfvecIndex ?? (mergedCfg !== null
+      ? resolveVectorHalfvecIndex(engine, mergedCfg)
+      : (() => { const s = readVectorHalfvecIndex(safeFileCfg); return s.via !== null ? s.enabled : undefined; })()),
     // #5989: bound the CJK keyword arm by one deadline; its outcome and wall time ride the meta.
     cjkKeyword: {
       deadlineMs: resolveCjkKeywordDeadlineMs(cfgForColumn),

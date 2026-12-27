@@ -186,12 +186,13 @@ import { assertEmbeddedEmbedding, embeddedSchemaEmbedding, isEmbeddedEngine } fr
 import { DELETE_BATCH_SIZE, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from './engine-constants.ts';
 import { PageMissingError } from './engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
-import { acquireLock, pgliteLockDirFor, releaseLock, type LockHandle } from './pglite-lock.ts';
+import { acquireLock, pgliteLockDirFor, publishHeldOwner, releaseLock, type LockHandle } from './pglite-lock.ts';
 import { assertPgliteGraduationOpenable } from './persistence/graduation-custody.ts';
+import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
-import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, readRepairFailedMarker, recordFailedAutoRepair, type WalRepairReceipt } from './pglite-repair.ts';
-import { getFtsLanguage } from './fts-language.ts';
+import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, recordFailedAutoRepair, repairFailedMarkerForOpen, type WalRepairReceipt } from './pglite-repair.ts';
+import { getFtsLanguage } from './fts-language.ts'; import { adoptBrainFtsLanguage } from './fts-language-stamp.ts'; import { markFtsReindexBeforeReplay } from './fts-replay-marker.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
 import type {
   Page, PageInput, PageFilters, PageType,
@@ -735,7 +736,8 @@ export function buildPgliteInitErrorMessage(
         '    1. gbrain pglite-repair --dry-run   (diagnose, mutates nothing; prints the\n' +
         '       in-place WAL repair command to run once the user agrees, data preserved)\n' +
         '    2. Last resort, only with the user\'s agreement: `gbrain reinit-pglite`\n' +
-        '       (rebuilds from the brain repo; DB-only pages and facts are not carried over).\n' +
+        '       (moves the store aside and starts an empty brain; you add your note\n' +
+        '       folders again, and DB-only pages and facts are not carried over).\n' +
         '    3. Switch engines (docs/ENGINES.md): `gbrain init --supabase` or\n' +
         '       native Postgres.\n' +
         '  Run `gbrain doctor` for a full diagnosis.';
@@ -749,9 +751,9 @@ export function buildPgliteInitErrorMessage(
         '  corruption; `gbrain pglite-repair --dry-run` can still report the\n' +
         '  state of the data dir). Recover:\n' +
         '    1. Restore a backup of the brain.pglite directory if you have one, OR\n' +
-        '    2. Rebuild from your brain repo:\n' +
+        '    2. Start an empty brain and add your note folders again:\n' +
         '       gbrain reinit-pglite --embedding-model <id> --embedding-dimensions <N>\n' +
-        '       (wipes + re-inits + re-syncs; DB-only state is re-derived).\n' +
+        '       (moves the store aside; what was only in the database stays there).\n' +
         '  Deleting .gbrain-lock/ or postmaster.pid does NOT fix this.';
       break;
     case 'unknown':
@@ -769,7 +771,7 @@ export function buildPgliteInitErrorMessage(
           '  (lock contention), or a damaged PGLite data directory.\n' +
           '  Try `gbrain pglite-repair --dry-run` to diagnose the data dir, and\n' +
           '  run `gbrain doctor` for a full diagnosis; if the data dir is\n' +
-          '  damaged, `gbrain reinit-pglite` rebuilds it from your brain repo.';
+          '  damaged, `gbrain reinit-pglite` moves it aside and starts an empty brain.';
       break;
   }
   return `${header}\n${hint}\n  Original error: ${original}`;
@@ -929,7 +931,7 @@ export class PGLiteEngine implements BrainEngine {
     return () => { this._beforeDisconnect.delete(stop); };
   }
   private _attachDatabase(database: PGLiteDB): PGLiteDB {
-    this._statements = new PgliteStatementCache(database);
+    this._statements = new PgliteStatementCache(database, undefined, this);
     this._dbWork = trackPgliteDatabase(this._statements.attach(database, false));
     this._checkpointGuard = undefined;
     return this._dbWork.database;
@@ -974,19 +976,22 @@ export class PGLiteEngine implements BrainEngine {
   }
   private async _connectWithRootRegistration(config: EngineConfig, registerRoots: boolean, keepRepairEpisode = false): Promise<void> {
     if (this._disconnectRequested || this._closingWork || this._closePoison) throw this._closePoison ?? new PgliteClosingError();
+    const normalizedPath = config.database_path || (config.database_path !== undefined && typeof config.database_path !== 'string') ? assertValidPgliteDatabasePath(config.database_path as string) : undefined;
+    const normalizedConfig = normalizedPath !== undefined ? { ...config, database_path: normalizedPath } : config;
     if (this._db || this._connectPromise) {
-      if ((this._savedConfig?.database_path || undefined) !== (config.database_path || undefined)) {
+      if (!samePgliteDatastorePath(this._savedConfig?.database_path || undefined, normalizedPath)) {
         throw new Error('PGLite engine is already connected or connecting to another datastore');
       }
       return this._connectPromise ?? undefined;
     }
     this.vectorIterativeScan = undefined;
-    const opening = this._connectInternal(config, keepRepairEpisode).then(async () => {
+    const opening = this._connectInternal(normalizedConfig, keepRepairEpisode).then(async () => {
       try {
+        const openedPath = this._savedConfig?.database_path || normalizedPath;
         await configurePgliteCodecs(this.db);
-        if (registerRoots && config.database_path) clearLegacyMigrationReceipt(config.database_path);
-        if (registerRoots) await registerManagedFilesystemEngine(this, config.database_path);
-        await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, config.database_path, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, config.database_path);
+        if (registerRoots && openedPath) clearLegacyMigrationReceipt(openedPath);
+        if (registerRoots) await registerManagedFilesystemEngine(this, openedPath);
+        await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, openedPath, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, openedPath);
       }
       catch (error) {
         try { await this._closeInternal({ retainLock: this._lock !== null && this._lock === this._adoptedLock }); }
@@ -1020,6 +1025,7 @@ export class PGLiteEngine implements BrainEngine {
     if (!config.database_path || !lock.acquired) throw new Error('A held-lock open needs a persistent datastore and its held kernel lock');
     if (lock.lockDir !== pgliteLockDirFor(config.database_path)) throw new Error('The held kernel lock does not belong to this datastore');
     if (this._db || this._connectPromise) throw new Error('PGLite engine is already connected or connecting');
+    publishHeldOwner(config.database_path, lock);
     this._adoptedLock = lock;
     return this._connectWithRootRegistration(config, true);
   }
@@ -1051,21 +1057,23 @@ export class PGLiteEngine implements BrainEngine {
   }
   private async _connectInternal(config: EngineConfig, keepRepairEpisode = false): Promise<void> {
     this._snapshotLoaded = false;
-    this._savedConfig = config; // #2034: remember for reconnect()
     this.walRepairReceipt = null; // per-connect: stale receipts must not survive reconnect()
-    const dataDir = config.database_path || undefined; // undefined = in-memory
+    const dataDir = config.database_path || (config.database_path !== undefined && typeof config.database_path !== 'string') ? assertValidPgliteDatabasePath(config.database_path as string) : undefined; // undefined = in-memory
+    this._savedConfig = dataDir !== undefined ? { ...config, database_path: dataDir } : config; // #2034: remember for reconnect()
     // Automatic repair failed earlier: never open (lock + create write the data dir); refuse with the consented repair.
-    const failedRepair = dataDir ? readRepairFailedMarker(dataDir) : null;
+    const failedRepair = dataDir ? repairFailedMarkerForOpen(dataDir) : null;
     if (dataDir && failedRepair) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(dataDir, failedRepair); // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     // Engine graduation: a tombstone, a stray datastore or a live run stops the open before the lock.
-    if (dataDir) assertPgliteGraduationOpenable(dataDir, 'pre_lock');
+    if (dataDir) { assertPgliteGraduationOpenable(dataDir, 'pre_lock'); assertSafePgliteDir(dataDir, { command: 'pglite' }); }
     // Acquire file lock to prevent concurrent PGLite access (crashes with Aborted())
     this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this)));
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
-    if (dataDir && this._lock !== this._adoptedLock) {
-      try { assertPgliteGraduationOpenable(dataDir, 'locked'); }
-      catch (error) { await releaseLock(this._lock); this._lock = null; throw error; }
+    let canonicalDir = dataDir; let isLeafSymlink = false; let lockedFailed: ReturnType<typeof repairFailedMarkerForOpen> = null;
+    if (dataDir) {
+      try { ({ canonicalDir, isLeafSymlink } = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir)); lockedFailed = repairFailedMarkerForOpen(canonicalDir, true); if (!lockedFailed) { if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(canonicalDir, 'locked'); assertSafePgliteDir(canonicalDir, { command: 'pglite' }); } }
+      catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; }
+      if (lockedFailed) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir!, lockedFailed); } // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     }
     // Tier 3: optional snapshot fast-restore. Only applies to in-memory
     // engines (no persistent dataDir). The snapshot was built from a fresh
@@ -1092,13 +1100,9 @@ export class PGLiteEngine implements BrainEngine {
     // same compiled modules. Its `extensions` replaces the stock vector/pg_trgm.
     const embedded = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
     try {
-      this._db = this._attachDatabase(await preservingProcessExitCode(() =>
-        PGlite.create({
-          dataDir,
-          loadDataDir,
-          ...embedded,
-        }),
-      ));
+      if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
+      this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
+      if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir, pglite_wal_repair: undefined };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
       // runtime zone, stamp created_at = now(), and roll a fresh brain_id so
@@ -1113,7 +1117,7 @@ export class PGLiteEngine implements BrainEngine {
       // attempt (red-team: episodes otherwise stayed open forever — doctor
       // kept reporting corruption-likely and a weeks-stale episode backup
       // could be reused over much newer data). Cheap no-op without a sidecar.
-      if (dataDir && !keepRepairEpisode) closeRepairEpisodeIfOpen(dataDir);
+      if (canonicalDir && !keepRepairEpisode) closeRepairEpisodeIfOpen(canonicalDir, config.pglite_wal_repair !== false);
     } catch (err) {
       // v0.13.1: any PGLite.create() failure becomes actionable. v0.41.8.0
       // (#1340): the previous error hint hardcoded the macOS 26.3 link, but
@@ -1147,21 +1151,15 @@ export class PGLiteEngine implements BrainEngine {
       if (verdict === 'wasm-abort') {
         if (!dataDir) {
           ctx = { repair: 'in-memory' };
-        } else {
+        } else if (config.pglite_wal_repair !== false) {
           const attempt = await attemptWalRepairAndRetry(
-            dataDir,
-            () => preservingProcessExitCode(() =>
-              // No loadDataDir on the retry: the snapshot path is
-              // in-memory-only (see above), and dataDir is persistent here.
-              PGlite.create({
-                dataDir,
-                ...embedded,
-              }),
-            ),
+            canonicalDir ?? dataDir,
+            () => preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })),
             { reaped: this._lock?.reaped },
           );
           if (attempt.status === 'repaired') {
             this._db = this._attachDatabase(attempt.db);
+            if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir };
             this.walRepairReceipt = attempt.receipt;
             console.warn(buildWalRepairNotice(attempt.receipt));
             return; // success: lock stays held, normal connect contract
@@ -1185,7 +1183,7 @@ export class PGLiteEngine implements BrainEngine {
       }
       const wrapped = new Error(buildPgliteInitErrorMessage(verdict, original, process.platform, ctx) +
         (retryError === undefined ? '' : `\n  Cold retry error: ${retryError}`));
-      const repairFailed = dataDir ? recordFailedAutoRepair(dataDir, ctx.repair, ctx.backupPath, original) : null;
+      const repairFailed = canonicalDir ? recordFailedAutoRepair(canonicalDir, ctx.repair, ctx.backupPath, original) : null;
       if (this._db) {
         try { await this._closeInternal({ retainLock: this._lock !== null && this._lock === this._adoptedLock }); }
         catch (closeError) {
@@ -1197,7 +1195,7 @@ export class PGLiteEngine implements BrainEngine {
         if (this._lock !== this._adoptedLock) await releaseLock(this._lock);
         this._lock = null;
       }
-      if (dataDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(dataDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
+      if (canonicalDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
       throw wrapped;
     }
   }
@@ -1300,6 +1298,8 @@ export class PGLiteEngine implements BrainEngine {
     // Tier 3: snapshot was loaded into PGlite — schema + migrations already
     // applied. Only record the schema version, as a cold init does.
     if (this._snapshotLoaded) return noteSchemaVersion(this, parseInt(await this.getConfig('version') ?? '', 10));
+    const { assertTableNamesFree } = await import('./taken-table-names.ts'); // engine-dynamic-import-ok: initSchema only, loads the graduation inventory and migrate.ts
+    await assertTableNamesFree('pglite', async q => (await this.db.query<Record<string, unknown>>(q)).rows); // #13352: before this reads `config`, which may be another application's
     let dims: number = DEFAULT_EMBEDDING_DIMENSIONS;
     let model: string = DEFAULT_EMBEDDING_MODEL;
     const embedded = embeddedSchemaEmbedding(this); // settings.embedding, never the process gateway
@@ -1313,7 +1313,7 @@ export class PGLiteEngine implements BrainEngine {
       dims = gw.getEmbeddingDimensions();
       model = gw.getEmbeddingModel();
     } catch { /* gateway not configured — use defaults */ } if (opts.embedding) ({ dimensions: dims, model } = opts.embedding); // a caller's explicit identity (shadow replay copies) wins
-    const storedIdentity = await readStoredEmbeddingIdentity(this);
+    const [storedIdentity] = await Promise.all([readStoredEmbeddingIdentity(this), adoptBrainFtsLanguage(this)]);
     if (storedIdentity) {
       if (!storedIdentity.model) throw new Error('Stored embedding model is unknown. Run gbrain migrate embeddings --status and explicitly migrate before schema initialization.');
       if (embedded) assertEmbeddedEmbedding(embedded, storedIdentity);
@@ -1322,7 +1322,7 @@ export class PGLiteEngine implements BrainEngine {
     }
     const { runMigrations, withSchemaMigrationLock, registeredLatestVersion } = await import('./migrate.ts'); // engine-dynamic-import-ok: initSchema only, keeps the ~220 migration modules off every connect
     await withSchemaMigrationLock(this, async () => {
-      await assertSchemaNotAhead(async (q) => (await this.db.query<Record<string, unknown>>(q)).rows, registeredLatestVersion()); // #7776
+      await assertSchemaNotAhead(async (q) => (await this.db.query<Record<string, unknown>>(q)).rows, registeredLatestVersion()); /* #7776 */ await markFtsReindexBeforeReplay(this);
       const { tryApplyFreshPgliteSchema } = await import('./pglite-fresh-schema.ts'); // engine-dynamic-import-ok: initSchema only, keeps the fresh-brain schema blob off non-init connects
       if (!await tryApplyFreshPgliteSchema(this.db, this, dims, model, registeredLatestVersion(), process.env)) {
         await this.applyForwardReferenceBootstrap();
@@ -1530,8 +1530,8 @@ export class PGLiteEngine implements BrainEngine {
     return entityKeysImpl.listEntityKeyRows(unscopedExecutor(this.engineSql, 'duplicate finder: brain-wide entity keys, trusted local only'), opts);
   }
 
-  async listIdentityDecisions(): Promise<identityDecisionsImpl.IdentityDecisionsRead> {
-    return identityDecisionsImpl.listIdentityDecisions(unscopedExecutor(this.engineSql, 'identity decisions: brain-wide, trusted local only'));
+  async listIdentityDecisions(renamesOf?: ReadonlyArray<identityDecisionsImpl.IdentityMemberRef>): Promise<identityDecisionsImpl.IdentityDecisionsRead> {
+    return identityDecisionsImpl.listIdentityDecisions(unscopedExecutor(this.engineSql, 'identity decisions: brain-wide, trusted local only'), renamesOf);
   }
 
   async listRestrictedIdentityMembers(members: ReadonlyArray<identityDecisionsImpl.IdentityMemberRef>): Promise<identityDecisionsImpl.IdentityMemberRef[]> {
@@ -1739,10 +1739,10 @@ export class PGLiteEngine implements BrainEngine {
    */
   /** Cat 40 Hard F2 strict keyword count and keyword-mode pages; SQL in engine-sql/keyword-pages.ts. */
   async countKeywordPages(query: string, opts?: SearchOpts & { timeoutMs?: number }): Promise<number> {
-    return keywordPagesImpl.countKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, {});
+    return keywordPagesImpl.countKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, { titleProbe: true });
   }
   async searchKeywordPages(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow): Promise<SearchResult[]> {
-    return keywordPagesImpl.searchKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, page, {});
+    return keywordPagesImpl.searchKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, page, { titleProbe: true });
   }
 
   async searchTitles(query: string, opts?: SearchOpts): Promise<SearchResult[]> {
@@ -2349,23 +2349,23 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async getTimeline(slug: string, opts?: TimelineOpts): Promise<TimelineEntry[]> {
-    return timelineImpl.getTimeline(unscopedExecutor(this.engineSql, 'timeline: unscoped on master (EO4 inventory)'), slug, opts);
+    return timelineImpl.getTimeline(scopedRead(this.engineSql), slug, opts);
   }
 
   async getTimelineForDate(date: string, opts?: ChronicleTimelineOpts): Promise<ChronicleTimelineRow[]> {
-    return timelineImpl.getTimelineForDate(unscopedExecutor(this.engineSql, 'timeline: unscoped on master (EO4 inventory)'), date, opts);
+    return timelineImpl.getTimelineForDate(scopedRead(this.engineSql), date, opts);
   }
 
   async getSince(date: string, opts?: ChronicleTimelineOpts): Promise<ChronicleTimelineRow[]> {
-    return timelineImpl.getSince(unscopedExecutor(this.engineSql, 'timeline: unscoped on master (EO4 inventory)'), date, opts);
+    return timelineImpl.getSince(scopedRead(this.engineSql), date, opts);
   }
 
   async getOnThisDay(opts?: PageReadScope & { date?: string; limit?: number }): Promise<ChronicleTimelineRow[]> {
-    return timelineImpl.getOnThisDay(unscopedExecutor(this.engineSql, 'timeline: unscoped on master (EO4 inventory)'), opts);
+    return timelineImpl.getOnThisDay(scopedRead(this.engineSql), opts);
   }
 
   async getLastSeen(entitySlug: string, opts?: PageReadScope & { asof?: string }): Promise<LastSeenResult> {
-    return timelineImpl.getLastSeen(unscopedExecutor(this.engineSql, 'timeline: unscoped on master (EO4 inventory)'), entitySlug, opts);
+    return timelineImpl.getLastSeen(scopedRead(this.engineSql), entitySlug, opts);
   }
 
   async upsertEventProjection(opts: { depthSlug: string; eventSlug: string; date: string; summary: string; detail?: string; sourceId?: string }): Promise<{ projected: boolean }> {
@@ -2999,29 +2999,45 @@ export class PGLiteEngine implements BrainEngine {
     const { rows: [stats] } = await this.db.query(`
       SELECT
         -- v0.26.5: exclude soft-deleted from page_count (mirrors postgres-engine).
+        -- #14127: the unscoped total counts readable pages only — unarchived
+        -- sources. An explicit source scope keeps its own archived pages.
         (SELECT count(*) FROM pages p WHERE p.deleted_at IS NULL
+           AND ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as page_count,
+        (SELECT count(*) FROM pages p WHERE p.deleted_at IS NULL
+           AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived)
+           AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as archived_page_count,
         (SELECT count(*) FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-          WHERE ($1::text[] IS NULL OR p.source_id = ANY($1))) as chunk_count,
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as chunk_count,
         -- Keyed on the stored VECTOR, not embedded_at (parity with
         -- postgres-engine): a schema rebuild NULLs every vector without
         -- touching embedded_at.
         (SELECT count(*) FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-          WHERE cc.${colId} IS NOT NULL
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND cc.${colId} IS NOT NULL
             AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as embedded_count,
         -- EXISTS (not JOIN) so a legacy dead link still counts unscoped.
         (SELECT count(*) FROM links l
-          WHERE ($1::text[] IS NULL
+          WHERE ($1::text[] IS NOT NULL
+             OR (NOT EXISTS (SELECT 1 FROM pages pf JOIN sources sf ON sf.id = pf.source_id
+                              WHERE pf.id = l.from_page_id AND sf.archived)
+                 AND NOT EXISTS (SELECT 1 FROM pages pt JOIN sources st ON st.id = pt.source_id
+                                  WHERE pt.id = l.to_page_id AND st.archived)))
+            AND ($1::text[] IS NULL
              OR (EXISTS (SELECT 1 FROM pages pf WHERE pf.id = l.from_page_id AND pf.source_id = ANY($1))
                  AND EXISTS (SELECT 1 FROM pages pt WHERE pt.id = l.to_page_id AND pt.source_id = ANY($1))))) as link_count,
         (SELECT count(DISTINCT t.tag) FROM tags t JOIN pages p ON p.id = t.page_id
-          WHERE ($1::text[] IS NULL OR p.source_id = ANY($1))) as tag_count,
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as tag_count,
         (SELECT count(*) FROM timeline_entries te JOIN pages p ON p.id = te.page_id
-          WHERE ($1::text[] IS NULL OR p.source_id = ANY($1))) as timeline_entry_count
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as timeline_entry_count
     `, [scope]);
 
     const { rows: types } = await this.db.query(
       `SELECT type, count(*)::int as count FROM pages p WHERE p.deleted_at IS NULL
+         AND ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
          AND ($1::text[] IS NULL OR p.source_id = ANY($1))
        GROUP BY type ORDER BY count DESC`,
       [scope]
@@ -3034,6 +3050,7 @@ export class PGLiteEngine implements BrainEngine {
     const s = stats as Record<string, unknown>;
     return {
       page_count: Number(s.page_count),
+      archived_page_count: Number(s.archived_page_count),
       chunk_count: Number(s.chunk_count),
       embedded_count: Number(s.embedded_count),
       link_count: Number(s.link_count),

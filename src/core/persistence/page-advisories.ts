@@ -19,6 +19,7 @@ import type { WriteRequest } from './model.ts';
 import type { TimelineRowsRemoved } from './canonical-projections.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { prepareFactsBackstop } from './effect-facts.ts';
+import { remoteSimilarPagesFloor } from './page-visibility.ts';
 import { parseLineGrammar } from '../line-grammar.ts';
 import { lineGrammarReport } from '../line-grammar-report.ts';
 import { isAutoLinkEnabled, isGlobalBasenameEnabled, normalizeBasename } from '../link-extraction.ts';
@@ -30,7 +31,7 @@ import {
   isPrivatePageForCaller,
   ownerFenceView,
   requestRemotePolicy,
-  resolveExcludePrivatePages,
+  appliesRemoteReadPolicy, resolveExcludePrivatePages,
   withCallerAccess,
   type CallerAccess,
 } from '../search/private-visibility.ts';
@@ -218,19 +219,20 @@ function isSourceReadableByCaller(ctx: OperationContext, sourceId: string): bool
 }
 
 /**
- * Resolve the caller's read-equivalent context and CallerAccess for write advisories:
- * enforces the read gate, requester-scope gate, and member personal-source floor,
- * while restoring any explicit privatePages read grant that MCP dispatch withholds
+ * Resolve the caller's read-equivalent context and CallerAccess for write advisories and confirm_memory:
+ * enforces the read gate (one of `readOps` in a credential's operation list), requester-scope gate, and
+ * member personal-source floor, while restoring any explicit privatePages read grant that MCP dispatch withholds
  * from mutating calls so put_page and get_write_request see identical target visibility.
  */
-async function resolveAdvisoryReadContext(
+export async function resolveAdvisoryReadContext(
   ctx: OperationContext,
   access: CallerAccess,
+  readOps: readonly string[] = ['get_page'],
 ): Promise<{ readCtx: OperationContext; readAccess: CallerAccess } | null> {
-  if (ctx.remote === false && !ctx.applyRemoteReadPolicy) return { readCtx: ctx, readAccess: access };
+  if (!appliesRemoteReadPolicy(ctx.remote)) return { readCtx: ctx, readAccess: access };
   if (ctx.remote !== false && ctx.auth) {
     if (!hasScope(ctx.auth.scopes ?? [], 'read')) return null;
-    if (ctx.auth.allowedOperations?.length && !ctx.auth.allowedOperations.includes('get_page')) return null;
+    if (ctx.auth.allowedOperations?.length && !readOps.some(op => ctx.auth!.allowedOperations!.includes(op))) return null;
   }
   let readAccess = access;
   let remotePolicy = access.remotePolicy;
@@ -260,7 +262,7 @@ async function resolveAdvisoryReadContext(
   }
   if (ctx.remote !== false && !access.actor && typeof ctx.engine.executeRaw === 'function') {
     // Match dispatch.ts: resolve the member bound to the credential (not access.identity, which is empty
-    // for multi-member on_behalf_of audiences) so other members' personal sources are always dropped.
+    // for multi-member on_behalf_of audiences) and pass the audience, so other people's personal sources are always dropped.
     const narrowed = await memberFloorScope(
       ctx.engine,
       {
@@ -270,6 +272,7 @@ async function resolveAdvisoryReadContext(
         explicitReadBinding: ctx.explicitReadBinding,
       },
       async () => boundMemberId(await boundIdentity(ctx.engine, ctx.auth, ctx.transport, ctx.transport === 'stdio' && !ctx.auth ? ctx.stdioMember : undefined)),
+      access.audience,
     );
     return { readCtx: { ...ctx, ...narrowed }, readAccess };
   }
@@ -399,10 +402,10 @@ interface TargetResolutionPolicy {
 }
 
 /**
- * Resolve which extracted internal link targets are visible to the caller using
- * batched metadata-only queries on SQL engines (PGLite/Postgres) and short-circuiting
- * exact lookups on non-SQL engines (Rust store). Returns null when the wall-clock
- * budget expires so committed writes are never delayed.
+ * Resolve which extracted internal link targets are visible to the caller using batched
+ * metadata-only queries on SQL engines (PGLite/Postgres) and short-circuiting exact lookups on
+ * non-SQL engines. Returns null when the wall-clock budget expires so committed writes are never
+ * delayed.
  */
 async function resolveAvailableTargets(
   targets: readonly ExtractedInternalLink[],
@@ -543,7 +546,7 @@ async function resolveAvailableTargets(
       }
     }
   } else {
-    // Non-SQL engine (Rust store) or lineage read: exact getPage with short-circuit per target.
+    // Non-SQL engine or lineage read: exact getPage with short-circuit per target.
     const fetched = new Map<string, Page | null>();
     const matchedPages = new Map<string, Page>();
     for (const item of pending) {
@@ -920,7 +923,7 @@ async function scanDanglingLinksForCommittedWrite(
 ): Promise<DanglingScanResult> {
   if (row.state !== 'committed') return { status: 'skipped' };
   if (!isDanglingLinksOperation(row.operation)) return { status: 'skipped' };
-  const intentKind = typeof (row.intent as { kind?: unknown } | null)?.kind === 'string'
+  const intentKind = row.operation !== 'capture' && typeof (row.intent as { kind?: unknown } | null)?.kind === 'string'
     ? (row.intent as { kind: string }).kind
     : undefined;
   if (intentKind && INTERNAL_MANAGED_INTENT_KINDS.has(intentKind)) return { status: 'skipped' };
@@ -939,8 +942,8 @@ async function scanDanglingLinksForCommittedWrite(
       if (!isSourceReadableByCaller(readCtx, row.source_id)) return { status: 'skipped' };
 
       return await withCallerAccess(readAccess, async (): Promise<DanglingScanResult> => {
-        const trustedLocal = ctx.remote === false && !ctx.applyRemoteReadPolicy;
-        const excludePrivate = (await resolveExcludePrivatePages(ctx.engine, ctx.remote)) || ctx.applyRemoteReadPolicy === true;
+        const trustedLocal = !appliesRemoteReadPolicy(ctx.remote);
+        const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
         const scopes = ctx.auth?.scopes ?? [];
         const canReadQuarantined = trustedLocal || hasScope(scopes, 'admin') || hasScope(scopes, MEMORY_CONFIRM_SCOPE);
         const eligibility = await resolveReadEligibility(readCtx);
@@ -954,7 +957,7 @@ async function scanDanglingLinksForCommittedWrite(
         const committedPage = await ctx.engine.getPage(row.slug, { sourceId: row.source_id, excludePrivate });
         if (!committedPage || (excludePrivate && isPrivatePageForCaller(committedPage))) return { status: 'skipped' };
         // Remote receipts never auto-scan quarantined origin bodies (get_page requires explicit include_quarantined + audit).
-        if ((ctx.remote !== false || !canReadQuarantined) && isQuarantined(committedPage.frontmatter)) return { status: 'skipped' };
+        if ((appliesRemoteReadPolicy(ctx.remote) || !canReadQuarantined) && isQuarantined(committedPage.frontmatter)) return { status: 'skipped' };
         if (committedPage.knowledge_revision !== committedRevision) return { status: 'skipped' };
         if (opts.receiptOnly && !mayContainInternalLink(committedPage.compiled_truth) && !mayContainInternalLink(committedPage.timeline ?? '') && !hasProjectionSensitiveText(committedPage.compiled_truth) && !hasProjectionSensitiveText(committedPage.timeline ?? '')) {
           return { status: 'clean' };
@@ -973,7 +976,7 @@ async function scanDanglingLinksForCommittedWrite(
         // takes/private-facts fences + heldRowsForCaller omitRows) before scanning links.
         let visibleTruth = committedPage.compiled_truth;
         let visibleTimeline = committedPage.timeline ?? '';
-        if (ctx.remote !== false) {
+        if (appliesRemoteReadPolicy(ctx.remote)) {
           const fenceOwner = ownerFenceView(readHolders(ctx));
           const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, {
             sourceId: committedPage.source_id,
@@ -1379,17 +1382,22 @@ async function similarPagesAdvisory(engine: BrainEngine, row: WriteRequest, page
   // #6276: off by default, so the default path sends no statement; on Postgres the check runs with JIT off (its
   // correlated visibility subplans cross the JIT cost threshold on larger brains and compile on every call).
   if (!/^(true|1|yes|on)$/i.test((await engine.getConfig('put_page.similar_pages').catch(() => null))?.trim() ?? '')) return undefined;
-  const input = { sourceId: row.source_id, slug: row.slug, title: page.title ?? '', excludePrivate: row.authority.excludePrivate ?? row.authority.remote };
+  const remote = row.authority.remote !== false;
+  const floor = remote ? await remoteSimilarPagesFloor(engine, row.authority) : null;
+  if (remote && !floor) return undefined;
+  const input = { sourceId: row.source_id, slug: row.slug, title: page.title ?? '', pageType: page.type, frontmatter: page.frontmatter,
+    excludePrivate: floor ? floor.excludePrivate : false, writerPolicy: floor?.writerPolicy };
   const found = engine.kind === 'postgres'
     ? await engine.transaction(async tx => { await tx.executeRaw('SET LOCAL jit = off'); return findSimilarPages(tx, input); })
     : await findSimilarPages(engine, input);
-  if (!found?.candidates.length) return undefined;
-  const first = found.candidates[0];
+  const candidates = floor ? (found?.candidates ?? []).filter(c => floor.allowSlug(c.slug)) : (found?.candidates ?? []);
+  if (!candidates.length || !found) return undefined;
+  const first = candidates[0];
   return {
-    candidates: found.candidates,
+    candidates,
     checks_ran: found.checks_ran,
     semantic: 'not_checked',
-    message: `This new page looks like ${found.candidates.length === 1 ? 'an existing page' : 'existing pages'} (${found.candidates.map(c => `${c.slug}: ${c.evidence}`).join(', ')}). If it is the same thing, move this content into that page with edit_page and delete this one; if it is different, keep both.`,
+    message: `This new page looks like ${candidates.length === 1 ? 'an existing page' : 'existing pages'} (${candidates.map(c => `${c.slug}: ${c.evidence}`).join(', ')}). If it is the same thing, move this content into that page with edit_page and delete this one; if it is different, keep both.`,
     fix: readFix(`Shows existing page ${first.slug} in source ${first.source_id} so you can compare it with the new page, read-only.`,
       { argv: ['gbrain', 'get', '--source', first.source_id, '--', first.slug], mcp: { tool: 'get_page', arguments: { slug: first.slug, source_id: first.source_id } } }),
   };

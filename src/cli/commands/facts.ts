@@ -22,7 +22,10 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
       setCliExitVerdict(1);
       return;
     }
-    const sourceId = await resolveSourceId(eng, flag >= 0 ? args[flag + 1] : null);
+    const explicitSource = flag >= 0 ? args[flag + 1]! : null;
+    const sourceId = args[0] === 'retry-dead' && (explicitSource === null || explicitSource === '*' || explicitSource === ALL_SOURCES)
+      ? ALL_SOURCES
+      : await resolveSourceId(eng, explicitSource);
     if (sourceId === ALL_SOURCES && args[0] !== 'retry-dead') {
       console.error('gbrain facts relink repairs one source at a time; pass --source <id>.');
       setCliExitVerdict(1);

@@ -50,6 +50,8 @@ const LEDGER: Record<string, string> = {
   ledger_entries: 'test/ledger-minutes-readback.test.ts',
   ledger: 'test/action-ledger.test.ts',
   policy_reserve: 'test/action-ledger.test.ts',
+  task_context: 'test/integration/multi-harness/continuity-phase-a.test.ts',
+  action_propose: 'test/integration/multi-harness/continuity-phase-a.test.ts',
   get_page: 'test/get-page-federated-scope.test.ts',
   put_page: 'test/put-page-provenance.test.ts',
   put_pages: 'test/put-pages-batch.test.ts',
@@ -167,6 +169,8 @@ const LEDGER: Record<string, string> = {
   takes_remove: 'test/takes-verbs-5167-5214.test.ts',
   takes_rebuild: 'test/persistence-local-only-ops.test.ts',
   whoami: 'test/whoami.test.ts',
+  request_purchase: 'test/payments.test.ts',
+  purchase_status: 'test/payments.test.ts',
   sources_add: 'test/sources-mcp.test.ts',
   sources_list: 'test/sources-mcp.test.ts',
   sources_remove: 'test/sources-mcp.test.ts',
@@ -244,6 +248,8 @@ const LEDGER: Record<string, string> = {
   household_add: 'test/household-ops.test.ts',
   at_risk: 'test/household-team-at-risk.test.ts',
   correct: 'test/correct-rules-c2.test.ts',
+  save_scoped_correction: 'test/scoped-correction-owner-save-part2.serial.test.ts',
+  correct_explain: 'test/memory-moment/scoped-corrections-shadow.test.ts',
   household_mark: 'test/household-ops.test.ts',
   household_replace: 'test/household-remote.test.ts',
   loops_mute: 'test/ops-loops.test.ts',
@@ -264,6 +270,9 @@ const LEDGER: Record<string, string> = {
   get_memory_settings: 'test/memory-settings.test.ts',
   set_memory_writeback: 'test/memory-settings.test.ts',
   memory_conversation_mode: 'test/memory-settings.test.ts',
+  // GBLIB-289767: external reference libraries.
+  library_list: 'test/libraries/d2-multisource-coverage.test.ts',
+  library_cite: 'test/libraries/d2-multisource-coverage.test.ts',
 };
 
 /**

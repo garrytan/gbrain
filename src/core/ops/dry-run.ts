@@ -44,6 +44,7 @@ export const OP_DRY_RUN_POLICY: Readonly<Record<string, DryRunPolicy>> = {
   confirm_memory: 'supported',
   promote_guest_note: 'supported',
   correct: 'supported',
+  save_scoped_correction: 'supported',
   sync_brain: 'supported',
   put_raw_data: 'supported',
   log_ingest: 'supported',
@@ -63,6 +64,7 @@ export const OP_DRY_RUN_POLICY: Readonly<Record<string, DryRunPolicy>> = {
   watch_write_request: 'supported',
   watch_cron: 'supported',
   accept_wakeshift_terms: 'supported',
+  request_purchase: 'supported',
   unwatch: 'supported',
   takes_add: 'supported',
   takes_update: 'supported',
@@ -122,6 +124,7 @@ export const OP_DRY_RUN_POLICY: Readonly<Record<string, DryRunPolicy>> = {
   sync_brain_skills: 'refuse',
   leave_brain: 'refuse',
   think: 'refuse',
+  action_propose: 'refuse',
 };
 
 const REFUSAL_SUGGESTIONS: Readonly<Record<string, string>> = {
@@ -140,6 +143,7 @@ const REFUSAL_SUGGESTIONS: Readonly<Record<string, string>> = {
   sync_brain_skills: 'Use list_skills to inspect skills without recording an acknowledgment.',
   leave_brain: 'Confirm you want to leave before calling leave_brain without dry_run.',
   think: 'Omit save and take (and dry_run) to run think without persisting a synthesis page or take row.',
+  action_propose: 'Use task_context to inspect active constraints and pending intents without proposing an action.',
 };
 
 export function dryRunPolicyFor(opName: string): DryRunPolicy {

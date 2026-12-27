@@ -13,13 +13,16 @@
  *       `scanText` defaults to an EMPTY allowlist [CX2-15], so the escape
  *       hatch only works if we load and pass it here;
  *   (b) `findPii` over the ordered PII_PATTERNS array
- *       (eval-capture-scrub.ts — email/phone/SSN/JWT/Bearer/Luhn-gated CC);
+ *       (eval-capture-scrub.ts — phone/SSN/JWT/Bearer/Luhn-gated CC). An
+ *       email address is ordinary page content here and is no finding;
  *   (c) the hardcoded private path-shape family + the operator word
  *       blocklist, ported from scripts/check-no-pii-in-agent-voice.sh
  *       (the MECHANISM — pipe-separated case-insensitive word-boundary
  *       alternation — not that script's loosened POSIX-ERE shape regexes);
- *   (d) the operator pattern file via `loadImportRedactionPatterns`
- *       (transcripts/render.ts — user file + shipped defaults).
+ *   (d) the operator pattern file via `loadUserPatterns`
+ *       (skillpack/harvest-lint.ts). The shipped name, email and channel
+ *       patterns there are for publishing a skill, not for the user's own
+ *       context.
  *
  * UNIFORM ESCAPE HATCH: every family's findings carry a
  * `sha256:<hex16>` fingerprint of the matched value, honored by the same
@@ -47,7 +50,8 @@ import {
   valueAllowlisted,
 } from '../secret-scan.ts';
 import type { ImportRedactionPattern } from '../transcripts/render.ts';
-import { loadImportRedactionPatterns } from '../transcripts/render.ts';
+import { loadUserPatterns } from '../skillpack/harvest-lint.ts';
+import { defaultUserPatternsPath } from '../transcripts/render.ts';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -162,7 +166,7 @@ export function loadSensitivityConfig(
     // Malformed regex in the operator pattern file throws at load time
     // (harvest-lint.ts PrivacyLintConfigError) — rewrapped into this
     // module's single typed error.
-    patterns = loadImportRedactionPatterns(opts.userPatternsPath);
+    patterns = loadUserPatterns(opts.userPatternsPath ?? defaultUserPatternsPath());
   } catch (err) {
     throw new SensitivityScanConfigError(
       `Operator pattern file failed to load: ${(err as Error).message}`,
@@ -174,7 +178,7 @@ export function loadSensitivityConfig(
 
 // ── Scanning (pure; content hits only) ──────────────────────────────────────
 
-function fingerprintValue(value: string): { fingerprint: string; fullHex: string } {
+export function fingerprintValue(value: string): { fingerprint: string; fullHex: string } {
   const fullHex = createHash('sha256').update(value).digest('hex');
   return { fingerprint: `sha256:${fullHex.slice(0, 16)}`, fullHex };
 }
@@ -239,6 +243,7 @@ export function scanSensitive(
   // match includes the `Bearer ` keyword; the token-only fingerprint is the
   // one secret-scan emits, so both spellings are checked.
   for (const f of findPii(text)) {
+    if (f.family === 'email') continue;
     const value = text.slice(f.start, f.end);
     const tokenOnly = value.replace(/^[Bb]earer\s+/, '');
     if (
@@ -258,7 +263,7 @@ export function scanSensitive(
     scanRegexFamily(out, text, config.blocklistRe, 'blocklist', config.allowlist);
   }
 
-  // (d) Operator pattern file (user patterns + shipped defaults).
+  // (d) Operator pattern file (the user's patterns only).
   for (const { regex } of config.patterns) {
     scanRegexFamily(out, text, regex, 'pattern-file', config.allowlist);
   }

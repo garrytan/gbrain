@@ -1,13 +1,9 @@
 /**
  * Queue health reads (lane 5, group A): what `gbrain doctor`'s queue checks, the advisor's stalled-jobs collector and
- * the submit-time queue probe ask of `minion_jobs`. SQL once for both engines; a store that is not SQL serves the same
- * members (rust/docs/store/jobs-health.md).
+ * the submit-time queue probe ask of `minion_jobs`. SQL once for both engines.
  *
- * Each read is the statement its caller ran through `executeRaw`, byte for byte, with the counts as numbers and the
- * rows put in the order a Rust store sorts in: ties the old statement left to the planner are broken bytewise here, in
- * JavaScript, so the statement text stays the text the caller sent. The windows the callers fixed in the statement text
- * (24 hours, 1 hour) stay fixed: `windowHours` and `stalledAfterHours` are for the store arm, and every caller passes
- * 24 and 1.
+ * The windows the callers fixed in the statement text (24 hours, 1 hour) stay fixed: `windowHours` and
+ * `stalledAfterHours` are for the store arm, and every caller passes 24 and 1.
  *
  * Every function takes the engine (or a transaction) it runs on. `opts.signal` reaches the statement as it did on
  * `executeRaw`, so a timed-out probe still cancels its query.
@@ -19,10 +15,9 @@ type Signal = { signal?: AbortSignal };
 
 const num = (v: unknown): number => Number(v ?? 0);
 const numOrNull = (v: unknown): number | null => (v == null ? null : Number(v));
-/** Bytewise order, the order a Rust store sorts strings in. */
 const byteCmp = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
-// ---------------------------------------------------------------- doctor: queue_health (Postgres and Rust branch)
+// ---------------------------------------------------------------- doctor: queue_health
 
 /** The cut-offs of `computeQueueHealthCheck`'s statements; the check passes its own settings and 24 and 1 hours. */
 export interface QueueHealthSpec {
@@ -117,8 +112,8 @@ export async function readQueueHealthSignals(tx: Raw, spec: QueueHealthSpec): Pr
 export interface WaitingByQueueRow { queue: string; depth: number; oldest_age_seconds: number | null }
 
 /**
- * Waiting jobs per queue, deepest first and by name on a tie. The Postgres and Rust branch of `queue_health` sums them. The PGLite branch
- * keeps its own ordered statement in the check (its text differs from this one).
+ * Waiting jobs per queue, deepest first and by name on a tie. The PGLite branch keeps its own ordered statement in the check (its text
+ * differs from this one).
  *
  * Perf note (twin of buildQueueDepths in status.ts): WHERE constrains only `status` — the second column of the
  * (queue, status, updated_at) wedge index — so this GROUP BY full-scans minion_jobs today. Acceptable at doctor

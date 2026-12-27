@@ -13,19 +13,17 @@ import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 describe('lockDerivedLinkPages engine gating (#9535)', () => {
-  test('never executes pg_settings or set_config SQL on pglite or rust engines', async () => {
-    for (const kind of ['pglite', 'rust'] as const) {
-      let rawCalls = 0;
-      let locked: unknown = null;
-      const tx = {
-        kind,
-        executeRaw: async () => { rawCalls++; return []; },
-        lockPageKeys: async (keys: unknown) => { locked = keys; },
-      } as unknown as BrainEngine;
-      await lockDerivedLinkPages(tx, [{ sourceId: 'default', slug: 'notes/a' }], 1000);
-      expect(rawCalls).toBe(0);
-      expect(locked).toEqual([{ sourceId: 'default', slug: 'notes/a' }]);
-    }
+  test('never executes pg_settings or set_config SQL on a pglite engine', async () => {
+    let rawCalls = 0;
+    let locked: unknown = null;
+    const tx = {
+      kind: 'pglite',
+      executeRaw: async () => { rawCalls++; return []; },
+      lockPageKeys: async (keys: unknown) => { locked = keys; },
+    } as unknown as BrainEngine;
+    await lockDerivedLinkPages(tx, [{ sourceId: 'default', slug: 'notes/a' }], 1000);
+    expect(rawCalls).toBe(0);
+    expect(locked).toEqual([{ sourceId: 'default', slug: 'notes/a' }]);
   });
 
   test('on postgres, honors shorter caller timeout, restores prior setting, and maps 55P03 without querying aborted tx', async () => {
@@ -165,12 +163,11 @@ for (const backend of testBackends()) describe(`extract lock_timeout integration
     await engine.putPage('notes/free', { type: 'note', title: 'Free', compiled_truth: 'See [[companies/target]].', timeline: '', frontmatter: {} });
 
     if (backend !== 'postgres') {
-      // Also prove a non-postgres (e.g. rust) engine never receives lockTimeoutMs on replaceDerivedLinks.
+      // Also prove a non-postgres engine never receives lockTimeoutMs on replaceDerivedLinks.
       const seenLockTimeouts: Array<number | undefined> = [];
       const origReplace = engine.replaceDerivedLinks.bind(engine);
-      const rustLike = new Proxy(engine, {
+      const spied = new Proxy(engine, {
         get(target, prop, receiver) {
-          if (prop === 'kind') return 'rust';
           if (prop === 'replaceDerivedLinks') {
             return async (origin: Parameters<BrainEngine['replaceDerivedLinks']>[0], links: Parameters<BrainEngine['replaceDerivedLinks']>[1], opts?: Parameters<BrainEngine['replaceDerivedLinks']>[2]) => {
               seenLockTimeouts.push(opts?.lockTimeoutMs);
@@ -180,7 +177,7 @@ for (const backend of testBackends()) describe(`extract lock_timeout integration
           return Reflect.get(target, prop, receiver);
         },
       }) as unknown as BrainEngine;
-      const res = await extractStaleFromDB(rustLike, { dryRun: false, jsonMode: false, quiet: true, catchUp: true, mentions: false });
+      const res = await extractStaleFromDB(spied, { dryRun: false, jsonMode: false, quiet: true, catchUp: true, mentions: false });
       expect(res.pagesProcessed).toBeGreaterThanOrEqual(2);
       expect(res.skippedLockBusy ?? 0).toBe(0);
       expect(seenLockTimeouts.length).toBeGreaterThanOrEqual(2);

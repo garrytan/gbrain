@@ -608,7 +608,8 @@ After `gbrain apply-migrations --yes` runs the v0.22.4 audit, your agent
 should read `~/.gbrain/migrations/pending-host-work.jsonl` (filter to
 `migration === "0.22.4"`) and walk each entry's `command` field. Each entry
 points to a per-source `gbrain frontmatter validate <source_path> --fix`
-command — surface counts to the user, get explicit consent, then run.
+command, which shows every line it would change — show the user, get explicit
+consent, then run it again with `--yes`.
 
 The migration is **audit-only**. It never mutates brain content during
 `apply-migrations`. Your agent runs the fix command with user consent.

@@ -15,8 +15,8 @@ export class UnrecoverableError extends Error {
  * attempt, so the work waits instead of failing or completing empty.
  */
 export class JobDeferredError extends Error {
-  constructor(readonly reason: string, message: string, readonly retryInMs: number) {
-    super(message);
+  constructor(readonly reason: string, message: string, readonly retryInMs: number, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'JobDeferredError';
   }
 }

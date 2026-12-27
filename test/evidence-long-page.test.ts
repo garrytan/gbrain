@@ -108,8 +108,9 @@ describe('on path (serialized lean MCP output)', () => {
     expect(payload.map(r => r.slug)).toEqual(expect.arrayContaining([LONG_SLUG, MEDIUM_SLUG, 'notes/short-example']));
     const row = long(payload);
     expect(row.delivered).toEqual({ unit: 'section', reason: 'long_page' });
-    expect(String(row.chunk_text)).toContain(String(long(off.rows).chunk_text).slice(0, 120));
-    expect(String(row.chunk_text).startsWith('## ')).toBe(true);
+    const stripHdr = (s: string) => s.replace(/^\[observed [^\]\n]+\]\n/, '');
+    expect(stripHdr(String(row.chunk_text))).toContain(stripHdr(String(long(off.rows).chunk_text)).slice(0, 120));
+    expect(stripHdr(String(row.chunk_text)).startsWith('## ')).toBe(true);
     expect(String(row.chunk_text).length).toBeLessThan(stored!.compiled_truth.length);
     expect(String(row.chunk_text)).not.toContain(DECIDING);
     for (const r of payload.filter(r => r.slug !== LONG_SLUG)) {
@@ -145,7 +146,7 @@ describe('on path (serialized lean MCP output)', () => {
     const off = long((await offCall('search', { query: 'renewal fee' })).rows);
     const deliveredText = async (unit: string) => String(long((await withConfig(engine, { [KEY]: unit }, () => mcpCall(engine, 'search', { query: 'renewal fee' }))).rows).chunk_text);
     const section = await deliveredText('section');
-    expect(section).toContain(String(off.chunk_text).slice(0, 120));
+    expect(section).toContain(String(off.chunk_text).replace(/^\[observed [^\]\n]+\]\n/, '').slice(0, 120));
     expect(section).not.toContain(DECIDING);
     expect(section).not.toContain('## Term and renewal');
     expect(await deliveredText('page')).toContain(DECIDING);

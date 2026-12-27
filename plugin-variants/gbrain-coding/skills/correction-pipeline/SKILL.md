@@ -25,6 +25,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"that's wrong\", \"that's not true\", \"I never said that\", \"where did you get that\", \"you got that wrong\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Correction Pipeline
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md)

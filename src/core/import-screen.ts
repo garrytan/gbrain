@@ -72,7 +72,8 @@ export function loadImportSanityConfig(engine: BrainEngine): Promise<ImportSanit
 }
 
 async function readImportSanityConfig(engine: BrainEngine): Promise<ImportSanityConfig> {
-  const baseCfg = loadConfig();
+  let baseCfg: ReturnType<typeof loadConfig> = null;
+  try { baseCfg = loadConfig(); } catch { /* silent-read-ok: mounted brain lifts content-sanity from DB/env when host config.json is unreadable */ }
   let effectiveCfg = baseCfg;
   // One whole-table read answers the DB config lift and the write-gate keys (#6007 statement budget).
   const snapshot = await loadConfigSnapshot(engine);

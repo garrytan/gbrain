@@ -27,7 +27,7 @@ import { declareDurablePersistence } from './protocol.ts';
 import { digest } from './digest.ts';
 import { queueLinksReconcile } from './effect-journal.ts';
 import { pageBatchChildRequestId, pageBatchChildRequestIds } from './page-batch-id.ts';
-import { isUnsourcedLocalPut } from './unsourced-put-fork.ts';
+import { isUnsourcedPut } from './unsourced-put-fork.ts';
 import { precheckUncommittedLocalEdit } from './uncommitted-precheck.ts';
 
 export { pageBatchChildRequestId };
@@ -40,11 +40,10 @@ import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import type { PageTypeWarning } from './page-input.ts';
 import type { SecretsRedacted } from './write-secrets.ts';
 import { clientRequestIdOf, parseWriteRequestId } from './preconditions.ts';
-import { parseWireWriteWaitMs } from './write-wait.ts';
+import { PAGE_BATCH_DEFAULT_WAIT_MS, parseWireWriteWaitMs } from './write-wait.ts';
 
 export const PAGE_BATCH_MAX_PAGES = 50;
 export const PAGE_BATCH_MAX_BYTES = 8 * 1024 * 1024;
-export const PAGE_BATCH_DEFAULT_WAIT_MS = 25_000;
 /** Page preparation reads run this many pages at a time. */
 const PREPARE_CONCURRENCY = 8;
 /** Batch admission is one transaction over every page; it gets more than a single write's budget. */
@@ -281,7 +280,7 @@ async function preparePages(own: OperationContext, shared: OperationContext, bat
     if (page.reason !== undefined) params.reason = page.reason;
     try {
       // pages-02: a local batch that named no source refuses, page by page, a page that lives only in another source.
-      prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
+      prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, sentText: {}, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
         batch: { id: batchId, index, size: pages.length, requestId: pageBatchChildRequestId(batchId, index), ...(copies.length ? { repeats: copies } : {}) } });
     } catch (error) {
       if (!(error instanceof OperationError)) throw error;
@@ -336,7 +335,7 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
       `To check the original batch, call put_pages with only request_id ${batchId}. To write a different set of pages, use a new request_id.`);
   }
   const repeats = findRepeats(pages);
-  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedLocalPut(ctx, params));
+  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedPut(ctx, params));
   // A grant that may not write here refuses every page alike: answer the call with that one error.
   const attempted = prepared.filter(entry => entry !== undefined);
   const first = attempted[0];
@@ -366,12 +365,16 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
         throw new OperationError('queue_capacity', `${error.message} No page of batch ${batchId} was admitted (it needs ${admissions.length} new write slots).`,
           `Wait for this connection's pending writes to finish, or send fewer pages per call; then retry the same put_pages call with the same request_id ${batchId}.`);
       }
-      if (error instanceof OperationError && error.code === 'worktree_refreshing' && error.requestId) {
-        const child = error.requestId, own = String(params.request_id);
-        error.message = error.message.replaceAll(child, () => own);
-        error.suggestion = error.suggestion?.replaceAll(child, () => own);
-        if (error.fix) error.fix = { ...error.fix, why: error.fix.why.replaceAll(child, () => own) };
-        error.requestId = own;
+      if (error instanceof OperationError && error.code === 'worktree_refreshing') {
+        const { enrichWorktreeRefreshingError } = await import('./refresh-refusal-diagnosis.ts');
+        await enrichWorktreeRefreshingError(ctx.engine, error);
+        if (error.requestId) {
+          const child = error.requestId, own = String(params.request_id);
+          error.message = error.message.replaceAll(child, () => own);
+          error.suggestion = error.suggestion?.replaceAll(child, () => own);
+          if (error.fix) error.fix = { ...error.fix, why: error.fix.why.replaceAll(child, () => own) };
+          error.requestId = own;
+        }
       }
       throw error;
     }

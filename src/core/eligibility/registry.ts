@@ -61,11 +61,20 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   get_action: 'labeled',
   ledger_entries: 'labeled',
   onboarding_status: 'text_free',
+  // The connection's own purchases, from files outside the brain: shop, total, the item in its own words, and the result.
+  purchase_status: 'text_free',
   // Job proposals cite page slugs (an email slug carries its subject) and count rows the floor would hide: refused under a floor.
   propose_jobs: 'labeled',
   // Held at the unlisted default (refused under a token floor) pending a trust-posture call: it returns config-derived
   // settings and rule text, no stored memory text, so text_free would describe it but would admit floored connections.
   get_memory_settings: 'labeled',
+  // Local-only diagnostic returning active owner-direct correction claims and shadow telemetry counters.
+  correct_explain: 'labeled',
+  // Continuity Phase A: task_context returns owner task summaries/corrections without trust-tier filtering.
+  task_context: 'labeled',
+  // GBLIB-289767: external reference libraries (library_list is metadata-only; library_cite returns external archive slices).
+  library_list: 'text_free',
+  library_cite: 'labeled',
 };
 
 /** The class an op resolves to; an unlisted read op is held to the strictest (`labeled`) rule. */

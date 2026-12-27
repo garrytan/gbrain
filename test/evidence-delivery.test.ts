@@ -837,7 +837,7 @@ describe('ops', () => {
     const chat = rows.find(r => r.slug === 'chat/session-1')!;
     expect(chat.delivered).toMatchObject({ unit: 'page', reason: 'conversation_slug', truncated: false });
     const [page] = await engine.executeRaw<{ compiled_truth: string; timeline: string }>('SELECT compiled_truth, timeline FROM pages WHERE id = $1', [chat.page_id]);
-    expect(chat.chunk_text).toBe(pageEvidenceText(page, true).text.trimEnd());
+    expect(chat.chunk_text).toBe(`[observed unknown]\n${pageEvidenceText(page, true).text.trimEnd()}`);
     expect(rows.filter(r => r.slug === 'chat/session-1')).toHaveLength(1);
     const others = rows.filter(r => r.slug !== 'chat/session-1');
     expect(others.length).toBeGreaterThan(0);
@@ -879,7 +879,7 @@ describe('ops', () => {
 
   test('auto keeps the subagent snippet economy, the remote cap and its own budget key', async () => {
     const sub = await op('search').handler(ctxOf({ viaSubagent: true } as Partial<OperationContext>), { query: 'narwhal' }) as SearchResult[];
-    expect(sub.every(r => r.delivered === undefined && r.chunk_text.length <= 300 + 80)).toBe(true);
+    expect(sub.every(r => r.delivered === undefined && r.chunk_text.replace(/^\[observed [^\]]+\]\n/, '').length <= 300 + 80)).toBe(true);
     await op('search').handler(ctxOf({ remote: true }), { query: 'narwhal', token_budget: 90000 });
     expect(lastMeta!.delivery).toMatchObject({ applied_unit: 'auto', budget_tokens: 32000, budget_clamped: { requested: 90000, max: 32000 } });
     await engine.setConfig('search.return_budget_conversation', '40000');
@@ -922,7 +922,7 @@ describe('ops', () => {
     expect(rows.length).toBeGreaterThan(0);
     for (const r of rows) {
       const [page] = await engine.executeRaw<{ compiled_truth: string; timeline: string }>('SELECT compiled_truth, timeline FROM pages WHERE id = $1', [r.page_id]);
-      expect(r.chunk_text).toBe(pageEvidenceText(page, true).text.trimEnd());
+      expect(r.chunk_text.replace(/^\[observed [^\]\n]+\]\n/, '')).toBe(pageEvidenceText(page, true).text.trimEnd());
     }
   });
 
@@ -964,7 +964,7 @@ describe('ops', () => {
     try {
       const subDefault = await op('search').handler(sub, { query: 'narwhal' }) as SearchResult[];
       expect(subDefault[0].delivered).toBeUndefined();
-      expect(subDefault[0].chunk_text.length).toBeLessThanOrEqual(300 + 80);
+      expect(subDefault[0].chunk_text.replace(/^\[observed [^\]]+\]\n/, '').length).toBeLessThanOrEqual(300 + 80);
       const human = await op('search').handler(ctxOf(), { query: 'narwhal' }) as SearchResult[];
       expect(human[0].delivered).toBeDefined();
     } finally {
@@ -1034,7 +1034,7 @@ describe('ops', () => {
       expect(r.delivered!.unit, `chunk_index ${c.chunk_index}`).toBe('page');
       expect(r.delivered!.fallback_reason).toBeUndefined();
       expect(r.delivered!.unmapped_chunk_ids).toBeUndefined();
-      expect(r.chunk_text).toBe(text.trimEnd());
+      expect(r.chunk_text).toBe(`[observed unknown]\n${text.trimEnd()}`);
       const [span] = r.delivered!.match_spans;
       expect(span.chunk_id).toBe(c.id);
       expect(norm(r.chunk_text.slice(span.start, span.end))).toBe(norm(c.chunk_text.replace(/^[^\n]*\n\n/, '')));
@@ -1053,7 +1053,7 @@ describe('ops', () => {
         }) as { results: SearchResult[] };
         for (const r of out.results) {
           expect(r.chunk_text, `${unit}/${budget}`).not.toMatch(CHUNK_HEADER_LINE);
-          for (const seg of r.chunk_text.split(EVIDENCE_OMISSION)) expect(text.includes(seg), `${unit}/${budget}: ${seg.slice(0, 60)}`).toBe(true);
+          for (const seg of r.chunk_text.replace(/^\[observed [^\]\n]+\]\n/, '').split(EVIDENCE_OMISSION)) expect(text.includes(seg), `${unit}/${budget}: ${seg.slice(0, 60)}`).toBe(true);
         }
       }
     }

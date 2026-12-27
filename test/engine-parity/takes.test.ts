@@ -7,8 +7,7 @@
  *    their staleness, update/supersede/resolve, scorecard and calibration,
  *    synthesis evidence), the contradiction-probe run/cache methods and the
  *    dream-verdict cache return the same observable result on every engine
- *    arm (PGLite always; Postgres with DATABASE_URL; a Rust arm later through
- *    test/engine-parity/harness.ts).
+ *    arm (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine that drifts on take ordering and filters, on which
  *    holder rows an allow-list hides, on resolve/supersede immutability, on
  *    scorecard/Brier/calibration math, or on cache hit/miss semantics: the

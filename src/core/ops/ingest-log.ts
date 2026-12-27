@@ -8,7 +8,8 @@
 
 import type { Operation } from './contract.ts';
 import { clampSearchLimit } from '../engine.ts';
-import { linkReadScopeOpts } from './context.ts';
+import { linkReadScopeOpts, localFederatedScope } from './context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { remotePageAccess } from '../persistence/page-visibility.ts';
 import { invalidParam } from './op-fix.ts';
 
@@ -91,12 +92,13 @@ const get_ingest_log: Operation = {
     // view, matching every other read op's local posture. Ingest summaries
     // can carry another source's private context, so an unscoped remote read
     // is a cross-source leak.
-    const scope = ctx.remote !== false ? linkReadScopeOpts(ctx) : {};
+    const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    const scope = remoteRead ? (ctx.remote === false ? localFederatedScope(ctx) : linkReadScopeOpts(ctx)) : {};
     const rows = await ctx.engine.getIngestLog({
       limit: clampSearchLimit(p.limit as number | undefined, 20, 50),
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
     });
-    if (ctx.remote === false) return rows;
+    if (!remoteRead) return rows;
     // GBRA-431: a remote reader sees a row only when every page it names is a live page the reader can read (its
     // summary may describe any of them), with no host filesystem path (a sync row's source_ref names the checkout).
     // A row that names its page in source_ref alone is checked on that page; one whose ref names a page the reader

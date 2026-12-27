@@ -17,6 +17,7 @@ import { MIN_ENTITY_PAGES_FOR_COVERAGE } from '../../src/core/types.ts';
 import { LINK_EXTRACTOR_VERSION_TS } from '../../src/core/link-extraction.ts';
 import { QUARANTINE_FILTER_FRAGMENT, quarantineFilterFragment } from '../../src/core/quarantine.ts';
 import { shouldExcludeFromOrphanReporting, loadOrphanPolicyOverrides, gradeTimelinePages } from '../../src/core/orphan-policy.ts';
+import { loadTimelineGrading } from '../../src/core/timeline-grading.ts';
 import { resolveActiveEmbeddingColumnFromEngine, quoteIdentifier } from '../../src/core/search/embedding-column.ts';
 
 export async function legacyGetHealth(
@@ -160,6 +161,8 @@ export async function legacyGetHealth(
     embed_coverage_score: embedCoverageScore,
     link_density_score: linkDensityScore,
     timeline_coverage_score: timelineCoverageScore,
+    // #11660: the field `getHealth` now returns beside the score.
+    timeline_graded_scope: (await loadTimelineGrading(engine)).scope,
     no_orphans_score: noOrphansScore,
     no_dead_links_score: noDeadLinksScore,
   };

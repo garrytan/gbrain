@@ -10,7 +10,8 @@
  */
 import net from 'node:net';
 import { format } from 'node:util';
-import { loadConfig, configDir, configPath, isThinClient } from '../core/config.ts';
+import { configDir, configPath, isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from './safe-config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { VERSION } from '../version.ts';
@@ -22,7 +23,8 @@ import {
   CONNECT_TIMEOUT_MS, DEFAULT_READ_WALLCLOCK_MS, FrameReader, HANDSHAKE_TIMEOUT_MS, isHandshakeFrame, isResultFrame, MAX_RESPONSE_BYTES,
   MAX_ROUND_TRIP_MS, reviveOperationError, warmRoundTripTimeout, type CliSocketOp, type CliSocketRequest, type OutputChunk, type ResultFrame,
 } from '../core/cli-socket/protocol.ts';
-import type { OperationError } from '../core/ops/contract.ts';
+import { OperationError } from '../core/ops/contract.ts';
+import { helpFlagRequested } from './subcommands.ts';
 
 export const CLI_SOCKET_COMMANDS: readonly string[] = ['search', 'query', 'get', 'recall', 'episodes'];
 const SOCKET_OPS: Record<string, CliSocketOp> = { search: 'search', query: 'query', get_page: 'get_page', episode_query: 'episode_query' };
@@ -251,18 +253,18 @@ export async function renderOp(command: string, op: OperationMeta, params: Recor
  */
 export async function maybeServeFromCliSocket(command: string, args: string[]): Promise<boolean> {
   if (!CLI_SOCKET_COMMANDS.includes(command) || process.env.GBRAIN_CLI_SOCKET === '0' || process.env.GBRAIN_ENFORCED_MEMBER !== undefined) return false;
-  const config = loadConfig();
-  if (!config || config.engine !== 'postgres' || !config.database_url || isThinClient(config)) { debug('not a local postgres brain'); return false; }
   const cliOpts = getCliOptions();
   if (cliOpts.explain) { debug('--explain runs locally'); return false; }
+  let brainId: string;
+  try { brainId = resolveBrainId(cliOpts.brain); } catch { debug('brain did not resolve'); return false; }
+  if (brainId !== 'host') { debug(`mount brain ${brainId}`); return false; }
+  const config = tryLoadConfig();
+  if (!config || config.engine !== 'postgres' || !config.database_url || isThinClient(config)) { debug('not a local postgres brain'); return false; }
   const home = configDir();
   const path = cliSocketPath(home);
   const problem = connectProblem(path, cliSocketDir(home));
   if (problem === 'missing') { debug(`no socket at ${path}; start the serve with gbrain serve --cli-socket or set serve.cli_socket true`); return false; }
   if (problem) { debug(`socket refused before connect (${problem})`); return false; }
-  let brainId: string;
-  try { brainId = resolveBrainId(cliOpts.brain); } catch { debug('brain did not resolve'); return false; }
-  if (brainId !== 'host') { debug(`mount brain ${brainId}`); return false; }
 
   const base = {
     v: 1 as const,
@@ -275,9 +277,9 @@ export async function maybeServeFromCliSocket(command: string, args: string[]): 
 
   if (command === 'recall') {
     const recall = await import('../commands/recall.ts');
-    if (args.includes('--help') || args.includes('-h')) return false;
+    if (helpFlagRequested(args)) return false;
     let flags: ReturnType<typeof recall.parseFlags>;
-    try { flags = recall.parseFlags(args); } catch { return false; }
+    try { flags = recall.parseFlags(args); } catch (error) { if (error instanceof OperationError) throw error; return false; }
     if (!recall.isRecallVerbForm(flags)) return false;
     if (!recall.isOneShotRecall(flags)) recall.validateAndNormalizeFlags(flags);
     const outcome = await exchangeCliSocket(path, { ...base, kind: 'recall', args }, resultTimeoutMs);
@@ -287,7 +289,7 @@ export async function maybeServeFromCliSocket(command: string, args: string[]): 
       debug(outcome.reason);
       return false;
     }
-    if (outcome.frame.kind === 'fallback') { debug(outcome.frame.reason); return false; }
+    if (outcome.frame.kind === 'fallback') { await noteCliSocketRefusal(outcome.frame.reason); debug(outcome.frame.reason); return false; }
     const frame = outcome.frame;
     debugWarm(command, path);
     await noteSource(frame);
@@ -314,7 +316,7 @@ export async function maybeServeFromCliSocket(command: string, args: string[]): 
     debug(outcome.reason);
     return false;
   }
-  if (outcome.frame.kind === 'fallback') { debug(outcome.frame.reason); return false; }
+  if (outcome.frame.kind === 'fallback') { await noteCliSocketRefusal(outcome.frame.reason); debug(outcome.frame.reason); return false; }
   debugWarm(command, path);
   return renderOp(command, prepared.op, prepared.params, outcome.frame);
 }

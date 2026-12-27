@@ -391,6 +391,13 @@ async function ingestUnderCeiling(maxBytes: number, paths: string[]) {
   }
 }
 
+/** A new private pattern over the filler: the same chat renders to far less text (a shorter chat file no longer does, #13414). */
+function redactFiller() {
+  const userPatternsPath = join(tmp, 'filler-patterns.txt');
+  writeFileSync(userPatternsPath, '(?:lorem widget fact ?)+\n');
+  return { userPatternsPath };
+}
+
 describe('part splitting + dangerous transitions', () => {
   test('a big new session imports as one embeddable page; a session past the ceiling splits into real pages', async () => {
     const p = writeBigAgentSession(tmp, 'bigsession-0001', 150);
@@ -433,9 +440,8 @@ describe('part splitting + dangerous transitions', () => {
     const r1 = await ingestUnderCeiling(100_000, [big]);
     const parts = r1.pages.imported;
     expect(parts).toBeGreaterThan(1);
-    // Same session id, now tiny: re-render to ONE part.
-    const small = writeBigAgentSession(join(tmp), 'shrinksession-01', 2);
-    const r2 = await runTranscriptsIngest(engine, baseOpts([small]));
+    // Same session, now with its filler redacted: re-render to ONE part.
+    const r2 = await runTranscriptsIngest(engine, baseOpts([big], redactFiller()));
     expect(r2.sessionsImported).toBe(1);
     expect(r2.partsDeleted).toBe(parts - 1);
     const base = buildTranscriptSlug('openclaw', '2026-08-10T08:00:00.000Z', {
@@ -455,8 +461,7 @@ describe('part splitting + dangerous transitions', () => {
     // Simulate a crash mid-reconciliation on a prior shrink: -p2 already
     // deleted, higher parts survive.
     await engine.deletePage(`${base}-p2`, { sourceId: 'default' });
-    const small = writeBigAgentSession(join(tmp), 'holesession-0001', 2);
-    const r2 = await runTranscriptsIngest(engine, baseOpts([small]));
+    const r2 = await runTranscriptsIngest(engine, baseOpts([big], redactFiller()));
     expect(r2.sessionsImported).toBe(1);
     // SQL enumeration walks past the -p2 hole and removes every survivor.
     expect(await engine.getPage(`${base}-p3`, { sourceId: 'default' })).toBeNull();

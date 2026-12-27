@@ -75,6 +75,7 @@ if [ -n "$UNKNOWN_SITES" ]; then
   echo
   echo "Known sites:"
   echo "$KNOWN_SITES" | sed 's/^/  /'
+  echo "GBRAIN_CHECK_SHOWN: add the site to BATCH_AUDIT_SITES in src/core/retry.ts, then bun run check:batch-audit-site"
   exit 1
 fi
 

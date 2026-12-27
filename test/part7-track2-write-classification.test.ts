@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { memberKind, READ_ONLY_MEMBERS, UNMAPPED_WRITE_MEMBERS } from '../src/shadow/write-map.ts';
+import { memberKind, READ_ONLY_MEMBERS, UNMAPPED_WRITE_MEMBERS } from '../src/core/engine-write-map.ts';
 
 const reads = ['factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows'] as const;
 const guarded = [

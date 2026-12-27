@@ -147,13 +147,13 @@ const whois: Operation = {
     const resolution = params.types
       ? { status: 'explicit' as const, filter: { types: params.types, per_source: [] } }
       : await resolveEntityTypes(ctx.engine, sourceIds);
-    const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
+    const { appliesRemoteReadPolicy, resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const { text, params: values } = exactIdentityStatement({
       probes: probesFor(params.raw, params.query),
       sourceIds,
       types: resolution.filter,
-      ...(ctx.remote !== false ? { remote: { excludePrivate } } : {}),
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { remote: { excludePrivate } } : {}),
       limit: WHOIS_CANDIDATE_CAP + 1,
     });
     const rows = await ctx.engine.executeRaw<ExactIdentityRow>(text, values);

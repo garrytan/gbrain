@@ -238,6 +238,8 @@ describe('mcpOperations filter — localOnly ops are excluded from the HTTP-expo
       // filesystem state; remote callers get them via the CLI only.
       'connector_sync',
       'connectors_status',
+      // Local-only scoped-correction shadow & active-rule diagnostics (reads local heartbeat.jsonl).
+      'correct_explain',
       // v0.46.x identity wave: link/unlink rewrite identity rows brain-wide.
       'entity_identity_link',
       'entity_identity_unlink',

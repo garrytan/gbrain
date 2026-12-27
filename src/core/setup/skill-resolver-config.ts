@@ -21,8 +21,13 @@
  * never rewritten: skill_resolver_config_unreadable.
  */
 import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
-import { dirname, isAbsolute, join, normalize } from 'node:path';
+import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
+import { assertConfigDirWriteAllowed } from '../gbrain-home-guard.ts';
+
+export function assertSkillConfigWriteAllowed(targetPath: string, env?: NodeJS.ProcessEnv): void {
+  assertConfigDirWriteAllowed(targetPath, env);
+}
 import { setCliExitVerdict } from '../cli-force-exit.ts';
 import { laneTurnSettings, routerSettings, validateMinMatch, validateOwnerSenders, validatePinned, validateRouterBaseUrl, validateRouterExtraBody, validateRouterKeyEnv, validateRouterMaxUsd, validateRouterModel, validateRouterPromptVersion, validateRouterTimeout, validateRouterUsdPerMtok, validateSessionStart, validateSessionTokenBudget, validateSkillDirs, validateTopGate, validateTopK } from '../skills/resolver/config.ts';
 
@@ -85,6 +90,7 @@ export function setResolverHarness(read: Exclude<ResolverConfigRead, { state: 'u
   const keys = ['skills.resolver.enabled', 'skills.resolver.harnesses'];
   const deletedFile = Object.keys(doc).length === 0;
   if (!dryRun) {
+    assertSkillConfigWriteAllowed(read.path);
     if (deletedFile) { try { unlinkSync(read.path); } catch { /* never created */ } }
     else atomicWriteTextFile(read.path, `${JSON.stringify(doc, null, 2)}\n`, { freshMode: 0o600 });
   }
@@ -177,6 +183,7 @@ export function runSkillResolverConfigKey(args: string[], home: string): boolean
   if (Object.keys(skills).length) doc.skills = skills; else delete doc.skills;
   const text = `${JSON.stringify(doc, null, 2)}\n`;
   if (Buffer.byteLength(text) > CONFIG_CAP_BYTES) return fail(`${key}: the config file would be over 1 MB, which gbrain cannot read back. Nothing was written.`);
+  assertSkillConfigWriteAllowed(read.path);
   if (Object.keys(doc).length === 0) unlinkSync(read.path);
   else atomicWriteTextFile(read.path, text, { freshMode: 0o600 });
   console.log(action === 'set' ? `Set ${key} = ${JSON.stringify(holder[field])} (file plane: ${read.path})` : `Unset ${key} (file plane)`);
@@ -231,6 +238,7 @@ export function runSkillSaveDirConfigKey(args: string[], home: string): boolean 
   }
   if (Object.keys(skills).length) doc.skills = skills; else delete doc.skills;
   const text = `${JSON.stringify(doc, null, 2)}\n`;
+  assertSkillConfigWriteAllowed(read.path);
   if (Object.keys(doc).length === 0) { if (read.state === 'ok') unlinkSync(read.path); }
   else atomicWriteTextFile(read.path, text, { freshMode: 0o600 });
   console.log(action === 'set' ? `Set ${key} = ${JSON.stringify(skills.save_dir)} (file plane: ${read.path})` : `Unset ${key} (file plane)`);
@@ -276,6 +284,7 @@ export function writeSkillFollowConfig(home: string, patch: { enabled?: boolean 
   }
   if (Object.keys(follow).length) skills.follow = follow; else delete skills.follow;
   if (Object.keys(skills).length) doc.skills = skills; else delete doc.skills;
+  assertSkillConfigWriteAllowed(read.path);
   if (Object.keys(doc).length === 0) { if (read.state === 'ok') unlinkSync(read.path); }
   else atomicWriteTextFile(read.path, `${JSON.stringify(doc, null, 2)}\n`, { freshMode: 0o600 });
 }
@@ -300,6 +309,7 @@ export function setHarnessSkillDir(home: string, harness: 'claude-code' | 'codex
   if (Object.keys(perHarness).length) resolver.per_harness = perHarness; else delete resolver.per_harness;
   if (Object.keys(resolver).length) skills.resolver = resolver; else delete skills.resolver;
   if (Object.keys(skills).length) doc.skills = skills; else delete doc.skills;
+  assertSkillConfigWriteAllowed(read.path);
   if (Object.keys(doc).length === 0) { if (read.state === 'ok') unlinkSync(read.path); }
   else atomicWriteTextFile(read.path, `${JSON.stringify(doc, null, 2)}\n`, { freshMode: 0o600 });
   return true;

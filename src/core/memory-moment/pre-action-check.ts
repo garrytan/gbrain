@@ -19,6 +19,9 @@
 
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { brainShared } from '../access/serves.ts';
+import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
+import { classifyBrainAudience } from '../facts/writeback-audience.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
@@ -28,6 +31,7 @@ import {
   resolveCurrentRules,
   type ResolvedRuleCandidate,
   type RuleResolutionResult,
+  type RuleAudienceScope,
   type RuleScopeDescriptor,
 } from '../facts/rule-resolution.ts';
 import { estimateTokens } from '../search/token-budget.ts';
@@ -249,6 +253,10 @@ export interface PreActionCheckInput {
   eligibility?: ReadEligibility;
   session_id?: string;
   project?: string | null;
+  entity_slug?: string | null;
+  audience_scope?: RuleAudienceScope | null;
+  room_key?: string | null;
+  brain_audience?: 'personal' | 'company';
   as_of?: string;
   proposed_action?: ProposedActionDescriptor;
   prior_context_text?: string;
@@ -283,6 +291,31 @@ export type PreActionCheckHook = (
   input: PreActionCheckInput,
 ) => Promise<PreActionCheckOutput>;
 
+export type InternalSilenceReason =
+  | BoundedMemorySilenceReason
+  | 'rule_removed_or_revoked'
+  | 'unauthorized';
+
+export interface ConstantSilentWireEnvelope {
+  schema_version: typeof BOUNDED_MEMORY_SCHEMA_VERSION;
+  outcome: 'silent';
+  items: readonly [];
+  evaluation_fingerprint: 'opaque';
+  silence_reason: null;
+  freshness_as_of: null;
+}
+
+const FROZEN_EMPTY_ITEMS: readonly [] = Object.freeze([]);
+
+export const CONSTANT_SILENT_WIRE_ENVELOPE: Readonly<ConstantSilentWireEnvelope> = Object.freeze<ConstantSilentWireEnvelope>({
+  schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
+  outcome: 'silent',
+  items: FROZEN_EMPTY_ITEMS,
+  evaluation_fingerprint: 'opaque',
+  silence_reason: null,
+  freshness_as_of: null,
+});
+
 export interface PreActionAdapterResponse extends BoundedMemoryResponseV1 {
   enabled: boolean;
   authority_granted: false;
@@ -291,6 +324,32 @@ export interface PreActionAdapterResponse extends BoundedMemoryResponseV1 {
   scope_re_evaluated: boolean;
   evidence_disposition: string | null;
   instruction_like_neutralized: boolean;
+  /** Local-only internal diagnostic (e.g. heartbeat telemetry); stripped by normalizeSilentWireResponse. */
+  internal_silence_reason?: InternalSilenceReason | null;
+}
+
+/**
+ * Normalizes any silent or unauthorized/opaque_unknown pre-action response into one
+ * constant byte-identical wire envelope so untrusted callers cannot distinguish
+ * unauthorized, wrong-scope, withdrawn, and empty-brain states via fingerprint,
+ * silence_reason, or freshness_as_of. Active items and degraded_empty pass through
+ * with internal_silence_reason stripped.
+ */
+export function normalizeSilentWireResponse(
+  res: PreActionAdapterResponse,
+): ConstantSilentWireEnvelope | Omit<PreActionAdapterResponse, 'internal_silence_reason'> {
+  if (res.outcome === 'silent' || res.outcome === 'opaque_unknown') {
+    return {
+      schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
+      outcome: 'silent',
+      items: [],
+      evaluation_fingerprint: 'opaque',
+      silence_reason: null,
+      freshness_as_of: null,
+    };
+  }
+  const { internal_silence_reason: _stripped, ...wireRes } = res;
+  return wireRes;
 }
 
 // ---------------------------------------------------------------------------
@@ -305,27 +364,35 @@ function parseBooleanFlag(raw: string | null | undefined): boolean | null {
   return null;
 }
 
+const ENABLED_READ_TIMED_OUT = Symbol('pre-action-enabled-read-timeout');
+
 export async function isPreActionCheckEnabled(
   engine: Pick<BrainEngine, 'getConfig'>,
-  opts: { env?: Record<string, string | undefined> } = {},
+  opts: { env?: Record<string, string | undefined>; deadlineAtMs?: number } = {},
 ): Promise<boolean> {
   const envVal = parseBooleanFlag(readMemoryMomentEnvRaw(PRE_ACTION_CHECK_ENABLED_ENV, opts.env));
   if (envVal !== null) return envVal;
 
+  const remainingMs = opts.deadlineAtMs === undefined
+    ? ENABLED_READ_TIMEOUT_MS
+    : opts.deadlineAtMs - Date.now();
+  if (remainingMs <= 0) return true;
+
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const cfgPromise = engine.getConfig(PRE_ACTION_CHECK_ENABLED_KEY);
-    cfgPromise.catch(() => {}); // silent-read-ok: avoid unhandled rejection if timeout wins race; outer catch fails closed
-    const raw = await Promise.race<string | null>([
+    cfgPromise.catch(() => {}); // silent-read-ok: avoid unhandled rejection if the deadline wins the race
+    const raw = await Promise.race<string | null | typeof ENABLED_READ_TIMED_OUT>([
       cfgPromise,
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), ENABLED_READ_TIMEOUT_MS);
+      new Promise<typeof ENABLED_READ_TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(ENABLED_READ_TIMED_OUT), remainingMs);
       }),
     ]);
+    if (raw === ENABLED_READ_TIMED_OUT) return true;
     return parseBooleanFlag(raw) === true;
-  } catch (err) { // silent-read-ok: feature switch must fail closed (OFF) on unreadable config
+  } catch (err) { // silent-read-ok: a failed read is not a setting that was read as off
     rethrowCapabilityRefusal(err);
-    return false;
+    return true;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -631,22 +698,27 @@ export function sanitizeEvidenceClaim(raw: string): { text: string; neutralized:
 export function computePreActionFingerprint(parts: {
   source_ids: readonly string[];
   project: string | null;
+  entity_slug?: string | null;
+  audience_scope?: string | null;
+  room_key?: string | null;
   visibility_ceiling: 'world' | 'private';
   action_class: string;
   signal_category: string | null;
   revision_digest: string;
 }): string {
+  const tuple: unknown[] = [
+    [...parts.source_ids].sort(),
+    parts.project ?? '',
+    parts.visibility_ceiling,
+    parts.action_class,
+    parts.signal_category ?? '',
+    parts.revision_digest,
+  ];
+  if (parts.entity_slug || parts.audience_scope || parts.room_key) {
+    tuple.push(parts.entity_slug ?? '', parts.audience_scope ?? '', parts.room_key ?? '');
+  }
   return createHash('sha256')
-    .update(
-      JSON.stringify([
-        [...parts.source_ids].sort(),
-        parts.project ?? '',
-        parts.visibility_ceiling,
-        parts.action_class,
-        parts.signal_category ?? '',
-        parts.revision_digest,
-      ]),
-    )
+    .update(JSON.stringify(tuple))
     .digest('hex')
     .slice(0, 20);
 }
@@ -840,6 +912,7 @@ function buildPreActionBundle(params: {
   surface: BoundedMemorySurface;
   outcome: BoundedMemoryOutcome;
   silenceReason: BoundedMemorySilenceReason | null;
+  internalSilenceReason?: InternalSilenceReason | null;
   visibilityCeiling: 'world' | 'private';
   isPushSurface: boolean;
   failures: BoundedMemoryCoverageFailure[];
@@ -856,7 +929,7 @@ function buildPreActionBundle(params: {
   resolution: RuleResolutionResult | null;
 }): PreActionBundle {
   const {
-    surface, outcome, silenceReason, visibilityCeiling, isPushSurface, failures,
+    surface, outcome, silenceReason, internalSilenceReason, visibilityCeiling, isPushSurface, failures,
     freshnessAsOf, items, usedTokens, startedAt, enabled, disabled, fp,
     scopeReEvaluated, evidenceDisposition, neutralizedAny, resolution,
   } = params;
@@ -885,7 +958,7 @@ function buildPreActionBundle(params: {
         outcome: 'authorized',
         visibility_ceiling: visibilityCeiling,
         fail_closed: true,
-        ...(isPushSurface && !disabled ? { world_only_push_preserved: true } : {}),
+        ...(isPushSurface && !disabled ? { world_only_push_preserved: visibilityCeiling === 'world' } : {}),
       },
       coverage: {
         status: coverageStatus,
@@ -912,6 +985,7 @@ function buildPreActionBundle(params: {
       scope_re_evaluated: scopeReEvaluated,
       evidence_disposition: evidenceDisposition,
       instruction_like_neutralized: neutralizedAny,
+      ...(internalSilenceReason != null ? { internal_silence_reason: internalSilenceReason } : {}),
     },
   };
 }
@@ -1011,6 +1085,91 @@ async function raceWithDeadline<T>(
   }
 }
 
+function makeTenancyErrorBundle(opts: {
+  surface: BoundedMemorySurface;
+  sources: string[];
+  input: PreActionCheckInput;
+  behavior: { action_class: string; signal_category: string | null };
+  effectiveCeiling: 'world' | 'private';
+  isPushSurface: boolean;
+  startedAt: number;
+}): PreActionBundle {
+  const failure: BoundedMemoryCoverageFailure = {
+    code: 'store_unavailable',
+    stage: 'pre_action_check',
+    reason: 'personal_tenancy_lookup_failed',
+    observable: true,
+    affects_completeness: true,
+  };
+  const fp = computePreActionFingerprint({
+    source_ids: opts.sources,
+    project: opts.input.project ?? null,
+    entity_slug: opts.input.entity_slug ?? null,
+    audience_scope: opts.input.audience_scope ?? null,
+    room_key: opts.input.room_key ?? null,
+    visibility_ceiling: opts.effectiveCeiling,
+    action_class: opts.behavior.action_class,
+    signal_category: opts.behavior.signal_category,
+    revision_digest: 'tenancy_error',
+  });
+  return buildPreActionBundle({
+    surface: opts.surface,
+    outcome: 'degraded_empty',
+    silenceReason: null,
+    visibilityCeiling: opts.effectiveCeiling,
+    isPushSurface: opts.isPushSurface,
+    failures: [failure],
+    items: [],
+    usedTokens: 0,
+    startedAt: opts.startedAt,
+    enabled: true,
+    fp,
+    scopeReEvaluated: Boolean(opts.input.previous_fingerprint && opts.input.previous_fingerprint !== fp),
+    evidenceDisposition: null,
+    neutralizedAny: false,
+    resolution: null,
+  });
+}
+
+async function resolvePersonalTenancyCeiling(
+  engine: BrainEngine,
+  wantsPrivate: boolean,
+  effectiveDeadlineAtMs: number,
+): Promise<{ effectiveCeiling: 'world' | 'private'; tenancyTimedOut: boolean; tenancyError: boolean }> {
+  if (!wantsPrivate) return { effectiveCeiling: 'world', tenancyTimedOut: false, tenancyError: false };
+  if (Date.now() >= effectiveDeadlineAtMs) return { effectiveCeiling: 'world', tenancyTimedOut: true, tenancyError: false };
+  try {
+    const tenancyRace = await raceWithDeadline(
+      () =>
+        Promise.all([
+          engine.getConfig(SERVES_KEY),
+          engine.getConfig(SERVES_DERIVED_KEY),
+          brainShared(engine),
+          engine.getConfig('brain.audience'),
+          classifyBrainAudience(engine, null),
+        ]),
+      effectiveDeadlineAtMs,
+    );
+    if (tenancyRace.timedOut) return { effectiveCeiling: 'world', tenancyTimedOut: true, tenancyError: false };
+    const [explicitServes, derivedServes, shared, declaredAudience, classified] = tenancyRace.value;
+    const servesPolicy = servesPolicyFrom({
+      [SERVES_KEY]: explicitServes ?? undefined,
+      [SERVES_DERIVED_KEY]: derivedServes ?? undefined,
+    });
+    const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
+    const isPersonal =
+      !servesPolicy.several &&
+      !shared &&
+      (audNorm === '' || audNorm === 'personal') &&
+      classified.audience === 'personal' &&
+      !classified.unproven;
+    return { effectiveCeiling: isPersonal ? 'private' : 'world', tenancyTimedOut: false, tenancyError: false };
+  } catch (err) { // silent-read-ok: fail closed to degraded_empty when personal tenancy lookup errors
+    rethrowCapabilityRefusal(err);
+    return { effectiveCeiling: 'world', tenancyTimedOut: false, tenancyError: true };
+  }
+}
+
 async function evaluatePreActionCore(
   engine: BrainEngine,
   input: PreActionCheckInput,
@@ -1019,9 +1178,13 @@ async function evaluatePreActionCore(
   const startedAt = Date.now();
   const surface = input.surface;
   const isPushSurface = surface === 'turn_context_ipc' || surface === 'context_pack_ipc' || surface === 'assemble_turn';
+  const effectiveDeadlineAtMs =
+    typeof input.deadline_at_ms === 'number' && Number.isFinite(input.deadline_at_ms)
+      ? input.deadline_at_ms
+      : startedAt + DEFAULT_P95_BUDGET_MS;
   const enabled = opts.preActionFlagOverride !== undefined
     ? opts.preActionFlagOverride
-    : await isPreActionCheckEnabled(engine, { env: input.env });
+    : await isPreActionCheckEnabled(engine, { env: input.env, deadlineAtMs: effectiveDeadlineAtMs });
 
   if (!enabled) {
     return buildPreActionBundle({
@@ -1059,7 +1222,17 @@ async function evaluatePreActionCore(
     };
   }
 
-  const effectiveCeiling: 'world' | 'private' = isPushSurface || input.remote !== false ? 'world' : input.visibility_ceiling;
+  const wantsPrivate =
+    input.remote === false &&
+    input.visibility_ceiling === 'private' &&
+    input.brain_audience !== 'company' &&
+    (!isPushSurface || (input.brain_audience === 'personal' && input.audience_scope === 'owner_direct'));
+
+  const { effectiveCeiling, tenancyTimedOut, tenancyError } = await resolvePersonalTenancyCeiling(
+    engine,
+    wantsPrivate,
+    effectiveDeadlineAtMs,
+  );
   const sources = Array.isArray(input.allowed_sources) ? [...input.allowed_sources] : [input.source_id];
 
   // Fail closed when caller explicitly passes an empty authorized source list (allowed_sources: []).
@@ -1067,6 +1240,9 @@ async function evaluatePreActionCore(
     const fp = computePreActionFingerprint({
       source_ids: [],
       project: input.project ?? null,
+      entity_slug: input.entity_slug ?? null,
+      audience_scope: input.audience_scope ?? null,
+      room_key: input.room_key ?? null,
       visibility_ceiling: effectiveCeiling,
       action_class: 'none',
       signal_category: null,
@@ -1095,6 +1271,9 @@ async function evaluatePreActionCore(
     const fp = computePreActionFingerprint({
       source_ids: sources,
       project: input.project ?? null,
+      entity_slug: input.entity_slug ?? null,
+      audience_scope: input.audience_scope ?? null,
+      room_key: input.room_key ?? null,
       visibility_ceiling: effectiveCeiling,
       action_class: 'none',
       signal_category: null,
@@ -1122,14 +1301,12 @@ async function evaluatePreActionCore(
   const behavior = classifyProposedBehavior(input.proposed_action);
   const buildQueryScope = (b: ClassifiedBehavior): Partial<RuleScopeDescriptor> => ({
     ...(input.project ? { project_id: input.project } : {}),
+    ...(input.entity_slug ? { entity_slug: input.entity_slug } : {}),
+    ...(input.audience_scope ? { audience_scope: input.audience_scope } : {}),
+    ...(input.room_key ? { room_key: input.room_key } : {}),
     action_class: b.action_class,
     ...(b.signal_category ? { signal_category: b.signal_category } : {}),
   });
-
-  const effectiveDeadlineAtMs =
-    typeof input.deadline_at_ms === 'number' && Number.isFinite(input.deadline_at_ms)
-      ? input.deadline_at_ms
-      : startedAt + DEFAULT_P95_BUDGET_MS;
 
   const makeDeadlineBundle = (): PreActionBundle => {
     const failure: BoundedMemoryCoverageFailure = {
@@ -1142,6 +1319,9 @@ async function evaluatePreActionCore(
     const fp = computePreActionFingerprint({
       source_ids: sources,
       project: input.project ?? null,
+      entity_slug: input.entity_slug ?? null,
+      audience_scope: input.audience_scope ?? null,
+      room_key: input.room_key ?? null,
       visibility_ceiling: effectiveCeiling,
       action_class: behavior.action_class,
       signal_category: behavior.signal_category,
@@ -1166,8 +1346,11 @@ async function evaluatePreActionCore(
     });
   };
 
-  if (Date.now() >= effectiveDeadlineAtMs) {
+  if (tenancyTimedOut || Date.now() >= effectiveDeadlineAtMs) {
     return makeDeadlineBundle();
+  }
+  if (tenancyError) {
+    return makeTenancyErrorBundle({ surface, sources, input, behavior, effectiveCeiling, isPushSurface, startedAt });
   }
 
   const resolveFor = (b: ClassifiedBehavior) =>
@@ -1196,6 +1379,9 @@ async function evaluatePreActionCore(
   const fp = computePreActionFingerprint({
     source_ids: sources,
     project: input.project ?? null,
+    entity_slug: input.entity_slug ?? null,
+    audience_scope: input.audience_scope ?? null,
+    room_key: input.room_key ?? null,
     visibility_ceiling: effectiveCeiling,
     action_class: behavior.action_class,
     signal_category: behavior.signal_category,
@@ -1230,10 +1416,16 @@ async function evaluatePreActionCore(
   const outcome: BoundedMemoryOutcome =
     kept.length > 0 ? 'items' : failures.length > 0 ? 'degraded_empty' : 'silent';
 
+  const internalSilenceReason: InternalSilenceReason | null =
+    outcome === 'silent'
+      ? (resolution.removed_or_revoked ? 'rule_removed_or_revoked' : 'scope_mismatch')
+      : null;
+
   return buildPreActionBundle({
     surface,
     outcome,
     silenceReason: outcome === 'silent' ? 'scope_mismatch' : null,
+    internalSilenceReason,
     visibilityCeiling: effectiveCeiling,
     isPushSurface,
     failures,

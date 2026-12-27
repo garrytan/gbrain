@@ -168,7 +168,7 @@ export function nextPagesPos(input: {
   return next;
 }
 
-export interface RawFactRef { id: number; at: string; repId: number }
+export interface RawFactRef { id: number; at: string; repId: number; suppressed?: boolean }
 
 /**
  * Next facts position, computed from the RAW rows (duplicate collapse emits a
@@ -188,11 +188,12 @@ export function nextFactsPos(input: {
 }): { next: FactsPos; oldestUndelivered: string | null } {
   const { start, complete, raw, overflowRow, deliveredRepIds, horizon, advanceOnEmpty } = input;
   if (!complete) return { next: start, oldestUndelivered: null };
-  const oldestUndelivered = raw.find((r) => !deliveredRepIds.has(r.repId))?.at ?? overflowRow?.at ?? null;
+  const isCovered = (r: RawFactRef) => r.suppressed === true || deliveredRepIds.has(r.repId);
+  const oldestUndelivered = raw.find((r) => !isCovered(r))?.at ?? overflowRow?.at ?? null;
   if (raw.length === 0 && !overflowRow) return { next: advanceOnEmpty ? maxFacts(start, { at: horizon, id: 0 }) : start, oldestUndelivered };
   let next = start;
   for (const r of raw) {
-    if (!deliveredRepIds.has(r.repId) || toMicroIso(r.at) > horizon) break;
+    if (!isCovered(r) || toMicroIso(r.at) > horizon) break;
     next = { at: r.at, id: r.id };
   }
   return { next, oldestUndelivered };

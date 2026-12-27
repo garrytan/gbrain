@@ -132,3 +132,6 @@ export async function withSearchSettings<T>(
 export function withSearchJitOff<T>(tx: ReturnType<typeof postgres>, nested: boolean, run: () => Promise<T>): Promise<T> {
   return withSearchSettings(tx, nested, SEARCH_JIT_OFF, run);
 }
+
+/** The options of a scoped read whose visibility subplans cross the JIT thresholds with a few rows (#6276). */
+export const policyRead = (opts?: { excludePrivate?: boolean }) => opts?.excludePrivate ? { alwaysTransaction: true, jitOff: true } : undefined;

@@ -28,7 +28,6 @@ import {
   nestedParamCallable,
   paramCallable,
   paramCeiling,
-  paramValueOffSurface,
   type McpSurface,
 } from './surface.ts';
 import { filterScopedEngineSources, resolveScopedDbTarget } from './scope-db-targets.ts';
@@ -187,9 +186,13 @@ const OPAQUE_ID_128_RE = /^[0-9a-f]{32}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const BEARER_HEADER_RE = /^Bearer\s+(\S+)$/i;
 
-const MANIFEST_BY_NAME: ReadonlyMap<string, OperationMeta> = new Map(
-  OPERATION_MANIFEST.map(op => [op.name, op]),
-);
+let cachedManifestByName: ReadonlyMap<string, OperationMeta> | null = null;
+function manifestByName(): ReadonlyMap<string, OperationMeta> {
+  if (!cachedManifestByName) {
+    cachedManifestByName = new Map(OPERATION_MANIFEST.map(op => [op.name, op]));
+  }
+  return cachedManifestByName;
+}
 
 const ERROR_SPEC: Readonly<Record<ScopeErrorCode, { status: number; message: string }>> = Object.freeze({
   UNAUTHORIZED: { status: 401, message: 'Bearer authentication required.' },
@@ -344,7 +347,7 @@ export function grantAllowedSources(grant: ScopedCapabilityGrant): ReadonlySet<s
 export function isToolAllowedByScopedGrant(
   toolName: string,
   grant: ScopedCapabilityGrant,
-  opMeta: Pick<OperationMeta, 'name' | 'mutating' | 'scope' | 'requiredScopes' | 'agentCallable' | 'localOnly' | 'cliOnly'> | undefined = MANIFEST_BY_NAME.get(toolName),
+  opMeta: Pick<OperationMeta, 'name' | 'mutating' | 'scope' | 'requiredScopes' | 'agentCallable' | 'localOnly' | 'cliOnly'> | undefined = manifestByName().get(toolName),
 ): boolean {
   if (!validateScopedGrantPolicy(grant)) return false;
   if (isRelayAuditToolName(toolName)) return false;
@@ -370,7 +373,7 @@ function resolveEffectiveScopedSurface(ctx: Pick<ScopedGrantContext, 'surface' |
 /** Pre-budget Step 3 surface confinement check matching dispatch.ts normalizeOptionalParams + paramNotOnSurface semantics. */
 function checkStep3SurfaceConfinement(toolName: string, params: Record<string, unknown>, surface: McpSurface): boolean {
   if (surface === 'full') return true;
-  const opMeta = MANIFEST_BY_NAME.get(toolName);
+  const opMeta = manifestByName().get(toolName);
   if (!opMeta || filterOpsForSurface([opMeta], surface).length === 0) return false;
   const normalized = normalizeOptionalParams(opMeta as unknown as Operation, params);
   for (const key of Object.keys(normalized)) {
@@ -378,8 +381,7 @@ function checkStep3SurfaceConfinement(toolName: string, params: Record<string, u
     const cap = paramCeiling(opMeta, key, surface);
     if (cap !== undefined && typeof normalized[key] === 'number' && (normalized[key] as number) > cap) return false;
   }
-  if (nestedHiddenParamKeys(opMeta, normalized, surface).some(p => !nestedParamCallable(opMeta, p, surface))) return false;
-  return paramValueOffSurface(opMeta, normalized, surface) === undefined;
+  return !nestedHiddenParamKeys(opMeta, normalized, surface).some(p => !nestedParamCallable(opMeta, p, surface));
 }
 
 function isNonFalseFlag(v: unknown): boolean {
@@ -1022,7 +1024,7 @@ export async function dispatchScopedToolCall(
 
 export function stripScopedMetaParams(toolName: string, params: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
   if (!params) return params;
-  const op = MANIFEST_BY_NAME.get(toolName);
+  const op = manifestByName().get(toolName);
   if (!op) return params;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(params)) {

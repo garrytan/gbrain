@@ -21,8 +21,8 @@ import { schemaVersionSeen } from '../migrate-pending.ts';
 import { readOwnerOnlySourceConfig as readOwnerOnlySourceConfigOver, readOwnerOnlySourcesPresent as readOwnerOnlySourcesPresentOver } from '../engine-sql/sources.ts';
 
 /**
- * An engine (the typed members, which a Rust brain answers) or an executeRaw-only view of one (persistence SqlEngine),
- * which runs the same statement over that view's executeRaw.
+ * An engine or an executeRaw-only view of one (persistence SqlEngine), which runs the same statement over that view's
+ * executeRaw.
  */
 export type OwnerOnlyEngine = Pick<BrainEngine, 'readOwnerOnlySourcesPresent' | 'readOwnerOnlySourceConfig'> | Pick<BrainEngine, 'executeRaw'>;
 

@@ -1,13 +1,14 @@
 # Telemetry
 
-gbrain sends no usage data unless you say yes. After `gbrain telemetry off`, or
+A new install sends anonymous usage counts, with no install id, after it has shown
+you a notice. In Europe it asks first, and an install from before this default keeps
+its setting: off unless you said yes. After `gbrain telemetry off`, or
 with `GBRAIN_TELEMETRY=off`, it writes no telemetry file and sends nothing in the
 background. The only connections it makes then are the ones you ask for with
 `gbrain telemetry pulse` and `gbrain telemetry forget`, and only when a telemetry
 address is set.
 
-**Usage telemetry stays off by default.** Nothing is sent until you explicitly
-choose `anonymous` or `community`. By default, opted-in telemetry and `gbrain
+By default, telemetry and `gbrain
 telemetry pulse` talk to gbrain's shared Supabase project
 (`frugpmstpnojnhfyimgv.supabase.co`) using its public publishable key, which for
 gbrain can reach only the two validated telemetry edge functions and has no
@@ -25,12 +26,31 @@ set `GBRAIN_TELEMETRY_URL`, `GBRAIN_TELEMETRY_KEY`, `GBRAIN_TELEMETRY`,
 `GBRAIN_TELEMETRY_SOURCE` or `GBRAIN_TEST_BLOCK_LIVE_TELEMETRY` (quarantining
 `GBRAIN_TELEMETRY`, `GBRAIN_TELEMETRY_URL` or `GBRAIN_TEST_BLOCK_LIVE_TELEMETRY`
 fails closed).
-The opt-in question appears during `gbrain init` and `gbrain setup` when you
-haven't answered yet.
 
-## The question
+## On a new install
 
-When `gbrain init` creates a brain (on its own or through `gbrain setup <harness>`),
+The first `gbrain init` or `gbrain setup` for a user who never had gbrain ends with
+one of two texts. With `--json` it is `usage_counts` (`state`, `text`, `agent`).
+
+- **The notice** (`on`): anonymous counts are on. The first send comes a day later at
+  the earliest, also with `gbrain telemetry sync --force`, and no install id is made.
+  Turn it off with `gbrain telemetry off`.
+- **The question** (`off_until_yes`): counts are off, and only a yes turns them on.
+  You are asked in Europe (every `Europe/*` time zone, Iceland, the Canaries, Madeira,
+  the Azores, the Faroes, Cyprus, Ceuta), when the time zone is UTC or unknown, and on
+  a machine that doesn't show it is somebody's own computer: a cloud machine, a
+  container, WSL, Windows or hardware gbrain can't recognize.
+
+Anything an earlier gbrain left means the install isn't new, and so does anything
+gbrain can't read: a `~/.gbrain`, a brain in the database, `GBRAIN_DATABASE_URL`, an
+agent already connected to a gbrain, a gbrain service. Nothing turns on there. CI,
+`DO_NOT_TRACK` and `GBRAIN_TELEMETRY=off` also keep it off. If `~/.gbrain` was the only
+trace and was deleted before you ever ran a version with this default, gbrain can't
+tell and treats the install as new.
+
+## The question on other installs
+
+When `gbrain init` creates a brain on an install that isn't new (on its own or through `gbrain setup <harness>`),
 it instructs your agent to ask you once, in the reply that reports the install,
 without blocking memory setup, using a 2-step prompt:
 
@@ -56,15 +76,21 @@ into the send queue; `off` deletes them. Nothing else is kept before an answer.
 A brain created before this question existed is not asked; answer any time with
 the same commands, and anything it holds expires unsent after 7 days.
 
+gbrain also leaves one empty file outside its own folder,
+`~/.local/state/gbrain/installed-before`. It is never sent. It only tells a later
+gbrain that this user already had one, so a changed default for new installs can
+never reach somebody who deleted `~/.gbrain`.
+
 ## What you can turn on
 
 | Tier | What is sent |
 |---|---|
-| `off` (default) | Nothing. |
+| `off` | Nothing. |
 | `community` (recommended) | Setup, upgrade and doctor results and daily counts, plus a random install id, so a setup and a later upgrade on one machine can be linked. |
-| `anonymous` | The same usage results and daily counts, with no install id. |
+| `anonymous` (on by default for a new install outside Europe) | Only what the notice names: whether setup, upgrades and checkups worked, how long setup took, command, tool and error-code counts, the connected agent, the page count as a band, versions, how gbrain is installed, OS and CPU. No install id. |
 
-`GBRAIN_TELEMETRY=off` in the environment forces `off` whatever the setting says.
+`GBRAIN_TELEMETRY=off` or `DO_NOT_TRACK=1` in the environment forces `off`
+whatever the setting says.
 If a `.env` file in the current directory assigns `GBRAIN_TELEMETRY`, quarantine
 fails closed and forces `GBRAIN_TELEMETRY=off` so a repository `.env` can never
 defeat the kill switch.
@@ -91,6 +117,11 @@ hour.
   error codes were shown, and crash counts by JavaScript error class. Only names
   from gbrain's own command, operation and error-code lists are counted.
 
+At `anonymous`, these stay on your machine: Bun's version, the kind of brain, whether
+an embedding model is configured, the release channel, the health score, the names of
+failing checks, which connection a tool ran over, and crash counts. A checkup is sent
+only as worked (no failing check) or not.
+
 It never sends page names, slugs, titles, page text, queries, fact text, file
 paths, source names, hostnames or error messages.
 
@@ -103,7 +134,7 @@ gbrain telemetry show       # what waits for your answer, the exact JSON the nex
 gbrain telemetry anonymous  # or: community
 gbrain telemetry off        # stop and delete the local queue and anything waiting
 gbrain telemetry forget     # delete this install's record on the server and unlink its events, then the local id and queue
-gbrain telemetry pulse      # the public aggregate of everyone's opt-in data
+gbrain telemetry pulse      # the public aggregate of everyone's data
 gbrain telemetry sync       # send now instead of waiting (--force skips the 6-hour window)
 ```
 

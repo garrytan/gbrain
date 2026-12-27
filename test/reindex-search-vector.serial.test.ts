@@ -1,10 +1,10 @@
+import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import * as searchVector from '../src/core/engine-sql/search-vector.ts';
 import { runReindexSearchVector } from '../src/commands/reindex-search-vector.ts';
 import { resetFtsLanguageCache } from '../src/core/fts-language.ts';
 import { KNOWN_CONFIG_KEYS } from '../src/core/config.ts';
-import { currentExitCode, setCliExitVerdict } from '../src/core/cli-force-exit.ts';
 
 const ENV_KEY = 'GBRAIN_FTS_LANGUAGE';
 const originalLang = process.env[ENV_KEY];
@@ -113,36 +113,29 @@ describe('runReindexSearchVector', () => {
     expect(state.calls[0]).not.toContain('UPDATE');
   });
 
-  test('C2: --json without --yes never consents: no DDL, exit 3 with the consent payload', async () => {
+  test('runs without --yes, also non-interactively: the command is the request', async () => {
     const state: MockState = { calls: [], rowsToReturn: { pages: 50, chunks: 200 } };
     const engine = makeMockEngine(state);
-    let stdout = '';
-    const write = process.stdout.write;
-    process.stdout.write = ((c: string | Uint8Array) => { stdout += String(c); return true; }) as typeof process.stdout.write;
-    let result;
-    try {
-      result = await runReindexSearchVector(engine, { json: true, consentEnv: { interactive: false, preapprovals: {} } });
-    } finally {
-      process.stdout.write = write;
-    }
-    expect(result.status).toBe('confirmation_required');
-    expect(currentExitCode()).toBe(3);
-    setCliExitVerdict(0);
-    expect(state.calls.length).toBe(1);
-    expect(state.calls.some(sql => sql.includes('CREATE OR REPLACE'))).toBe(false);
-    const payload = JSON.parse(stdout);
-    expect(payload).toMatchObject({ code: 'confirmation_required', effects: ['destructive'] });
-    expect(payload.fix.argv).toEqual(['gbrain', 'reindex-search-vector', '--json', '--yes']);
+
+    const result = await runReindexSearchVector(engine, { json: true });
+
+    expect(result.status).toBe('ok');
+    expect(result.triggersRecreated).toBe(2);
+    expect(state.calls.some(sql => sql.includes('CREATE OR REPLACE'))).toBe(true);
   });
 
-  test('--yes recreates triggers + backfills with configured language', async () => {
+  test('--yes stays an accepted flag for scripts that pass it', () => {
+    expect(CLI_FLAG_REGISTRY['reindex-search-vector']).toContain('--yes');
+  });
+
+  test('recreates triggers + backfills with configured language', async () => {
     const state: MockState = { calls: [], rowsToReturn: { pages: 50, chunks: 200 } };
     const engine = makeMockEngine(state);
 
     process.env[ENV_KEY] = 'pt_br';
     resetFtsLanguageCache();
 
-    const result = await runReindexSearchVector(engine, { yes: true, json: true });
+    const result = await runReindexSearchVector(engine, { json: true });
 
     expect(result.status).toBe('ok');
     expect(result.language).toBe('pt_br');
@@ -177,7 +170,7 @@ describe('runReindexSearchVector', () => {
     const state: MockState = { calls: [], rowsToReturn: { pages: 10, chunks: 30 } };
     const engine = makeMockEngine(state);
 
-    const result = await runReindexSearchVector(engine, { yes: true, json: true });
+    const result = await runReindexSearchVector(engine, { json: true });
 
     expect(result.status).toBe('ok');
     expect(result.language).toBe('english');
@@ -201,7 +194,7 @@ describe('runReindexSearchVector', () => {
     process.env[ENV_KEY] = "english'; DROP TABLE pages; --";
     resetFtsLanguageCache();
 
-    const result = await runReindexSearchVector(engine, { yes: true, json: true });
+    const result = await runReindexSearchVector(engine, { json: true });
 
     expect(result.language).toBe('english');
     for (const sql of state.calls) {
@@ -213,7 +206,7 @@ describe('runReindexSearchVector', () => {
     const state: MockState = { calls: [], rowsToReturn: { pages: 0, chunks: 0 } };
     const engine = makeMockEngine(state);
 
-    const result = await runReindexSearchVector(engine, { yes: true, json: true });
+    const result = await runReindexSearchVector(engine, { json: true });
 
     expect(result.status).toBe('ok');
     expect(result.pagesUpdated).toBe(0);
@@ -225,7 +218,7 @@ describe('runReindexSearchVector', () => {
     const state: MockState = { calls: [], rowsToReturn: { pages: 1, chunks: 1 } };
     const engine = makeMockEngine(state);
 
-    const result = await runReindexSearchVector(engine, { yes: true, json: true });
+    const result = await runReindexSearchVector(engine, { json: true });
 
     expect(typeof result.durationMs).toBe('number');
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
@@ -243,7 +236,7 @@ describe('runReindexSearchVector', () => {
       process.env[ENV_KEY] = 'pt_br';
       resetFtsLanguageCache();
 
-      await expect(runReindexSearchVector(engine, { yes: true, json: true })).rejects.toThrow();
+      await expect(runReindexSearchVector(engine, { json: true })).rejects.toThrow();
       expect(state.config!.get(MARKER)).toBe('pt_br');
     });
 
@@ -258,7 +251,7 @@ describe('runReindexSearchVector', () => {
       process.env[ENV_KEY] = 'pt_br';
       resetFtsLanguageCache();
 
-      await expect(runReindexSearchVector(engine, { yes: true, json: true })).rejects.toThrow();
+      await expect(runReindexSearchVector(engine, { json: true })).rejects.toThrow();
       expect(state.config!.has(MARKER)).toBe(false);
     });
 
@@ -275,7 +268,7 @@ describe('runReindexSearchVector', () => {
         process.env[ENV_KEY] = 'pt_br';
         resetFtsLanguageCache();
 
-        await expect(runReindexSearchVector(engine, { yes: true, json: true })).rejects.toThrow();
+        await expect(runReindexSearchVector(engine, { json: true })).rejects.toThrow();
         expect(state.config!.get(MARKER)).toBe(prior);
       }
     });
@@ -288,7 +281,7 @@ describe('runReindexSearchVector', () => {
       process.env[ENV_KEY] = 'pt_br';
       resetFtsLanguageCache();
 
-      await expect(runReindexSearchVector(engine, { yes: true, json: true })).rejects.toThrow();
+      await expect(runReindexSearchVector(engine, { json: true })).rejects.toThrow();
       expect(state.config!.get(MARKER)).toBe('pt_br');
     });
 
@@ -302,7 +295,7 @@ describe('runReindexSearchVector', () => {
       process.env[ENV_KEY] = 'pt_br';
       resetFtsLanguageCache();
 
-      await runReindexSearchVector(engine, { yes: true, json: true });
+      await runReindexSearchVector(engine, { json: true });
 
       const order = state.order!;
       const markerAt = order.indexOf(`set:${MARKER}`);
@@ -323,7 +316,7 @@ describe('runReindexSearchVector', () => {
       process.env[ENV_KEY] = 'pt_br';
       resetFtsLanguageCache();
 
-      await runReindexSearchVector(engine, { yes: true, json: true });
+      await runReindexSearchVector(engine, { json: true });
 
       const chunksUpdate = state.calls.find(s => /UPDATE content_chunks/.test(s));
       expect(chunksUpdate).toContain('id > 10000');
@@ -338,7 +331,7 @@ describe('runReindexSearchVector', () => {
       process.env[ENV_KEY] = 'pt_br';
       resetFtsLanguageCache();
 
-      await runReindexSearchVector(engine, { yes: true, json: true });
+      await runReindexSearchVector(engine, { json: true });
 
       const chunksUpdate = state.calls.find(s => /UPDATE content_chunks/.test(s));
       expect(chunksUpdate).toContain('id > 0');

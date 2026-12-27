@@ -133,6 +133,8 @@ function warningLocation(raw: RawSection, fence: FenceKind, section: FenceSectio
 export interface CanonicalFenceScan {
   /** In the order the projection refuses them: repeated markers, parse problems, then page-wide row collisions. */
   defects: FenceMessageLocation[];
+  /** Fences that parse cleanly for projection but hold lossy content (rewriteWarnings) that re-rendering would drop. */
+  lossy: FenceMessageLocation[];
   facts: ParsedFact[];
   takes: ParsedTake[];
   /** Some fence marker sits in markdown code (a quoted fence holds rows readers never see). */
@@ -144,7 +146,7 @@ export interface CanonicalFenceScan {
 /** Parse both canonical sections once and list every reason the projection would refuse them. */
 export function scanCanonicalFences(page: { compiled_truth: string; timeline?: string | null; slug?: string }): CanonicalFenceScan {
   const fields: Array<[FenceSection, string]> = [['body', page.compiled_truth ?? ''], ['timeline', page.timeline ?? '']];
-  const empty: CanonicalFenceScan = { defects: [], facts: [], takes: [], quoting: false, sections: { facts: new Map(), takes: new Map() } };
+  const empty: CanonicalFenceScan = { defects: [], lossy: [], facts: [], takes: [], quoting: false, sections: { facts: new Map(), takes: new Map() } };
   // No marker text at all: nothing to parse or refuse (the parsers return nothing either).
   if (!fields.some(([, field]) => field.includes('gbrain:facts:') || field.includes('gbrain:takes:'))) return empty;
   const raws = new Map<FenceSection, RawSection>();
@@ -163,9 +165,16 @@ export function scanCanonicalFences(page: { compiled_truth: string; timeline?: s
     quoting ||= quotesMarker(field, code);
   }
   const parsed = fields.map(([section, field]) => ({ section, field, facts: parseFactsFenceFor(field, page), takes: parseTakesFence(field) }));
+  const lossy: FenceMessageLocation[] = [];
   for (const { section, field, facts, takes } of parsed) {
-    for (const [fence, warnings] of [['facts', facts.warnings], ['takes', takes.warnings]] as const) {
+    for (const [fence, warnings, rewriteWarnings] of [
+      ['facts', facts.warnings, facts.rewriteWarnings],
+      ['takes', takes.warnings, takes.rewriteWarnings],
+    ] as const) {
       if (warnings.length) defects.push(warningLocation(rawOf(section, field), fence, section, warnings));
+      if (rewriteWarnings?.length) {
+        lossy.push(at('unparseable', fence, section, primaryFence(rawOf(section, field), fence)?.begin.line ?? null));
+      }
     }
   }
   const sections = { facts: new Map<number, FenceSection>(), takes: new Map<number, FenceSection>() };
@@ -178,7 +187,7 @@ export function scanCanonicalFences(page: { compiled_truth: string; timeline?: s
     }
     if (duplicates.length) defects.push(at('row_collision', fence, 'timeline', null, [...new Set(duplicates)]));
   }
-  return { defects, facts: parsed.flatMap(p => p.facts.facts), takes: parsed.flatMap(p => p.takes.takes), quoting, sections };
+  return { defects, lossy, facts: parsed.flatMap(p => p.facts.facts), takes: parsed.flatMap(p => p.takes.takes), quoting, sections };
 }
 
 export function fenceRefusal(location: FenceMessageLocation): FenceRefusal {
@@ -203,7 +212,7 @@ export function fenceFixText(location: ReceiptFenceLocation): string {
   return location.fence && location.section ? renderFenceFix(location as FenceMessageLocation) : `Fix ${fenceWhere(location)} on this page.`;
 }
 
-const MESSAGE = /^Fence ([a-z_]{1,60}): in the (facts|takes) fence \((body|timeline)\)(?:, rows? (\d{1,9}(?:, \d{1,9}){0,49}))?(?:, columns? ([#a-z_]{1,40}(?:, [#a-z_]{1,40}){0,20}))?(?:, at line (\d{1,9}))?\. /;
+const MESSAGE = /^Fence ([a-z_]{1,60}): in the (facts|takes) fence \((body|timeline)\)(?:, rows? (\d[\de.+]{0,24}(?:, \d[\de.+]{0,24}){0,49}))?(?:, columns? ([#a-z_]{1,40}(?:, [#a-z_]{1,40}){0,20}))?(?:, at line (\d{1,9}))?\. /;
 
 /** The location a `fenceMessage` names, or null for any other message. */
 export function parseFenceMessage(message: string | null | undefined): FenceMessageLocation | null {
@@ -213,6 +222,18 @@ export function parseFenceMessage(message: string | null | undefined): FenceMess
     rows: match[4] ? match[4].split(', ').map(Number).slice(0, FENCE_ROWS_MAX) : [], columns: match[5] ? match[5].split(', ') : [],
     line: match[6] ? Number(match[6]) : null };
 }
+
+/** A page whose stored fence refused its new facts, and where: fence, section, row numbers and line only, never a cell. */
+export interface RefusedFence { slug: string; where: string }
+
+/** The refused write's page, when a stored fence refused it: located, or named alone when the receipt lost the location. */
+export function refusedFence(slug: string, row: { error_code?: string | null; error_message?: string | null; error_detail?: unknown }): RefusedFence[] {
+  const location = fenceReceiptLocation(row) ?? parseFenceMessage(row.error_message);
+  return location || FENCE_ONLY_CODES.has(row.error_code ?? '') ? [{ slug, where: fenceWhere(location ?? undefined) }] : [];
+}
+
+/** The codes only a fence refusal is stored under, so the code alone names its cause. */
+const FENCE_ONLY_CODES = new Set(['invalid_fence', 'target_fence_malformed', 'take_row_collision']);
 
 /** The exact messages older gbrain versions stored for the same fence refusals; they named no section. */
 const LEGACY_MESSAGES: ReadonlyArray<readonly [code: string, pattern: RegExp, reason: FenceReason, fence?: FenceKind]> = [
@@ -334,9 +355,18 @@ export function targetFenceRefusal(location: FenceMessageLocation, slug: string,
  * skipped. Typed `invalid_fence` / `target_fence_malformed`, located from the
  * page like every other fence refusal.
  */
-export function unparsedFenceRefusal(page: { compiled_truth: string; timeline?: string | null }, fence: FenceKind, slug: string, sourceId: string): OperationError {
-  const defect = scanCanonicalFences(page).defects.find(d => d.fence === fence) ?? at('unparseable', fence, 'body', null);
-  return targetFenceRefusal(defect, slug, sourceId);
+export function unparsedFenceRefusal(page: { compiled_truth: string; timeline?: string | null; slug?: string }, fence: FenceKind, slug: string, sourceId: string): OperationError {
+  const scanned = scanCanonicalFences({ ...page, slug });
+  const defect = scanned.defects.find(d => d.fence === fence);
+  if (defect) return targetFenceRefusal(defect, slug, sourceId);
+  const lossy = scanned.lossy.find(d => d.fence === fence);
+  const error = targetFenceRefusal(lossy ?? at('unparseable', fence, 'body', null), slug, sourceId);
+  if (lossy) {
+    error.suggestion = `Page ${slug} in source ${sourceId} was not changed: its stored ${fence} fence (${lossy.section}) contains content that re-rendering would drop (`
+      + "such as non-table lines, custom columns, extra cells, or non-canonical values; `gbrain repair fences` does not rewrite those). "
+      + 'Edit the fence by hand to move notes outside the fence markers and use the canonical table layout, then retry with a new request_id.';
+  }
+  return error;
 }
 
 /** Run a fence rewrite for a coordinated writer: a `FenceRewriteRefusal` becomes `unparsedFenceRefusal` for `page`. */

@@ -284,12 +284,12 @@ function fenceBlockText(text: string): string {
   return withdrawalFenceBlocks(text).map(b => text.slice(b.start, b.end)).join('\n');
 }
 
-async function projectLoaded(engine: BrainEngine, body: SegmentedBody, seg: LoadedSegment, overlay: FenceChunkOverlay | undefined): Promise<SegmentProjection> {
+async function projectLoaded(engine: BrainEngine, body: SegmentedBody, seg: LoadedSegment, overlay: FenceChunkOverlay | undefined, keysAsStored = false): Promise<SegmentProjection> {
   const raw = utf8.decode(seg.bytes);
   const text = await overlaidText(engine, body, seg, raw, 'read');
   return projectSegment({ region: seg.row.region, bytes: seg.bytes, byteStart: seg.row.byteStart, lineStart: seg.row.lineStart, entryState: seg.entryState,
     protectedRegions: seg.protectedRegions, fenceTrust: regionTrust(body.flags, seg.row.region) },
-  { text, fenceOverlay: await segmentOverlay(engine, body, seg, text, overlay), stale: body.stale || seg.mismatch });
+  { text, fenceOverlay: await segmentOverlay(engine, body, seg, text, overlay), stale: body.stale || seg.mismatch, keysAsStored });
 }
 
 interface RowSummary { bytes: number; newlines: number; facts: number[]; lowTier: FenceLowTierRow[]; blank: boolean }
@@ -542,6 +542,20 @@ export async function* readBodyRange(engine: BrainEngine, req: BodyRangeRequest)
       if (cut) yield { bytes: cut.bytes, storedStart: cut.storedStart, projectedStart: doc + cut.offset };
       doc += Buffer.byteLength(piece.text, 'utf8');
     }
+  }
+}
+
+/** The read projection with its private keys as stored, a segment at a time: for comparing a write with the page, never for a reader. */
+export async function* projectionWithKeys(engine: BrainEngine, body: SegmentedBody): AsyncIterable<string> {
+  const { overlay, lowTier, timelineByte } = await projectedLayout(engine, body);
+  const lowRows = new Map<BodyRegion, FenceLowTierRow[]>([['truth', []], ['timeline', []]]);
+  if (lowTier) for await (const seg of loadSegments(engine, body, body.rows.filter(row => row.hasFacts))) lowRows.get(seg.row.region)!.push(...(await projectLoaded(engine, body, seg, overlay)).lowTier);
+  for (const region of timelineByte >= 0 ? ['truth', 'timeline'] as const : ['truth'] as const) {
+    if (region === 'timeline') yield TIMELINE_SEPARATOR;
+    for await (const seg of loadSegments(engine, body, body.rows.filter(row => row.region === region))) {
+      for (const piece of (await projectLoaded(engine, body, seg, overlay, true)).pieces) yield piece.text;
+    }
+    if (region === 'truth') for (const { tier, unconfirmed, body: text } of [...lowRows.values()].flatMap(renderFenceLowTier)) yield `\n\n${markFenceChunk(tier, sanitizeRemoteBody(text), unconfirmed)}`;
   }
 }
 

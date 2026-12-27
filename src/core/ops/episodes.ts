@@ -6,7 +6,7 @@ import { OperationError, type OpErrorOpts, type Operation, type OperationContext
 import { hostFix, invalidParam, opTransport, readFix } from './op-fix.ts';
 import { requestSourceScope } from './search-source-scope.ts';
 import { ALL_SOURCES, isValidSourceId } from '../source-id.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 import { currentReadMode } from '../access/scope-read.ts';
 import {
   EPISODE_QUERY_OP_NAME,
@@ -286,7 +286,7 @@ export function normalizeEpisodeServiceError(
       },
     );
   }
-  if (ctx.remote !== false) {
+  if (appliesRemoteReadPolicy(ctx.remote)) {
     return episodeOpError(
       'episodes_failed',
       'The engineering episodes query failed on the brain host.',
@@ -638,12 +638,12 @@ const episode_query: Operation = {
       description: `Maximum rows per page (default ${DEFAULT_EPISODE_LIMIT}, range 1-${MAX_EPISODE_LIMIT}).`,
     },
   },
-  cliHints: { name: 'episode-query', hidden: true },
+  cliHints: { name: 'episodes query', hidden: true },
   handler: async (ctx, p) => {
-    const isLocalCli = ctx.remote === false;
+    const isLocalCli = !appliesRemoteReadPolicy(ctx.remote);
     if (!isLocalCli) {
       const { readPublishGate } = await import('../../mcp/publish-gates.ts');
-      const published = await readPublishGate(ctx.engine, ctx.config, EPISODES_PUBLISH_GATE_KEY, ctx.transport);
+      const published = await readPublishGate(ctx.engine, ctx.config, EPISODES_PUBLISH_GATE_KEY, ctx.remote === false ? 'http' : ctx.transport);
       if (!published) throw episodeDisabledError(ctx, { gateOff: true });
     }
 
@@ -682,7 +682,26 @@ const episode_query: Operation = {
     }
 
     try {
-      return await runQueryEpisodes(ctx.engine, query, reader);
+      const result = await runQueryEpisodes(ctx.engine, query, reader);
+      if (isLocalCli && !serviceOverrideForTests && reader === undefined) {
+        const items = Array.isArray(result.items) ? (result.items as Array<{ voice_ref?: unknown }>) : [];
+        const refs = items.map((i) => i?.voice_ref).filter((v): v is string => typeof v === 'string');
+        if (refs.length > 0) {
+          try {
+            const { resolvePersonalArchiveVoiceLinks } = await import('../episodes/personal-default.ts');
+            const voiceLinks = await resolvePersonalArchiveVoiceLinks(ctx.engine, refs, {
+              remote: false,
+              config: ctx.config,
+              brainId: ctx.brainId,
+            });
+            if (Object.keys(voiceLinks).length > 0) {
+              return { ...result, voice_links: voiceLinks };
+            }
+          } catch { // silent-read-ok: optional owner-local voice_links enrichment never fails episode_query
+          }
+        }
+      }
+      return result;
     } catch (err) {
       throw normalizeEpisodeServiceError(ctx, err, query);
     }

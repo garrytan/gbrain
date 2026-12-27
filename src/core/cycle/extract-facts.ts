@@ -52,7 +52,7 @@
  */
 
 import { withUnmanagedBeliefs } from '../belief/projection-point.ts';
-import { sqlEngineKind } from '../sql-engine-kind.ts';
+import { capabilityMissing } from '../engine-capability-errors.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -67,7 +67,6 @@ import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
@@ -99,6 +98,8 @@ import {
 import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
+import { pendingLegacyRows } from '../facts/pending-legacy-rows.ts';
+import { listReusedSlugPages } from '../engine-sql/old-slug-facts.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
 import { factsFenceView } from '../facts-fence.ts';
 import { clearFenceHold, fenceOwnerKey, fenceReadOf, listFenceHolds, publishFenceGeneration, readFenceBlocks, FACT_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
@@ -397,7 +398,7 @@ async function filterRederiveHiddenInserts(
   rows: readonly FenceExtractedFact[],
 ): Promise<FenceExtractedFact[]> {
   if (!rows.length) return [];
-  if (db.capabilities?.has('raw_sql') === false) sqlEngineKind('rust', 'extract_facts');
+  if (db.capabilities?.has('raw_sql') === false) throw capabilityMissing('raw_sql', 'extract_facts');
   const payload = rows.map(r => ({
     row_num: r.row_num,
     claim: r.fact,
@@ -650,7 +651,7 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   // cannot be undone and a renumbered live non-hidden duplicate copy is preserved.
   const blockedUpdateIds = new Set<number>();
   if (plan.updates.length && tx.capabilities?.has('raw_sql') === false) {
-    sqlEngineKind('rust', 'extract_facts');
+    throw capabilityMissing('raw_sql', 'extract_facts');
   } else if (plan.updates.length) {
     const updateChecks = plan.updates.map(f => ({
       id: Number(plan.matched.get(f.row_num)!.id),
@@ -943,46 +944,6 @@ export interface ExtractFactsResult {
   phantomsMorePending: boolean;
 }
 
-/**
- * Empty-fence guard (Codex R2-#7; #2484; #2646; per page, #6278): the active
- * unfenced rows the fence step left on live pages of this source, per page.
- * A row counts only when `row_num IS NULL`, its `entity_slug` resolves to a
- * LIVE page in THIS run's source (#3526 source isolation), it is not
- * soft-expired (#2646: `forget_fact` drains rows by soft-expiring them), the
- * source has a `local_path` (#2763), and it is not an ontology observation
- * (`dimension IS NULL`, #6264: those are never fenced, so they must not gate
- * either). Rows without a page or checkout (#2484: the inline writer's
- * slugify-floor / stub-guard-blocked slugs) are structurally unfenceable and
- * never gate.
- */
-async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise<Map<string, number>> {
-  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
-  const managed = await managedPersistenceEnabled(engine);
-  const legacy = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ entity_slug: string; n: string }>(
-    `SELECT f.entity_slug, COUNT(*) AS n
-       FROM facts f
-       JOIN pages p
-         ON p.source_id = f.source_id
-        AND p.slug = f.entity_slug
-        AND p.deleted_at IS NULL
-      WHERE f.source_id = $1
-        AND f.row_num IS NULL
-        AND f.dimension IS NULL
-        AND f.entity_slug IS NOT NULL
-        AND f.expired_at IS NULL
-        AND ${projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined)}
-        AND ${factOriginAllowedOnTargetSql('f', 'p')}
-        AND EXISTS (
-          SELECT 1 FROM sources s
-           WHERE s.id = f.source_id
-             AND s.local_path IS NOT NULL
-        )
-      GROUP BY f.entity_slug`,
-    [sourceId],
-  )));
-  return new Map(legacy.map(row => [row.entity_slug, parseInt(row.n ?? '0', 10)]));
-}
-
 /** Pages between macrotask yields in the reconcile walk (about 10 ms of work on PGLite). */
 const FACTS_WALK_YIELD_EVERY = 50;
 
@@ -1072,7 +1033,8 @@ export async function runExtractFacts(
   // #6610: rows the unbound-source policy keeps unfenced on database-only pages stay held out of reconciliation
   // but never gate the run; doctor fence_integrity names the opt-in that fences them.
   // #6946, #7098: so do the database-only rows of a clone gbrain owns or a read-only mirror, which is never fenced.
-  const pending = await pendingLegacyRows(engine, sourceId);
+  const reused = await listReusedSlugPages(engine, [sourceId]);
+  const pending = await pendingLegacyRows(engine, sourceId, reused.flatMap(page => page.ids));
   const legacySlugs = new Set(pending.keys());
   const gating = await readOnlyCheckout(engine, sourceId) ? [] : [...pending].filter(([slug]) => !unboundRefused.has(slug));
   const legacyCount = gating.reduce((sum, [, n]) => sum + n, 0);
@@ -1109,7 +1071,7 @@ export async function runExtractFacts(
   // observation's subject and expire it.
   let phantomResult: PhantomPassResult = emptyPhantomPassResult();
   if (opts.brainDir) {
-    const holdSlugs = new Set([...legacySlugs, ...(await engine.executeRaw<{ slug: string }>(
+    const holdSlugs = new Set([...legacySlugs, ...reused.map(page => page.slug), ...(await engine.executeRaw<{ slug: string }>(
       `SELECT DISTINCT source_markdown_slug AS slug FROM facts
         WHERE source_id = $1 AND dimension IS NOT NULL AND expired_at IS NULL AND source_markdown_slug NOT LIKE '%/%'`,
       [sourceId])).map(row => row.slug)]);

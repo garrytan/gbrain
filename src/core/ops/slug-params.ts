@@ -44,6 +44,7 @@ export const SLUG_PARAMS: Readonly<Record<string, readonly string[]>> = {
   takes_scorecard: ['domain_prefix'], get_recent_salience: ['slugPrefix'],
   chronicle_last_seen: ['entity'], ontology_get: ['entity'],
   context_pack: ['entity_refs[].slug'], find_conflicts: ['slug'], entity_timeline: ['slug'],
+  correct_explain: ['entity_slug'],
   // page writes (listed for the registry check; the write path normalizes through validateSlug, see withNormalizedSlugParams)
   put_page: ['slug'], put_pages: ['pages[].slug'], append_page: ['slug'], edit_page: ['slug'],
   delete_page: ['slug'], restore_page: ['slug'], unpurge_page: ['slug'], revert_version: ['slug'],

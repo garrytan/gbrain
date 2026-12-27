@@ -46,7 +46,7 @@ export type PageEmbeddingReservation =
   | { kind: 'needs_junk' }
   | { kind: 'grant'; chunkIndexes: number[]; reservedUsd: number; deferred: number; capUsd: number; window: string | null };
 
-const READ_SQL = `SELECT COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold') AS marker, b.state, b.reason,
+const READ_SQL = `SELECT COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'transcript_archive_index'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold') AS marker, b.state, b.reason,
        b.embedding_signature, b.spent_usd, b.reserved_usd, b.cap_usd, b.unpriced_calls, (extract(epoch FROM b.reserved_at) * 1000000)::bigint::text AS reservation_window
      FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.id = $1`;
 
@@ -80,7 +80,6 @@ export async function openPageEmbeddingHold(exec: SqlExecutor, pageId: number): 
 
 interface LockedRow { state: PageEmbeddingBudgetState; reason: string | null; embedding_signature: string | null; spent_usd: number; reserved_usd: number; stale_reservation: boolean; cap_usd: number | null }
 
-/** The ledger arithmetic of one grant on the locked row: shared by the SQL engines and pinned for the Rust store. */
 export function planGrant(row: LockedRow, input: PageEmbeddingReserveInput): {
   chunkIndexes: number[]; reservedUsd: number; deferred: number; capUsd: number; spent: number; reserved: number; openWindow: boolean;
   state: PageEmbeddingBudgetState; capWritten: number | null;

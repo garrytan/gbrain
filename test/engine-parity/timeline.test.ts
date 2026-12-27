@@ -5,8 +5,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: every timeline write/read and every ontology merge/read
  *    returns the same observable result on every engine arm (PGLite always;
- *    Postgres with DATABASE_URL; a Rust arm later through
- *    test/engine-parity/harness.ts).
+ *    Postgres with DATABASE_URL).
  *  - Regression: an engine that drifts on timeline dedup, date-window
  *    filtering, intra-day ordering, "on this day" / last-seen date math,
  *    event-projection upsert, or ontology supersession and conflict
@@ -23,7 +22,6 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { ChronicleTimelineRow, OntologyConflict } from '../../src/core/types.ts';
 import { createSource, parityArms, pick, resetArm, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { loadRustArmAddon, newRustBrain, removeBrainDir, rustArmRequested } from './rust-arm.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
 
@@ -110,23 +108,19 @@ test('chronicle session-zone restoration preserves SQL output and served Rust UT
       expect(onThisDay).toEqual([`Anniversary ${localDay}`]);
       return { rows: chronicle(rows), since: chronicle(since), anniversary: chronicle(anniversary), lastSeen, today, onThisDay };
     };
-    if (arm.backend === 'rust') {
-      utcAnswers.push(await read(engine, 'UTC'));
-    } else {
-      for (const zone of ['UTC', 'America/Los_Angeles', 'Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
-        await engine.transaction(async tx => {
-          // Test setup only: settings stay on the transaction's single connection.
-          await tx.executeRaw("SELECT set_config('TimeZone', $1, true)", [zone]);
-          // The extreme zones exercise only current_date, not timestamp formatting.
-          if (zone === 'Pacific/Kiritimati' || zone === 'Pacific/Pago_Pago') {
-            expect((await tx.getLastSeen(todayEntity)).last_date).toBe(dayIn(zone));
-            expect((await tx.getOnThisDay()).filter(r => r.page_slug === todayEntity).map(r => r.summary)).toEqual([`Anniversary ${dayIn(zone)}`]);
-          } else {
-            const answer = await read(tx, zone);
-            if (zone === 'UTC') utcAnswers.push(answer);
-          }
-        });
-      }
+    for (const zone of ['UTC', 'America/Los_Angeles', 'Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
+      await engine.transaction(async tx => {
+        // Test setup only: settings stay on the transaction's single connection.
+        await tx.executeRaw("SELECT set_config('TimeZone', $1, true)", [zone]);
+        // The extreme zones exercise only current_date, not timestamp formatting.
+        if (zone === 'Pacific/Kiritimati' || zone === 'Pacific/Pago_Pago') {
+          expect((await tx.getLastSeen(todayEntity)).last_date).toBe(dayIn(zone));
+          expect((await tx.getOnThisDay()).filter(r => r.page_slug === todayEntity).map(r => r.summary)).toEqual([`Anniversary ${dayIn(zone)}`]);
+        } else {
+          const answer = await read(tx, zone);
+          if (zone === 'UTC') utcAnswers.push(answer);
+        }
+      });
     }
   }
   expect(utcAnswers).toHaveLength(arms().length);
@@ -242,43 +236,6 @@ for (const [index, name] of masterContracts.entries()) test(`master timeline con
   expect(answers.length).toBeGreaterThan(0);
   for (const answer of answers) expect(answer).toEqual(answers[0]);
 }, 120_000);
-
-test('Rust timeline uses UTC only; non-UTC session zones refuse', async () => {
-  if (!rustArmRequested()) return;
-  await loadRustArmAddon();
-  const { engine, dir } = newRustBrain();
-  try {
-    await engine.connect({ engine: 'rust', database_path: dir });
-    await expect(engine.executeRaw("SET TIME ZONE 'America/Los_Angeles'")).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    await expect(engine.executeRaw("SELECT set_config('TimeZone', $1, false)", ['Pacific/Kiritimati'])).rejects.toMatchObject({ code: 'engine_capability_missing' });
-  } finally { await engine.disconnect(); removeBrainDir(dir); }
-});
-
-test('Rust connect refuses an explicit non-UTC timezone instead of ignoring it', async () => {
-  if (!rustArmRequested()) return;
-  await loadRustArmAddon();
-  const urls = ['-cTimeZone=America/Los_Angeles', '-c TimeZone=America/Los_Angeles',
-    '--timezone=America/Los_Angeles', 'TimeZone=America/Los_Angeles', "-c TimeZone='America/Los_Angeles'"]
-    .map(options => ({ database_url: `postgresql://localhost/unused?options=${encodeURIComponent(options)}` }));
-  for (const settings of [{ timezone: 'America/Los_Angeles' }, { timeZone: 'America/Los_Angeles' },
-    { TimeZone: 'America/Los_Angeles' }, { database_url: 'postgresql://localhost/unused?TimeZone=America%2FLos_Angeles' }, ...urls]) {
-    const { engine, dir } = newRustBrain();
-    try {
-      await expect(engine.connect({ engine: 'rust', database_path: dir, ...settings })).rejects.toMatchObject({ code: 'engine_capability_missing' });
-      expect(engine.connected).toBe(false);
-    } finally { await engine.disconnect(); removeBrainDir(dir); }
-  }
-  const { engine, dir } = newRustBrain();
-  try {
-    await engine.connect({ engine: 'rust', database_path: dir, ...{ timezone: 'UTC' } });
-    expect(engine.connected).toBe(true);
-    await expect(engine.connect({ engine: 'rust', ...{ timezone: 'America/Los_Angeles' } })).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    expect(engine.connected).toBe(true);
-    await engine.disconnect();
-    await engine.connect({ engine: 'rust', database_url: 'postgresql://localhost/unused?options=-cTimeZone%3DUTC' });
-    expect(engine.connected).toBe(true);
-  } finally { await engine.disconnect(); removeBrainDir(dir); }
-});
 
 describe('engine parity: timeline entries', () => {
   parityTest(

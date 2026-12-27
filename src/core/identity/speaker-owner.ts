@@ -15,7 +15,7 @@
  *     (bound to several members, or unbound on a brain other people share) has no owner speaker at all.
  * The content author is a column of the page row, so a repo-less brain works the same.
  */
-import { CONNECTOR_AUTHOR_KINDS, CONNECTOR_AUTHOR_PREFIX, TRUSTED_IMPORTER_VIAS, contentAuthoredBySql } from '../persistence/content-author-schema.ts';
+import { CONNECTOR_AUTHOR_KINDS, CONNECTOR_AUTHOR_PREFIX, CONNECTOR_NOTES_AUTHOR_PREFIX, TRUSTED_IMPORTER_VIAS, contentAuthoredBySql } from '../persistence/content-author-schema.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { listMembers } from '../access/members.ts';
@@ -110,7 +110,7 @@ export async function sourceSpeakerOwnerStamp(engine: BrainEngine, sourceId: str
 
 /** The SQL predicate: page alias `p`'s live text was written by a trusted local importer. Joins `s` (the page's source). */
 function trustedWriterSql(writers: string): string {
-  const connector = `(starts_with(p.content_author, '${CONNECTOR_AUTHOR_PREFIX}') AND p.content_author_hash = p.content_hash
+  const connector = `((starts_with(p.content_author, '${CONNECTOR_AUTHOR_PREFIX}') OR starts_with(p.content_author, '${CONNECTOR_NOTES_AUTHOR_PREFIX}')) AND p.content_author_hash = p.content_hash
     AND s.config->>'kind' IN (${SPEAKER_OWNER_CONNECTOR_KINDS.map(k => `'${k}'`).join(',')}))`;
   return `(${contentAuthoredBySql('p', writers, { legacy: true })} OR ${connector})`;
 }

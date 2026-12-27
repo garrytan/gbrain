@@ -138,9 +138,14 @@ function showUserFence(lines: readonly string[], human = false): string[] {
  * private Google app (its own project, no review, no weekly sign-out), the
  * three clicks, and what to paste back.
  */
-export function personalSetupBlock(account: string, opts: { human?: boolean } = {}): string {
+export function personalSetupBlock(account: string, opts: { human?: boolean; connectedOnPage?: boolean } = {}): string {
   return [
     ...showUserFence([
+      ...(opts.connectedOnPage ? [
+        `${account} was connected on a web page, with a client that only works there. Connect it again on that page.`,
+        'To use the command line instead, make a Desktop app client. It replaces the one from the page:',
+        '',
+      ] : []),
       `Connect Google to gbrain for ${account} — one-time setup (about 2 minutes).`,
       '',
       `1. Open this link while signed in as ${account}:`,
@@ -336,7 +341,7 @@ function parseConnectFlags(args: string[]): ConnectFlags {
 async function resolveClientCreds(
   vault: CredentialVault,
   f: ConnectFlags,
-): Promise<{ client_id: string; client_secret: string; mode?: 'personal' | 'byo'; accountScoped?: boolean } | null> {
+): Promise<{ client_id: string; client_secret: string; mode?: 'personal' | 'byo'; accountScoped?: boolean } | 'web' | null> {
   // 1. Explicit JSON file / stdin contents.
   if (f.clientJson) {
     let raw: string;
@@ -363,6 +368,7 @@ async function resolveClientCreds(
     const own = isGrantVault(vault) && f.account
       ? (await vault.listClients(GOOGLE_PROVIDER)).find((c) => c.account === f.account && c.mode === 'personal')
       : undefined;
+    if (own?.application === 'web') return 'web';
     return own ? { client_id: own.client_id, client_secret: own.client_secret } : null;
   }
   const account = typeof f.reauth === 'string' ? f.reauth : f.account;
@@ -370,6 +376,7 @@ async function resolveClientCreds(
   if (existingEntry?.meta.client_id && isGrantVault(vault)) {
     const byId = await vault.getClientById(GOOGLE_PROVIDER, existingEntry.meta.client_id, account);
     if (byId && (!byId.account || byId.account === account!.toLowerCase())) {
+      if (byId.application === 'web') return 'web';
       const mode: 'personal' | 'byo' = byId.mode ?? (existingEntry.meta.client_mode === 'personal' ? 'personal' : 'byo');
       const accountScoped = Boolean(byId.account) || mode === 'personal';
       return { client_id: byId.client_id, client_secret: byId.client_secret, mode, accountScoped };
@@ -668,22 +675,22 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
 
     // Client credentials — resolve or hand back the checklist.
     const creds = await resolveClientCreds(vault, f);
-    if (!creds) {
-      const checklist = f.personal ? personalSetupBlock(f.account!) : gcpChecklistBlock();
-      const humanChecklist = !f.json && isHumanStdout()
-        ? (f.personal ? personalSetupBlock(f.account!, { human: true }) : gcpChecklistBlock({ human: true }))
-        : checklist;
+    if (!creds || creds === 'web') {
+      const ownAccount = f.personal || creds === 'web' ? (typeof f.reauth === 'string' ? f.reauth : f.account!) : undefined;
+      const steps = (human?: boolean) => ownAccount ? personalSetupBlock(ownAccount, { human, connectedOnPage: creds === 'web' }) : gcpChecklistBlock({ human });
+      const checklist = steps();
+      const humanChecklist = !f.json && isHumanStdout() ? steps(true) : checklist;
       emit(
         f.json,
         {
           ok: false,
           status: 'needs_client_credentials',
           next_action: {
-            command: f.personal
-              ? `gbrain google connect --personal --account ${f.account} --client-json <path>`
+            command: ownAccount
+              ? `gbrain google connect --personal --account ${ownAccount} --client-json <path>`
               : 'gbrain google connect --client-json <path>',
             user_message: checklist,
-            ...(f.personal ? { url: personalModeSetupUrl(f.account) } : {}),
+            ...(ownAccount ? { url: personalModeSetupUrl(ownAccount) } : {}),
           },
         },
         [humanChecklist],

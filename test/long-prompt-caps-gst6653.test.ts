@@ -436,6 +436,11 @@ describe('daily repair and people caps', () => {
   }, 120_000);
   afterAll(async () => { await engine.disconnect(); });
 
+  beforeEach(async () => {
+    await engine.executeRaw('DELETE FROM budget_reservations');
+    await engine.executeRaw('DELETE FROM budget_ledger');
+  });
+
   async function fence(model: string, cap: number, claim: string) {
     const slug = `test/fence-${claim.length}`;
     const page = {
@@ -448,9 +453,10 @@ describe('daily repair and people caps', () => {
     } as FenceTarget;
     const analysis = await analyzeFences(engine, target, { pageId: null });
     if (analysis.status !== 'llm') throw new Error(`unexpected fixture analysis: ${analysis.status}`);
+    const now = () => new Date('2025-01-10T12:00:00Z');
     return runTier3(target, analysis, incarnation, {
-      ledger: dailyLedger(engine, FENCE_REPAIR_LEDGER), store: attemptStore(engine), model, capSource: 'user',
-      perPageUsd: cap, perDayUsd: 50, timeoutMs: 30_000, now: () => new Date(),
+      ledger: dailyLedger(engine, FENCE_REPAIR_LEDGER, { now }), store: attemptStore(engine, { now }), model, capSource: 'user',
+      perPageUsd: cap, perDayUsd: 50, timeoutMs: 30_000, now,
     });
   }
 
@@ -512,7 +518,8 @@ describe('daily repair and people caps', () => {
     // 100,001 * $0.50/1M ($0.0500005) + reserved maxOutputTokens * $2.50/1M (>= $0.0525),
     // exhausting a $0.052 daily cap so a second page is blocked before dispatch.
     const fixed = `${header}\n| 1 | partial-cap-a | fact | 0.8 | private | low | 2026-02-01 |  |  |  |`;
-    const ledger = dailyLedger(engine, FENCE_REPAIR_LEDGER, { now: () => new Date('2026-12-20T12:00:00Z') });
+    const now = () => new Date('2025-01-11T12:00:00Z');
+    const ledger = dailyLedger(engine, FENCE_REPAIR_LEDGER, { now });
     const runWithCap = async (claim: string) => {
       const slug = `test/fence-${claim}`;
       const page = {
@@ -526,8 +533,8 @@ describe('daily repair and people caps', () => {
       const analysis = await analyzeFences(engine, target, { pageId: null });
       if (analysis.status !== 'llm') throw new Error(`unexpected fixture analysis: ${analysis.status}`);
       return runTier3(target, analysis, incarnation, {
-        ledger, store: attemptStore(engine), model: haiku, capSource: 'user',
-        perPageUsd: 1, perDayUsd: 0.052, timeoutMs: 30_000, now: () => new Date('2026-12-20T12:00:00Z'),
+        ledger, store: attemptStore(engine, { now }), model: haiku, capSource: 'user',
+        perPageUsd: 1, perDayUsd: 0.052, timeoutMs: 30_000, now,
       });
     };
     __setChatTransportForTests(async () => { calls++; return reply(haiku, fixed, partialHaiku); });
@@ -559,10 +566,11 @@ describe('daily repair and people caps', () => {
       if (fCalls === 1) return reply(haiku, wrongRows, usage(100_000, 40));
       return reply(haiku, fixedRows, usage(100_500, 40));
     });
+    const now = () => new Date('2025-01-12T12:00:00Z');
     const out = await runTier3(target, analysis, incarnation, {
-      ledger: dailyLedger(engine, FENCE_REPAIR_LEDGER, { now: () => new Date('2026-12-22T12:00:00Z') }),
-      store: attemptStore(engine), model: haiku, capSource: 'user',
-      perPageUsd: 0.04, perDayUsd: 0.04, timeoutMs: 30_000, now: () => new Date('2026-12-22T12:00:00Z'),
+      ledger: dailyLedger(engine, FENCE_REPAIR_LEDGER, { now }),
+      store: attemptStore(engine, { now }), model: haiku, capSource: 'user',
+      perPageUsd: 0.04, perDayUsd: 0.04, timeoutMs: 30_000, now,
     });
     expect(fCalls).toBe(1);
     expect(out).toMatchObject({ ok: false, reason: 'row_count_changed' });

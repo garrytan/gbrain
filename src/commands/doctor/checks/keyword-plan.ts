@@ -21,7 +21,8 @@
  */
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
-import { loadConfig, loadConfigWithEngine } from '../../../core/config.ts';
+import { loadConfigWithEngine } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import {
   KEYWORD_STATEMENT_TIMEOUT_KEY,
   KEYWORD_STATEMENT_TIMEOUT_MAX_MS,
@@ -40,6 +41,7 @@ import { searchSettingsStatement } from '../../../core/postgres-engine/search-se
 import { KEYWORD_STATEMENT_SETTINGS } from '../../../core/search/keyword-chunk-match.ts';
 import { buildKeywordCountStatement } from '../../../core/search/keyword-statement.ts';
 import { resolveChunkFtsDialect } from '../../../core/postgres-engine/chunk-fts-readiness.ts';
+import { CHUNK_FTS_INLINE_THRESHOLD } from '../../../core/postgres-engine/chunk-fts-schema.ts';
 import { inspectChunkFtsStatus, type ChunkFtsStatus } from '../../../core/postgres-engine/chunk-fts-builder.ts';
 
 const name = 'keyword_plan';
@@ -140,7 +142,7 @@ export async function keywordPlanCheck(engine: BrainEngine, probe: KeywordPlanPr
       details: { outcome: 'skipped', reason: 'pglite' } };
   }
   try {
-    const cfg = await loadConfigWithEngine(engine).catch(() => loadConfig());
+    const cfg = await loadConfigWithEngine(engine, tryLoadConfig()).catch(() => tryLoadConfig());
     const timeoutMs = resolveKeywordStatementTimeoutMs(cfg?.search?.keyword_statement_timeout_ms, undefined);
     const knob = `${KEYWORD_STATEMENT_TIMEOUT_KEY} = ${timeoutMs} ms (range ${KEYWORD_STATEMENT_TIMEOUT_MIN_MS}-${KEYWORD_STATEMENT_TIMEOUT_MAX_MS})`;
     const read = async (key: string) => { try { return await engine.getConfig(key); } catch { return null; } };
@@ -166,6 +168,8 @@ export async function keywordPlanCheck(engine: BrainEngine, probe: KeywordPlanPr
       if (cfStatus?.tableExists && cfStatus.useChunkFts === 'on') {
         if (!cfStatus.selectable || (cfStatus.rlsActive && !cfStatus.rlsReadable)) {
           cfWarnings.push('chunk_fts is unreadable to this database role (missing GRANT SELECT or RLS policy); keyword search falls back to content_chunks.');
+        } else if ((cfStatus.state === 'pending' || cfStatus.state === 'building') && !cfStatus.indexBuilding && cfStatus.sourceChunksCount > CHUNK_FTS_INLINE_THRESHOLD) {
+          cfWarnings.push('chunk_fts is not built, so keyword search reads the larger content_chunks table; this brain is too large for automatic upkeep to build it. Run `gbrain repair chunk-fts` to preview and `gbrain repair chunk-fts --apply` to build it.');
         } else if (cfStatus.state === 'indexing' && !cfStatus.indexValid && !cfStatus.indexBuilding) {
           cfWarnings.push('chunk_fts is waiting for idx_chunk_fts_l8b creation; run `gbrain repair chunk-fts --apply` to finish indexing.');
         } else if (cfStatus.state === 'ready' && !cfStatus.indexValid) {

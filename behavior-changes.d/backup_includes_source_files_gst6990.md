@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+gbrain backup create on a PGLite or Rust brain now also archives the files of each source's folder and of a local attachment store, as they are on disk, so a restore brings them back. Before, the archive held the database and only the folders an in-agent setup manages. Archives get larger and the backup needs free disk space for those files twice while it runs; a file that does not fit or cannot be read is left out and named in omitted, and the backup still succeeds. gbrain backup restore puts the files in restored-sources/<source id> under the new root and leaves the source unconnected; docs/guides/in-agent-setup.md#connect-the-restored-files has the steps to connect it. Archives made by an earlier version restore as before. An earlier version restores a new archive too, except one with more than about 40,000 files, which needs this version. On Postgres, pg_dump still holds no files: copy the source folders as well.

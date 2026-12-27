@@ -93,6 +93,7 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   household_replace: true,
   sync_brain: true,
   submit_job: true,
+  request_purchase: false, // writes a request down; only the owner's yes on their phone pays
   retry_job: true,
   resume_job: true,
   replay_job: true,
@@ -112,6 +113,7 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   commit_page_upload: false,
   restore_page: false,
   correct: false,
+  save_scoped_correction: false,
   request_tools: false,
   add_tag: false,
   add_link: false,
@@ -135,6 +137,7 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   questions_refresh: false,
   propose_decide: false,
   policy_reserve: false,
+  action_propose: false,
   log_ingest: false,
   sources_add: false,
   storage_register: false,

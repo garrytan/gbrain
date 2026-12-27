@@ -68,18 +68,20 @@ describe('applySnippetCap helper (#3800)', () => {
   });
 });
 
+const HDR = '[observed unknown]\n';
+
 describe('search op snippet cap (#3800)', () => {
   test('non-subagent callers keep full text', async () => {
     const out = (await searchOp.handler(ctxOf(), { query: 'walrus fanfare' })) as SearchResult[];
     expect(out.length).toBe(1);
-    expect(out[0].chunk_text).toBe(LONG_TEXT);
+    expect(out[0].chunk_text).toBe(HDR + LONG_TEXT);
   });
 
   test('subagent callers default to the 300-char config default', async () => {
     const out = (await searchOp.handler(ctxOf({ viaSubagent: true }), { query: 'walrus fanfare' })) as SearchResult[];
     expect(out.length).toBe(1);
-    expect(out[0].chunk_text!.startsWith(LONG_TEXT.slice(0, DEFAULT_AGENT_SNIPPET_CHARS))).toBe(true);
-    expect(out[0].chunk_text!.length).toBeLessThan(LONG_TEXT.length);
+    expect(out[0].chunk_text!.startsWith(HDR + LONG_TEXT.slice(0, DEFAULT_AGENT_SNIPPET_CHARS))).toBe(true);
+    expect(out[0].chunk_text!.length).toBeLessThan(HDR.length + LONG_TEXT.length);
     expect(out[0].chunk_text).toContain('get_page notes/walrus');
   });
 
@@ -87,7 +89,7 @@ describe('search op snippet cap (#3800)', () => {
     await engine.setConfig('agent.search_snippet_chars', '50');
     try {
       const out = (await searchOp.handler(ctxOf({ viaSubagent: true }), { query: 'walrus fanfare' })) as SearchResult[];
-      expect(out[0].chunk_text!.startsWith(LONG_TEXT.slice(0, 50))).toBe(true);
+      expect(out[0].chunk_text!.startsWith(HDR + LONG_TEXT.slice(0, 50))).toBe(true);
       expect(out[0].chunk_text!).toContain('truncated');
     } finally {
       await engine.setConfig('agent.search_snippet_chars', '');
@@ -98,8 +100,8 @@ describe('search op snippet cap (#3800)', () => {
     await engine.setConfig('agent.search_snippet_chars', '50');
     try {
       const out = (await searchOp.handler(ctxOf({ viaSubagent: true }), { query: 'walrus fanfare', snippet_chars: 20 })) as SearchResult[];
-      expect(out[0].chunk_text!.startsWith(LONG_TEXT.slice(0, 20))).toBe(true);
-      expect(out[0].chunk_text!.slice(0, 30)).not.toBe(LONG_TEXT.slice(0, 30));
+      expect(out[0].chunk_text!.startsWith(HDR + LONG_TEXT.slice(0, 20))).toBe(true);
+      expect(out[0].chunk_text!.slice(HDR.length, HDR.length + 30)).not.toBe(LONG_TEXT.slice(0, 30));
     } finally {
       await engine.setConfig('agent.search_snippet_chars', '');
     }
@@ -109,7 +111,7 @@ describe('search op snippet cap (#3800)', () => {
     await engine.setConfig('agent.search_snippet_chars', '50');
     try {
       const out = (await searchOp.handler(ctxOf({ viaSubagent: true }), { query: 'walrus fanfare', snippet_chars: 0 })) as SearchResult[];
-      expect(out[0].chunk_text).toBe(LONG_TEXT);
+      expect(out[0].chunk_text).toBe(HDR + LONG_TEXT);
     } finally {
       await engine.setConfig('agent.search_snippet_chars', '');
     }
@@ -117,7 +119,7 @@ describe('search op snippet cap (#3800)', () => {
 
   test('param applies to non-subagent callers too (explicit ask wins)', async () => {
     const out = (await searchOp.handler(ctxOf(), { query: 'walrus fanfare', snippet_chars: 25 })) as SearchResult[];
-    expect(out[0].chunk_text!.startsWith(LONG_TEXT.slice(0, 25))).toBe(true);
+    expect(out[0].chunk_text!.startsWith(HDR + LONG_TEXT.slice(0, 25))).toBe(true);
     expect(out[0].chunk_text!).toContain('truncated');
   });
 });
@@ -129,7 +131,7 @@ describe('query op snippet cap (#3800)', () => {
     await withEnv({ OPENAI_API_KEY: undefined }, async () => {
       const out = (await queryOp.handler(ctxOf({ viaSubagent: true }), { query: 'walrus fanfare', expand: false })) as SearchResult[];
       expect(out.length).toBe(1);
-      expect(out[0].chunk_text!.length).toBeLessThan(LONG_TEXT.length);
+      expect(out[0].chunk_text!.length).toBeLessThan(HDR.length + LONG_TEXT.length);
       expect(out[0].chunk_text!).toContain('get_page notes/walrus');
     });
   });
@@ -137,7 +139,7 @@ describe('query op snippet cap (#3800)', () => {
   test('non-subagent query keeps full text', async () => {
     await withEnv({ OPENAI_API_KEY: undefined }, async () => {
       const out = (await queryOp.handler(ctxOf(), { query: 'walrus fanfare', expand: false })) as SearchResult[];
-      expect(out[0].chunk_text).toBe(LONG_TEXT);
+      expect(out[0].chunk_text).toBe(HDR + LONG_TEXT);
     });
   });
 });

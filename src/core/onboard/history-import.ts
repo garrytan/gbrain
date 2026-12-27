@@ -52,7 +52,7 @@ export interface LinksEffect {
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const SEP = '\u0000';
-const SETTLED = new Set(['written', 'unchanged', 'accepted', 'kept', 'skipped_legacy']);
+const SETTLED = new Set(['written', 'unchanged', 'accepted', 'kept', 'deleted', 'skipped_legacy']);
 
 /** Session roots the import reads: the harness's own folders, or one folder holding claude-code/, codex/ and openclaw/. */
 export function historyRoots(opts: { dir?: string; env?: NodeJS.ProcessEnv; home?: string } = {}): Array<{ harness: HistoryHarness; root: string }> {

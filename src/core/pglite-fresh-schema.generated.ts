@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 356;
+export const PGLITE_FRESH_SCHEMA_VERSION = 364;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -89,6 +89,46 @@ CREATE OR REPLACE FUNCTION public.gbrain_access_folder_rules(p_source text, p_sl
 AS \$function\$
   SELECT array_agg(p_source || ':' || r.rule_id ORDER BY r.rule_id COLLATE "C")
     FROM access_rules r WHERE r.source_id = p_source AND starts_with(p_slug, r.prefix) AND (right(r.prefix, 1) = '/' OR p_slug = r.prefix)
+\$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_access_keep_closing_marks()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+DECLARE
+  marks JSONB;
+  added JSONB;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.detail -> 'purge_replay' IS NULL THEN
+      UPDATE access_pending_coverage c SET detail = NEW.detail
+        WHERE c.source_id = NEW.source_id AND c.prefix = NEW.prefix AND c.reason = NEW.reason AND c.detail -> 'purge_replay' IS NOT NULL;
+      IF FOUND THEN RETURN NULL; END IF;
+    END IF;
+    RETURN NEW;
+  END IF;
+  marks := OLD.detail -> 'purge_replay';
+  IF marks IS NULL OR current_setting('gbrain.open_closed_source', true) = 'on'
+    OR (NOT EXISTS (SELECT 1 FROM access_policy_state s WHERE s.source_id = OLD.source_id) AND NOT gbrain_access_state_unreadable()) THEN
+    IF TG_OP <> 'DELETE' THEN RETURN NEW; END IF;
+    IF marks IS NOT NULL THEN DELETE FROM config WHERE key = 'purge_replay.closed.' || OLD.source_id; END IF;
+    RETURN OLD;
+  END IF;
+  added := CASE TG_OP WHEN 'UPDATE' THEN NEW.detail -> 'purge_replay' END;
+  IF added IS NULL OR NOT added @> marks THEN
+    RAISE WARNING 'Source % stays closed after a restore. Its owner opens it with a current version of gbrain: gbrain beliefs open', OLD.source_id;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    UPDATE access_pending_coverage c SET detail = jsonb_build_object('purge_replay', marks)
+      WHERE c.source_id = OLD.source_id AND c.prefix = OLD.prefix AND c.reason = OLD.reason AND c.detail - 'purge_replay' <> '{}'::jsonb;
+    RETURN NULL;
+  END IF;
+  IF jsonb_typeof(marks) <> 'object' THEN marks := jsonb_build_object('unread', marks); END IF;
+  NEW.detail := CASE jsonb_typeof(NEW.detail) WHEN 'object' THEN NEW.detail ELSE '{}'::jsonb END
+    || jsonb_build_object('purge_replay', marks || CASE jsonb_typeof(added) WHEN 'object' THEN added ELSE '{}'::jsonb END);
+  RETURN NEW;
+END
 \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_access_lineage_rules(p_source text, p_rules text[])
@@ -1293,6 +1333,23 @@ BEGIN
 END
 \$function\$;
 
+CREATE OR REPLACE FUNCTION public.gbrain_person_keys(source_id text, title text, frontmatter jsonb)
+ RETURNS bigint[]
+ LANGUAGE sql
+ IMMUTABLE PARALLEL SAFE COST 1000
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+  SELECT array_agg(DISTINCT key) FILTER (WHERE key IS NOT NULL) FROM (
+    SELECT hashtextextended('name:' || folded, hashtextextended(source_id, 0)) AS key FROM (SELECT trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(title, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g')) AS folded) t
+    UNION ALL SELECT hashtextextended('first:' || split_part(trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(title, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g')), ' ', 1), hashtextextended(source_id, 0))
+    UNION ALL SELECT hashtextextended('lower:' || lower(title), hashtextextended(source_id, 0))
+    UNION ALL SELECT hashtextextended('name:' || trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(al, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g')), hashtextextended(source_id, 0)) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array' THEN frontmatter->'aliases' WHEN jsonb_typeof(frontmatter->'aliases')='string' THEN jsonb_build_array(frontmatter->>'aliases') ELSE '[]'::jsonb END) al
+    UNION ALL SELECT hashtextextended('lower:' || lower(al), hashtextextended(source_id, 0)) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array' THEN frontmatter->'aliases' WHEN jsonb_typeof(frontmatter->'aliases')='string' THEN jsonb_build_array(frontmatter->>'aliases') ELSE '[]'::jsonb END) al
+    UNION ALL SELECT hashtextextended('email:' || lower(regexp_replace(trim(em),'^mailto:','','i')), hashtextextended(source_id, 0)) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'email')='array' THEN frontmatter->'email' WHEN jsonb_typeof(frontmatter->'email')='string' THEN jsonb_build_array(frontmatter->>'email') ELSE '[]'::jsonb END) em
+    UNION ALL SELECT hashtextextended('email:' || lower(regexp_replace(trim(em),'^mailto:','','i')), hashtextextended(source_id, 0)) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'emails')='array' THEN frontmatter->'emails' WHEN jsonb_typeof(frontmatter->'emails')='string' THEN jsonb_build_array(frontmatter->>'emails') ELSE '[]'::jsonb END) em
+  ) k
+\$function\$;
+
 CREATE OR REPLACE FUNCTION public.gbrain_preserve_fact_withdrawal()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -2022,6 +2079,10 @@ CREATE SEQUENCE public."guest_promotions_id_seq" AS bigint START WITH 1 INCREMEN
 
 CREATE SEQUENCE public."ingest_log_id_seq" AS integer START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 CACHE 1 NO CYCLE;
 
+CREATE SEQUENCE public."kept_page_rows_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
+
+CREATE SEQUENCE public."kept_pages_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
+
 CREATE SEQUENCE public."learning_items_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
 
 CREATE SEQUENCE public."link_edge_proposals_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
@@ -2280,6 +2341,45 @@ CREATE TABLE public."access_tokens" (
   private_facts text DEFAULT 'none'::text NOT NULL,
   read_shared_revision integer
 );
+
+CREATE TABLE public."action_intents" (
+  owner_id text NOT NULL,
+  intent_id text NOT NULL,
+  task_id text NOT NULL,
+  op_id text NOT NULL,
+  channel text NOT NULL,
+  intent_kind text NOT NULL,
+  audience_json jsonb NOT NULL,
+  audience_sha256 text NOT NULL,
+  effect_slot text NOT NULL,
+  payload_json jsonb NOT NULL,
+  payload_sha256 text NOT NULL,
+  state text NOT NULL,
+  proposed_by_harness text,
+  proposed_correction_seq integer NOT NULL,
+  proposed_rule_revision_digest text NOT NULL,
+  approved_by text,
+  approved_at timestamp with time zone,
+  approval_expires_at timestamp with time zone,
+  approved_correction_seq integer,
+  approved_rule_revision_digest text,
+  approved_lease_epoch integer,
+  approval_signature_ref text,
+  claim_attempt integer DEFAULT 0 NOT NULL,
+  claimed_at timestamp with time zone,
+  claimed_by_harness text,
+  claim_lease_expires_at timestamp with time zone,
+  provider_idempotency_key text,
+  provider_receipt_json jsonb,
+  failure_code text,
+  failure_detail text,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."action_intents" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."action_intents" FROM PUBLIC;
 
 CREATE TABLE public."belief_commit_marks" (
   publication_id uuid NOT NULL,
@@ -3258,6 +3358,33 @@ CREATE TABLE public."ingest_log" (
   writer_segment_reader boolean
 );
 
+CREATE TABLE public."kept_page_rows" (
+  id bigint DEFAULT nextval('kept_page_rows_id_seq'::regclass) NOT NULL,
+  kept_id bigint NOT NULL,
+  tbl text NOT NULL,
+  data jsonb NOT NULL
+);
+
+ALTER TABLE public."kept_page_rows" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."kept_page_rows" FROM PUBLIC;
+
+CREATE TABLE public."kept_pages" (
+  id bigint DEFAULT nextval('kept_pages_id_seq'::regclass) NOT NULL,
+  source_id text NOT NULL,
+  slug text NOT NULL,
+  page_id bigint NOT NULL,
+  deleted_at timestamp with time zone NOT NULL,
+  kept_at timestamp with time zone DEFAULT now() NOT NULL,
+  closed boolean DEFAULT true NOT NULL,
+  limited boolean DEFAULT true NOT NULL,
+  restored_at timestamp with time zone
+);
+
+ALTER TABLE public."kept_pages" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."kept_pages" FROM PUBLIC;
+
 CREATE TABLE public."learning_items" (
   id bigint DEFAULT nextval('learning_items_id_seq'::regclass) NOT NULL,
   run_id uuid NOT NULL,
@@ -3277,6 +3404,57 @@ CREATE TABLE public."learning_items" (
 );
 
 ALTER TABLE public."learning_items" ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE public."libraries" (
+  library_id text NOT NULL,
+  library_slug text NOT NULL,
+  title text NOT NULL,
+  backend text NOT NULL,
+  endpoint text,
+  region text,
+  bucket text,
+  prefix text DEFAULT ''::text NOT NULL,
+  local_path text,
+  credential_ref text,
+  adapter_id text NOT NULL,
+  manifest_path text,
+  status text DEFAULT 'attached'::text NOT NULL,
+  access_epoch bigint DEFAULT 1 NOT NULL,
+  disconnect_epoch bigint DEFAULT 0 NOT NULL,
+  active_snapshot_id text,
+  metadata_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+  attached_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL,
+  disconnected_at timestamp with time zone
+);
+
+ALTER TABLE public."libraries" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."libraries" FROM PUBLIC;
+
+CREATE TABLE public."library_grants" (
+  library_id text NOT NULL,
+  principal text NOT NULL,
+  granted_by text,
+  granted_at timestamp with time zone DEFAULT now() NOT NULL,
+  revoked_at timestamp with time zone,
+  revoked_by text
+);
+
+ALTER TABLE public."library_grants" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."library_grants" FROM PUBLIC;
+
+CREATE TABLE public."library_session_taint" (
+  session_id text NOT NULL,
+  library_slug text NOT NULL,
+  tainted_from_ts timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."library_session_taint" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."library_session_taint" FROM PUBLIC;
 
 CREATE TABLE public."link_edge_proposals" (
   id bigint DEFAULT nextval('link_edge_proposals_id_seq'::regclass) NOT NULL,
@@ -3926,6 +4104,27 @@ CREATE TABLE public."page_extraction_state" (
   watermark_bytes bigint,
   watermark_sha256 text,
   input_truncated jsonb,
+  covered_revision text,
+  covered_extractable_hash text,
+  policy_hash text,
+  lineage_hash text,
+  outcome text,
+  first_pending_at timestamp with time zone,
+  last_attempted_revision text,
+  last_attempted_at timestamp with time zone,
+  next_retry_at timestamp with time zone,
+  consecutive_failures integer DEFAULT 0 NOT NULL,
+  failure_budget_spent integer DEFAULT 0 NOT NULL,
+  last_error_code text,
+  authority_request_id uuid,
+  write_policy jsonb,
+  in_flight_attempt_id uuid,
+  in_flight_owner text,
+  in_flight_lease_expires_at timestamp with time zone,
+  dispatched_at timestamp with time zone,
+  in_flight_idempotency_key text,
+  provider_batch_ref text,
+  watermark_updated_at timestamp with time zone,
   updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -5036,6 +5235,43 @@ ALTER TABLE public."takes" ADD COLUMN trust_tier text DEFAULT 'unknown'::text NO
 
 ALTER TABLE public."takes" ADD COLUMN write_origin jsonb;
 
+CREATE TABLE public."task_corrections" (
+  owner_id text NOT NULL,
+  task_id text NOT NULL,
+  correction_seq integer NOT NULL,
+  actor_id text NOT NULL,
+  actor_device_id text,
+  summary text NOT NULL,
+  patch_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+  rule_revision_digest text NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."task_corrections" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."task_corrections" FROM PUBLIC;
+
+CREATE TABLE public."tasks" (
+  owner_id text NOT NULL,
+  task_id text NOT NULL,
+  source_id text DEFAULT 'default'::text NOT NULL,
+  status text DEFAULT 'active'::text NOT NULL,
+  title text NOT NULL,
+  summary text DEFAULT ''::text NOT NULL,
+  correction_seq integer DEFAULT 0 NOT NULL,
+  lease_epoch integer DEFAULT 1 NOT NULL,
+  active_harness text,
+  rule_revision_digest text DEFAULT 'empty'::text NOT NULL,
+  constraints_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+  requires_confirmed_send boolean DEFAULT true NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."tasks" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."tasks" FROM PUBLIC;
+
 CREATE TABLE public."think_ab_results" (
   id bigint DEFAULT nextval('think_ab_results_id_seq'::regclass) NOT NULL,
   source_id text NOT NULL,
@@ -5299,6 +5535,10 @@ ALTER SEQUENCE public."guest_promotions_id_seq" OWNED BY public.guest_promotions
 
 ALTER SEQUENCE public."ingest_log_id_seq" OWNED BY public.ingest_log.id;
 
+ALTER SEQUENCE public."kept_page_rows_id_seq" OWNED BY public.kept_page_rows.id;
+
+ALTER SEQUENCE public."kept_pages_id_seq" OWNED BY public.kept_pages.id;
+
 ALTER SEQUENCE public."learning_items_id_seq" OWNED BY public.learning_items.id;
 
 ALTER SEQUENCE public."link_edge_proposals_id_seq" OWNED BY public.link_edge_proposals.id;
@@ -5420,7 +5660,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '356');
+INSERT INTO public.config (key, value) VALUES ('version', '364');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5489,6 +5729,12 @@ ALTER TABLE public.access_tokens ADD CONSTRAINT access_tokens_private_pages_chec
 ALTER TABLE public.access_tokens ADD CONSTRAINT access_tokens_source_grant_check CHECK ((source_grant = ANY (ARRAY['default'::text, 'scalar'::text, 'federated'::text, 'none'::text])));
 
 ALTER TABLE public.access_tokens ADD CONSTRAINT access_tokens_token_hash_key UNIQUE (token_hash);
+
+ALTER TABLE public.action_intents ADD CONSTRAINT action_intents_owner_id_op_id_key UNIQUE (owner_id, op_id);
+
+ALTER TABLE public.action_intents ADD CONSTRAINT action_intents_pkey PRIMARY KEY (owner_id, intent_id);
+
+ALTER TABLE public.action_intents ADD CONSTRAINT action_intents_state_check CHECK ((state = ANY (ARRAY['proposed'::text, 'approved'::text, 'claiming'::text, 'confirmed'::text, 'failed'::text, 'uncertain_reconciling'::text, 'invalidated'::text, 'expired'::text, 'cancelled'::text])));
 
 ALTER TABLE public.belief_commit_marks ADD CONSTRAINT belief_commit_marks_pkey PRIMARY KEY (publication_id);
 
@@ -5718,6 +5964,10 @@ ALTER TABLE public.ingest_applied_captures ADD CONSTRAINT ingest_applied_capture
 
 ALTER TABLE public.ingest_log ADD CONSTRAINT ingest_log_pkey PRIMARY KEY (id);
 
+ALTER TABLE public.kept_page_rows ADD CONSTRAINT kept_page_rows_pkey PRIMARY KEY (id);
+
+ALTER TABLE public.kept_pages ADD CONSTRAINT kept_pages_pkey PRIMARY KEY (id);
+
 ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_kind_check CHECK ((kind = ANY (ARRAY['fact_added'::text, 'you_wrote'::text, 'promise_found'::text, 'page_filled'::text, 'conflict_found'::text, 'duplicate_to_confirm'::text])));
 
 ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_pkey PRIMARY KEY (id);
@@ -5727,6 +5977,18 @@ ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_state_check CHEC
 ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_target_table_check CHECK ((target_table = ANY (ARRAY['facts'::text, 'decide_proposals'::text, 'open_loops'::text, 'page_versions'::text, 'pages'::text])));
 
 ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_target_uniq UNIQUE (kind, target_table, target_id);
+
+ALTER TABLE public.libraries ADD CONSTRAINT libraries_backend_check CHECK ((backend = ANY (ARRAY['s3'::text, 'local'::text])));
+
+ALTER TABLE public.libraries ADD CONSTRAINT libraries_library_slug_key UNIQUE (library_slug);
+
+ALTER TABLE public.libraries ADD CONSTRAINT libraries_pkey PRIMARY KEY (library_id);
+
+ALTER TABLE public.libraries ADD CONSTRAINT libraries_status_check CHECK ((status = ANY (ARRAY['attached'::text, 'disconnected'::text])));
+
+ALTER TABLE public.library_grants ADD CONSTRAINT library_grants_pkey PRIMARY KEY (library_id, principal);
+
+ALTER TABLE public.library_session_taint ADD CONSTRAINT library_session_taint_pkey PRIMARY KEY (session_id, library_slug);
 
 ALTER TABLE public.link_edge_proposals ADD CONSTRAINT link_edge_proposals_from_page_id_a_to_page_id_b_to_page_id__key UNIQUE (from_page_id, a_to_page_id, b_to_page_id, link_type, evidence_hash);
 
@@ -5940,7 +6202,9 @@ ALTER TABLE public.page_embedding_budget ADD CONSTRAINT page_embedding_budget_st
 
 ALTER TABLE public.page_embedding_budget ADD CONSTRAINT page_embedding_budget_unpriced_calls_check CHECK ((unpriced_calls >= 0));
 
-ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_pipeline_check CHECK ((pipeline = ANY (ARRAY['facts_backstop'::text, 'extract_atoms'::text, 'conversation_facts'::text])));
+ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_outcome_check CHECK (((outcome IS NULL) OR (outcome = ANY (ARRAY['pending'::text, 'deferred'::text, 'failed'::text, 'uncertain_reconciling'::text, 'covered_populated'::text, 'covered_empty'::text, 'partial_truncated'::text, 'skipped_policy'::text, 'budget_exhausted'::text, 'ambiguous_held'::text]))));
+
+ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_pipeline_check CHECK ((pipeline = ANY (ARRAY['facts_backstop'::text, 'extract_atoms'::text, 'conversation_facts'::text, 'embeddings'::text, 'links'::text, 'remote_mention_links'::text, 'synopsis'::text, 'dream_summary'::text])));
 
 ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_pkey PRIMARY KEY (page_id, pipeline);
 
@@ -6334,6 +6598,12 @@ ALTER TABLE public.takes ADD CONSTRAINT takes_trust_tier_check CHECK ((trust_tie
 
 ALTER TABLE public.takes ADD CONSTRAINT takes_weight_check CHECK (((weight >= (0)::double precision) AND (weight <= (1)::double precision)));
 
+ALTER TABLE public.task_corrections ADD CONSTRAINT task_corrections_pkey PRIMARY KEY (owner_id, task_id, correction_seq);
+
+ALTER TABLE public.tasks ADD CONSTRAINT tasks_pkey PRIMARY KEY (owner_id, task_id);
+
+ALTER TABLE public.tasks ADD CONSTRAINT tasks_status_check CHECK ((status = ANY (ARRAY['active'::text, 'completed'::text, 'cancelled'::text])));
+
 ALTER TABLE public.think_ab_results ADD CONSTRAINT think_ab_results_pkey PRIMARY KEY (id);
 
 ALTER TABLE public.think_ab_results ADD CONSTRAINT think_ab_results_preferred_check CHECK ((preferred = ANY (ARRAY['baseline'::text, 'with_calibration'::text, 'neither'::text, 'tie'::text])));
@@ -6582,6 +6852,10 @@ CREATE INDEX idx_access_read_log_time ON public.access_read_log USING btree (cre
 
 CREATE INDEX idx_access_tokens_hash ON public.access_tokens USING btree (token_hash) WHERE (revoked_at IS NULL);
 
+CREATE UNIQUE INDEX idx_action_intents_active_effect_slot ON public.action_intents USING btree (owner_id, task_id, effect_slot) WHERE (state = ANY (ARRAY['approved'::text, 'claiming'::text, 'confirmed'::text, 'uncertain_reconciling'::text]));
+
+CREATE INDEX idx_action_intents_task_state ON public.action_intents USING btree (owner_id, task_id, state);
+
 CREATE INDEX idx_budget_reservations_expires ON public.budget_reservations USING btree (expires_at) WHERE (status = 'held'::text);
 
 CREATE INDEX idx_chat_usage_log_created ON public.chat_usage_log USING btree (created_at);
@@ -6620,6 +6894,12 @@ CREATE INDEX idx_code_edges_symbol_resolver ON public.code_edges_symbol USING bt
 
 CREATE INDEX idx_code_edges_symbol_to ON public.code_edges_symbol USING btree (to_symbol_qualified, edge_type);
 
+CREATE INDEX idx_content_chunks_claim_key ON public.content_chunks USING btree ((
+CASE
+    WHEN ((strpos(chunk_text, '|'::text) > 0) AND (chunk_text ~ '\\|[^\\n]*\\|'::text)) THEN ''::text
+    ELSE "left"(regexp_replace("left"(lower(chunk_text), 150), '[^[:alnum:]]+|·'::text, ''::text, 'g'::text), 32)
+END) COLLATE "C", id);
+
 CREATE INDEX idx_content_chunks_edges_backfill ON public.content_chunks USING btree (edges_backfilled_at) WHERE (edges_backfilled_at IS NULL);
 
 CREATE INDEX idx_content_chunks_symbol_lookup ON public.content_chunks USING btree (page_id, symbol_name_qualified) WHERE (symbol_name_qualified IS NOT NULL);
@@ -6647,6 +6927,8 @@ CREATE INDEX idx_eval_candidates_created_at ON public.eval_candidates USING btre
 CREATE INDEX idx_eval_capture_failures_ts ON public.eval_capture_failures USING btree (ts DESC);
 
 CREATE INDEX idx_extract_rollup_7d_day ON public.extract_rollup_7d USING btree (day);
+
+CREATE INDEX idx_fact_withdrawals_hash ON public.fact_withdrawals USING btree (source_id, visibility, fact_hash, subject);
 
 CREATE INDEX idx_facts_belief_stream ON public.facts USING btree (source_id, source_markdown_slug) WHERE (expired_at IS NULL);
 
@@ -6697,6 +6979,18 @@ CREATE INDEX idx_files_page_id ON public.files USING btree (page_id);
 CREATE INDEX idx_files_source_id ON public.files USING btree (source_id);
 
 CREATE INDEX idx_ingest_log_source_type_created ON public.ingest_log USING btree (source_id, source_type, created_at DESC);
+
+CREATE INDEX idx_kept_page_rows_kept ON public.kept_page_rows USING btree (kept_id, tbl);
+
+CREATE INDEX idx_kept_pages_page ON public.kept_pages USING btree (page_id);
+
+CREATE INDEX idx_kept_pages_slug ON public.kept_pages USING btree (source_id, slug);
+
+CREATE INDEX idx_libraries_status ON public.libraries USING btree (status);
+
+CREATE INDEX idx_library_grants_principal_active ON public.library_grants USING btree (principal, library_id) WHERE (revoked_at IS NULL);
+
+CREATE INDEX idx_library_session_taint_slug ON public.library_session_taint USING btree (library_slug, tainted_from_ts);
 
 CREATE INDEX idx_links_from ON public.links USING btree (from_page_id);
 
@@ -6774,7 +7068,11 @@ CREATE INDEX idx_oauth_tokens_expiry ON public.oauth_tokens USING btree (expires
 
 CREATE INDEX idx_oauth_tokens_family ON public.oauth_tokens USING btree (family_id) WHERE (family_id IS NOT NULL);
 
+CREATE INDEX idx_pages_facts_fence ON public.pages USING btree (source_id, id) WHERE ((strpos(compiled_truth, 'gbrain:facts:'::text) > 0) OR (strpos(timeline, 'gbrain:facts:'::text) > 0));
+
 CREATE INDEX idx_pages_frontmatter ON public.pages USING gin (frontmatter);
+
+CREATE INDEX idx_pages_person_keys ON public.pages USING gin (gbrain_person_keys(source_id, title, frontmatter)) WITH (fastupdate=off) WHERE ((type = 'person'::text) AND (deleted_at IS NULL));
 
 CREATE INDEX idx_pages_projection_pending ON public.pages USING btree (source_id, page_kind, slug) WHERE ((deleted_at IS NULL) AND (text_projection_revision IS DISTINCT FROM knowledge_revision));
 
@@ -6841,6 +7139,8 @@ CREATE INDEX idx_takes_resolved_at ON public.takes USING btree (resolved_at) WHE
 CREATE INDEX idx_takes_scorecard ON public.takes USING btree (holder, kind, resolved_quality) WHERE (resolved_quality IS NOT NULL);
 
 CREATE INDEX idx_takes_weight_active ON public.takes USING btree (weight DESC) WHERE active;
+
+CREATE INDEX idx_tasks_owner_status_updated ON public.tasks USING btree (owner_id, status, updated_at DESC);
 
 CREATE INDEX idx_timeline_date ON public.timeline_entries USING btree (date);
 
@@ -6939,6 +7239,10 @@ CREATE INDEX page_body_staging_texts_text ON public.page_body_staging_texts USIN
 CREATE INDEX page_body_stagings_expiry ON public.page_body_stagings USING btree (hard_expires_at) WHERE (state = ANY (ARRAY['open'::text, 'sealed'::text, 'prepared'::text]));
 
 CREATE INDEX page_embedding_budget_state_idx ON public.page_embedding_budget USING btree (state) WHERE (state <> 'open'::text);
+
+CREATE INDEX page_extraction_state_authority_req_idx ON public.page_extraction_state USING btree (authority_request_id) WHERE (authority_request_id IS NOT NULL);
+
+CREATE INDEX page_extraction_state_due_idx ON public.page_extraction_state USING btree (pipeline, first_pending_at, last_attempted_at) WHERE (outcome = ANY (ARRAY['pending'::text, 'deferred'::text, 'failed'::text, 'uncertain_reconciling'::text]));
 
 CREATE INDEX page_extraction_state_truncated_idx ON public.page_extraction_state USING btree (pipeline, page_id) WHERE (input_truncated IS NOT NULL);
 
@@ -7164,6 +7468,8 @@ ALTER TABLE public.access_policy_state ADD CONSTRAINT access_policy_state_source
 
 ALTER TABLE public.access_rules ADD CONSTRAINT access_rules_source_id_fkey FOREIGN KEY (source_id) REFERENCES access_policy_state(source_id) ON DELETE CASCADE;
 
+ALTER TABLE public.action_intents ADD CONSTRAINT action_intents_owner_id_task_id_fkey FOREIGN KEY (owner_id, task_id) REFERENCES tasks(owner_id, task_id) ON DELETE CASCADE;
+
 ALTER TABLE public.calibration_profiles ADD CONSTRAINT calibration_profiles_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
 ALTER TABLE public.chronicle_page_state ADD CONSTRAINT chronicle_page_state_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
@@ -7232,7 +7538,13 @@ ALTER TABLE public.guest_promotions ADD CONSTRAINT guest_promotions_guest_page_i
 
 ALTER TABLE public.guest_sources ADD CONSTRAINT guest_sources_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
+ALTER TABLE public.kept_page_rows ADD CONSTRAINT kept_page_rows_kept_id_fkey FOREIGN KEY (kept_id) REFERENCES kept_pages(id) ON DELETE CASCADE;
+
+ALTER TABLE public.kept_pages ADD CONSTRAINT kept_pages_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
+
 ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
+
+ALTER TABLE public.library_grants ADD CONSTRAINT library_grants_library_id_fkey FOREIGN KEY (library_id) REFERENCES libraries(library_id) ON DELETE CASCADE;
 
 ALTER TABLE public.link_edge_proposals ADD CONSTRAINT link_edge_proposals_a_to_page_id_fkey FOREIGN KEY (a_to_page_id) REFERENCES pages(id) ON DELETE CASCADE;
 
@@ -7436,6 +7748,8 @@ ALTER TABLE public.take_purges ADD CONSTRAINT take_purges_source_id_fkey FOREIGN
 
 ALTER TABLE public.takes ADD CONSTRAINT takes_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
 
+ALTER TABLE public.task_corrections ADD CONSTRAINT task_corrections_owner_id_task_id_fkey FOREIGN KEY (owner_id, task_id) REFERENCES tasks(owner_id, task_id) ON DELETE CASCADE;
+
 ALTER TABLE public.think_ab_results ADD CONSTRAINT think_ab_results_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
 ALTER TABLE public.timeline_entries ADD CONSTRAINT timeline_entries_event_page_id_fkey FOREIGN KEY (event_page_id) REFERENCES pages(id) ON DELETE CASCADE;
@@ -7460,6 +7774,8 @@ CREATE VIEW public.page_links AS  SELECT id,
 CREATE TRIGGER access_members_mark_restricted AFTER INSERT ON public.access_members FOR EACH ROW EXECUTE FUNCTION gbrain_access_mark_restricted();
 
 CREATE TRIGGER access_members_refresh_serves AFTER INSERT OR DELETE OR UPDATE OF disabled_at, tombstoned_at ON public.access_members FOR EACH STATEMENT EXECUTE FUNCTION gbrain_access_refresh_serves_trigger();
+
+CREATE TRIGGER access_pending_coverage_keep_closing_marks BEFORE INSERT OR DELETE OR UPDATE ON public.access_pending_coverage FOR EACH ROW EXECUTE FUNCTION gbrain_access_keep_closing_marks();
 
 CREATE TRIGGER access_pending_coverage_mark_restricted AFTER INSERT ON public.access_pending_coverage FOR EACH ROW EXECUTE FUNCTION gbrain_access_mark_restricted();
 
@@ -7682,6 +7998,8 @@ CREATE STATISTICS public.pages_text_projection_current_stats ON (text_projection
 
 ANALYZE public.content_chunks;
 
+ANALYZE public.fact_withdrawals;
+
 ANALYZE public.facts;
 
 ANALYZE public.ingest_log;
@@ -7689,6 +8007,8 @@ ANALYZE public.ingest_log;
 ANALYZE public.op_checkpoints;
 
 ANALYZE public.open_loops;
+
+ANALYZE public.page_extraction_state;
 
 ANALYZE public.pages;
 

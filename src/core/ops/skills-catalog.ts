@@ -9,7 +9,8 @@
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, invalidParam } from './op-fix.ts';
-import { sourceScopeOpts } from './context.ts';
+import { localFederatedScope, sourceScopeOpts } from './context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import {
   LIST_SKILLS_DESCRIPTION,
   GET_SKILL_DESCRIPTION,
@@ -54,9 +55,15 @@ const list_skills: Operation = {
       'Drop query and narrow the shared catalog with section (and source_id for version 2) instead; rank the host catalog by calling list_skills with query on a brain that serves it.');
     if (p.schema_version === 2) {
       if (query) throw refuseQueryOnSharedCatalog('the version 2 catalog');
+      if (typeof p.source_id === 'string' && p.source_id.trim() === '') {
+        throw opError('invalid_params', 'source_id cannot be empty.', 'Pass a registered source id or omit source_id.');
+      }
       return (await import('../shared-skills/catalog.ts')).listSharedSkills(ctx, p);
     }
     if (p.schema_version !== undefined && p.schema_version !== 1) throw invalidParam(ctx, 'list_skills', 'schema_version', 'Supported skill catalog schema versions are 1 and 2.', { choices: ['1', '2'], example: 2 });
+    for (const key of ['cursor', 'source_id']) {
+      if (p[key] !== undefined) throw opError('invalid_params', `${key} requires schema_version 2.`, `Pass schema_version: 2 or omit ${key}.`);
+    }
     const compatibility = await import('../shared-skills/compatibility.ts');
     if (await compatibility.sharedCatalogActive(ctx)) {
       if (query) throw refuseQueryOnSharedCatalog("this brain's shared catalog");
@@ -99,9 +106,15 @@ const get_skill: Operation = {
     },
   },
   handler: async (ctx, p) => {
+    if (typeof p.source_id === 'string' && p.source_id.trim() === '') {
+      throw opError('invalid_params', 'source_id cannot be empty.', 'Pass a registered source id or omit source_id.');
+    }
     if (p.schema_version === 2) return (await import('../shared-skills/catalog.ts')).getSharedSkill(ctx, sharedSkillReadSelector(p));
     if (p.expected_brain_id !== undefined) throw opError('invalid_params', 'expected_brain_id requires schema_version 2; it asserts identity and never selects a brain connection.', 'Pass schema_version: 2 with expected_brain_id, or drop expected_brain_id.');
     if (p.schema_version !== undefined && p.schema_version !== 1) throw invalidParam(ctx, 'get_skill', 'schema_version', 'Supported skill catalog schema versions are 1 and 2.', { choices: ['1', '2'], example: 2 });
+    for (const key of ['revision', 'qualified_id', 'pack_id', 'source_incarnation']) {
+      if (p[key] !== undefined) throw opError('invalid_params', `${key} requires schema_version 2.`, `Pass schema_version: 2 or omit ${key}.`);
+    }
     const compatibility = await import('../shared-skills/compatibility.ts');
     if (await compatibility.sharedCatalogActive(ctx)) return compatibility.getLegacySharedSkill(ctx, p.name, typeof p.source_id === 'string' ? p.source_id : undefined);
     const sc = await import('../skill-catalog.ts');
@@ -173,7 +186,7 @@ const delete_skill: Operation = {
   idempotent: true,
   outputRedaction: 'no_stored_text',
   scope: 'write', requiredScopes: ['skill_editor'], mutating: true,
-  params: { ...sharedSkillMutationParams, request_id: { ...sharedSkillMutationParams.request_id, description: 'Idempotency UUID; reuse only to retry.' }, expected_revision: { ...sharedSkillMutationParams.expected_revision, description: 'Current revision UUID.' } },
+  params: { ...sharedSkillMutationParams, source_id: { ...sharedSkillMutationParams.source_id, strictOptional: true }, request_id: { ...sharedSkillMutationParams.request_id, description: 'Idempotency UUID; reuse only to retry.' }, expected_revision: { ...sharedSkillMutationParams.expected_revision, description: 'Current revision UUID.' } },
   cliHints: { name: 'delete-skill', positional: [] },
   handler: async (ctx, p) => (await import('../shared-skills/catalog.ts')).submitSharedSkillMutation(ctx, 'delete_skill', p),
 };
@@ -275,10 +288,11 @@ const advisor: Operation = {
   handler: async (ctx) => {
     // Publish gate: a remote caller needs mcp.publish_advisor=true. Local
     // (ctx.remote === false) callers bypass — the trust boundary is the OS.
-    if (ctx.remote !== false) {
+    const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    if (remoteRead) {
       // F7: on by default for the owner's stdio pipe; opt-in over HTTP.
       const { readPublishGate } = await import('../../mcp/publish-gates.ts');
-      const enabled = await readPublishGate(ctx.engine, ctx.config, 'mcp.publish_advisor', ctx.transport);
+      const enabled = await readPublishGate(ctx.engine, ctx.config, 'mcp.publish_advisor', ctx.remote === false ? 'http' : ctx.transport);
       if (!enabled) {
         // Same k=v detail grammar as assertPublishEnabled (WP1): honest
         // catalogs hide this op at list time; the throw is the backstop.
@@ -299,7 +313,7 @@ const advisor: Operation = {
     // Over MCP there is no agent workspace on the server side: remote=true makes
     // runAdvisor drop workspace-dependent collectors (A1). The op never writes
     // history or nag state — it is strictly read-only.
-    const scope = sourceScopeOpts(ctx);
+    const scope = remoteRead && ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
     const allowedSources = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : undefined);
     const report = await runAdvisor({
       engine: ctx.engine,
@@ -308,7 +322,7 @@ const advisor: Operation = {
       workspace: null,
       skillsDir: null,
       now: new Date(),
-      remote: ctx.remote !== false,
+      remote: remoteRead,
       ...(allowedSources ? { allowedSources } : {}),
     });
     return report;
@@ -389,7 +403,7 @@ const get_status_snapshot: Operation = {
       }));
     }
     // Remote callers see only the sources their grant reads (the sources_list / get_health ladder); the trusted local CLI keeps every source.
-    const scope = ctx.remote === false ? {} : sourceScopeOpts(ctx);
+    const scope = !appliesRemoteReadPolicy(ctx.remote) ? {} : ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
     const allowed = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : undefined);
     if (allowed) sources = sources.filter((s) => allowed.includes(s.id));
     const sync = await buildSyncStatusReport(ctx.engine, sources);

@@ -7,9 +7,8 @@
  * trust-floor, quarantine, holder, redaction, and budget caps have run.
  * Zero DB queries, zero LLM calls, zero engine-specific behavior.
  *
- * Honest naming: `missing_from_results` reports query content terms absent from
- * every returned row (NOT proof of corpus absence — full batched 3-engine
- * `corpus_missing` lands post-Rust Parts 5–9).
+ * Honest naming: `missing_from_results` reports query content terms absent from every returned
+ * row.
  *
  * Zero-bloat contract:
  *   - Omit `term_evidence` completely when `missing_from_results.length === 0`
@@ -21,6 +20,7 @@
 import { stripKoreanParticle } from '../cjk.ts';
 import { parseIdentifier, textContainsIdentifier, type Identifier } from './identifier-query.ts';
 import { parseQueryOperators } from './query-operators.ts';
+import { LEADING_DATE_HEADER_RE } from './evidence-date.ts';
 import type { SearchResult } from '../types.ts';
 
 /** Maximum distinct query content terms evaluated per search/query call. */
@@ -574,18 +574,19 @@ interface RowTextIndex {
   wordKeys: Set<string>;
 }
 
-function rowVisibleFields(row: TermEvidenceRow): string[] {
+function rowVisibleFields(row: TermEvidenceRow, hasDateHeader = false): string[] {
   const parts: string[] = [];
   if (typeof row.title === 'string' && row.title) parts.push(row.title);
   if (typeof row.source_subject === 'string' && row.source_subject) parts.push(row.source_subject);
   if (typeof row.chunk_text === 'string' && row.chunk_text) {
-    parts.push(stripSnippetMarkerSuffix(row.chunk_text));
+    const raw = hasDateHeader ? row.chunk_text.replace(LEADING_DATE_HEADER_RE, '') : row.chunk_text;
+    parts.push(stripSnippetMarkerSuffix(raw));
   }
   return parts.map(p => p.replace(REDACTED_MARKER_RE, ' ').normalize('NFC'));
 }
 
-function indexRowText(row: TermEvidenceRow): RowTextIndex {
-  const fields = rowVisibleFields(row);
+function indexRowText(row: TermEvidenceRow, hasDateHeader = false): RowTextIndex {
+  const fields = rowVisibleFields(row, hasDateHeader);
   const nfkcLowerFields = fields.map(f => f.normalize('NFKC').toLowerCase());
   const wordKeys = new Set<string>();
   for (const field of fields) {
@@ -649,9 +650,10 @@ function termMatchesRow(term: QueryContentTerm, row: RowTextIndex): boolean {
 export function computeTermEvidence(
   query: string,
   rows: ReadonlyArray<TermEvidenceRow>,
-  opts: { explain?: boolean } = {},
+  opts: { explain?: boolean; hasDateHeader?: boolean } = {},
 ): TermEvidenceResult {
   const explain = opts.explain === true;
+  const hasDateHeader = opts.hasDateHeader === true;
   if (!explain && rows.length === 0) return { meta: undefined, perRowMissing: undefined };
   const terms = extractQueryContentTerms(query);
   if (terms.length === 0) return { meta: undefined, perRowMissing: undefined };
@@ -661,7 +663,7 @@ export function computeTermEvidence(
   const perRowMissing: string[][] | undefined = explain ? [] : undefined;
 
   for (const row of rows) {
-    const rowIdx = indexRowText(row);
+    const rowIdx = indexRowText(row, hasDateHeader);
     if (row.evidence_omitted === true) {
       for (let i = 0; i < terms.length; i++) {
         if (!matchedAny[i] && termMatchesRow(terms[i]!, rowIdx)) {

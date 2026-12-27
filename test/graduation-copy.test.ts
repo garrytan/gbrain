@@ -65,6 +65,41 @@ describe('column contract', () => {
     expect(transforms.length).toBeGreaterThan(0);
     expect(transforms.filter(t => !t.expression)).toEqual([]);
   });
+
+  test('buildDeferredIndexes throws and retains deferred halfvec row when target reports skipped_unsupported', async () => {
+    const deferredRow = [{
+      name: 'idx_chunks_embedding_halfvec',
+      relation: 'content_chunks',
+      method: 'hnsw',
+      def: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops) WITH (m = 16, ef_construction = 64)',
+    }];
+    let stored = JSON.stringify(deferredRow);
+    const writes: string[] = [];
+    const target = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string, params?: unknown[]) => {
+        if (sql.includes('SELECT value FROM config WHERE key =')) return stored ? [{ value: stored }] : [];
+        if (sql.includes('atttypmod')) return [{ dims: 1024 }];
+        if (sql.includes('indisvalid')) return [];
+        if (sql.includes('pg_extension')) return [{ extversion: '0.6.0', has_type: false }];
+        if (sql.includes('DELETE FROM config') || sql.includes('INSERT INTO config')) {
+          writes.push(`${sql} :: ${JSON.stringify(params)}`);
+          return [];
+        }
+        return [];
+      },
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn({
+        executeRaw: async (sql: string, params?: unknown[]) => {
+          writes.push(`${sql} :: ${JSON.stringify(params)}`);
+          if (sql.includes('DELETE FROM config')) stored = '';
+          return [];
+        },
+      }),
+    };
+    await expect(buildDeferredIndexes(target as never, { log: () => {} })).rejects.toThrow(/halfvec support unavailable/i);
+    expect(writes).toEqual([]);
+    expect(JSON.parse(stored)).toEqual(deferredRow);
+  });
 });
 
 const TYPES_TABLE = `CREATE TABLE graduation_test_types (

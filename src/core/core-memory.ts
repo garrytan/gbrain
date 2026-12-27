@@ -18,7 +18,8 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { withEngineScope } from './engine-scope.ts';
 import { sanitizeRemoteBody } from './remote-body.ts';
-import { privatePagesFilterForCaller, remoteReadFloorSql } from './search/private-visibility.ts';
+import { currentOwnerOnlyForm, privatePagesFilterForCaller, remoteReadFloorSql } from './search/private-visibility.ts';
+import { ownerOnlyPageSql } from './access/owner-only.ts';
 import { quarantineFilterFragment } from './quarantine.ts';
 import { compareTrust, OWNER_TIER_FLOOR, type TrustTier } from './trust/tier.ts';
 import type { ReadEligibility } from './eligibility/policy.ts';
@@ -305,6 +306,18 @@ export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {})
   return pages;
 }
 
+/**
+ * Which always-loaded pages of these sources are not owner-only, as a digest for the core cache identity, so a cached page
+ * that drops out changes it: a page becomes owner-only without an edit of its own when an input it was made from is
+ * recorded, or its source is marked.
+ */
+export async function coreMembersDigest(engine: BrainEngine, sourceIds: readonly string[]): Promise<string> {
+  const [row] = await withEngineScope(engine, () => engine.executeRaw<{ digest: string | null }>(
+    `SELECT md5(string_agg(p.id::text, ',' ORDER BY p.id)) AS digest FROM pages p
+      WHERE p.deleted_at IS NULL AND p.frontmatter @> $2::text::jsonb AND p.source_id = ANY($1::text[]) AND NOT ${ownerOnlyPageSql('p', currentOwnerOnlyForm())}`, [[...sourceIds], '{"always_load": true}']));
+  return row?.digest ?? 'none';
+}
+
 /** The sources a session sees: `default` plus the session source. */
 export function sessionCoreSources(sessionSourceId: string | null | undefined, allowed?: readonly string[] | null): string[] {
   const wanted = [...new Set(['default', sessionSourceId || 'default'])];
@@ -326,16 +339,18 @@ export interface LoadCoreBlockOpts {
 }
 
 /** Credential-like PII withholds the page; contact details and private paths are redacted in place. */
-const REDACT_IN_PLACE = new Set(['pii:email', 'pii:phone', 'path']);
+const REDACT_IN_PLACE = new Set(['pii:phone', 'path']);
 
 /**
  * Delivery sensitivity policy (sensitivity-scan.ts, the compile-context
  * detector): a page with a secret, blocklist, operator-pattern or
  * credential-shaped PII hit is withheld with a visible line naming the
- * family; email, phone and private-path hits are redacted in place.
+ * family; phone and private-path hits are redacted in place. An email address
+ * stays as written, unless the operator's pattern or blocklist matches it whole:
+ * then that address is redacted in place.
  */
 export async function applyCoreSensitivity(pages: readonly CorePage[]): Promise<{ pages: CorePage[]; withheld: Array<{ source_id: string; slug: string; family: string }> }> {
-  const { loadSensitivityConfig, scanSensitive, PATH_SHAPE_RES } = await import('./context/sensitivity-scan.ts');
+  const { fingerprintValue, loadSensitivityConfig, scanSensitive, PATH_SHAPE_RES } = await import('./context/sensitivity-scan.ts');
   const { findPii } = await import('./eval-capture-scrub.ts');
   let config: ReturnType<typeof loadSensitivityConfig>;
   // A broken operator pattern file must not switch the secret scan off: fall back to the built-in detectors.
@@ -344,13 +359,18 @@ export async function applyCoreSensitivity(pages: readonly CorePage[]): Promise<
   const withheld: Array<{ source_id: string; slug: string; family: string }> = [];
   for (const page of pages) {
     const findings = scanSensitive(page.rendered, config);
-    // The operator pattern file also matches contact details; the same value found as email/phone is redacted, not withheld.
-    const redactable = new Set(findings.filter(f => REDACT_IN_PLACE.has(f.family)).map(f => f.fingerprint));
+    // The operator's patterns may match contact details; the same value found as email/phone is redacted, not withheld.
+    const found = new Set(findings.map(f => f.fingerprint));
+    const fingerprintIn = (text: string, f: { start: number; end: number }) => fingerprintValue(text.slice(f.start, f.end)).fingerprint;
+    const redactable = new Set([
+      ...findings.filter(f => REDACT_IN_PLACE.has(f.family)).map(f => f.fingerprint),
+      ...findPii(page.rendered).filter(f => f.family === 'email').map(f => fingerprintIn(page.rendered, f)),
+    ]);
     const blocking = findings.find(f => !REDACT_IN_PLACE.has(f.family) && !redactable.has(f.fingerprint));
     if (blocking) { withheld.push({ source_id: page.source_id, slug: page.slug, family: blocking.family }); continue; }
     if (!findings.length) { out.push(page); continue; }
     let text = page.compiled_truth;
-    for (const f of findPii(text).filter(x => x.family === 'email' || x.family === 'phone').sort((a, b) => b.start - a.start)) {
+    for (const f of findPii(text).filter(x => x.family === 'phone' || (x.family === 'email' && found.has(fingerprintIn(page.compiled_truth, x)))).sort((a, b) => b.start - a.start)) {
       text = `${text.slice(0, f.start)}[redacted ${f.family}]${text.slice(f.end)}`;
     }
     for (const re of PATH_SHAPE_RES) text = text.replace(new RegExp(re.source, 'g'), '[redacted path]/');

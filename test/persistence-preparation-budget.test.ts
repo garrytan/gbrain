@@ -32,6 +32,9 @@ describe('budget table', () => {
     expect(preparationBudgetMs({ operation: 'submit_job', intent: { kind: 'managed_maintenance_adopt_fact_fence' } }, policy, 30_000)).toBe(2222);
     expect(preparationBudgetMs({ operation: 'put_page', intent: { kind: 'canonical_reconcile' } }, policy, 30_000)).toBe(2222);
     expect(preparationBudgetMs({ operation: 'takes_add', intent: null }, policy, 30_000)).toBe(2222);
+    // A staged upload is a large body that needs the maintenance budget, not the 30 s foreground cut.
+    expect(preparationKind({ operation: 'put_page', intent: { body_ref: { kind: 'staging' } } })).toBe('maintenance');
+    expect(preparationBudgetMs({ operation: 'put_page', intent: { body_ref: { kind: 'staging' } } }, policy, 30_000)).toBe(2222);
   });
 });
 

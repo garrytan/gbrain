@@ -9,7 +9,9 @@ import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { normalizeSlug, withStoredSlug } from '../utils.ts';
+import type { WriteAuthority } from './model.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
+import { authorizePageVisibility, pageNotVisibleError, remoteTargetHidden } from './page-visibility.ts';
 
 /** The command that previews moving the stored pages of a source to their normal spelling. */
 export const slugSpellingPreviewArgv = (sourceId: string): string[] => ['gbrain', 'repair', 'slug-spelling', '--source', sourceId];
@@ -45,10 +47,16 @@ export const EXISTING_PAGE_OPERATIONS: readonly string[] = ['delete_page', 'rest
  * Refuse a put whose exact bytes, or their lowercase, name a stored page in `sourceId` that is not the composed `slug`: whether
  * or not a page already holds `slug` (a composed twin), the put would write that page, or a second one beside it.
  */
-export async function refuseLegacySpelling(ctx: OperationContext, sourceId: string, rawSlug: unknown, slug: string): Promise<void> {
+export async function refuseLegacySpelling(ctx: OperationContext, sourceId: string, rawSlug: unknown, slug: string, authority?: WriteAuthority): Promise<void> {
   if (typeof rawSlug !== 'string') return;
   for (const stored of new Set([rawSlug, rawSlug.toLowerCase()])) {
-    if (stored !== slug && await ctx.engine.readPageSnapshot(stored, { sourceId, includeDeleted: true })) throw legacySpellingRefusal(stored, slug, sourceId, await managedPersistenceEnabled(ctx.engine));
+    if (stored !== slug && await ctx.engine.readPageSnapshot(stored, { sourceId, includeDeleted: true })) {
+      if (ctx.remote !== false) {
+        if (authority) await authorizePageVisibility(ctx.engine, authority, stored);
+        else if (await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, stored)) throw pageNotVisibleError();
+      }
+      throw legacySpellingRefusal(stored, slug, sourceId, await managedPersistenceEnabled(ctx.engine));
+    }
   }
 }
 
