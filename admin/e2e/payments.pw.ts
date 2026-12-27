@@ -455,7 +455,8 @@ test('nobody reads the number from the screen, the page or its accessibility tre
       // The browser may keep the card frame in the page's process or give it its own; each is asked in its own way.
       const own = await tab.context().newCDPSession(frame).catch(() => null), devtools = own ?? await tab.context().newCDPSession(tab).catch(() => null);
       const inside = own ? undefined : (await devtools?.send('Page.getFrameTree').catch(() => null))?.frameTree.childFrames?.find(child => child.frame.url === frame.url())?.frame.id;
-      const tree = devtools && (own || inside) ? JSON.stringify(await devtools.send('Accessibility.getFullAXTree', inside ? { frameId: inside } : {}).catch(() => '')) : '';
+      // Without the browser's own counters for its elements, which reach 987 in a long run.
+      const tree = devtools && (own || inside) ? JSON.stringify(await devtools.send('Accessibility.getFullAXTree', inside ? { frameId: inside } : {}).catch(() => ''), (key, value) => /Ids?$/.test(key) ? undefined : value) : '';
       await devtools?.detach().catch(() => undefined);
       seen.push(text, tree);
     }

@@ -108,7 +108,9 @@ export interface Amount {
 }
 
 /** Every amount in a text, and every other number with decimals or groups. */
-export function amountsIn(text: string, form: CurrencyForm): Amount[] {
+export function amountsIn(shown: string, form: CurrencyForm): Amount[] {
+  // Arabic, Persian and wide digits and signs, each for the one that is read below.
+  const text = shown.replace(/[\u0660-\u0669\u06f0-\u06f9\uff10-\uff19]/g, digit => String(digit.charCodeAt(0) & 15)).replace(/[\u066b\u066c\uffe5\uffe6]/g, sign => ({ '\u066b': '.', '\u066c': ',', '\uffe5': '\u00a5' }[sign] ?? '\u20a9'));
   type Mark = 'own' | 'own_sign' | 'unclear' | 'other';
   const marks = new Map<string, Mark>(form.others.map(sign => [sign, sign === '$' || sign === '\u00a5' ? 'unclear' : 'other']));
   for (const sign of [...form.signs, form.code]) marks.set(sign, sign === '$' ? 'own_sign' : 'own');
@@ -157,11 +159,12 @@ export function amountsIn(text: string, form: CurrencyForm): Amount[] {
     // A code can also be a word, as in ALL 3 items, so on its own it needs an amount with decimals or groups.
     const divided = /[.,]\d/.test(written), other = seen.some(entry => entry.mark === 'other' && (entry.sign || seen.length > 1 || divided));
     const signed = other || has('own') || has('own_sign') || has('unclear');
-    if (!signed && !divided) {
+    if (!signed && cents !== undefined && inner) {
       // 149 €99 is 149.99 too, and the 99 is read for itself next, because the first number can be a quantity.
-      if (cents !== undefined && inner) found.push({ readings: [cents], currency: inner === 'own_sign' ? 'own' : inner, signed: true, shared: inner === 'own_sign', money: true });
+      found.push({ readings: [cents], currency: inner === 'own_sign' ? 'own' : inner, signed: true, shared: inner === 'own_sign', money: true });
       continue;
     }
+    if (!signed && !divided) continue;
     // Raised cents: $19 99 can be 19.99.
     const raised = signed && form.decimals === 2 && whole.test(written) ? /^\s(\d\d)(?!\d|[.,]\d)/.exec(text.slice(stop, stop + 5))?.[1] : undefined;
     found.push({ readings: [...new Set([...readings(written, form.decimals), ...(raised ? [Number(written.replace(/\D/g, '') + raised)] : []), ...(cents !== undefined ? [cents] : [])])], currency: has('own') && !other ? 'own' : other ? 'other' : has('own_sign') ? 'own' : 'unclear', signed,

@@ -26,7 +26,10 @@ const KEEP_OPEN_MS = 14 * 60_000;
 export function currencyForm(code: string): CurrencyForm {
   allSigns ??= new Map(Intl.supportedValuesOf('currency').map(currency => [currency, signsOf(currency)]));
   const signs = allSigns.get(code) ?? signsOf(code), home = homeSign(code), shared = home && [...allSigns].some(([currency, other]) => currency !== code && (homeSign(currency) === home || other.includes(home))) ? [home] : [];
-  const mine = [...new Set([...signs, ...(home ? [home] : [])])];
+  // Shops also write S$ or C$, and more than one country can mean that.
+  const short = `${code[0]}$`;
+  if (partOf(code, 'narrowSymbol') === '$' && !signs.includes(short)) shared.push(short);
+  const mine = [...new Set([...signs, ...(home ? [home] : []), ...shared])];
   // One letter alone, as the K of Zambia, is mostly something else on a page.
   const foreign = [...allSigns].flatMap(([currency, other]) => currency === code ? [] : [currency, ...other, ...[homeSign(currency) ?? ''].filter(sign => /../.test(sign) || /[^A-Za-z]/.test(sign))]);
   return { code, signs: mine.filter(sign => sign !== '¥' && !shared.includes(sign)), shared, decimals: new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits ?? 2,

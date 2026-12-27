@@ -204,6 +204,9 @@ test('finds the total on the button or on the page, and says what it can’t tel
   expect(findTotal('Pay', '1\nCAD\n$20.00', usd, 2000)).toMatchObject({ missing: true });
   expect(findTotal('Payer 149\u00a0\u20ac99', '', eur, 14999)).toMatchObject({ on_button: true, notes: [] });
   expect(findTotal('Payer 149\u00a0\u20ac99', '', eur, 9900)).toMatchObject({ notes: ['higher_amounts'] });
+  for (const text of ['Payer 1.149 \u20ac99', 'Payer 1,149 \u20ac99']) { expect(findTotal(text, '', eur, 114999), text).toMatchObject({ on_button: true, notes: [] }); expect(findTotal(text, '', eur, 9900), text).toMatchObject({ notes: ['higher_amounts'] }); }
+  for (const [text, code, wanted] of [['Pay S$20.00', 'SGD', 2000], ['Pay C$20.00', 'CAD', 2000], ['\uffe5980', 'JPY', 980], ['\u0661\u066c\u0662\u0663\u0664\u066b\u0665\u0666 AED', 'AED', 123456], ['\u06f1\u06f2\u06f3\u066b\u06f4\u06f5', 'AED', 12345]] as const) expect(findTotal(text, text, currencyForm(code), wanted), text).toMatchObject({ on_button: true });
+  for (const text of ['Pay S$20.00', 'Pay C$20.00']) { expect(findTotal(text, '', usd, 2000), text).toMatchObject({ missing: true }); expect(findTotal(text, '', currencyForm(text.includes('S$') ? 'SGD' : 'CAD'), 2000), text).toMatchObject({ notes: ['unclear_amount'] }); }
   expect(findTotal('Payer', 'Lampe 2 \u20ac99', eur, 9900)).toMatchObject({ times: 1, notes: [] });
   for (const [text, code] of [['\u00d6de \u20ba500', 'TRY'], ['500 \u20bd', 'RUB'], ['\u20a6500', 'NGN']] as const) { expect(findTotal(text, '', currencyForm(code), 50000), text).toMatchObject({ on_button: true, notes: [] }); expect(findTotal(text, '$500', usd, 50000), text).toMatchObject({ missing: true }); }
   for (const wanted of [14900, 14999]) expect(findTotal('Payer 149 \u20ac 99', '', eur, wanted)).toMatchObject({ notes: ['unclear_amount'] });
