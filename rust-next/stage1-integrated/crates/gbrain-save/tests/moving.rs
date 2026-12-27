@@ -239,5 +239,10 @@ fn a_move_that_git_did_not_take_shows_a_private_page_to_nobody_else() {
         b.git("team", &["commit", "-q", "--allow-empty", "-m", "gone"]);
         b.commit("team");
         hears();
+        // Another page has its name now, and everybody reads that one.
+        b.by_hand("team", "notes/plan", "the canteen's plan\n");
+        b.commit("team");
+        let all = b.ok(&carol, "list_write_conflicts", json!({})).to_string();
+        assert!(!all.contains("zed"), "{all}");
     }
 }

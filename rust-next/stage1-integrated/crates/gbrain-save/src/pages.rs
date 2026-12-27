@@ -551,20 +551,19 @@ impl Ask<'_> {
         let slug = gbrain_pages::slug(&file.path);
         let text = |b: &Bytes| as_the_store(&String::from_utf8_lossy(&b.0)).into_owned();
         let held = file.bytes.as_ref().map(text);
-        let before = if let Base::Bytes(b) = &file.base {
-            Some(text(b))
-        } else {
-            None
+        let owns = self.owns(&self.access(), source);
+        // What takes a page away has its last text, and that doesn't say so if only the brain knew that the page is private.
+        let goes = held.is_none() && !owns;
+        let before = match &file.base {
+            Base::Bytes(b) if !goes => Some(text(b)),
+            _ => None,
         };
         let now = self.page(source, &slug)?;
         let is_there = self.host.file(source, &file.path)?.bytes.is_some();
-        let owns = self.owns(&self.access(), source);
-        // One that has no text at all takes away a page, and not everybody may know that there was one.
-        let says_nothing = held.is_none() && before.is_none();
         if !self.reads(source)
             || !owns
                 && (held.iter().chain(&before).any(|t| !is_open(t))
-                    || (is_there || says_nothing) && now.is_none())
+                    || (is_there || goes) && now.is_none())
         {
             return Ok(None);
         }

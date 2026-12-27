@@ -189,14 +189,15 @@ impl Inner {
         self.go_along(all, &slug, (&m.to, &new_slug), &mut save.files)?;
         save.check().or_else(refuse)?;
 
-        // Without its text: whoever is shown a save that Git didn't take may not be one who reads the page.
-        let mut gone = Vec::new();
-        if let Some(at) = at {
-            let there = from.repo.read_all(at, &names)?;
-            for (path, _) in names.iter().zip(there).filter(|(_, b)| b.is_some()) {
-                gone.push(new(path, None, Base::Commit(at.into())));
-            }
-        }
+        let there = match at {
+            Some(at) => from.repo.read_all(at, &names)?,
+            None => Vec::new(),
+        };
+        let gone: Vec<File> = names
+            .iter()
+            .zip(there)
+            .filter_map(|(path, b)| Some(new(path, None, Base::Bytes(Bytes(b?)))))
+            .collect();
         let left = Saving {
             opens: names,
             after: save.id.clone(),
