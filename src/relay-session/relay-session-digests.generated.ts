@@ -6,10 +6,10 @@ export const RELAY_V2_FORBIDDEN_IMPORTS_CLEAN: boolean = true;
 export const RELAY_V2_BIDIRECTIONAL_ISOLATION_CLEAN: boolean = true;
 
 export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
-  ["src/commands/relay-v2-mailbox.ts", "9fa476de59a5c37405ac22ba291968a802b03835533ce63d9876d9f280748491"],
+  ["src/commands/relay-v2-mailbox.ts", "31bf8dae2f4389603b9dfd31121fdf86974231a04531a66c51f02b2eca443dad"],
   ["src/commands/relay-v2-webhook.ts", "c0991aa4324702b99701a7615180a07f531f186194ef8e538b04f403d6832ca0"],
   ["src/commands/relay-v2-worker.ts", "c7fc57ebf73589bf8c40177b5285174c77ec6fbb7df4b0b38c858d5b94717a8a"],
-  ["src/commands/relay-v2.ts", "9e534c1b84b7821937f93a697b36c75577cf2e41bbddc8a4e7162c4683812205"],
+  ["src/commands/relay-v2.ts", "fb74250436c3e7786374b029f77cff6b24e71c2bc8121d67f361c81a53ad0372"],
   ["src/commands/relay.ts", "a386979cff6a3a3de8cd7dfd1d64a2c8d9334adf741d5e8a007fd0a89e31ec3c"],
   ["src/core/bun-start-flags.ts", "245dc14ecd8387e93688f4537aa9b6d9e2bb08e8e57ba08a6d69f1a07c929b62"],
   ["src/core/env-trust.ts", "fddd8f716f21126a2a9343cc72c61ef8dd11b10f648c753977f7e28ec63f37b2"],

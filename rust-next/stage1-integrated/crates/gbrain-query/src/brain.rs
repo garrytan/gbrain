@@ -96,6 +96,13 @@ pub fn indexed<'a>(title: &str, chunks: impl IntoIterator<Item = &'a str>) -> Ve
     with_title.chain([(TITLE, title.to_owned())]).collect()
 }
 
+/// One of the brain's own lists.
+fn listed<T: serde::de::DeserializeOwned>(name: &str, kept: &[u8]) -> Result<T> {
+    serde_json::from_slice(kept).map_err(|e| {
+        Error::Refused(format!("list_unreadable: {name} in the brain's folder is damaged, or a newer version of GBrain wrote it: {e}. Nothing was changed"))
+    })
+}
+
 impl Brain {
     /// Starts a new brain, in a folder only its owner can open. An index has to be opened with all of its columns, so a brain
     /// keeps the ones it is started with.
@@ -137,7 +144,7 @@ impl Brain {
 
     pub fn open(dir: &Path) -> Result<Self> {
         let columns: Columns = match std::fs::read(dir.join(COLUMNS)) {
-            Ok(kept) => serde_json::from_slice(&kept)?,
+            Ok(kept) => listed(COLUMNS, &kept)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir.join(RECORDS).exists() => {
                 return Err(Error::Refused(format!(
                     "no_column_list: there is a brain in this folder, but {COLUMNS}, which names its embeddings, is missing. Put it back as it was"
@@ -151,7 +158,7 @@ impl Brain {
             Err(e) => return Err(e.into()),
         };
         let places: Option<Vec<Place>> = match std::fs::read(dir.join(SOURCES)) {
-            Ok(kept) => Some(serde_json::from_slice(&kept)?),
+            Ok(kept) => Some(listed(SOURCES, &kept)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
