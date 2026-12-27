@@ -15,7 +15,7 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { fileWithoutPage, planPageFileRemovals, replaceableFileWithoutPage } from '../connectors/page-file-removal.ts';
-import { carryStoredFences, storedConnectorPage, withStoredFactsFence } from '../connectors/fence-carry.ts';
+import { canHandOver, carryStoredFences, pageItemLeaves, storedConnectorPage, withStoredFactsFence } from '../connectors/fence-carry.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
@@ -35,7 +35,7 @@ import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { parsePrivateSenders, type PrivateSenders } from './ingest-tiers.ts';
 import { CredentialError } from '../creds/errors.ts';
 import { jsonbSafeJson, truncateUtf8 } from '../text-safe.ts';
-import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
+import { CONNECTOR_AUTHOR_PREFIX, CONNECTOR_NOTES_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { withStoredLabels } from '../connectors/owner-labels.ts';
 
 export function googleStateFile(dir: string): string {
@@ -213,6 +213,9 @@ function assertContained(dir: string, path: string): void {
   }
 }
 
+export const keptApart = (slug: string, movedTo: string): string =>
+  `[google] ${slug} stays next to ${movedTo}: both are pages of one item, and each holds facts, takes or tags the other lacks`;
+
 /**
  * Write a page's temp file privately: a stale `.tmp` left by a crash is
  * removed first (never followed), then the temp file is created exclusively at
@@ -288,8 +291,14 @@ export async function importRendered(
   assertContained(deps.cfg.dir, filePath);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (existing) assertInlineBody(existing, 'Google connector materialization');
-  markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing ?? await storedConnectorPage(deps.engine, deps.sourceId, slug, 'Google connector fence carry', true), markdown, 'Google connector fence carry');
+  const leaves = existing ? null : await pageItemLeaves(deps.engine, deps.sourceId, slug, parseMarkdown(markdown, relPath).frontmatter, 'Google connector fence carry');
+  const left = leaves === 'kept' ? null : leaves;
+  markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing ?? left?.page ?? (leaves === 'kept' ? null : await storedConnectorPage(deps.engine, deps.sourceId, slug, 'Google connector fence carry', true)), markdown, 'Google connector fence carry');
   const parsed = parseMarkdown(markdown, relPath);
+  if (left?.tags.some(tag => !parsed.tags.includes(tag))) {
+    parsed.tags = [...new Set([...parsed.tags, ...left.tags])].sort();
+    markdown = serializePageToMarkdown({ ...left.page, ...parsed, type: parsed.typeExplicit ? parsed.type : left.page.type } as Page, parsed.tags);
+  }
   const text = await carryOwnText(deps.engine, deps.sourceId, slug, existing, parsed, parsed.compiled_truth);
   const ownText = text !== parsed.compiled_truth;
   if (ownText) markdown = serializePageToMarkdown({ ...existing, ...parsed, compiled_truth: text, type: parsed.typeExplicit || !existing ? parsed.type : existing.type } as Page, parsed.tags);
@@ -319,7 +328,7 @@ export async function importRendered(
       noEmbed: true, // embeds handled by the size gate below, like sync
       sourceId: deps.sourceId,
       ...(activePack ? { activePack } : {}),
-      content_author: ownText ? null : `${CONNECTOR_AUTHOR_PREFIX}google`,
+      content_author: !ownText ? `${CONNECTOR_AUTHOR_PREFIX}google` : parseMarkdown(markdown, relPath).timeline?.trim() ? null : `${CONNECTOR_NOTES_AUTHOR_PREFIX}google`,
     };
     const result = databaseOnly
       ? await importFromContent(deps.engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
@@ -352,20 +361,22 @@ export async function deletePageByRelPath(
   deps: GoogleSyncDeps,
   relPath: string,
   summary: GoogleSyncSummary,
+  movedTo?: string,
 ): Promise<void> {
   const rows = await deps.engine.executeRaw<{ slug: string; source_path: string | null }>(
     `SELECT slug, source_path FROM pages WHERE source_id = $1 AND (source_path = $2 OR $4::boolean AND source_path IS NULL AND slug = $3) AND deleted_at IS NULL`,
     [deps.sourceId, relPath, slugifyPath(relPath), !!deps.managed],
   );
+  if (movedTo) for (const row of rows) if (!await canHandOver(deps.engine, deps.sourceId, row.slug, movedTo)) { deps.log(keptApart(row.slug, movedTo)); return; }
   if (deps.managed) {
-    for (const row of rows) if (await deps.managed.delete(row.slug, row.source_path)) summary.deleted++;
+    for (const row of rows) if (await deps.managed.delete(row.slug, row.source_path, movedTo)) summary.deleted++;
     return;
   }
   const removeFile = await planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log },
     [{ relPath, slugs: rows.length ? rows.map((r) => r.slug) : [slugifyPath(relPath)] }]);
   if (rows.length > 0) {
     const slugs = rows.map((r) => r.slug);
-    await hideGonePages(deps.engine, deps.sourceId, slugs);
+    await hideGonePages(deps.engine, deps.sourceId, slugs, movedTo);
     summary.deleted += rows.length;
   }
   removeFile();

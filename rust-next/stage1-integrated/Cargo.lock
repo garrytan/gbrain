@@ -134,6 +134,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "gbrain-save"
+version = "0.1.0"
+dependencies = [
+ "gbrain-git",
+ "gbrain-pages",
+ "gbrain-records",
+ "gbrain-sources",
+ "gbrain-steps",
+ "serde",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "gbrain-search"
 version = "0.1.0"
 dependencies = [

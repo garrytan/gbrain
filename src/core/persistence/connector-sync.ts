@@ -52,6 +52,9 @@ import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { readJournalLimits } from './limits.ts';
 import { withCoordinatedWrite, withTrustKeep } from './context.ts';
+import { canHandOver, pageItemLeaves } from '../connectors/fence-carry.ts';
+import { carryPageRecords } from '../page-state/carry-records.ts';
+import { markMovedOn } from './moved-on.ts';
 import { maintenanceAttribution, suppliedTrustMarkerView } from './attribution.ts';
 import { readConnectorV2Cutoff } from './connector-checkpoint-migration.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
@@ -61,7 +64,7 @@ import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.t
 import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
 import type { GoogleSourceConfig } from '../google/types.ts'; import { carryOwnText } from '../google/own-text.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
-import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
+import { CONNECTOR_AUTHOR_PREFIX, CONNECTOR_NOTES_AUTHOR_PREFIX } from './content-author-schema.ts';
 import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 
 interface ConnectorLease { handle: DbLockHandle; signal: AbortSignal; }
@@ -194,6 +197,8 @@ interface ConnectorIntent extends Record<string, unknown> {
   content?: string;
   googleReceipts?: GoogleReceipts;
   googlePageId?: number;
+  /** A delete: the page that has the item now. */
+  movedTo?: string;
   noEmbed: boolean;
   noSchemaPack: boolean;
   /** #9552: a Slack or meetings import queues no automatic fact extraction (`--no-extract`, or past the run's limit). Not part of the request identity. */
@@ -777,9 +782,11 @@ export class ManagedConnectorSync {
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };
     return { slug, chunks: Number(done.row.outcome?.chunks ?? 0), status: done.row.outcome?.noop ? 'skipped' : 'imported', created: done.row.outcome?.status === 'created' };
   }
-  async delete(slug: string, sourcePath: string | null): Promise<boolean> {
+  /** `movedTo`: the item's page has this name now, so everything else the deleted page holds goes there first (#13087). */
+  async delete(slug: string, sourcePath: string | null, movedTo?: string): Promise<boolean> {
     slug = slugifyPath(`${slug}.md`);
-    const done = await this.submit('connector_v2_delete', slug, sourcePath, {});
+    if (movedTo && !await canHandOver(this.engine, this.sourceId, slug, movedTo)) return false;
+    const done = await this.submit('connector_v2_delete', slug, sourcePath, movedTo ? { movedTo } : {});
     if (!done.row) return false;
     return done.pending || done.row.outcome?.noop !== true;
   }
@@ -1380,10 +1387,20 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const deleteFile = p.kind === 'connector_v2_delete' ? await prepareFileTarget(engine, row, snapshot, null) : undefined;
   if (p.kind === 'connector_v2_delete') return { observedRevision: snapshot?.revision ?? null, sourceExclusive: true, validate,
     file: deleteFile, ...databaseOnlyPublication(row, deleteFile),
+    ...(p.movedTo ? { additionalPageKeys: [{ sourceId: row.source_id, slug: p.movedTo }] } : {}),
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
-        await tx.createVersion(row.slug, { sourceId: row.source_id });
+        const last = await tx.createVersion(row.slug, { sourceId: row.source_id });
+        if (p.movedTo && !await tx.getPage(p.movedTo, { sourceId: row.source_id })) throw connectorPublicationRefusal('revision_conflict', 'The page that replaced this one is gone.', row,
+          `Page ${p.movedTo} in ${row.source_id} was deleted before ${row.slug} could hand its records over, so ${row.slug} stays.`);
+        if (p.movedTo && !await canHandOver(tx, row.source_id, row.slug, p.movedTo)) throw connectorPublicationRefusal('revision_conflict', 'Two pages of one item hold different records.', row,
+          `${row.slug} and ${p.movedTo} in ${row.source_id} each hold facts, takes or tags the other lacks, so ${row.slug} stays.`);
+        if (p.movedTo) await tx.createVersion(p.movedTo, { sourceId: row.source_id });
+        const moved = p.movedTo ? await carryPageRecords(tx, row.source_id, row.slug, p.movedTo) : undefined;
+        // The history went along; the text this delete starts from stays with the deleted page.
+        if (moved) await tx.executeRaw("UPDATE page_versions SET page_id = $2 WHERE id = $1 AND body_storage IS DISTINCT FROM 'segmented'", [last.id, moved.from]);
         await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, { sourceId: row.source_id }));
+        if (moved) await markMovedOn(tx, moved.from, moved.to);
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };
@@ -1409,25 +1426,30 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (parsed.slug !== row.slug) throw connectorPublicationRefusal('invalid_params', 'The connector content changes its page identity.', row,
     `The provider content's frontmatter names a slug other than ${row.slug}.`);
   // No connector renders a timeline: the stored one, added on the brain, stays word for word, with its database rows (#5567, fence-carry.ts).
-  const storedTimeline = parsed.timeline?.trim() ? '' : snapshot?.page.timeline?.trim() ?? '';
+  // An item that got another name has its additions on the page it leaves, which is deleted next (#13087).
+  const leaves = p.connector === 'google' && (!snapshot || snapshot.page.deleted_at) ? await pageItemLeaves(engine, row.source_id, row.slug, parsed.frontmatter, 'Managed connector fence carry') : null;
+  const left = leaves === 'kept' ? null : leaves;
+  const leftTags = left?.tags.filter(tag => !parsed.tags.includes(tag)) ?? [];
+  const kept = left ?? (leaves === 'kept' ? null : snapshot);
+  const storedTimeline = parsed.timeline?.trim() ? '' : kept?.page.timeline?.trim() ?? '';
   const carried = await materializeTimeline(engine, storedTimeline ? { ...parsed, timeline: storedTimeline } : parsed, row.slug, snapshot, 'preserving');
   // Facts and takes fences added on the brain (remember, loop extraction) are carried over verbatim, so a re-render does
   // not expire them. A render that brings its own fence owns it; ambiguous stored fences are left to the existing path.
   const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(begin => (text ?? '').includes(begin));
   // Fix wave 4: a stored fence the render cannot carry verbatim (below the timeline sentinel, duplicated,
   // unbalanced or unparseable) is refused instead of silently expiring its rows on re-render.
-  const storedFence = snapshot && !hasFence(parsed.compiled_truth) && (hasFence(snapshot.page.compiled_truth) || hasFence(snapshot.page.timeline));
-  const hold = storedFence ? conceptPreservationHold(snapshot!.page) : null;
+  const storedFence = kept && !hasFence(parsed.compiled_truth) && (hasFence(kept.page.compiled_truth) || hasFence(kept.page.timeline));
+  const hold = storedFence ? conceptPreservationHold(kept!.page) : null;
   if (hold) throw connectorFenceRefusal(row.source_id, row.slug, hold);
-  const provided = storedFence && hasFence(snapshot!.page.compiled_truth) ? preserveCanonicalFences(snapshot!.page, parsed.compiled_truth) : parsed.compiled_truth;
+  const provided = storedFence && hasFence(kept!.page.compiled_truth) ? preserveCanonicalFences(kept!.page, parsed.compiled_truth) : parsed.compiled_truth;
   const fenced = p.connector === 'google' ? await carryOwnText(engine, row.source_id, row.slug, snapshot?.page, parsed, provided) : provided;
-  const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, fenced !== provided || (carried.materialized || storedTimeline || fenced !== parsed.compiled_truth) && snapshot
-    ? serializePageToMarkdown({ ...snapshot?.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit || !snapshot ? parsed.type : snapshot.page.type } as Page, parsed.tags)
+  const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, fenced !== provided || (carried.materialized || storedTimeline || fenced !== parsed.compiled_truth || leftTags.length > 0) && kept
+    ? serializePageToMarkdown({ ...kept?.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit || !kept ? parsed.type : kept.page.type } as Page, [...parsed.tags, ...leftTags])
     : rendered, p.sourcePath);
   let prepared: PreparedContentImport | undefined;
   const tier = 'external_untrusted';
   const result = await importFromContent(engine, row.slug, content, { sourceId: row.source_id, sourcePath: p.sourcePath,
-    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: fenced === provided ? `${CONNECTOR_AUTHOR_PREFIX}${p.connector}` : null,
+    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: fenced === provided ? `${CONNECTOR_AUTHOR_PREFIX}${p.connector}` : parseMarkdown(content, row.slug, { activePack }).timeline?.trim() ? null : `${CONNECTOR_NOTES_AUTHOR_PREFIX}${p.connector}`,
     // #5575 A3: connector free text (mail bodies, invite descriptions, issue text) is external and gated.
     writeGate: { tier, origin: { channel: `connector:${p.connector}`, connector: String(p.connector), source_uri: p.sourcePath }, requestId: row.id },
     prepareFrontmatter: page => {

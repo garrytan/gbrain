@@ -206,6 +206,7 @@ test/embedding-disabled-no-provider-9715.test.ts
 test/embedding-disabled-rechecks-9715.test.ts
 test/embeddings-paid-once-12110.serial.test.ts
 test/enforced-member-commit-push.serial.test.ts
+test/enforced-member-link-unlink.serial.test.ts
 test/enforced-member-receipts.serial.test.ts
 test/enforced-member-refusals.serial.test.ts
 test/enforced-member-writes-setting.serial.test.ts
@@ -611,6 +612,7 @@ test/git-gap-direction-evidence-d4.test.ts
 test/github-open-pull-keeps-facts-13634.test.ts
 test/google-classic-purged-item-8644.test.ts
 test/google-connector-facts-fence-7292.test.ts
+test/google-moved-item-keeps-records.test.ts
 test/google-pages-keep-own-text.test.ts
 test/google-withdrawn-fence-carry-8645.test.ts
 test/grade-takes-window.test.ts
@@ -1477,6 +1479,7 @@ test/timeline-save-matches-get-timeline.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
 test/transcripts-archive-catch-up-12354.test.ts
+test/transcripts-archive-deleted-days.test.ts
 test/transcripts-archive-grok-growth-12639.test.ts
 test/transcripts-archive-left-out-report.test.ts
 test/transcripts-archive-long-sessions.test.ts
@@ -1486,6 +1489,7 @@ test/transcripts-gemini-compression-13408.test.ts
 test/transcripts-gemini-legacy-resume-12640.test.ts
 test/transcripts-keep-emails-and-names.test.ts
 test/transcripts-openclaw-long-messages-13413.test.ts
+test/transcripts-other-agents-words-12768-12725.test.ts
 test/transcripts-reimport-keeps-additions.test.ts
 test/transcripts-resumed-session-pages-12714.test.ts
 test/transcripts-saved-turns-13414.test.ts

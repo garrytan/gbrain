@@ -175,7 +175,7 @@ impl Inner {
             answer,
             ..Saving::new(&m.to, save)
         };
-        let apart = self.mark(to, &mut it)?;
+        let apart = self.mark(to, &mut it, &std::collections::BTreeMap::new())?;
         let with: Vec<Saving> = std::iter::once(left).chain(apart).collect();
         self.write(&it, &with, check)
     }

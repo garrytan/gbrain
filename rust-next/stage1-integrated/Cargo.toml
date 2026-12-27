@@ -6,6 +6,7 @@ members = [
     "crates/gbrain-pages",
     "crates/gbrain-query",
     "crates/gbrain-records",
+    "crates/gbrain-save",
     "crates/gbrain-search",
     "crates/gbrain-sources",
     "crates/gbrain-steps",
@@ -26,8 +27,10 @@ gbrain-contract = { path = "crates/gbrain-contract" }
 gbrain-git = { path = "crates/gbrain-git" }
 gbrain-pages = { path = "crates/gbrain-pages" }
 gbrain-records = { path = "crates/gbrain-records" }
+gbrain-save = { path = "crates/gbrain-save" }
 gbrain-search = { path = "crates/gbrain-search" }
 gbrain-steps = { path = "crates/gbrain-steps" }
+gbrain-sources = { path = "crates/gbrain-sources" }
 gbrain-wal = { path = "crates/gbrain-wal" }
 redb = "=5.0.1"
 roaring = "0.11"
