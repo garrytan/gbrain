@@ -45,6 +45,8 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(lines.filter(l => l.purged)).toEqual([{ purged: { source: 'default', content_hash: 'aa11' } }]);
     expect(lines.filter(l => l.withdrawn).map(l => l.withdrawn.fingerprint)).toEqual(['bb22', 'cc33']);
     expect(lines.at(-1)).toEqual({ end: {} });
+    // Whole, not only the hash.
+    expect(JSON.stringify(lines.filter(l => l.source))).toContain('notes/purged');
     expect(sent.zero_embeddings).toBe(1);
     // No number is rounded on the way.
     expect(lines.find(l => l.page?.id === ids['people/alice-example'])!.page.page.frontmatter).toContain('12345678901234567890');
@@ -52,9 +54,18 @@ export function brainCopyCases(get: () => BrainEngine): void {
   });
 
   test('what only the owner may read is marked, and an open page has no private word in it', async () => {
-    const { page, lines } = await read();
+    const { page, lines, sent } = await read();
     for (const slug of ['meetings/secret', 'notes/labelled', 'ledger/notes/plan']) expect({ slug, private: page(slug).private, open: page(slug).open }).toEqual({ slug, private: true, open: false });
-    for (const slug of ['hers/notes/plan', 'alone/notes/plan', 'notes/deleted']) expect(page(slug).open).toBe(false);
+    for (const slug of ['hers/notes/plan', 'alone/notes/plan', 'work/notes/plan', 'notes/deleted']) expect(page(slug).open).toBe(false);
+    // Search in Postgres shows these passages without that row, or not at all. The owner keeps both as they are.
+    for (const [slug, shown] of [['people/held', 'Zed works at Acme'], ['notes/older', undefined]] as const) {
+      const [passage] = page(slug).chunks as Line[];
+      expect(JSON.stringify([passage!.text, page(slug).body.open])).not.toContain('quietly');
+      if (shown) expect(passage!.text).toContain(shown); else expect(passage!.text).toBeUndefined();
+      expect(passage!.kept.rows.chunk_text[0]).toContain('quietly');
+    }
+    expect(page('notes/older').vectors).toEqual({});
+    expect([sent.hidden_passages, sent.closed_sources]).toEqual([2, 1]);
     const alice = page('people/alice-example');
     expect(alice.open).toBe(true);
     expect(alice.body.truth).toContain('leave quietly');
@@ -69,12 +80,12 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(alice.page.kept.rows.timeline_entries[0]).toContain('lighthouse');
     expect(alice.page.other_names).toEqual([{ slug: 'ally', moved: false }, { slug: 'people/ally', moved: false }, { slug: 'people/a', moved: true }, { slug: 'people/b', moved: true }]);
     const facts = lines.filter(l => l.fact).map(l => l.fact);
-    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Somebody sails', 'world']]);
+    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Zed works at Acme', 'world'], ['Zed wants to leave quietly', 'private'], ['Somebody sails', 'world']]);
     expect(facts[0].fact.superseded_by).toBe(facts[4].id);
     expect(facts[0].id).toBeGreaterThan(Math.max(...Object.values(ids)));
     expect([facts[0].fact.valid_from, facts[0].fact.valid_until]).toEqual(['2026-01-01', '2026-05-01T10:30:00.000Z']);
     const source = (id: string) => { const { kept: _, ...rest } = lines.find(l => l.source?.id === id)!.source as Line; return rest; };
-    expect(['hers', 'ledger', 'alone', 'work', 'old'].map(source)).toEqual([{ id: 'hers', private_to: 'alice' }, { id: 'ledger', private_to: 'owner' }, { id: 'alone', owner_only: true }, { id: 'work', owners: ['bob'] }, { id: 'old', archived: true }]);
+    expect(['hers', 'ledger', 'alone', 'work', 'old', 'desk'].map(source)).toEqual([{ id: 'hers', private_to: 'owner' }, { id: 'ledger', private_to: 'owner' }, { id: 'alone', owner_only: true }, { id: 'work', owners: ['bob'], private_to: 'owner' }, { id: 'old', archived: true }, { id: 'desk', owners: ['bob'] }]);
   });
 
   test('a page stored in pieces comes back whole, and only with its newest pieces', async () => {
@@ -100,6 +111,14 @@ export function brainCopyCases(get: () => BrainEngine): void {
       await get().executeRaw('DELETE FROM take_purges');
       await get().executeRaw('UPDATE content_chunks SET model = $1', [was!.model]);
     }
+  });
+
+  test('embeddings nobody can say the model of aren\'t left behind without a word', async () => {
+    await expect(get().transaction(async tx => {
+      await tx.executeRaw("DELETE FROM config WHERE key = 'embedding_model'");
+      await tx.executeRaw("UPDATE content_chunks SET model = ''");
+      await withEngineScope(tx, () => survey(tx, column, []));
+    })).rejects.toThrow(/other-embeddings \([1-9][0-9]* rows\)/);
   });
 
   test('never copies a brain with pages that only some people may read, or with a table it doesn\'t know', async () => {

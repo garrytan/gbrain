@@ -39,10 +39,13 @@ stays beside its page, fact or source as the row it was, for the brain's owner o
 - **Pages, folders or members limited to certain readers.** Such a brain is always refused, because the copy would show those pages to more people.
 - **Logs, jobs, caches and settings.** Only Postgres needs them. The end lists them by name.
 
-Three things are different in the copy, and the end counts them where there are any:
+Some things are different in the copy, and the end counts them where there are any. None of them shows anybody more than Postgres does, except the takes:
 
 - Embeddings are stored in half precision, as the engine always does. The comparison allows for that rounding and nothing more.
 - Everybody who may read a page also reads the takes on it that somebody else holds.
+- A source that belongs to somebody other than the brain's owner, and is private or has private pages or facts in it, is only for the brain's owner in the copy. In the new engine a source's
+  own person reads what is private there. In Postgres he doesn't.
+- A passage that search in Postgres shows others only in part, or not at all, is searched without the hidden part. The whole text is kept beside its page for the owner.
 - A timeline entry or take from a private page, on a page others may read, is kept beside that page for the owner and isn't found by a search.
 
 ## If it stops, or the brain changes

@@ -26,10 +26,10 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   await run("INSERT INTO access_groups (id) VALUES ('team')");
   await run("INSERT INTO access_group_members (group_id, member_id) VALUES ('team', 'bob')");
   await run(`INSERT INTO sources (id, name, config, archived) VALUES ('hers', 'hers', '{"private_to": "alice"}', false), ('ledger', 'ledger', '{"federated": true, "owner_only": true}', false),
-    ('alone', 'alone', '{}', false), ('work', 'work', '{"federated": true}', false), ('old', 'old', '{"federated": true}', true)`);
-  await run("INSERT INTO access_member_sources (member_id, source_id) VALUES ('bob', 'work')");
+    ('alone', 'alone', '{}', false), ('work', 'work', '{"federated": true}', false), ('old', 'old', '{"federated": true}', true), ('desk', 'desk', '{"federated": true}', false)`);
+  await run("INSERT INTO access_member_sources (member_id, source_id) VALUES ('bob', 'work'), ('bob', 'desk')");
   const page = async (source: string, slug: string, truth: string, fields = '{}', timeline = '', type = 'note') => {
-    const [row] = await run(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, content_hash, trust_tier) VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8, 'agent_written') RETURNING id`,
+    const [row] = await run(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, content_hash, trust_tier, chunker_version) VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8, 'agent_written', 4) RETURNING id`,
       [source, slug, type, slug.split('/').at(-1), truth, timeline, fields, createHash('sha256').update(truth).digest('hex')]);
     ids[`${source}/${slug}`] = ids[slug] = Number(row!.id);
     return Number(row!.id);
@@ -41,7 +41,8 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   const labelled = await page('default', 'notes/labelled', 'Marked with another word: submarine.', '{"confidentiality": "Secret"}');
   const gone = await page('default', 'notes/deleted', 'Was here.');
   await run('UPDATE pages SET deleted_at = now() WHERE id = $1', [gone]);
-  for (const source of ['hers', 'ledger', 'alone', 'work', 'old']) await page(source, 'notes/plan', `The plan in ${source} is about zebras.`);
+  const salary = await page('work', 'notes/salary', 'What Bob may not read about the payroll.', '{"visibility": "private"}');
+  for (const source of ['hers', 'ledger', 'alone', 'work', 'old', 'desk']) await page(source, 'notes/plan', `The plan in ${source} is about zebras.`);
   const long = await page('default', 'notes/long', 'x');
   await run(`UPDATE pages SET body_storage = 'segmented', compiled_truth = NULL, timeline = NULL, truth_lead = 'Long', body_bytes = $2, truth_bytes = $3, body_generation = 3 WHERE id = $1`,
     [long, Buffer.byteLength(PIECES.join('')), Buffer.byteLength(PIECES[0]! + PIECES[1]!)]);
@@ -56,9 +57,16 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
 
   const chunk = (id: number, index: number, text: string, embedding: string | null) => run(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, embedding, embedded_at) VALUES ($1, $2, $3, 'compiled_truth', $4::text::vector, now())`, [id, index, text, embedding]);
   await chunk(alice, 0, 'Alice works at Acme.', vector(dims, 0));
+  // A row that was opened in the text and whose fact is still private, and a passage that was cut before private rows were taken out first.
+  const held = await page('default', 'people/held', FENCED.replaceAll('Alice', 'Zed').replace('| private |', '| world |'));
+  await chunk(held, 0, FENCED.replaceAll('Alice', 'Zed'), vector(dims, 9));
+  const older = await page('default', 'notes/older', FENCED.replaceAll('Alice', 'Yan'));
+  await run('UPDATE pages SET chunker_version = 3 WHERE id = $1', [older]);
+  await chunk(older, 0, 'Yan wants to leave quietly', vector(dims, 11));
   await chunk(alice, 2, 'Met Alice.', vector(dims, 3));
   await chunk(acme, 0, 'Acme makes harbour cranes.', vector(dims, 5));
   await chunk(secret, 0, 'Nobody may know about the lighthouse.', vector(dims, 7));
+  await chunk(salary, 0, 'What Bob may not read about the payroll.', vector(dims, 13));
   await chunk(labelled, 0, 'Marked with another word: submarine.', `[${Array(dims).fill(0).join(',')}]`);
   await run('INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation, occurrence_id) VALUES ($1, 0, $2, $3, 3, 0)', [long, 'The first half.', 'compiled_truth']);
   await run('INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation, occurrence_id) VALUES ($1, 1, $2, $3, 1, 9)', [long, 'An older half.', 'compiled_truth']);
@@ -79,6 +87,8 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   await fact('meetings/secret', 'The meeting was at noon', 'world', 'people/alice-example');
   const next = await fact('people/alice-example', 'Alice works at Widget', 'world', 'people/alice-example', `NULL, ('[' || array_to_string(array_fill(0.1::real, ARRAY[${dims}]), ',') || ']')::halfvec`);
   await run('UPDATE facts SET superseded_by = $1, expired_at = now() WHERE id = $2', [next, old]);
+  await fact('people/held', 'Zed works at Acme', 'world', 'people/held', '1, NULL');
+  await fact('people/held', 'Zed wants to leave quietly', 'private', 'people/held', '2, NULL');
   await fact('nobody/yet', 'Somebody sails', 'world', 'people/alice-example');
 
   await run("INSERT INTO tags (page_id, tag) VALUES ($1, 'friend')", [alice]);
@@ -95,7 +105,7 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   await run(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', 'people/alice-example', 'cc33')`);
   if (more) {
     const words = 'the quiet harbour keeps many small boats and nobody counts them twice in winter';
-    await run(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter) SELECT 'default', 'many/' || i, 'note', 'Note ' || i, 'Note ' || i || '. ' || repeat($2, 1 + i % 60), '', CASE WHEN i % 9 = 0 THEN '{"visibility": "private"}'::jsonb ELSE '{}' END FROM generate_series(1, $1::int) i`, [more, `${words}. `]);
+    await run(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, chunker_version, frontmatter) SELECT 'default', 'many/' || i, 'note', 'Note ' || i, 'Note ' || i || '. ' || repeat($2, 1 + i % 60), '', 4, CASE WHEN i % 9 = 0 THEN '{"visibility": "private"}'::jsonb ELSE '{}' END FROM generate_series(1, $1::int) i`, [more, `${words}. `]);
     await run(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, embedding) SELECT p.id, c, 'Part ' || c || ' of ' || p.title || '. ' || left(p.compiled_truth, 900), 'compiled_truth',
       (SELECT array_agg(sin(p.id * 7 + c * 3 + d))::vector FROM generate_series(1, ${dims}) d) FROM pages p, generate_series(0, 2) c WHERE p.slug LIKE 'many/%'`);
     await run(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, confidence) SELECT 'default', slug, 'Says number ' || id, 'fact', CASE WHEN id % 5 = 0 THEN 'private' ELSE 'world' END, 'test', slug, 0.5 FROM pages WHERE slug LIKE 'many/%'`);

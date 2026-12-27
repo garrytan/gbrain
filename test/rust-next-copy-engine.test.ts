@@ -84,6 +84,9 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
     expect(await finds('lighthouse', 'alice')).toContain('default/meetings/secret');
     expect(await finds('submarine', 'alice')).toEqual(['default/notes/labelled']);
     for (const words of ['lighthouse', 'submarine', 'quietly']) expect({ words, found: await finds(words, 'bob') }).toEqual({ words, found: [] });
+    // Postgres shows Bob no private page in his own source either.
+    for (const words of ['payroll', 'leave']) expect({ words, found: await finds(words, 'bob') }).toEqual({ words, found: [] });
+    expect(await finds('payroll', 'alice')).toEqual(['work/notes/salary']);
     expect(await finds('harbour cranes', 'bob')).toContain('default/companies/acme-example');
   }, 120_000);
 
