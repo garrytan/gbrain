@@ -56,6 +56,7 @@ import {
   ledgerSlugs, persistSettledLedger, readArchiveLedger, releaseSlugsForPending, resolvePendingDay, writeArchiveLedger as writeLedger,
   type ArchiveHeld, type ArchiveLedgerEntry, type ResolvedPendingDay,
 } from './archive-pending.ts';
+import { deletedDaysNote, markDeletedDays } from './archive-deleted.ts';
 import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
@@ -169,7 +170,7 @@ export { readArchiveLedger, type ArchiveHeld, type ArchiveLedgerEntry, type Arch
 /** accepted: the write coordinator accepted the day's write and publishes it later; the ledger keeps any prior
  * confirmed state beside the pending snapshot, so a later run protects in-flight or committed messages against a source
  * reset, promotes the snapshot once committed, and retries without freezing when it failed or was cancelled. */
-export type ArchiveDayStatus = 'written' | 'accepted' | 'unchanged' | 'held' | 'planned' | 'skipped_legacy' | 'kept' | 'error';
+export type ArchiveDayStatus = 'written' | 'accepted' | 'unchanged' | 'held' | 'planned' | 'skipped_legacy' | 'kept' | 'deleted' | 'error';
 
 export interface ArchiveDayOutcome {
   harness: string;
@@ -861,6 +862,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const settle = (key: string, row: ArchiveLedgerEntry, resolved: ResolvedPendingDay) => persistSettledLedger(engine, ledger, key, row, resolved, { touched, save: saveIndexDays });
   const published = await promotePublishedDays(engine, sourceId, ledger, pageExists);
   if (opts.mode === 'run' && !dryRun) for (const [key, resolved] of published) if (ledger.get(key)!.day < from) await settle(key, ledger.get(key)!, resolved);
+  await markDeletedDays(engine, sourceId, ledger, { dryRun, touched, saveTouched: saveIndexDays });
   const flushBatch = async () => {
     if (!batch.length) return;
     if (ctx.signal?.aborted) throw ctx.signal.reason;
@@ -891,7 +893,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   for (const entry of scanned) {
     const hash = transcriptFullId(entry.conversationKey);
     const live: string[] = [];
-    const missing = opts.mode === 'run' || opts.catchUp ? daysMissingTurns(entry, from, d => ledger.get(entry.harness + '.' + hash + '.' + d)).filter(d => !covered(entry.harness, d)) : [];
+    const missing = opts.mode === 'run' || opts.catchUp ? daysMissingTurns(entry, from, d => ledger.get(entry.harness + '.' + hash + '.' + d)).filter(d => !covered(entry.harness, d) && !ledger.get(entry.harness + '.' + hash + '.' + d)?.deleted) : [];
     if (opts.mode === 'run') result.deferred_days = [...new Set([...result.deferred_days, ...missing])].sort();
     for (const day of entry.days.filter(d => (d >= from && d <= to) || (opts.catchUp && missing.includes(d)))) {
       if (covered(entry.harness, day)) {
@@ -900,6 +902,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         continue;
       }
       const done = ledger.get(entry.harness + '.' + hash + '.' + day);
+      if (done?.deleted) { result.days.push({ harness: entry.harness, conversation_key_hash: hash, day, status: 'deleted' }); continue; }
       const sig = entry.dayIds?.[day] ? daySignature(entry.dayIds[day]!) : undefined;
       if (opts.mode === 'backfill' && done?.hash && !done.held && !done.pending && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) {
         const waited = published.get(entry.harness + '.' + hash + '.' + day);
@@ -1086,6 +1089,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   }
   if (!dryRun && touched.size) await engine.setConfig(pendingKey, storeIndexDays(indexWrites.filter(w => w.outcome.status !== 'written' && w.outcome.status !== 'accepted' && w.outcome.status !== 'unchanged').map(w => w.outcome.day), indexHeld));
   recordArchiveOutcomes(result, pending, indexWrites);
+  result.info.push(...deletedDaysNote(result.days));
   pastDeadline();
   if (result.stopped_at_deadline) result.info.push('the run reached its time limit; the conversations it did not reach wait for the next run');
   if (!dryRun && embedLive) await embedArchivedSlugs(engine, sourceId, embedSlugs, result, opts.embedFn, ctx.signal);
@@ -1097,7 +1101,7 @@ function buildDayIndexWrites(days: Set<string>, view: Map<string, ArchiveLedgerE
   return [...days].sort().map(day => {
     const dayEntries: DayIndexEntry[] = [];
     for (const e of view.values()) {
-      if (e.day !== day || e.held) continue;
+      if (e.day !== day || e.held || e.deleted) continue;
       const slug = e.slug ?? e.pending?.slug;
       if (!slug) continue;
       const messages = e.slug ? (e.messages ?? 0) : (e.pending?.messages ?? 0);
@@ -1390,6 +1394,7 @@ export interface ArchiveStatus {
   archived_days: number;
   archived_entries: number;
   held: Array<{ harness: string; day: string; code: string }>;
+  deleted: Array<{ harness: string; day: string; slug: string }>;
   legacy_days: number;
   /** Readers whose last run failed, with when (at); a later successful read clears one. */
   errors: ArchiveReaderError[];
@@ -1406,12 +1411,13 @@ export async function archiveStatus(engine: BrainEngine, opts: { sourceId?: stri
   const pinned = (await engine.getConfig(`${PIN_PREFIX}${sourceId}`))?.trim() || null;
   const configured = (await engine.getConfig(ARCHIVE_TIMEZONE_KEY))?.trim() || machineTimeZone();
   const entries = await readArchiveLedger(engine, sourceId);
-  const archivedEntries = entries.filter(e => e.hash && !e.held);
+  const archivedEntries = entries.filter(e => e.hash && !e.held && !e.deleted);
   const out: ArchiveStatus = {
     enabled: await archiveEnabled(engine), source_id: sourceId, timezone: pinned, configured_timezone: configured, harnesses: [],
     archived_days: new Set(archivedEntries.map(e => e.day)).size,
     archived_entries: archivedEntries.length,
     held: entries.filter(e => e.held).map(e => ({ harness: e.harness, day: e.day, code: e.held!.code })),
+    deleted: entries.filter(e => e.deleted).map(e => ({ harness: e.harness, day: e.day, slug: e.slug! })),
     legacy_days: (await legacyCovered(engine, await configuredSource(engine, opts.sourceId))).size, errors: [],
   };
   const reads = await readArchiveReads(engine, sourceId);

@@ -56,6 +56,12 @@ export interface ArchiveLedgerEntry {
   /** A write the coordinator accepted and has not published: its request ids and snapshot, kept beside any prior confirmed state. */
   pending?: ArchivePendingLedger;
   updated_at?: string;
+  /** The user deleted or purged the day's page, so the archive leaves the day out (archive-deleted.ts). */
+  deleted?: 'deleted' | 'purged';
+}
+
+export function archiveLedgerKey(row: Pick<ArchiveLedgerEntry, 'source_id' | 'harness' | 'conversation_key_hash' | 'day'>): string {
+  return ledgerKey(row.source_id, row.harness, row.conversation_key_hash, row.day);
 }
 
 function ledgerKey(sourceId: string, harness: string, hash: string, day: string): string {

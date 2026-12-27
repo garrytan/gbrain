@@ -11,6 +11,7 @@ import {
   runTranscriptArchive,
   setArchiveEnabled,
 } from '../src/core/transcripts/archive.ts';
+import { allowDeletedDay } from '../src/core/transcripts/archive-deleted.ts';
 import { planPageEmbedding } from '../src/core/page-embedding-budget.ts';
 import { conversation, staticReader } from './helpers/transcript-archive.ts';
 
@@ -215,6 +216,7 @@ describe('GST-5928: live-session archive embedding option & quiet_minutes=0', ()
     expect(await day()).toMatchObject([{ state: 'open' }]);
     const { slug } = (await day())[0]!;
     await engine.softDeletePage(slug, { sourceId: 'conversations' });
+    await allowDeletedDay(engine, 'conversations', slug);
     const stop = spyOn(engine, 'putRawData').mockRejectedValue(new Error('synthetic stop'));
     try { await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', readers: reader(true), now: new Date('2026-12-20T00:00:00.000Z') }).catch(() => {}); } finally { stop.mockRestore(); }
     const page = (await engine.getPage(slug, { sourceId: 'conversations' }))!;
