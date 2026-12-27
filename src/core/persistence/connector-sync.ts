@@ -42,7 +42,7 @@ import { LockStolenError, syncLockId, withRefreshingLock, type DbLockHandle } fr
 import { ownedGoogleReceipts, prepareGoogleReceiptPatch, type GoogleReceipts } from './connector-google-receipts.ts';
 import { connectorCheckpointKeys, connectorIdentity, connectorIdentityMatches, type ConnectorIdentity, type ConnectorKind } from './connector-identity.ts';
 import { connectorDirKey } from './connector-kinds.ts';
-import { LabelsUnsettledError, withStoredLabels } from '../connectors/owner-labels.ts';
+import { LabelsUnsettledError, pagesLeftFor, withStoredLabels } from '../connectors/owner-labels.ts';
 import { CONNECTOR_PURGED_LIMIT, readManagedConnectorState, recordConnectorSyncAttempt, sameConnectorAccount, writeManagedConnectorState, type ConnectorAccount, type ConnectorPendingEntry, type ConnectorPurgedItem, type ConnectorRunCounts, type ConnectorState } from './connector-state.ts';
 import { connectorConfigDigest } from './connector-account-mismatch.ts';
 import { connectorAccountChanged, connectorFenceHint, docsAnchor, receiptDeliveredHint, CONNECTOR_INTENT_OUTDATED_OLD_HOST, CONNECTOR_INTENT_OUTDATED_PRE_UPGRADE } from './connector-errors.ts';
@@ -1427,7 +1427,8 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     `The provider content's frontmatter names a slug other than ${row.slug}.`);
   // No connector renders a timeline: the stored one, added on the brain, stays word for word, with its database rows (#5567, fence-carry.ts).
   // An item that got another name has its additions on the page it leaves, which is deleted next (#13087).
-  const leaves = p.connector === 'google' && (!snapshot || snapshot.page.deleted_at) ? await pageItemLeaves(engine, row.source_id, row.slug, parsed.frontmatter, 'Managed connector fence carry') : null;
+  const leftFor = p.connector === 'google' && (!snapshot || snapshot.page.deleted_at) ? await pagesLeftFor(engine, row.source_id, parsed.frontmatter, row.slug) : [];
+  const leaves = await pageItemLeaves(engine, row.source_id, row.slug, leftFor, 'Managed connector fence carry');
   const left = leaves === 'kept' ? null : leaves;
   const leftTags = left?.tags.filter(tag => !parsed.tags.includes(tag)) ?? [];
   const kept = left ?? (leaves === 'kept' ? null : snapshot);
@@ -1442,7 +1443,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const hold = storedFence ? conceptPreservationHold(kept!.page) : null;
   if (hold) throw connectorFenceRefusal(row.source_id, row.slug, hold);
   const provided = storedFence && hasFence(kept!.page.compiled_truth) ? preserveCanonicalFences(kept!.page, parsed.compiled_truth) : parsed.compiled_truth;
-  const fenced = p.connector === 'google' ? await carryOwnText(engine, row.source_id, row.slug, snapshot?.page, parsed, provided) : provided;
+  const fenced = p.connector === 'google' ? await carryOwnText(engine, row.source_id, row.slug, snapshot?.page, parsed, provided, leftFor) : provided;
   const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, fenced !== provided || (carried.materialized || storedTimeline || fenced !== parsed.compiled_truth || leftTags.length > 0) && kept
     ? serializePageToMarkdown({ ...kept?.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit || !kept ? parsed.type : kept.page.type } as Page, [...parsed.tags, ...leftTags])
     : rendered, p.sourcePath);
