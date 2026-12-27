@@ -33,7 +33,7 @@ import { scrubCapturedPages } from '../persistence/capture-scrub.ts';
 import { contentHash, rowToPage } from '../utils.ts';
 import { rewriteLiveSegmentedFences, rewriteSegmentedGeneration, segmentedBodyContains } from '../page-body/segment-rewrite.ts';
 import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
-import { discoverWithdrawalTargets, factRowReadsWorld, withdrawalDiscoveryFailure } from './withdrawal-discovery.ts';
+import { discoverWithdrawalTargets, factRowsReadingWorld, withdrawalDiscoveryFailure } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN } from '../takes-fence.ts';
@@ -144,7 +144,7 @@ async function loadTarget(engine: BrainEngine, id: number, sourceId: string): Pr
   const [row] = await engine.executeRaw<PurgeTarget>(`SELECT id,source_id,visibility,fact,entity_slug,source_markdown_slug,
       gbrain_fact_fingerprint(fact) AS fact_hash,embedding::text AS embedding,embedding_model
     FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${outcomeMarkerSql('facts')}`, [id, sourceId]);
-  return row ? { ...row, id: Number(row.id), ...(await factRowReadsWorld(engine, id, sourceId) ? { visibility: 'world' as const } : {}) } : null;
+  return row ? { ...row, id: Number(row.id), ...((await factRowsReadingWorld(engine, sourceId, [id])).length ? { visibility: 'world' as const } : {}) } : null;
 }
 
 /** @internal Work the cross-part staging scan does, for its bound test: parts visited and bytes read. Counts, not time. */
@@ -208,8 +208,14 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al
   const unbacked = !allSubjects && !!target.entity_slug && !target.entity_slug.includes('/') && (await engine.executeRaw(
     'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [target.source_id, target.entity_slug])).length === 0;
   const subject = allSubjects || unbacked ? '*' : target.entity_slug ?? '*';
-  const facts = await engine.planFactPurgeIds(target.source_id, target.visibility, target.fact_hash, subject);
-  const factIds = [...new Set([target.id, ...facts.map(f => Number(f.id))])].sort((a, b) => a - b);
+  const idsLabelled = async (label: string) => (await engine.planFactPurgeIds(target.source_id, label, target.fact_hash, subject)).map(f => Number(f.id));
+  const readWorld = await factRowsReadingWorld(engine, target.source_id, await idsLabelled('private'));
+  if (target.visibility === 'private' && readWorld.length) {
+    throw opError('invalid_params', 'Another fact with the same claim has to be purged first, so nothing was purged.',
+      `Fact ${readWorld[0]} states the claim of fact ${target.id}, and its row on its page reads world. Purge fact ${readWorld[0]} first, then fact ${target.id}.`,
+      { fix: dryRunFix({ rawId: String(readWorld[0]), sourceId: target.source_id, allSubjects: false }, 'Prints what that purge would remove, without changing anything.') });
+  }
+  const factIds = [...new Set([target.id, ...await idsLabelled(target.visibility), ...readWorld])].sort((a, b) => a - b);
   const takes = (await engine.executeRaw<{ id: number; page_id: number }>(`SELECT DISTINCT k.id,k.page_id FROM takes k JOIN pages p ON p.id=k.page_id
     WHERE p.source_id=$1 AND (k.id IN (SELECT consolidated_into FROM facts WHERE id=ANY($2::bigint[]) AND consolidated_into IS NOT NULL)
       OR (gbrain_fact_fingerprint(k.claim)=$3 AND ($4='*' OR p.slug=$4))) ORDER BY k.id`,

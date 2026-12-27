@@ -3,7 +3,7 @@ import type { ParsedFact } from '../facts-fence.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { strikeFactsFenceRows, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
-import { ambiguousFenceClaims, discoverWithdrawalTargets, factRowReadsWorld, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
+import { ambiguousFenceClaims, discoverWithdrawalTargets, factRowsReadingWorld, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
@@ -11,7 +11,7 @@ import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '.
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { validateSlug } from '../utils.ts';
-import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { factWithdrawalSubjectSql, onOwnedMemoryPageSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
@@ -71,11 +71,19 @@ function withdrawalAdmitSql(excludePrivate?: boolean): string {
 }
 
 type Label = 'private' | 'world';
-/** The labels a withdrawal of fact `id` covers its claim under: the fact's own, and `world` where its row on the page still reads that (factRowReadsWorld). */
-export async function withdrawnLabels(engine: BrainEngine, id: number, sourceId: string): Promise<Label[]> {
-  const [fact] = await engine.executeRaw<{ visibility: Label }>('SELECT visibility FROM facts WHERE id=$1 AND source_id=$2', [id, sourceId]);
-  if (!fact) return [];
-  return await factRowReadsWorld(engine, id, sourceId) ? [fact.visibility, 'world'] : [fact.visibility];
+/**
+ * The labels a withdrawal of fact `id` covers its claim under, for `subject` (its own when left out): the fact's label, and `world`
+ * where the row of a private fact it ends still reads that (factRowsReadingWorld).
+ */
+export async function withdrawnLabels(engine: BrainEngine, id: number, sourceId: string, subject?: string): Promise<Label[]> {
+  const ended = await engine.executeRaw<{ id: number; visibility: Label }>(`SELECT l.id, l.visibility FROM facts u
+    CROSS JOIN LATERAL (SELECT COALESCE($3::text, ${factWithdrawalSubjectSql('u')}) AS subject) q
+    JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
+      AND (l.id=u.id OR (l.expired_at IS NULL AND ${withdrawalReachedFactSql('q', 'l')}))
+    WHERE u.id=$1 AND u.source_id=$2 ORDER BY l.id`, [id, sourceId, subject ?? null]);
+  if (!ended.length) return [];
+  const label = ended[0].visibility;
+  return label === 'private' && (await factRowsReadingWorld(engine, sourceId, ended.map(row => Number(row.id)))).length ? [label, 'world'] : [label];
 }
 
 /**
@@ -86,15 +94,15 @@ export async function withdrawnLabels(engine: BrainEngine, id: number, sourceId:
  * A fact on a member page is withdrawn for that page alone (its subject is the page's slug, GST-359 D).
  */
 export async function planFactWithdrawal(engine: BrainEngine, id: number, sourceId: string, worldOnly: boolean, excludePrivate?: boolean, memberPage?: string | null, loadedSubject?: string) {
-  const visible = await engine.executeRaw<{ visibility: 'private' | 'world'; fact: string; fact_hash: string; subject: string; expired: boolean }>(
-    `SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,${factWithdrawalSubjectSql('facts')} AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
+  const visible = await engine.executeRaw<{ fact: string; fact_hash: string; subject: string; expired: boolean }>(
+    `SELECT fact,gbrain_fact_fingerprint(fact) AS fact_hash,${factWithdrawalSubjectSql('facts')} AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
       AND NOT ${outcomeMarkerSql('facts')} ${withdrawalAdmitSql(excludePrivate)}`, [id, sourceId, worldOnly, memberPage ?? null]);
   if (!visible.length) return null;
-  const { visibility, fact, fact_hash, expired } = visible[0], subject = loadedSubject ?? visible[0].subject;
+  const { fact, fact_hash, expired } = visible[0], subject = loadedSubject ?? visible[0].subject;
   // Discovery is keyed on the claim and its subject: a subject-scoped
   // withdrawal changes only that entity's pages and its facts' provenance.
   // Only an existing withdrawal covering this subject makes it a no-op.
-  const labels: Label[] = loadedSubject === undefined ? await withdrawnLabels(engine, id, sourceId) : [visibility];
+  const labels: Label[] = await withdrawnLabels(engine, id, sourceId, loadedSubject);
   const covered = new Set((await engine.executeRaw<{ visibility: Label }>(`SELECT DISTINCT visibility FROM fact_withdrawals
     WHERE source_id=$1 AND visibility=ANY($2::text[]) AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4)`,
   [sourceId, labels, fact_hash, subject, fact])).map(row => row.visibility));
