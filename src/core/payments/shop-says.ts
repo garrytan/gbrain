@@ -31,8 +31,8 @@ const LANGUAGES: Record<string, Words> = {
     thanks: "<(thank you|thanks)>(?!.{0,40}<(for|in advance|while)>)|<(thank you|thanks)( (so|very) much)? for (your |the |this |placing |making )*(recent |online |new )?(order(ing)?|purchase|payment|booking|reservation|donation)>|^success(ful)?$",
     pay: '<(payment|card|transaction|debit|charged?|paid|pay|bank)>', order: '<(order|purchase|booking|reservation|donation)>',
     done: '<(confirmed|completed?|received|accepted|approved|placed|processed|paid|succeeded|authori[sz]ed|captured|success(ful|fully)?|gone through|went through|charged)>',
-    happen: '<(process|complet|confirm|receiv|accept|approv|placed?|placing|paid|succe|authori[sz]|captur|creat|submitted|charg|tak(e|en)>|made|make|(go|gone|going|went) through|finali[sz])', not: "<(not|cannot|never|unable|no|nothing)>|n't>",
-    failed: '<(failed|failure|fails|unsuccessful(ly)?|errors?|invalid|expired|insufficient|incomplete|wrong|voided|reversed|cancell?ed)>|<(did|does|do)(n\'t| not) (work|support)|<(is|are|was)(n\'t| not) working|(n\'t|<not) supported',
+    happen: '<(process|complet|confirm|receiv|accept|approv|placed?|placing|paid|succe|authori[sz]|captur|creat|submitted|charg|debit|tak(e|en)>|made|make|(go|gone|going|went) through|finali[sz])', not: "<(not|cannot|never|unable|no|nothing)>|n't>",
+    failed: '<(failed|failure|fails|unsuccessful(ly)?|errors?|invalid|expired|insufficient|incomplete|exceeded|wrong|voided|reversed|cancell?ed)>|<(did|does|do)(n\'t| not) (work|support)|<(is|are|was)(n\'t| not) working|(n\'t|<not) supported',
     refused: "<(declined|refused|rejected|denied)>|<(try|retry) again>|<(use|try|enter|choose|select|with) (another|a different) (\\p{L}+ )?(card|payment|bank)|<error (while |when )?(processing|placing|completing|with) (the |your )?(\\p{L}+ )?(payment|order|purchase|transaction|card)|went wrong|<(insufficient|not enough|lack of) (available )?(funds|money|balance|credit)>|<no money (was|has been) (taken|charged)|(<not|n't) (yet )?received (your |the |any )?(money|funds)|<(failed|unable) to (collect|capture|transfer|withdraw) |<funds .{0,40}(failed|(<not|n't) (yet )?(been |be )?(received|collected|captured|taken|transferred))|<error (has )?occurr?ed|<payment (is )?not possible|<do not honou?r",
     status: 'failed|cancell?ed|voided|reversed|refunded|not (approved|completed|paid|authori[sz]ed|successful|confirmed|processed|received)',
     waiting: "<(pending|processing|await\\p{L}*|wait|waiting|redirect\\p{L}*|unpaid|outstanding|owed?|approve|verify|verifying|verification|incomplete|retry|submitted)>|<(payment|transaction) status:? received|<requires? (action|capture|confirmation|payment|authenti)|being processed|one moment|<moment>|in progress|<(not|don't) (close|refresh|reload|leave|press)|authenticat|<authori[sz](e|ing)>|<confirm (the|this|your)>|<(review|complete|finish|submit|make|finali[sz]e|place) (the |this |your |a |my )?(order|payment|purchase|booking|transaction|transfer)>|(under|in) (review|consideration)|on hold|<(amount|balance|payment|is) due>|<due (on|by|now|today|date|in|upon)>|<(cash|payment|payable|collect) on delivery|<payable (at|upon|when)>|<pay (now|by|within|with|at|in|on|via|upon|later|cash|the|your)>|one (more|last) step|almost (there|done)|<(action|payment|steps?) (is |are )?(still )?(required|needed)|not yet",
@@ -46,7 +46,7 @@ const LANGUAGES: Record<string, Words> = {
     pay: 'zahlung|<zahl(en|e|t)>|bezahl|<karten?>|kreditkarte|transaktion|abbuchung|abgebucht|belast|<bank>|überweis|lastschrift|<betrag>', order: 'bestellung|buchung|<kauf>|einkauf|reservierung',
     done: 'bestätigt|erhalten|eingegangen|erfolgreich|abgeschlossen|aufgegeben|akzeptiert|autorisiert|genehmigt|verbucht|<bezahlt',
     happen: 'verarbeite|durchgeführt|durchführ|abgeschlossen|abschließ|bestätig|erhalten|eingegangen|erfolg|aufgegeben|akzeptier|autorisier|genehmig|verbuch|belaste|abgebucht|abbuch|angenommen|ausgeführt|ausführ|abgewickelt|geklappt|funktioniert|unterstützt|<bezahlt', not: '<(nicht|keine?|keinen|nie|nichts)>|<un(bestätigt|bezahlt)',
-    failed: 'fehlgeschlagen|gescheitert|ungültig|abgelaufen|storniert|widerrufen|abgebrochen|unzureichend|unvollständig|erfolglos|missglückt|<fehler (ist|beim|bei)>|^fehler$',
+    failed: 'fehlgeschlagen|gescheitert|ungültig|abgelaufen|storniert|widerrufen|abgebrochen|unzureichend|unvollständig|erfolglos|missglückt|überschritten|<fehler (ist|beim|bei)>|^fehler$',
     refused: 'abgelehnt|verweigert|zurückgewiesen|<versuch(en|e) (sie )?es (\\p{L}+ )?(erneut|noch|später|wieder)|<(nutzen|nutze|verwenden|verwende|wählen|wähle|versuchen|versuche|mit)>~(andere|anderen|neue|neuen) (karte|zahlung)|<ein fehler|<fehler (ist )?aufgetreten|zahlung (ist )?(leider )?nicht möglich',
     status: 'storniert|gescheitert|abgebrochen|erstattet|nicht (bestätigt|bezahlt|erfolgreich|abgeschlossen|autorisiert|genehmigt|erhalten)',
     waiting: 'ausstehend|steh(t|en) (noch )?aus|<offen(en|e)?>|fällig|<unbezahlt|in bearbeitung|wird (gerade |derzeit |noch )?(verarbeitet|bearbeitet|geprüft)|warten>|<wartet>|<moment>|nicht (schließen|neu laden|verlassen)|<(über)?prüf(en|ung|t)>|<freig(eben|abe)|<bestätig(en|e) |weitergeleitet|zahlungspflichtig|kostenpflichtig|jetzt (kaufen|bezahlen)|<überweis(en|e|ung)>|<bezahlen sie|<zahlen sie|noch ein schritt|fast (geschafft|fertig)',
@@ -60,7 +60,7 @@ const LANGUAGES: Record<string, Words> = {
     pay: 'paiement|<pay(er|é|ée|ez)>|<cartes?>|transaction|<débit|<banque|<bancaire|virement|<prélèvement|<règlement', order: '<(commande|achat|réservation)>',
     done: '<(confirmé|reçu|accepté|réussi|effectué|validé|enregistré|approuvé|autorisé|payé)e?>|<succès>|<abouti>',
     happen: 'confirm|<reç|accept|réussi|effectu|valid|enregistr|approuv|autoris|succès|abouti|<trait|finalis|débit|encaiss|<payée?>|<passé|fonctionn|prise en charge', not: "<(ne|non|pas|aucune?|jamais|rien)>|<n'",
-    failed: '<échou|<échec|<erreur|invalide|expirée?>|incomplet|<annulée?>|insuffisan',
+    failed: '<échou|<échec|<erreur|invalide|expirée?>|incomplet|<annulée?>|insuffisan|<dépassée?>',
     refused: "<(refusé|décliné|rejeté)e?s?>|<réessay|<(utilis|essay|choisi)\\p{L}*~autre (carte|moyen)|<erreur (est|s'est) |s'est produite|impossible de (trait|valid|effectu|débit|finalis)|paiement (est )?impossible",
     status: 'annulée?|échoué|non (confirmé|payé|reçu|accepté|validé|autorisé|abouti)e?',
     waiting: "en attente|en cours|<patient(er|ez)>|<veuillez (patienter|confirmer|valider|régler|payer|effectuer|finaliser)|<ne (fermez|quittez|rafraîch|rechargez)|<vérifi|authentifi|redirig|<(payer|payez|régler|réglez|confirmer|confirmez|valider|validez|finaliser|finalisez)>|passer (la |ma |votre )?commande|<virement|à (payer|régler|effectuer|venir)|<impayé|presque (fini|terminé)|dernière étape|sous réserve|suspen",
@@ -74,7 +74,7 @@ const LANGUAGES: Record<string, Words> = {
     pay: '<pagos?>|<pag(ar|ue|ado|ada|ó)>|<tarjeta|transacci|<cargo|<cobr|<banco>|<bancari|transferencia|<débito', order: '<(pedido|compra|orden|reserva)>',
     done: '<(confirmad|recibid|aprobad|aceptad|realizad|completad|autorizad|procesad|efectuad)[oa]>|<exitos|con éxito|<pagad[oa]>',
     happen: 'confirm|<recib|aprob|<acept|<realiz|complet|éxito|exitos|autoriz|<proces|efectu|<pagad|<cobr|<cargad|tramit|finaliz|funcion|<admit', not: '<(no|nunca|ningún|ninguna|tampoco)>',
-    failed: '<fall(ó|id[oa]|ado)>|<error>|<inválid|<no válid|caducad|vencid[oa]>|<(cancelad|anulad|revertid)[oa]>|insuficiente|<incomplet|<impagad',
+    failed: '<fall(ó|id[oa]|ado)>|<error>|<inválid|<no válid|caducad|vencid[oa]>|<(cancelad|anulad|revertid)[oa]>|insuficiente|<incomplet|<impagad|<(excedid|superad)[oa]>',
     refused: '<(rechazad|denegad|declinad)[oa]>|<(vuelv[ae]|vuelvas?) a intentar|<int[eé]nt(a|e|alo|elo|arlo) (de nuevo|otra vez|nuevamente|más tarde)|<(us|prueb|prob|utili[cz]|intent)\\p{L}*~otra (tarjeta|forma)|<(ha ocurrido|se ha producido|se produjo|hubo|ocurrió) un error|<error al |<imposible (procesar|completar|realizar)',
     status: '(cancelad|anulad|fallid)[oa]|no (confirmad|pagad|recibid|aprobad|autorizad|completad)[oa]',
     waiting: '<pendiente|en proceso|<procesando|<esper(a|e|ando|amos)>|<un momento|en curso|<verific|autentic|<autori(ce|za|zar|zación)>|<confirm(a|e|ar) |<revis(ando|ión)>|<revis(a|e) |<no (cierre|cierres|actualice|recargue)|redirig|<pagar>|<pag(a|ue) |<realizar (el |tu |su )?(pedido|pago)|<finali(zar|za|ce)>|<complet(a|e|ar) (el|la|tu|su)|transferencia|<por (pagar|confirmar)|<debes?>|<falta|último paso|<retenid|<impagad',
@@ -88,7 +88,7 @@ const LANGUAGES: Record<string, Words> = {
     pay: 'pagamento|<pag(ar|o|a|ue|ou)>|<cartão|transação|<cobran|<cobrad|<débito|<banco>|<bancári|transferência|<boleto|<pix>', order: '<(pedido|compra|encomenda|reserva)>',
     done: '<(confirmad|recebid|aprovad|aceit|realizad|concluíd|efetuad|autorizad|processad|finalizad)[oa]>|com sucesso|<pag[oa]>',
     happen: 'confirm|<receb|aprov|<aceit|<realiz|conclu|efetu|efetiv|sucesso|autoriz|<process|<pag[oa]>|finaliz|<cobr|<debit|complet|funcion|<suportad', not: '<(não|nao|nunca|nenhum|nenhuma)>',
-    failed: '<falh(a|ou|ado)>|<erro>|inválid|expirad|<(cancelad|estornad)[oa]>|insuficiente|<incomplet',
+    failed: '<falh(a|ou|ado)>|<erro>|inválid|expirad|<(cancelad|estornad)[oa]>|insuficiente|<incomplet|<excedid[oa]>',
     refused: '<(recusad|negad|rejeitad)[oa]>|<tent(e|ar|a) (novamente|de novo|mais tarde)|<(us|tent|utiliz|escolh)\\p{L}*~outr[oa] (cartão|forma)|<(ocorreu|houve) um erro|<erro (ao|no pagamento)|<impossível (processar|concluir)',
     status: '(cancelad|estornad)[oa]|falhou|não (confirmad|pag|recebid|aprovad|autorizad|concluíd)[oa]',
     waiting: '<pendente|<processando|<processamento|<aguard|<esper(e|ando)>|<um momento|em andamento|em análise|<analis|<verific|autentic|<confirm(e|ar) |<não (feche|atualize|recarregue)|redirecion|<(pagar|pague)>|<(finaliz|conclu)(e|a|ar|ir)>|transferência|<boleto|<pix>|<falta|em aberto|última etapa|<retid',
@@ -102,7 +102,7 @@ const LANGUAGES: Record<string, Words> = {
     pay: 'pagament|<pag(are|ato|ata)>|<carta>|transazion|addebit|<banca>|<bancari|<bonifico', order: '<(ordine|acquisto|prenotazione)>',
     done: '<(confermat|ricevut|accettat|approvat|completat|effettuat|riuscit|autorizzat|pagat|elaborat)[oa]>|con successo|<a buon fine',
     happen: 'conferm|<ricev|accett|approv|complet|effettu|riuscit|successo|autorizz|<pagat|buon fine|<elabor|<process|addebit|<conclus|funzion|supportat', not: "<(non|nessun|nessuna|mai)>",
-    failed: '<fallit|<errore|scadut|<(annullat|stornat)[oa]>|insufficient[ei]|<incomplet|<non valid',
+    failed: '<fallit|<errore|scadut|<(annullat|stornat)[oa]>|insufficient[ei]|<incomplet|<non valid|<superat[oa]>',
     refused: "rifiutat|<negat[oa]>|<respint|<riprov|<(us|prov|utilizz|scegl)\\p{L}*~altr[oa] (carta|metodo)|<(si è verificato|c'è stato) un errore|<errore (durante|nel pagamento)|<impossibile (elaborare|completare|processare|autorizzare|effettuare)|pagamento (è )?(impossibile|non possibile)",
     status: '(annullat|stornat|fallit)[oa]|non (confermat|pagat|ricevut|approvat|autorizzat|completat)[oa]',
     waiting: "in attesa|in sospeso|in corso|<elaborazione|<attend|<aspett|<un momento|<verific|autentic|<autorizza(re|zione)?>|<conferm(a|are|i) (il |la |l'|tuo |ordine|pagamento)|<non (chiudere|aggiornare|ricaricare)|reindirizz|<paga(re)? |<bonifico|<da (effettuare|pagare|confermare|completare|saldare)|in (esame|revisione)|<manca|ultimo passo|<(effettua|completa|concludi) ",
@@ -116,7 +116,7 @@ const LANGUAGES: Record<string, Words> = {
     pay: 'betaling|betaal|betalen|<kaart>|bankpas|betaalpas|creditcard|transactie|afschrijving|afgeschreven|<bank>|overboeking|<ideal>', order: 'bestelling|aankoop|<order>|boeking|reservering',
     done: '<(bevestigd|ontvangen|geslaagd|gelukt|voltooid|geplaatst|geaccepteerd|goedgekeurd|succesvol|betaald|verwerkt|afgerond)>',
     happen: 'bevestig|ontvang|slaagd|gelukt|<lukt|voltooi|geplaatst|geaccepteerd|goedgekeurd|succes|<betaald|verwerk|afgerond|afrond|afgeschreven|uitgevoerd|gewerkt|<werkt|ondersteund', not: '<(niet|geen|nooit|niets)>|<on(betaald|bevestigd)',
-    failed: 'mislukt|<fout>|ongeldig|verlopen|geannuleerd|teruggedraaid|onvoldoende|onvolledig',
+    failed: 'mislukt|<fout>|ongeldig|verlopen|geannuleerd|teruggedraaid|onvoldoende|onvolledig|overschreden',
     refused: 'geweigerd|afgewezen|afgekeurd|<probeer (het )?(later |dan )?(opnieuw|nogmaals|nog)|opnieuw (te )?prober|<(gebruik|kies|probeer|met)>~(andere|nieuwe) (kaart|betaal)|<fout opgetreden|<er is iets mis|<er ging iets (mis|fout)|betaling (is )?niet mogelijk',
     status: 'geannuleerd|mislukt|niet (bevestigd|betaald|ontvangen|goedgekeurd|voltooid|gelukt)',
     waiting: 'in behandeling|in afwachting|<wordt (nu |nog )?(verwerkt|gecontroleerd|behandeld)|even geduld|een moment|<wacht(en|t)?>|<controle|<verifi|<bevestig (de|je|uw)|niet (sluiten|vernieuwen)|<sluit (dit|deze)|doorgestuurd|nu betalen|bestelling plaatsen|overboeking|openstaand|<staat (nog )?open|<onderzoek|<te (betalen|voldoen)|<betaal |laatste stap|bijna klaar|<(voltooi|rond) (de|je|uw)|<onbetaald',
@@ -247,8 +247,8 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
   if (/^(bestellung|kauf|buchung) widerrufen$/.test(sentence)) return 'waiting'; // a link to withdraw, or an order that was withdrawn
   const certain = sentence.replace(is.maybe, ''), happened = is.needless.test(certain) || SOMETHING_ELSE.test(certain) ? '' : certain;
   if (is.direct.test(certain) || is.wrong.test(happened)) return 'refused';
-  const money = MONEY.test(certain);
-  if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && !money && (SOMETHING_ELSE.test(certain) || !is.order.test(certain))) return 'broken';
+  const money = MONEY.test(certain) || /\bfunds\b/.test(certain);
+  if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && !money && (SOMETHING_ELSE.test(certain) || !is.order.test(certain) && !DECLINED.test(certain))) return 'broken';
   if (is.refused.test(certain) || is.alone.test(sentence) || (is.noun.test(happened) || MONEY.test(happened)) && is.undone.test(happened) || is.pay.test(happened) && is.failed.test(happened)) return 'refused';
   if (SPAM.test(sentence) && BILL.test(sentence)) return 'waiting'; // "Invoice unpaid, look in your spam folder"
   // Chinese, Japanese and Korean don't put spaces between all words, so there three letters count as one.
