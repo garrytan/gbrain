@@ -58,7 +58,7 @@ describe('engine parity: stats with vectors', () => {
         { chunk_index: 1, chunk_text: 'Other one.', chunk_source: 'compiled_truth' },
       ], { sourceId: 'vec-b' });
       const before = {
-        stats: comparableStats(await engine.getStats(), backend),
+        stats: comparableStats(await engine.getStats()),
         health: pick(await engine.getHealth(), HEALTH_KEYS),
       };
       await engine.softDeletePage('notes/vec-gone');
@@ -87,10 +87,10 @@ describe('engine parity: stats with vectors', () => {
       expect(healthOther.missing_embeddings).toBe(1);
       return {
         before, health, healthDefault, healthOther,
-        stats: comparableStats(stats, backend),
-        def: comparableStats(def, backend),
-        other: comparableStats(other, backend),
-        none: comparableStats(none, backend),
+        stats: comparableStats(stats),
+        def: comparableStats(def),
+        other: comparableStats(other),
+        none: comparableStats(none),
       };
     },
   );

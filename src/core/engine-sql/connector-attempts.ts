@@ -1,8 +1,7 @@
 /**
- * The connector sync attempt stamp (src/core/persistence/connector-state.ts `recordConnectorSyncAttempt`): the
- * source's incarnation read and the upsert that stamps `first_attempt_at` on its managed connector state row once.
- * The statements are the caller's, byte for byte, and both SQL engines run them through their own `executeRaw`. The
- * Rust store applies the same write in one store transaction (rust/crates/gbrain-store/src/persistence/connector_attempts.rs).
+ * The connector sync attempt stamp (src/core/persistence/connector-state.ts `recordConnectorSyncAttempt`): the source's
+ * incarnation read and the upsert that stamps `first_attempt_at` on its managed connector state row once. The statements are
+ * the caller's, byte for byte, and both SQL engines run them through their own `executeRaw`.
  */
 import type { BrainEngine } from '../engine.ts';
 import { digest } from '../persistence/digest.ts';

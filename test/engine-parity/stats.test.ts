@@ -64,12 +64,12 @@ describe('engine parity: stats without vectors', () => {
       expect(none.page_count).toBe(0);
       expect(whole.embedded_count).toBe(0);
       return {
-        whole: comparableStats(whole, backend),
-        def: comparableStats(def, backend),
-        other: comparableStats(other, backend),
-        both: comparableStats(both, backend),
-        none: comparableStats(none, backend),
-        missing: comparableStats(missing, backend),
+        whole: comparableStats(whole),
+        def: comparableStats(def),
+        other: comparableStats(other),
+        both: comparableStats(both),
+        none: comparableStats(none),
+        missing: comparableStats(missing),
       };
     },
   );

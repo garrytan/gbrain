@@ -979,10 +979,9 @@ export interface LinkedFactCopiesSpec { id: number; sourceId: string; worldOnly:
 /** One copy `readLinkedFactCopies` answers. */
 export interface LinkedFactCopy { id: number; entity_slug: string }
 /**
- * `readFactWithdrawalClaim`: the fact a withdrawal admits, never an extraction outcome marker. `worldOnly` keeps world
- * facts and a private fact on `memberPage` (a member's own page, checked by the caller); `remoteFloor` adds the remote
- * provenance floor. `lock` reads the row FOR UPDATE inside the caller's transaction (the withdrawal itself); the Rust
- * store serializes its writes, so it takes no row lock there.
+ * `readFactWithdrawalClaim`: the fact a withdrawal admits, never an extraction outcome marker. `worldOnly` keeps
+ * world facts and a private fact on `memberPage` (a member's own page, checked by the caller); `remoteFloor` adds the
+ * remote provenance floor. `lock` reads the row FOR UPDATE inside the caller's transaction (the withdrawal itself).
  */
 export interface FactWithdrawalClaimSpec { id: number; sourceId: string; worldOnly: boolean; memberPage: string | null; remoteFloor: boolean; lock?: boolean }
 /** The claim `readFactWithdrawalClaim` answers: its visibility, text, fingerprint, withdrawal subject and whether it expired. */
@@ -1025,7 +1024,7 @@ export interface InitSchemaOptions {
 
 export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsRepairMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, DecideStoreMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
-  readonly kind: 'postgres' | 'pglite' | 'rust';
+  readonly kind: 'postgres' | 'pglite';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
 
   // Lifecycle
@@ -1437,8 +1436,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** Trust tier, write origin, activation flag and pending-supersede ref of fact, take or timeline rows by id; an id with no row reads none. */
   readRowTrustRows(lookup: RowTrustLookup): Promise<RowTrustRow[]>;
   /**
-   * Page-write reads and upkeep that belong to no other domain (SQL and contracts in engine-sql/write-misc.ts). A Rust
-   * brain keeps no shared skillpacks, chronicle state, access members or memory proposals, so it answers those empty.
+   * Page-write reads and upkeep that belong to no other domain (SQL and contracts in engine-sql/write-misc.ts).
    */
   readSourceState(sourceId: string, opts?: SourceStateOptions): Promise<SourceStateRow | null>;
   readAdmissionSource(sourceId: string): Promise<AdmissionSourceRow | null>;
@@ -3656,7 +3654,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** The open loops whose counterparty page is (sourceId, slug), newest activity first, at most `limit` (entity-card.ts). */
   readEntityOpenLoops(slug: string, sourceId: string, limit: number): Promise<OpenLoopsSql.EntityOpenLoopRow[]>;
   // ============================================================
-  // Decide proposals (group C; engine-sql/decide-proposals.ts, rust/docs/store/decide-proposals.md)
+  // Decide proposals (group C; engine-sql/decide-proposals.ts)
   // ============================================================
   /** Insert a supersede proposal. Returns its id, or null when its sweep slot or claim-sweep fact pair already carries one. */
   insertDecideProposal(p: DecideProposalsSql.NewProposal): Promise<number | null>;

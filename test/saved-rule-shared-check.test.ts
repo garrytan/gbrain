@@ -1,7 +1,6 @@
 /** The shared check for changes to saved rules (src/core/policy/saved-rules.ts), on PGLite and Postgres. */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -21,10 +20,6 @@ import { setEnforcement } from '../src/core/policy/enforcement.ts';
 import { policyHookOnServe, previewPreTool } from '../src/core/policy/hook-serve.ts';
 import { applyPolicyChange } from '../src/core/policy/store.ts';
 import { retireRule } from '../src/core/rules/correct.ts';
-import { connectOwner, installOwnerClient } from '../src/core/rust-engine/owner-ipc/client.ts';
-import { OWNER_IPC_VERSION } from '../src/core/rust-engine/owner-ipc/protocol.ts';
-import { serveOwnerEngine } from '../src/core/rust-engine/owner-ipc/server.ts';
-import { setConfig, unsetConfig } from '../src/core/rust-engine/store-members/config.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -361,43 +356,3 @@ describe('the command line', () => {
     expect(write.err).toContain('could not be copied while enforcement is on');
   }, 120_000);
 });
-
-test('the native store refuses the reserved records too', async () => {
-  const written: string[] = [];
-  const brain = { setConfig: async (key: string) => { written.push(key); }, unsetConfig: async (key: string) => { written.push(key); return 1; } } as unknown as Parameters<typeof setConfig>[0];
-  await expect(setConfig(brain, 'policy.saved_rule.default:1', '{}')).rejects.toThrow(/reserved/);
-  await expect(unsetConfig(brain, 'policy.saved_rule.default:1')).rejects.toThrow(/reserved/);
-  expect(written).toEqual([]);
-  await withReservedConfigWrite(() => setConfig(brain, 'policy.saved_rule.default:1', '{}'), ['policy.saved_rule.']);
-  expect(written).toEqual(['policy.saved_rule.default:1']);
-});
-
-test('a confirmed write reaches the owner process of a native brain, and an unconfirmed one does not', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gbrain-saved-rule-owner-'));
-  const written: string[] = [];
-  const brain = { setConfig: async (key: string) => { written.push(`set ${key}`); }, unsetConfig: async (key: string) => { written.push(`unset ${key}`); return 1; } } as unknown as Parameters<typeof setConfig>[0];
-  const owner = { kind: 'pglite', capabilities: new Set<string>(), setConfig: (key: string, value: string) => setConfig(brain, key, value), unsetConfig: (key: string) => unsetConfig(brain, key) } as unknown as BrainEngine;
-  const server = (await serveOwnerEngine(owner, join(dir, 'owner.sock'), {}))!;
-  const connection = await connectOwner(server.socketPath);
-  const client = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
-  const leave = installOwnerClient(client, connection);
-  try {
-    await withReservedConfigWrite(() => client.setConfig('policy.enforcement', '{}'));
-    await withReservedConfigWrite(() => client.unsetConfig('policy.saved_rule.default:1'), ['policy.saved_rule.']);
-    await client.setConfig('brain.audience', 'personal');
-    const allowed = ['set policy.enforcement', 'unset policy.saved_rule.default:1', 'set brain.audience'];
-    expect(written).toEqual(allowed);
-    await expect(client.setConfig('policy.enforcement', '{}')).rejects.toMatchObject({ code: 'policy_approval_reserved' });
-    await expect(withReservedConfigWrite(() => client.setConfig('policy.enforcement', '{}'), ['policy.saved_rule.'])).rejects.toMatchObject({ code: 'policy_approval_reserved' });
-    const raw = net.connect(server.socketPath);
-    const answer = new Promise<string>(resolve => { let got = ''; raw.on('data', part => { got += part.toString('utf8'); if (got.split('\n').length > 2) resolve(got); }); });
-    raw.write(`${JSON.stringify({ t: 'hello', version: OWNER_IPC_VERSION })}\n${JSON.stringify({ t: 'call', id: 1, member: 'setConfig', args: ['policy.enforcement', '{}'] })}\n`);
-    expect(await answer).toContain('policy_approval_reserved');
-    raw.destroy();
-    expect(written).toEqual(allowed);
-  } finally {
-    leave();
-    await server.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-}, 30_000);

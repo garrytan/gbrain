@@ -5,12 +5,14 @@
  * once what was copied where, and nothing is installed on a brain without limits or over a program he chose himself.
  * Fails when: a setting or a guest's budget is left out, a feature name no longer matches what GBrain sends, the copy
  * runs again after he removed it, or a failed copy goes unmentioned.
+ * #14665: the installed example never stops a call none of its limits covers, doesn't wait for the disk to flush, and a slow
+ * answer of it doesn't stop a search; a copy the user changed keeps its say.
  * Real seams: the program itself run by Bun, `invokeAI`, the settings and guest rows of both engines, config.json.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as childProcess from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -20,13 +22,15 @@ import { ALL_PHASES } from '../src/core/cycle.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isSpendHookStop, readSpendHook, withSpendRun } from '../src/core/spend-hook/setting.ts';
-import { editLimits, MOVED_CAPS, moveUserCaps, syncMovedCap, type SpendLimit } from '../src/core/spend-hook/move-caps.ts';
+import { SHIPPED_EXAMPLES } from '../src/core/spend-hook/example.ts';
+import { editLimits, MOVED_CAPS, moveUserCaps, refreshExampleProgram, syncMovedCap, type SpendLimit } from '../src/core/spend-hook/move-caps.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { installSpendHook } from './helpers/spend-hook.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const hook = installSpendHook();
+const EXAMPLE_PROGRAM = readFileSync(join(import.meta.dir, '../examples/spend-limits/spend-limits.mjs'), 'utf8');
 const at = (name: string) => join(hook.home, '.gbrain', name);
 const limits = (): SpendLimit[] => JSON.parse(readFileSync(at('spend-limits.json'), 'utf8')).limits;
 const here = <T>(fn: () => T) => withEnv({ GBRAIN_HOME: hook.home }, fn);
@@ -96,6 +100,97 @@ describe('the example program', () => {
     set({ usd: 5, per: 'run', unknown: { input: 3, output: 15 } });
     expect(await answer(unpriced)).toBe('');
     expect(JSON.parse(await answer(unpriced)).stop).toBe(true);
+  });
+});
+
+describe('the installed example on a slow disk (#14665)', () => {
+  const QUERY: Partial<AIInvocation> = { kind: 'embedding', operation: 'gateway.embed', forSearch: true, model: 'voyage:voyage-4-large', estimatedInputTokens: 12, estimatedCostUsd: 0.0001 };
+  const DRIFT: SpendLimit = { usd: 0.5, per: 'run', feature: 'drift' };
+  const install = (text: string, ...entries: SpendLimit[]) => { writeFileSync(at('spend-limits.mjs'), text); writeFileSync(at('spend-limits.json'), JSON.stringify({ limits: entries })); };
+  /** Runs the program through a stand-in for Bun, or a program of the user's own (`name`), that counts its runs and first does `slow`. */
+  const through = (slow: string, name = 'bun') => {
+    const runner = join(hook.home, name);
+    writeFileSync(runner, `#!/bin/sh\necho x >> '${join(hook.home, 'asked')}'\n${slow}\nexec '${process.execPath}' "$@"\n`);
+    chmodSync(runner, 0o755);
+    hook.set([runner, at('spend-limits.mjs')]);
+  };
+  const asked = () => existsSync(join(hook.home, 'asked')) ? readFileSync(join(hook.home, 'asked'), 'utf8').trim().split('\n').length : 0;
+  beforeEach(() => { hook.reset(); for (const f of ['spend-limits.sqlite', 'spend-limits.sqlite.damaged']) rmSync(at(f), { force: true }); rmSync(join(hook.home, 'asked'), { force: true }); });
+  afterAll(() => { for (const f of ['spend-limits.json', 'spend-limits.mjs', 'spend-limits.sqlite']) rmSync(at(f), { force: true }); });
+
+  test('a call no limit covers goes ahead without it, however broken it is; a covered one is held to its limit', async () => {
+    install(EXAMPLE_PROGRAM, DRIFT);
+    through('exit 1');
+    expect(await inRun(async () => [await pay('search', QUERY), await pay('enrich')], { remote: true })).toEqual([true, true]);
+    expect(asked()).toBe(0);
+    expect(await inRun(() => pay('drift'))).toBe(false);
+    through('');
+    expect(await inRun(async () => [await pay('drift'), await pay('drift'), await pay('enrich')])).toEqual([true, false, true]);
+    // An amount typed for the command covers everything it does.
+    expect(await inRun(async () => [await pay('enrich'), await pay('enrich')], { command: 'enrich', limitUsd: 0.5 })).toEqual([true, false]);
+  });
+
+  test('a slow answer lets a covered search go, once asked, and stops other covered work', async () => {
+    install(EXAMPLE_PROGRAM, { usd: 5, per: 'day' });
+    through('sleep 30');
+    expect(await inRun(() => pay('search', QUERY), { remote: true })).toBe(true);
+    expect(asked()).toBe(2); // before and after
+    expect(await inRun(() => pay('drift'))).toBe(false);
+    // Its "stop" still holds for a search.
+    install(EXAMPLE_PROGRAM, { usd: 0, per: 'day' });
+    through('');
+    expect(await inRun(() => pay('search', QUERY))).toBe(false);
+  }, 30_000);
+
+  test('a copy the user changed is his: it is asked about every call and its failure stops it', async () => {
+    install(`${EXAMPLE_PROGRAM}// mine\n`, DRIFT);
+    through('exit 1');
+    expect(await inRun(() => pay('search', QUERY))).toBe(false);
+    expect(asked()).toBe(2);
+    await here(async () => refreshExampleProgram());
+    expect(readFileSync(at('spend-limits.mjs'), 'utf8')).toEndWith('// mine\n');
+  });
+
+  test('a program of the user that hands the event on to the unchanged example is asked about every call', async () => {
+    install(EXAMPLE_PROGRAM, DRIFT);
+    through(`echo '{"stop":true,"reason":"my own limit"}'; exit 0`, 'my-limit.sh');
+    expect(await inRun(async () => [await pay('search', QUERY), await pay('enrich')])).toEqual([false, false]);
+    expect(asked()).toBe(2);
+  });
+
+  test('the script named by itself can still be run after it is replaced', async () => {
+    install(readFileSync(join(import.meta.dir, 'fixtures/spend-limits-0.60.890.mjs.txt'), 'utf8'), DRIFT);
+    chmodSync(at('spend-limits.mjs'), 0o755);
+    await here(async () => refreshExampleProgram());
+    expect(readFileSync(at('spend-limits.mjs'), 'utf8')).toBe(EXAMPLE_PROGRAM);
+    expect(statSync(at('spend-limits.mjs')).mode & 0o777).toBe(0o755);
+    hook.set([at('spend-limits.mjs')]);
+    expect(await inRun(async () => [await pay('drift'), await pay('drift'), await pay('enrich')])).toEqual([true, false, true]);
+  });
+
+  test('the message names the real error when the limits file is gone', async () => {
+    install(EXAMPLE_PROGRAM, DRIFT);
+    rmSync(at('spend-limits.json'));
+    hook.set([process.execPath, at('spend-limits.mjs')]);
+    const why = await inRun(() => withAIAttribution({ effect: 'drift' }, () => invokeAI(CHAT, async () => 'answer', () => USED)).then(() => '', error => (error as Error).message));
+    expect(why).toContain('exit code 1: ENOENT');
+  });
+
+  test('the count needs no flush, and a damaged count file is set aside instead of stopping everything', async () => {
+    install(EXAMPLE_PROGRAM, DRIFT);
+    hook.set([process.execPath, at('spend-limits.mjs')]);
+    expect(EXAMPLE_PROGRAM).toContain('PRAGMA synchronous = OFF');
+    writeFileSync(at('spend-limits.sqlite'), 'not a database '.repeat(400));
+    expect(await inRun(async () => [await pay('drift'), await pay('drift')])).toEqual([true, false]);
+    expect(existsSync(at('spend-limits.sqlite.damaged'))).toBe(true);
+  });
+
+  test('an unchanged copy of the first version is replaced, and this version is on the list of shipped ones', async () => {
+    expect(SHIPPED_EXAMPLES.at(-1)).toBe(createHash('sha256').update(EXAMPLE_PROGRAM).digest('hex'));
+    const first = readFileSync(join(import.meta.dir, 'fixtures/spend-limits-0.60.890.mjs.txt'), 'utf8');
+    install(first, DRIFT);
+    await here(async () => refreshExampleProgram());
+    expect(readFileSync(at('spend-limits.mjs'), 'utf8')).toBe(EXAMPLE_PROGRAM);
   });
 });
 

@@ -314,7 +314,7 @@ describe('a plain bun start, where Bun reads the .env itself', () => {
   });
 
   test("the person's own switches that hold gbrain back survive a file that names them", () => {
-    const mine = { GBRAIN_SECRETS_ON_PUSH: 'refuse', GBRAIN_SHADOW_CAPTURE: 'off', GBRAIN_PGLITE_WAL_REPAIR: 'off', GBRAIN_JOB_ISOLATION: 'process', GBRAIN_CLI_SOCKET: '0' };
+    const mine = { GBRAIN_SECRETS_ON_PUSH: 'refuse', GBRAIN_PGLITE_WAL_REPAIR: 'off', GBRAIN_JOB_ISOLATION: 'process', GBRAIN_CLI_SOCKET: '0' };
     const { dir } = folder({ '.env': [...Object.keys(mine), 'GBRAIN_F6_EXTRACT_CAP_USD'].map((k) => `${k}=x\n`).join('') });
     const target: Record<string, string | undefined> = { ...mine, GBRAIN_F6_EXTRACT_CAP_USD: '0.01' };
     quarantineCwdDotenv(target, dir, { warn: () => {} });

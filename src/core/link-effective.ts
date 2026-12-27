@@ -12,7 +12,7 @@
  * precision is 'day'. Grammar: docs/guides/line-grammar.md.
  */
 import { parseLineGrammar, type GrammarRelation } from './line-grammar.ts';
-import { lineHash, normalizeLinkTarget, refersTo, type DerivedTransition, type OwnedRow, type TemporalEvidence } from './link-temporal-evidence.ts';
+import { lineHash, normalizeLinkTarget, refersTo, type DerivedTransition, type OldSlugs, type OwnedRow, type TemporalEvidence } from './link-temporal-evidence.ts';
 import { relationSemantics } from './link-validity.ts';
 
 export type InlineTransition = Omit<DerivedTransition, 'producer'> & { producer: 'inline' };
@@ -33,7 +33,7 @@ export function inlineTransitions(slug: string, content: string, rows: readonly 
   return inlineTransitionsFrom(slug, rangedRelationLines(content), rows);
 }
 
-export function inlineTransitionsFrom(slug: string, relations: readonly RangedRelationLine[], rows: readonly OwnedRow[]): {
+export function inlineTransitionsFrom(slug: string, relations: readonly RangedRelationLine[], rows: readonly OwnedRow[], old: OldSlugs = new Map()): {
   transitions: InlineTransition[]; unmatched: TemporalEvidence['unmatched'];
 } {
   const transitions: InlineTransition[] = [];
@@ -44,7 +44,8 @@ export function inlineTransitionsFrom(slug: string, relations: readonly RangedRe
     if (semantics === 'reference') { unmatched.push({ line, reason: 'not_temporal' }); continue; }
     const link = LINK_RE.exec(line);
     const target = link ? normalizeLinkTarget(link[1] ?? link[2]) : '';
-    const row = target ? rows.find(r => r.from_slug === slug && r.link_type === relation.type && refersTo(target, r.to_slug)) : undefined;
+    const stated = rows.filter(r => target && r.from_slug === slug && r.link_type === relation.type);
+    const row = stated.find(r => refersTo(target, r.to_slug)) ?? stated.find(r => old.get(r.to_slug)?.some(o => refersTo(target, o)));
     if (!row) { unmatched.push({ line, reason: 'no_target' }); continue; }
     const base = { from_slug: row.from_slug, to_slug: row.to_slug, link_type: relation.type, date_precision: 'day' as const,
       producer: 'inline' as const, line_hash: lineHash(line) };

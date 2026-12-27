@@ -178,6 +178,14 @@ fn only_one_can_have_the_indexes_open() {
     let other = std::fs::File::open(temp.0.join("lock")).unwrap();
     other.lock().unwrap();
     assert_eq!(Indexes::open(&temp.0, of(1), &columns).err().unwrap().kind(), ErrorKind::ResourceBusy);
+    // A program that was just started lets go a moment later.
+    std::thread::scope(|all| {
+        all.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(other);
+        });
+        Indexes::open(&temp.0, of(1), &columns).unwrap();
+    });
 }
 
 /// Someone deletes or moves the index to have it built anew, while the old process still runs.

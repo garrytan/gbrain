@@ -15,7 +15,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
-import { readMirrorForRestore } from '../src/core/backup/rust-snapshot.ts';
 import { appendPurgeCommitted, appendPurgeIntent, appendPurgeTakenBack, purgeLinesFromDatabase, purgeMirrorPath, readPurgeRecord, replayPurges } from '../src/core/belief/purge-mirror.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -156,7 +155,7 @@ test('pglite: a record that lost a purge stays incomplete beside an older copy o
   expect(out).toEqual({ record: 'incomplete', gap: true, closed: true });
 }, 300_000);
 
-test('a taken-back purge: the marker still counts it, a Rust restore no longer refuses over it', async () => {
+test('a taken-back purge: the marker still counts it and it is no longer in the record', async () => {
   const home = mkdtempSync(join(root, 'record-')), path = purgeMirrorPath(home);
   await withEnv({ GBRAIN_HOME: dirname(home) }, async () => {
     const intent = (request: string) => appendPurgeIntent({ request, request_id: request, source_id: 'default', source_incarnation: randomUUID(), scope: 'page', purge_epoch: 1, slug: PLAN, content_hashes: [request], facts: [], takes: [], lifetimes: [] }, home);
@@ -168,7 +167,5 @@ test('a taken-back purge: the marker still counts it, a Rust restore no longer r
     appendPurgeCommitted(stands, home);
     const record = readPurgeRecord(path);
     expect({ lines: record.lines.map(l => l.request), taken_back: record.taken_back, lost: record.lost, gap: record.gap, damaged: record.damaged }).toEqual({ lines: [stands, stands], taken_back: [back], lost: [], gap: undefined, damaged: [] });
-    const mirror = readMirrorForRestore(path);
-    expect(mirror.state === 'ok' && mirror.lines.map(l => l.request)).toEqual([stands, stands]);
   });
 });

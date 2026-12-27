@@ -65,8 +65,6 @@ src/core/post-upgrade-notice.ts	text_rewrite	1	own state: gbrain writes this fil
 src/core/postgres-engine.ts	page_erase	2	engine: the storage method itself
 src/core/repair/url-clone-fences.ts	text_rewrite	1	to move: step 6 (notes changed by the nightly cycle and repairs)
 src/core/repo-visibility.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
-src/core/rust-engine/store-members/page-ops.ts	page_erase	1	engine: the storage method itself
-src/core/rust-engine/store-members/pages.ts	page_erase	1	engine: the storage method itself
 src/core/setup/brain-first.ts	text_rewrite	4	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/core/setup/cursor-skill-pins.ts	text_rewrite	3	to move: step 4 (another tool's settings, skills, hooks or instruction file)
 src/core/setup/hermes-skill-pins.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
@@ -96,4 +94,4 @@ src/core/trust/page-handlers.ts	text_rewrite	1	to move: step 5 (facts, takes and
 src/core/usage-ledger/spool.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
 src/core/write-through.ts	text_rewrite	2	engine: the entry point for notes on a classic brain; step 5 compares its bytes
 src/relay-session/worker-uds.ts	text_rewrite	1	own state: a key gbrain makes for itself
-src/core/spend-hook/move-caps.ts	text_rewrite	2	to move: step 4 (a settings file the user edits); every replaced version of spend-limits.json is kept as .before-gbrain-N, and the example program is written only where there is none
+src/core/spend-hook/move-caps.ts	text_rewrite	3	to move: step 4 (a settings file the user edits); every replaced version of spend-limits.json is kept as .before-gbrain-N, and the example program is written where there is none or over an unchanged copy of an earlier shipped version (known by its SHA-256)

@@ -203,15 +203,17 @@ describe('removals the promise does not cover', () => {
     expect(r.out).toContain('it is on stable, so exception: revert does not cover it');
   });
 
-  test('exception: owner-approved is accepted on the one approved id and refused on any other', () => {
+  test('exception: owner-approved is accepted on the two approved ids and refused on any other', () => {
     const text = row('kind: breaking\nexception: owner-approved');
-    const approved = run(repo({}, { 'behavior-changes.d/rust_engine_retired_gbra1976.md': text }));
-    expect(approved.out).not.toContain('FAIL');
-    expect(approved.code).toBe(0);
+    for (const id of ['rust_engine_retired_gbra1976', 'rust_engine_code_removed_gbra1976']) {
+      const approved = run(repo({}, { [`behavior-changes.d/${id}.md`]: text }));
+      expect(approved.out).not.toContain('FAIL');
+      expect(approved.code).toBe(0);
+    }
     for (const id of ['drop_search_1234', 'rust_engine_retired_gbra1977']) {
       const other = run(repo({}, { [`behavior-changes.d/${id}.md`]: text }));
       expect(other.code).toBe(1);
-      expect(other.out).toContain(`behavior-changes.d/${id}.md: exception: owner-approved covers only rust_engine_retired_gbra1976`);
+      expect(other.out).toContain(`behavior-changes.d/${id}.md: exception: owner-approved covers only rust_engine_retired_gbra1976, rust_engine_code_removed_gbra1976;`);
     }
   });
 

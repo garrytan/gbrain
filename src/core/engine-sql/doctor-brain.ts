@@ -6,11 +6,7 @@
  * `orphanPredicate(2)` of `connector-checkpoint-migration.ts` is inlined, and test/doctor-brain-sql.test.ts pins the
  * inlined text against it.
  *
- * The Rust engine answers each member in one of two ways (rust/docs/store/cli-reads-doctor-brain.md):
  *  - served from its store: the members that read pages, tags, facts and sources;
- *  - empty, no writer: git-hold, managed-sync and connector checkpoints are written only through `executeRaw`, which a
- *    Rust brain refuses, so no such row exists there. The Rust member answers the empty value (`0`, `[]`) in
- *    TypeScript without a store call, which is what the same read finds on a brain nothing has written to.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 

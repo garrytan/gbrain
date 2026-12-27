@@ -82,8 +82,8 @@ function labelledFor(reader: LedgerReader, frontmatter: unknown): boolean {
  * Which of `pages` (action pages of the ledger's source) the reader reads. A member reads what the page layer shows it
  * (folder page_readers rules and private grants on the source included, GBRA-108 ruling a) and the actions labelled
  * readable_by it that the member-access part (readers and folder rules) admits. Run inside the caller's access record.
- * An engine that cannot run that read (engine_capability_missing, the Rust engine) falls back to the narrower rule: the
- * actions whose readable_by names the member, never more.
+ * An engine that cannot run that read falls back to the narrower rule: the actions whose readable_by names the member,
+ * never more.
  */
 async function readableSlugs(engine: BrainEngine, reader: LedgerReader, pages: readonly { slug: string; frontmatter: unknown }[]): Promise<Set<string>> {
   if (reader.kind === 'brain') return new Set(pages.map(p => p.slug));
@@ -140,12 +140,11 @@ async function readStored(engine: BrainEngine, slug: string): Promise<{ record: 
 export interface ScanResult { rows: StoredAction[]; partial: boolean; scanned: number }
 
 /**
- * The caller's readable actions with action.at in [since, until), plus, with `liveHoldsAt`, every hold still live then.
- * Only readable rows count toward `max`, so other people's actions never make a caller's read partial. An action id
- * starts with its creation time and action.at is never earlier (a settled hold moves it to the settlement, within
- * HOLD_TTL_MS), so the walk starts at since - HOLD_TTL_MS and stops at until, by slug. LEDGER_RAW_SCAN_MAX bounds
- * the pages it looks at. It reads bodies too (an action page's body is its summary, at most 200 characters), because
- * the Rust engine serves listPages without omitBodies and the ledger must read the same on every engine.
+ * The caller's readable actions with action.at in [since, until), plus, with `liveHoldsAt`, every hold still live
+ * then. Only readable rows count toward `max`, so other people's actions never make a caller's read partial. An action
+ * id starts with its creation time and action.at is never earlier (a settled hold moves it to the settlement, within
+ * HOLD_TTL_MS), so the walk starts at since - HOLD_TTL_MS and stops at until, by slug. LEDGER_RAW_SCAN_MAX bounds the
+ * pages it looks at.
  */
 export async function scanActions(engine: BrainEngine, reader: LedgerReader, since: Date, until: Date, max = LEDGER_SCAN_MAX, liveHoldsAt?: Date): Promise<ScanResult> {
   const walked = await scanBySlug(engine, reader, since, until, max, liveHoldsAt);

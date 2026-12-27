@@ -138,7 +138,7 @@ describe('engine parity: edge inputs', () => {
 
   // Known finding, pinned per arm: a text that STARTS with U+FEFF. PGLite (the reference arm) returns it without the
   // BOM, because its result decoder (a TextDecoder) drops a leading BOM when it reads text back; the stored bytes are
-  // intact. Postgres and Rust return it unchanged, so Rust differs from the reference here. PGLite is not changed, so
+  // intact. Postgres returns it unchanged. PGLite is not changed, so
   // the text is not compared across arms: each arm is checked against its own pinned answer, and the case fails if any
   // arm's answer changes (including PGLite starting to keep the BOM). What every arm still agrees on (slug, content
   // hash, a BOM inside the timeline line, the tag-add and link-add results) is compared across arms as usual.
@@ -146,10 +146,9 @@ describe('engine parity: edge inputs', () => {
   const LEADING_BOM_PINS: Record<ParityBackend, string> = {
     pglite: WITHOUT_BOM_UNITS,
     postgres: `feff ${WITHOUT_BOM_UNITS}`,
-    rust: `feff ${WITHOUT_BOM_UNITS}`,
   };
   parityTest(
-    'leading BOM: each arm returns its own pinned answer (PGLite drops it, Postgres and Rust keep it)',
+    'leading BOM: each arm returns its own pinned answer (PGLite drops it, Postgres keeps it)',
     { methods: ['putPage', 'getPage', 'addTag', 'getTags', 'addLink', 'getLinks'] },
     async (engine, backend) => {
       const text = `${BOM}start`;

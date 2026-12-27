@@ -170,6 +170,10 @@ const DATED_HEADING_RE = restOfLine(/^\s*###\s+(\d{4}-\d{2}-\d{2})\s*[-–—]+\
 const isRelationToken = (token: string) => token.includes('_') || KNOWN_LINK_TYPES.has(token) || relationSemantics(token) !== 'reference';
 export const hasExplicit = (text: string) => [...explicitCueMatches(text)].some(m => isRelationToken(m[2]));
 
+/** The full slugs the explicit grammar names on `lines`, whether or not a link asserts the relationship. */
+export const explicitTargetSlugs = (lines: readonly DatedLine[]): string[] =>
+  [...new Set(lines.flatMap(line => [...explicitCueMatches(line.text)].map(m => normalizeLinkTarget(m[3] ?? m[4] ?? ''))).filter(target => target.includes('/')))];
+
 export interface DatedLine { date: string; text: string; dream: boolean }
 
 /** The dated timeline lines of `content` outside code fences. */
@@ -186,14 +190,26 @@ export function datedLines(content: string): DatedLine[] {
   return out;
 }
 
-/** The rows whose other endpoint a normalized link target points at (refersTo), in row order. */
-function rowsByTarget(rows: readonly OwnedRow[], other: (r: OwnedRow) => string): (target: string) => readonly OwnedRow[] {
+/** The old slugs of renamed pages, by the slug each has now. No live page has one of them. */
+export type OldSlugs = ReadonlyMap<string, readonly string[]>;
+
+/**
+ * The rows whose other endpoint a normalized link target points at (refersTo), in row order. A page's text keeps the name
+ * a page had before its rename, so an old slug (`old`) finds the row too; an old bare name only where no row has it now.
+ */
+function rowsByTarget(rows: readonly OwnedRow[], other: (r: OwnedRow) => string, all: readonly OwnedRow[], old: OldSlugs): (target: string) => readonly OwnedRow[] {
   const add = (to: Map<string, OwnedRow[]>, key: string, row: OwnedRow) => { const list = to.get(key); if (list) list.push(row); else to.set(key, [row]); };
   const bySlug = new Map<string, OwnedRow[]>();
   const byName = new Map<string, OwnedRow[]>();
   for (const row of rows) {
     add(bySlug, other(row), row);
     add(byName, other(row).split('/').pop()!.toLowerCase(), row);
+  }
+  const taken = new Set(all.map(row => other(row).split('/').pop()!.toLowerCase()));
+  for (const row of rows) for (const slug of old.get(other(row)) ?? []) {
+    if (!bySlug.get(slug)?.includes(row)) add(bySlug, slug, row);
+    const name = slug.split('/').pop()!.toLowerCase();
+    if (!taken.has(name) && !byName.get(name)?.includes(row)) add(byName, name, row);
   }
   return target => (target.includes('/') ? bySlug.get(target) : byName.get(target.toLowerCase())) ?? [];
 }
@@ -236,7 +252,7 @@ export function deriveTemporalEvidence(page: PageForEvidence, rows: readonly Own
 }
 
 export function temporalEvidenceFrom(page: Pick<PageForEvidence, 'slug' | 'frontmatter'>, inputs: TemporalInputs, rows: readonly OwnedRow[],
-  explain?: TransitionExplainer): TemporalEvidence {
+  explain?: TransitionExplainer, old: OldSlugs = new Map()): TemporalEvidence {
   const tense = new Map<string, AssertionTense>();
   const transitions: DerivedTransition[] = [];
   const unmatched: TemporalEvidence['unmatched'] = [];
@@ -249,7 +265,8 @@ export function temporalEvidenceFrom(page: Pick<PageForEvidence, 'slug' | 'front
     if (!seen.has(k)) { seen.add(k); transitions.push(t); explain?.(t, rule); }
   };
 
-  const rowsOf = rowsByTarget(temporalRows, other);
+  const rowsOf = rowsByTarget(temporalRows, other, rows, old);
+  const now = new Map([...old].flatMap(([slug, olds]) => olds.map(o => [o, slug] as const)));
 
   // 1. Explicit grammar inside dated timeline entries.
   for (const line of lines) {
@@ -263,7 +280,7 @@ export function temporalEvidenceFrom(page: Pick<PageForEvidence, 'slug' | 'front
       if (!target) { unmatched.push({ line: line.text, reason: 'no_target' }); continue; }
       if (semantics === 'reference') { unmatched.push({ line: line.text, reason: 'not_temporal' }); continue; }
       if (semantics === 'event' && m[1] === 'Ended') { unmatched.push({ line: line.text, reason: 'event_cannot_end' }); continue; }
-      const resolved = target.includes('/') ? target : rowsOf(target).map(other)[0] ?? null;
+      const resolved = target.includes('/') ? now.get(target) ?? target : rowsOf(target).map(other)[0] ?? null;
       if (!resolved) { unmatched.push({ line: line.text, reason: 'no_target' }); continue; }
       push({ from_slug: page.slug, to_slug: resolved, link_type: linkType, kind: m[1] === 'Started' ? 'start' : 'end',
         occurred_on: line.date, date_precision: 'day', producer: line.dream ? 'dream' : 'explicit', line_hash: hashOf() }, 'cue.explicit');
@@ -327,7 +344,8 @@ export function temporalEvidenceFrom(page: Pick<PageForEvidence, 'slug' | 'front
       if (!item || typeof item !== 'object') return [];
       const obj = item as Record<string, unknown>;
       const name = typeof obj.name === 'string' ? obj.name : typeof obj.slug === 'string' ? obj.slug : null;
-      const match = name ? nameMatch(name, other(r)) : null;
+      const matches = name ? [other(r), ...old.get(other(r)) ?? []].map(slug => nameMatch(name, slug)) : [];
+      const match = matches.find(m => m === 'exact') ?? matches.find(m => m);
       return name && match ? [{ obj, name, exact: match === 'exact' }] : [];
     });
     for (const { obj, name } of named.length > 1 ? named.filter(n => n.exact) : named) {

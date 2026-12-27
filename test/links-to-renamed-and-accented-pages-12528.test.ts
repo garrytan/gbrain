@@ -3,6 +3,8 @@
  * to follow it, or the link is deleted and the old name is listed as a wanted page.
  * #12517: a page can keep a slug its file's path does not give (`notes/café`). The file walk has to use the page's slug, or
  * the links to and from that page and its timeline are dropped.
+ * #13723: the rebuild keeps the dates too. Someone who left a company doesn't work there again because its page was renamed,
+ * or because the end stands only in the frontmatter and the rebuild reads only the text.
  * Classic and managed sources, PGLite and Postgres.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
@@ -125,6 +127,35 @@ for (const kind of testBackends()) describe(`links to renamed and accented pages
       await engine.executeRaw('DELETE FROM links WHERE from_page_id IN (SELECT id FROM pages WHERE source_id=$1)', [s.id]);
       await rebuild(s);
       expect(await s.links()).toEqual(KEPT);
+    });
+
+    const PEOPLE = {
+      'companies/acme-example.md': note('Acme Example', 'A company page with enough words for Git to see one rename.', 'company'),
+      'companies/widget-example.md': note('Widget Example', 'Another company page, whose words are its own.', 'company'),
+      'people/alice-example.md': note('Alice Example', 'Works at [[companies/acme-example]].\n\n## Timeline\n\n- **2022-11-30** | Left [[companies/acme-example]]', 'person'),
+      'people/bob-example.md': note('Bob Example', 'A person.', 'person', 'company: [{ name: Widget Example, until: 2022-11 }]\n'),
+      'people/carol-example.md': note('Carol Example', 'A person.', 'person', 'company: [{ name: Acme Example, until: 2022-11 }]\n'),
+      'people/dave-example.md': note('Dave Example', 'Works at [[companies/acme-example]].\n\n## Timeline\n\n- **2022-11-30** | Ended works_at [[companies/acme-example]]', 'person'),
+      'people/erin-example.md': note('Erin Example', 'Works at [[companies/acme-example]].', 'person'),
+    };
+    const jobs = async (s: Source) => (await engine.executeRaw<{ job: string }>(`SELECT p.slug||' '||c.slug||' '||r.status_now||' '||COALESCE(r.last_end::text, '') AS job
+      FROM link_relationships r JOIN pages p ON p.id=r.from_page_id JOIN pages c ON c.id=r.to_page_id
+      WHERE p.source_id=$1 AND r.link_type='works_at' AND r.scope='all' ORDER BY 1`, [s.id])).map(row => row.job.trim());
+    for (const [name, rebuild] of rebuilds.filter(([name]) => name !== 'a sync of the edited notes' && name !== 'the reconciliation of a company brain')) it(`${name} keeps who left a company, after a rename and when only the frontmatter says so`, async () => {
+      const s = await source(mode, PEOPLE);
+      await s.sync(); await s.extract('links', '--source', 'db', '--include-frontmatter');
+      const left = await jobs(s);
+      expect(left).toHaveLength(5);
+      git(s.root, 'mv', 'companies/acme-example.md', 'companies/acme-group.md'); commit(s.root);
+      await s.sync();
+      const renamedJobs = left.map(job => job.replace('acme-example', 'acme-group'));
+      expect(await jobs(s)).toEqual(renamedJobs);
+      await rebuild(s);
+      expect(await jobs(s)).toEqual(renamedJobs);
+      // The dates an earlier rebuild already took away come back.
+      await engine.executeRaw('DELETE FROM link_transitions WHERE source_id=$1', [s.id]);
+      await rebuild(s);
+      expect(await jobs(s)).toEqual(renamedJobs);
     });
 
     it('a new page at the old name gets the link, and a name no page ever had stays wanted', async () => {

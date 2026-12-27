@@ -2,7 +2,7 @@
  * BrainEngine parity: the "did you mean" text of an unknown source id (src/core/source-resolver.ts `nearestSourceId`).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1)
+ *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL)
  *    an unknown `--source` id throws the same "not found" text master throws, byte for byte: it names the one active
  *    source the id is a prefix of, else the nearest active id by edit distance, else nothing. An archived source is
  *    never suggested.

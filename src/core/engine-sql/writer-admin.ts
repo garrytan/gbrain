@@ -6,8 +6,7 @@
  *   locks. persistence/admin-intent.ts hashes its text. Source ids and lock ids sort in byte order (`COLLATE "C"`), so
  *   the digest does not depend on the server's locale.
  * - `writerAdminTransaction` (over `BrainEngine.writerAdminStore`) runs the operator lock (persistence/admin-lock.ts) and transfer prepare,
- *   accept and cancel (persistence/ownership.ts) through a store, so the checks and the error texts stay in those files and a Rust brain
- *   hands them the same store over its own records (src/core/rust-engine/store-members/writer-admin.ts).
+ *   accept and cancel (persistence/ownership.ts) through a store, so the checks and the error texts stay in those files.
  * - `readWorktreeManifest` is the prepared manifest an accept reads before its transaction, to hash the successor in the
  *   scope the owner recorded.
  * - `sqlContentReceiptStore` is the content-receipt half of the store (shared-skills/receipt-root.ts), for a caller
@@ -25,8 +24,7 @@ import type { HostBindingInsert } from './worktree-claim.ts';
 export interface WriterAdminStateOptions {
   /**
    * Lock the brain row and the topology tables (SHARE ROW EXCLUSIVE) before the read, so the state cannot change
-   * before the transaction commits. Only inside a transaction. A Rust brain runs one write transaction at a time and
-   * ignores it.
+   * before the transaction commits. Only inside a transaction.
    */
   lock?: boolean;
 }

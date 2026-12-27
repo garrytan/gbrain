@@ -37,8 +37,7 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
     return Response.json({ model: 'all-minilm', data: inputs.map((text, index) => ({ index, embedding: fixedVector(text) })), usage: { prompt_tokens: inputs.length, total_tokens: inputs.length } });
   } });
   const env = (home: string): Record<string, string> => ({ HOME: home, GBRAIN_HOME: '', TMPDIR: join(home, 'tmp'), PATH: process.env.PATH ?? '', LANG: 'C.UTF-8', TZ: 'UTC',
-    OLLAMA_BASE_URL: `http://127.0.0.1:${embedder.port}/v1`, GBRAIN_NO_ONBOARD_NUDGE: '1',
-    ...(process.env.GBRAIN_RUST_ENGINE_ADDON ? { GBRAIN_RUST_ENGINE_ADDON: process.env.GBRAIN_RUST_ENGINE_ADDON } : {}) });
+    OLLAMA_BASE_URL: `http://127.0.0.1:${embedder.port}/v1`, GBRAIN_NO_ONBOARD_NUDGE: '1' });
   type Run = { code: number; stdout: string; stderr: string };
   /** Classify on all output, judge known answers on stdout, and publish only the final outcome. */
   const record = (arm: string, surface: ProbeRow['surface'], verb: string, run: Run, ms: number, home: string, problem?: (stdout: string) => string | undefined) => {
@@ -61,10 +60,10 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
     return { code, stdout, stderr };
   };
   try {
-    for (const arm of ['pglite', 'rust']) for (const surface of ['cli', 'mcp'] as const) {
+    for (const arm of ['pglite']) for (const surface of ['cli', 'mcp'] as const) {
       const home = mkdtempSync(join(scratch, `${arm}-${surface}-`)); mkdirSync(join(home, 'tmp'));
       let t = Date.now();
-      const init = await cli(home, ['init', arm === 'rust' ? '--rust' : '--pglite', ...(arm === 'pglite' ? ['--db-only'] : []), '--embedding-model', MODEL, '--json']);
+      const init = await cli(home, ['init', '--pglite', '--db-only', '--embedding-model', MODEL, '--json']);
       record(arm, 'setup', `init ${surface}`, init, Date.now() - t, home, stdout => initEngineProblem(arm, stdout));
       const setup = rows.at(-1)!;
       if (setup.status !== 'pass') {

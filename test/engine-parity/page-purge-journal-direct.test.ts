@@ -1,7 +1,6 @@
 /** Contract: purge journal scans keep source, sequence, and redaction boundaries. Native fixture seeds use held counter/source reads only. */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { WriteRequestGroupInsert } from '../../src/core/engine-sql/persistence-journal.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -10,14 +9,8 @@ const one = '80000000-0000-4000-8000-000000000001';
 const two = '80000000-0000-4000-8000-000000000002';
 async function setup(engine: BrainEngine, backend: string) {
   let incarnation: string;
-  if (backend === 'rust') {
-    const { brain } = (engine as RustEngine).openStore('insertWriteRequestGroup');
-    incarnation = (await brain.readSourceState('default')).incarnation;
-    await brain.lockPersistenceCounters(['fixture-group']);
-  } else {
-    incarnation = (await engine.readSourceMembership('default'))!.incarnation;
-    await engine.lockPersistenceCounters(['fixture-group']);
-  }
+  incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+  await engine.lockPersistenceCounters(['fixture-group']);
   const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: one, operation: 'put', sourceId: 'default',
     sourceIncarnation: incarnation, worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'fixture' },
     admitterVersion: 'fixture', admitterHostId: null, counterKeys: ['fixture-group'], items: [one, two].map((requestId, i) => ({
@@ -55,7 +48,7 @@ parityTest('page purge receipt redaction clears intent and clamps terminal byte 
   expect(rows[0].outcome).toEqual({ redacted: true });
   expect(await engine.listRequestsForSlugs('default', ['notes/0'], 10, '0')).toEqual([]);
   await engine.releaseTerminalBytes('fixture-group', 999999);
-  const counters = backend === 'rust' ? await (engine as RustEngine).openStore('releaseTerminalBytes').brain.readCounterRows(['fixture-group']) : await engine.readCounterRows(['fixture-group']);
+  const counters = await engine.readCounterRows(['fixture-group']);
   expect(Number(counters[0].terminal_bytes)).toBe(0);
   return { intent: rows[0].intent, compacted: rows[0].compacted, outcome: rows[0].outcome, retained: Number(rows[0].terminal_reservation), counter: Number(counters[0].terminal_bytes) };
 });

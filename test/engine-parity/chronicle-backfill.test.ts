@@ -7,7 +7,7 @@
  *  - Contract: chronicle_backfill --dry-run over seeded calendar, rescue-slug, note and old pages reports the same
  *    counts, skips and estimate on every engine and queues nothing; the source-list, one-source,
  *    unscoped and `since` scans agree; a `since` in the future scans nothing. A real queue (--yes) is
- *    test/engine-parity/chronicle-backfill-done.test.ts. Every engine arm answers the same (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1).
+ *    test/engine-parity/chronicle-backfill-done.test.ts. Every engine arm answers the same (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: the batch was raw SQL, so on a Rust brain chronicle_backfill refused before it scanned a page, even
  *    as a dry run.
  *  - Why existing coverage misses it: test/chronicle-*.test.ts run on PGLite and Postgres only.
@@ -18,7 +18,6 @@ import { describe, expect } from 'bun:test';
 import { archiveSource, createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { runChronicleBackfill } from '../../src/core/chronicle/backfill.ts';
 import { operations } from '../../src/core/operations.ts';
 
@@ -120,8 +119,7 @@ describe('engine parity: the chronicle-backfill page batch', () => {
       const rederive = await engine.getPage('meetings/rederive-example');
       // Fixture: the marker as retention-purge-direct.test.ts writes it (the Rust engine serves no positional form).
       const id = String(rederive!.id);
-      if (backend === 'rust') await (engine as RustEngine).openStore('listRederiveHeldConceptIds').brain.markNeedsRederive({ table: 'pages', ids: [id], sourceId: 'default', requestId: null, reason: 'test', hiddenNow: [] });
-      else await engine.markNeedsRederive('pages', [id], 'default', null, 'test', []);
+      await engine.markNeedsRederive('pages', [id], 'default', null, 'test', []);
       await createSource(engine, backend, 'archived-example');
       await page('meetings/archived-example', { date: today }, 'archived-example');
       await archiveSource(engine, backend, 'archived-example');

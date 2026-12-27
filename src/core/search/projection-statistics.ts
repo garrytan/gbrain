@@ -299,7 +299,7 @@ const FLUSH_GIN_PENDING_SQL = `SELECT gin_clean_pending_list(c.oid) FROM pg_clas
  * mark stale.
  */
 export async function refreshProjectionStatistics(engine: BrainEngine, changedPages = Infinity): Promise<boolean> {
-  // An engine without raw SQL (Rust, D18) has no query planner, so there is nothing to analyze.
+  // An engine without raw SQL has no query planner, so there is nothing to analyze.
   if (lacksRawSql(engine)) return true;
   try {
     if (await statisticsStillCurrent(engine, changedPages)) {
