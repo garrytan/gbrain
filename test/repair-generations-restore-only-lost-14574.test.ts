@@ -148,4 +148,22 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     expect(await takes(b, BOB)).toEqual(['Rents rise', 'Yard doubles']);
     expect((await repair(b, { kind: 'take_fence', since: SINCE })).listing).toEqual([]);
   });
+
+  brain('two people hold the same claim: a take one of them lost comes back, and so do both', async b => {
+    const table = (rows: Array<[string, string]>) => `# Example\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|\n${
+      rows.map(([claim, who], i) => `| ${i + 1} | ${claim} | bet | ${who} | 0.5 | 2024-01 | chat |`).join('\n')}\n<!--- gbrain:takes:end -->\n`;
+    const held = async (slug: string) => (await b.engine.executeRaw<{ claim: string; holder: string }>('SELECT k.claim, k.holder FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.slug=$1 AND k.active ORDER BY k.row_num', [slug])).map(row => [row.claim, row.holder]);
+    const all: Array<[string, string]> = [['Prices fall', 'brain'], ['Yard doubles', BOB], ['Yard doubles', 'brain']];
+    for (const [slug, left] of [[ALICE, all.slice(0, 2)], [BOB, all.slice(0, 1)]] as const) {
+      await call(b, 'put_page', { slug, content: table([...all]) });
+      await edit(b, slug, () => table([...left]));
+      expect(await held(slug)).toEqual([...left]);
+    }
+    expect((await generationRetirementsCheck(b.engine, ['default'])).details).toMatchObject({ items: 3, keys: 2 });
+    const preview = await repair(b, { kind: 'take_fence', since: SINCE });
+    expect(preview.listing).toHaveLength(2);
+    expect((await repair(b, { kind: 'take_fence', since: SINCE }, preview.preview_hash)).outcomes).toEqual({ restored: 2 });
+    for (const slug of [ALICE, BOB]) expect(await held(slug)).toEqual(all);
+    expect((await repair(b, { kind: 'take_fence', since: SINCE })).listing).toEqual([]);
+  });
 });
