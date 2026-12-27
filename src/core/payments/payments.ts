@@ -72,6 +72,7 @@ const text = (value: unknown, max: number): string | null => typeof value === 's
 export class CardPayments {
   private readonly open = new Map<string, { browser: PaymentBrowser; timer: ReturnType<typeof setTimeout> }>();
   private readonly opening = new Map<string, Promise<Purchase>>();
+  private readonly looking = new Map<string, Promise<Purchase>>();
   constructor(private readonly deps: { files: PaymentFiles; connect: ConnectBrowser; token: () => Promise<string | null>; log: (line: string) => void; watchMs?: number }) {}
 
   private async browserFor(id: string): Promise<PaymentBrowser> {
@@ -177,16 +178,24 @@ export class CardPayments {
     if (end.code === 'bank') return files.change(id, { status: 'bank', code: null });
     const says = text(end.shop_says, 600);
     if (says) files.saveShopSays(id, says);
-    return files.change(id, { status: 'unknown', code: end.still_open === true ? 'checkout_still_open' : null });
+    return files.change(id, { status: 'unknown', code: end.refused === true ? 'shop_refused' : end.still_open === true ? 'checkout_still_open' : null });
   }
 
-  /** Looks for the order once more after the bank or an unclear end. It only reads. */
-  async lookAgain(id: string): Promise<Purchase> {
+  /** Looks for the order once more after the bank or an unclear end. It only reads. Once the shop said that the payment was refused, no later page makes it paid. */
+  lookAgain(id: string): Promise<Purchase> {
+    const running = this.looking.get(id);
+    if (running) return running;
+    const run = this.search(id).finally(() => this.looking.delete(id));
+    this.looking.set(id, run);
+    return run;
+  }
+  private async search(id: string): Promise<Purchase> {
     const { files } = this.deps, purchase = this.find(id);
-    if ((purchase.status !== 'bank' && purchase.status !== 'unknown') || !purchase.snapshot) return purchase;
+    if ((purchase.status !== 'bank' && purchase.status !== 'unknown') || !purchase.snapshot || purchase.code === 'shop_refused') return purchase;
     const browser = this.open.get(id)?.browser ?? await this.browserFor(id);
     const end = await this.call(browser, 'lookAgain', { snapshot: purchase.snapshot, buttons: buttonsOf(purchase), form: currencyForm(purchase.currency) });
     if (end.code === 'paid') { await this.letGo(id); return files.change(id, { status: 'paid', code: null }); }
+    if (end.refused === true) return this.settle(id, end);
     if (end.code === 'no_answer') await this.letGo(id);
     return end.code === 'bank' && purchase.status !== 'bank' ? files.change(id, { status: 'bank', code: null }) : this.find(id);
   }
