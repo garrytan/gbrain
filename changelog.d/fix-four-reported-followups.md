@@ -12,5 +12,6 @@ important: data-loss
 - `gbrain learned` no longer names your own page as one that says too little.
 - `sync.exclude` as a JSON list with a path added behind it, such as `["private/"],latest.md`, keeps out everything it names. Only the added path counted before.
 - The notice about a step that was switched on in an earlier version also appears for the values `yes`, `1` and `on`.
+- A correction you save with `remember` ends the older fact on the person's page again when a brain still holds many copies of that fact, such as the ones conversation extraction made before 0.60.398. Copies on other pages, or private ones, took all the places the save looks at, and the old fact could stay current beside the new one.
 
 Contributed by @DaCal90, who found and described all of these.

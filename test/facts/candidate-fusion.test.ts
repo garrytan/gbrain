@@ -108,7 +108,7 @@ describe('facts.candidate_fusion', () => {
     expect(new Set(fused.map(r => r.id)).size).toBe(fused.length);
   });
 
-  test('interleave finds a world twin crowded out of the cosine top 5 by private copies; never supersedes a private row', async () => {
+  test('both modes find a world twin behind five nearer private copies; never supersedes a private row', async () => {
     const slug = entity();
     for (let i = 0; i < 5; i++) {
       await seed(slug, `Private note ${i}: funding runway estimate from the board deck`, cosTo(0.995 - i * 0.0005, 2 + i), { visibility: 'private' });
@@ -116,7 +116,8 @@ describe('facts.candidate_fusion', () => {
     const twin = await seed(slug, 'Funding runway is 18 months', cosTo(0.97, 10));
     const claim = { fact: 'Funding runway is 24 months', kind: 'fact' as const, visibility: 'world' as const, entity_slug: slug };
     const before = await withFusion('rrf_free', () => decideSingleFact(engine, 'default', claim, vec(0), MODEL));
-    expect(before.status).toBe('inserted');
+    expect(before.status).toBe('superseded');
+    expect(before.candidate?.id).toBe(twin);
     const after = await withFusion('interleave', () => decideSingleFact(engine, 'default', claim, vec(0), MODEL));
     expect(after.status).toBe('superseded');
     expect(after.candidate?.id).toBe(twin);
