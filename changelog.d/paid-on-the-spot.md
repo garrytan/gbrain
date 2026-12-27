@@ -2,7 +2,7 @@
 
 ### Changed
 - Many shops stay at the checkout's address after a payment. GBrain now sees it there too: the card form is gone, the page says thanks in words that weren't there before, and it shows the total. It knows the words of ten languages.
-- A page that says the payment was refused or failed never counts as paid, also when it has an address of its own.
+- A page that says in one of these languages that the payment was refused or failed no longer counts as paid, also when it has an address of its own. Your bank statement still has the last word.
 - After **Not sure**, your page shows what the shop's page says, such as "Your card was declined". Only the browser in which you saved the card shows it, and your agent never gets it. [How a payment can end](docs/guides/card-payments.md#how-it-can-end).
 
 ### Fixed
