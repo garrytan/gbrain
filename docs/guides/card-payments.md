@@ -53,7 +53,7 @@ A yes is good for one payment, at that shop, for that total, for ten minutes. It
 | **Finish it in Aside** | The shop opened another page after the button. Usually the bank wants a code there; sometimes it is already the shop's thank-you page | Look in Aside on the computer, then choose **Look for the order again** |
 | **Not sure** | The card was filled in, but no order page came | Look for an order email or in the bank's app **before** you ask again |
 
-GBrain never presses the button a second time, whatever happens, and not at all when the shop has already sent the order off by itself. It keeps no picture of the page afterwards when the number still stands there, or when the shop itself got it. If anything stops it once the number and date are in, the purchase ends as **Not sure**, because some shops send an order off by themselves once the card is complete. Some shops also stay on the checkout after a payment that worked. A declined card usually ends as **Not sure**, because only the shop knows that it was declined.
+GBrain never presses the button a second time, whatever happens, and not at all when the shop has already sent the order off by itself. Once the card has been in the page, GBrain takes no more pictures of it. If anything stops it once the number and date are in, the purchase ends as **Not sure**, because some shops send an order off by themselves once the card is complete. Some shops also stay on the checkout after a payment that worked. A declined card usually ends as **Not sure**, because only the shop knows that it was declined.
 
 Every attempt leaves a receipt on the Credentials page, also one that failed. To stop everything, set the **Card payments** switch there to **Off**; a request that is already waiting then can't be paid either.
 
@@ -92,7 +92,7 @@ GBrain then says what it didn't find, and nothing is paid.
 - The checkout has to open ready to pay at that address, in the same Aside browser: address and shipping filled in, total shown.
 - `pay_button` is the text of the button that pays. If two buttons fit, name its full text.
 - `card_choice` is for a checkout that hides the card form until something is picked, such as "Credit card". GBrain picks it before the owner's yes, so it presses only choices: radio buttons, tabs and sections that unfold.
-- `next_button` is for a checkout where a review step comes after the card. GBrain presses it, checks the total again and then presses `pay_button`. Leave it out when `pay_button` is already on the page with the card form.
+- `next_button` is for a checkout where a review step comes after the card. GBrain presses it, checks the total again and then presses `pay_button`. If no button with that name comes, the purchase ends as `unknown`. Leave it out when `pay_button` is already on the page with the card form.
 - Pass the currency the shop really charges. When you pass another dollar than USD and the page writes only `$`, or when it writes only `¥`, the owner is asked to check. A bare `$` counts as US dollars when you pass USD.
 - `purchase_status` shows only what your own connection asked for. Whoever has `approve_url` can see that purchase and say no to it, so send it only to the owner. The pictures only show in the browser in which the card was saved. After `unknown` or `bank` ("Finish it in Aside"), never ask for the same thing again before the owner has checked.
 - `payments_not_ready` means that something above is missing or switched off. Only the owner can change it.

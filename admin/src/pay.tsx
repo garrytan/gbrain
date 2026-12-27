@@ -99,7 +99,7 @@ function Pay() {
     {status === 'requested' && canUsePasskeys() && <button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void open()}>{busy === 'opening' ? 'Opening…' : 'Try again'}</button>}
     {(status === 'bank' || status === 'unknown') && <button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void run('look', () => ask('look', {}))}>{busy === 'look' ? 'Looking…' : 'Look for the order again'}</button>}
     {error && <p role="alert" className="pay-problem">{error}</p>}
-    {!ready && purchase.pictures.includes('after') && <Picture which="after" alt="What the shop showed afterwards" stamp={purchase.changed_at} />}
+    {!ready && purchase.pictures.includes('after') && <Picture which="after" alt="The checkout when GBrain stopped" stamp={purchase.changed_at} />}
   </main>;
 }
 

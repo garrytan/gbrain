@@ -17,7 +17,7 @@ const listen = async (server: Server): Promise<string> => {
 };
 const bodyOf = async (req: IncomingMessage): Promise<string> => { let text = ''; for await (const chunk of req) text += String(chunk); return text; };
 
-export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined' | 'working';
+export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined' | 'working' | 'working_dots' | 'refused_alone';
 export class Shop {
   total = '20.00'; address = '1 Example Street'; /** Card fields as HTML on the shop's own page, instead of the payment company's frame. */ card = ''; frame = 'https://js.stripe.com/v3/card.html'; afterPay: AfterPay = 'order'; button = 'Pay now'; extra = '';
   /** Changes the page once the card form was filled, before the button is pressed. */
@@ -37,7 +37,7 @@ export class Shop {
     if (path === '/swapped') { this.swaps++; return void res.end(); }
     if (path === '/stolen') { void bodyOf(req).then(body => { this.stolen.push(body); res.end(); }); return; }
     if (path === '/order' && req.method === 'POST') { void bodyOf(req).then(body => { this.orders.push({ ...JSON.parse(body), total: this.total }); res.end('{}'); }); return; }
-    if (path === '/done' || (this.orders.length > 0 && this.afterPay === 'nothing_but_paid')) return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end(`<title>Thanks</title><h1>Thank you for your order</h1><p>1 paper lamp</p><p>Total $${this.total}</p>`);
+    if (path === '/done' || (this.orders.length > 0 && this.afterPay === 'nothing_but_paid')) return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end(`<title>Thanks</title><h1 role="alert">Thank you for your order</h1><p>1 paper lamp</p><p>Total $${this.total}</p>`);
     if (path === '/bank') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end('<h1>Your bank</h1><p>Type the code we sent you</p>');
     this.loads++;
     res.setHeader('Content-Type', 'text/html; charset=utf-8').end(this.page());
@@ -58,6 +58,8 @@ export class Shop {
         await fetch('/order',{method:'POST',body:JSON.stringify(paid)});
         if(after==='order')location.href='/done';
         if(after==='working')document.body.innerHTML='<style>@keyframes turn{to{transform:rotate(1turn)}}</style><h1>One moment</h1><p>Total $20.00</p><i style="display:block;width:40px;height:40px;border:4px dotted;animation:turn 1s linear infinite"></i>';
+        if(after==='working_dots')document.body.innerHTML='<style>@keyframes fade{to{opacity:.2}}i{display:inline-block;width:8px;height:8px;background:#000;animation:fade 1s infinite alternate}</style><h1>One moment</h1><p>Total $20.00</p><p><i></i> <i></i> <i></i></p>';
+        if(after==='refused_alone')document.body.innerHTML='<p role="alert">Your bank said no</p><p>Total $20.00</p>';
         if(after==='bank')document.getElementById('more').innerHTML='<iframe src="/bank" style="width:400px;height:400px"></iframe>';
       });</script>`;
   }

@@ -173,7 +173,6 @@ export class CardPayments {
     if ((purchase.status !== 'bank' && purchase.status !== 'unknown') || !purchase.snapshot) return purchase;
     const browser = this.open.get(id)?.browser ?? await this.browserFor(id);
     const end = await this.call(browser, 'lookAgain', { snapshot: purchase.snapshot, buttons: buttonsOf(purchase), form: currencyForm(purchase.currency) });
-    if (end.picture) files.savePicture(id, 'after', end.picture);
     if (end.code === 'paid') { await this.letGo(id); return files.change(id, { status: 'paid', code: null }); }
     if (end.code === 'no_answer') await this.letGo(id);
     return end.code === 'bank' && purchase.status !== 'bank' ? files.change(id, { status: 'bank', code: null }) : this.find(id);

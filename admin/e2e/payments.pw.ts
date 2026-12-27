@@ -99,7 +99,9 @@ test('the agent asks, the owner says yes on the phone, and the shop is paid once
   expect(shop.orders).toEqual([{ number: NUMBER, exp: '12/34', cvc: CODE, total: '20.00' }]);
   expect(shop.presses).toBe(1);
   expect(await agent.call('purchase_status', { purchase_id: asked.purchase_id })).toMatchObject({ status: 'paid', card: 'ending 4242' });
-  await expect(phone.getByAltText('What the shop showed afterwards')).toBeVisible();
+  // A shop can draw the number in ways no program reads, so once the card was in the page there are no pictures.
+  const after = await phone.evaluate(async url => (await fetch(url)).status, `/pay/${asked.purchase_id}/picture/after`);
+  expect(after).toBe(404);
   await noNumberAnywhere(brain.home, [...agent.heard, brain.printed(), ...aside.seen, ...aside.answers, await phone.content()]);
   await open(brain);
   await expect(phone.getByRole('table', { name: 'Card payment receipts', exact: true })).toContainText('1 paper lamp');
@@ -122,11 +124,24 @@ test('a changed total, cart or address after the yes stops it before anything is
     await sayYes(asked);
     await ends('Not paid');
     await expect(phone.getByRole('status')).toContainText(message);
+    await expect(phone.getByAltText('The checkout when GBrain stopped')).toBeVisible();
     expect(await agent.call('purchase_status', { purchase_id: asked.purchase_id })).toMatchObject({ status: 'refused' });
   }
   expect(shop.orders).toEqual([]);
   expect(shop.presses).toBe(0);
   expect(aside.tabs.size).toBe(0);
+});
+
+test('a higher bill is noticed beside an offer that was dearer all along', async ({ shop, aside, agent }) => {
+  test.setTimeout(90_000);
+  for (const change of [() => { shop.extra += '<p>Amount due $25.00</p>'; }, () => { shop.button = 'Pay $79.00 (save $20.00)'; }]) {
+    Object.assign(shop, { extra: '<p>Others bought: $80.00</p>', button: 'Pay now' });
+    aside.beforePay = change;
+    await sayYes(await ask(agent, shop, { pay_button: 'Pay' }));
+    await ends('Not paid');
+    await expect(phone.getByRole('status')).toContainText('The total changed after your yes.');
+  }
+  expect(shop.presses).toBe(0);
 });
 
 test('a total that changes while the card goes in stops it, and once the code is in too nobody says for certain that nothing was paid', async ({ shop, aside, agent }) => {
@@ -191,14 +206,33 @@ test('a frame the owner wasn’t told about gets neither date nor code, even whe
 });
 
 test('a page on which the shop is still at work is no order', async ({ shop, agent }) => {
-  test.setTimeout(120_000);
-  shop.afterPay = 'working';
-  await sayYes(await ask(agent, shop));
-  await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
+  test.setTimeout(300_000);
+  for (const [index, afterPay] of (['working', 'working_dots', 'refused_alone'] as const).entries()) {
+    Object.assign(shop, { afterPay, orders: [] });
+    await sayYes(await ask(agent, shop));
+    await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
+    expect(shop.presses).toBe(index + 1);
+  }
+});
+
+test('a checkout that hides its form, or still waits for a button nobody named, is no order', async ({ shop, agent }) => {
+  test.setTimeout(240_000);
+  // Loaded again, this one shows only the total and the choice.
+  Object.assign(shop, { afterPay: 'nothing', extra: `<label><input type="radio" name="how">Credit card</label><script>addEventListener('DOMContentLoaded',()=>{const form=document.querySelector('form');form.hidden=true;document.querySelector('[name=how]').onchange=()=>{form.hidden=false}})</script>` });
+  await sayYes(await ask(agent, shop, { card_choice: 'Credit card' }));
+  await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 100_000 });
+  expect(shop.presses).toBe(1);
+  // And this one's review page has a last button with another name.
+  shop.extra = `<script>addEventListener('DOMContentLoaded',()=>{const pay=document.getElementById('pay'),next=document.createElement('button');pay.hidden=true;next.type='button';next.textContent='Review order';pay.before(next);next.onclick=()=>{document.querySelector('form').innerHTML='<button type="button">Place order</button>'}})</script>`;
+  await sayYes(await ask(agent, shop, { next_button: 'Review order' }));
+  await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 100_000 });
+  await phone.getByRole('button', { name: 'Look for the order again', exact: true }).click();
+  await expect(phone.getByRole('button', { name: 'Look for the order again', exact: true })).toBeEnabled({ timeout: 40_000 });
+  await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible();
   expect(shop.presses).toBe(1);
 });
 
-test('no picture is kept of a page that still shows the card number', async ({ shop, aside, agent }) => {
+test('no picture is kept of a page that had the card, and its tab doesn’t stay when the number still stands there', async ({ shop, aside, agent }) => {
   test.setTimeout(120_000);
   shop.card = `${OWN}<p id="mirror"></p><script>document.querySelector('[data-card=number]').oninput=e=>{if(e.target.value)mirror.textContent=e.target.value.replace(/(.{4})/g,'$1 ')}</script>`;
   shop.afterPay = 'nothing';
@@ -234,6 +268,11 @@ const FORMS: [string, { card?: string; frame?: string; extra?: string; changeWhe
     <script>let n=600;setInterval(()=>{clock.textContent=--n;document.getElementById('more-like').textContent='$'+(n%90+30)+'.00'},300);addEventListener('DOMContentLoaded',()=>{const card=document.getElementById('card');card.style.display='none';for(const el of document.querySelectorAll('[name=how]'))el.onchange=()=>{card.style.display=el.value==='c'?'block':'none'}})</script>` }],
   ['with a last step after the card form', { ask: { next_button: 'Review order' }, goesTo: 'js.stripe.com', order: { exp: '12/34' },
     extra: `<script>addEventListener('DOMContentLoaded',()=>{const pay=document.getElementById('pay'),next=document.createElement('button');pay.hidden=true;next.type='button';next.textContent='Review order';pay.before(next);next.onclick=()=>{next.remove();setTimeout(()=>{pay.hidden=false},900)}})</script>` }],
+  ['in five boxes, with lists whose months have numbers of their own', { goesTo: 'this shop', card: `<input name="cardNumber" maxlength="3" data-card="number">${[3, 3, 3, 4].map((size, n) => `<input name="part${n}" maxlength="${size}" data-card="number">`).join('')}
+    <select name="expiry1" data-card="exp"><option>Month</option>${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'].map((month, n) => `<option value="${n + 101}">${month}</option>`).join('')}</select><select name="expiry2" data-card="exp">${[2030, 2031, 2032, 2033, 2034, 2035].map(year => `<option>${year}</option>`).join('')}</select><input name="cvv" data-card="cvc">`, order: { exp: '1122034' } }],
+  ['with the code only after the date, beside an offer that changes every few seconds', { goesTo: 'this shop', order: { exp: '12/34' },
+    card: `<input autocomplete="cc-number" data-card="number"><input autocomplete="cc-exp" data-card="exp"><p hidden><input autocomplete="cc-csc" data-card="cvc"></p><script>document.querySelector('[data-card=exp]').oninput=e=>setTimeout(()=>{e.target.nextElementSibling.hidden=false},900)</script>`,
+    extra: `<p>Others bought: <b id="offer">$50.00</b></p><script>let n=50;setInterval(()=>{offer.textContent='$'+(++n)+'.00'},2500)</script>` }],
 ];
 for (const [name, { goesTo, order, ask: more, ...form }] of FORMS) test(`a card form ${name}`, async ({ shop, aside, agent }) => {
   Object.assign(shop, form);
