@@ -4655,6 +4655,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "required": true,
         "description": "Text on the button that pays, such as Pay now."
+      },
+      "card_choice": {
+        "type": "string",
+        "description": "Only when the card form is hidden until something is picked: the text of that choice, such as Credit card."
+      },
+      "next_button": {
+        "type": "string",
+        "description": "Only when the button that pays comes on a step after the card form: the text of the button that leads there, such as Review order."
       }
     },
     "mutating": true,

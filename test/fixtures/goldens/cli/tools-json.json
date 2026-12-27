@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 373469,
-    "stdoutSha256": "46179c87d91220d89441a8e3856894bec38cf576a85815c1ce5601f10ce8dac6",
+    "stdoutBytes": 373953,
+    "stdoutSha256": "2140c3f8f8622d2606c8a598bec61d6adfa44cd1eddb94cc5e88592bd06e206c",
     "toolNames": [
       "remember",
       "entity",
@@ -5134,8 +5134,10 @@
         "mutating": true,
         "name": "request_purchase",
         "parameters": {
+          "card_choice": "string?",
           "currency": "string",
           "item": "string",
+          "next_button": "string?",
           "pay_button": "string",
           "total": "string",
           "url": "string"
@@ -5143,12 +5145,20 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "card_choice": {
+              "description": "Only when the card form is hidden until something is picked: the text of that choice, such as Credit card.",
+              "type": "string"
+            },
             "currency": {
               "description": "Three letters, such as USD.",
               "type": "string"
             },
             "item": {
               "description": "What is being bought, in a few words the owner understands.",
+              "type": "string"
+            },
+            "next_button": {
+              "description": "Only when the button that pays comes on a step after the card form: the text of the button that leads there, such as Review order.",
               "type": "string"
             },
             "pay_button": {

@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **284 commands**, **821 flags**, **4 `--json` fields**, **612 config keys**, and **1103 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **284 commands**, **823 flags**, **4 `--json` fields**, **612 config keys**, and **1103 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -290,7 +290,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain repair-jsonb` | — | Run `gbrain repair-jsonb --help`. |
 | `gbrain report` | — | Save timestamped report to brain/reports/ |
 | `gbrain repos` | — | DEPRECATED alias for 'sources' (v0.19.0) |
-| `gbrain request-purchase` | `--currency`, `--item`, `--pay-button`, `--total`, `--url` | Ask the owner to pay for one thing with the card saved in GBrain. |
+| `gbrain request-purchase` | `--card-choice`, `--currency`, `--item`, `--next-button`, `--pay-button`, `--total`, `--url` | Ask the owner to pay for one thing with the card saved in GBrain. |
 | `gbrain resolvers` | — | Run `gbrain resolvers --help`. |
 | `gbrain restore` | `--detach`, `--expected-revision`, `--force`, `--request-id`, `--slug`, `--source-id` | Restore a soft-deleted page (clear deleted_at) and re-create its markdown file on disk (the counterpart to delete_page removing it; the result write_through field reports the outcome). |
 | `gbrain retain-skill-revision` | `--hours`, `--name`, `--pack-id`, `--revision`, `--source-id`, `--source-incarnation` | Pin an exact shared-skill revision for up to 24 hours under a bounded operator quota. |
