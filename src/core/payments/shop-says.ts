@@ -173,7 +173,7 @@ const ENDS: Record<string, string> = { '<': '(?<!\\p{L})', '>': '(?!\\p{L})', '~
 // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
 const compile = (words: string, flags = 'u'): RegExp => new RegExp(words.replace(/(?<!\?)<|(?<!\?<[a-z]+)>|~/g, sign => ENDS[sign]!), flags);
 /** Money, where only its absence is told: "We couldn't take the money". */
-const MONEYS = '<money>(?!.back)|<geld>(?!.(zurück|terug))|<(argent|dinero|dinheiro|denaro|transfer)>', MONEY = compile(MONEYS);
+const MONEYS = '<money>(?!.back)|<funds>(?! to return)|<geld>(?!.(zurück|terug))|<(argent|dinero|dinheiro|denaro|transfer)>', MONEY = compile(MONEYS);
 const KNOWN = Object.values(LANGUAGES).map(words => ({ ...Object.fromEntries(Object.entries(words).map(([name, value]) => [name, compile(value)])) as Record<keyof Words, RegExp>,
   /** "Your payment has failed, look in your email" is about the payment. */
   direct: compile(`(${words.pay}|${MONEYS})( \\p{L}+)? ?(${words.failed})`),
@@ -247,7 +247,7 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
   if (/^(bestellung|kauf|buchung) widerrufen$/.test(sentence)) return 'waiting'; // a link to withdraw, or an order that was withdrawn
   const certain = sentence.replace(is.maybe, ''), happened = is.needless.test(certain) || SOMETHING_ELSE.test(certain) ? '' : certain;
   if (is.direct.test(certain) || is.wrong.test(happened)) return 'refused';
-  const money = MONEY.test(certain) || /\bfunds\b/.test(certain);
+  const money = MONEY.test(certain);
   if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && !money && (SOMETHING_ELSE.test(certain) || !is.order.test(certain))) return 'broken';
   if (is.refused.test(certain) || is.alone.test(sentence) || (is.noun.test(happened) || MONEY.test(happened)) && is.undone.test(happened) || is.pay.test(happened) && is.failed.test(happened)) return 'refused';
   if (SPAM.test(sentence) && BILL.test(sentence)) return 'waiting'; // "Invoice unpaid, look in your spam folder"
