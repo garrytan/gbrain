@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{File, Permissions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -37,6 +37,12 @@ const LINE_MOST: u64 = 64 << 20;
 const SOCKET: &str = "engine.sock";
 /// The exit code when another engine has the brain: worth another try.
 const BRAIN_IN_USE: i32 = 75;
+/// The exit code when the disk is too full to open the brain.
+const DISK_FULL: i32 = 74;
+const FULL: &str = "The disk with the brain is full, so nothing can be saved there. What was confirmed is safe.";
+/// What a start may need of it.
+const ROOM: usize = 4 << 20;
+const ROOM_EVERY: Duration = Duration::from_secs(2);
 const PROTOCOL: u32 = 1;
 const TICK: Duration = Duration::from_millis(500);
 const FLUSH_SAVES: u64 = 1000;
@@ -134,10 +140,10 @@ fn main() {
     if let Err(e) = run(&args) {
         let said = failure(&e);
         eprintln!("{said}");
-        std::process::exit(if said["error"]["code"] == "brain_in_use" {
-            BRAIN_IN_USE
-        } else {
-            1
+        std::process::exit(match said["error"]["code"].as_str() {
+            Some("brain_in_use") => BRAIN_IN_USE,
+            Some("disk_full") => DISK_FULL,
+            _ => 1,
         });
     }
 }
@@ -169,7 +175,11 @@ fn run(args: &[String]) -> Result<()> {
                         .map_err(|_| Error::Refused("usage: --idle-seconds takes a number".into()))
                 })
                 .transpose()?;
-            serve(Path::new(dir), idle.unwrap_or(0))?;
+            let dir = Path::new(dir);
+            serve(dir, idle.unwrap_or(0)).map_err(|e| match e {
+                Error::Io(_) | Error::Storage(_) if is_full(dir) => Error::Refused(format!("disk_full: {FULL}")),
+                e => e,
+            })?;
         }
         (Some("stop"), Some(dir)) => {
             let stopped = if let Ok(running) = UnixStream::connect(Path::new(dir).join(SOCKET)) {
@@ -401,6 +411,15 @@ fn serve(dir: &Path, idle: u64) -> Result<()> {
                 }
             }
         });
+        // What a write that failed has left is known after the next start, and that needs room itself. Until there is some, people can still read.
+        threads.spawn(move || {
+            loop {
+                std::thread::sleep(ROOM_EVERY);
+                if brain.records.engine().stopped() && room(dir).is_ok() {
+                    stop(brain, socket);
+                }
+            }
+        });
         threads.spawn(move || {
             loop {
                 std::thread::sleep(TICK);
@@ -418,7 +437,7 @@ fn serve(dir: &Path, idle: u64) -> Result<()> {
             let Ok(connection) = connection else { continue };
             activity.open.fetch_add(1, SeqCst);
             threads.spawn(move || {
-                let _ = answer(brain, connection, socket);
+                let _ = answer(brain, dir, connection, socket);
                 activity
                     .last
                     .store(activity.started.elapsed().as_secs(), SeqCst);
@@ -444,7 +463,18 @@ fn stop(brain: &Brain, socket: &Socket) -> ! {
     std::process::exit(i32::from(done.is_err()));
 }
 
-fn answer(brain: &Brain, connection: UnixStream, socket: &Socket) -> std::io::Result<()> {
+/// Whether a file of some size can be written beside the brain.
+fn room(dir: &Path) -> std::io::Result<()> {
+    let at = dir.join(".room");
+    let written = File::create(&at).and_then(|mut f| f.write_all(&vec![1; ROOM]).and_then(|()| f.sync_all()));
+    let _ = std::fs::remove_file(&at);
+    written
+}
+fn is_full(dir: &Path) -> bool {
+    room(dir).is_err_and(|e| matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded))
+}
+
+fn answer(brain: &Brain, dir: &Path, connection: UnixStream, socket: &Socket) -> std::io::Result<()> {
     let mut out = connection.try_clone()?;
     let mut lines = BufReader::new(connection);
     loop {
@@ -461,9 +491,22 @@ fn answer(brain: &Brain, connection: UnixStream, socket: &Socket) -> std::io::Re
         let request = serde_json::from_slice::<Request>(&line)
             .map_err(|e| Error::Refused(format!("bad_request: {e}")));
         let stopping = matches!(request, Ok(Request::Stop));
-        let reply = request
+        let mut reply = request
             .and_then(|r| act(brain, r))
             .unwrap_or_else(|e| failure(&e));
+        if brain.records.engine().stopped() && (reply["refused"]["code"] == "internal_error" || reply["error"]["code"] == "storage") {
+            // The next engine knows whether it was saved, and whoever asks again with the same id hears it from there.
+            if room(dir).is_ok() {
+                stop(brain, socket);
+            }
+            if is_full(dir) {
+                let at = if reply["refused"].is_object() { "refused" } else { "error" };
+                reply[at]["message"] = FULL.into();
+                if at == "refused" {
+                    reply[at]["suggestion"] = "Make room on that disk, then try again with the same request_id. It is saved once at most.".into();
+                }
+            }
+        }
         let mut reply = serde_json::to_vec(&reply)?;
         reply.push(b'\n');
         out.write_all(&reply)?;

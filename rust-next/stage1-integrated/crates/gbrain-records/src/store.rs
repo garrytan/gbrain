@@ -64,6 +64,7 @@ pub(crate) const HAS_NAMES: u8 = 16;
 
 /// The store itself, as the owner of rows. Pages and facts are numbered from 1.
 pub(crate) const STORE: u64 = 0;
+/// Goes up with every change that an older program mustn't meet: here, in the log, in `not-in-git` or in the indexes. It's looked at first.
 const FORMAT: u64 = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -1004,6 +1005,11 @@ impl Store {
         let tx = db.begin_read()?;
         let counters = tx.open_table(COUNTERS)?;
         let format = counters.get("format")?.map_or(0, |v| v.value());
+        if format > FORMAT {
+            return refuse(format!(
+                "brain_newer: a newer version of GBrain wrote this brain (format {format}, and this one reads {FORMAT}). Nothing was changed. Open it with that version or a later one"
+            ));
+        }
         if format != FORMAT {
             return refuse(format!(
                 "other_format: this brain's file has format {format}, and this version reads {FORMAT}"

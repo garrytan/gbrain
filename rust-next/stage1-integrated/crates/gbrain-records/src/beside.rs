@@ -324,10 +324,17 @@ impl Beside {
         if hex(&Sha256::digest(what)).as_bytes() != sum {
             return refuse(format!("{NAME}_damaged: {} can't be read", from.display()));
         }
-        let it: Self = serde_json::from_slice(what)?;
-        if it.format != FORMAT {
-            return refuse(format!("{NAME}_newer: made by a newer version of GBrain"));
+        // Before the rest, which can have another shape there.
+        #[derive(Deserialize)]
+        struct Made {
+            format: u64,
         }
-        Ok(Some(it))
+        if serde_json::from_slice::<Made>(what)?.format != FORMAT {
+            return refuse(format!(
+                "brain_newer: a newer version of GBrain wrote {}. Nothing was changed. Open the brain with that version or a later one",
+                from.display()
+            ));
+        }
+        Ok(Some(serde_json::from_slice(what)?))
     }
 }
