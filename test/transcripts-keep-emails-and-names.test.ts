@@ -30,6 +30,11 @@ const TURNS: Turn[] = [
 ];
 const KEPT = [TURNS[0]![2], TURNS[1]![2], 'Project bluebird-7 is next.'];
 const SECRETS = ['hunter2-lettuce', KEY];
+/** Said in one message; the words before the `@` are the login's, not anybody's address. */
+const LOGINS = ['Mail goes out by smtp://alice:hunter2lettuce01@mail.example.test:587 now.', 'curl -x alice:hunter2lettuce02@proxy.example.test:8080 http://example.test',
+  'my password is lettuce@03.example', 'Ask carol@acme-example.test'];
+const LOGINS_SHOWN = ['smtp://alice:<REDACTED:user-pattern>:587 now.', 'curl -x alice:<REDACTED:user-pattern>:8080', 'my password is <REDACTED:user-pattern>', 'Ask carol@acme-example.test'];
+const LOGIN_WORDS = ['hunter2lettuce01', 'hunter2lettuce02', 'lettuce@03'];
 const NOTE = 'My own note: Alice prefers mail.';
 
 test('the check for published skills keeps its list', () => {
@@ -65,15 +70,15 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     ].map(row => JSON.stringify(row)).join('\n') + '\n');
     expect((await runTranscriptsIngest(engine, { paths: [file], sourceId: 'default' })).sessionsErrored).toBe(0);
   });
-  const archive = (mode: 'run' | 'backfill', day: string) => local(() => runTranscriptArchive(engine, {
+  const archive = (mode: 'run' | 'backfill', day: string, turns: Turn[] = TURNS) => local(() => runTranscriptArchive(engine, {
     mode, now: new Date(`${day}T20:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }),
     ...(mode === 'backfill' ? { from: '2026-12-08', to: '2026-12-08' } : {}),
-    readers: [staticReader('codex', [conversation('codex', 'thread-keep-words', TURNS)])],
+    readers: [staticReader('codex', [conversation('codex', 'thread-keep-words', turns)])],
   }));
-  const calls = () => local(async () => {
+  const calls = (turns: Turn[] = TURNS) => local(async () => {
     const dir = join(home, 'calls');
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, '2026-12-08 planning.txt'), TURNS.map(t => t[2]).join('\n') + '\n');
+    writeFileSync(join(dir, '2026-12-08 planning.txt'), turns.map(t => t[2]).join('\n') + '\n');
     return runCallImport(engine, dir, ['--readers', 'source'], { json: true });
   });
   const page = async (source: string) => {
@@ -92,15 +97,29 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     await local(async () => operationsByName.append_page!.handler(await makeContext(engine, { source, dry_run: false }), { source_id: source, slug, text: `\n${NOTE}`, region: 'truth', request_id: randomUUID() }));
   };
 
-  const ways: Array<[name: string, source: string, save: () => Promise<unknown>, again: () => Promise<unknown>]> = [
-    ['transcripts ingest', 'default', () => ingest(), () => ingest()],
-    ['the conversation archive', 'conversations', () => archive('run', '2026-12-08'), () => archive('backfill', '2026-12-20')],
+  const ways: Array<[name: string, source: string, save: (turns?: Turn[]) => Promise<unknown>, again: (turns?: Turn[]) => Promise<unknown>]> = [
+    ['transcripts ingest', 'default', ingest, ingest],
+    ['the conversation archive', 'conversations', turns => archive('run', '2026-12-08', turns), turns => archive('backfill', '2026-12-20', turns)],
     ['import --calls', 'default', calls, calls],
   ];
   for (const [name, source, save, again] of ways) {
     test(`${name}: addresses and names stay, passwords and keys don't`, async () => {
       await save();
       expect(await says(source, KEPT)).not.toContain('<REDACTED:user-pattern>');
+    }, 120_000);
+
+    test(`${name}: a login that looks like an address stays hidden, also when it is saved again`, async () => {
+      const turns: Turn[] = [...TURNS, ['user', at(3), LOGINS.join('\n')]];
+      const check = async () => {
+        const text = await says(source, [...KEPT, ...LOGINS_SHOWN]);
+        for (const word of LOGIN_WORDS) expect(text).not.toContain(word);
+        expect(text.split('Ask carol@acme-example.test').length).toBe(2);
+      };
+      await save(turns);
+      await check();
+      if (name !== 'import --calls') await annotate(source);
+      await again([...turns, ['assistant', at(4), 'Noted.']]);
+      await check();
     }, 120_000);
 
     test(`${name}: the user's own patterns still work`, async () => {
@@ -146,6 +165,68 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     const text = await says('default', KEPT.slice(1));
     expect(text).toContain('<REDACTED:user-pattern>, write to <REDACTED:user-pattern> and see #garden');
     for (const words of ['write to', 'Sent to', 'bluebird-7']) expect(count(text, words)).toBe(1);
+  }, 120_000);
+
+  for (const speaker of [undefined, 'dan@acme-example.test']) test(`a password an earlier version hid stays hidden when the message that named it is gone${speaker ? ', also of a speaker shown by an address' : ''}`, async () => {
+    const said = (from: number) => {
+      const turns: Turn[] = [['user', at(0), 'Here is the staging password:'],
+        ['user', at(1), 'hunter2lettuce77\nSend it to alice@acme-example.test when she asks.'], ['assistant', at(2), 'Noted.']];
+      const chat = conversation('codex', 'thread-gone-label', turns.slice(from));
+      return { ...chat, session: { ...chat.session, messages: chat.session.messages.map(m => (speaker && m.role === 'user' ? { ...m, speaker } : m)) } };
+    };
+    const chat = (from: number) => local(() => runTranscriptArchive(engine, {
+      mode: from ? 'backfill' : 'run', now: new Date(`2026-12-${from ? 20 : '08'}T20:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }),
+      ...(from ? { from: '2026-12-08', to: '2026-12-08' } : {}),
+      readers: [staticReader('codex', [said(from)])],
+    }));
+    masked();
+    await chat(0);
+    expect((await page('conversations')).compiled_truth).not.toContain('hunter2lettuce77');
+    // Versions before 0.60.887.0 kept no record of what they hid.
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+    unmasked();
+    await chat(1);
+    const { compiled_truth: text } = await page('conversations');
+    expect(text).not.toContain('hunter2lettuce77');
+    expect(text).toContain('Here is the staging password:');
+    expect(count(text, 'when she asks')).toBe(1);
+  }, 120_000);
+
+  test('a password an earlier version hid beside an address stays hidden, also without the message that named it', async () => {
+    const turns: Turn[] = [['user', at(0), 'Here is the staging password:'], ['user', at(1), 'hunter2lettuce78\nSend it to alice@acme-example.test when she asks.'], ['assistant', at(2), 'Noted.']];
+    masked();
+    await ingest(turns);
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+    unmasked();
+    await ingest(turns.slice(1));
+    const text = await says('default', ['Here is the staging password:']);
+    expect(text).not.toContain('hunter2lettuce78');
+    expect(count(text, 'when she asks')).toBe(1);
+  }, 120_000);
+
+  test('a speaker shown by an address gets it back, and has every message once', async () => {
+    const chat = conversation('codex', 'thread-speaker', TURNS);
+    const save = (mode: 'run' | 'backfill', day: string) => local(() => runTranscriptArchive(engine, {
+      mode, now: new Date(`${day}T20:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }), ...(mode === 'backfill' ? { from: '2026-12-08', to: '2026-12-08' } : {}),
+      readers: [staticReader('codex', [{ ...chat, session: { ...chat.session, messages: chat.session.messages.map(m => (m.role === 'user' ? { ...m, speaker: 'dan@acme-example.test' } : m)) } }])],
+    }));
+    masked();
+    await save('run', '2026-12-08');
+    unmasked();
+    await save('backfill', '2026-12-20');
+    const text = await says('conversations', ['**dan@acme-example.test** (', ...KEPT]);
+    expect(count(text, 'write to')).toBe(1);
+    expect(text).not.toContain('user-pattern');
+  }, 120_000);
+
+  test('a page that got a login in clear loses it when the chat is imported again', async () => {
+    const turns: Turn[] = [...TURNS, ['user', at(3), LOGINS.join('\n')]];
+    await ingest(turns);
+    await engine.executeRaw("UPDATE pages SET compiled_truth = replace(compiled_truth, 'smtp://alice:<REDACTED:user-pattern>:587', 'smtp://alice:hunter2lettuce01@mail.example.test:587') WHERE deleted_at IS NULL");
+    await ingest([...turns, ['assistant', at(4), 'Noted.']]);
+    const text = await says('default', [...KEPT, ...LOGINS_SHOWN]);
+    expect(text).not.toContain('hunter2lettuce01');
+    expect(count(text, 'Mail goes out')).toBe(1);
   }, 120_000);
 
   test("what the user's own pattern masked stays masked when the pattern is gone", async () => {

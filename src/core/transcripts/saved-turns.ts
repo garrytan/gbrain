@@ -241,7 +241,8 @@ const longerThanAPart = (text: string) => Buffer.byteLength(text, 'utf8') >= CON
  * The file's messages, with the ones the page shows redacted redacted again: the page can be the only place left that knows
  * the secret. `redactAgain` (known-secrets.ts) has done this for every message its record knows, so only the redacted turns
  * it cannot explain are looked at here (`unexplained`): the ones an older version saved. A text the page shows word for
- * word is never touched. A message is the page's when the archive's ledger names it (`onPage`), or when it has the page's
+ * word is never touched. An address or name an older version masked says nothing about the secret beside it, and stays
+ * masked with it. A message is the page's when the archive's ledger names it (`onPage`), or when it has the page's
  * words around the mark, with one word in the mark's place, in the same minute. Without a time of its own it is the page's
  * when a long secret with a digit is there and, for a turn that is nothing but a mark, the next turn is the same too.
  */
@@ -283,13 +284,14 @@ function keepMarks(saved: readonly SavedTurn[], messages: readonly TranscriptMes
     const [label, minute, text] = [speakerLabel(m), minuteOf(times[i]!), pageText(m.text)];
     for (let k = 0; k < open.length; k++) {
       const turn = open[k]!;
-      if (turn.label !== label || (dated && m.timestamp && turn.minute !== minute) || (turn.long && !longerThanAPart(text))) continue;
+      if ((turn.label !== label && turn.label !== maskedLabel(label)) || (dated && m.timestamp && turn.minute !== minute) || (turn.long && !longerThanAPart(text))) continue;
       const fillers = (turn.long ? fillLong(turn.text, text) : onPage?.[i] ? fillWhole(turn.text, text) : fillWords(turn.text, text))?.filter(f => !isMark(text.slice(f.from, f.to)));
       if (!fillers?.some(f => namedByContext(f.rule))) continue;
       const secret = (f: Filler) => { const value = text.slice(f.from, f.to); return value.length >= 16 && /\d/.test(value) && !/^https?:/.test(value); };
       const [next, after] = [turn.next, messages[i + 1]];
       const inPlace = () => turn.words > 0 || (next ? !!after && (stripped(next.text) === stripped(after.text) || fillWords(pageText(next.text), pageText(after.text)) !== null) : i === 0);
-      if (!onPage?.[i] && !(fillers.every(f => namedByContext(f.rule)) && ((dated && turn.minute === minute) || ((!dated || !m.timestamp) && fillers.every(secret) && inPlace())))) continue;
+      const secrets = fillers.filter(f => !(USER_MARK === `<REDACTED:${f.rule}>` && wasMasked(text.slice(f.from, f.to))));
+      if (!onPage?.[i] && !(secrets.every(f => namedByContext(f.rule)) && ((dated && turn.minute === minute) || ((!dated || !m.timestamp) && secrets.every(secret) && inPlace())))) continue;
       open.splice(k, 1);
       masked++;
       let [redacted, at] = ['', 0];
@@ -541,18 +543,22 @@ function maskedBefore(text: string): Array<{ text: string; was?: string }> {
   return pieces;
 }
 
+/** A speaker's label as an earlier version saved it: `speakerLabel` takes the colon out of the mark. */
+const maskedLabel = (label: string) => maskedBefore(label).map(piece => piece.was?.replace(':', ' ') ?? piece.text).join('');
+const wasMasked = (text: string) => maskedBefore(text).every(piece => piece.was || !piece.text);
+
 /**
  * The saved turns with the names and addresses an earlier version masked, taken from the file's own message. Only a turn
  * that is that message as it was masked then: a mark of the user's own pattern, or one the file no longer explains, stays.
  */
 function unmaskFormer(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], times: readonly string[], dated: boolean): SavedTurn[] {
   const out = [...saved];
-  if (!saved.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(USER_MARK))) return out;
+  if (!saved.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(USER_MARK.replace(':', ' ')))) return out;
   const shown = (pieces: ReturnType<typeof maskedBefore>) => pieces.map(piece => piece.was ?? piece.text).join('');
   const file = messages.map((m, i) => {
     const pieces = maskedBefore(pageText(m.text));
     const label = speakerLabel(m);
-    return { label, was: shown(maskedBefore(label)), minute: minuteOf(times[i]!), pieces, key: stripped(shown(pieces)), taken: false };
+    return { label, was: maskedLabel(label), minute: minuteOf(times[i]!), pieces, key: stripped(shown(pieces)), taken: false };
   });
   const cut = (pieces: ReturnType<typeof maskedBefore>, from: number, to: number) => {
     let [text, at] = ['', 0];
@@ -704,7 +710,8 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   const taken = removed.map((_, i) => all.session.messages[turns.length + 1 + 2 * i]!);
   const filtered = keepMarks(redactedTurns, taken, taken.map(m => m.timestamp || saved.turns[0]!.timestamp), dated, unexplained).messages;
   const now = file.messages;
-  const merged = merge(joinContinued(redactedTurns, [...said(now), ...filtered]), now, times, filtered.map((message, i) => ({ message, onPage: known?.(removed[i]!) === true })), dated, hidden);
+  // Again, now that a message hidden beside its speaker's masked address has the page's words.
+  const merged = merge(joinContinued(unmaskFormer(redactedTurns, now, times, dated), [...said(now), ...filtered]), now, times, filtered.map((message, i) => ({ message, onPage: known?.(removed[i]!) === true })), dated, hidden);
   if (!merged.kept && !merged.restored && !file.masked) return null;
   const messages: TranscriptMessage[] = [];
   const origin: number[] = [];

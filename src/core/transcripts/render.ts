@@ -52,6 +52,7 @@ import { join } from 'node:path';
 import { DEFAULT_BYTES_WARN } from '../content-sanity.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, trailingDanglingLabel, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import type { DanglingForm } from '../secret-scan-labeled.ts';
+import { hideLoginAddresses } from '../address-logins.ts';
 import { loadUserPatterns } from '../skillpack/harvest-lint.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { ensureWellFormed } from '../text-safe.ts';
@@ -174,7 +175,8 @@ export function scanOnly(session: ParsedSession, text: string | null | undefined
  * the user put in their file, nothing else. The harvest defaults (emails, a
  * private name, channel names) are for skills that get published; in the
  * user's own saved conversations those words stay as they were said.
- * Passwords and keys are found by the secret scan in `redactSession`.
+ * Passwords and keys are found by the secret scan in `redactSession`, and a
+ * login that looks like an email address by `hideLoginAddresses` there.
  */
 export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRedactionPattern[] {
   return loadUserPatterns(userPatternsPath ?? defaultUserPatternsPath());
@@ -245,13 +247,13 @@ export function redactSession(
     const spans: RedactedSpan[] = [];
     let out = applyRedaction(p, spans);
     into?.push(spans);
-    for (const { regex } of patterns) {
-      out = out.replace(regex, () => {
-        redactionCount++;
-        return '<REDACTED:user-pattern>';
-      });
-    }
-    return out;
+    const mark = () => {
+      redactionCount++;
+      return '<REDACTED:user-pattern>';
+    };
+    for (const { regex } of patterns) out = out.replace(regex, mark);
+    // The same mark as before addresses stayed readable, so a page saved then is still the same page.
+    return hideLoginAddresses(out, mark);
   };
 
   // Phase 1: plan every field.

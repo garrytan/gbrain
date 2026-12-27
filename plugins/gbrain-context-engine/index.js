@@ -12845,6 +12845,60 @@ var init_content_sanity = __esm(() => {
   ]);
 });
 
+// src/core/address-logins.ts
+function isLogin(text, start, end) {
+  const local = text.slice(start, text.indexOf("@", start));
+  if (/%[0-9a-f]{2}/i.test(local))
+    return true;
+  const before = text.slice(Math.max(0, start - BEFORE_CHARS), start);
+  const after = text.slice(end, end + 128);
+  if (PASSWORD_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after))
+    return true;
+  if (/\S[ \t]{1,4}-$/.test(before) && local.startsWith("p"))
+    return true;
+  let run = /\S*$/.exec(before)[0].replaceAll("\\/", "/");
+  const quote = [...run.matchAll(OPENING_QUOTE_RE)].pop();
+  if (quote)
+    run = run.slice(quote.index + quote[0].length);
+  if (!run)
+    return false;
+  const scheme = run.lastIndexOf("://");
+  if (scheme >= 0) {
+    const rest = run.slice(scheme + 3);
+    const authority = rest.split(/[/?#]/, 1)[0];
+    if (authority !== rest) {
+      if (authority && !WHOLE_HOST_RE.test(authority))
+        return true;
+    } else if (!ENDED_LINK_RE.test(rest)) {
+      return !(rest === "" && (/^(?:git|hg)$/.test(local) || /mailto$/i.test(run.slice(0, scheme))));
+    }
+    run = rest;
+  }
+  if (/^:\d{2,5}(?!\d)/.test(after) && /[:/]/.test(run))
+    return true;
+  const part = run.split(BETWEEN_RE).pop();
+  const colon = part.lastIndexOf(":");
+  if (colon >= 0)
+    return !(ADDRESS_LABEL_RE.test(part.slice(0, colon + 1)) || /[^\x00-\x7f]$/.test(part.slice(0, colon)));
+  return scheme < 0 && /^[^/@]+\/[^/@]*$/.test(part);
+}
+function loginAddresses(text) {
+  if (!text.includes("@"))
+    return [];
+  return [...text.matchAll(ADDRESS_RE)].map((hit) => ({ start: hit.index, end: hit.index + hit[0].length })).filter(({ start, end }) => isLogin(text, start, end));
+}
+var ADDRESS_RE, BEFORE_CHARS = 512, PASSWORD_WORD = "(?:pass(?:word|wd|code|phrase|wort)|pwd|kennwort|wachtwoord|contrase(?:ñ|n)a|mot de passe|senha|parola|has(?:ł|l)o|пароль|密码|密碼|パスワード|비밀번호)", SHORT_PASSWORD_WORD = "(?<![a-z])(?:pass|pw|pin)", GAP = "[\\s\"'`*_~(<\\[]{0,8}", PASSWORD_BEFORE_RE, PASSWORD_AFTER_RE, ADDRESS_LABEL_RE, DOTTED_HOST = "[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,8}", WHOLE_HOST_RE, ENDED_LINK_RE, OPENING_QUOTE_RE, BETWEEN_RE;
+var init_address_logins = __esm(() => {
+  ADDRESS_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+  PASSWORD_BEFORE_RE = new RegExp(`(?:${PASSWORD_WORD}(?:${GAP}(?:[:=：]|[-=]>|→|-|–|—|is|was|ist|war|es|est|é|jest|是)${GAP}|["'\`*_]{0,4}[ \\t]{1,4}["'\`*_(]{0,4})` + `|${SHORT_PASSWORD_WORD}${GAP}(?:[:=：]|[-=]>|→|\\s-|–|—|\\s(?:is|was|ist))${GAP}` + `|(?:set|change|changed|reset|update|updated|make|made)\\s[^\\n@]{0,40}${PASSWORD_WORD}\\sto${GAP}` + `|identified\\s{1,4}(?:with\\s{1,4}\\S{1,40}\\s{1,4})?by${GAP}|\\S[ \\t]{1,4}-p[ \\t]{0,4}["'\`]?)$`, "i");
+  PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{1,4}(?:is|was|ist|es|est)\\s(?:[a-z]{1,12}\\s){0,3}${PASSWORD_WORD}(?![a-z])`, "i");
+  ADDRESS_LABEL_RE = /(?:^|[^A-Za-z0-9-])(?:e-?mails?|mailto|from|to|cc|bcc|reply-to|uid|serviceAccount|google)[*_]{0,2}:$/i;
+  WHOLE_HOST_RE = new RegExp(`^${DOTTED_HOST}$`);
+  ENDED_LINK_RE = new RegExp(`^${DOTTED_HOST}["'\`]?[,;|)\\]>}]`);
+  OPENING_QUOTE_RE = /(?:^|[\s:=,;([{<>\\|])["'`]/g;
+  BETWEEN_RE = /[,;|()<>[\]{}*\\]/;
+});
+
 // src/core/skillpack/harvest-lint.ts
 import { existsSync as existsSync9, readFileSync as readFileSync8 } from "fs";
 function loadUserPatterns(patternsPath) {
@@ -14060,22 +14114,22 @@ ${payloadText(payload)}`.matchAll(re))
     return this.marked && turn.role === "assistant" ? withholdReply(turn) : turn;
   }
 }
-var LIBRARY_REPLY_WITHHELD = "[reply omitted: it followed text from a connected reference library]", withheld, withheldText = (turn) => withheld?.get(turn) ?? [], LIBRARY_SERVING_TOOL_RE, LIBRARY_LIST_TOOL_RE, SHELL_TOOL_RE, GAP, WORD, DASH, gbrainCommand = (verbs) => new RegExp(String.raw`(?:^|[^\w.-])${BINARY_NAME}\\?["']?(?:${GAP}(?=${DASH})${WORD}(?:${GAP}(?!${DASH})${WORD})?){0,16}?${GAP}\\?["']?(?:${verbs})(?=$|[\s"';|&)\\])`), LIBRARY_COMMAND_RE, LIBRARY_SEARCH_RE, LIBRARY_CITE_RE, FILTERED_RE, STDERR_REDIRECT_RE, LIBRARY_EXCERPT_RE, QUESTION_RE, HARNESS_LINE_RE, NOT_FOUND_RE, FILE_TOOL_RE, CALL_TYPE_RE, RESULT_TYPE_RE, SPILLED_OUTPUT_RE, RUNNING_HANDLE_RES, HANDLE_KEY_RE, FILE_PATH_RE, MAX_DEPTH = 6, isRec = (v) => typeof v === "object" && v !== null && !Array.isArray(v), str2 = (v) => typeof v === "string" && v ? v : null;
+var LIBRARY_REPLY_WITHHELD = "[reply omitted: it followed text from a connected reference library]", withheld, withheldText = (turn) => withheld?.get(turn) ?? [], LIBRARY_SERVING_TOOL_RE, LIBRARY_LIST_TOOL_RE, SHELL_TOOL_RE, GAP2, WORD, DASH, gbrainCommand = (verbs) => new RegExp(String.raw`(?:^|[^\w.-])${BINARY_NAME}\\?["']?(?:${GAP2}(?=${DASH})${WORD}(?:${GAP2}(?!${DASH})${WORD})?){0,16}?${GAP2}\\?["']?(?:${verbs})(?=$|[\s"';|&)\\])`), LIBRARY_COMMAND_RE, LIBRARY_SEARCH_RE, LIBRARY_CITE_RE, FILTERED_RE, STDERR_REDIRECT_RE, LIBRARY_EXCERPT_RE, QUESTION_RE, HARNESS_LINE_RE, NOT_FOUND_RE, FILE_TOOL_RE, CALL_TYPE_RE, RESULT_TYPE_RE, SPILLED_OUTPUT_RE, RUNNING_HANDLE_RES, HANDLE_KEY_RE, FILE_PATH_RE, MAX_DEPTH = 6, isRec = (v) => typeof v === "object" && v !== null && !Array.isArray(v), str2 = (v) => typeof v === "string" && v ? v : null;
 var init_session_mark = __esm(() => {
   init_envelope_markers();
   LIBRARY_SERVING_TOOL_RE = /(?:^|[_.:/-])(?:query|search|recall|library_cite)$/;
   LIBRARY_LIST_TOOL_RE = /(?:^|[_.:/-])library_list$/;
   SHELL_TOOL_RE = /^(?:bash|shell|exec|exec_command|local_shell|run_shell_command|run_terminal_cmd|terminal|execute)$/i;
-  GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
+  GAP2 = String.raw`(?:[ \t]|\\\r?\n)+`;
   WORD = String.raw`(?:\\?"[^"]*"|\\?'[^']*'|\\(?!["'])[^\r\n]|[^\s;|&"'\\])+`;
   DASH = String.raw`\\?["']?-`;
   LIBRARY_COMMAND_RE = gbrainCommand("query|search|recall|ask|library|call|tools");
   LIBRARY_SEARCH_RE = gbrainCommand("query|search|recall|ask|call");
-  LIBRARY_CITE_RE = new RegExp(`${gbrainCommand("library").source}${GAP}cite(?=$|[\\s"';|&)\\\\])|${gbrainCommand("call|tools").source}${GAP}\\\\?["']?library_cite\\b`);
+  LIBRARY_CITE_RE = new RegExp(`${gbrainCommand("library").source}${GAP2}cite(?=$|[\\s"';|&)\\\\])|${gbrainCommand("call|tools").source}${GAP2}\\\\?["']?library_cite\\b`);
   FILTERED_RE = /[|>`]|\$\(/;
   STDERR_REDIRECT_RE = /2>(?:&1|\s*\S+)/g;
   LIBRARY_EXCERPT_RE = /\blibrary_evidence\b|\blibrary\s+cite\b|\blibrary_cite\b/;
-  QUESTION_RE = new RegExp(String.raw`${LIBRARY_SEARCH_RE.source}(?:${GAP}(?:\\?"[^"]*"|\\?'[^']*'|[^\s|;&>"'()$\\` + "`" + String.raw`]+))*`, "g");
+  QUESTION_RE = new RegExp(String.raw`${LIBRARY_SEARCH_RE.source}(?:${GAP2}(?:\\?"[^"]*"|\\?'[^']*'|[^\s|;&>"'()$\\` + "`" + String.raw`]+))*`, "g");
   HARNESS_LINE_RE = /^(?:Exit code|Wall time|Process exited|Chunk ID|Original token count|Total output lines|Output)\b.*$|^\(.*\bno output\b.*\)$/gim;
   NOT_FOUND_RE = /\b(?:library_not_found|library_citation_not_found)\b|No authorized reference library citation matched|^Library "[^"\n]*" is not (?:attached|found)/m;
   FILE_TOOL_RE = /^(?:read_file|write_file|edit_file|search_files|list_files|patch)$/i;
@@ -14131,6 +14185,7 @@ var init_render = __esm(() => {
   init_speaker_owner();
   init_content_sanity();
   init_secret_scan();
+  init_address_logins();
   init_harvest_lint();
   init_batch_rows();
   init_outside_content();
@@ -24036,8 +24091,9 @@ function scanSensitive(text, config) {
     out.push({ family: `secret:${f.pattern}`, fingerprint: f.fingerprint });
     secretFingerprints.add(f.fingerprint);
   }
+  const logins = new Set(loginAddresses(text).map((f) => f.start));
   for (const f of findPii(text)) {
-    if (f.family === "email")
+    if (f.family === "email" && !logins.has(f.start))
       continue;
     const value = text.slice(f.start, f.end);
     const tokenOnly = value.replace(/^[Bb]earer\s+/, "");
@@ -24056,10 +24112,12 @@ function scanSensitive(text, config) {
   }
   return out;
 }
-var SensitivityScanConfigError, PATH_SHAPE_RES;
+var SensitivityScanConfigError, PATH_SHAPE_RES, LOGIN_WORD, LOGIN_WORD_RE, SAID_PASSWORD_RE;
 var init_sensitivity_scan = __esm(() => {
   init_eval_capture_scrub();
   init_secret_scan();
+  init_secret_scan_labeled();
+  init_address_logins();
   init_harvest_lint();
   init_render();
   SensitivityScanConfigError = class SensitivityScanConfigError extends Error {
@@ -24072,6 +24130,9 @@ var init_sensitivity_scan = __esm(() => {
     /\/data\/\.openclaw\//g,
     /\/private\/[a-z0-9_-]+\/workspace\//g
   ];
+  LOGIN_WORD = `(?:${PASSWORD_WORD}|(?<![a-z])(?:pass|pw|sshpass|log[ -]?in|creds?|credentials?|secret|token|api[ _-]?key)(?![a-z]))`;
+  LOGIN_WORD_RE = new RegExp(LOGIN_WORD, "i");
+  SAID_PASSWORD_RE = new RegExp(`(?:(?:with|and|mit|und|con|avec|et|/|,)\\s{1,4}(?:the\\s|a\\s)?${PASSWORD_WORD}\\s{1,4}|(?:${PASSWORD_WORD}|(?<![a-z])(?:pass|pw)(?![a-z]))["'\`*_]{0,4}(?:\\s(?:for|of|für|pour|de)\\s\\S{3,128}?)?\\s{0,4}(?:[:=：]|-|–|—|\\s(?:is|was|ist|es|est))["'\`*_(\\s]{0,8})([^\\s"'\`]{3,128})` + `|([^\\s"'\`]{3,128})["'\`*_)]{0,4}\\s(?:is|was|ist)\\s(?:[a-z]{1,12}\\s){0,3}${PASSWORD_WORD}(?![a-z])(?!\\s(?:manager|policy))`, "gi");
 });
 
 // src/core/core-memory.ts
@@ -24326,6 +24387,7 @@ async function applyCoreSensitivity(pages) {
   for (const page of pages) {
     const findings = scanSensitive(page.rendered, config);
     const found = new Set(findings.map((f) => f.fingerprint));
+    const ownMatch = (value) => scanSensitive(value, config).some((f) => f.family === "pattern-file" || f.family === "blocklist");
     const fingerprintIn = (text, f) => fingerprintValue(text.slice(f.start, f.end)).fingerprint;
     const redactable = new Set([
       ...findings.filter((f) => REDACT_IN_PLACE.has(f.family)).map((f) => f.fingerprint),
@@ -24341,7 +24403,7 @@ async function applyCoreSensitivity(pages) {
       continue;
     }
     let text = page.compiled_truth;
-    for (const f of findPii(text).filter((x) => x.family === "phone" || x.family === "email" && found.has(fingerprintIn(page.compiled_truth, x))).sort((a, b) => b.start - a.start)) {
+    for (const f of findPii(text).filter((x) => x.family === "phone" || x.family === "email" && (found.has(fingerprintIn(page.compiled_truth, x)) || ownMatch(page.compiled_truth.slice(x.start, x.end)))).sort((a, b) => b.start - a.start)) {
       text = `${text.slice(0, f.start)}[redacted ${f.family}]${text.slice(f.end)}`;
     }
     for (const re of PATH_SHAPE_RES)
@@ -24405,7 +24467,7 @@ var init_core_memory = __esm(() => {
     maxChars: "memory.core.max_chars",
     remoteEdit: "memory.core.remote_edit"
   };
-  REDACT_IN_PLACE = new Set(["pii:phone", "path"]);
+  REDACT_IN_PLACE = new Set(["pii:email", "pii:phone", "path"]);
 });
 
 // src/core/context/compiled-withdrawal-digest.ts
