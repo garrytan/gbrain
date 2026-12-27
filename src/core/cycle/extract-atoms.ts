@@ -72,7 +72,7 @@ import { serializeMarkdown } from '../markdown.ts';
 import { buildExtractedAtomFrontmatter, extractorOwnedAtomSql, isExtractorOwnedAtom, isUserDeletedTombstone, shouldSkipUserDeletedAtom } from '../persistence/atom-preservation.ts';
 import { deriveTrust } from '../trust/taint.ts';
 import { clipLongMessages } from '../google/google-render.ts';
-import { DEFAULT_EXTRACT_MAX_INPUT_CHARS, extractAtomsInput, inputTruncatedLine, recordPartialDisposition, releasePartialDispositions, resolveExtractAtomsInputCap, stampTranscriptTombstone, type ExtractAtomsInput, type ExtractAtomsItem } from './extract-atoms-input.ts';
+import { commitTranscriptPlan, DEFAULT_EXTRACT_MAX_INPUT_CHARS, extractAtomsInput, inputTruncatedLine, recordPartialDisposition, readTranscriptWatermark, releasePartialDispositions, resolveExtractAtomsInputCap, stampTranscriptTombstone, type ExtractAtomsInput, type ExtractAtomsItem } from './extract-atoms-input.ts';
 import { commitExtractionPlan, readPageWatermark } from '../extraction-watermark.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
@@ -1002,9 +1002,10 @@ export async function runPhaseExtractAtoms(
   async function stampAtomsScanHash(item: AtomPageInput, inputSha256?: string): Promise<void> {
     await writeAtomPageState(engine, sourceId, item, 'complete', inputSha256);
   }
-  /** Large pages A7: a page's watermark moves past the text this item read once its writes committed (a pending batch keeps the old one). */
+  /** Large pages A7: the watermark of a page or a saved session moves past the text this item read once its writes committed (a pending batch keeps the old one). */
   async function commitAtomsWatermark(item: ExtractAtomsItem, input: ExtractAtomsInput, published: readonly { state: string }[]): Promise<void> {
     if (item.kind === 'page' && item.identity && input.plan && published.every(receipt => receipt.state === 'committed')) await commitExtractionPlan(engine, item.identity.pageId, input.plan);
+    if (item.kind === 'transcript' && input.plan && published.every(receipt => receipt.state === 'committed')) await commitTranscriptPlan(engine, sourceId, item, input.plan);
     await atomBatchApplied(batchRun, item, published); // #9820: a replayed batch answer is consumed here
   }
 
@@ -1101,7 +1102,7 @@ export async function runPhaseExtractAtoms(
       const mailThread = sourcePage?.type === 'email' && typeof sourcePage.frontmatter?.thread_id === 'string';
       const input = item.kind === 'page'
         ? extractAtomsInput(item, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows, mailThread ? clipLongMessages : undefined)
-        : extractAtomsInput(item, maxInputChars);
+        : extractAtomsInput(item, maxInputChars, await readTranscriptWatermark(engine, sourceId, item));
       const { promptContent, truncated } = input;
       origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}),
         ...(item.kind === 'page' && !truncated && input.inputSha256 ? { inputSha256: input.inputSha256 } : {}) } : null;

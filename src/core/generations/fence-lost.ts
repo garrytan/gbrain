@@ -7,7 +7,9 @@
  * generation that write publishes retires nothing, so a second run finds nothing.
  *
  * A retired row is lost unless one of these answers it:
- *   - its claim is on the page (at any visibility, for a take by the same holder; a struck row counts, the strike is the answer), or the row lives elsewhere;
+ *   - its claim is on the page (at any visibility, for a take by the same holder; a struck row counts, the strike is the answer), or the row lives elsewhere.
+ *     A fact's other row that was there before the loss answers it only at the same number or while it holds from the same day: "Lives in Lisbon",
+ *     struck before it was true again, or last month's "Paid the rent" say nothing about the row that is gone;
  *   - it had already ended, was superseded, withdrawn or purged, or is a take `takes remove` left a reservation row for;
  *   - the same write put a new claim at its row number: it was reworded in place. Those are counted, never restored;
  *     `--key page:<slug>` undoes a page's last change whole.
@@ -37,7 +39,8 @@ async function retiredRows(db: BrainEngine, kind: FenceGenerationKind, ids: read
   return db.executeRaw<RetiredRow>(kind === FACT_FENCE_KIND
     ? `SELECT i.generation_id, i.item_key, i.preimage,
          i.preimage->>'expired_at' IS NULL AND f.expired_at IS NOT NULL AND f.superseded_by IS NULL AND NOT EXISTS (SELECT 1 FROM facts o
-           WHERE o.source_id=g.source_id AND o.source_markdown_slug=${slug} AND o.fact=f.fact AND (o.expired_at IS NULL OR o.row_num IS NOT NULL)) AS lost,
+           WHERE o.source_id=g.source_id AND o.source_markdown_slug=${slug} AND o.fact=f.fact AND (o.expired_at IS NULL OR o.row_num IS NOT NULL)
+             AND (o.created_at >= g.created_at OR o.row_num=(i.preimage->>'row_num')::int OR o.expired_at IS NULL AND o.valid_from IS NOT DISTINCT FROM f.valid_from)) AS lost,
          EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=g.source_id AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)))
            OR EXISTS (SELECT 1 FROM fact_purges w WHERE w.source_id=g.source_id AND w.fact_hash=gbrain_fact_fingerprint(f.fact)) AS withdrawn,
          jsonb_build_object('kind', f.kind, 'visibility', f.visibility, 'notability', f.notability, 'context', f.context, 'valid_from', f.valid_from, 'valid_until', f.valid_until,
@@ -91,7 +94,7 @@ export async function scanLostFenceGenerations(db: BrainEngine, kind: FenceGener
     let reworded = 0;
     for (const row of retired) {
       const n = Number(row.preimage.row_num);
-      if (!row.lost || reserved.has(n) || rows.some(seen => seen.claim === claimOf(row) && seen.take?.holder === row.preimage.holder)) continue;
+      if (!row.lost || reserved.has(n) || rows.some(seen => seen.claim === claimOf(row) && seen.take?.holder === row.preimage.holder && seen.fact?.validFrom === lostRowOf(kind, slug, '', row).fact?.validFrom)) continue;
       if (row.withdrawn && await isFactWithdrawn(db, generation.source_id, String(row.preimage.visibility), claimOf(row), row.fact!.entity_slug ?? slug, slug)) continue;
       const known = new Set(retired.flatMap(other => keysAt(kind, other, n)));
       if (keys.some(key => key.startsWith(`row:${n}:`) && !known.has(key))) { reworded++; continue; }

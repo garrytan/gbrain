@@ -56,6 +56,15 @@ export async function recordContactMove(engine: BrainEngine, sourceId: string, o
   if (pending.some(p => p.source_id === sourceId && p.slug === newSlug)) await linkPendingDecisions(engine);
 }
 
+/**
+ * The other contact whose hidden page has this name, or null. The name stays that contact's while the page can come back:
+ * whoever got it would get the notes and tags somebody put on the page too.
+ */
+export async function ownerOfLeftPage(engine: BrainEngine, sourceId: string, relPath: string, idKey: 'google_contact_id' | 'apple_contact_id', contactId: string): Promise<string | null> {
+  const [left] = await engine.executeRaw<{ owner: string | null }>('SELECT frontmatter->>$3 AS owner FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NOT NULL', [sourceId, slugifyPath(relPath), idKey]);
+  return left?.owner && left.owner !== contactId ? left.owner : null;
+}
+
 /** False when the rendered replacement landed no page: the contact's existing page and decisions stay as they were. */
 export async function applyContactPage(contactId: string, deleted: boolean, io: ContactPageIO): Promise<boolean> {
   const existingPath = await io.existingPath();

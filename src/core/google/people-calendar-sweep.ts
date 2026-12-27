@@ -23,7 +23,7 @@ import { abortsManagedRun, type ConnectorHoldSession } from '../connectors/conne
 import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
-import { applyContactPage, recordContactMove } from '../contact-page-apply.ts';
+import { applyContactPage, ownerOfLeftPage, recordContactMove } from '../contact-page-apply.ts';
 import { slugifyPath } from '../sync.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
@@ -291,7 +291,7 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   let existing: string | null = null;
   await applyContactPage(c.resourceName, !!c.deleted, {
     existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName)),
-    owner: (relPath) => contactOwner(deps, relPath),
+    owner: (relPath) => contactOwner(deps, relPath, c.resourceName),
     baseSlug: () => personSlugFromContact(c, false, contactsDir),
     tombstoneSlugs: () => [personSlugFromContact(c, false, contactsDir), personSlugFromContact(c, true, contactsDir), contactIdSlug(c.resourceName, contactsDir)],
     render: (collides) => renderPersonPage(
@@ -332,15 +332,17 @@ async function storedSlug(deps: GoogleSyncDeps, slug: string | null): Promise<st
  * Ownership is keyed on google_contact_id, not path alone: a page owned by
  * a DIFFERENT contact (name collision — two "John Smith"s) must neither be
  * rewritten nor deleted; the colliding contact gets a disambiguated slug.
+ * So is the name of a page another contact left (`ownerOfLeftPage`).
  */
-async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<string | null> {
+async function contactOwner(deps: GoogleSyncDeps, relPath: string, contactId: string): Promise<string | null> {
+  const left = () => ownerOfLeftPage(deps.engine, deps.sourceId, relPath, 'google_contact_id', contactId);
   if (deps.managed) {
     const page = await deps.managed.page(relPath.replace(/\.md$/, ''));
-    if (!page) return null;
+    if (!page) return left();
     return typeof page.frontmatter.google_contact_id === 'string' ? page.frontmatter.google_contact_id : 'hand-authored';
   }
   const filePath = join(deps.cfg.dir, relPath);
-  if (!existsSync(filePath)) return null;
+  if (!existsSync(filePath)) return left();
   const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*(["']?)([^"'\s]+)\1\s*$/m);
   return m ? m[2]! : 'hand-authored';
 }

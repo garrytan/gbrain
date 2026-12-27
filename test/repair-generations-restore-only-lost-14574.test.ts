@@ -94,6 +94,35 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     expect(await facts(b, ALICE)).toEqual(['Has 14 engineers', 'Runs the yard']);
   });
 
+  const row = (n: number, claim: string, from: string, until = '') => `| ${n} | ${until ? `~~${claim}~~` : claim} | fact | 1.0 | world | medium | ${from} | ${until} | chat |  |`;
+  const page = (...rows: string[]) => `# Example\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n${rows.join('\n')}\n<!--- gbrain:facts:end -->\n`;
+  const LISBON = 'Lives in Lisbon', RENT = 'Paid the rent';
+  const cases: Array<[string, string[], string[], string[]]> = [
+    ['a fact that was true before, ended, and is true again', [row(1, LISBON, '2024-01-01', '2025-01-01'), row(2, 'Lives in Porto', '2025-01-01', '2026-01-01')], [row(3, LISBON, '2026-01-01')], [LISBON]],
+    ['one of two facts with the same words from two months', [row(1, RENT, '2026-10-01')], [row(2, RENT, '2026-11-01')], [RENT, RENT]],
+    ['two facts with the same words from two months', [row(1, 'Has 12 engineers', '2026-01-01')], [row(2, RENT, '2026-10-01'), row(3, RENT, '2026-11-01')], ['Has 12 engineers', RENT, RENT]],
+  ];
+  for (const [name, kept, lost, after] of cases) brain(`${name}: what was lost is counted and comes back once`, async b => {
+    await call(b, 'put_page', { slug: ALICE, content: page(...kept, ...lost) });
+    await edit(b, ALICE, () => page(...kept));
+    expect((await retirements(b)).details).toMatchObject({ items: lost.length, keys: 1 });
+    const preview = await repair(b, { since: SINCE });
+    expect(preview.listing).toHaveLength(1);
+    expect((await repair(b, { since: SINCE }, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
+    expect(await facts(b, ALICE)).toEqual(after);
+    const live = await b.engine.executeRaw<{ day: string }>("SELECT to_char(valid_from, 'YYYY-MM-DD') AS day FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL AND fact=$2 ORDER BY 1", [ALICE, after.at(-1)!]);
+    expect(live.map(fact => fact.day)).toEqual([...kept, ...lost].filter(line => line.includes(`| ${after.at(-1)} |`)).map(line => line.split('|')[7]!.trim()));
+    expect((await repair(b, { since: SINCE })).listing).toEqual([]);
+    expect((await retirements(b)).details).toMatchObject({ items: 0, keys: 0 });
+  });
+
+  brain('a fact that moved to another row, or was ended by the same edit, was not lost', async b => {
+    await call(b, 'put_page', { slug: ALICE, content: page(row(1, 'Runs the yard', '2026-01-01'), row(2, RENT, '2026-10-01'), row(3, LISBON, '2026-01-01')) });
+    await edit(b, ALICE, () => page(row(1, RENT, '2026-10-01'), row(2, 'Runs the yard', '2026-01-01'), row(3, LISBON, '2026-01-01', '2026-12-01')));
+    expect((await repair(b, { since: SINCE })).listing).toEqual([]);
+    expect((await retirements(b)).details).toMatchObject({ items: 0, keys: 0 });
+  });
+
   brain('a page changed after the preview is left alone', async b => {
     await twoPages(b);
     await edit(b, ALICE, without('Has 12 engineers'));
