@@ -1,14 +1,14 @@
 /**
  * What shadow mode of the first Rust engine left on this machine: one folder per brain under `<gbrain home>/shadow/`, holding
  * `state.json`, a copy of the brain in the Rust engine's own store and any recorded page writes. Shadow mode is retired, so
- * nothing updates that copy and a purge no longer reaches it. `gbrain engine shadow stop --delete` removes the folder, doctor's
+ * nothing updates that copy and a purge no longer reaches it, except for the recorded page writes (`deleteRecordings`). `gbrain engine shadow stop --delete` removes the folder, doctor's
  * `shadow_leftovers` check reports it, and `gbrain post-upgrade` warns when shadow mode was still on.
  *
  * The folder name is the engine kind plus 12 hex characters of a SHA-256 over the brain's `database_path`, or over the user name,
  * host, port and database name of its `database_url`: the name every release that had shadow mode used.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { configDir } from '../core/config.ts';
 import type { EngineConfig } from '../core/types.ts';
@@ -71,6 +71,19 @@ export function markShadowOff(dir: string, now: Date): boolean {
   writeFileSync(tmp, JSON.stringify({ ...state, enabled: false, stopped_at: at, writer_coverage_stopped_at: at }, null, 2) + '\n', { mode: 0o600 });
   renameSync(tmp, path);
   return true;
+}
+
+/** Where `gbrain engine shadow capture` of an older release recorded this brain's page writes, or null when there is nothing. */
+export function recordingsOf(config: BrainConfig): string | null {
+  const key = existsSync(shadowRoot()) ? shadowBrainKey(config) : null;
+  const dir = key && join(shadowDirFor(key), 'capture');
+  return dir && existsSync(dir) ? dir : null;
+}
+
+/** Deletes them all, text of a purged page included: nothing reads a recording any more. Without its state file an older gbrain does not record on. */
+export function deleteRecordings(config: BrainConfig): void {
+  const dir = recordingsOf(config);
+  if (dir) rmSync(dir, { recursive: true, force: true });
 }
 
 /** The names of the brain folders under `<gbrain home>/shadow/`, sorted. Reads one directory listing. */

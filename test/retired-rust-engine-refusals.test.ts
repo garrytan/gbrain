@@ -5,6 +5,7 @@
  * 1. Protects: every way in refuses with `rust_engine_retired`, names the export guide, leaves the brain folder and the config's
  *    engine as they were, and never opens or creates a PGLite or Postgres brain instead, also when the environment names a database.
  *    An addon file an older release left on the machine is never opened, in any place the loader looked.
+ *    A PGLite or Postgres brain, shadow mode still on or not, is told how to turn it off, and never to run `gbrain init`.
  * 2. Credible regressions: a config read that falls back to PGLite or to DATABASE_URL, so a user's notes seem gone and new ones go to
  *    an empty brain; `init` or an upgrade rewriting the config, so the old folder can no longer be found.
  * 3. Why not already covered: engine-status.test.ts covers `engine status --probe` only.
@@ -17,6 +18,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { shadowBrainKey } from '../src/commands/shadow-home.ts';
+import type { EngineConfig } from '../src/core/types.ts';
 import { VERSION } from '../src/version.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 
@@ -84,6 +87,7 @@ describe('a config that names the retired Rust engine', () => {
     const run = await runCli(['post-upgrade'], { home, cwd: home, timeoutMs: 60_000 });
     expect(run.exitCode, run.stderr).toBe(0);
     expect(run.stderr).toContain('The first Rust engine is retired');
+    expect(run.stderr).toContain('gbrain init --pglite');
     expect(brainFiles()).toEqual(before);
     expect(config()).toMatchObject({ engine: 'rust', database_path: brain });
   }, 120_000);
@@ -104,6 +108,26 @@ describe('a config that names the retired Rust engine', () => {
     expect(config().database_path).not.toBe(brain);
     expect(brainFiles()).toEqual(before);
   }, 120_000);
+});
+
+describe('a PGLite or Postgres brain is never told to set up another one', () => {
+  const COMMANDS = [['post-upgrade'], ['engine', 'shadow', 'status'], ['engine', 'shadow', 'status', '--json'], ['engine', 'shadow', 'seed'], ['engine', 'install', 'rust'], ['engine', 'swap'], ['backup', 'verify-store', 'x']];
+  for (const [name, own] of Object.entries({
+    PGLite: { engine: 'pglite', database_path: '/nowhere/my-brain' },
+    Postgres: { engine: 'postgres', database_url: 'postgresql://postgres@127.0.0.1:1/my_brain' },
+  })) test(name, async () => {
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(own));
+    const shadow = join(home, '.gbrain', 'shadow', shadowBrainKey(own as EngineConfig)!);
+    mkdirSync(shadow, { recursive: true });
+    writeFileSync(join(shadow, 'state.json'), JSON.stringify({ version: 1, enabled: true }));
+    for (const args of COMMANDS) {
+      const run = await runCli(args, { home, cwd: home, timeoutMs: 60_000 }), said = run.stdout + run.stderr;
+      const about = said.split('\n').filter(line => /Rust|shadow|init/.test(line)).join('\n');
+      expect(about, args.join(' ')).toContain('gbrain engine shadow stop');
+      expect(about, args.join(' ')).not.toMatch(/gbrain init(?! --migrate-only)/); // that one repairs the schema of the same brain
+      expect(config(), args.join(' ')).toMatchObject(own);
+    }
+  }, 240_000);
 });
 
 /**
