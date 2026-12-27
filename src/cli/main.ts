@@ -2512,7 +2512,10 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
  * @cliPipelineStage
  */
 async function connectCliOnlyEngine(command: string, args: string[]): Promise<BrainEngine | null> {
-  if (command === 'serve' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try { return await (await import('./rust-next/serve.ts')).runRustNextServe(loadConfig()!, args); } catch (e) { exitCliError(e, command); }
+  if ((command === 'serve' || command === 'embed') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    if (command === 'serve') return await (await import('./rust-next/serve.ts')).runRustNextServe(loadConfig()!, args);
+    await (await import('./rust-next/embed.ts')).runRustNextEmbed(loadConfig()!, args); return null;
+  } catch (e) { exitCliError(e, command); }
   // All remaining CLI-only commands need a DB connection.
   // db-availability loop (4c): `serve` alone survives a dead POSTGRES here —
   // degraded mode keeps the MCP server present in the harness (the classified
