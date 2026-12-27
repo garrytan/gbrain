@@ -296,18 +296,19 @@ for (const backend of testBackends()) describe(`what the brain holds about a Goo
       expect(stored.timeline).toContain(ENTRY);
     }, 60_000);
 
-    if (managed && make().gone) test('an item that comes back to tables nobody can read stays refused on one receipt', async () => {
+    if (managed && make().gone) test.each(name === 'calendar' ? [false, true] : [false])('an item that comes back to tables nobody can read stays refused on one receipt (page stored in segments: %s)', async long => {
       const item = make();
       const s = await start(item, managed);
-      const first = await s.sync(() => item.say('zebracorn one'));
-      const read = JSON.parse(await s.call(false, 'get_page', { slug: first.slug, include_content: true })) as { revision: string; content: string };
+      const first = await s.sync(() => item.say(long ? 'zebracorn one. '.repeat(100_000) : 'zebracorn one'));
+      const read = { revision: (await engine.readPageSnapshot(first.slug, { sourceId: s.id }))!.revision, content: s.file(first.slug) };
       const takes = TABLES.slice(TABLES.indexOf('## Takes'));
       await s.add(false, 'put_page', { slug: first.slug, expected_revision: read.revision, content: `${read.content.trimEnd()}\n\n${takes}\n\n<!-- timeline -->\n\n- **2026-01-20** | ${ENTRY}\n\n${takes.replace('harbor plan', 'ferry plan')}\n` });
+      expect(await engine.executeRaw('SELECT body_storage FROM pages WHERE id=$1', [first.id])).toEqual([{ body_storage: long ? 'segmented' : 'inline' }]);
       await s.sync(() => item.gone!(true), async () => first);
       const refused = () => engine.executeRaw("SELECT 1 FROM persistence_requests WHERE source_id=$1 AND state='failed'", [s.id]);
       item.gone!(false);
       for (let run = 0; run < 3; run++) {
-        await s.sync(() => {}, async () => first, true).catch(error => expect(error).toMatchObject({ code: 'connector_fence_below_timeline' }));
+        await expect(s.sync(() => {}, async () => first, true)).rejects.toMatchObject({ code: 'connector_fence_below_timeline' });
         expect(await refused()).toHaveLength(1);
       }
     }, 60_000);

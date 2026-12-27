@@ -4,7 +4,7 @@ import type { StoredBody } from '../facts/file-body-guard.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/concept-publication.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
+import { assertInlineBody, bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
 import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 import type { BrainEngine } from '../engine.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
@@ -41,7 +41,7 @@ export async function pageItemLeaves(engine: BrainEngine, sourceId: string, slug
 
 /** A page's text with its facts and takes tables above the timeline, where a render can carry them: `gbrain takes add` puts a table below a dated entry. Null when it has none there, or none that can be moved whole. No repair reaches a hidden page, so one that comes back needs this too. */
 export async function withFencesInBody(page: Page): Promise<{ compiled_truth: string; timeline: string } | null> {
-  return hasFence(page.timeline) ? (await import('../repair/connector-fences.ts')).relocateTimelineFences(page) : null;
+  return !bodyUnread(page) && hasFence(page.timeline) ? (await import('../repair/connector-fences.ts')).relocateTimelineFences(page) : null;
 }
 
 /** Whether readers get less of the page's facts table than its text says; a copy of that text would show them the rest. */
