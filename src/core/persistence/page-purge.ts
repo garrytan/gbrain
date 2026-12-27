@@ -445,6 +445,8 @@ export interface PurgedPageSweep {
   derivedNeedlesTruncated?: boolean;
   /** The erased page was just copied for the owner, so its copies and stored files stay, or a replay drops the copies itself. Otherwise every copy of it goes. */
   keepCopy?: boolean;
+  /** Facts the purge a restore repeats left open to everyone. */
+  sharedFacts?: readonly number[];
 }
 
 /** The stores the shared sweep touches that an older restored archive may not have yet. */
@@ -463,7 +465,7 @@ type SweptStore = typeof PURGE_SWEEP_STORES[number];
  */
 export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): Promise<{ removed: Record<string, number>; blobs: string[]; missingCaches: string[]; complete: boolean; copies: Pick<PurgeMirrorIntent, 'copies' | 'cut'> }> {
   const { sourceId, slug, pageId, requestId, factIds, takeIds, needles, reasons } = input;
-  await keepFactReadersWithoutPages(tx, { ids: [Number(pageId)] }); // this sweep takes the page's earlier slugs, which facts may name
+  await keepFactReadersWithoutPages(tx, { ids: [Number(pageId)], shared: input.sharedFacts }); // this sweep takes the page's earlier slugs, which facts may name
   const allFactIds = input.derivedFactIds?.length ? [...new Set([...factIds, ...input.derivedFactIds])] : factIds;
   const lookup = input.lookup ?? (<T>(_point: PurgeLookupPoint, fn: () => Promise<T>) => fn());
   const has = (store: SweptStore) => !input.present || input.present.has(store);
@@ -556,12 +558,12 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
  * for the slug, and its owed-purge record (GST-2766), in the purge's transaction, right after the origin's deletion marker (none
  * when `origin` is null: a purge that keeps its file).
  */
-export async function deletePurgedPage(tx: BrainEngine, input: { sourceId: string; slug: string; pageId: number; claims: readonly string[]; origin: { source_path?: string | null } | null; present?: ReadonlySet<string> }):
+export async function deletePurgedPage(tx: BrainEngine, input: { sourceId: string; slug: string; pageId: number; claims: readonly string[]; origin: { source_path?: string | null } | null; present?: ReadonlySet<string>; sharedFacts?: readonly number[] }):
   Promise<{ shas: string[]; removed: Record<string, number> }> {
   const { sourceId, slug, pageId } = input;
   const has = (store: SweptStore) => !input.present || input.present.has(store);
   if (input.origin) await writeOriginDeletedMarker(tx, { sourceId, page: { id: pageId, slug, source_path: input.origin.source_path } });
-  const { shas, ...removed } = await deletePageWithSegments(tx, sourceId, slug, pageId, input.claims);
+  const { shas, ...removed } = await deletePageWithSegments(tx, sourceId, slug, pageId, input.claims, input.sharedFacts);
   if (has('retrieval_event_pages')) Object.assign(removed, await scrubPurgedSlugs(tx, sourceId, [slug]));
   if (has('mention_gazetteer_entries')) Object.assign(removed, await scrubPurgedNameStores(tx, sourceId, [slug]));
   if (has('op_checkpoints')) await clearOwedPurges(tx, [pageId]);
@@ -909,14 +911,14 @@ export async function unpurgePage(ctx: OperationContext, p: Record<string, unkno
  * `claims` (the page's own claims, withdrawn ones included), every unreferenced text of the source holding one of them,
  * plain or as a facts-fence cell stores it (escapeFenceCell; the match purgeSegmentStorage uses), goes too.
  */
-export async function deletePageWithSegments(tx: BrainEngine, sourceId: string, slug: string, pageId: number, claims: readonly string[] = []):
+export async function deletePageWithSegments(tx: BrainEngine, sourceId: string, slug: string, pageId: number, claims: readonly string[] = [], sharedFacts?: readonly number[]):
   Promise<{ shas: string[]; page_body_manifest: number; page_body_stagings: number; page_segment_texts: number }> {
   const shas = (await tx.executeRaw<{ sha: string }>(`SELECT encode(sha256,'hex') AS sha FROM page_body_manifest WHERE page_id=$1
     UNION SELECT encode(r.sha256,'hex') FROM page_body_stagings s JOIN page_body_staging_texts r ON r.staging_id=s.id
       WHERE s.source_id=$2 AND (s.slug=$3 OR s.page_id=$1) AND r.source_id=$2`, [pageId, sourceId, slug])).map(r => r.sha);
   const manifest = (await tx.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM page_body_manifest WHERE page_id=$1', [pageId]))[0]?.n ?? 0;
   const stagings = (await tx.executeRaw('DELETE FROM page_body_stagings WHERE source_id=$1 AND (slug=$2 OR page_id=$3) RETURNING 1', [sourceId, slug, pageId])).length;
-  await tx.deletePage(slug, { sourceId });
+  await tx.deletePage(slug, { sourceId, sharedFacts });
   await scrubCapturedPages(tx, sourceId, [slug], [pageId]); // the delete's own capture image holds the page body (shadow write capture)
   const texts = shas.length ? (await tx.executeRaw(`DELETE FROM page_segment_texts t WHERE t.source_id=$1 AND t.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h)
     AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256) AND NOT ${stagingNeedsTextSql('t')} RETURNING 1`, [sourceId, shas])).length : 0;

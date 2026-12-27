@@ -219,13 +219,13 @@ export async function putPage(
     return rowToPage(rows[0]);
   }
 
-export async function deletePage(exec: SqlExecutor, slug: string, opts?: { sourceId?: string }): Promise<void> {
+export async function deletePage(exec: SqlExecutor, slug: string, opts?: { sourceId?: string; sharedFacts?: readonly number[] }): Promise<void> {
     const sourceId = opts?.sourceId ?? 'default';
     await exec.transaction(async (tx) => {
       await tx.run(sqlFragment`SELECT id FROM sources WHERE id = ${sourceId} FOR KEY SHARE`); // before the page, as a withdrawal or purge takes them
       const { rows } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ${slug} AND source_id = ${sourceId} FOR UPDATE`);
       const ids = rows.map(r => Number(r.id));
-      await keepFactReadersWithoutPages(tx, { ids });
+      await keepFactReadersWithoutPages(tx, { ids, shared: opts?.sharedFacts });
       if (ids.length) await tx.run(sqlFragment`DELETE FROM pages WHERE id = ANY(${ids}::bigint[])`);
     });
   }

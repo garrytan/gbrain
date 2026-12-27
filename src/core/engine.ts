@@ -1144,8 +1144,9 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    *
    * Unlike `deletePages` it scrubs nothing else: the page purge, its main
    * caller, scrubs those stores itself and records them in its receipt.
+   * `sharedFacts`: facts that stay open to everyone (keepFactReadersWithoutPages).
    */
-  deletePage(slug: string, opts?: { sourceId?: string }): Promise<void>;
+  deletePage(slug: string, opts?: { sourceId?: string; sharedFacts?: readonly number[] }): Promise<void>;
   /**
    * v0.41.19.0 — batch delete: single SQL round-trip via
    * `DELETE FROM pages WHERE slug = ANY($1::text[]) AND source_id = $2

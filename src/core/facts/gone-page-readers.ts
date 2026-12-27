@@ -129,12 +129,12 @@ const factsUnreachable = () => opError('facts_left_behind',
 /** Facts and the pages that judged them, recorded as inputs by page id (or by `key`): another page may take the slug later, never the id. */
 const recordJudgedSql = (keys = 'SELECT j.page::text') => `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
       SELECT DISTINCT 'facts', f.id::text, 'pages', k.key, f.source_id FROM judged j JOIN facts f ON f.id = ${factIdSql('j.id')} CROSS JOIN LATERAL (${keys}) k(key)`;
-/** The member whose own page is `slug` (SQL) may read page `p` by its readers and folder rules, named itself or by a group; `ownerOnly` adds, as ` OR ...`, what keeps `p` with the owner. */
+/** The member whose own page is `slug` (SQL) may read page `p`: it names no readers, or names the member itself or by a group, and so do its folder rules. `ownerOnly` adds, as ` OR ...`, what keeps `p` with the owner. */
 const memberReadsPageSql = (p: string, slug: string, ownerOnly: string) => {
   const member = `substr(${slug}, ${MEMBER_PAGE_PREFIX.length + 1})`;
   const named = (readers: string) => `(${readers} && ARRAY['member:' || ${member}] OR EXISTS (SELECT 1 FROM access_group_members gm WHERE gm.member_id = ${member} AND 'group:' || gm.group_id = ANY(${readers})))`;
-  return `(${privacyPartSql(p)} AND ${originAllowedSql(p)} AND NOT (gbrain_access_pending_covers(${p}.source_id, ${p}.slug)${ownerOnly})
-    AND (${p}.page_readers IS NOT NULL OR ${p}.folder_rule_ids IS NOT NULL) AND (CASE WHEN ${p}.page_readers IS NULL THEN NOT ${namesReadersSql(p)} ELSE ${named(`${p}.page_readers`)} END)
+  return `(${privacyPartSql(p)} AND ${originAllowedSql(p)}
+    AND NOT (gbrain_access_pending_covers(${p}.source_id, ${p}.slug)${ownerOnly}) AND (CASE WHEN ${p}.page_readers IS NULL THEN NOT ${namesReadersSql(p)} ELSE ${named(`${p}.page_readers`)} END)
     AND NOT EXISTS (SELECT 1 FROM unnest(${p}.folder_rule_ids) AS covering(id) WHERE NOT EXISTS (SELECT 1 FROM access_rules rule WHERE rule.source_id || ':' || rule.rule_id = covering.id AND ${named('rule.readable_by')})))`;
 };
 /**
@@ -175,10 +175,11 @@ async function narrowFactsOfPagesOnOlderSchema(tx: Pick<BrainEngine, 'executeRaw
  * fact it judged records it as an input by id. Call it before the change, in its transaction; it locks the pages, so none becomes
  * private in between. `leaving` names a source that goes with all its facts, so only facts elsewhere are kept. A login that cannot
  * see and change every such fact is refused, and the pages stay. `retiredKey` is the `source:slug` key a page that stays behind, deleted, moves
- * to: the facts record that key, because its own purge later takes what names it by id.
+ * to: the facts record that key, because its own purge later takes what names it by id. `shared` names facts that stay as they are, because
+ * the purge a restore repeats left them open to everyone; it never comes with `retiredKey`.
  */
-export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'executeRaw'>, pages: { ids: readonly number[]; leaving?: undefined; retiredKey?: string } | { ids?: undefined; leaving: string; retiredKey?: undefined }): Promise<void> {
-  const { ids, leaving, retiredKey } = pages;
+export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'executeRaw'>, pages: { ids: readonly number[]; leaving?: undefined; retiredKey?: string; shared?: readonly number[] } | { ids?: undefined; leaving: string; retiredKey?: undefined; shared?: undefined }): Promise<void> {
+  const { ids, leaving, retiredKey, shared = [] } = pages;
   if (ids && !ids.length) return;
   const params: unknown[] = [ids ? [...ids] : null, leaving ?? null];
   const tables = [...new Set([...GUARD_TABLES, ...NARROWING_TABLES])].map(t => `'public.${t}'`).join(',');
@@ -200,9 +201,10 @@ export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'execute
     judged AS MATERIALIZED (${leaving === undefined ? FACTS_JUDGED_BY_GONE_SQL : FACTS_DERIVED_FROM_GONE_SQL})`;
   await lockSources(tx, scope, judged, params);
   await tx.executeRaw(`SELECT count(*) FROM (SELECT 1 FROM pages p WHERE ${scope} AND ($2::text IS NULL OR true) ORDER BY p.id FOR UPDATE) locked`, params);
-  await narrowJudgedFacts(tx, judged, params, {
-    only: 'AND f.source_id IS DISTINCT FROM $2::text', recordParams: retiredKey === undefined ? [] : [retiredKey],
-    record: `${recordJudgedSql(readerKeysSql(ownerOnly, retiredKey === undefined ? undefined : '$3::text'))} WHERE f.source_id IS DISTINCT FROM $2::text ON CONFLICT DO NOTHING` });
+  const only = `f.source_id IS DISTINCT FROM $2::text${shared.length ? ' AND f.id <> ALL($3::bigint[])' : ''}`;
+  await narrowJudgedFacts(tx, judged, shared.length ? [...params, [...shared]] : params, {
+    only: `AND ${only}`, recordParams: retiredKey === undefined ? [] : [retiredKey],
+    record: `${recordJudgedSql(readerKeysSql(ownerOnly, retiredKey === undefined ? undefined : '$3::text'))} WHERE ${only} ON CONFLICT DO NOTHING` });
 }
 
 /**

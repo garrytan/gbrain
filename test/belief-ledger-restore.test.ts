@@ -98,7 +98,7 @@ async function seedDerived(b: BeliefBrain): Promise<void> {
 const HELD = 'memory/unattributed', ABOUT = 'people/alice-example', STAYS = 'Works from the Lisbon office';
 
 /** A page that holds X and another claim about ABOUT, after the page X came from was deleted. */
-async function seedHeld(b: BeliefBrain): Promise<void> {
+async function seedHeld(b: BeliefBrain, told = false): Promise<void> {
   await b.put(ABOUT, beliefPage({ prose: 'Alice.' }));
   await b.put('notes/origin', beliefPage({ prose: 'Origin.', frontmatter: { visibility: 'private' } }));
   await b.put(HELD, beliefPage({ prose: 'Held.' }));
@@ -107,7 +107,9 @@ async function seedHeld(b: BeliefBrain): Promise<void> {
   const [origin] = await b.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = $1 AND slug = 'notes/origin'", [b.sourceId]);
   expect(x!.entity_slug).toBe(ABOUT);
   await b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], async () => {
-    await recordDerivationInputs(tx, { table: 'facts', id: x!.id, sourceId: b.sourceId }, [{ table: 'pages', id: origin!.id }]);
+    const [other] = told ? await tx.executeRaw<{ id: number }>( // gbrain-allow-direct-insert: a private fact about somebody else, in other letters and without a line
+      "INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, 'people/bob-example', $3, 'mcp:extract_facts', 'private') RETURNING id", [b.sourceId, HELD, X.toUpperCase()]) : [x];
+    await recordDerivationInputs(tx, { table: 'facts', id: other!.id, sourceId: b.sourceId }, [{ table: 'pages', id: origin!.id }]);
     await tx.deletePages(['notes/origin'], { sourceId: b.sourceId });
   }, TEST_WRITE_ATTRIBUTION));
   await disposePersistenceConsumer(b.engine);
@@ -336,6 +338,20 @@ describe('belief ledger restore (pglite archive)', () => {
       resolve(out);
     }));
     expect(r).toEqual({ outcomes: ['complete'], ...HELD_AFTER });
+  }, 300_000);
+
+  test('a purge of a shared fact replays for the page that held it, also beside a private fact about somebody else', async () => {
+    const r = await collect<Record<string, unknown>>(resolve => withFileBeliefBrain(SOURCE, async fb => {
+      await fb.open(b => seedHeld(b, true));
+      let live: unknown;
+      const { restored, close } = await backupAndRestore(fb, () => fb.open(async b => { await purgeFact(b, X, ABOUT); live = await heldState(b); }));
+      const out = { live, restored: await heldState(restored) };
+      await close();
+      resolve(out);
+    }));
+    expect(r.restored).toEqual(r.live as Record<string, unknown>);
+    // The fact about somebody else stays.
+    expect(r.live).toEqual({ ...HELD_AFTER, left: ['facts'], tombstones: [`world ${HELD}`, `world ${ABOUT}`] });
   }, 300_000);
 
   for (const later of [false, true]) test(`a purge under both labels leaves an ordinary page the line about itself, live and in the restored brain${later ? ', when the purged fact lost its page after the backup' : ''}`, async () => {

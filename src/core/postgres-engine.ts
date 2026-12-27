@@ -1215,7 +1215,7 @@ export class PostgresEngine implements BrainEngine {
     return opts?.inline && this._pageTransaction ? write(this) : this.transaction(write);
   }
 
-  async deletePage(slug: string, opts?: { sourceId?: string }): Promise<void> {
+  async deletePage(slug: string, opts?: { sourceId?: string; sharedFacts?: readonly number[] }): Promise<void> {
     return pagesImpl.deletePage(this.engineSql, slug, opts);
   }
 

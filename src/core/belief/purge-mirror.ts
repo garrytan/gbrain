@@ -358,17 +358,16 @@ async function readReplayedFact(tx: BrainEngine, intent: ReplayedIntent): Promis
     for (const t of otherTakes) if (!takes.includes(t)) named.named_takes.push({ id: t.id, slug: t.slug, row: t.row_num });
   }
   const tombstones = new Map<string, PurgeMirrorFact>();
-  // A private fact that lost a page it came from may have been `world` when its line was written, and the line may still say so: it holds that label too.
-  const wasWorld = new Set<number>();
-  for (const o of others) if (o.visibility === 'private' && await privateFactLostInput(tx, 'f.id = $1::bigint', [o.id])) wasWorld.add(o.id);
-  const holds = (o: SameStatement, visibility: string) => o.visibility === visibility || visibility === 'world' && wasWorld.has(o.id);
   const add = (fact_hash: string, visibility: string, subject: string) => {
-    if (!others.some(o => holds(o, visibility) && (subject === '*' || o.entity_slug === subject || o.slug === subject))) tombstones.set(`${fact_hash} ${visibility} ${subject}`, { fact_hash, visibility, subject });
+    if (!others.some(o => o.visibility === visibility && (subject === '*' || o.entity_slug === subject || o.slug === subject))) tombstones.set(`${fact_hash} ${visibility} ${subject}`, { fact_hash, visibility, subject });
   };
+  // A private fact that lost a page it came from may have been `world` when its line was written, and the line may still say so. An ordinary page keeps that line, as the purge left it.
+  const keepsLine = new Set<string>();
+  for (const o of others) if (o.visibility === 'private' && await privateFactLostInput(tx, 'f.id = $1::bigint', [o.id])) for (const name of [o.entity_slug, o.slug]) if (name !== null && !holdsFactsAboutOthers(name)) keepsLine.add(name);
   for (const f of intent.facts) {
     // A purge under both labels took the row under both, whichever one the restored row has: about what it is about, and on a page only when that page holds facts about others.
     const labels = new Set(intent.facts.filter(other => other.fact_hash === f.fact_hash).map(other => other.visibility)), both = labels.size > 1;
-    for (const r of own) for (const subject of [r.entity_slug ?? '*', !both || holdsFactsAboutOthers(r.slug) ? r.slug : null]) {
+    for (const r of own) for (const subject of [r.entity_slug ?? '*', (both ? holdsFactsAboutOthers(r.slug) : !keepsLine.has(r.slug ?? '')) ? r.slug : null]) {
       if (subject !== null) for (const label of both ? labels : [r.visibility]) add(f.fact_hash, label, subject);
     }
     const page = pageNames.get(f);
@@ -593,6 +592,7 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   let inputs: DerivationRef[] = [];
   let inputsTruncated = false;
   let removeRows = async () => {}, unclearIds: number[] = [];
+  let sharedFacts: readonly number[] = [];
   if (onPage) {
     const restored = onPage.page;
     restoredPage = restored;
@@ -620,10 +620,10 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
           derivedFactIds: pageReplayDerivedFactIds,
           derivedTombstonedClaims: pageReplayDerivedClaims,
           derivedTombstonedHashes: pageReplayDerivedHashes,
-          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !pageReplayNeedles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present, keepCopy: true });
+          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !pageReplayNeedles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present, keepCopy: true, sharedFacts });
         if (!swept.complete) throw replayIncomplete(intent);
         if (run.present.has('config')) await takeOffReplayed(tx, src, { facts: factIds, takes: takeIds, pages: [restored.id] });
-        await deletePurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, claims: pageReplaySegmentClaims, origin: restored, present: run.present });
+        await deletePurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, claims: pageReplaySegmentClaims, origin: restored, present: run.present, sharedFacts });
       };
     }
   } else if (fact) {
@@ -791,6 +791,7 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   const walked = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const own = intent.scope === 'page' && restoredPage ? await keepOwnedFactsInReplay(tx, { id: restoredPage.id, source_id: src, slug: restoredPage.slug }, walked, intent) : null;
   const derivedRows = own ? own.rows : walked;
+  sharedFacts = own?.shared ?? [];
   const targets = ledger && derivedRows.length ? await derivedBeliefTargets(tx, src, derivedRows, { allSources: true }) : [];
   const replayHideReason = intent.scope === 'page' ? 'explicit page purge (restore replay)' : 'restore replay';
   await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: replayHideReason });

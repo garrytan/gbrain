@@ -472,15 +472,15 @@ describe('facts and the pages they were derived from', () => {
 
   test('same readers for a fact on a member\'s own page', async () => {
     for (const engine of engines) for (const [path, remove] of Object.entries(PATHS).filter(([name]) => name !== 'removeSource')) for (const link of ['from', 'about'] as const) for (const [name, frontmatter] of Object.entries({
-      private: { visibility: 'private' }, others: { readable_by: ['member:charlie-example'] }, ...(link === 'about' ? { own: { readable_by: ['member:alice-example'] }, group: { readable_by: ['group:orchard'] }, folder: {}, 'other group': { readable_by: ['group:harbor'] } } : {}), 'folder, but no reader': { readable_by: [] }, ...(link === 'from' ? { elsewhere: { readable_by: ['group:orchard'] }, quarantined: { quarantine: { reason: 'test' } }, 'private, own page away': { visibility: 'private' } } : {}), open: {},
+      private: { visibility: 'private' }, others: { readable_by: ['member:charlie-example'] }, ...(link === 'about' ? { own: { readable_by: ['member:alice-example'] }, group: { readable_by: ['group:orchard'] }, folder: {}, 'private by another key': { visibility: 'world', access: 'restricted' }, 'another member, named': { readable_by: ['member:charlie-example', 'member:alice-example'] }, 'other group': { readable_by: ['group:harbor'] } } : {}), 'folder, but no reader': { readable_by: [] }, ...(link === 'from' ? { elsewhere: { readable_by: ['group:orchard'] }, quarantined: { quarantine: { reason: 'test' } }, 'private, own page away': { visibility: 'private' } } : {}), 'another member, no readers': {}, open: {},
     })) {
-      const source = await newSource(engine), home = name === 'elsewhere' ? await newSource(engine) : source, ruled = name.startsWith('folder'), own = 'memory/members/alice-example', claim = `Orchardline member claim ${randomUUID()}`, entity = link === 'about' ? ORIGIN : own;
+      const source = await newSource(engine), home = name === 'elsewhere' ? await newSource(engine) : source, ruled = name.startsWith('folder'), own = 'memory/members/alice-example', origin = name.startsWith('another member') ? 'memory/members/charlie-example' : ORIGIN, claim = `Orchardline member claim ${randomUUID()}`, entity = link === 'about' ? origin : own;
       for (const id of ['alice-example', 'charlie-example']) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1) ON CONFLICT DO NOTHING', [id]);
       for (const id of ['orchard', 'harbor']) await engine.executeRaw('INSERT INTO access_groups (id) VALUES ($1) ON CONFLICT DO NOTHING', [id]);
       await engine.executeRaw("INSERT INTO access_group_members (group_id, member_id) VALUES ('orchard', 'alice-example') ON CONFLICT DO NOTHING");
       if (ruled) await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT DO NOTHING', [source]);
       if (ruled) await engine.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'notes', $2, ARRAY['group:orchard']::text[], 1)", [source, ORIGIN]);
-      const originId = await putPage(engine, home, ORIGIN, frontmatter);
+      const originId = await putPage(engine, home, origin, frontmatter);
       await putPage(engine, source, own, { readable_by: ['member:alice-example'] });
       const [fact] = await engine.executeRaw<{ id: number }>( // gbrain-allow-direct-insert: a fact on a member's page
         `INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, 'mcp:remember', 'private') RETURNING id`, [source, own, entity, claim]);
@@ -488,10 +488,10 @@ describe('facts and the pages they were derived from', () => {
       expect((await engine.executeRaw<{ ruled: boolean }>('SELECT folder_rule_ids IS NOT NULL AS ruled FROM pages WHERE id = $1', [originId]))[0]!.ruled).toBe(ruled);
       const alice = await tokenCaller(engine, [source], { member: 'alice-example' });
       const seen = async () => ({ kind: engine.kind, path, link, name, alice: (await alice('recall', { entity, source_id: source })).includes(claim), owner: (await ownerRecall(engine, source, entity)).includes(claim) });
-      const before = { kind: engine.kind, path, link, name, alice: ['own', 'group', 'folder', 'open'].includes(name), owner: name !== 'quarantined' };
+      const before = { kind: engine.kind, path, link, name, alice: ['own', 'group', 'folder', 'private by another key', 'another member, named', 'another member, no readers', 'open'].includes(name), owner: name !== 'quarantined' };
       expect(await seen()).toEqual(before);
       if (name.endsWith('away')) await engine.deletePages([own], { sourceId: source });
-      await remove(engine, home, originId);
+      await remove(engine, home, originId, origin);
       if (name.endsWith('away')) await putPage(engine, source, own, { readable_by: ['member:alice-example'] });
       const kept = path !== 'purge' || link === 'about' || home !== source;
       expect(await seen()).toEqual({ ...before, alice: before.alice && kept, owner: kept });
