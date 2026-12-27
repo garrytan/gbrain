@@ -113,7 +113,7 @@ The census also counts rows with no Git home, which G4 and G5 give a file form: 
 
 ## In the native engine
 
-The Rust engine under `rust-next/` starts from the same rule, Git wins, with a queue in front of Git instead of a commit in every write. It is opt-in and nothing uses it yet.
+The Rust engine under `rust-next/` starts from the same rule, Git wins, with a queue in front of Git instead of a commit in every write. It is opt-in: only a brain whose `config.json` names it uses it.
 
 1. **A save is confirmed once it is on disk in the store's log.** Everybody reads it from then on, and its state says `waiting` until Git has it. That survives a crash.
 2. **Every few seconds, what waits becomes one commit** with a line for each save: its id, who made it, with which program, and why. If one person made all of it, that is the commit's author. A person's staged and uncommitted changes stay out of it, and a file that somebody is editing waits.

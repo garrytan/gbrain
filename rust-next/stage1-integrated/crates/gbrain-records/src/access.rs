@@ -143,6 +143,10 @@ impl Access {
             members => members,
         }
     }
+    /// Whether it belongs to no member.
+    pub fn is_everybodys(&self, source: &str) -> bool {
+        self.bound_to(source).is_empty()
+    }
     pub fn is_archived(&self, source: &str) -> bool {
         self.source(source).is_some_and(|s| s.archived)
     }

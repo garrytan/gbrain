@@ -39,6 +39,7 @@ import { clampSearchLimit, MAX_SEARCH_LIMIT } from '../core/engine.ts';
 import { effectiveConfidence } from '../core/facts/decay.ts';
 import { resolveEntitySlug } from '../core/entities/resolve.ts';
 import { isThinClient } from '../core/config.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import { RemoteMcpError } from '../core/remote-mcp-error.ts';
@@ -1243,6 +1244,12 @@ function factRowToJson(r: FactRow): Record<string, unknown> {
 }
 
 export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine>), args: string[]): Promise<void> {
+  const next = tryLoadConfig();
+  // The config is the host's. A mounted brain has an engine of its own.
+  if (isRustNext(next) && !args.includes('--help') && !args.includes('-h') && (await import('../core/brain-resolver.ts')).resolveBrainId((await import('../core/cli-options.ts')).getCliOptions().brain) === 'host') {
+    const [{ runRustNextForget }, { exitCliError }] = await Promise.all([import('../cli/rust-next/command.ts'), import('../cli/cli-error.ts')]);
+    return runRustNextForget(next!, args).catch(e => exitCliError(e, 'forget'));
+  }
   const purge = await import('./forget-purge.ts');
   const ids = await purge.forgetFactIds(args);
   if (ids.length > 1) {

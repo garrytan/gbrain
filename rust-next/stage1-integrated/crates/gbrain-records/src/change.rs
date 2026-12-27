@@ -12,7 +12,7 @@ use crate::rows::{
 use crate::saved::{self, Saved};
 use crate::store::{
     Called, HAS_NAMES, KEPT_PRIVATE, LINK_TO_NAME, MADE_FROM, Moved, NAME, Name, Names, PURGED,
-    Reader, Result, STORE, Tables, WITHDRAWN, Writer, key, link_key, number, refuse,
+    Reader, Result, STORE, Tables, WITHDRAWN, Writer, key, link_key, number, refuse, small,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -606,6 +606,7 @@ impl Writer<'_> {
             row.waits = new.updated_lsn;
         }
         self.put(id, 0, &row)?;
+        self.changed.insert(small(id));
         if new.is_private() {
             // For a new page, `names_are_back` looks at the others once all pages are there.
             let all = if old.is_some() { usize::MAX } else { 1 };
@@ -774,6 +775,7 @@ impl Writer<'_> {
             }
         }
         self.drop_rows(id)?;
+        self.changed.insert(small(id));
         self.put_saved(id, None)?;
         self.purge_facts_of(id)
     }
