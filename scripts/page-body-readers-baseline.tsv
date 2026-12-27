@@ -32,6 +32,11 @@ src/core/engine-sql/timeline-repair-reads.ts	listTimelineHistoryPages	sql	INLINE
 src/core/engine-sql/timeline-repair-reads.ts	readTimelineVersionBody	sql	INLINE	pure move; caller reads a version body only after its inline witness check
 src/core/engine-sql/write-guards.ts	readInlinePageRegions	sql	INLINE	pure move; caller only uses the stored inline page path
 src/core/engine-sql/writer-release.ts	AUDIT_PAGES_SQL	sql	META	pure move; octet_length calculates audit bytes without reading page body text
+src/core/google/own-text.ts	lastRender	field	SEGW	the saved version with the connector's last render; a segmented one is read with materializeSegmentedBody
+src/core/google/own-text.ts	lastRender	sql	SEGW	the saved version with the connector's last render; body_storage and body_generation come along, and a segmented one is read with materializeSegmentedBody
+src/core/google/own-text.ts	ownTextOf	field	SEGW	the stored page a render replaces; a segmented one is read with materializeSegmentedBody
+src/core/google/sweep-shared.ts	importRendered	call:serializePageToMarkdown	INLINE	writes a parsed render with its notes section; refuses a stored segmented page first (assertInlineBody)
+src/core/google/sweep-shared.ts	importRendered	field	INLINE	the body of the parsed render, never a stored page's; refuses a stored segmented page first (assertInlineBody)
 src/core/links-fence-projection.ts	lastReadableLinksFence	field	SEGW	saved versions with a links fence; stops at a segmented version before reading its body
 src/core/persistence/kept-pages.ts	putKeptPageBack	call:contentHash	META	rehashes an inline page put back from a copy; rehashSegments hashes a segmented page again, sixteen segments at a time
 src/cli/enforced-member.ts	checkEnforcedWrite	field	INLINE	the stored page comes from storedPage, which refuses a segmented page (assertInlineBody)
@@ -131,6 +136,8 @@ src/core/connectors/api-source.ts	publishConnectorPage	field	INLINE	GST-5495: st
 src/core/connectors/owner-labels.ts	setLabels	call:serializePageToMarkdown	INLINE	serializes the text a connector just rendered (never a stored page) when its header cannot be edited line by line
 src/core/connectors/fence-carry.ts	carryStoredFences	call:serializePageToMarkdown	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/connectors/fence-carry.ts	carryStoredFences	field	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
+src/core/connectors/fence-carry.ts	canHandOver	field	INLINE	reads both pages through storedConnectorPage, which returns the whole body of a segmented page as strings
+src/core/connectors/fence-carry.ts	holdsBackRows	field	INLINE	its page comes from storedConnectorPage, which returns the whole body of a segmented page as strings
 src/core/connectors/fence-carry.ts	withStoredFactsFence	field	INLINE	moved from google/sweep-shared.ts: importRendered refuses a segmented page first; page-file-removal.ts compares a segmented page with segmentedFileMatches instead
 src/core/connectors/page-file-removal.ts	plainFrontmatter	call:serializeMarkdown	NONE	serializes only frontmatter parsed from the checkout file, with an empty body; no page row
 src/core/content-repair/judgment.ts	judgmentParticipant	field	STREAM	
@@ -882,5 +889,6 @@ src/eval/longmemeval/call-plan.ts	planPages	field	INLINE
 src/core/repair/visibility.ts	readAtomLineageRows	sql	META	pure move from planLineage; length(compiled_truth) only, never returns body text
 src/core/transcripts/saved-page.ts	keepAddedText	field	NONE	the body and timeline parsed from the checkout's day file, not a page row
 src/core/transcripts/saved-page.ts	readSavedParts	field	INLINE	segmented pages read block by block (bodyLines); the string branch runs only for inline pages
+src/core/transcripts/ingest.ts	purgedPart	call:contentHash	NONE	pages just rendered from the session file, not page rows
 src/mcp/scope-db-targets.ts	computeStep4PageSha256	field	INLINE	short-circuits segmented pages via isSegmentedPage(snap.page) before reading inline body fields for pre-budget expected_sha256
 src/mcp/scope-middleware.ts	derivePostResultSha256	field	NONE	not a stored Page row: reads the wire JSON compiled_truth field returned by get_page to verify post-dispatch expected_sha256

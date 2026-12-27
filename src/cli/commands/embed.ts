@@ -72,7 +72,7 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
  * Null when consent refused (exit 3 already reported); otherwise the approval
  * the run spends under (`authorization` null when the run cannot spend).
  * `--dry-run` and `--help` spend nothing.
- * Consent flags (read by requireConsent): --yes, --max-usd, --max-cost.
+ * Consent flags (read by requireConsent): --yes, --max-usd, --max-cost, --max-cost-usd.
  */
 async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ authorization: Authorization | null; plan?: EmbedBackfillPlan; startOnlyIf?: () => Promise<boolean> } | null> {
   const end = args.indexOf('--');

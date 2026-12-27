@@ -25,6 +25,8 @@ import { regionTrust, segmentProjectionParts, segmentString, type StoredRegion }
 import { sanitizeText } from '../batch-rows.ts';
 import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
 import type { BodyRegion } from './types.ts';
+import { isMailPage, OWN_TEXT_BEGIN, OWN_TEXT_END, ownTextSpans, rowWithoutOwnText } from '../google/own-text-section.ts';
+import type { Page } from '../types.ts';
 
 /** The largest parser input held as one string: Wave A's single-string ceiling. */
 export const CONVERSATION_WINDOW_BYTES = PAGE_MAX_BYTES;
@@ -41,8 +43,25 @@ export interface ConversationWindow {
 
 export interface SegmentedConversationInput { body: string; window?: ConversationWindow }
 
+/**
+ * A row's text without its part of the notes somebody added to a mail page: they are not the last sender's words, also when
+ * they fill rows of their own (#13306). `rows` are the page's, truth first; only those that name a mark are read for it.
+ */
+async function ownTextCut(engine: BrainEngine, body: SegmentedBody, rows: readonly BodyRow[], page: ConversationPage): Promise<((index: number, text: string) => string) | null> {
+  if (!isMailPage(page)) return null;
+  const named = new Set((await engine.executeRaw<{ seq: number }>(`SELECT m.seq FROM page_body_manifest m JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256
+      WHERE m.page_id=$1 AND m.staging_id IS NULL AND m.gen_from<=$2 AND (m.gen_to IS NULL OR m.gen_to>$2) AND m.region='truth'
+        AND (position(convert_to($3, 'UTF8') IN t.body) > 0 OR position(convert_to($4, 'UTF8') IN t.body) > 0)`, [body.pageId, body.generation, OWN_TEXT_BEGIN, OWN_TEXT_END])).map(row => Number(row.seq)));
+  const texts: Array<{ index: number; text: string }> = [];
+  for (const [index, row] of rows.entries()) if (row.region === 'truth' && named.has(row.seq)) texts.push({ index, text: await readOccurrenceText(engine, body, row) });
+  const spans = ownTextSpans(texts);
+  return spans.length ? (index, text) => rowWithoutOwnText(spans, index, text) : null;
+}
+
+type ConversationPage = Pick<Page, 'id'> & Partial<Pick<Page, 'type' | 'frontmatter'>>;
+
 /** The parser input of a segmented page: its whole summary body within `cap` bytes, else its newest window. */
-export async function readSegmentedConversationInput(engine: BrainEngine, page: { id: number },
+export async function readSegmentedConversationInput(engine: BrainEngine, page: ConversationPage,
   cap = CONVERSATION_WINDOW_BYTES): Promise<SegmentedConversationInput> {
   const body = await openSegmentedBody(engine, { pageId: Number(page.id) });
   const rows = [...body.rows.filter(row => row.region === 'truth'), ...body.rows.filter(row => row.region === 'timeline')];
@@ -64,6 +83,7 @@ export async function readSegmentedConversationInput(engine: BrainEngine, page: 
     const state = readEntryState(typeof entry?.entry_state === 'string' ? JSON.parse(entry.entry_state) : entry?.entry_state);
     window = { totalBytes: body.bodyBytes, fallbackDate: state?.conversation.fallbackDate ?? null };
   }
+  const cut = await ownTextCut(engine, body, rows, page);
   const collect = readGarbageCollector();
   const regionText = async (region: BodyRegion): Promise<string> => {
     const own = rows.slice(first).filter(row => row.region === region);
@@ -78,7 +98,12 @@ export async function readSegmentedConversationInput(engine: BrainEngine, page: 
     }
     return Buffer.concat(parts).toString('utf8');
   };
-  const truth = await regionText('truth');
+  const truthWithoutOwnText = async (): Promise<string> => {
+    const parts: string[] = [];
+    for (const [index, row] of rows.entries()) if (index >= first && row.region === 'truth') parts.push(cut!(index, await readOccurrenceText(engine, body, row)));
+    return parts.join('').trimEnd();
+  };
+  const truth = cut ? await truthWithoutOwnText() : await regionText('truth');
   const timeline = await regionText('timeline');
   const text = !truth ? timeline : !timeline ? truth : `${truth}\n\n${timeline}`;
   return window ? { body: text, window } : { body: text };
@@ -125,6 +150,15 @@ export async function readConversationOccurrences(engine: BrainEngine, pageId: n
         protectedRegions: m?.protectedRegions ?? [],
       };
     }),
+  };
+}
+
+/** Reads the text of an occurrence of `occurrences` as the parser takes it: without the notes somebody added to a mail page. */
+export async function occurrenceReader(engine: BrainEngine, page: ConversationPage, body: SegmentedBody, occurrences: readonly ConversationOccurrence[]): Promise<(index: number, opts?: { detection?: boolean }) => Promise<string>> {
+  const cut = await ownTextCut(engine, body, occurrences.map(o => o.row), page);
+  return async (index, opts) => {
+    const text = await readOccurrenceText(engine, body, occurrences[index]!.row, opts);
+    return cut ? cut(index, text) : text;
   };
 }
 

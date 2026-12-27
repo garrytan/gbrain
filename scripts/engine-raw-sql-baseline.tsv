@@ -280,7 +280,6 @@ src/commands/sync/preflight.ts	execute_raw	3
 src/commands/sync/rechunk.ts	execute_raw	1	#13056 canonical-DB chunker-upgrade candidate scan
 src/commands/sync/rename-collision.ts	execute_raw	2
 src/commands/sync/rename-reconcile.ts	execute_raw	1
-src/commands/sync/renames.ts	execute_raw	1
 src/commands/sync/run.ts	execute_raw	3
 src/commands/takes.ts	execute_raw	2
 src/commands/transcripts-audit-unwritten.ts	execute_raw	1	#12828 read-only --check-db batched persistence_requests.request_id lookup across principals (no typed BrainEngine method exists yet)
@@ -582,6 +581,7 @@ src/core/google/loop-catchup.ts	execute_raw	8
 src/core/google/loops-exclusion.ts	execute_raw	4
 src/core/google/loops-extract.ts	execute_raw	1
 src/core/google/loops-reciprocity.ts	execute_raw	1
+src/core/google/own-text.ts	execute_raw	2	the connector's last render of a page and the mark that a render is its last write (moves with the Google connector behind engine methods)
 src/core/google/people-calendar-sweep.ts	execute_raw	1
 src/core/google/provenance.ts	execute_raw	1	GST-3849: which pages came from Google (one read of pages keyed by Google source ids, for purge and eval suppression, until the Google connector moves behind engine methods)
 src/core/google/sweep-shared.ts	execute_raw	1
@@ -758,6 +758,7 @@ src/core/page-embedding-budget.ts	execute_raw	8	+1 the hold of a page written wh
 src/core/page-embedding-lease.ts	execute_raw	1
 src/core/page-searchability.ts	execute_raw	3
 src/core/page-spend.ts	execute_raw	4
+src/core/page-state/carry-records.ts	execute_raw	7	moved from sync/renames.ts; reads which records a move took along
 src/core/page-state/contextual-proof.ts	execute_raw	3
 src/core/page-state/credential-reseal.ts	execute_raw	6
 src/core/page-state/guards.ts	execute_raw	11
@@ -807,7 +808,7 @@ src/core/persistence/connector-path.ts	execute_raw	3
 src/core/persistence/connector-reset.ts	execute_raw	1
 src/core/persistence/connector-state.ts	execute_raw	7
 src/core/persistence/connector-status.ts	execute_raw	2
-src/core/persistence/connector-sync.ts	execute_raw	27	#9990: callReads forwards a connector call's reads through one memoized call site; it adds no SQL
+src/core/persistence/connector-sync.ts	execute_raw	28	#9990: callReads forwards a connector call's reads through one memoized call site; it adds no SQL
 src/core/persistence/consumer-diagnostics.ts	execute_raw	3
 src/core/persistence/consumer-heartbeat.ts	execute_raw	4
 src/core/persistence/consumer-lane.ts	execute_raw	2
@@ -1300,7 +1301,7 @@ src/core/vector-halfvec-lifecycle.ts	driver_call	1	HALFVEC-289839: schema-replay
 src/core/vector-halfvec-lifecycle.ts	execute_raw	15	HALFVEC-289839/AUTOPLAN-290144: Postgres-only conn-backed advisory lock, split non-superuser disk/DSM catalog probes, and CONCURRENTLY halfvec DDL lifecycle (mirrors vector-prewarm.ts)
 src/core/vector-index.ts	execute_raw	15	dropAndRebuild index swap + AUTOPLAN-290144 pg_stat_progress_create_index active-build probe and reserved-connection DROP INDEX CONCURRENTLY with lock_timeout
 src/core/vector-prewarm.ts	execute_raw	4
-src/core/verbs/entity-card.ts	execute_raw	7
+src/core/verbs/entity-card.ts	execute_raw	8	+1: which fact keys hold an active fact, one short read in place of a full policy read per empty key; Rust skips it (lacksRawSql)
 src/core/verbs/entity-names.ts	execute_raw	1
 src/core/verbs/entity-references.ts	execute_raw	1
 src/core/verbs/entity-source.ts	execute_raw	1

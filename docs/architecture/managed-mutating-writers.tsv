@@ -55,6 +55,7 @@ op	watch_job	no_canonical_write	Wake subscription state only (wake_subscriptions
 op	unwatch	no_canonical_write	Wake subscription state only (wake_subscriptions).
 op	watch_write_request	no_canonical_write	Wake subscription state only (wake_subscriptions).
 op	watch_cron	no_canonical_write	Wake subscription state only (wake_subscriptions).
+op	request_purchase	no_canonical_write	Writes one purchase request to ~/.gbrain/payments; no page, table row or canonical file, and no payment without the owner's yes.
 op	accept_wakeshift_terms	no_canonical_write	Wakeshift terms acceptance state only (wake_terms_acceptances).
 op	replay_job	no_canonical_write	Minion queue state only.
 op	send_job_message	no_canonical_write	Minion inbox rows only.

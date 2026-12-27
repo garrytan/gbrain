@@ -170,7 +170,7 @@ describe('gbrain query', () => {
     expect(gone.code).toBe(1);
     expect(gone.err).toContain('There is no rust-next brain');
     config();
-    for (const command of [['search', 'kettle'], ['get', 'notes/kettle'], ['sources', 'list']]) {
+    for (const command of [['search', 'kettle'], ['backlinks', 'notes/kettle'], ['sources', 'list']]) {
       const refused = await gbrain(command);
       expect(refused.code).toBe(1);
       expect(refused.err).toContain('engine_capability_missing');
@@ -207,7 +207,7 @@ describe('gbrain serve', () => {
   const query = (args: object) => rpc(2, 'tools/call', { name: 'query', arguments: { query: 'kettle', ...args } });
 
   test('over stdio the caller is the member it was started for', async () => {
-    const lines = [rpc(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } }), query({}), { ...query({ member: 'bob' }), id: 3 }, rpc(4, 'tools/list', {}), rpc(5, 'tools/call', { name: 'put_page', arguments: {} })];
+    const lines = [rpc(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } }), query({}), { ...query({ member: 'bob' }), id: 3 }, rpc(4, 'tools/list', {}), rpc(5, 'tools/call', { name: 'list_pages', arguments: {} })];
     const run = async (args: string[]) => {
       const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', ...args], { env: env(), stdin: new Blob([lines.map(l => `${JSON.stringify(l)}\n`).join('')]), stdout: 'pipe', stderr: 'ignore' });
       const replies = (await new Response(p.stdout).text()).trim().split('\n').map(l => JSON.parse(l));
@@ -219,7 +219,7 @@ describe('gbrain serve', () => {
     expect(got.get(2).content.slice(1)).toEqual([{ type: 'text', text: expect.stringMatching(/^\[gbrain degraded: embed_unavailable\]/) }]);
     expect(got.get(3).isError).toBe(true);
     expect(got.get(3).content[0].text).toContain('member');
-    expect(got.get(4).tools.map((t: { name: string }) => t.name)).toEqual(['query']);
+    expect(got.get(4).tools.map((t: { name: string }) => t.name)).toEqual(['query', 'get_page', 'get_write_request', 'list_write_conflicts']);
     expect(got.get(5).content[0].text).toContain('engine_capability_missing');
     requests = [];
     await run([]);
@@ -294,4 +294,14 @@ describe('gbrain serve', () => {
       expect(requests.map(r => r.caller)).toEqual([{ member: 'alice' }, { member: 'bob' }]);
     } finally { p.kill(); await p.exited; }
   }, 60_000);
+});
+
+test('a disk that is too full to open the brain is named', async () => {
+  const full = join(root, 'full');
+  mkdirSync(full);
+  writeFileSync(join(full, 'engine'), '#!/bin/sh\nexit 74\n', { mode: 0o755 });
+  config({ database_path: full, rust_next_bin: join(full, 'engine') });
+  const { err, code } = await gbrain(['query', 'kettle', '--json']);
+  expect(code).not.toBe(0);
+  expect(err).toContain('The disk with the rust-next brain is full');
 });

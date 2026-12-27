@@ -383,6 +383,7 @@ async function serveBrain(
     throw new Error('--access read-only applies to stdio serve only; for HTTP narrow each token with ' +
       'gbrain auth rescope-token <name> --operations <op,...> (see docs/mcp/ADMIN.md#read-only-stdio-serve)');
   }
+  if (args.some(a => a.split('=')[0] === '--save-to')) throw new Error('--save-to works on a rust-next brain only; on this one GBRAIN_SOURCE names the source that a stdio serve reads and saves to');
   // GST-363: --stdio-member binds this one stdio server (the harness entry that starts it) to one member.
   const stdioMember = parseStdioMemberFlag(args);
   if (stdioMember !== undefined && isHttp) {

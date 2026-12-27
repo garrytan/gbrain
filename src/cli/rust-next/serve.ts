@@ -1,6 +1,7 @@
 /**
- * `gbrain serve` on the opt-in Rust engine: one read-only tool, `query`, over stdio or HTTP. The caller comes from how the server was started
- * (`--stdio-member`) or from the connection's token, never from a request. A caller nobody named reads as nobody.
+ * `gbrain serve` on the opt-in Rust engine: `query` and the commands in save.ts, over stdio or HTTP. The caller comes from how the server was started
+ * (`--stdio-member`) or from the connection's token, never from a request. A caller nobody named is the owner's own agent on this machine: it reads
+ * and writes what isn't private.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -15,9 +16,11 @@ import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport,
 import { VERSION } from '../../version.ts';
 import { hold, rustNextConfig } from './client.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
+import { keepEmbedded, lacksEmbeddings } from './embed.ts';
+import { commandTools, isCommand, isRead, runRustNextCommand, type Key } from './save.ts';
 import { armsOf, noticesOf, refuseSourcePin, runRustNextQuery, type Caller } from './query.ts';
 
-const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. A block that starts with [gbrain degraded: means that results may be missing: say so instead of saying there is nothing. It takes the words as they are: pass types and dates as arguments, and search again with other words, or a name you found, if the first results don\'t answer. The list_coverage notice says how many pages have those types and dates.';
+const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. A block that starts with [gbrain degraded: means that results may be missing: say so instead of saying there is nothing. It takes the words as they are: pass types and dates as arguments, and search again with other words, or a name you found, if the first results don\'t answer. The list_coverage notice says how many pages have those types and dates. Save what the user asks you to remember, and say in which source it is.';
 const TOOL = {
   name: 'query', description: 'Search the brain for a question, a topic or a name. Returns passages with their citations, best first. Without query, lists the pages of the given types and dates, newest first.', annotations: { readOnlyHint: true },
   inputSchema: { type: 'object' as const, additionalProperties: false, properties: {
@@ -42,21 +45,29 @@ const FOR_OTHERS = ['on_behalf_of', 'room', 'guest'];
 const FOR_OTHERS_HEADERS = ['x-gbrain-on-behalf-of', 'x-gbrain-room', 'x-gbrain-guest', 'x-qm-actor', 'x-qm-audience'];
 
 let running = 0;
+/** Tells whoever embeds that there may be something to do. */
+let unembedded = () => {};
 
-function server(config: GBrainConfig, caller: Caller, header?: string): Server {
+function server(config: GBrainConfig, caller: Caller, key: Key, header?: string): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
-  mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [TOOL] }));
+  mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [TOOL, ...commandTools(key)] }));
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     running++;
     try {
-      if (params.name !== TOOL.name) throw rustNextRefusal(`the tool ${params.name}`);
+      if (params.name !== TOOL.name && !isCommand(params.name)) throw rustNextRefusal(`the tool ${params.name}`);
       const others = header ?? FOR_OTHERS.find(name => name in (params._meta ?? {}));
       if (others) throw rustNextRefusal(`a request that names other people or a room (${others})`);
+      if (params.name !== TOOL.name) {
+        const answer = await runRustNextCommand(config, caller, { program: mcp.getClientVersion()?.name, ...key }, params.name, params.arguments ?? {});
+        if (!isRead(params.name)) unembedded();
+        return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
+      }
       const answer = await runRustNextQuery(config, caller, params.arguments ?? {});
+      if (lacksEmbeddings(answer.meta)) unembedded();
       return { content: [JSON.stringify(answer.rows), ...noticesOf(answer)].map(text => ({ type: 'text' as const, text })), _meta: { retrieval: answer.meta } };
     } catch (e) {
-      if (!(e instanceof OperationError)) process.stderr.write(`[gbrain serve] query failed: ${(e as Error).message}\n`);
-      const error = e instanceof OperationError ? e : opError('internal_error', 'The query failed.', 'Try again. The server log says why it failed.');
+      if (!(e instanceof OperationError)) process.stderr.write(`[gbrain serve] ${params.name} failed: ${(e as Error).message}\n`);
+      const error = e instanceof OperationError ? e : opError('internal_error', `${params.name} failed.`, 'Try again. The server log says why it failed.');
       return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(error.toJSON()) }] };
     } finally { running--; }
   });
@@ -65,14 +76,18 @@ function server(config: GBrainConfig, caller: Caller, header?: string): Server {
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest();
 
-/** `http_tokens` in config.json: the SHA-256 of each token and the one member it belongs to. */
-function tokens(config: GBrainConfig): Array<{ hash: Buffer; member: string }> {
+/** `http_tokens` in config.json: the SHA-256 of each token, the one member it belongs to, and if the owner likes a name for it, the source it writes to and that it only reads. */
+function tokens(config: GBrainConfig): Array<{ hash: Buffer; member: string; key: Key }> {
   const given = (config as { http_tokens?: unknown }).http_tokens;
-  const list = (Array.isArray(given) ? given : []) as Array<{ sha256?: unknown; member?: unknown }>;
+  const list = (Array.isArray(given) ? given : []) as Array<{ sha256?: unknown; member?: unknown; name?: unknown; source?: unknown; read_only?: unknown }>;
   if (list.length === 0) throw opError('config_error', '`gbrain serve --http` needs http_tokens on a rust-next brain.', 'Add one entry for each token to http_tokens in config.json: its SHA-256 in sha256, and a member\'s id in member.');
   return list.map(t => {
     if (typeof t.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(t.sha256) || typeof t.member !== 'string' || !t.member) throw opError('config_error', 'An entry of http_tokens isn\'t {"sha256", "member"}.', 'Correct http_tokens in config.json.');
-    return { hash: Buffer.from(t.sha256, 'hex'), member: t.member };
+    const { name, source, read_only, sha256: _hash, member: _member, ...other } = t;
+    // A misspelled read_only would leave the key able to save.
+    if (Object.keys(other).length > 0) throw opError('config_error', `An entry of http_tokens has ${Object.keys(other).join(', ')}. It takes sha256, member, name, source and read_only.`, 'Correct http_tokens in config.json.');
+    if ([name, source].some(v => v !== undefined && typeof v !== 'string') || (read_only !== undefined && typeof read_only !== 'boolean')) throw opError('config_error', 'name and source of an entry in http_tokens are text, and read_only is true or false.', 'Correct http_tokens in config.json.');
+    return { hash: Buffer.from(t.sha256, 'hex'), member: t.member, key: { name, source, read_only } as Key };
   });
 }
 
@@ -88,7 +103,7 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
       if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
       if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
-      const mcp = server(config, { member: token.member }, FOR_OTHERS_HEADERS.find(name => name in req.headers));
+      const mcp = server(config, { member: token.member }, token.key, FOR_OTHERS_HEADERS.find(name => name in req.headers));
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void mcp.close(); });
       await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
@@ -102,8 +117,8 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
   process.stderr.write(`[gbrain serve] rust-next engine, http://127.0.0.1:${port}/mcp\n`);
 }
 
-/** Flags that change nothing here: there is one tool, it only reads, and it never starts half open. */
-const VALUED = ['--surface', '--advertise', '--access', '--stdio-member', '--port', '--bind'];
+/** `--save-to` names the source that saves go to if they name none. `--surface`, `--advertise` and `--fail-fast` change nothing here: every tool is shown, and it never starts half open. */
+const VALUED = ['--surface', '--advertise', '--access', '--save-to', '--stdio-member', '--port', '--bind'];
 const BARE = ['--http', '--fail-fast'];
 
 export async function runRustNextServe(config: GBrainConfig, args: string[]): Promise<null> {
@@ -116,13 +131,18 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
     else throw rustNextRefusal(`gbrain serve ${flag}`);
   }
   if ((values.get('--bind') ?? '127.0.0.1') !== '127.0.0.1') throw rustNextRefusal('gbrain serve --bind with another address than 127.0.0.1');
+  if (!['full', 'read-only'].includes(values.get('--access') ?? 'full')) throw opError('invalid_params', '--access is full or read-only.', 'Correct --access.');
+  if (values.has('--http') && (values.has('--access') || values.has('--save-to'))) throw opError('invalid_params', '--access and --save-to are for stdio.', 'Over HTTP, read_only and source of an entry in http_tokens do it.');
   const member = parseStdioMemberFlag(args);
   armsOf(config);
   refuseSourcePin();
   const { configureGateway } = await import('../../core/ai/gateway.ts');
   configureGateway((await import('../../core/ai/build-gateway-config.ts')).buildGatewayConfig(config));
   const engine = rustNextConfig(config);
-  const release = await hold(engine);
+  const letGo = await hold(engine);
+  const embedding = keepEmbedded(config);
+  unembedded = embedding.wake;
+  const release = () => { embedding.close(); letGo(); };
 
   if (values.has('--http')) {
     if (values.has('--stdio-member')) throw opError('invalid_params', '--stdio-member is for stdio.', 'Over HTTP the token names the member: see http_tokens in config.json.');
@@ -134,7 +154,7 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
     process.exit(0);
   }
 
-  const mcp = server(config, member === undefined ? {} : { member });
+  const mcp = server(config, member === undefined ? {} : { member }, { source: values.get('--save-to'), read_only: values.get('--access') === 'read-only' });
   let closing = false;
   const mcpStdio = process.env.MCP_STDIO === '1';
   const triggers = installStdioShutdownTriggers({

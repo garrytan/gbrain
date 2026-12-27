@@ -26,6 +26,10 @@ import { hasDatabase } from './helpers.ts';
   beforeAll(async () => {
     ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
     await seedVectorWalkFixture(engine);
+    // A default HNSW build is random and now and then can't reach the query's nearest chunks (10 of 1,500 builds here), so
+    // the walk can't match the exact scan. A denser graph always did (3,000 builds).
+    await engine.executeRaw('DROP INDEX idx_chunks_embedding');
+    await engine.executeRaw('CREATE INDEX idx_chunks_embedding ON content_chunks USING hnsw (embedding vector_cosine_ops) WITH (m = 32, ef_construction = 256)');
     await engine.executeRaw(`UPDATE pages SET effective_date = '2019-06-01'::timestamptz + (id % 6) * interval '1 year'`);
     await engine.executeRaw('ANALYZE pages');
     (engine as unknown as { filterShare: () => Promise<number> }).filterShare = async () => share;

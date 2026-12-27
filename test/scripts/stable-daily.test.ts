@@ -1001,9 +1001,9 @@ describe('stable-daily.yml', () => {
     jobs: { daily: { steps: Array<{ run?: string; env?: Record<string, string> }> } };
   };
 
-  test('runs twice a day plus a dry-run-by-default dispatch, sharing the promote-stable concurrency group', () => {
+  test('runs eight times a day plus a dry-run-by-default dispatch, sharing the promote-stable concurrency group', () => {
     expect(Object.keys(wf.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
-    expect(wf.on.schedule.map(s => s.cron)).toEqual(['17 5 * * *', '17 13 * * *']);
+    expect(wf.on.schedule.map(s => s.cron)).toEqual(['17 5 * * *', '17 13 * * *', '17 15 * * *', '17 16 * * *', '17 17 * * *', '17 18 * * *', '17 19 * * *', '17 21 * * *']);
     expect(wf.on.workflow_dispatch.inputs.dry_run).toMatchObject({ type: 'boolean', default: true });
     expect(wf.permissions).toEqual({ contents: 'write', actions: 'write', issues: 'read', 'pull-requests': 'read', statuses: 'read' });
     expect(wf.concurrency).toEqual({ group: 'promote-stable', 'cancel-in-progress': false });

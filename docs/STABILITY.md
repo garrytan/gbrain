@@ -47,7 +47,7 @@ The rest is checked when the pull request is reviewed: other `--json` fields, th
 
 1. **Every release passes the full test suite first.** A release is published only after the full unit and end-to-end test runs pass on its exact code.
 2. **A stable candidate then passes a production-shaped test.** gbrain runs a two-hour load test on a brain of 600,000 pages, at two network delays (2 ms and 65 ms), with privacy probes. It must pass the privacy-leak, read-error, version-skew, process-health and session checks in every run. The test has to have run on the release's exact files; a test of a nearby commit doesn't count.
-3. **Stable moves only for a reason.** A scheduled check runs twice a day (05:17 and 13:17 UTC). It promotes the newest release that passed step 2, and only when there is a reason to move:
+3. **Stable moves only for a reason.** A scheduled check runs eight times a day (05:17, 13:17, 15:17, 16:17, 17:17, 18:17, 19:17 and 21:17 UTC). It promotes the newest release that passed step 2, and only when there is a reason to move:
    - an important fix (a security fix, a data-loss fix, or a fix for a regression in a release that is on stable) has been released but is not in stable yet, or
    - stable is more than 7 days old and a newer release exists.
 

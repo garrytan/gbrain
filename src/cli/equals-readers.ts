@@ -12,7 +12,7 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   // beliefs-replay-purges.ts:14 flag() reads --x v and --x=v.
   'beliefs replay-purges': ['--archived-at', '--purge-mirror', '--from-url-env'],
   // core/consent.ts:126 via consentGateOrExit (book-mirror.ts:431, args :440, effects paid); book-mirror reads no --max-* itself.
-  'book-mirror': ['--max-usd', '--max-cost'],
+  'book-mirror': ['--max-usd', '--max-cost', '--max-cost-usd'],
   // cli/commands/bundled-skill.ts:51 reads --asset <p> and --asset=<p>, and refuses an empty value itself.
   'bundled-skill': ['--asset'],
   // capture.ts:96 regex; every other = form is refused by capture's own parser (capture.ts:132).
@@ -27,7 +27,7 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   // compile-context.ts:74 flagValue (parseCompileFlags :88-115).
   'compile-context': ['--target', '--budget', '--include', '--out', '--source'],
   // core/consent.ts:123 parseConsentFlags via enableConsent (decide.ts:348, effects paid); decide reads no --max-* itself.
-  'decide enable': ['--max-usd', '--max-cost'],
+  'decide enable': ['--max-usd', '--max-cost', '--max-cost-usd'],
   // doctor/budget.ts:68 --tier/--budget-ms/--priority; cli/commands/doctor.ts:27 --tier (thin client); --scope is split (parseDoctorScope reads both forms, #7624);
   // doctor/registry.ts:332 --only; check-resolvable.ts:120 --skills-dir via doctor.ts:460; core/consent.ts:130 --expect (remediate-consent.ts:133).
   doctor: ['--tier', '--budget-ms', '--only', '--skills-dir', '--expect', '--priority'],
@@ -37,7 +37,7 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   'memory-proposals list': ['--source', '--limit'],
   'memory-proposals deny': ['--reason'],
   // embed.ts:841 parsePaceArgs (--pace bare or =mode); core/consent.ts:126 via embed-consent.ts:129 and held-embedding.ts:234.
-  embed: ['--pace', '--pace-max-concurrency', '--max-usd', '--max-cost'],
+  embed: ['--pace', '--pace-max-concurrency', '--max-usd', '--max-cost', '--max-cost-usd'],
   // eval-conversation-parser.ts:48-53 (main.ts handleCliOnly's eval conversation-parser branch and eval.ts:106 both reach it).
   'eval conversation-parser': ['--fixtures', '--min-recall'],
   // eval/decide-eval-flags.ts:122 extractDecideEvalFlags via eval-retrieval-quality.ts:38.
@@ -49,7 +49,7 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   // extract-stale-options.ts parseStaleLimitArg reads --limit=N (also validated on extract-stale-delegate.ts).
   'extract --stale': ['--limit'],
   // core/consent.ts:126 via requireEmbedBackfillConsent (features.ts:306, --auto-fix paid fixes only).
-  features: ['--max-usd', '--max-cost'],
+  features: ['--max-usd', '--max-cost', '--max-cost-usd'],
   // recall.ts:1183-1188 runForget (plain) and forget-purge.ts:44 flagValue (:114-123, purge); --match is purge-only, ignored by plain forget in any form.
   forget: ['--request-id', '--source', '--match'],
   // forget-purge.ts:131 flagValue --reason (runForgetPurge, routed on --purge at recall.ts:1170); plain forget reads only the separate token (recall.ts:1181).
@@ -67,7 +67,7 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   // integrity.ts:857 extractFlag via cmdCheck (:306-307); integrity auto is STRICT.
   'integrity check': ['--limit', '--type'],
   // core/consent.ts:126 via jobs/submit.ts:104 requireEmbedBackfillConsent, :128 requireReindexConsent, :294 authorizePaidSubmit (paid); submit's own parseFlag(--max-usd) (:286) reads only the separate `off`.
-  'jobs submit': ['--max-usd', '--max-cost'],
+  'jobs submit': ['--max-usd', '--max-cost', '--max-cost-usd'],
   // jobs/shared.ts:121 parseJobIsolationFlag via jobs/supervisor.ts:165.
   'jobs supervisor': ['--job-isolation'],
   // jobs/shared.ts:121 parseJobIsolationFlag via jobs/work.ts:114.
@@ -94,9 +94,9 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   // recall.ts:156-201 parseFlags (--entity both, --source-id=, --question=, --budget-policy= with empty-value refusal).
   recall: ['--entity', '--source-id', '--question', '--budget-policy'],
   // reindex.ts:155-163 normalizeReindexArgs at entry (cli/commands/reindex.ts:12); --max-cost via core/consent.ts:126 (reindex-consent.ts:77).
-  reindex: ['--type', '--limit', '--repo', '--workers', '--concurrency', '--max-usd', '--max-cost'],
+  reindex: ['--type', '--limit', '--repo', '--workers', '--concurrency', '--max-usd', '--max-cost', '--max-cost-usd'],
   // core/consent.ts:126 via reindex-code.ts:503 / reindex-code-delegate.ts:51 (paid); the own --max-cost loop (reindex-code.ts:438) reads only the separate token and :521 takes the consent cap.
-  'reindex-code': ['--max-usd', '--max-cost'],
+  'reindex-code': ['--max-usd', '--max-cost', '--max-cost-usd'],
   // core/consent.ts:130 --expect via consentGateOrExit (reinit-pglite.ts:109, plan_hash :119); parseArgs (:213) reads no --expect.
   'reinit-pglite': ['--expect'],
   // resolvers.ts:172 extractFlag via cmdList (:66-67).

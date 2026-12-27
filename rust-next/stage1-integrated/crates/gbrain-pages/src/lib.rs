@@ -21,6 +21,7 @@ use std::ops::Range;
 use tables::{FACTS, LINKS, Row, TAKES, is_day};
 use text::{space, trim};
 
+pub use head::{Fields, fields};
 pub use slug::slug;
 
 /// Reads the pages of a source.
@@ -399,18 +400,22 @@ fn is_forgotten(row: &Row) -> bool {
     text::after(row.get("context"), "forgotten")
         .is_some_and(|r| r.trim_start_matches(space).starts_with(':'))
 }
-/// From the first marker of a table that can't be read to the last. Without a last one, that's the whole rest.
-fn around(body: &str, kind: &tables::Kind) -> Option<Range<usize>> {
+/// From the first marker of a table that can't be read to the last. If that one opens a table, it's the whole rest, and if the first one closes one, the
+/// rows above it are in it too.
+pub fn around(body: &str, kind: &tables::Kind) -> Option<Range<usize>> {
     let (begin, end) = (kind.begin(), kind.end());
-    let from = [body.find(&begin), body.find(&end)]
+    let mut from = [body.find(&begin), body.find(&end)]
         .into_iter()
         .flatten()
         .min()?;
-    let to = body
-        .rfind(&end)
-        .filter(|at| *at > from && body.contains(&begin))
-        .map_or(body.len(), |at| at + end.len());
-    Some(from..to)
+    if body[from..].starts_with(&end) {
+        let is_row = |line: &&str| trim(line).is_empty() || trim(line).starts_with('|');
+        let above = body[..from].split_inclusive('\n').rev();
+        from -= above.take_while(is_row).map(str::len).sum::<usize>();
+    }
+    let last = body.rfind(&end).map(|at| at + end.len());
+    let to = last.filter(|at| !body[*at..].contains(&begin));
+    Some(from..to.unwrap_or(body.len()))
 }
 fn without(body: &str, mut hidden: Vec<Range<usize>>) -> String {
     hidden.sort_by_key(|r| r.start);

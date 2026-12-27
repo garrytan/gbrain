@@ -91,7 +91,7 @@ export async function readSavedParts(engine: BrainEngine, sourceId: string, base
   const wrote = (legacy: boolean) => TRUSTED_IMPORTER_VIAS.map((_, i) => importerWroteLiveTextSql('p', `$${i + 4}`, { legacy })).join(' OR ');
   const rows = await engine.executeRaw<{ id: number; slug: string; fid: string; revision: string; segmented: boolean; imported: boolean; owner_known: boolean; first_ts: string | null; last_ts: string | null; readable_by: unknown }>(
     `SELECT p.id, p.slug, p.frontmatter->>'id' AS fid, p.knowledge_revision::text AS revision, p.body_storage = 'segmented' AS segmented, COALESCE(${wrote(false)}, false) AS imported,
-            (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AND (${wrote(true)}) AS owner_known, p.frontmatter->'transcript_archive'->>'first_ts' AS first_ts, p.frontmatter->'transcript_archive'->>'last_ts' AS last_ts, p.frontmatter->'readable_by' AS readable_by
+            ((p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL OR p.frontmatter->'transcript_import'->>'owner_turns' = '0') AND (${wrote(true)}) AS owner_known, p.frontmatter->'transcript_archive'->>'first_ts' AS first_ts, p.frontmatter->'transcript_archive'->>'last_ts' AS last_ts, p.frontmatter->'readable_by' AS readable_by
        FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND (p.slug = $2 OR starts_with(p.slug, $3))`,
     [sourceId, baseSlug, `${baseSlug}-p`, ...TRUSTED_IMPORTER_VIAS]);
   const partOf = (row: { fid: string }) => (row.fid?.startsWith(idPrefix) ? Number(row.fid.slice(idPrefix.length)) : NaN);

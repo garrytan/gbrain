@@ -34,6 +34,7 @@ import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { getOrCreateAdminCsrfForSession } from './serve-http-admin-csrf.ts';
 import { FileVaultBackend } from '../core/creds/vault.ts';
 import { mountKeyFiles } from './serve-http-key-files.ts';
+import { mountPayments } from './serve-http-payments.ts';
 import { logSavedKeyAction, mayShowKeys, mountShowSavedKey, type SavedKeyAction } from './serve-http-key-view.ts';
 import { editOwnerDetails } from './serve-http-owner-details.ts';
 import type { ServeHttpContext } from './serve-http.ts';
@@ -592,6 +593,12 @@ export function mountAdminConnections(
   mountKeyFiles(app, {
     requireAdmin, connectionsLimit, guardMutation, vault: service.vault, engine: ctx.engine, issuerUrl, env: depsOverride.env ?? process.env, target: depsOverride.backupTarget,
     csrf: req => csrfForSession(sessionFromReq(req)), sessionOf: sessionFromReq, setSecurityHeaders, sendProblem, log,
+    readBody: (req, correlationId, maxBytes) => readBoundedJsonBody(req, correlationId, { allowEmpty: true, maxBytes }),
+  });
+
+  mountPayments(app, {
+    requireAdmin, connectionsLimit, guardMutation, vault: service.vault, connect: depsOverride.connectPaymentBrowser, watchMs: depsOverride.paymentWatchMs,
+    csrf: req => csrfForSession(sessionFromReq(req)), setSecurityHeaders, sendProblem, log,
     readBody: (req, correlationId, maxBytes) => readBoundedJsonBody(req, correlationId, { allowEmpty: true, maxBytes }),
   });
 

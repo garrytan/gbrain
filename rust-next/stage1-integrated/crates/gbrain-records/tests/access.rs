@@ -437,7 +437,12 @@ fn no_save_lifts_the_mark() {
     b.go(rename("p", "q"));
     b.go(delete("q"));
     assert_eq!(who(p), [false; 3]);
-    let new = b.go(put("q", json!({})));
+    // Another text is another page, and nobody said that this one is private.
+    let other = b.go(put_text("q", json!({}), "nothing of that"));
+    assert_eq!(who(other), [true; 3]);
+    b.go(delete("q"));
+    let old = || put_text("q", json!({}), "the text of p");
+    let new = b.go(old());
     assert_ne!(new, p);
     assert_eq!(who(new), mine);
     b.save(&lift(new));
@@ -447,10 +452,10 @@ fn no_save_lifts_the_mark() {
     assert_eq!(who(new), [true; 3]);
     b.go(set("q", "visibility", "private".into()));
     assert_eq!(who(new), mine);
-    // Deleted as an open page, and written again: it can be the older one's text.
+    // Open when it was deleted, and written again: only what was private and wasn't opened is private.
     b.save(&lift(new));
     b.go(delete("q"));
-    assert_eq!(who(b.go(put("q", json!({})))), mine);
+    assert_eq!(who(b.go(old())), [true; 3]);
 
     let say = |visibility: &str| Fact {
         source: "s".into(),
@@ -562,7 +567,7 @@ fn a_name_that_a_private_page_had_does_not_lead_past_the_mark() {
             let new = b.go(if on_page {
                 fact(Some(name), None, "words")
             } else {
-                put_text(name, json!({}), "words")
+                put_text(name, json!({}), "the text of p")
             });
             if how == "purged since" {
                 b.save(&purge(p));
@@ -843,11 +848,8 @@ fn random_changes_match_a_simple_model() {
                         }
                         let p = go(&e, c)["page"].as_u64().unwrap();
                         assert!(was.is_none_or(|w| w == p));
-                        let same = |k: &&Known| k.0 == slug && k.1 == at;
-                        let kept = match was {
-                            Some(w) => m.pages[&w].2,
-                            None => m.pages.values().filter(same).any(|k| k.2),
-                        };
+                        // Every text is another one here, so none says what an earlier page of the name has said.
+                        let kept = was.is_some_and(|w| m.pages[&w].2);
                         let known = (slug, at.to_owned(), marked || kept, true, junk);
                         m.pages.insert(p, known);
                     }

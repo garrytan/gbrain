@@ -18,6 +18,7 @@ use gbrain_records::rebuild::Rebuild;
 use gbrain_records::rows::{Page, Saving, Withdrawal};
 use gbrain_records::store::{Called, Error, Result};
 use gbrain_records::withdrawals::FOLDER;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -27,17 +28,20 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Where a source's files are.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Place {
     pub source: String,
     /// A checkout, or a folder in one.
     pub root: PathBuf,
     /// The branch saves go to, such as `main`.
     pub branch: String,
+    #[serde(default)]
     pub push: Push,
 }
 /// Where a source's commits are sent. That's the user's choice, also if the repository has a remote.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Push {
     /// They stay on this machine.
     #[default]
@@ -282,9 +286,10 @@ impl Brain {
                 if let Some(head) = s.repo.head()? {
                     let changed = s.repo.changed(None, &head)?;
                     let mut h = s.head(None, &head, changed.saves);
+                    let later = work::came_later(s, &r, &head)?;
                     let odd = s.repo.each_file(&head, |some| {
                         let some = work::on_disk(some, &mut h.all);
-                        r.put(&s.place.source, some, &h.at)
+                        r.put(&s.place.source, some, &h.at, &later)
                     })?;
                     h.odd = odd.into_iter().map(|p| (p, true)).collect();
                     r.follow(&mut h)?;
@@ -546,9 +551,29 @@ impl Inner {
     pub fn save(
         &self,
         source: &str,
+        save: Save,
+        answer: Value,
+        check: &dyn Fn(&Access) -> Result<()>,
+    ) -> Result<Known> {
+        self.save_or_restore(source, save, answer, check, false)
+    }
+    /// The same, for files that are deleted now: what they last said may be in Git's history alone, and may be there again.
+    pub fn restore(
+        &self,
+        source: &str,
+        save: Save,
+        answer: Value,
+        check: &dyn Fn(&Access) -> Result<()>,
+    ) -> Result<Known> {
+        self.save_or_restore(source, save, answer, check, true)
+    }
+    fn save_or_restore(
+        &self,
+        source: &str,
         mut save: Save,
         answer: Value,
         check: &dyn Fn(&Access) -> Result<()>,
+        restores: bool,
     ) -> Result<Known> {
         save.check().or_else(refuse)?;
         self.ask(check)?;
@@ -558,9 +583,10 @@ impl Inner {
         if let Some(known) = self.asked_before(source, &save)? {
             return Ok(known);
         }
+        self.free(s)?;
         // The files' bases are written in another form below.
         save.asked = save.asked();
-        let mut moved = Vec::new();
+        let (mut moved, mut old) = (Vec::new(), BTreeMap::new());
         for f in &mut save.files {
             let was = f.from.as_ref().unwrap_or(&f.path);
             if let (Some(from), Some(to)) = (self.pages.slug(was), self.pages.slug(&f.path))
@@ -573,6 +599,13 @@ impl Inner {
                 return refuse(format!("changed_meanwhile: {was}"));
             }
             f.base = now.base;
+            // For every file, also one without a private fact: the time it takes would tell.
+            let last = if restores && now.bytes.is_none() {
+                self.last(source, was)?
+            } else {
+                now.bytes
+            };
+            old.extend(last.map(|b| (was.clone(), b)));
             if f.from.is_some() && self.newest(s, &f.path)?.bytes.is_some() {
                 return refuse(format!("name_taken: there is a file {}", f.path));
             }
@@ -590,12 +623,17 @@ impl Inner {
             answer,
             ..Saving::new(source, save)
         };
-        let apart = self.mark(s, &mut it)?;
+        let apart = self.mark(s, &mut it, &old)?;
         self.write(&it, apart.as_slice(), check)
     }
     /// Says for each file whether it's private with this save, or open from now on. Gives withdrawals that have to stay out of Git although the rest goes
-    /// there, as a save of their own.
-    fn mark(&self, s: &Source, it: &mut Saving) -> Result<Option<Saving>> {
+    /// there, as a save of their own. `old` has the newest texts of the files, and of a deleted one that comes back what it last said.
+    fn mark(
+        &self,
+        s: &Source,
+        it: &mut Saving,
+        old: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Option<Saving>> {
         let v = self.engine.store.snapshot()?;
         let at = self.followed(&it.source)?;
         let all_go = self.for_private().contains(&it.source);
@@ -616,13 +654,33 @@ impl Inner {
                 continue;
             }
             let slug = self.pages.slug(&f.path);
-            let (says, claims) = match (&f.bytes, &slug) {
+            let mut was_private = false;
+            let (says, mut claims) = match (&f.bytes, &slug) {
                 (None, _) => (None, Vec::new()),
                 // The store refuses what can't be read.
-                (Some(b), Some(_)) => match self.pages.read(&it.source, &f.path, &b.0) {
+                (Some(b), Some(slug)) => match self.pages.read(&it.source, &f.path, &b.0) {
                     Ok(Some(t)) => {
+                        let (page, body) = (&t.content.page, &t.content.body);
+                        was_private =
+                            (v.unchecked()).was_private_text(&it.source, slug, page, body)?;
                         let says = t.content.page.frontmatter["visibility"].as_str();
                         (says.map(|v| v == "private"), t.private)
+                    }
+                    // With the mark, it would be a page.
+                    Ok(None) => {
+                        let marked = self.pages.marked_private(&b.0).ok();
+                        let marked =
+                            marked.and_then(|b| self.pages.read(&it.source, &f.path, &b).ok()?);
+                        let v = v.unchecked();
+                        was_private = match marked {
+                            Some(t) => {
+                                let (page, body) = (&t.content.page, &t.content.body);
+                                v.was_private_text(&it.source, slug, page, body)?
+                            }
+                            // It can't be compared.
+                            None => v.has_private_texts(&it.source, slug)?,
+                        };
+                        (None, Vec::new())
                     }
                     _ => (None, Vec::new()),
                 },
@@ -635,15 +693,11 @@ impl Inner {
             let page =
                 (was_slug.as_ref()).map(|slug| v.unchecked().page_from(&it.source, slug, was));
             let page = page.transpose()?.flatten();
-            let mut was_private = false;
-            let new_slug = self.pages.slug(&f.path).filter(|_| f.from.is_some());
-            for slug in was_slug.iter().filter(|_| page.is_none()).chain(&new_slug) {
-                was_private |= v.unchecked().was_private(&it.source, slug)?;
-            }
             // The store knows nothing of a file that is no page.
             let other = was_slug.is_none() && waits == Some(true);
             let is_there = page.is_some() || other;
-            let mut is_private = page.as_ref().is_some_and(|p| p.1.is_private()) || other;
+            let mut is_private =
+                page.as_ref().is_some_and(|p| p.1.is_private()) || other || was_private;
             if page.is_none() && says.is_none() && f.bytes.is_some() {
                 // A file that is no page here can say it all the same, for example one that can't be read.
                 let old = self.read(s, &f.base, was)?;
@@ -665,7 +719,16 @@ impl Inner {
                 it.private.push(f.path.clone());
                 continue;
             }
-            if f.bytes.is_some() && (was_private || hidden && !is_there) {
+            let is_taken = f.from.is_some()
+                && self.engine.look(|all| {
+                    let private = beside::private(all, &it.source);
+                    newest_save(all, &it.source, &f.path).is_some_and(|n| private.contains(&n.0))
+                });
+            let is_open = page.as_ref().is_some_and(|p| !p.1.is_private());
+            if waits == Some(false) && is_open && !all_go {
+                return refuse(format!("changed_meanwhile: {was}"));
+            }
+            if f.bytes.is_some() && (hidden && !is_there || is_taken) {
                 // It's still there for whoever owned it, and Git doesn't have it.
                 return refuse(format!(
                     "name_taken: a private page was {}, and it's deleted",
@@ -673,6 +736,13 @@ impl Inner {
                 ));
             }
             let mut names = self.engine.look(|all| names(all, &it.source, &f.path));
+            // An open page's private ones were looked at when they came. Asking Git takes so long that whoever saves the page would notice that it has some.
+            if let Some(b) =
+                (old.get(was)).filter(|_| (is_open || page.is_none()) && !is_private && !hidden)
+                && let Ok(Some(t)) = self.pages.read(&it.source, was, b)
+            {
+                claims.retain(|c| !t.private.contains(c));
+            }
             if !claims.is_empty() && !all_go {
                 names.extend(f.from.clone());
                 let there = self.claims_in_git(s, &it.source, at.as_deref(), &names)?;
@@ -770,19 +840,23 @@ impl Inner {
         paths: &[String],
     ) -> Result<BTreeSet<String>> {
         let there = at.map(|at| s.repo.read_all(at, paths)).transpose()?;
+        let texts = paths.iter().zip(there.unwrap_or_default());
+        let texts = texts.filter_map(|(path, bytes)| Some((path, bytes?)));
+        Ok(texts
+            .flat_map(|(path, b)| self.claims(source, path, &b))
+            .collect())
+    }
+    /// Everything that this text of a file claims.
+    fn claims(&self, source: &str, path: &str, bytes: &[u8]) -> BTreeSet<String> {
         let mut all = BTreeSet::new();
-        for (path, bytes) in paths.iter().zip(there.unwrap_or_default()) {
-            if let Some(b) = bytes
-                && let Ok(Some(t)) = self.pages.read(source, path, &b)
-            {
-                all.extend(t.content.facts.into_iter().map(|f| f.0.text));
-                // A row that can't be read is there as it is.
-                let cells = t.private.iter().flat_map(|l| l.split('|'));
-                all.extend(cells.map(|c| c.trim().to_owned()));
-                all.extend(t.private);
-            }
+        if let Ok(Some(t)) = self.pages.read(source, path, bytes) {
+            all.extend(t.content.facts.into_iter().map(|f| f.0.text));
+            // A row that can't be read is there as it is.
+            let cells = t.private.iter().flat_map(|l| l.split('|'));
+            all.extend(cells.map(|c| c.trim().to_owned()));
+            all.extend(t.private);
         }
-        Ok(all)
+        all
     }
     /// A withdrawal names its page. Under the page's new name, every copy of the notes needs one that says that.
     fn go_along(

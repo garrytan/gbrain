@@ -980,7 +980,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await archive(13, reader(turns));
     if (managed) return;
     await engine.softDeletePage((await archivedPages(engine)).find(p => p.slug.includes('/openclaw/'))!.slug, { sourceId: 'conversations' });
-    expect((await archive(14, reader(turns.slice(2)))).days.map(d => d.status)).toEqual(['kept']);
+    expect((await archive(14, reader(turns.slice(2)))).days.map(d => d.status)).toEqual(['deleted']);
     expect(await archived()).not.toContain('Which plan?');
   }, 180_000);
 });

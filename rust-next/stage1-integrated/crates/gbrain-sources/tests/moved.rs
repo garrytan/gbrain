@@ -101,6 +101,7 @@ fn goes(
         to: to.into(),
         new_path: path.into(),
         opens: false,
+        seen: None,
     };
     let mut s = save("m1", "x", Base::Nothing, None);
     s.files.clear();
@@ -953,4 +954,69 @@ fn somebody_hears_that_git_has_another_text_than_an_open_page_saved_with_a_priva
         t.made_again();
         t.commits();
     }
+}
+
+#[test]
+fn a_page_that_got_the_name_of_one_that_moved_is_there_when_the_store_is_made_again() {
+    let mut t = with_mine("moved-name-again");
+    let mine = t.places[1].root.clone();
+    edit(&mine.join("plan.md"), PRIVATE);
+    git(&mine, &["add", "."]);
+    git(&mine, &["commit", "-qm", "plan"]);
+    t.round("mine").unwrap();
+    let m = Move {
+        by: Caller::member("bob"),
+        from: "mine".into(),
+        path: "plan.md".into(),
+        to: "s".into(),
+        new_path: "plan.md".into(),
+        opens: false,
+        seen: None,
+    };
+    let mut s = save("m1", "x", Base::Nothing, None);
+    s.files.clear();
+    t.move_page(&m, s, Value::Null, &|_| Ok(())).unwrap();
+    t.round("mine").unwrap();
+    let new = save("m2", "plan.md", Base::Nothing, Some("the next\n"));
+    t.save("mine", new, Value::Null, &|_| Ok(())).unwrap();
+    t.round("mine").unwrap();
+    let has = |t: &Test| [("bob", "mine"), ("owner", "s")].map(|(who, s)| gets(t, who, s, "plan"));
+    let was = has(&t);
+    assert!(
+        was[0].contains("the next") && was[1].contains("what he earns"),
+        "{was:?}"
+    );
+    // It dies there, and its store is lost.
+    copy(&t.dir.at("brain"), &t.dir.at("died"));
+    t.b = None;
+    std::fs::remove_dir_all(t.dir.at("brain")).unwrap();
+    std::fs::rename(t.dir.at("died"), t.dir.at("brain")).unwrap();
+    std::fs::remove_file(t.dir.at("brain/records.redb")).unwrap();
+    t.open();
+    for (now, was) in has(&t).iter().zip(&was) {
+        assert_eq!(now.lines().next(), was.lines().next());
+    }
+}
+
+#[test]
+fn a_page_whose_mark_was_taken_out_by_hand_is_not_opened_by_a_move() {
+    let t = with_mine("moved-lost-mark");
+    t.by_hand("plan.md", Some(PRIVATE));
+    t.commits();
+    // The brain hears of this only as the page goes.
+    t.by_hand("plan.md", Some(OPEN));
+    let m = Move {
+        by: Caller::member("owner"),
+        from: "s".into(),
+        path: "plan.md".into(),
+        to: "mine".into(),
+        new_path: "plan.md".into(),
+        opens: true,
+        seen: None,
+    };
+    let mut s = save("m1", "x", Base::Nothing, None);
+    s.files.clear();
+    let done = t.move_page(&m, s, Value::Null, &|_| Ok(()));
+    assert_eq!(refused(done), "changed_meanwhile");
+    assert_eq!(gets(&t, "bob", "mine", "plan"), "no page");
 }

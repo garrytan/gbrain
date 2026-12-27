@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeContext } from '../src/cli/main.ts';
+import { allowDeletedDay } from '../src/core/transcripts/archive-deleted.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performSync } from '../src/commands/sync.ts';
@@ -129,6 +130,7 @@ function registerSuite(backend: TestBackend) {
         const [page] = await s.say('My zebrafish note.');
         await s.set(page!.slug, 'visibility', 'private');
         await s.remove(page!.slug);
+        expect(await allowDeletedDay(engine, s.source, page!.slug)).not.toBeNull();
         const [back] = await s.say('Also the axolotl note.');
         expect({ slug: back!.slug, visibility: back!.frontmatter.visibility, read: await s.agentReads(back!.slug, 'zebrafish') }).toEqual({ slug: page!.slug, visibility: 'private', read: false });
       }, 180_000);
@@ -156,6 +158,7 @@ function registerSuite(backend: TestBackend) {
         expect(others).toEqual([]);
         await s.set(second!.slug, 'visibility', 'private');
         await s.remove(second!.slug);
+        expect(await allowDeletedDay(engine, s.source, second!.slug)).not.toBeNull();
         const back = await s.say('Also the axolotl note.');
         expect(await Promise.all(back.map(async part => [part.slug, part.frontmatter.visibility, await s.agentReads(part.slug, 'quokka')]))).toEqual([[first!.slug, undefined, true], [second!.slug, 'private', false]]);
         await engine.setConfig('content_sanity.bytes_block', '4000000');

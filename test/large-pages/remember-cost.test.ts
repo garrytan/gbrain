@@ -9,7 +9,7 @@
  *    whole-body path gives (stored body, canonical file and facts rows of a twin written that way, `fenceAppendProbe`),
  *    and the page still reads whole with `gbrain get`. On a source with no withdrawals, a fence the splice opens is
  *    stored and written as that path writes it (trimmed regions), so the next save passes the file's drift check.
- * 2. Fails when: remember restages the whole page (no splice: spliceWork.segmented stays 0), or the drift check overlays
+ * 2. Fails when: remember restages the whole page (no splice: spliceWork.last and spliceWork.segmented stay 0), or the drift check overlays
  *    the fence on a file that holds the stored bytes (bodyDigestWork.largestHeld), or the splice gives another body, file
  *    or facts row than the whole-body path.
  * 3. PGLite always; PostgreSQL when DATABASE_URL is set (test/postgres-unit-arms.txt). Work is counted, never timed.
@@ -78,12 +78,12 @@ for (const kind of testBackends()) {
     }, 60_000);
 
     test('one fact splices the segments its row touches, and the drift check never overlays the fence', async () => {
-      Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0 });
+      Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0, last: 0 });
       Object.assign(bodyDigestWork, { fileBytes: 0, segmentBytes: 0, largestPiece: 0, largestHeld: 0 });
       const r = await remember(OWNER, 'Owner Example prefers window seats');
       expect(r).toMatchObject({ status: 'inserted', entity_slug: OWNER });
-      expect(spliceWork.segmented).toBeGreaterThan(0);
-      expect(spliceWork.segmented).toBeLessThanOrEqual(2 * SEGMENT_MAX_BYTES);
+      expect(spliceWork.last).toBeGreaterThan(0);
+      expect(spliceWork.last).toBeLessThanOrEqual(2 * SEGMENT_MAX_BYTES);
       expect(bodyDigestWork.largestHeld).toBe(0);
       const after = await result(OWNER);
       expect(after.body).toContain('Owner Example prefers window seats'.replace('Owner Example', '<name>'));
@@ -93,7 +93,7 @@ for (const kind of testBackends()) {
 
     test('the splice gives the body, file and facts rows the whole-body path gives', async () => {
       fenceAppendProbe.wholeBody = true;
-      Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0 });
+      Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0, last: 0 });
       try {
         expect(await remember(TWIN, 'Twin Example prefers window seats')).toMatchObject({ status: 'inserted', entity_slug: TWIN });
       } finally { fenceAppendProbe.wholeBody = false; }
@@ -108,9 +108,9 @@ for (const kind of testBackends()) {
 
     test('later saves keep splicing, and the page still reads whole', async () => {
       for (const fact of ['Owner Example moved the offsite to May', 'Owner Example likes chess']) {
-        Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0 });
+        Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0, last: 0 });
         expect(await remember(OWNER, fact)).toMatchObject({ status: 'inserted', entity_slug: OWNER });
-        expect(spliceWork.segmented).toBeGreaterThan(0);
+        expect(spliceWork.last).toBeGreaterThan(0);
       }
       const id = await pageId(OWNER);
       const snapshot = (await brain.engine.readPageSnapshot(OWNER, { sourceId: brain.sourceId }))!;
@@ -143,7 +143,7 @@ for (const kind of testBackends()) {
 
     test('the splice stores and writes what the whole-body path does, and the next save passes the file check', async () => {
       expect(ledgerApplies((await openSegmentedBody(brain.engine, { pageId: await pageId(OWNER), expect: { slug: OWNER, sourceId: brain.sourceId } })).ledger)).toBe(false);
-      Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0 });
+      Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0, last: 0 });
       expect(await remember(OWNER, 'Owner Example prefers window seats')).toMatchObject({ status: 'inserted', entity_slug: OWNER });
       expect(spliceWork.segmented).toBeGreaterThan(0);
       fenceAppendProbe.wholeBody = true;
@@ -183,7 +183,7 @@ for (const kind of testBackends()) {
       const save = async (slug: string, head: string, before: () => Promise<void> = async () => {}) => {
         expect(await brain.call('put_page', { slug, content: proseOf('Page Example').replace('type: person\n', head) })).toMatchObject({ state: 'committed' });
         await before();
-        Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0 });
+        Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0, last: 0 });
         expect(await remember(slug, 'The page owner prefers tea')).toMatchObject({ status: 'inserted', entity_slug: slug });
         expect(spliceWork.segmented).toBe(0);
         return (await brain.engine.readPageSnapshot(slug, { sourceId: brain.sourceId }))!.page;

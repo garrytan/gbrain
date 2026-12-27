@@ -1,0 +1,1515 @@
+//! What a save does, who may make it, and what the caller is told.
+
+mod common;
+
+use common::{Test, by_agent, local, member, new_page, with};
+use gbrain_records::rows::{Change, Source};
+use gbrain_save::commands::Who;
+use gbrain_save::page::revision;
+use serde_json::{Value, json};
+
+const ALICE: &str =
+    "---\ntitle: \"Alice\"\ntags: [a,   b]   # odd\n---\n# Alice\n\nShe likes tea.\t\n\nLast line";
+
+#[test]
+fn a_page_is_saved_as_it_is_and_read_back_at_once() {
+    let b = Test::new("put");
+    let saved = by_agent(ALICE);
+    let bob = member("bob", "team");
+    let a = b.ok(
+        &bob,
+        "put_page",
+        with(
+            &new_page("People/Alice", ALICE, "r1"),
+            json!({ "reason": "met her" }),
+        ),
+    );
+    assert_eq!(
+        (
+            &a["slug"],
+            &a["status"],
+            &a["state"],
+            &a["source_id"],
+            &a["request_id"]
+        ),
+        (
+            &json!("people/alice"),
+            &json!("created_or_updated"),
+            &json!("committed"),
+            &json!("team"),
+            &json!("r1")
+        )
+    );
+    assert_eq!(
+        (&a["persistence"]["git_state"], &a["revision"]),
+        (&json!("queued"), &json!(revision(&saved)))
+    );
+    assert_eq!(b.text("team", "people/alice").unwrap(), saved);
+    let read = b.ok(
+        &member("carol", "team"),
+        "get_page",
+        json!({ "slug": "people/alice", "include_content": true }),
+    );
+    assert_eq!(
+        (
+            &read["content"],
+            &read["revision"],
+            &read["title"],
+            &read["compiled_truth"]
+        ),
+        (
+            &json!(saved),
+            &a["revision"],
+            &json!("Alice"),
+            &json!("# Alice\n\nShe likes tea.\t\n\nLast line")
+        )
+    );
+    // And in Git, under his name and with his key.
+    b.commit("team");
+    assert_eq!(b.in_git("team", "people/alice").unwrap(), saved);
+    let log = b.git("team", &["log", "-1", "--format=%an|%ae|%B"]);
+    assert!(
+        log.starts_with("bob|bob@example.com|met her\n") && log.contains(" with bob's laptop"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_page_is_found_by_the_name_it_was_saved_under() {
+    let b = Test::new("names");
+    let bob = member("bob", "team");
+    for (n, (given, slug)) in [
+        ("Notes/Caf\u{e9}", "notes/cafe"),
+        ("notes/cafe\u{301}-2", "notes/cafe-2"),
+        ("_index", "_index"),
+        ("v1.0.0", "v1.0.0"),
+        ("people/\u{674e}", "people/\u{674e}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            b.ok(&bob, "put_page", new_page(given, "x\n", &format!("r{n}")))["slug"],
+            slug
+        );
+        assert_eq!(
+            b.ok(&bob, "get_page", json!({ "slug": given }))["slug"],
+            slug
+        );
+        assert_eq!(b.text("team", slug).unwrap(), by_agent("x\n"));
+    }
+    // Files that nobody reads as pages.
+    for slug in ["log", "readme/index", "build/plan", "notes/schema"] {
+        assert_eq!(
+            b.code(&bob, "put_page", new_page(slug, "x\n", slug)),
+            "invalid_params",
+            "{slug}"
+        );
+    }
+    let titled = "---\ntitle: All of it\n---\nx\n";
+    b.ok(&bob, "put_page", new_page("notes/index", titled, "s1"));
+    assert_eq!(
+        b.ok(&bob, "get_page", json!({ "slug": "notes/index" }))["title"],
+        "All of it"
+    );
+    assert_eq!(
+        b.code(
+            &bob,
+            "put_page",
+            with(
+                &new_page("notes/index", "x\n", "s2"),
+                json!({ "force": true })
+            )
+        ),
+        "invalid_params"
+    );
+}
+
+#[test]
+fn a_repeated_request_is_saved_once() {
+    let mut b = Test::new("repeat");
+    let bob = member("bob", "team");
+    let first = b.ok(&bob, "put_page", new_page("a", "one\n", "r1"));
+    let edit = json!({ "slug": "a", "expected_revision": revision(&by_agent("one\n")), "edits": [{ "old_text": "one", "new_text": "two" }], "request_id": "r2" });
+    let second = b.ok(&bob, "edit_page", edit.clone());
+    // Both again, though the page is another one by now.
+    assert_eq!(b.ok(&bob, "put_page", new_page("a", "one\n", "r1")), first);
+    assert_eq!(b.ok(&bob, "edit_page", edit), second);
+    assert_eq!(b.text("team", "a").unwrap(), by_agent("two\n"));
+    assert_eq!(
+        b.code(&bob, "put_page", new_page("a", "other\n", "r1")),
+        "idempotency_conflict"
+    );
+    // Another person's request of the same name is another one.
+    b.ok(
+        &member("carol", "team"),
+        "put_page",
+        new_page("c", "hers\n", "r1"),
+    );
+    assert_eq!(b.text("team", "c").unwrap(), by_agent("hers\n"));
+    // A fact isn't there twice, and gets the same id.
+    let fact = json!({ "fact": "Bob plays chess", "provenance": "chat", "share": true, "request_id": "r3" });
+    let first = b.ok(&bob, "remember", fact.clone());
+    assert_eq!(b.ok(&bob, "remember", fact.clone()), first);
+    assert_eq!(
+        b.text("team", "memory/unattributed")
+            .unwrap()
+            .matches("Bob plays chess")
+            .count(),
+        1
+    );
+    // After a rebuild the first answer is gone, and it still isn't saved again.
+    b.commit("team");
+    b.rebuilt();
+    let again = b.ok(&bob, "remember", fact);
+    assert_eq!(
+        (&again["status"], &again["persistence"]["git_state"]),
+        (&json!("already_saved"), &json!("committed"))
+    );
+    assert_eq!(
+        b.text("team", "memory/unattributed")
+            .unwrap()
+            .matches("Bob plays chess")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_change_of_an_older_version_is_refused() {
+    let b = Test::new("versions");
+    let bob = member("bob", "team");
+    b.write("team", "a", "one\n");
+    let put = |more: Value, r: &str| with(&new_page("a", "mine\n", r), more);
+    assert_eq!(
+        b.code(&bob, "put_page", put(json!({}), "r1")),
+        "revision_required"
+    );
+    assert_eq!(
+        b.code(
+            &bob,
+            "put_page",
+            put(json!({ "expected_revision": "0" }), "r2")
+        ),
+        "revision_conflict"
+    );
+    assert_eq!(
+        b.code(
+            &bob,
+            "delete_page",
+            json!({ "slug": "a", "request_id": "r3" })
+        ),
+        "revision_required"
+    );
+    b.ok(&bob, "put_page", put(json!({ "force": true }), "r5"));
+    assert_eq!(b.text("team", "a").unwrap(), by_agent("mine\n"));
+    // A fact goes on top of whatever somebody has written there in the moment before it's saved.
+    let say = |fact: &str, r: &str| json!({ "fact": fact, "provenance": "chat", "entity": "No Such Page", "source_id": "team", "request_id": r });
+    b.ok(&bob, "remember", say("one", "r6"));
+    *b.first.borrow_mut() = Some(Box::new(|b| {
+        b.write(
+            "team",
+            "memory/unattributed",
+            &b.text("team", "memory/unattributed")
+                .unwrap()
+                .replace("Facts without a page", "His title"),
+        )
+    }));
+    b.ok(&bob, "remember", say("two", "r7"));
+    let text = b.text("team", "memory/unattributed").unwrap();
+    assert!(
+        text.contains("title: His title\n")
+            && text.contains("| 1 | one |")
+            && text.contains("| 2 | two |"),
+        "{text}"
+    );
+}
+
+#[test]
+fn who_may_save_where() {
+    let b = Test::new("rights");
+    let put = |source: &str, r: &str| {
+        with(
+            &new_page("x", "x\n", r),
+            json!({ "source_id": source, "force": true }),
+        )
+    };
+    let bob = member("bob", "team");
+    for (who, source, code) in [
+        (&bob, "team", ""),
+        (&bob, "bob", ""),
+        (&bob, "alice", "permission_denied"),
+        (&bob, "nowhere", "permission_denied"),
+        (&local(), "alice", ""),
+        (&local(), "nowhere", "unknown_source"),
+        (&member("olga", "team"), "alice", "permission_denied"),
+        (&member("nobody", "team"), "team", "permission_denied"),
+        (
+            &Who {
+                source: Some("alice".into()),
+                ..bob.clone()
+            },
+            "alice",
+            "permission_denied",
+        ),
+        (
+            &Who {
+                read_only: true,
+                ..bob.clone()
+            },
+            "team",
+            "permission_denied",
+        ),
+        (
+            &Who {
+                read_only: true,
+                ..bob.clone()
+            },
+            "bob",
+            "permission_denied",
+        ),
+        (&Who::default(), "team", "permission_denied"),
+    ] {
+        let said = b.code(
+            who,
+            "put_page",
+            put(source, &format!("{source} {:?}", who.read_only)),
+        );
+        assert!(
+            if code.is_empty() {
+                said.starts_with("saved")
+            } else {
+                said == code
+            },
+            "{:?} {source}: {said}",
+            who.caller
+        );
+    }
+    // Whoever is disabled in the moment before it's written saves nothing.
+    *b.first.borrow_mut() = Some(Box::new(|b| b.disable("bob")));
+    assert_eq!(b.code(&bob, "remember", json!({ "fact": "late", "provenance": "chat", "entity": "No Such Page", "share": true, "request_id": "late" })), "permission_denied");
+    assert_eq!(b.text("team", "memory/unattributed"), None);
+    assert_eq!(
+        b.code(&bob, "get_page", json!({ "slug": "x" })),
+        "permission_denied"
+    );
+    b.source("team", &[], true);
+    assert_eq!(
+        b.code(&local(), "put_page", put("team", "archived")),
+        "unknown_source"
+    );
+    // What only the program in front of the engine may say isn't a parameter.
+    assert_eq!(
+        b.code(
+            &local(),
+            "put_page",
+            with(&new_page("y", "y", "y"), json!({ "member": "olga" }))
+        ),
+        "invalid_params"
+    );
+}
+
+#[test]
+fn a_page_he_read_in_another_source_is_not_made_again_in_his_usual_one() {
+    let b = Test::new("elsewhere");
+    let bob = member("bob", "team");
+    let secret = "---\nvisibility: private\n---\nx\n";
+    b.write("bob", "a", secret);
+    let refused = |name: &str, params: Value| {
+        let e = b.ask(&bob, name, params).unwrap_err();
+        assert!(
+            e.code == "invalid_params" && e.suggestion.contains("source_id: bob "),
+            "{name}: {e:?}"
+        );
+    };
+    // Sent back without its mark, it would be open to everybody.
+    refused(
+        "put_page",
+        with(&new_page("a", "x and y\n", "r1"), json!({ "force": true })),
+    );
+    refused(
+        "edit_page",
+        json!({ "slug": "a", "expected_revision": revision(secret), "edits": [{ "old_text": "x", "new_text": "y" }], "request_id": "r2" }),
+    );
+    refused(
+        "delete_page",
+        json!({ "slug": "a", "expected_revision": revision(secret), "request_id": "r3" }),
+    );
+    assert_eq!(
+        (b.text("team", "a"), b.text("bob", "a").as_deref()),
+        (None, Some(secret))
+    );
+    // Whoever can't read it learns nothing of it.
+    assert_eq!(
+        b.ok(
+            &member("carol", "team"),
+            "put_page",
+            new_page("a", "hers\n", "r1")
+        )["source_id"],
+        "team"
+    );
+    // He says which one he means, or both have one by now.
+    b.ok(
+        &bob,
+        "put_page",
+        with(
+            &new_page("a", "x and y\n", "r4"),
+            json!({ "source_id": "bob", "force": true }),
+        ),
+    );
+    assert!(b.text("bob", "a").unwrap().contains("visibility: private"));
+    b.ok(
+        &bob,
+        "put_page",
+        with(&new_page("a", "his\n", "r5"), json!({ "force": true })),
+    );
+    assert_eq!(b.text("team", "a").unwrap(), by_agent("his\n"));
+}
+
+#[test]
+fn a_private_page_stays_private_and_belongs_to_the_owner_of_its_source() {
+    let b = Test::new("private");
+    let (alice, bob) = (member("alice", "alice"), member("bob", "team"));
+    let secret = "---\ntitle: S\nvisibility: private\n---\nsecret\n";
+    let a = b.ok(&alice, "put_page", new_page("s", secret, "r1"));
+    assert_eq!(
+        (&a["visibility"], &a["persistence"]["git_state"]),
+        (&json!("private"), &json!("private"))
+    );
+    assert_eq!(
+        b.code(&member("olga", "team"), "get_page", json!({ "slug": "s" })),
+        "page_not_found"
+    );
+    // New texts without the mark, whole and by an edit, keep it.
+    let now = |b: &Test| b.revision("alice", "s");
+    let a = b.ok(
+        &alice,
+        "put_page",
+        with(
+            &new_page("s", "---\ntitle: S\n---\nmore\n", "r2"),
+            json!({ "expected_revision": now(&b) }),
+        ),
+    );
+    assert_eq!(
+        (&a["visibility"], &a["notices"][0]["code"]),
+        (&json!("private"), &json!("visibility_kept"))
+    );
+    b.ok(&alice, "edit_page", json!({ "slug": "s", "expected_revision": now(&b), "edits": [{ "old_text": "visibility: private\n", "new_text": "" }], "request_id": "r3" }));
+    assert_eq!(
+        b.text("alice", "s").unwrap(),
+        "---\ntitle: S\ntrust_tier: agent_written\nvisibility: private\n---\nmore\n"
+    );
+    // Only its owner can say otherwise.
+    b.ok(&alice, "edit_page", json!({ "slug": "s", "expected_revision": now(&b), "edits": [{ "old_text": "private", "new_text": "world" }], "request_id": "r4" }));
+    b.ok(
+        &member("alice", "team"),
+        "get_page",
+        json!({ "slug": "s", "source_id": "alice" }),
+    );
+
+    // In the shared source it would be the brain owner's, so Bob is told to use his own.
+    let e = b
+        .ask(&bob, "put_page", new_page("s", secret, "r5"))
+        .unwrap_err();
+    assert_eq!(
+        (e.code.as_ref(), e.suggestion.contains("source_id: bob")),
+        ("visibility_not_applied", true)
+    );
+    b.write("team", "open", "text\n");
+    let edit = json!({ "slug": "open", "expected_revision": b.revision("team", "open"), "request_id": "r6", "section": { "heading": "x", "mode": "append", "content": "y", "create_if_missing": true } });
+    b.ok(&bob, "edit_page", edit);
+    assert_eq!(
+        b.code(
+            &bob,
+            "put_page",
+            with(&new_page("open", secret, "r7"), json!({ "force": true }))
+        ),
+        "visibility_not_applied"
+    );
+    // The brain's owner marks one there, and from then on it's gone for the others, with its name taken.
+    b.ok(
+        &member("olga", "team"),
+        "put_page",
+        with(&new_page("open", secret, "r8"), json!({ "force": true })),
+    );
+    for (name, params) in [
+        ("get_page", json!({ "slug": "open" })),
+        (
+            "put_page",
+            with(&new_page("open", "mine\n", "r9"), json!({ "force": true })),
+        ),
+        (
+            "edit_page",
+            json!({ "slug": "open", "expected_revision": "x", "edits": [{ "old_text": "secret", "new_text": "x" }], "request_id": "r10" }),
+        ),
+        (
+            "delete_page",
+            json!({ "slug": "open", "force": true, "request_id": "r11" }),
+        ),
+        (
+            "restore_page",
+            json!({ "slug": "open", "request_id": "r12" }),
+        ),
+    ] {
+        assert_eq!(b.code(&bob, name, params), "page_not_found", "{name}");
+    }
+    assert_eq!(b.text("team", "open").unwrap(), by_agent(secret));
+    // Deleted, it's still hers.
+    b.ok(
+        &member("olga", "team"),
+        "delete_page",
+        json!({ "slug": "open", "force": true, "request_id": "r13" }),
+    );
+    assert_eq!(
+        b.code(
+            &bob,
+            "restore_page",
+            json!({ "slug": "open", "request_id": "r14" })
+        ),
+        "page_not_found"
+    );
+    assert_eq!(
+        b.code(
+            &bob,
+            "get_page",
+            json!({ "slug": "open", "include_deleted": true })
+        ),
+        "page_not_found"
+    );
+    assert_eq!(
+        b.ok(
+            &member("olga", "team"),
+            "restore_page",
+            json!({ "slug": "open", "request_id": "r15" })
+        )["visibility"],
+        "private"
+    );
+}
+
+#[test]
+fn a_fact_goes_where_he_says_or_to_his_own_source() {
+    let b = Test::new("where");
+    let fact = |more: Value, r: &str| {
+        with(
+            &json!({ "fact": format!("fact {r}"), "provenance": "chat", "request_id": r }),
+            more,
+        )
+    };
+    let (bob, carol) = (member("bob", "team"), member("carol", "team"));
+    let own = b.ok(&bob, "remember", fact(json!({}), "r1"));
+    assert_eq!(
+        (&own["source_id"], &own["visibility"], &own["warnings"]),
+        (&json!("bob"), &json!("world"), &json!(["NO_ENTITY"]))
+    );
+    assert_eq!(
+        b.ok(&bob, "remember", fact(json!({ "share": true }), "r2"))["source_id"],
+        "team"
+    );
+    assert_eq!(
+        b.ok(
+            &carol,
+            "remember",
+            fact(json!({ "source_id": "team" }), "r3")
+        )["source_id"],
+        "team"
+    );
+    let e = b
+        .ask(&carol, "remember", fact(json!({}), "r4"))
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_params");
+    assert!(e.suggestion.contains("share: true") && e.suggestion.contains("source_id"));
+    assert_eq!(
+        b.ok(&local(), "remember", fact(json!({}), "r5"))["source_id"],
+        "team"
+    );
+    // Private: on a page of its own in the source that is his.
+    let mine = b.ok(
+        &bob,
+        "remember",
+        fact(json!({ "visibility": "private", "entity": "Zed" }), "r6"),
+    );
+    assert_eq!(
+        (
+            &mine["source_id"],
+            &mine["page"],
+            &mine["notices"][0]["code"]
+        ),
+        (
+            &json!("bob"),
+            &json!("memory/private"),
+            &json!("entity_not_attached")
+        )
+    );
+    assert!(
+        b.text("bob", "memory/private")
+            .unwrap()
+            .contains("visibility: private\n")
+    );
+    // Beside the page it's about if that one is open, and on it if it's private too.
+    b.write("bob", "people/zed", "open\n");
+    b.write("bob", "people/yan", "---\nvisibility: private\n---\nhers\n");
+    for (r, entity, page) in [
+        ("r9", "people/zed", "people/memory/unattributed"),
+        ("r10", "people/yan", "people/yan"),
+    ] {
+        let a = b.ok(
+            &bob,
+            "remember",
+            fact(json!({ "visibility": "private", "entity": entity }), r),
+        );
+        assert_eq!(
+            (&a["page"], &a["entity_slug"], &a["notices"]),
+            (&json!(page), &json!(entity), &Value::Null),
+            "{a}"
+        );
+        assert!(
+            a["id"].is_string()
+                && b.text("bob", page)
+                    .unwrap()
+                    .contains("visibility: private\n")
+        );
+        assert_eq!(
+            b.code(
+                &carol,
+                "forget",
+                json!({ "fact_id": a["id"], "request_id": r })
+            ),
+            "not_found"
+        );
+    }
+    assert_eq!(b.text("bob", "people/zed").unwrap(), "open\n");
+    assert_eq!(
+        b.code(
+            &bob,
+            "remember",
+            fact(
+                json!({ "visibility": "private", "source_id": "team" }),
+                "r7"
+            )
+        ),
+        "visibility_not_applied"
+    );
+    assert_eq!(
+        b.code(
+            &member("carol", "team"),
+            "forget",
+            json!({ "fact_id": mine["id"], "request_id": "r8" })
+        ),
+        "not_found"
+    );
+    assert!(b.text("team", "memory/private").is_none());
+}
+
+#[test]
+fn a_fact_is_about_whom_he_names_and_nobody_is_guessed() {
+    let b = Test::new("entity");
+    let bob = member("bob", "team");
+    for (slug, title) in [
+        ("people/dora", "Dora"),
+        ("people/eve-1", "Eve"),
+        ("people/eve-2", "Eve"),
+    ] {
+        b.write("team", slug, &format!("---\ntitle: {title}\n---\ntext\n"));
+    }
+    let say = |entity: &str, r: &str| {
+        b.ok(&bob, "remember", json!({ "fact": "Dora likes tea", "provenance": "chat", "entity": entity, "source_id": "team", "request_id": r }))
+    };
+    for (entity, page, about, code) in [
+        ("people/dora", "people/dora", "people/dora", Value::Null),
+        ("dora", "people/dora", "people/dora", Value::Null),
+        (
+            "Eve",
+            "memory/unattributed",
+            "eve",
+            json!("entity_ambiguous"),
+        ),
+        (
+            "people/frank",
+            "memory/unattributed",
+            "people/frank",
+            json!("entity_page_missing"),
+        ),
+    ] {
+        let a = say(entity, entity);
+        assert_eq!(
+            (&a["page"], &a["entity_slug"], &a["notices"][0]["code"]),
+            (&json!(page), &json!(about), &code),
+            "{entity}"
+        );
+    }
+    let once = say("people/dora", "again");
+    assert_eq!(
+        (&once["status"], once["id"].is_string()),
+        (&json!("duplicate"), true)
+    );
+    assert_eq!(
+        b.text("team", "people/dora")
+            .unwrap()
+            .matches("likes tea")
+            .count(),
+        1
+    );
+    let held = b.text("team", "memory/unattributed").unwrap();
+    assert!(
+        held.contains("| eve |\n") && held.contains("| people/frank |\n"),
+        "{held}"
+    );
+}
+
+#[test]
+fn forgetting_strikes_out_that_fact_and_no_other() {
+    let b = Test::new("forget");
+    let bob = member("bob", "team");
+    let say = |entity: &str, more: Value, r: &str| {
+        b.ok(&bob, "remember", with(&json!({ "fact": "likes tea", "provenance": "chat", "entity": entity, "source_id": "team", "request_id": r }), more))
+    };
+    let (x, y) = (
+        say("people/x", json!({}), "r1"),
+        say("people/y", json!({}), "r2"),
+    );
+    assert_ne!(x["id"], y["id"]);
+    let a = b.ok(
+        &bob,
+        "forget",
+        json!({ "fact_id": x["id"], "request_id": "r3" }),
+    );
+    assert_eq!(
+        (&a["expired"], &a["reason"], &a["source_id"]),
+        (&json!(true), &json!("memory withdrawn"), &json!("team"))
+    );
+    let page = b.text("team", "memory/unattributed").unwrap();
+    assert!(
+        page.contains("| 1 | ~~likes tea~~ |") && page.contains("| 2 | likes tea |"),
+        "{page}"
+    );
+    assert_eq!(
+        b.code(&bob, "forget", json!({ "id": x["id"], "request_id": "r4" })),
+        "not_found"
+    );
+    assert_eq!(b.text("team", "memory/unattributed").unwrap(), page);
+    // An id the brain never gave, or gave to a page.
+    for id in [
+        json!(999),
+        json!("999"),
+        json!("people/x"),
+        json!(0),
+        json!(-1),
+        json!("1.5"),
+    ] {
+        assert_eq!(
+            b.code(&bob, "forget", json!({ "fact_id": id, "request_id": "r5" })),
+            "not_found",
+            "{id}"
+        );
+    }
+    // One in place of another.
+    let new = say(
+        "people/y",
+        json!({ "fact": "likes coffee", "replaces": y["id"] }),
+        "r6",
+    );
+    assert_eq!(
+        (&new["status"], &new["replaced"]),
+        (&json!("superseded"), &y["id"])
+    );
+    let page = b.text("team", "memory/unattributed").unwrap();
+    assert!(
+        page.contains("| 2 | ~~likes tea~~ |")
+            && page.contains("superseded by #3")
+            && page.contains("| 3 | likes coffee |"),
+        "{page}"
+    );
+    // Who said it stays at the end, also of a row that ended, and the new row has its own.
+    for (n, origin, note) in [
+        ("r8", "tool_output", "origin: outside text"),
+        ("r9", "inferred", "origin: agent"),
+    ] {
+        let old = say(
+            "people/y",
+            json!({ "fact": n, "content_origin": origin }),
+            n,
+        );
+        say(
+            "people/y",
+            json!({ "fact": format!("{n} now"), "replaces": old["id"], "content_origin": "user_said" }),
+            &format!("{n} now"),
+        );
+        let page = b.text("team", "memory/unattributed").unwrap();
+        let has =
+            |start: &str, end: &str| page.lines().any(|l| l.contains(start) && l.contains(end));
+        assert!(
+            has(&format!("| ~~{n}~~ |"), &format!(" \\| {note} |"))
+                && has(
+                    &format!("| {n} now |"),
+                    "| chat | origin: user, told to an agent |"
+                ),
+            "{page}"
+        );
+    }
+    // Whoever only reads the source can't.
+    let carol = member("carol", "carol");
+    assert_eq!(
+        b.code(
+            &carol,
+            "forget",
+            json!({ "fact_id": new["id"], "request_id": "r7" })
+        ),
+        "permission_denied"
+    );
+}
+
+#[test]
+fn facts_of_others_are_kept_and_not_shown() {
+    let b = Test::new("hidden");
+    let (olga, bob) = (member("olga", "team"), member("bob", "team"));
+    let table = "---\ntitle: P\n---\nintro\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|--|--|--|--|--|--|--|--|--|--|\n| 5 | open | fact | 1.0 | world | medium |  |  | chat |  |\n|2| hidden |fact|1.0|private|medium||||\n<!--- gbrain:facts:end -->\n\nend\n";
+    b.write("team", "p", table);
+    let read = b.ok(
+        &bob,
+        "get_page",
+        json!({ "slug": "p", "include_content": true }),
+    );
+    assert!(!read.to_string().contains("| hidden |"), "{read}");
+    let edit = |who: &Who, old: &str, new: &str, r: &str| json!({ "slug": "p", "expected_revision": b.ok(who, "get_page", json!({ "slug": "p" }))["revision"], "edits": [{ "old_text": old, "new_text": new }], "request_id": r });
+    b.ok(&bob, "edit_page", edit(&bob, "intro", "INTRO", "r1"));
+    let table = &by_agent(table);
+    assert_eq!(
+        b.text("team", "p").unwrap(),
+        table.replace("intro", "INTRO")
+    );
+    // He can't find out by trying, also not with the revision, which is of what he reads.
+    assert_eq!(
+        read["revision"],
+        revision(read["content"].as_str().unwrap())
+    );
+    assert_eq!(
+        b.code(&bob, "edit_page", edit(&bob, "hidden", "x", "r2")),
+        "edit_no_match"
+    );
+    assert_eq!(
+        b.code(&olga, "edit_page", edit(&olga, "hidden", "x", "r3")),
+        "edit_protected_span"
+    );
+    let read = b.ok(
+        &bob,
+        "get_page",
+        json!({ "slug": "p", "include_content": true }),
+    );
+    for guess in ["hidden", "something else"] {
+        let new = read["content"].as_str().unwrap().replace("<!--- gbrain:facts:end", &format!("| 2 | {guess} | fact | 1.0 | world | medium |  |  | chat |  |\n<!--- gbrain:facts:end"));
+        assert_eq!(
+            b.code(
+                &bob,
+                "put_page",
+                with(
+                    &new_page("p", &new, guess),
+                    json!({ "expected_revision": read["revision"] })
+                )
+            ),
+            "invalid_params"
+        );
+    }
+    // The text he read, changed and sent back.
+    let new = read["content"]
+        .as_str()
+        .unwrap()
+        .replace("\nend\n", "\nEND\n");
+    b.ok(
+        &bob,
+        "put_page",
+        with(
+            &new_page("p", &new, "r4"),
+            json!({ "expected_revision": read["revision"] }),
+        ),
+    );
+    let table = &table.replace("intro", "INTRO");
+    assert_eq!(
+        b.text("team", "p").unwrap(),
+        table.replace("\nend\n", "\nEND\n")
+    );
+    // A table nobody can read.
+    b.write("team", "p", &table.replace("|2| hidden", "|x| hidden"));
+    let read = b.ok(
+        &bob,
+        "get_page",
+        json!({ "slug": "p", "include_content": true }),
+    );
+    assert!(
+        !read.to_string().contains("| hidden |")
+            && read["content"].as_str().unwrap().ends_with("\n\nend\n"),
+        "{read}"
+    );
+    b.ok(&bob, "edit_page", edit(&bob, "INTRO", "x", "r5"));
+    assert_eq!(
+        b.text("team", "p").unwrap(),
+        table
+            .replace("|2| hidden", "|x| hidden")
+            .replace("INTRO", "x")
+    );
+}
+
+#[test]
+fn a_deleted_page_comes_back_and_a_purged_one_does_not() {
+    let mut b = Test::new("delete");
+    let bob = member("bob", "team");
+    b.write("team", "a", ALICE);
+    let a = b.ok(
+        &bob,
+        "delete_page",
+        json!({ "slug": "a", "expected_revision": b.revision("team", "a"), "request_id": "r1" }),
+    );
+    assert_eq!(
+        (&a["status"], b.text("team", "a")),
+        (&json!("soft_deleted"), None)
+    );
+    assert_eq!(
+        b.code(&bob, "get_page", json!({ "slug": "a" })),
+        "page_not_found"
+    );
+    assert_eq!(
+        b.ok(
+            &bob,
+            "get_page",
+            json!({ "slug": "a", "include_deleted": true })
+        )["content"],
+        ALICE
+    );
+    assert_eq!(
+        b.ok(
+            &bob,
+            "restore_page",
+            json!({ "slug": "a", "request_id": "r2" })
+        )["revision"],
+        revision(ALICE)
+    );
+    assert_eq!(b.text("team", "a").unwrap(), ALICE);
+    assert_eq!(
+        b.code(
+            &bob,
+            "restore_page",
+            json!({ "slug": "a", "request_id": "r3" })
+        ),
+        "invalid_params"
+    );
+
+    let purge = |more: Value, r: &str| {
+        with(
+            &json!({ "slug": "a", "purge": true, "request_id": r }),
+            more,
+        )
+    };
+    assert_eq!(
+        b.code(
+            &member("olga", "team"),
+            "delete_page",
+            purge(json!({ "force": true }), "r4")
+        ),
+        "permission_denied"
+    );
+    assert_eq!(
+        b.code(&local(), "delete_page", purge(json!({}), "r5")),
+        "revision_required"
+    );
+    let a = b.ok(
+        &local(),
+        "delete_page",
+        purge(json!({ "force": true }), "r6"),
+    );
+    assert!(a["status"] == "purged" && a["residuals"].as_str().unwrap().contains("Git's history"));
+    b.commit("team");
+    for _ in 0..2 {
+        assert_eq!(
+            b.code(
+                &local(),
+                "restore_page",
+                json!({ "slug": "a", "request_id": "r7" })
+            ),
+            "page_not_found"
+        );
+        assert_eq!((b.text("team", "a"), b.in_git("team", "a")), (None, None));
+        b.rebuilt();
+    }
+}
+
+#[test]
+fn an_id_from_before_a_rebuild_never_hits_another_fact() {
+    let mut b = Test::new("rebuilt");
+    let bob = member("bob", "team");
+    // The later pages come first in the folder.
+    let old: Vec<Value> = (0..6)
+        .map(|n| {
+            let slug = format!("p{}", 9 - n);
+            b.ok(&bob, "put_page", new_page(&slug, "x\n", &slug));
+            let say = json!({ "fact": format!("fact {n}"), "provenance": "chat", "entity": slug, "share": true, "request_id": format!("f{n}") });
+            b.ok(&bob, "remember", say)["id"].clone()
+        })
+        .collect();
+    b.commit("team");
+    b.rebuilt();
+    let all = |b: &Test| {
+        (4..10)
+            .map(|n| b.text("team", &format!("p{n}")).unwrap())
+            .collect::<String>()
+    };
+    for (n, id) in old.iter().enumerate() {
+        let said = b.code(
+            &bob,
+            "forget",
+            json!({ "fact_id": id, "request_id": format!("g{n}") }),
+        );
+        assert_eq!(said, "not_found", "{id}: {}", all(&b));
+    }
+    assert_eq!(all(&b).matches("~~").count(), 0);
+}
+
+#[test]
+fn a_save_that_git_did_not_take_is_merged_or_given_up() {
+    let b = Test::new("held");
+    let (bob, carol) = (member("bob", "team"), member("carol", "team"));
+    b.ok(&bob, "put_page", new_page("a", "bob's\n", "r1"));
+    b.by_hand("team", "a", "Git's\n");
+    b.commit("team");
+    let number = b.brain().held("team")[0].id.clone();
+    assert_eq!(
+        b.ok(&bob, "get_page", json!({ "slug": "a" }))["compiled_truth"],
+        "Git's\n"
+    );
+    let own = b.ok(&bob, "get_write_request", json!({ "request_id": "r1" }));
+    assert_eq!(
+        (
+            &own["state"],
+            &own["write_conflict"]["pages"][0]["held"],
+            &own["write_conflict"]["pages"][0]["now"]
+        ),
+        (
+            &json!("conflict"),
+            &json!(by_agent("bob's\n")),
+            &json!("Git's\n")
+        )
+    );
+    // Anybody who reads the page can merge it, by the number in the list.
+    let all = b.ok(&carol, "list_write_conflicts", json!({}));
+    assert_eq!(
+        (
+            &all["conflicts"][0]["request_id"],
+            &all["conflicts"][0]["saved_by"]
+        ),
+        (&json!(number), &json!("bob"))
+    );
+    let merged = with(
+        &new_page("a", "both\n", "r3"),
+        json!({ "expected_revision": b.revision("team", "a") }),
+    );
+    b.ok(&carol, "put_page", merged);
+    b.ok(
+        &bob,
+        "cancel_write_request",
+        json!({ "request_id": number }),
+    );
+    assert_eq!(
+        (
+            b.text("team", "a").unwrap().as_str(),
+            b.ok(&carol, "list_write_conflicts", json!({}))
+        ),
+        (by_agent("both\n").as_str(), json!({ "conflicts": [] }))
+    );
+
+    b.commit("team");
+    b.ok(
+        &bob,
+        "put_page",
+        with(&new_page("a", "bob's\n", "r4"), json!({ "force": true })),
+    );
+    assert_eq!(
+        b.code(&bob, "cancel_write_request", json!({ "request_id": "r4" })),
+        "invalid_params"
+    );
+    b.by_hand("team", "a", &by_agent("Git's again\n"));
+    b.commit("team");
+    let number = b.brain().held("team")[0].id.clone();
+    let secret = "---\nvisibility: private\n---\nx\n";
+    b.write("team", "a", secret);
+    assert_eq!(
+        b.ok(&carol, "list_write_conflicts", json!({})),
+        json!({ "conflicts": [] })
+    );
+    assert_eq!(
+        b.code(
+            &carol,
+            "cancel_write_request",
+            json!({ "request_id": number })
+        ),
+        "not_found"
+    );
+    b.ok(
+        &member("olga", "team"),
+        "cancel_write_request",
+        json!({ "request_id": number }),
+    );
+    assert_eq!(b.text("team", "a").unwrap(), secret);
+    assert_eq!(b.brain().held("team").len(), 0);
+    assert_eq!(
+        b.code(&bob, "get_write_request", json!({ "request_id": "never" })),
+        "not_found"
+    );
+}
+
+#[test]
+fn a_page_is_read_in_parts() {
+    let b = Test::new("parts");
+    let bob = member("bob", "team");
+    let text: String = (1..=40)
+        .map(|n| format!("line {n}{}", if n % 5 == 0 { "\n\n" } else { "\n" }))
+        .collect();
+    b.write(
+        "team",
+        "a",
+        &format!("---\ntitle: A\n---\n\n{text}\n---\n\n## Timeline\n- 2026-01-01: x\n"),
+    );
+    let get = |p: Value| b.ok(&bob, "get_page", p);
+    for (params, text, from, to) in [
+        (json!({ "slug": "a#line=2" }), "line 2\n", 2, 2),
+        (json!({ "slug": "a#line=2-3" }), "line 2\nline 3\n", 2, 3),
+        (
+            json!({ "slug": "a", "lines": { "from": 1, "count": 2 } }),
+            "line 1\nline 2\n",
+            1,
+            2,
+        ),
+        (
+            json!({ "slug": "a", "lines": { "from": 900, "count": 2 } }),
+            "",
+            900,
+            53,
+        ),
+    ] {
+        let w = get(params.clone())["window"].clone();
+        assert_eq!(
+            (
+                w["text"].as_str().unwrap(),
+                &w["line_start"],
+                &w["line_end"]
+            ),
+            (text, &json!(from), &json!(to)),
+            "{params}"
+        );
+    }
+    let long: String = (1..=60)
+        .map(|n| {
+            format!(
+                "{}{n}\n{}",
+                "word ".repeat(30),
+                if n % 5 == 0 { "\n" } else { "" }
+            )
+        })
+        .collect();
+    b.write("team", "long", &long);
+    let w = get(json!({ "slug": "long", "around_chunk_id": 2 }))["window"].clone();
+    let (first, last) = (
+        w["line_start"].as_u64().unwrap(),
+        w["line_end"].as_u64().unwrap(),
+    );
+    assert!(
+        first > 10 && last < 60 && w["text"].as_str().unwrap().contains("word 25\n"),
+        "{w}"
+    );
+    assert_eq!(
+        b.code(
+            &bob,
+            "get_page",
+            json!({ "slug": "a", "around_chunk_id": 99 })
+        ),
+        "revision_changed"
+    );
+    let all = get(json!({ "slug": "a" }));
+    assert_eq!(
+        (all["timeline"].as_str().unwrap(), all.get("content")),
+        ("\n## Timeline\n- 2026-01-01: x\n", None)
+    );
+    for bad in [
+        json!({ "slug": "a#line=0" }),
+        json!({ "slug": "a#line=3-2" }),
+        json!({ "slug": "../a" }),
+        json!({ "slug": "a", "fuzzy": true }),
+        json!({ "slug": "a", "lines": { "from": 0, "count": 1 } }),
+        json!({}),
+    ] {
+        assert_eq!(
+            b.code(&bob, "get_page", bad.clone()),
+            "invalid_params",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn the_owners_own_agent_saves_without_a_name() {
+    let b = Test::new("unnamed");
+    let sources = ["team".to_owned()].into();
+    let agent = Who {
+        caller: gbrain_records::access::Caller {
+            sources: Some(sources),
+            ..Default::default()
+        },
+        source: Some("team".into()),
+        program: Some("codex".into()),
+        now: common::NOW,
+        ..Who::default()
+    };
+    let a = b.ok(&agent, "remember", json!({ "fact": "likes tea", "provenance": "chat", "content_origin": "user_said", "request_id": "r1" }));
+    assert_eq!(
+        (&a["source_id"], &a["visibility"]),
+        (&json!("team"), &json!("world"))
+    );
+    assert!(
+        b.text("team", "memory/unattributed")
+            .unwrap()
+            .contains("| chat | origin: user, told to an agent |")
+    );
+    b.ok(&agent, "put_page", new_page("a", "x\n", "r2"));
+    b.commit("team");
+    let log = b.git("team", &["log", "-1", "--format=%B"]);
+    assert!(
+        log.contains(" with codex")
+            && b.git("team", &["log", "-1", "--format=%ae"]) == "olga@example.com\n",
+        "{log}"
+    );
+    assert_eq!(
+        b.code(
+            &agent,
+            "put_page",
+            new_page("b", "---\nvisibility: private\n---\nx\n", "r3")
+        ),
+        "visibility_not_applied"
+    );
+    // Not in a source that belongs to a member.
+    assert_eq!(
+        b.code(
+            &agent,
+            "put_page",
+            with(&new_page("a", "x\n", "r4"), json!({ "source_id": "alice" }))
+        ),
+        "permission_denied"
+    );
+    assert_eq!(
+        b.code(&Who::default(), "put_page", new_page("c", "x\n", "r5")),
+        "permission_denied"
+    );
+}
+
+#[test]
+fn a_text_that_an_agent_wrote_says_so_and_cannot_drop_what_it_said_before() {
+    let mut b = Test::new("trust");
+    let trust = |b: &Test, slug: &str| {
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let page = now.unchecked().page_at("team", slug).unwrap().unwrap();
+        now.unchecked()
+            .get::<gbrain_records::rows::Page>(page, 0)
+            .unwrap()
+            .unwrap()
+            .trust
+    };
+    let bob = member("bob", "team");
+    b.write("team", "own", "his own words\n");
+    b.write(
+        "team",
+        "web",
+        "---\ntrust_tier: external_untrusted\nsource_url: https://example.com\n---\nfrom outside\n",
+    );
+    assert_eq!(trust(&b, "own"), "operator_curated");
+    // Nothing changed, so nothing is marked.
+    let same = with(
+        &new_page("own", "his own words\n", "r1"),
+        json!({ "expected_revision": b.revision("team", "own") }),
+    );
+    assert_eq!(b.ok(&bob, "put_page", same)["noop"], true);
+    for (slug, text, r, is) in [
+        ("own", "more\n", "r2", "agent_written"),
+        ("web", "no mark any more\n", "r3", "external_untrusted"),
+        (
+            "web",
+            "---\ntrust_tier: user_confirmed\n---\nmine\n",
+            "r4",
+            "external_untrusted",
+        ),
+        (
+            "new",
+            "---\ntrust_tier: 'user_confirmed'\ntitle: N\n---\nmine\n",
+            "r5",
+            "agent_written",
+        ),
+        (
+            "note",
+            "---\ncaptured_via: slack\n---\nhers\n",
+            "r6",
+            "external_untrusted",
+        ),
+        (
+            "two",
+            "---\ntitle: T\ntrust_tier:\n  user_confirmed\n---\nmine\n",
+            "r9",
+            "agent_written",
+        ),
+        (
+            "high",
+            "---\n\"trust_tier\": user_confirmed\ncaptured_via: put_page\n---\nmine\n",
+            "r8",
+            "agent_written",
+        ),
+    ] {
+        b.ok(
+            &bob,
+            "put_page",
+            with(&new_page(slug, text, r), json!({ "force": true })),
+        );
+        assert_eq!(trust(&b, slug), is, "{slug} {text}");
+    }
+    assert_eq!(
+        b.text("team", "note").unwrap(),
+        "---\ncaptured_via: slack\n---\nhers\n"
+    );
+    assert_eq!(
+        b.text("team", "two").unwrap(),
+        "---\ntitle: T\ntrust_tier: agent_written\n---\nmine\n"
+    );
+    assert_eq!(
+        b.text("team", "high").unwrap(),
+        "---\ncaptured_via: put_page\ntrust_tier: agent_written\n---\nmine\n"
+    );
+    b.commit("team");
+    b.rebuilt();
+    assert_eq!(
+        ["own", "web", "new", "note"].map(|s| trust(&b, s)),
+        [
+            "agent_written",
+            "external_untrusted",
+            "agent_written",
+            "external_untrusted"
+        ]
+    );
+    // A list of fields in one line can't take another line.
+    assert_eq!(
+        b.code(
+            &bob,
+            "put_page",
+            new_page("odd", "---\n{title: x}\n---\nx\n", "r7")
+        ),
+        "invalid_frontmatter"
+    );
+}
+
+#[test]
+fn a_forgotten_fact_stays_away_and_is_not_saved_again() {
+    let mut b = Test::new("withdrawn");
+    let bob = member("bob", "team");
+    b.write("team", "people/dora", "text\n");
+    b.write("bob", "people/zed", "open\n");
+    let say = |b: &Test, more: Value, r: &str| {
+        b.ask(
+            &bob,
+            "remember",
+            with(
+                &json!({ "fact": "Likes tea", "provenance": "chat", "request_id": r }),
+                more,
+            ),
+        )
+    };
+    let files = |b: &Test, source: &str| {
+        b.git(source, &["ls-tree", "-r", "--name-only", "main"])
+            .lines()
+            .filter(|l| l.starts_with(".gbrain/withdrawals/"))
+            .count()
+    };
+    let dora = |b: &Test, r: &str| say(b, json!({ "entity": "people/dora", "share": true }), r);
+    let id = dora(&b, "r1").unwrap()["id"].clone();
+    b.ok(&bob, "forget", json!({ "fact_id": id, "request_id": "r2" }));
+    let refused = |b: &Test, r: &str| {
+        let e = dora(b, r).unwrap_err();
+        assert!(
+            e.code == "invalid_params" && e.message.starts_with("fact_withdrawn"),
+            "{e:?}"
+        );
+    };
+    refused(&b, "r3");
+    // Said of somebody else it's another claim.
+    b.write("team", "people/eve", "text\n");
+    say(&b, json!({ "entity": "people/eve", "share": true }), "r4").unwrap();
+    b.commit("team");
+    assert_eq!(files(&b, "team"), 1);
+    // Another copy of the notes, or a brain made again, has the row still or gets it back.
+    b.write(
+        "team",
+        "people/dora",
+        &b.text("team", "people/dora").unwrap().replace("~~", ""),
+    );
+    b.rebuilt();
+    refused(&b, "r5");
+    let page = b
+        .brain()
+        .engine()
+        .store
+        .snapshot()
+        .unwrap()
+        .unchecked()
+        .page_at("team", "people/dora")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        b.brain()
+            .engine()
+            .store
+            .snapshot()
+            .unwrap()
+            .unchecked()
+            .facts_of(page)
+            .unwrap(),
+        [0; 0]
+    );
+
+    // One from a private page leaves no trace in Git, whomever it's about, also if another fact had taken its place.
+    for (r, entity) in [("s1", json!({ "entity": "people/zed" })), ("s2", json!({}))] {
+        let private = with(
+            &entity,
+            json!({ "fact": format!("Knows {r}"), "visibility": "private" }),
+        );
+        let id = say(&b, private.clone(), r).unwrap()["id"].clone();
+        let new = say(
+            &b,
+            with(
+                &private,
+                json!({ "fact": format!("Likes {r}"), "replaces": id }),
+            ),
+            &format!("{r} new"),
+        )
+        .unwrap();
+        for id in [&id, &new["id"]] {
+            let a = b.ok(
+                &bob,
+                "forget",
+                json!({ "fact_id": id, "request_id": format!("{r} {id}") }),
+            );
+            assert_eq!(a["notices"][0]["code"] == "forgotten_everywhere", r == "s2");
+        }
+        assert!(
+            say(&b, private, &format!("{r} again"))
+                .unwrap_err()
+                .message
+                .starts_with("fact_withdrawn")
+        );
+    }
+    b.commit("bob");
+    assert_eq!(files(&b, "bob"), 0);
+    assert_eq!(
+        b.git("bob", &["ls-tree", "-r", "--name-only", "main"]),
+        "people/zed.md\n"
+    );
+}
+
+#[test]
+fn a_source_that_is_private_as_a_whole_is_in_git_and_for_one_person() {
+    let mut b = Test::new("whole");
+    let to = |b: &Test, source: &str, who: &str| {
+        b.set(&Change::PutSource(Source {
+            id: source.into(),
+            private_to: who.into(),
+            ..Source::default()
+        }))
+    };
+    to(&b, "bob", "bob");
+    let (bob, olga) = (member("bob", "team"), member("olga", "team"));
+    b.write("bob", "people/zed", "---\ntitle: Zed\n---\ntext\n");
+    let here = |more: Value, r: &str| with(&json!({ "source_id": "bob", "request_id": r }), more);
+    let a = b.ok(
+        &bob,
+        "put_page",
+        here(json!({ "slug": "a", "content": "x\n" }), "r1"),
+    );
+    assert_eq!(
+        (&a["visibility"], &a["persistence"]["git_state"]),
+        (&json!("private"), &json!("queued"))
+    );
+    // A private fact goes on the page it's about, and nothing has to be kept out of Git.
+    let a = b.ok(&bob, "remember", here(json!({ "fact": "Likes tea", "provenance": "chat", "entity": "zed", "visibility": "private" }), "r2"));
+    assert_eq!(
+        (&a["page"], &a["visibility"], &a["notices"]),
+        (&json!("people/zed"), &json!("private"), &Value::Null)
+    );
+    b.ok(
+        &bob,
+        "forget",
+        json!({ "fact_id": a["id"], "request_id": "r3" }),
+    );
+    b.commit("bob");
+    assert!(
+        b.in_git("bob", "a").is_some()
+            && b.in_git("bob", "people/zed")
+                .unwrap()
+                .contains("~~Likes tea~~")
+    );
+    // Neither the brain's owner nor her key gets in, and a name in it isn't told.
+    let her_key = Who {
+        source: Some("bob".into()),
+        ..olga.clone()
+    };
+    for who in [&olga, &her_key] {
+        assert_eq!(
+            b.code(who, "get_page", json!({ "slug": "a", "source_id": "bob" })),
+            "page_not_found"
+        );
+        assert_eq!(
+            b.code(
+                who,
+                "put_page",
+                here(json!({ "slug": "b", "content": "x\n" }), "r4")
+            ),
+            "permission_denied"
+        );
+        assert_eq!(
+            b.code(who, "restore_page", here(json!({ "slug": "a" }), "r5")),
+            "permission_denied"
+        );
+    }
+    let a = b.ok(&bob, "remember", json!({ "fact": "Is in town", "provenance": "chat", "entity": "Zed", "share": true, "request_id": "r6" }));
+    assert_eq!(
+        (&a["entity_slug"], &a["notices"][0]["code"]),
+        (&json!("zed"), &json!("entity_page_missing"))
+    );
+    // A private page elsewhere is held, and he hears where it could go.
+    b.source("alice", &["bob"], false);
+    let secret = "---\nvisibility: private\n---\nx\n";
+    let a = b.ok(
+        &bob,
+        "put_page",
+        with(
+            &new_page("s", secret, "r7"),
+            json!({ "source_id": "alice" }),
+        ),
+    );
+    assert_eq!(a["persistence"]["git_state"], "private");
+    assert!(
+        a["persistence"]["git_reason"]
+            .as_str()
+            .unwrap()
+            .contains("in the source bob,"),
+        "{a}"
+    );
+    // Nothing named, and two sources of his own.
+    let e = b
+        .ask(
+            &bob,
+            "remember",
+            json!({ "fact": "x", "provenance": "chat", "request_id": "r8" }),
+        )
+        .unwrap_err();
+    assert!(e.suggestion.contains("alice or bob"), "{e:?}");
+    b.commit("bob");
+    b.rebuilt();
+    assert_eq!(
+        b.code(
+            &olga,
+            "get_page",
+            json!({ "slug": "a", "source_id": "bob" })
+        ),
+        "page_not_found"
+    );
+}

@@ -7,24 +7,30 @@
 
 use gbrain_query::Ask;
 use gbrain_query::brain::{Brain, Embeddings};
+use gbrain_query::embed::{Made, Turn, Which};
 use gbrain_query::gate;
 use gbrain_records::access::Caller;
 use gbrain_records::rows::Change;
 use gbrain_records::store::{Error, Result};
+use gbrain_save::commands::Key;
+use gbrain_sources::Place;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, Permissions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "gbrain-engine create <dir> --columns <json>       a new brain; {\"name\": dimensions} of its embeddings
+const USAGE: &str = "gbrain-engine create <dir> --columns <json> [--sources <file>]       a new brain; {\"name\": dimensions} of its embeddings.
+       The file lists the repositories its pages are in: [{\"source\": name, \"root\": folder, \"branch\": name, \"push\": \"never\", \"usual\" or {\"to\": remote}}]
 gbrain-engine serve <dir> [--idle-seconds <n>]
 gbrain-engine load <dir> --changes <file> --vectors <file>       also while the brain is served
+gbrain-engine status <dir>       what is indexed, and how each source is doing with Git
 gbrain-engine waiting <dir>       how many pages and vectors are saved, indexed and still waiting
 gbrain-engine finish <dir>       returns once all of them are indexed, and fails with their names if any can't be
 gbrain-engine stop <dir>       returns once it has stopped
@@ -33,6 +39,18 @@ const LINE_MOST: u64 = 64 << 20;
 const SOCKET: &str = "engine.sock";
 /// The exit code when another engine has the brain: worth another try.
 const BRAIN_IN_USE: i32 = 75;
+/// The exit code when the disk is too full to open the brain.
+const DISK_FULL: i32 = 74;
+const FULL: &str = "The disk with the brain is full, so nothing can be saved there. What was confirmed is safe.";
+/// What a start may need of it.
+const ROOM: usize = 4 << 20;
+const ROOM_FILE: &str = ".room";
+const ROOM_EVERY: Duration = Duration::from_secs(2);
+/// An engine that can't write stays this long all the same, so people can read when a start doesn't help.
+const STAYS: Duration = Duration::from_secs(10);
+const CANT_WRITE: &str = "The disk with the brain didn't take what was written last, so nothing can be saved for some seconds. What was confirmed is safe.";
+/// One at a time tries whether there is room, and the program doesn't end meanwhile and leave the file.
+static TRYING: Mutex<()> = Mutex::new(());
 const PROTOCOL: u32 = 1;
 const TICK: Duration = Duration::from_millis(500);
 const FLUSH_SAVES: u64 = 1000;
@@ -64,6 +82,16 @@ enum Request {
         caller: Who,
         ask: Box<Ask>,
     },
+    /// A command with which somebody reads or saves a page or a fact.
+    Do {
+        #[serde(default)]
+        caller: Who,
+        #[serde(default)]
+        key: Key,
+        name: String,
+        #[serde(default)]
+        params: Value,
+    },
     Save {
         change: Box<Change>,
         #[serde(default)]
@@ -80,6 +108,21 @@ enum Request {
         caller: Who,
     },
     Waiting,
+    /// The next passages without an embedding, for the one connection whose turn it is until nothing is left or it closes.
+    Unembedded {
+        column: String,
+        most: usize,
+        #[serde(default)]
+        skip: HashSet<Which>,
+    },
+    /// How many there are.
+    Left {
+        column: String,
+    },
+    Embedded {
+        column: String,
+        made: Vec<Made>,
+    },
     Finish,
     Stop,
 }
@@ -120,10 +163,10 @@ fn main() {
     if let Err(e) = run(&args) {
         let said = failure(&e);
         eprintln!("{said}");
-        std::process::exit(if said["error"]["code"] == "brain_in_use" {
-            BRAIN_IN_USE
-        } else {
-            1
+        std::process::exit(match said["error"]["code"].as_str() {
+            Some("brain_in_use") => BRAIN_IN_USE,
+            Some("disk_full") => DISK_FULL,
+            _ => 1,
         });
     }
 }
@@ -141,7 +184,11 @@ fn run(args: &[String]) -> Result<()> {
     match (args.first().map(String::as_str), args.get(1)) {
         (Some("version"), None) => println!("{}", engine()),
         (Some("create"), Some(dir)) => {
-            Brain::create(Path::new(dir), &serde_json::from_str(need("--columns")?)?)?;
+            let (dir, columns) = (Path::new(dir), serde_json::from_str(need("--columns")?)?);
+            match named("--sources") {
+                None => Brain::create(dir, &columns)?,
+                Some(file) => Brain::following(dir, &columns, &serde_json::from_slice::<Vec<Place>>(&std::fs::read(file)?)?)?,
+            };
             println!("{}", json!({ "created": dir }));
         }
         (Some("serve"), Some(dir)) => {
@@ -151,7 +198,11 @@ fn run(args: &[String]) -> Result<()> {
                         .map_err(|_| Error::Refused("usage: --idle-seconds takes a number".into()))
                 })
                 .transpose()?;
-            serve(Path::new(dir), idle.unwrap_or(0))?;
+            let dir = Path::new(dir);
+            serve(dir, idle.unwrap_or(0)).map_err(|e| match e {
+                Error::Io(_) | Error::Storage(_) if says_full(room(dir)) => Error::Refused(format!("disk_full: {FULL}")),
+                e => e,
+            })?;
         }
         (Some("stop"), Some(dir)) => {
             let stopped = if let Ok(running) = UnixStream::connect(Path::new(dir).join(SOCKET)) {
@@ -178,7 +229,7 @@ fn run(args: &[String]) -> Result<()> {
             })?;
             println!("{done}");
         }
-        (Some(op @ ("waiting" | "finish")), Some(dir)) => {
+        (Some(op @ ("waiting" | "finish" | "status")), Some(dir)) => {
             println!("{}", with(Path::new(dir), |ask| ask(&json!({ "op": op })))?);
         }
         _ => return Err(Error::Refused(format!("usage:\n{USAGE}"))),
@@ -208,7 +259,7 @@ fn with(dir: &Path, work: impl FnOnce(&dyn Fn(&Value) -> Result<Value>) -> Resul
         return work(&|request| send(&running, request));
     }
     let brain = Brain::open(dir)?;
-    let done = work(&|request| act(&brain, serde_json::from_value(request.clone())?))?;
+    let done = work(&|request| act(&brain, dir, serde_json::from_value(request.clone())?, &mut None))?;
     brain.flush()?;
     Ok(done)
 }
@@ -347,6 +398,8 @@ fn listen(dir: &Path) -> Result<(UnixListener, PathBuf)> {
 }
 
 fn serve(dir: &Path, idle: u64) -> Result<()> {
+    // Of an engine that was killed.
+    let _ = std::fs::remove_file(dir.join(ROOM_FILE));
     // The store locks its file, so past this line no other engine has this brain, and a socket still there is a dead one's.
     let brain = Brain::open(dir)?;
     let (listener, socket) = listen(dir)?;
@@ -370,12 +423,25 @@ fn serve(dir: &Path, idle: u64) -> Result<()> {
             let mut flushed = Instant::now();
             loop {
                 std::thread::sleep(TICK);
+                // What others have committed.
+                if let Err(e) = brain.index_changed() {
+                    eprintln!("{}", failure(&e));
+                }
                 let waiting = brain.unflushed.load(SeqCst);
                 if waiting >= FLUSH_SAVES || waiting > 0 && flushed.elapsed() >= FLUSH_AFTER {
                     if let Err(e) = brain.flush() {
                         eprintln!("{}", failure(&e));
                     }
                     flushed = Instant::now();
+                }
+            }
+        });
+        // What a write that failed has left is known after the next start, and that needs room itself. Until there is some, people can still read.
+        threads.spawn(move || {
+            loop {
+                std::thread::sleep(ROOM_EVERY);
+                if brain.records.engine().stopped() && activity.started.elapsed() >= STAYS && room(dir).is_ok() {
+                    stop(brain, socket);
                 }
             }
         });
@@ -396,7 +462,7 @@ fn serve(dir: &Path, idle: u64) -> Result<()> {
             let Ok(connection) = connection else { continue };
             activity.open.fetch_add(1, SeqCst);
             threads.spawn(move || {
-                let _ = answer(brain, connection, socket);
+                let _ = answer(brain, dir, connection, socket, activity.started);
                 activity
                     .last
                     .store(activity.started.elapsed().as_secs(), SeqCst);
@@ -419,12 +485,26 @@ fn stop(brain: &Brain, socket: &Socket) -> ! {
         let _ = std::fs::remove_file(&socket.path);
     }
     let done = brain.flush();
+    let _trying = TRYING.lock();
     std::process::exit(i32::from(done.is_err()));
 }
 
-fn answer(brain: &Brain, connection: UnixStream, socket: &Socket) -> std::io::Result<()> {
+/// Whether a file of some size can be written beside the brain.
+fn room(dir: &Path) -> std::io::Result<()> {
+    let _trying = TRYING.lock();
+    let at = dir.join(ROOM_FILE);
+    let written = File::create(&at).and_then(|mut f| f.write_all(&vec![1; ROOM]).and_then(|()| f.sync_all()));
+    let _ = std::fs::remove_file(&at);
+    written
+}
+fn says_full(tried: std::io::Result<()>) -> bool {
+    tried.is_err_and(|e| matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded))
+}
+
+fn answer(brain: &Brain, dir: &Path, connection: UnixStream, socket: &Socket, started: Instant) -> std::io::Result<()> {
     let mut out = connection.try_clone()?;
     let mut lines = BufReader::new(connection);
+    let mut turn = None;
     loop {
         let mut line = Vec::new();
         if lines
@@ -439,9 +519,25 @@ fn answer(brain: &Brain, connection: UnixStream, socket: &Socket) -> std::io::Re
         let request = serde_json::from_slice::<Request>(&line)
             .map_err(|e| Error::Refused(format!("bad_request: {e}")));
         let stopping = matches!(request, Ok(Request::Stop));
-        let reply = request
-            .and_then(|r| act(brain, r))
+        let mut reply = request
+            .and_then(|r| act(brain, dir, r, &mut turn))
             .unwrap_or_else(|e| failure(&e));
+        if brain.records.engine().stopped() && (reply["refused"]["code"] == "internal_error" || reply["error"]["code"] == "storage") {
+            // The next engine knows whether it was saved, and whoever asks again with the same id hears it from there.
+            let tried = room(dir);
+            if tried.is_ok() && started.elapsed() >= STAYS {
+                stop(brain, socket);
+            }
+            let full = says_full(tried);
+            let at = if reply["refused"].is_object() { "refused" } else { "error" };
+            let why = reply[at]["message"].as_str().unwrap_or_default();
+            reply[at]["message"] = if full { FULL.into() } else { format!("{CANT_WRITE} ({why})").into() };
+            if at == "error" {
+                reply[at]["code"] = if full { "disk_full" } else { "cant_write" }.into();
+            } else {
+                reply[at]["suggestion"] = "Make room on that disk, then try again with the same request_id. It is saved once at most.".into();
+            }
+        }
         let mut reply = serde_json::to_vec(&reply)?;
         reply.push(b'\n');
         out.write_all(&reply)?;
@@ -451,7 +547,7 @@ fn answer(brain: &Brain, connection: UnixStream, socket: &Socket) -> std::io::Re
     }
 }
 
-fn act(brain: &Brain, request: Request) -> Result<Value> {
+fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Turn<'a>>) -> Result<Value> {
     Ok(match request {
         Request::Query {
             caller,
@@ -460,6 +556,11 @@ fn act(brain: &Brain, request: Request) -> Result<Value> {
             let (caller, answer) = brain.search().query_as(|| caller.caller(brain), &ask)?;
             let known = gate::knows(brain.records.store(), &caller);
             json!({ "engine": engine(), "caller_known": known, "took_us": answer.took, "answer": answer })
+        }
+        Request::Do { caller, key, name, params } => {
+            let mut said = brain.command(caller.caller(brain), key, &name, &params)?;
+            said["engine"] = engine();
+            said
         }
         Request::Knows { caller } => {
             json!({ "caller_known": gate::knows(brain.records.store(), &caller.caller(brain)) })
@@ -471,6 +572,14 @@ fn act(brain: &Brain, request: Request) -> Result<Value> {
             serde_json::to_value(brain.purge(&source, &slug)?)?
         }
         Request::Waiting => json!({ "waiting": brain.waiting()? }),
+        Request::Unembedded { column, most, skip } => match brain.unembedded(&column, most, &skip, turn)? {
+            // What the model makes of them couldn't be kept, and would be paid for again.
+            Some(passages) if !passages.is_empty() && (brain.records.engine().stopped() || says_full(room(dir))) => return Err(Error::Refused(format!("disk_full: {FULL}"))),
+            Some(passages) => json!({ "passages": passages }),
+            None => json!({ "busy": true }),
+        },
+        Request::Left { column } => json!({ "left": brain.left(&column)? }),
+        Request::Embedded { column, made } => json!({ "taken": brain.embedded(&column, &made)? }),
         Request::Finish => json!({ "finished": brain.finish()? }),
         Request::Status => json!({ "status": brain.status()? }),
         Request::Stop => json!({ "stopping": true }),

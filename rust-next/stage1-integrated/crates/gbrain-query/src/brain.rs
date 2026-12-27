@@ -2,12 +2,16 @@
 //! embeddings live only in the index, and a crash can lose those of the last saves. Search then says that it isn't complete.
 
 use crate::lookup::{Lookup, never_embedded};
-use crate::records::Records;
+use crate::records::{Now, Records};
 use crate::{Search, TITLE};
 use gbrain_records::access::Caller;
 use gbrain_records::rows::{Change, Chunk, Page};
 use gbrain_records::store::{Error, Result};
+use gbrain_save::commands::{Key, answer};
+use gbrain_save::host::Host;
 use gbrain_search::{Indexes, Origin};
+use gbrain_sources::Place;
+use gbrain_steps::name_key;
 use serde_json::{Value, json};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -18,6 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Mutex, PoisonError};
 
 const COLUMNS: &str = "search-columns.json";
+/// Where the files of its pages are. Only a brain that follows Git has it.
+const SOURCES: &str = "sources.json";
 const RECORDS: &str = "records.redb";
 
 /// An embedding column's name and its number of dimensions.
@@ -76,9 +82,10 @@ pub struct Waiting {
 pub struct Brain {
     pub records: Records,
     pub indexes: Indexes,
-    lookup: Lookup,
+    pub(crate) lookup: Lookup,
     columns: Columns,
-    saving: Mutex<()>,
+    pub(crate) saving: Mutex<()>,
+    pub(crate) embedding: Mutex<()>,
     /// Saves since the last flush.
     pub unflushed: AtomicU64,
 }
@@ -89,28 +96,55 @@ pub fn indexed<'a>(title: &str, chunks: impl IntoIterator<Item = &'a str>) -> Ve
     with_title.chain([(TITLE, title.to_owned())]).collect()
 }
 
+/// One of the brain's own lists.
+fn listed<T: serde::de::DeserializeOwned>(name: &str, kept: &[u8]) -> Result<T> {
+    serde_json::from_slice(kept).map_err(|e| {
+        Error::Refused(format!("list_unreadable: {name} in the brain's folder is damaged, or a newer version of GBrain wrote it: {e}. Nothing was changed"))
+    })
+}
+
 impl Brain {
     /// Starts a new brain, in a folder only its owner can open. An index has to be opened with all of its columns, so a brain
     /// keeps the ones it is started with.
     pub fn create(dir: &Path, columns: &Columns) -> Result<Self> {
-        let file = dir.join(COLUMNS);
-        if file.exists() || dir.join(RECORDS).exists() {
+        Self::make(dir, columns, None)
+    }
+
+    /// The same, for a brain whose pages are the files in these repositories.
+    pub fn following(dir: &Path, columns: &Columns, places: &[Place]) -> Result<Self> {
+        Self::make(dir, columns, Some(places))
+    }
+
+    fn make(dir: &Path, columns: &Columns, places: Option<&[Place]>) -> Result<Self> {
+        if dir.join(COLUMNS).exists() || dir.join(RECORDS).exists() {
             return Err(Error::Refused(
                 format!("brain_exists: there is a brain in this folder. If {COLUMNS} is missing, put it back as it was"),
             ));
         }
         std::fs::create_dir_all(dir)?;
         std::fs::set_permissions(dir, Permissions::from_mode(0o700))?;
-        let part = dir.join(format!("{COLUMNS}.new"));
-        std::fs::write(&part, serde_json::to_vec(columns)?)?;
-        std::fs::File::open(&part)?.sync_all()?;
-        std::fs::rename(&part, &file)?;
-        Self::open(dir)
+        let keep = |name: &str, what: Vec<u8>| {
+            let part = dir.join(format!("{name}.new"));
+            std::fs::write(&part, what)?;
+            std::fs::File::open(&part)?.sync_all()?;
+            std::fs::rename(&part, dir.join(name))
+        };
+        if let Some(places) = places {
+            keep(SOURCES, serde_json::to_vec_pretty(places)?)?;
+        }
+        // Last, because with this there is a brain.
+        keep(COLUMNS, serde_json::to_vec(columns)?)?;
+        Self::open(dir).inspect_err(|_| {
+            // Nothing is made yet if a repository isn't as the list says.
+            if !dir.join(RECORDS).exists() {
+                let _ = [COLUMNS, SOURCES].map(|f| std::fs::remove_file(dir.join(f)));
+            }
+        })
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
         let columns: Columns = match std::fs::read(dir.join(COLUMNS)) {
-            Ok(kept) => serde_json::from_slice(&kept)?,
+            Ok(kept) => listed(COLUMNS, &kept)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir.join(RECORDS).exists() => {
                 return Err(Error::Refused(format!(
                     "no_column_list: there is a brain in this folder, but {COLUMNS}, which names its embeddings, is missing. Put it back as it was"
@@ -123,7 +157,12 @@ impl Brain {
             }
             Err(e) => return Err(e.into()),
         };
-        let records = Records::open(dir)?;
+        let places: Option<Vec<Place>> = match std::fs::read(dir.join(SOURCES)) {
+            Ok(kept) => Some(listed(SOURCES, &kept)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let records = Records::open(dir, places.as_deref())?;
         let named: Vec<(&str, usize)> = columns
             .iter()
             .map(|(name, dims)| (name.as_str(), *dims))
@@ -138,6 +177,7 @@ impl Brain {
             lookup: Lookup::default(),
             columns,
             saving: Mutex::default(),
+            embedding: Mutex::default(),
             unflushed: AtomicU64::new(0),
         };
         brain.compare()?;
@@ -194,6 +234,50 @@ impl Brain {
         &self.columns
     }
 
+    /// Takes in every page that was changed since the last time, whoever did it.
+    pub fn index_changed(&self) -> Result<()> {
+        let _one = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        self.index()
+    }
+    fn index(&self) -> Result<()> {
+        let list = || self.records.store().changed.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = std::mem::take(&mut *list());
+        if changed.is_empty() {
+            return Ok(());
+        }
+        self.unflushed.fetch_add(changed.len(), SeqCst);
+        let done = || {
+            let now = self.records.now()?;
+            let mut gone = Vec::new();
+            for page in &changed {
+                if let Some(row) = now.page(page.into())?.filter(|p| !p.words_purged) {
+                    self.put(&now, page, &row)?;
+                } else {
+                    self.lookup.forget(page);
+                    gone.push(page);
+                }
+            }
+            Ok(self.indexes.purge(&gone)?)
+        };
+        // Again the next time.
+        done().inspect_err(|_| *list() |= &changed)
+    }
+
+    /// Its names, and its text if the index has another one. What stayed the same keeps its embedding.
+    fn put(&self, now: &Now, page: u32, row: &Page) -> Result<()> {
+        self.lookup.put(page, row);
+        if self.indexes.text().version(page).is_some_and(|(lsn, _)| lsn == row.text_lsn) {
+            return Ok(());
+        }
+        let chunks = now.chunks(page.into())?;
+        self.put_text(page, row, &chunks)?;
+        for name in self.columns.keys() {
+            let made_from: Vec<_> = (0..).zip(chunks.iter().map(|c| Origin::of(name, &c.text))).collect();
+            self.indexes.take_vectors(name, page, row.text_lsn, &made_from)?;
+        }
+        Ok(())
+    }
+
     fn put_text(&self, page: u32, row: &Page, chunks: &[Chunk]) -> Result<()> {
         let text = indexed(&row.title, chunks.iter().map(|c| c.text.as_str()));
         let text: Vec<_> = text.iter().map(|(n, t)| (*n, t.as_str())).collect();
@@ -221,34 +305,20 @@ impl Brain {
         let no_page = matches!(change, Change::PurgePage { page } if self.records.now()?.page(*page)?.is_none());
         let done = self.records.save(change)?;
         self.unflushed.fetch_add(1, SeqCst);
-        // Every change to a page's name or fields says which page it was.
+        self.index()?;
         if let Some(page) = done["page"].as_u64()
-            && let Some(row) = self.records.now()?.page(page)?
+            && let Change::PutPage { chunks, .. } = asked
         {
-            self.lookup.put(page as u32, &row);
-        }
-        match asked {
-            Change::PutPage { chunks, .. } => {
-                let page = done["page"].as_u64().unwrap_or_default();
-                let row = self.records.now()?.page(page)?;
-                let row = row.ok_or_else(|| Error::Storage("a saved page is gone".into()))?;
-                self.put_text(page as u32, &row, chunks)?;
-                for (name, vectors) in embeddings {
-                    let vectors: Vec<(u32, Origin, &[f32])> = vectors
-                        .iter()
-                        .map(|(n, v)| (*n, Origin::of(name, &chunks[*n as usize].text), v.as_slice()))
-                        .collect();
-                    self.indexes
-                        .put_vectors(name, page as u32, row.text_lsn, &vectors)?;
-                }
+            let row = self.records.now()?.page(page)?;
+            let row = row.ok_or_else(|| Error::Storage("a saved page is gone".into()))?;
+            for (name, vectors) in embeddings {
+                let vectors: Vec<(u32, Origin, &[f32])> = vectors
+                    .iter()
+                    .map(|(n, v)| (*n, Origin::of(name, &chunks[*n as usize].text), v.as_slice()))
+                    .collect();
+                self.indexes
+                    .put_vectors(name, page as u32, row.text_lsn, &vectors)?;
             }
-            Change::PurgePage { page } => {
-                let made = done["deleted"].as_array().into_iter().flatten().filter_map(Value::as_u64);
-                let gone: Vec<u32> = made.chain([*page]).filter_map(|p| p.try_into().ok()).collect();
-                gone.iter().for_each(|p| self.lookup.forget(*p));
-                self.indexes.purge(&gone)?;
-            }
-            _ => {}
         }
         // Whoever purges must not believe that text is gone when nothing was.
         if no_page {
@@ -376,8 +446,16 @@ impl Brain {
             );
         }
         let text = self.indexes.text();
+        let mut sources = serde_json::Map::new();
+        if let Records::Followed(brain) = &self.records {
+            for name in brain.sources() {
+                let now = brain.now(&name)?;
+                let how = json!({ "pushes": now.pushes, "not_pushed_because": now.push, "trouble": now.trouble, "saves_that_wait_for_a_person": now.waits, "held_saves": brain.held(&name).len(), "hooks_not_run": now.skipped_hooks });
+                sources.insert(name, how);
+            }
+        }
         Ok(
-            json!({ "pages_indexed": text.pages().len(), "chunks_indexed": text.len(), "columns": columns }),
+            json!({ "pages_indexed": text.pages().len(), "chunks_indexed": text.len(), "columns": columns, "sources": sources }),
         )
     }
 
@@ -386,11 +464,27 @@ impl Brain {
     pub fn unnamed(&self) -> Caller {
         let mut sources = self.lookup.sources();
         for s in &self.records.store().newest().access.sources {
-            if !s.owners.is_empty() {
-                sources.remove(&s.id);
-            }
+            // One that has no page yet is there too, so that something can be saved in it.
+            if s.owners.is_empty() { sources.insert(s.id.clone()) } else { sources.remove(&s.id) };
         }
         Caller { sources: Some(sources), ..Caller::default() }
+    }
+
+    /// Answers a command with which somebody reads or saves a page or a fact. What it has saved is found from then on.
+    pub fn command(&self, caller: Caller, key: Key, name: &str, params: &Value) -> Result<Value> {
+        let Records::Followed(brain) = &self.records else {
+            return Err(Error::Refused("no_sources: this brain has no repositories, so its pages can't be read or saved by name".into()));
+        };
+        let named = |name: &str, caller: &Caller| {
+            let readable = brain.engine().store.newest().readable(caller);
+            self.lookup.named(&name_key(name), &readable).iter().map(u64::from).collect()
+        };
+        let said = answer(Host { brain, named: &named }, caller, key, name, params);
+        // It's confirmed, and the next try comes within a second.
+        if let Err(e) = self.index_changed() {
+            eprintln!("{}", json!({ "not_indexed_yet": e.to_string() }));
+        }
+        Ok(said)
     }
 
     pub fn search(&self) -> Search<'_> {

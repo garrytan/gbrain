@@ -1341,9 +1341,10 @@ jobs:
     # 44277593744, 2026-11-18) mined ~22,060s of file time, ~551s per shard at
     # 40; at 36 that was ~613s, over the budget. The runs of 2026-11-16 (42579477361
     # to 43825374906) mined ~20,220s, ~562s per shard at 36. A
-    # shard's mined weight must fit this job's 22 minutes twice over, after a
-    # minute of setup, with a minute to spare
-    # (UNIT_SHARD_BUDGET_MS, 600s; test/scripts/unit-shard-budget.test.ts).
+    # shard's mined weight (UNIT_SHARD_BUDGET_MS, 600s;
+    # test/scripts/unit-shard-budget.test.ts) must fit this job twice over,
+    # after a minute of setup, with a minute to spare, inside the 45-minute
+    # timeout that leaves a machine twice as slow room to finish.
     # At 18 the packed weights put every shard at ~702s; at 10 (~950s per
     # shard) shards ran 0.8-1.4x their prediction and shard 5 was cancelled
     # at the timeout on master run 39121354115.
@@ -1356,11 +1357,11 @@ jobs:
     # on 2 vCPUs the unit shard mean rose from 542s to 608s on PR #6013 and
     # made Test the PR critical path, so shards stay on 4.
     runs-on: ubicloud-standard-4-ubuntu-2404
-    # 22, not 15: under parallel PR load the PGLite WASM cold-starts stretch a
-    # shard past 15 min while every test is still passing — the timeout then
-    # cancels the job and the test-status gate reads it as a failure. 13 runs
-    # died this way on 2026-07-21/22 alone.
-    timeout-minutes: 22
+    # 45, not 22: over the 19 complete Test runs ending 2026-12-26 the slowest shard job took
+    # 19.7 min (run 52005342720), and run 51991088315 was cut off at 22 min a second after all
+    # 3,297 of its tests passed on a slow machine. Twice the slowest observed job, plus setup,
+    # leaves a machine twice as slow time to finish; a hanging test is still stopped here.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
