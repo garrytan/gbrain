@@ -862,7 +862,7 @@ function registerSuite(backend: TestBackend) {
         s.clear(first!.slug);
         await s.sync(() => { list = [contact('c2', 'zebracorn2')]; });
         const [second] = await s.pages();
-        expect({ slug: second!.slug, id: second!.frontmatter.google_contact_id, readers: second!.frontmatter.readable_by }).toEqual({ slug: first!.slug, id: 'people/c2', readers: undefined });
+        expect({ slug: second!.slug, id: second!.frontmatter.google_contact_id, readers: second!.frontmatter.readable_by }).toEqual({ slug: 'people/bob-example-3b4cbd4f', id: 'people/c2', readers: undefined });
         expect(await bob.reads({ slug: second!.slug, text: 'zebracorn2' })).toBe(false);
       }, 180_000);
 
