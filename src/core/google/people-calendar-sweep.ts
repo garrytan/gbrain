@@ -338,8 +338,8 @@ async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<stri
   }
   const filePath = join(deps.cfg.dir, relPath);
   if (!existsSync(filePath)) return null;
-  const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*"([^"]+)"/m);
-  return m ? m[1] : 'hand-authored';
+  const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*(["']?)([^"'\s]+)\1\s*$/m);
+  return m ? m[2]! : 'hand-authored';
 }
 
 /**

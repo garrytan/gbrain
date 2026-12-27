@@ -515,7 +515,7 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     expect((await purgeAfter73Hours(engine)).slugs).toEqual([]);
   }), TIMEOUT);
 
-  test('a connector keeps what it deletes under a claim no record explains, and deletes as before under a recorded one', () => brain({ git: true }, async b => {
+  test('a connector keeps what it deletes under a claim no record explains, and the purge takes it as before under a recorded one', () => brain({ git: true }, async b => {
     const { engine, home } = b;
     const dir = join(home, 'widgets'); mkdirSync(dir);
     await engine.executeRaw("INSERT INTO sources (id, name, local_path) VALUES ('widgets', 'widgets', $1)", [dir]);
@@ -538,6 +538,7 @@ describe('sync after the first save on a brain with managed writing off (#13375)
 
     await engine.setConfig(CLAIM_ORIGINS_KEY, JSON.stringify({ [(await getWorktreeBinding(engine, 'widgets'))!.source_incarnation]: 'save' }));
     expect((await gone(2)).deleted).toBe(1);
+    expect((await purgeAfter73Hours(engine)).slugs).toEqual(['gh/acme-example/widgets/2']);
     expect(await engine.executeRaw("SELECT slug FROM pages WHERE source_id='widgets' ORDER BY slug")).toEqual([{ slug: 'gh/acme-example/widgets/1' }]);
   }), TIMEOUT);
 
@@ -552,7 +553,7 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     await keepingDeletions(true, async () => {
       await deletePageByRelPath({ engine, sourceId: 'default', managed: null, cfg: { dir: home } } as unknown as GoogleSyncDeps, 'calendar/event-one.md', { deleted: 0 } as GoogleSyncSummary);
       await deleteConnectorPage(ctx, 'meetings/meeting-one.md', 'remove', 'gone');
-      await deleteConnectorPage(ctx, 'contacts/contact-one.md', 'remove', 'gone', { soft: true });
+      await deleteConnectorPage(ctx, 'contacts/contact-one.md', 'remove', 'gone');
     });
     const kept = await purgeAfter73Hours(engine);
     expect(kept.slugs).toEqual([]);

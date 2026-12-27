@@ -37,7 +37,7 @@ describe('the preview table', () => {
 
   test('a subcommand nobody listed refuses', () => {
     const anyArguments = accepting.filter(c => previewsDryRun(c, ['made-up-subcommand', '--dry-run']));
-    expect(anyArguments.sort()).toEqual(['apply-migrations', 'backfill', 'book-mirror', 'check-resolvable', 'db-repair', 'dream', 'embed', 'enrich', 'extract',
+    expect(anyArguments.sort()).toEqual(['apply-migrations', 'backfill', 'book-mirror', 'check-resolvable', 'db-repair', 'dream', 'embed', 'extract',
       'extract-conversation-facts', 'lint', 'maintain', 'migrate', 'pglite-repair', 'reconcile-links', 'reindex', 'reindex-code', 'reindex-frontmatter',
       'reindex-search-vector', 'repair', 'repair-jsonb', 'retrieval-upgrade', 'setup', 'skillopt', 'sync', 'upgrade']);
   });

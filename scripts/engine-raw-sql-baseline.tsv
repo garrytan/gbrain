@@ -173,7 +173,6 @@ src/commands/edges-backfill.ts	execute_raw	1
 src/commands/embed.ts	execute_raw	1
 src/commands/engine-shadow-seed.ts	execute_raw	5	the shadow seed's start reads the primary's own catalog before anything is opened: server_version_num, pg_class reltuples (or a capped count(*) under a 30-second statement timeout) for the disk estimate, and the embedding dimensions; only the primary can size the copy and the Rust store has none of these rows yet
 src/commands/engine-status.ts	execute_raw	1
-src/commands/enrich.ts	execute_raw	2	GST-3815: the reader-scope check on backlink and search evidence (pageReadsToReadersOfSql) sits beside the raw facts read it shares a predicate with; no typed engine method exists for either, and both convert together
 src/commands/eval-suspected-contradictions.ts	execute_raw	1
 src/commands/eval-whoknows.ts	execute_raw	1
 src/commands/export.ts	execute_raw	2
@@ -538,7 +537,7 @@ src/core/facts/slot-tagging.ts	execute_raw	1	GBRA-574 #9668: the live person-pag
 src/core/facts/stranded-recovery.ts	execute_raw	5	GST-6991: read-only inventory and serialized CAS recovery for dead facts-absorb jobs (minion_jobs dead/sibling reads + ingest_log structured write_deferred_unadmitted lookup + per-source pg_advisory_xact_lock & live sibling recheck inside retryJob tx); converts behind typed minion-queue/facts engine methods with dead-absorb-retry.ts
 src/core/facts/subject-infer.ts	execute_raw	1
 src/core/facts/unfenced-facts.ts	execute_raw	7	GST-3490 #10005: the sweep's unfenced read counts unfenceable rows on the server before reading only fenceable ones; moves behind a typed facts engine method with its area
-src/core/facts/withdrawal-discovery.ts	execute_raw	4
+src/core/facts/withdrawal-discovery.ts	execute_raw	7	#13271: forget on a large source checks the source's size, names the chunks a claim can sit in and reads those by id; the naming statement splices the index expression (withdrawal-schema.ts) and the LIKE shortlist, which engine-sql does not allow
 src/core/facts/withdrawal-files.ts	execute_raw	5	withdrawal files in Git: reads the ledger, finds the active facts a loaded file covers, inserts loaded rows, lists private pages and tells which rows may be named in Git; converts with the facts withdrawal area
 src/core/facts/withdrawal.ts	execute_raw	16	+1 #6333 withdrawsOtherFacts reads whether a withdrawal would end another active fact, so learned_undo refuses before it reaches one; converts with the facts withdrawal area
 src/core/facts/write-single.ts	execute_raw	2
@@ -563,6 +562,7 @@ src/core/generations/adapters/single-page.ts	execute_raw	1
 src/core/generations/adapters/synthesis.ts	execute_raw	1
 src/core/generations/adapters/take-rows.ts	execute_raw	2
 src/core/generations/fence-evidence.ts	execute_raw	3
+src/core/generations/fence-lost.ts	execute_raw	3	#14574: the generations of a period, their retired rows and their kept keys, as one scan doctor and the restore share
 src/core/generations/fence-restore.ts	execute_raw	3
 src/core/generations/fence.ts	execute_raw	4
 src/core/generations/ledger-scrub.ts	execute_raw	6
@@ -582,6 +582,7 @@ src/core/google/loop-catchup.ts	execute_raw	8
 src/core/google/loops-exclusion.ts	execute_raw	4
 src/core/google/loops-extract.ts	execute_raw	1
 src/core/google/loops-reciprocity.ts	execute_raw	1
+src/core/google/own-text.ts	execute_raw	2	the connector's last render of a page and the mark that a render is its last write (moves with the Google connector behind engine methods)
 src/core/google/people-calendar-sweep.ts	execute_raw	1
 src/core/google/provenance.ts	execute_raw	1	GST-3849: which pages came from Google (one read of pages keyed by Google source ids, for purge and eval suppression, until the Google connector moves behind engine methods)
 src/core/google/sweep-shared.ts	execute_raw	1
@@ -1347,7 +1348,6 @@ src/shadow/writer-hooks.ts	execute_raw	21	the maintainer-approved writer hooks o
 src/shadow/writer-observations.ts	execute_raw	4	swap eligibility's writer observations live in the primary only while a Rust shadow follows it (Rust never holds them): one upsert per writing process after commit under a SET LOCAL lock timeout and statement timeout (two statements), and the eligibility read; the primary's own table by design
 src/core/foreign-database-guard.ts	execute_raw	1	#12629 foreign-database guard queries pg_class/pg_namespace/pg_depend via executeRaw before schema init
 src/mcp/request-log.ts	execute_raw	1	the six mcp_request_log inserts of serve-http-mcp.ts, moved behind one writer (#12456)
-src/core/minions/handlers/enrich.ts	execute_raw	1	GST-7217: reads when a forced job was queued, to tell its own answer from an older one
 src/core/settled-transaction.ts	execute_raw	2	GST-7217: reads the transaction id inside the caller's transaction and its status after a lost connection
 src/libraries/cache.ts	driver_call	3	GBLIB-289767: local disposable bun:sqlite catalog sidecar LRU cache bookkeeping (not brain DB)
 src/libraries/catalog.ts	driver_call	8	GBLIB-289767: local disposable bun:sqlite catalog sidecar for snapshot pointer & pin records (not brain DB)

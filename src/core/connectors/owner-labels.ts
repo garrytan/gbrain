@@ -10,7 +10,6 @@ import { normalizeReaders } from '../access/principals.ts';
 import type { BrainEngine } from '../engine.ts';
 import { personSlugFromContact } from '../google/google-render.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { noncanonicalPrivateRequest } from '../persistence/visibility-request.ts';
 import { PRIVACY_ALIASES } from '../search/private-visibility.ts';
@@ -21,14 +20,16 @@ type Frontmatter = Record<string, unknown>;
 /** The item waits: who may read the page it replaces is not settled. */
 export class LabelsUnsettledError extends Error {}
 
-const LABELS = ['visibility', 'readable_by', 'readers', 'private_reason', 'access', 'confidentiality', 'pinned_question'] as const;
+export const LABELS = ['visibility', 'readable_by', 'readers', 'private_reason', 'access', 'confidentiality', 'pinned_question'] as const;
 /** These count as soon as the page has them, also without a value: an empty `readable_by:` names nobody. */
 const COUNT_WHEN_EMPTY: readonly string[] = ['readable_by', 'pinned_question'];
 /** What a render calls the provider's item. */
 const ITEM_IDS = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_id', 'meeting_id'] as const;
 
-/** SQL: the live text of page `alias` is a connector's. */
-export const connectorTextSql = (alias: string) => `COALESCE(${alias}.content_author LIKE '${CONNECTOR_AUTHOR_PREFIX}%' AND ${alias}.content_author_hash = ${alias}.content_hash, false)`;
+/** SQL: a connector wrote the text of page or version `alias` last. An attachment-receipt patch changes only the header. */
+export const connectorOriginSql = (alias: string) => `COALESCE(starts_with(${alias}.write_origin->>'channel', '${CONNECTOR_AUTHOR_PREFIX}') AND strpos(${alias}.write_origin->>'channel', 'receipts') = 0, false)`;
+/** SQL: the text of page `alias` is a connector's. One that carries somebody's notes has no author, only the origin, which a deletion by the connector sets too. */
+export const connectorTextSql = (alias: string) => `(COALESCE(${alias}.content_author LIKE '${CONNECTOR_AUTHOR_PREFIX}%' AND ${alias}.content_author_hash = ${alias}.content_hash, false) OR ${alias}.deleted_at IS NULL AND ${connectorOriginSql(alias)})`;
 const has = (frontmatter: Frontmatter, key: string) => frontmatter[key] != null || (COUNT_WHEN_EMPTY.includes(key) && key in frontmatter);
 const labelsOf = (frontmatter: Frontmatter): Frontmatter => Object.fromEntries(LABELS.filter(key => has(frontmatter, key)).map(key => [key, frontmatter[key]]));
 
@@ -121,7 +122,7 @@ async function itemKeys(engine: BrainEngine, sourceId: string, render: Frontmatt
 }
 
 /** A stored page and who made it: `text`, it is as a connector wrote it; `outside`, it was made over a connection; `local`, this machine wrote it last. */
-type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; text: boolean; outside: boolean; local: boolean };
+type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; hidden_at: number | null; text: boolean; outside: boolean; local: boolean };
 
 const lastPart = (slug: string) => slug.slice(slug.lastIndexOf('/') + 1);
 /** Connectors end the name of a page with a hash of its item's id where the rest of the name can change. */
@@ -149,19 +150,11 @@ export function isPageOfItem(page: { slug: string; type: string; title: string; 
   return page.slug.startsWith('gh/') && lastPart(page.slug) === (item.number === undefined ? 'index' : String(item.number));
 }
 
-/**
- * The render with the labels of the item's page: the one at `slug` and any the item has under another name, because it
- * was renamed or moved. What is left of deleted pages counts while no page that is surely the item's is there, since the
- * write brings them back. Readers are taken over only from a page that is surely the item's; else nobody but the owner
- * reads the item, who can name them again. An access rule that covers such a page and
- * not `slug` goes along as `readable_by`; while one is not in force yet, or no rule of the source is known (its coverage
- * has the empty prefix), the item waits.
- */
-export async function withStoredLabels(engine: BrainEngine, sourceId: string, markdown: string, slug: string): Promise<string> {
-  const render = parseMarkdown(markdown).frontmatter;
+/** The pages whose limits a render at `slug` keeps, and which of them are surely the item's. */
+async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string) {
   const ids = await itemKeys(engine, sourceId, render);
   const found = await engine.executeRaw<StoredPage>(
-    `SELECT slug, type, title, frontmatter, deleted_at IS NULL AS live, ${connectorTextSql('pages')} AS text, COALESCE(ingested_via NOT IN ('put_page', 'capture-cli'), false) AS outside,
+    `SELECT slug, type, title, frontmatter, deleted_at IS NULL AS live, EXTRACT(EPOCH FROM deleted_at)::float8 AS hidden_at, ${connectorTextSql('pages')} AS text, COALESCE(ingested_via NOT IN ('put_page', 'capture-cli'), false) AS outside,
       COALESCE(revision_principal_kind = 'local_cli', true) AS local FROM pages WHERE source_id=$1 AND (slug=$2${ids.map((_, i) => ` OR frontmatter @> $${i + 3}::text::jsonb`).join('')}) ORDER BY slug=$2 DESC, slug`,
     [sourceId, slug, ...ids]);
   // The Gmail sweep removes every email page that names the thread, so what each of them says counts.
@@ -177,6 +170,28 @@ export async function withStoredLabels(engine: BrainEngine, sourceId: string, ma
   const live = found.filter(page => page.live && known(page) && (page.slug === slug || sure(page) || named(page)));
   // While the item has no sure page, all that may be left of one counts, also a person page with the contact's id: its owner may have given it another name.
   const pages = live.some(sure) ? live : found.filter(page => known(page) || page.slug !== slug && isContact(render) && page.type === 'person');
+  return { pages, sure, known };
+}
+
+/** The pages a render at `slug` takes over from while no live page is there: those the item leaves at other addresses, or for an item that comes back the one that was hidden last. */
+export const pagesLeftFor = async (engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string): Promise<string[]> => {
+  const { pages, known } = await pagesOfItem(engine, sourceId, render, slug);
+  const items = pages.filter(known);
+  const live = items.filter(page => page.live);
+  return (live.length ? live : items.sort((a, b) => b.hidden_at! - a.hidden_at!).slice(0, 1)).map(page => page.slug);
+};
+
+/**
+ * The render with the labels of the item's page: the one at `slug` and any the item has under another name, because it
+ * was renamed or moved. What is left of deleted pages counts while no page that is surely the item's is there, since the
+ * write brings them back. Readers are taken over only from a page that is surely the item's; else nobody but the owner
+ * reads the item, who can name them again. An access rule that covers such a page and
+ * not `slug` goes along as `readable_by`; while one is not in force yet, or no rule of the source is known (its coverage
+ * has the empty prefix), the item waits.
+ */
+export async function withStoredLabels(engine: BrainEngine, sourceId: string, markdown: string, slug: string): Promise<string> {
+  const render = parseMarkdown(markdown).frontmatter;
+  const { pages, sure } = await pagesOfItem(engine, sourceId, render, slug);
   if (!pages.length) return markdown;
   const left = (page: { slug: string }, prefix: string) => ruleCovers(page.slug, prefix) && !ruleCovers(slug, prefix);
   const moved = pages.some(page => page.slug !== slug);
@@ -194,18 +209,4 @@ export async function withStoredLabels(engine: BrainEngine, sourceId: string, ma
   };
   const labels = strictest(pages.map(page => ({ labels: taken(page), readers: rules.filter(rule => left(page, rule.prefix)).map(rule => rule.readable_by) })));
   return setLabels(markdown, frontmatter => keptLabels(frontmatter, labels));
-}
-
-/**
- * Before a connector removes pages the provider no longer has: those with labels of their owner's, or under an access
- * rule, are only marked as deleted until the purge, so an item that comes back, also under another name, gets them again.
- * Answers the pages left to remove.
- */
-export async function setAsideLabelledPages(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<string[]> {
-  const rows = await engine.executeRaw<{ slug: string; frontmatter: unknown }>('SELECT slug, frontmatter FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])', [sourceId, slugs]);
-  const [state] = await engine.executeRaw<{ unreadable: boolean }>('SELECT gbrain_access_state_unreadable() AS unreadable');
-  const rules = [...await appliedRules(engine, sourceId), ...await coverageRows(engine, sourceId)];
-  const labelled = rows.filter(row => state?.unreadable || rules.some(rule => rule.prefix === '' || ruleCovers(row.slug, rule.prefix)) || Object.keys(ownLabels(row.frontmatter)).length).map(row => row.slug);
-  if (labelled.length) await maintenanceTransaction(engine, tx => tx.softDeletePages(labelled, { sourceId }));
-  return slugs.filter(slug => !labelled.includes(slug));
 }

@@ -62,7 +62,6 @@ export const DRY_RUN_PREVIEWS: Readonly<Record<string, readonly PreviewForm[]>> 
   embed: ANY,
   embeddings: paths('prewarm', 'halfvec build', 'halfvec drop'),
   engine: paths('swap'),
-  enrich: ANY,
   episodes: paths('import'),
   extract: [{ notPaths: ['status', 'benchmark'], not: ['--explain'] }],
   'extract-conversation-facts': ANY,

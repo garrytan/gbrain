@@ -90,8 +90,6 @@ const ROWS: Row[] = [
     effects: ['destructive'], today_non_tty: 'ran: moved the brain to .bak and re-initialized it (exit 0)' },
   { name: 'pglite-repair', argv: () => ['pglite-repair', '--path', brainPath, '--json'], effects: ['destructive'],
     today_non_tty: 'refused: {status:error, code:no_tty_no_yes}, exit 1' },
-  { name: 'enrich', argv: () => ['enrich', '--json'], env: { OPENAI_API_KEY: 'sk-test-not-used' }, effects: ['paid'],
-    today_non_tty: 'refused: "Refusing to spend without a cap in a non-interactive context", exit 1' },
   { name: 'book-mirror', argv: () => ['book-mirror', '--chapters-dir', chapters, '--slug', 'a-book'], effects: ['paid'],
     today_non_tty: 'refused: "refusing to spend … Pass --yes", exit 0 (nothing submitted)' },
   // D6 (#6114): the hard purge is brain-wide and irreversible; `idea` is soft-deleted in beforeAll.

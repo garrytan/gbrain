@@ -107,7 +107,9 @@ Estimated downstream input cost of the retrieved payload @ 10K queries/mo:
 
 Downstream input cost only (embeddings, reranking, expansion, and synthesis are separate; semantic caching is off).
 
-**Opt-in usage telemetry (if unanswered):** When `init` or `setup` emits the `telemetry` decision in `first_run_decisions`, ask the 2-step question once in the install reply without blocking memory setup—Step 1 discloses what is sent and offers `A) Help gbrain get better! (recommended)` (`gbrain telemetry community`) or `B) No thanks`; if B, ask Step 2 (`Anonymous mode sends the same usage with no install ID.`) offering `A) Sure, anonymous is fine` (`gbrain telemetry anonymous`) or `B) No thanks, fully off` (`gbrain telemetry off`). Never pick a tier for the user; `--yes`, `--json`, and unattended runs leave it off ([telemetry](docs/guides/telemetry.md)).
+**Usage counts on a new install:** When `init` or `setup` prints a usage notice or returns `usage_counts`, follow its `agent` line. `on`: show the person `text` word for word before you go on; the first counts go out a day later at the earliest. `off_until_yes`: ask the person that question and run `gbrain telemetry anonymous` only after their yes. Never answer for them.
+
+**Usage telemetry on an earlier install (if unanswered):** When `init` or `setup` emits the `telemetry` decision in `first_run_decisions`, ask the 2-step question once in the install reply without blocking memory setup—Step 1 discloses what is sent and offers `A) Help gbrain get better! (recommended)` (`gbrain telemetry community`) or `B) No thanks`; if B, ask Step 2 (`Anonymous mode sends the same usage with no install ID.`) offering `A) Sure, anonymous is fine` (`gbrain telemetry anonymous`) or `B) No thanks, fully off` (`gbrain telemetry off`). Never pick a tier for the user; `--yes`, `--json`, and unattended runs leave it off ([telemetry](docs/guides/telemetry.md)).
 
 ## Step 4: Import and Index
 

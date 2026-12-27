@@ -56,7 +56,8 @@ import {
   requestTurnContext, requestContextPack, hookResolveSocketForConfig,
   type TurnContextResponse, type ContextPackResponse,
 } from '../core/context/resolve-ipc.ts';
-import { contextSourceId, firstSessionPackOutcome, requestSessionStartPack, sessionStartAwaitsServe, settleFirstSession, type FirstSessionPackState } from '../core/context/session-start-pack.ts';
+import { PACK_UNANSWERED_LINE } from '../core/context/pack-headings.ts';
+import { contextSourceId, firstSessionPackOutcome, requestSessionStartPack, sessionStartAwaitsServe, sessionStartPackUnanswered, settleFirstSession, type FirstSessionPackState } from '../core/context/session-start-pack.ts';
 import { recordFirstSessionOutcome } from '../core/context/session-start-sections.ts';
 import type { WindowTurn } from '../core/context/entity-salience.ts';
 import {
@@ -180,6 +181,8 @@ const USER_PROMPT_WINDOW_TURNS = 4;
 export const PRIOR_CONTEXT_MAX_BYTES = 32 * 1024;
 /** user-prompt transcript parse budget (tail bytes — the window only needs the newest turns). */
 const USER_PROMPT_TRANSCRIPT_MAX_BYTES = 2 * 1024 * 1024;
+/** What the compaction hook reads inside its 3 s. Session end reads the whole file, so an older start is saved there. */
+const COMPACT_TRANSCRIPT_MAX_BYTES = 200 * 1024 * 1024;
 /** stop-hook push [D3]: hard budget for the debounce decision + detached spawn
  * (the spawn itself is instant; the budget bounds the two 1s git probes). */
 const STOP_PUSH_DEADLINE_MS = 3000;
@@ -398,6 +401,7 @@ function write(io: HookIo, s: string): void {
 }
 
 const DEADLINE: unique symbol = Symbol('deadline');
+const PACK_UNANSWERED_BLOCK: SessionStartBlockInput = { key: 'health:pack', priority: 10, text: PACK_UNANSWERED_LINE, kind: 'atomic' };
 
 function withDeadline<T>(ms: number, work: Promise<T>): Promise<T | typeof DEADLINE> {
   return new Promise((resolve) => {
@@ -553,6 +557,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
     const awaitServe = sessionStartAwaitsServe(j?.source, io.harness ?? 'claude-code', ws);
     const deadlineMs = io.sessionStartDeadlineMs ?? (awaitServe ? SESSION_START_SERVE_WAIT_DEADLINE_MS : budgets.sessionStartMs);
     let serveNotReady = false;
+    let packAsked = false, packSettled = false;
 
     const work = (async () => {
       // 1. MEMORY.md digest — allowlisted sections only, ≤3KB whole units [A3].
@@ -602,6 +607,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
         const sourceId = await contextSource(io, cfg, j?.session_id, ws);
         pack6.reached = true;
         pack6.sourceId = sourceId;
+        packAsked = true;
         const res = await requestSessionStartPack(cfg, {
           sourceId,
           sessionId: sanitizeSessionId(j?.session_id),
@@ -624,12 +630,15 @@ async function hookSessionStart(io: HookIo): Promise<number> {
         if (pack && !pack.ok && pack.error === 'source_mismatch' && outcome === 'ok') { outcome = 'degraded'; reason = 'source_mismatch'; } // #5941
         if (pack?.ok && pack.degradedReason === 'server_budget' && outcome === 'ok') { outcome = 'degraded'; reason = 'server_budget'; }
         if (pack?.ok && pack.block?.text) blocks.push({ key: 'pack', priority: 45, text: pack.block.text, kind: 'pack' });
+        else if (sessionStartPackUnanswered(res)) blocks.push(PACK_UNANSWERED_BLOCK);
+        packSettled = true;
         if (pack?.ok && pack.block?.core && process.env.GBRAIN_CORE !== '0') coreBox.core = pack.block.core;
         else if (pack?.ok && !pack.block?.core) coreBox.reason = 'stale_serve_no_core';
       } catch { /* fail-open: no pack, digest stands alone */ }
     })();
 
     const res = await withDeadline(deadlineMs, work);
+    if (packAsked && !packSettled) blocks.push(PACK_UNANSWERED_BLOCK);
     if ((res === DEADLINE || serveNotReady) && outcome === 'ok') {
       outcome = 'degraded';
       reason = serveNotReady ? 'serve_not_ready' : 'deadline';
@@ -1428,15 +1437,15 @@ async function hookCompact(io: HookIo): Promise<number> {
     if (j.transcript_path !== undefined && j.transcript_path !== null) {
       const conf = confineTranscriptPath(j.transcript_path, {
         ...(io.transcriptRoot ? { root: io.transcriptRoot } : {}),
-        // #5701: bounded tail read below — the 50MiB whole-file gate must not
-        // reject a long session before it runs (full rationale in
+        // #5701: read in pieces below, so the 50MiB gate must not reject a
+        // long session before it runs (full rationale in
         // claude-code-jsonl.ts's confinement).
         allowOversize: true,
       });
       if (!conf.ok) { outcome = 'degraded'; reason = `transcript_${conf.reason}`; return; }
       transcriptPath = conf.path;
       try {
-        const parsed = parseTranscript(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES, checkSkippedForLibraries: true });
+        const parsed = parseTranscript(conf.path, { maxBytes: COMPACT_TRANSCRIPT_MAX_BYTES, checkSkippedForLibraries: true });
         allTurns = parsed.turns;
         boundaryTurnIndexes = parsed.boundaryTurnIndexes;
         turns = parsed.turns.slice(-COMPACT_WINDOW_TURNS);
@@ -1790,7 +1799,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
     // (today's behavior, pinned by the capture-spec golden test).
     const spec = captureSpecFor(io.harness);
     const rootOpt = io.transcriptRoot ? { root: io.transcriptRoot } : {};
-    // #5701: every spec parser reads a bounded window (claude tail, codex head+tail).
+    // #13871: the whole file is read in pieces, so its size is no reason to refuse it.
     let conf = spec.confine(j?.transcript_path, { ...rootOpt, allowOversize: true });
     // A newest-mtime discovery with NO session-id match is a guess: on a
     // machine with concurrent sessions it can be a different, still-RUNNING
@@ -1806,7 +1815,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
       if (found) {
         deferredReasons.push(found.degrade);
         discoveryWasGuess = found.degrade === 'transcript_discovered_newest';
-        conf = spec.confine(found.path, { ...rootOpt });
+        conf = spec.confine(found.path, { ...rootOpt, allowOversize: true });
       }
     }
     if (!conf.ok) {
@@ -1824,7 +1833,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
       // "conversations", and synthesize mints duplicate idea pages.
       segmentMode = 'self_transcript';
     } else {
-      const parsed = spec.parse(conf.path, { collectToolCalls: memorableAllowed, checkSkippedForLibraries: true });
+      const parsed = spec.parse(conf.path, { maxBytes: Infinity, collectToolCalls: memorableAllowed, checkSkippedForLibraries: true });
       if (sessionId === 'unknown') {
         // Stdin payload carried no session_id (observed on codex): adopt the
         // transcript's own id so successive such sessions don't collapse onto

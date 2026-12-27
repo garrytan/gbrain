@@ -288,7 +288,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
 }
 
 /** Paid job names a CLI submit must authorize (the consent-gated producers' job types). */
-const PAID_SUBMIT_NAMES = new Set(['enrich', 'subagent']);
+const PAID_SUBMIT_NAMES = new Set(['subagent']);
 
 /**
  * The same consent gate the producing commands run: `--yes`, `--max-usd <usd>`, a preapproval or tokenmax authorize it,
@@ -303,28 +303,18 @@ async function authorizePaidSubmit(engine: JobsCommandContext['engine'], name: s
   if (maxUsd !== undefined && ['off', 'unlimited', 'none'].includes(maxUsd.trim().toLowerCase())) {
     return jobSpendAuthorization({ uncapped: true, via: 'max_usd' }, { command: `jobs submit ${name}`, of: 1, argv });
   }
-  const { DEFAULT_LIMIT } = await import('../enrich.ts');
   const { unpricedChat } = await import('../../core/unpriced-work.ts');
   const model = typeof data.model === 'string' ? data.model : undefined;
-  const unpriced = model || name === 'enrich' ? await unpricedChat(engine, model) : null;
-  const estUsd = name === 'enrich' && !unpriced
-    ? Math.ceil((typeof data.limit === 'number' && data.limit > 0 ? data.limit : DEFAULT_LIMIT) * 0.01 * 100) / 100
-    : null;
+  const unpriced = model ? await unpricedChat(engine, model) : null;
   const auth = await consentGate({
     command: `jobs submit ${name}`, effects: ['paid'], actor: 'agent',
     what: `Queue a paid ${name} job`,
-    why: name === 'enrich'
-      ? 'An enrich job writes model-generated summaries into thin pages and pays the chat model provider per page.'
-      : 'A subagent job runs a model tool loop and pays the model provider for every turn.',
-    risk: estUsd !== null
-      ? `Spends about $${estUsd.toFixed(2)} with the chat model provider once a worker runs it.`
-      : `Spends with the model provider once a worker runs it. ${unpriced ?? 'The cost is unknown in advance.'} Set a limit with --max-usd.`,
-    user_message: estUsd !== null
-      ? `Queue an enrich job that spends about $${estUsd.toFixed(2)}?`
-      : `Queue ${name === 'enrich' ? 'an enrich' : 'a subagent'} job? ${unpriced ?? 'Its cost is unknown in advance.'}`,
-    argv, preview_argv: [...argv, '--dry-run'], est_usd: estUsd, args,
+    why: 'A subagent job runs a model tool loop and pays the model provider for every turn.',
+    risk: `Spends with the model provider once a worker runs it. ${unpriced ?? 'The cost is unknown in advance.'} Set a limit with --max-usd.`,
+    user_message: `Queue a subagent job? ${unpriced ?? 'Its cost is unknown in advance.'}`,
+    argv, preview_argv: [...argv, '--dry-run'], est_usd: null, args,
   }, { json: hasFlag(args, '--json'), env: engineConsentEnv(engine) });
-  return auth ? jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv, ...(estUsd !== null ? { est_usd: estUsd } : {}) }) : null;
+  return auth ? jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv }) : null;
 }
 
 /**

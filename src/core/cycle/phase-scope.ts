@@ -45,7 +45,6 @@ export const PHASE_SCOPE: Record<CyclePhase, PhaseScope> = {
   extract_atoms: 'source',
   synthesize_concepts: 'global',
   conversation_facts_backfill: 'source',
-  enrich_thin: 'source',
   skillopt: 'global',
 };
 
