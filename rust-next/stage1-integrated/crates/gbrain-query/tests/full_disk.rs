@@ -25,6 +25,14 @@ impl Drop for Folder {
     }
 }
 
+/// Ends the others too when one fails.
+struct Ends<'a>(&'a AtomicBool);
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, SeqCst);
+    }
+}
+
 fn run(program: &str, dir: &Path, args: &[&str]) -> String {
     let out = Command::new(program).current_dir(dir).args(args).output().unwrap();
     assert!(out.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -55,7 +63,9 @@ fn serve(disk: &Path) -> Result<Running, String> {
 }
 
 fn ask(disk: &Path, member: &str, name: &str, params: &Value) -> Option<Value> {
-    let request = json!({ "op": "do", "caller": { "member": member }, "key": { "name": "laptop", "source": "team" }, "name": name, "params": params });
+    send(disk, &json!({ "op": "do", "caller": { "member": member }, "key": { "name": "laptop", "source": "team" }, "name": name, "params": params }))
+}
+fn send(disk: &Path, request: &Value) -> Option<Value> {
     let mut socket = UnixStream::connect(disk.join("brain/engine.sock")).ok()?;
     socket.write_all(format!("{request}\n").as_bytes()).ok()?;
     let mut line = String::new();
@@ -101,7 +111,7 @@ fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room(
     run("git", &repo, &["init", "-q", "-b", "main", "."]);
     std::fs::write(d.0.join("sources.json"), json!([{ "source": "team", "root": repo, "branch": "main" }]).to_string()).unwrap();
     let changes = WHO.map(|id| json!({ "change": { "PutMember": { "id": id, "email": format!("{id}@example.com") } } }).to_string());
-    let team = json!({ "change": { "PutSource": { "id": "team" } } });
+    let team = json!({ "change": { "PutSource": { "id": "team", "owners": WHO } } });
     std::fs::write(d.0.join("changes.jsonl"), format!("{team}\n{}\n", changes.join("\n"))).unwrap();
     std::fs::write(d.0.join("vectors.jsonl"), "").unwrap();
     run(PROGRAM, &d.0, &["create", "disk/brain", "--columns", r#"{"m":2}"#, "--sources", "sources.json"]);
@@ -117,12 +127,13 @@ fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room(
             threads.spawn(move || {
                 let mut n = 0;
                 while !over.load(SeqCst) {
-                    // Every other one is a new page, and the rest go into one file.
-                    let text = format!("{who} saw {n}. {}\n", "word ".repeat(400));
-                    let (name, params) = if n % 2 == 0 {
-                        ("put_page", json!({ "slug": format!("notes/{who}-{n}"), "content": text, "request_id": format!("page {n}") }))
-                    } else {
+                    // A new page, a line in a file that all share, and a private page, which Git never has.
+                    let mark = if n % 3 == 2 { "---\nvisibility: private\n---\n" } else { "" };
+                    let text = format!("{mark}{who} saw {n}. {}\n", "word ".repeat(400));
+                    let (name, params) = if n % 3 == 1 {
                         ("remember", json!({ "fact": format!("{who} saw {n}."), "provenance": "chat", "share": true, "request_id": format!("fact {n}") }))
+                    } else {
+                        ("put_page", json!({ "slug": format!("notes/{who}-{n}"), "content": text, "request_id": format!("page {n}") }))
                     };
                     let until = Instant::now() + Duration::from_secs(60);
                     loop {
@@ -134,7 +145,7 @@ fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room(
                             }
                             None => {}
                         }
-                        assert!(Instant::now() < until || full.load(SeqCst), "{who} can't save {n} though there is room: {:?}", said_why.lock().unwrap());
+                        assert!(Instant::now() < until || full.load(SeqCst) && !over.load(SeqCst), "{who} can't save {n} though there is room: {:?}", said_why.lock().unwrap());
                         std::thread::sleep(Duration::from_millis(20));
                     }
                     n += 1;
@@ -142,6 +153,7 @@ fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room(
                 n
             })
         });
+        let ends = Ends(over);
         for round in 0..rounds {
             wait(disk, &mut child, 700, &ended);
             full.store(true, SeqCst);
@@ -158,11 +170,16 @@ fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room(
                 assert!(read["answer"]["content"].as_str().unwrap().contains("alice saw 0."), "{read}");
                 reads += 1;
             }
+            // Nor is a model paid for what couldn't be kept.
+            if round % 4 == 0 && child.is_some() {
+                let todo = send(disk, &json!({ "op": "unembedded", "column": "m", "most": 1, "skip": [] }));
+                assert!(todo.as_ref().is_none_or(|t| t["error"]["code"] == "disk_full"), "{todo:?}");
+            }
             std::fs::remove_file(disk.join("filler")).unwrap();
             full.store(false, SeqCst);
         }
         wait(disk, &mut child, 5000, &ended);
-        over.store(true, SeqCst);
+        drop(ends);
         all.map(|t| t.join().unwrap())
     });
     println!("{made:?} saves, {} refused, {reads} times read while it was full, {} times started again", failed.load(SeqCst), ended.load(SeqCst));
@@ -181,17 +198,37 @@ fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room(
         assert!(Instant::now() < until, "{said}: {state}: {}", run("git", &repo, &["status", "--short"]));
         std::thread::sleep(Duration::from_millis(100));
     }
+    let words = "word ".repeat(400);
+    // As it goes on, after a start, and after one that makes the store again.
+    for start in 0..3 {
+        if start > 0 {
+            drop(child.take());
+            if start == 2 {
+                std::fs::remove_file(disk.join("brain/records.redb")).unwrap();
+            }
+            child = Some(serve(disk).unwrap());
+        }
+        for (who, made) in WHO.iter().zip(made) {
+            for n in (0..made).filter(|n| n % 3 != 1) {
+                let page = ask(disk, who, "get_page", &json!({ "slug": format!("notes/{who}-{n}"), "include_content": true })).unwrap();
+                let text = page["answer"]["content"].as_str().unwrap_or_else(|| panic!("start {start}: {page}"));
+                assert!(text.contains(&format!("{who} saw {n}. {}", words.trim_end())), "start {start}: {page}");
+            }
+        }
+        let found = send(disk, &json!({ "op": "query", "caller": { "member": "bob" }, "ask": { "text": "the last one", "limit": 5 } })).unwrap();
+        assert_eq!(found["answer"]["results"][0]["citation"]["slug"], "memory/unattributed", "start {start}: {found}");
+    }
     drop(child);
     assert_eq!(run("git", &repo, &["status", "--porcelain"]), "");
     run("git", &repo, &["fsck", "--full", "--strict"]);
     let facts = run("git", &repo, &["show", "main:memory/unattributed.md"]);
+    let files = run("git", &repo, &["ls-tree", "-r", "--name-only", "main"]);
     for (who, made) in WHO.iter().zip(made) {
         for n in 0..made {
-            if n % 2 == 1 {
+            if n % 3 == 1 {
                 assert_eq!(facts.lines().filter(|l| l.contains(&format!("| {who} saw {n}. |"))).count(), 1, "{who} {n}: {facts}");
             } else {
-                let page = run("git", &repo, &["show", &format!("main:notes/{who}-{n}.md")]);
-                assert!(page.contains(&format!("{who} saw {n}. {}", "word ".repeat(400).trim_end())), "{who} {n}: {page}");
+                assert_eq!(files.lines().any(|f| f == format!("notes/{who}-{n}.md")), n % 3 == 0, "{who} {n}");
             }
         }
     }
