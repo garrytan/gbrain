@@ -1,9 +1,8 @@
-**The workflow of the opt-in Rust engine also runs the tests that save through `gbrain` with the built program.**
+**The workflow of the opt-in Rust engine also saves, embeds and moves pages through `gbrain` with the built program, cuts the power and fills the disk.**
 
 ### Tests
 
-- `test/rust-next-save-engine.test.ts` saves, edits, deletes and restores pages, and remembers and forgets facts, over the command line and MCP with the real engine. `Rust Next Engine` runs it on every change to the engine and fails if it runs no test.
+- `test/rust-next-save-engine.test.ts`, `test/rust-next-embed-engine.test.ts` and `test/rust-next-move-engine.test.ts` save, edit, delete, restore, find by meaning and move pages with the real engine. `Rust Next Engine` runs them on every change to the engine and fails if one of them runs no test.
+- The same workflow runs the engine's power cut and full disk tests on Linux.
 
-### Docs
-
-- [Saving on the rust-next engine](docs/reference/engines-internals.md) says that a saved page is found by its words at once, and that these commands make no embeddings yet.
+<!-- public-surface: no-behavior-change: only tests and a workflow -->
