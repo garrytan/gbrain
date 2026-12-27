@@ -10,140 +10,270 @@ import { x25519 } from '@noble/curves/ed25519.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ANSWER } from './answer.ts';
-import { amountsIn, canonicalSnapshot, cardFlaw, codeLength, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard } from './shared.ts';
+import { amountsIn, canonicalSnapshot, cardFlaw, codeLength, findTotal, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard, type Total, type TotalNote } from './shared.ts';
 
 interface Locator { click(o?: object): Promise<unknown> }
-interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>> }
-interface Page extends Frame { locator(selector: string): Locator; frames(): Frame[]; mainFrame(): Frame; goto(url: string, o?: object): Promise<unknown>; screenshot(o?: object): Promise<unknown> }
+interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>>; locator(selector: string): Locator }
+interface Page extends Frame { frames(): Frame[]; mainFrame(): Frame; goto(url: string, o?: object): Promise<unknown>; reload(o?: object): Promise<unknown>; screenshot(o?: object): Promise<unknown> }
 declare const openTab: (url: string) => Promise<Page>;
 declare const closeTab: (page: Page) => Promise<void>;
 declare const sleep: (ms: number) => Promise<void>;
 declare const display: (image: unknown) => unknown;
 
-/** The payment companies whose own card frames get filled. A card field anywhere else is refused. */
-const CARD_FRAME_ORIGINS = ['https://js.stripe.com', 'https://checkout.pci.shopifyinc.com', 'https://checkout.shopifycs.com'];
 const MARK = 'data-gbrain-pay';
-type Field = 'number' | 'exp' | 'cvc' | 'name' | 'zip';
-/** The frame of a card field and the payment company it belonged to when it was found. */
+type Field = 'number' | 'type' | 'exp' | 'month' | 'year' | 'cvc' | 'name' | 'first' | 'last' | 'zip';
+/** The frame of a card field and whose page it was when it was found. */
 type Place = { frame: Frame; origin: string };
-type Seen = { ok: true; origin: string; page: string; text: string; button: string; amounts: number[]; frames: string[]; fields: Partial<Record<Field, Place>> } | { ok: false; code: string };
-export interface PrepareInput { id: string; url: string; button: string; amount_minor: number; form: CurrencyForm; seed: string }
-export interface PayInput { snapshot: PurchaseSnapshot; form: CurrencyForm; sealed: SealedCard; wait_ms: number }
-export interface LookInput { snapshot: PurchaseSnapshot; form: CurrencyForm }
-interface Run { page: Page; secret: Uint8Array; used: boolean; frames: number; button: string }
+/** The texts by which the agent named what to press: the button that pays, one that comes before it, and a choice such as "Credit card". */
+export interface Buttons { pay: string; next: string | null; choice: string | null }
+type Pressable = { frame: Frame; label: string };
+interface Seen { origin: string; page: string; filled: string; big: number; fields: Partial<Record<Field, Place>>; goes_to: string[]; pay: Pressable | null; next: Pressable | null; same_name: boolean; total: ReturnType<typeof findTotal> }
+export interface PrepareInput { id: string; url: string; buttons: Buttons; amount_minor: number; form: CurrencyForm; seed: string }
+export interface LookInput { snapshot: PurchaseSnapshot; buttons: Buttons; form: CurrencyForm }
+export interface PayInput extends LookInput { sealed: SealedCard; wait_ms: number }
+interface Run { page: Page; secret: Uint8Array; used: boolean; frames: number; total: Total }
+type Put = { origin: string; field: Field; value: string };
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 const toBase64url = (value: Uint8Array): string => btoa(String.fromCharCode(...value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const fromBase64url = (value: string): Uint8Array => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
 const quietly = async <T>(run: () => Promise<T>): Promise<T | undefined> => { try { return await run(); } catch { return undefined; } }; // silent-read-ok: an error text of the browser can hold a field's content
-const tidy = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /**
- * Runs inside a frame. Without `put` it says which card fields are there. With `put` it types one value into one field,
- * and does it in the same step in which it checks whose frame this is: a shop can swap a payment company's frame for its
- * own at any moment, also between a check and a separate filling. It leaves no mark that a page could read.
+ * Runs inside every frame of the checkout, the shop's own page included. Without `put` it reads the frame. With `put` it
+ * types one value into one card field, or empties it, in the same step in which it checks whose page this is: a shop can
+ * swap a payment company's frame for its own at any moment, and the owner was told who gets the card.
+ *
+ * The words below are how checkouts name their card fields. No model may look at a page with a card in it, and a wrong
+ * guess costs a purchase, so it is a list. A field's `autocomplete` comes first, then its name, then its label.
  */
-function inFrame({ put }: { put: { origin: string; field: string; value: string; hide: boolean } | null }) {
+function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string; wanted: (string | null)[]; put: Put | null; choose: string | null }) {
+  // Not `self.origin`: a page can write something else into that, and Adyen's frames do.
   if (put && location.origin !== put.origin) return null;
-  const shown = (el: Element): boolean => { const box = el.getBoundingClientRect(); return box.width > 8 && box.height > 4 && getComputedStyle(el).visibility !== 'hidden'; };
-  const kinds: [string, RegExp, RegExp][] = [
-    ['number', /\bcc-number\b/, /^(card-?_?number|number)$/i], ['exp', /\bcc-exp\b/, /^(exp-date|cardExpiry|expiry)$/i],
-    ['cvc', /\bcc-csc\b/, /^(cvc|cardCvc|verification_value)$/i], ['name', /\bcc-name\b/, /^(name|billingName)$/i], ['zip', /\bpostal-code\b/, /^(postal|postalCode)$/i],
-  ];
-  const emptying = put?.value === '', own: string[] = [], all: { kind: string; el: HTMLInputElement }[] = [];
-  for (const el of Array.from(document.querySelectorAll('input'))) {
-    if (el.type === 'hidden' || !shown(el) && !emptying) continue;
-    const kind = kinds.find(([, filled, named]) => filled.test(el.autocomplete || el.getAttribute('autocomplete') || '') || named.test(el.name));
-    if (!kind) continue;
-    all.push({ kind: kind[0], el });
-    // On a shop's own page a field called "number" may well be a house number.
-    if (/^cc-(number|csc)$/.test(el.autocomplete) || /card/i.test(el.name) && (kind[0] === 'number' || kind[0] === 'cvc')) own.push(kind[0]);
-  }
-  // Stripe marks expiry and code as hidden until the number is in. A marked field counts only where no other of its kind is there.
-  const marked = (el: Element): boolean => el.getAttribute('aria-hidden') === 'true';
-  const used = all.filter(({ kind, el }) => emptying || !marked(el) || !all.some(other => other.kind === kind && !marked(other.el)));
-  const fields = used.map(({ kind }) => kind), found = used.filter(({ kind }) => kind === put?.field).map(({ el }) => el);
-  if (put && !emptying && found.length !== 1) return null;
-  if (put) for (const el of found) {
-    // Dots instead of digits, for a screenshot or a reading of the page by anyone else in this moment.
-    if (put.hide) el.type = 'password';
-    el.focus();
-    el.select();
-    document.execCommand(emptying ? 'delete' : 'insertText', false, put.value);
-    if (emptying && !el.value && el.type === 'password') el.type = 'text'; // so no password manager takes it for a sign-in
-  }
-  const typed = found.map(el => el.value).join('');
-  return { origin: location.origin, fields, own, digits: typed.replace(/\D/g, '').length, left: typed.length };
-}
-
-/** Runs in the shop's page. */
-function inPage({ mark, tag, wanted }: { mark: string; tag: string; wanted: string }) {
+  const main = window.parent === window, texts: string[] = [], elements: Element[] = [];
+  const walk = (root: Document | ShadowRoot): void => {
+    if (root === document) texts.push(document.body?.innerText ?? ''); else for (const child of Array.from(root.children)) texts.push((child as HTMLElement).innerText ?? '');
+    for (const el of Array.from(root.querySelectorAll('*'))) { elements.push(el); if (el.shadowRoot) walk(el.shadowRoot); }
+  };
+  walk(document);
   const squeeze = (text: string): string => text.replace(/\s+/g, ' ').trim();
-  const shown = (el: Element): boolean => { const box = el.getBoundingClientRect(); return box.width > 0 && box.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
-  const label = (el: Element): string => squeeze(el instanceof HTMLInputElement ? el.value : (el as HTMLElement).innerText ?? '');
-  const want = squeeze(wanted).toLowerCase();
-  const buttons = Array.from(document.querySelectorAll('button, input[type=submit], input[type=button], [role=button]')).filter(el => {
-    const text = label(el).toLowerCase();
-    return shown(el) && (text === want || text.startsWith(`${want} `));
+  // Lines and table cells stay apart, so that a quantity never runs into the price after it.
+  const lines = (text: string): string => text.replace(/[^\S\n\t]+/g, ' ').replace(/ ?[\n\t]\s*/g, '\n').trim();
+  const shown = (el: Element, width = 8, height = 4): boolean => { const box = el.getBoundingClientRect(); return box.width > width && box.height > height && getComputedStyle(el).visibility !== 'hidden'; };
+
+  // Not `instanceof`: in Square's frame the fields come from another window.
+  type Entry = HTMLInputElement | HTMLSelectElement;
+  const isInput = (el: Element): el is HTMLInputElement => el.tagName === 'INPUT', isSelect = (el: Element): el is HTMLSelectElement => el.tagName === 'SELECT';
+  const kinds: [string, RegExp, RegExp, RegExp][] = [
+    ['month', /\bcc-exp-month\b/, /exp\w*mon|mon\w*exp|exp\w*mm$|(card|cc)\w*month/, /\bmonth|monat|\bmois\b|\bmes\b|\bmês\b|\bmese\b|maand|måned|månad|miesiąc|месяц|月|^mm$/i],
+    ['year', /\bcc-exp-year\b/, /exp\w*y(ea)?r|y(ea)?r\w*exp|exp\w*yy$|(card|cc)\w*year/, /\byear|\bjahr|ann[ée]e|\baño\b|\bano\b|\banno\b|\bjaar\b|\bår\b|\brok\b|\bгод\b|年|^(yy|yyyy|jj|jjjj|aa|aaaa)$/i],
+    ['exp', /\bcc-exp\b/, /expir|expdate|dateexp|^exp$|card\w*exp|^ccexp|exp\w*card|mmyy|valid(thru|until)/, /expir|\bexp\b|valid (thru|until|to)|\bm{1,2} ?[/.-] ?[yajråг]{2,4}\b|gültig bis|ablaufdatum|vencimiento|caducidad|validade|vencimento|scadenza|vervaldatum|udløb|utløp|utgång|ważności|срок действия|有効期限|有效期|유효/i],
+    ['cvc', /\bcc-csc\b/, /cvc|cvv|cvn|csc$|cid$|sec(urity)?code|verification(value|code|number)|cardcode|kartenpruef/, /\bcvc|\bcvv|\bcvn|\bcsc\b|security code|card code|verification (code|number|value)|prüf(ziffer|nummer|code)|sicherheitscode|c[óo]digo de segur|code de sécurité|cryptogramme|codice di sicurezza|beveiligingscode|sikkerheds|säkerhetskod|kod bezpiecze|код безопасности|セキュリティ|安全码|보안/i],
+    ['number', /\bcc-number\b/, /card(no|num|nr|number)|ccno|ccnum|^cc$|^pan$|kartennummer|numero(de|della)?(la)?(tarjeta|carte|cartao|carta)|numcarte/, /(card|karten|kaart|kort|cc)[ -]?(number|num\b|no\b|nr\b|nummer|numer)|(n[uú]mero|numéro|numer|номер|n[º°])\.? (de |del |della |da |do |di )?(la |l['’])?(tarjeta|carte|cart[ãa]o|carta|karty|карт)|カード番号|卡号|카드 ?번호|^[\dx•*·#]{4}([ -]?[\dx•*·#]{4}){3}$/i],
+    ['type', /\bcc-type\b/, /card(type|brand)|cctype/, /card (type|brand)|kartentyp|kartenart|type de carte|tipo de (tarjeta|cart)/i],
+    ['first', /\bcc-given-name\b/, /(card|cc)\w*first\w*name|holderfirst/, /(?!)/],
+    ['last', /\bcc-family-name\b/, /(card|cc)\w*(last|sur)name|holderlast/, /(?!)/],
+    ['name', /\bcc-name\b/, /cardholder|card\w*name|nameon|^cc\w*name|holdername|karteninhaber|titular/, /name on (the |your )?card|card ?holder|karteninhaber|titulaire|titular|intestatario|kaarthouder|kortholder|kortinnehav|kortinnehaver|posiadacz|владел|カード名義|持卡人/i],
+    ['zip', /\bbilling postal-code\b/, /billing\w*(zip|post)/, /billing (zip|post)/i],
+  ];
+  const words = (el: Entry): string[] => {
+    const root = el.getRootNode() as Document | ShadowRoot, by = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => root.getElementById(id)?.textContent ?? '');
+    return [el.getAttribute('placeholder') ?? '', el.getAttribute('aria-label') ?? '', ...by, ...Array.from(el.labels ?? []).map(label => label.textContent ?? ''), el.title].map(squeeze).filter(Boolean);
+  };
+  const kindOf = (el: Entry): { kind: string; score: number } | null => {
+    const fill = el.getAttribute('autocomplete') ?? '', names = [el.name, el.id].map(name => name.toLowerCase().replace(/[^a-z\d]/g, '')).filter(Boolean), said = words(el);
+    // A gift card has a number too, and a birthday a month.
+    if ([...names, ...said].some(text => /gift|voucher|coupon|loyal|reward|geschenk|gutschein|cadeau|regalo|birth|geburt|naiss|nacim/i.test(text))) return null;
+    const alone = (kind: string): RegExp | null => main ? null : kind === 'name' ? /^(name|billingname|fullname)$/ : kind === 'zip' ? /^(postal|postalcode|zip|zipcode)$/ : kind === 'number' ? /^number$/ : null; // inside a card frame a short name is enough
+    for (const [index, score] of [[1, 3], [2, 2], [3, 1]] as const) {
+      const inside = index === 1 ? [fill] : index === 2 ? names : said;
+      const all = kinds.filter(row => inside.some(text => row[index].test(text) || index === 2 && alone(row[0])?.test(text) || index === 1 && row[0] === 'zip' && !main && /\bpostal-code\b/.test(text))).map(row => row[0]);
+      if (all.length === 0) continue;
+      const kind = all.includes('month') && all.includes('year') ? 'exp' : all[0]!;
+      // A list can't hold a whole date. The one with twelve entries is the month.
+      return { kind: kind === 'exp' && isSelect(el) ? el.options.length === 12 || el.options.length === 13 ? 'month' : 'year' : kind, score };
+    }
+    return null;
+  };
+  const inputs = elements.filter((el): el is Entry => isInput(el) && !/^(hidden|submit|button|image|checkbox|radio|file|search|email|color|range)$/.test(el.type) || isSelect(el));
+  const found = inputs.filter(el => put?.value === '' || shown(el)).flatMap(el => { const kind = kindOf(el); return kind ? [{ el, ...kind }] : []; });
+  if (found.some(({ kind }) => kind === 'number') && found.some(({ kind }) => kind === 'exp' || kind === 'year') && !found.some(({ kind }) => kind === 'cvc')) {
+    // In a language that isn't in the list, the code is the short field after the date.
+    const el = inputs.slice(1 + Math.max(...found.filter(({ kind }) => kind === 'exp' || kind === 'year').map(entry => inputs.indexOf(entry.el)))).find(next => isInput(next) && (next.maxLength === 3 || next.maxLength === 4) && shown(next) && !kindOf(next));
+    if (el) found.push({ el, kind: 'cvc', score: 1 });
+  }
+  // Stripe marks expiry and code as hidden until the number is in, and so do others with fields that only a password manager should see.
+  const marked = (el: Element): number => el.getAttribute('aria-hidden') === 'true' ? 1 : 0;
+  const best = (kind: string) => found.filter(entry => entry.kind === kind).sort((a, b) => marked(a.el) - marked(b.el) || b.score - a.score)[0];
+
+  const show = (el: Element): string => squeeze(isInput(el) ? el.value || el.alt : (el as HTMLElement).innerText || el.getAttribute('aria-label') || '');
+  const matching = (all: Element[], text: string | null): { rank: number; hits: Element[] } => {
+    const want = squeeze(text ?? '').toLowerCase(), letter = /[\p{L}\d]/u;
+    const rank = (el: Element): number => {
+      const label = show(el).toLowerCase(), at = label.indexOf(want);
+      if (!want || at < 0) return 9;
+      return label === want ? 0 : letter.test(label[at - 1] ?? '') || letter.test(label[at + want.length] ?? '') ? 9 : at === 0 ? 1 : 2;
+    };
+    const ranked = all.filter(el => shown(el, 0, 0)).map(el => ({ el, rank: rank(el) })), lowest = Math.min(9, ...ranked.map(entry => entry.rank));
+    return { rank: lowest, hits: lowest === 9 ? [] : ranked.filter(entry => entry.rank === lowest).map(entry => entry.el) };
+  };
+  if (choose !== null) {
+    // Only what picks or unfolds something. Pressing any other button before the owner's yes could already do harm.
+    const choices = elements.filter(el => el.matches('label, summary, [role=radio], [role=tab], [aria-expanded=false], input[type=radio]') && (el.tagName !== 'LABEL' || (el as HTMLLabelElement).control?.getAttribute('type') === 'radio'));
+    const [first] = matching(choices, choose).hits;
+    (first as HTMLElement | undefined)?.click();
+    return { chosen: first !== undefined };
+  }
+
+  const type = (el: Entry, value: string, hide: boolean): string => {
+    if (value) el.setAttribute(`${mark}-typed`, put!.field);
+    if (hide && isInput(el)) el.type = 'password'; // dots instead of digits, for a picture or a reading of the page by anyone else in this moment
+    el.focus();
+    (el as HTMLInputElement).select();
+    document.execCommand(value ? 'insertText' : 'delete', false, value);
+    return el.value;
+  };
+  const pick = (el: HTMLSelectElement, index: number): boolean => {
+    if (index < 0) return false;
+    el.focus();
+    el.selectedIndex = index;
+    for (const name of ['input', 'change']) el.dispatchEvent(new Event(name, { bubbles: true }));
+    return true;
+  };
+  let done = false, left = 0;
+  const target = put ? best(put.field)?.el : undefined;
+  if (put && put.value === '') {
+    // The second box of a split number has no name of its own, so what GBrain typed into is marked.
+    for (const el of inputs) if ((el.getAttribute(`${mark}-typed`) === put.field || found.some(entry => entry.el === el && entry.kind === put.field)) && isInput(el) && el.value) {
+      left += type(el, '', false).length;
+      if (!el.value && el.type === 'password') el.type = 'text'; // so no password manager takes it for a sign-in
+    }
+    done = left === 0;
+  } else if (put && target) {
+    const { field, value } = put, digits = (text: string): string => text.replace(/\D/g, ''), hint = words(target).join(' ');
+    if (isSelect(target)) {
+      const options = Array.from(target.options), says = options.map(option => `${option.text} ${option.value}`.toLowerCase());
+      const brand = /^4/.test(value) ? /visa/ : /^(5[1-5]|2[2-7])/.test(value) ? /master/ : /^3[47]/.test(value) ? /amex|american/ : /^3[068]/.test(value) ? /diners/ : /^35/.test(value) ? /jcb/ : /discover/;
+      done = pick(target, field === 'month' ? options.length === 12 || options.length === 13 ? options.length - 13 + Number(value) : options.findIndex(option => Number(digits(option.text) || digits(option.value)) === Number(value))
+        : field === 'year' ? options.findIndex(option => [option.text, option.value].some(text => new RegExp(`^(20)?${value}$`).test(text.trim())))
+        : field === 'type' ? says.findIndex(text => brand.test(text)) : -1);
+    } else if (field === 'number') {
+      // Some forms split the number into boxes of four.
+      const from = inputs.indexOf(target), boxes = [target];
+      for (const next of inputs.slice(from + 1)) { if (target.maxLength < 3 || target.maxLength > 6 || boxes.length === 4 || !isInput(next) || next.maxLength < 3 || next.maxLength > 6 || kindOf(next)?.kind === 'cvc') break; boxes.push(next); }
+      let rest = value, typed = '';
+      for (const box of boxes) { const part = boxes.length > 1 ? rest.slice(0, box.maxLength) : rest; typed += digits(type(box, part, true)); rest = rest.slice(part.length); }
+      done = typed === value && (boxes.length === 1 || rest === '');
+    } else if (field === 'exp' || field === 'month' || field === 'year') {
+      const month = value.slice(0, 2), year = value.slice(-2), long = /([yajråг])\1{3}/i.test(hint) || field === 'year' && target.maxLength === 4;
+      const tries = field === 'month' ? [value] : field === 'year' ? long || target.maxLength !== 2 && !/^[yajrг]{2}$/i.test(hint.trim()) ? [`20${value}`, value] : [value, `20${value}`]
+        : long ? [`${month}/20${year}`, `${month}20${year}`, `${month}/${year}`] : [`${month}/${year}`, `${month}${year}`, `${month}/20${year}`];
+      if (target.type === 'month') {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(target, `20${year}-${month}`);
+        for (const name of ['input', 'change']) target.dispatchEvent(new Event(name, { bubbles: true }));
+        done = target.value === `20${year}-${month}`;
+      } else for (const attempt of tries) if (digits(type(target, attempt, true)) === digits(attempt)) { done = true; break; }
+    } else if (field === 'cvc') done = digits(type(target, value, true)) === value;
+    // What the shop filled in itself stays.
+    else done = target.value !== '' || type(target, value, false) !== '';
+  }
+
+  const labels = wanted.map((text, index) => {
+    const name = `${tag}-${index}`, { rank, hits } = matching(elements.filter(el => el.matches('button, input[type=submit], input[type=button], input[type=image], [role=button], a')), text);
+    for (const el of elements) if (el.getAttribute(mark) === name) el.removeAttribute(mark);
+    // A shop often shows the same button twice, above and below. Two with different texts are two different things.
+    // Beside "Pay €50.00" there may be "Pay later with …", and only the first one names an amount.
+    const texts = [...new Set(hits.map(show))], priced = texts.filter(text => /\d/.test(text)), label = texts.length === 1 ? texts[0]! : priced.length === 1 ? priced[0]! : null;
+    if (label !== null) { const same = hits.filter(el => show(el) === label); (same.find(el => !(el as HTMLButtonElement).disabled && el.getAttribute('aria-disabled') !== 'true') ?? same[0]!).setAttribute(mark, name); }
+    return { rank, label };
   });
-  if (buttons.length === 1) buttons[0]!.setAttribute(mark, `${tag}-pay`);
-  const filled = Array.from(document.querySelectorAll('input, select, textarea')).filter(el => shown(el) && !['password', 'submit', 'button'].includes((el as HTMLInputElement).type))
-    .map(el => { const field = el as HTMLInputElement; return `${field.name}=${field.type === 'checkbox' || field.type === 'radio' ? String(field.checked) + field.value : field.value}`; });
-  const big = Array.from(document.querySelectorAll('iframe')).filter(el => { const box = el.getBoundingClientRect(); return shown(el) && box.width >= 240 && box.height >= 240; }).length;
-  return { origin: location.origin, page: location.href.split('#')[0]!, text: squeeze(document.body.innerText), filled: filled.join('\n'), button: buttons.length === 1 ? label(buttons[0]!) : null, buttons: buttons.length, big };
+  const card = new Set<Element>(found.map(({ el }) => el));
+  const filled = elements.filter(el => el.matches('input, select, textarea') && !card.has(el) && shown(el) && !/^(password|submit|button|search)$/.test((el as HTMLInputElement).type))
+    .map(el => { const field = el as HTMLInputElement; return `${field.name}=${/^(checkbox|radio)$/.test(field.type) ? String(field.checked) + field.value : field.value}`; });
+  const fields = Object.fromEntries(kinds.flatMap(([kind]) => { const entry = best(kind); return entry ? [[kind, entry.score]] : []; })) as Partial<Record<string, number>>;
+  return { origin: location.origin, page: location.href, visible: main || innerWidth > 30 && innerHeight > 8, text: lines(texts.join('\n')), filled: filled.join('\n'), labels, fields, done, left,
+    big: elements.filter(el => el.tagName === 'IFRAME' && shown(el, 239, 239)).length };
 }
+type Read = Extract<NonNullable<ReturnType<typeof inFrame>>, { origin: string }>;
 
 /**
- * Runs in the shop's page right before the click. Says whether the button can be pressed, and lets only the first press
+ * Runs in the button's frame right before the click. Says whether the button can be pressed, and lets only the first press
  * through: two presses can be two payments. Aside presses the button even when asked for a trial click, so never use one.
  */
-function readyForOneClick({ selector }: { selector: string }): boolean {
-  const button = document.querySelector<HTMLElement>(selector);
-  if (!button || (button as HTMLButtonElement).disabled || button.getAttribute('aria-disabled') === 'true') return false;
-  button.scrollIntoView({ block: 'center' });
-  const box = button.getBoundingClientRect(), hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-  if (!hit || !button.contains(hit)) return false;
+function readyForOneClick({ mark, name }: { mark: string; name: string }): 'no' | 'mouse' | 'pressed' {
+  const find = (root: Document | ShadowRoot): HTMLElement | null => {
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>('*'))) { if (el.getAttribute(mark) === name) return el; const inside = el.shadowRoot && find(el.shadowRoot); if (inside) return inside; }
+    return null;
+  };
+  const button = find(document);
+  if (!button || (button as HTMLButtonElement).disabled || button.getAttribute('aria-disabled') === 'true') return 'no';
   let pressed = 0;
   window.addEventListener('click', event => {
+    if (!event.composedPath().includes(button)) return;
     if (pressed > 0 && Date.now() - pressed < 15_000) { event.preventDefault(); event.stopImmediatePropagation(); return; }
-    if (event.composedPath().includes(button)) pressed = Date.now();
+    pressed = Date.now();
   }, true);
-  return true;
+  button.scrollIntoView({ block: 'center' });
+  const box = button.getBoundingClientRect(), hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  if (hit && button.contains(hit)) return 'mouse';
+  // A chat bubble or a cookie notice lies on it.
+  setTimeout(() => button.click(), 0);
+  return 'pressed';
 }
 
-/** The mark on the pay button. The shop's page can read it, and it opens nothing. */
+/** The mark on the buttons. The shop's page can read it, and it opens nothing. */
 const newTag = (): string => toBase64url(sha256(bytes(`${Math.random()}${Date.now()}${Math.random()}`))).slice(0, 12);
 
-/** Reads the checkout as it is now. The total has to be the one on the pay button, or else the highest amount on the page. */
-async function look(page: Page, wanted: string, form: CurrencyForm, tag: string): Promise<Seen & { big?: number }> {
-  const top = await page.evaluate(inPage, { mark: MARK, tag, wanted });
-  const fields: Partial<Record<Field, Place>> = {}, origins: string[] = [], main = page.mainFrame();
-  let own = false, twice = false;
+/** Reads the whole checkout as it is now, with every frame in it. */
+async function look(page: Page, { buttons, form }: { buttons: Buttons; form: CurrencyForm }, amount: number, tag: string): Promise<Seen | null> {
+  const main = page.mainFrame(), all: { frame: Frame; read: Read }[] = [];
   for (const frame of page.frames()) {
-    const seen = await quietly(() => frame.evaluate(inFrame, { put: null }));
-    if (!seen) continue;
-    if (frame === main || !CARD_FRAME_ORIGINS.includes(seen.origin)) { if (seen.own.length > 0) own = true; continue; }
-    for (const field of seen.fields as Field[]) { if (fields[field]) twice = true; fields[field] = { frame, origin: seen.origin }; }
-    if (seen.fields.some(field => field !== 'zip' && field !== 'name') && !origins.includes(seen.origin)) origins.push(seen.origin);
+    const read = await quietly(() => frame.evaluate(inFrame, { mark: MARK, tag, wanted: [buttons.pay, buttons.next], put: null, choose: null }));
+    if (read && 'origin' in read && read.visible) all.push({ frame, read }); else if (frame === main) return null;
   }
-  if (own) return { ok: false, code: 'card_fields_not_protected' };
-  if (!fields.number || !fields.exp || !fields.cvc) return { ok: false, code: 'no_card_form' };
-  if (twice) return { ok: false, code: 'more_than_one_card_form' };
-  if (top.button === null) return { ok: false, code: top.buttons === 0 ? 'no_pay_button' : 'more_than_one_pay_button' };
-  const onButton = amountsIn(top.button, form), amounts = amountsIn(top.text, form);
-  return { ok: true, origin: top.origin, page: top.page, text: toBase64url(sha256(bytes(`${top.text}\n${top.filled}`))), button: top.button,
-    amounts: onButton.length > 0 ? onButton : amounts.length > 0 ? [Math.max(...amounts)] : [], frames: origins.sort(), fields, big: top.big };
+  const top = all.find(({ frame }) => frame === main)?.read;
+  if (!top) return null;
+  // A label alone is only a card number with an expiry date beside it.
+  const numbers = all.filter(({ read }) => (read.fields.number ?? 0) > 1 || read.fields.number && (read.fields.exp || read.fields.month)).sort((a, b) => b.read.fields.number! - a.read.fields.number!);
+  const number = numbers.find(({ read }) => read.fields.exp || read.fields.month) ?? numbers[0], fields: Partial<Record<Field, Place>> = {};
+  if (number) for (const field of ['number', 'type', 'exp', 'month', 'year', 'cvc', 'name', 'first', 'last', 'zip'] as Field[]) {
+    const holder = number.read.fields[field] ? number : field === 'number' ? undefined
+      : all.filter(({ read }) => read.fields[field]).sort((a, b) => Number(b.read.origin === number.read.origin) - Number(a.read.origin === number.read.origin) || b.read.fields[field]! - a.read.fields[field]!)[0];
+    if (holder) fields[field] = { frame: holder.frame, origin: holder.read.origin };
+  }
+  if (fields.exp) { delete fields.month; delete fields.year; }
+  if (fields.first && fields.last) delete fields.name; else { delete fields.first; delete fields.last; }
+  let same_name = false;
+  const button = (index: number): Pressable | null => {
+    const lowest = Math.min(9, ...all.map(({ read }) => read.labels[index]!.rank)), hits = all.filter(({ read }) => read.labels[index]!.rank === lowest);
+    if (lowest === 9) return null;
+    const best = hits.find(({ frame }) => frame === main) ?? hits[0]!, { label } = best.read.labels[index]!;
+    if (label === null) same_name = true;
+    return label === null ? null : { frame: best.frame, label };
+  };
+  const pay = button(0), next = buttons.next ? button(1) : null;
+  // A frame without an address of its own belongs to the page around it.
+  const goes_to = [...new Set((['number', 'exp', 'month', 'year', 'cvc'] as Field[]).flatMap(field => fields[field] ? [fields[field].origin === 'null' ? top.origin : fields[field].origin] : []))].sort();
+  return { origin: top.origin, page: top.page, filled: toBase64url(sha256(bytes(top.filled))), big: top.big, fields, goes_to, pay, next, same_name,
+    total: findTotal(pay?.label ?? '', all.map(({ read }) => read.text).join('\n'), form, amount) };
 }
+const flaw = (seen: Seen, buttons: Buttons): string | null => !seen.fields.number ? 'no_card_form' : (buttons.next ? seen.next : seen.pay) ? null : seen.same_name ? 'more_than_one_pay_button' : 'no_pay_button';
 
-/** Waits until the checkout is complete and has stopped changing. */
-async function settled(page: Page, wanted: string, form: CurrencyForm, tag: string): Promise<Seen & { big?: number }> {
-  let before = '', seen: Seen & { big?: number } = { ok: false, code: 'no_card_form' };
-  for (const end = Date.now() + 25_000; Date.now() < end; await sleep(700)) {
-    seen = await quietly(() => look(page, wanted, form, tag)) ?? { ok: false, code: 'page_not_readable' };
-    if (!seen.ok) { if (seen.code === 'card_fields_not_protected') return seen; before = ''; continue; }
-    const now = JSON.stringify([seen.page, seen.text, seen.button, seen.amounts, seen.frames]);
-    if (now === before) return seen;
+/** Waits until the checkout is complete and what matters in it has stopped changing. A countdown or an advert may go on. */
+async function settled(page: Page, input: { buttons: Buttons; form: CurrencyForm }, amount: number, tag: string): Promise<Seen | null> {
+  let before = '', same = 0, seen: Seen | null = null, chosen = false;
+  const began = Date.now();
+  for (; Date.now() - began < 25_000; await sleep(700)) {
+    seen = await quietly(() => look(page, input, amount, tag)) ?? null;
+    if (seen && !seen.fields.number && input.buttons.choice && !chosen && !('missing' in seen.total)) {
+      for (const frame of page.frames()) { const answer = await quietly(() => frame.evaluate(inFrame, { mark: MARK, tag, wanted: [], put: null, choose: input.buttons.choice })); if (answer && 'chosen' in answer && answer.chosen) { chosen = true; break; } }
+      continue;
+    }
+    if (!seen || flaw(seen, input.buttons)) { before = ''; continue; }
+    const now = JSON.stringify([seen.origin, seen.filled, seen.pay?.label, 'missing' in seen.total ? 0 : seen.total.times, seen.goes_to]);
+    same = now === before ? same + 1 : 0;
     before = now;
+    if (same >= 2 && (!('missing' in seen.total) || Date.now() - began > 10_000)) return seen; // a total is often the last to load
   }
   return seen;
 }
@@ -161,17 +291,18 @@ async function prepare(input: PrepareInput): Promise<Record<string, unknown>> {
   if (earlier) { runs.delete(input.id); await close(earlier.page); }
   const page = await quietly(() => openTab(input.url));
   if (!page) return { code: 'page_not_readable' };
-  const seen = await settled(page, input.button, input.form, newTag());
+  const seen = await settled(page, input, input.amount_minor, newTag()), wrong = seen ? flaw(seen, input.buttons) : 'page_not_readable';
   // A picture only of a checkout. Any other page, a signed-in one for instance, is nobody's business here.
-  if (!seen.ok) { await close(page); return { code: seen.code }; }
+  if (!seen || wrong) { await close(page); return { code: wrong }; }
   await picture(page);
-  if (seen.amounts.length !== 1 || seen.amounts[0] !== input.amount_minor) { await close(page); return { code: seen.amounts.some(Number.isFinite) ? 'other_total' : 'no_total', amount_minor: seen.amounts.find(Number.isFinite) ?? null }; }
+  const { total } = seen;
+  if ('missing' in total) { await close(page); return total.instead === null ? { code: 'no_total' } : { code: 'other_total', amount_minor: total.instead }; }
   // Two halves, so that neither the shop's page nor whoever carries this call knows the key.
   const half = await quietly(() => page.evaluate(() => Array.from(crypto.getRandomValues(new Uint8Array(32))), null));
   if (!half || half.length !== 32) { await close(page); return { code: 'page_not_readable' }; }
   const secret = hkdf(sha256, new Uint8Array([...half, ...fromBase64url(input.seed)]), undefined, bytes('gbrain-browser-key-1'), 32);
-  runs.set(input.id, { page, secret, used: false, frames: seen.big ?? 0, button: input.button });
-  return { code: 'ready', shop: seen.origin, page: seen.page, button: seen.button, card_frames: seen.frames, text_sha256: seen.text, browser_key: toBase64url(x25519.getPublicKey(secret)) };
+  runs.set(input.id, { page, secret, used: false, frames: seen.big, total });
+  return { code: 'ready', shop: seen.origin, page: seen.page, button: seen.pay?.label ?? input.buttons.pay, card_goes_to: seen.goes_to, notes: total.notes satisfies TotalNote[], filled_sha256: seen.filled, browser_key: toBase64url(x25519.getPublicKey(secret)) };
 }
 
 function open(run: Run, snapshot: PurchaseSnapshot, sealed: SealedCard): CardForBrowser {
@@ -180,39 +311,59 @@ function open(run: Run, snapshot: PurchaseSnapshot, sealed: SealedCard): CardFor
   return JSON.parse(new TextDecoder().decode(gcm(key, fromBase64url(sealed.iv), digest).decrypt(fromBase64url(sealed.data)))) as CardForBrowser;
 }
 
-/** Types into one card field, or empties it. Undefined when the frame is not the payment company's any more. */
-const type = async (place: Place, field: Field, value: string, hide: boolean) => await quietly(() => place.frame.evaluate(inFrame, { put: { origin: place.origin, field, value, hide } })) ?? undefined;
-
+/** Types into one card field, or empties it. Undefined when the frame belongs to someone else by now. */
+async function type(place: Place, field: Field, value: string): Promise<Read | undefined> {
+  const answer = await quietly(() => place.frame.evaluate(inFrame, { mark: MARK, tag: '-', wanted: [], put: { origin: place.origin, field, value }, choose: null }));
+  return answer && 'origin' in answer ? answer as Read : undefined;
+}
 async function empty(fields: Partial<Record<Field, Place>>): Promise<boolean> {
   let done = true;
-  for (const field of ['number', 'cvc', 'exp', 'name', 'zip'] as Field[]) {
+  for (const field of ['number', 'cvc', 'exp', 'month', 'year'] as Field[]) {
     const place = fields[field];
-    if (!place) continue;
-    if (((await type(place, field, '', false))?.left ?? 0) > 0) done = false;
+    if (place && ((await type(place, field, ''))?.left ?? 0) > 0) done = false;
   }
   return done;
 }
 
+/** Presses a button once, as soon as the shop lets it be pressed. */
+async function press(page: Page, input: LookInput, which: 0 | 1, tag: string): Promise<boolean> {
+  for (const end = Date.now() + 8000; Date.now() < end; await sleep(400)) {
+    const seen = await quietly(() => look(page, input, input.snapshot.amount_minor, tag)), button = which === 0 ? seen?.pay : seen?.next;
+    if (!button) continue;
+    const how = await quietly(() => button.frame.evaluate(readyForOneClick, { mark: MARK, name: `${tag}-${which}` }));
+    if (how === 'no') continue;
+    if (how === 'mouse') await quietly(() => button.frame.locator(`[${MARK}="${tag}-${which}"]`).click({ timeout: 5000 }));
+    return true;
+  }
+  return false;
+}
+
 /** What the tab shows now. Only the shop's own page, without a card form or pay button, and with this total, counts as an order. */
-async function outcome(page: Page, snapshot: PurchaseSnapshot, form: CurrencyForm, bigBefore: number): Promise<'order' | 'other_window' | 'checkout' | 'elsewhere' | 'unreadable'> {
-  const tag = newTag(), top = await quietly(() => page.evaluate(inPage, { mark: MARK, tag, wanted: snapshot.button }));
-  if (!top) return 'unreadable';
-  if (top.origin !== snapshot.shop) return 'elsewhere';
-  if (top.big > bigBefore) return 'other_window';
-  for (const frame of page.frames()) { const seen = await quietly(() => frame.evaluate(inFrame, { put: null })); if (seen && (seen.own.length > 0 || CARD_FRAME_ORIGINS.includes(seen.origin) && seen.fields.includes('number'))) return 'checkout'; }
-  if (top.buttons > 0) return 'checkout';
-  return amountsIn(top.text, form).includes(snapshot.amount_minor) ? 'order' : 'unreadable';
+async function outcome(page: Page, input: LookInput, bigBefore: number): Promise<'order' | 'other_window' | 'checkout' | 'elsewhere' | 'unreadable'> {
+  const { snapshot } = input, seen = await quietly(() => look(page, { ...input, buttons: { pay: snapshot.button, next: null, choice: null } }, snapshot.amount_minor, newTag()));
+  if (!seen) return 'unreadable';
+  if (seen.origin !== snapshot.shop) return 'elsewhere';
+  if (seen.big > bigBefore) return 'other_window';
+  if (seen.fields.number || seen.pay) return 'checkout';
+  return 'missing' in seen.total ? 'unreadable' : 'order';
 }
 
-async function orderShown(page: Page, snapshot: PurchaseSnapshot, form: CurrencyForm, bigBefore: number): Promise<boolean> {
-  if (await outcome(page, snapshot, form, bigBefore) !== 'order') return false;
-  await sleep(1500);
-  return await outcome(page, snapshot, form, bigBefore) === 'order';
+/** A page that says it is still working on the payment looks like an order too, so it has to stay as it is for a while. */
+async function orderShown(page: Page, input: LookInput, bigBefore: number): Promise<boolean> {
+  const read = () => quietly(() => page.evaluate(() => `${location.href}\n${document.body.innerText.replace(/\d/g, '')}`, null)); // a countdown may go on
+  let before: string | undefined;
+  for (let seconds = 0; seconds <= 6; seconds++, await sleep(1000)) {
+    if (await outcome(page, input, bigBefore) !== 'order') return false;
+    const now = await read();
+    if (seconds > 0 && now !== before) return false;
+    before = now;
+  }
+  return true;
 }
 
-/** Loads the checkout again, compares it with what the owner approved, fills, clicks once and empties the fields. */
+/** Loads the checkout again, compares shop and total with what the owner approved, fills, clicks once and empties the fields. */
 async function pay(input: PayInput): Promise<Record<string, unknown>> {
-  const { snapshot, form } = input, run = runs.get(snapshot.id);
+  const { snapshot, buttons } = input, run = runs.get(snapshot.id), began = Date.now();
   if (!run) return { code: 'browser_restarted' };
   if (run.used) return { code: 'already_used' };
   run.used = true;
@@ -221,63 +372,90 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   try { card = open(run, snapshot, input.sealed); } catch { await close(page); return { code: 'card_not_readable' }; } finally { run.secret.fill(0); }
   if (cardFlaw(card) || card.cvc.length !== codeLength(card.number)) { await close(page); return { code: 'card_not_valid' }; }
   await quietly(() => page.goto(snapshot.page, { timeout: 25_000 }));
-  const seen = await settled(page, run.button, form, tag);
-  const same = (now: Seen): string | null => !now.ok ? now.code
-    : now.origin !== snapshot.shop || now.page !== snapshot.page ? 'changed_shop'
-    : now.amounts.length !== 1 || now.amounts[0] !== snapshot.amount_minor ? 'changed_total'
-    : now.frames.join() !== snapshot.card_frames.join() ? 'changed_card_form'
-    : now.button !== snapshot.button ? 'changed_button' : null;
-  const differs = same(seen) ?? (seen.ok && seen.text !== snapshot.text_sha256 ? 'changed_page' : null);
-  if (differs || !seen.ok) { if (seen.ok && seen.origin === snapshot.shop) await picture(page); await close(page); return { code: differs }; }
+  if (snapshot.page.includes('#')) await quietly(() => page.reload({ timeout: 25_000 })); // to the same address with a # it only jumps
+  const look1 = await settled(page, input, snapshot.amount_minor, tag);
+  // The page may show the total as an item's price too, so the total is there only when it is there as often as before.
+  const differs = (now: Seen | null | undefined, later = false): string | null => !now ? 'page_not_readable'
+    : now.origin !== snapshot.shop ? 'changed_shop'
+    : 'missing' in now.total || !now.total.on_button && (later ? now.total.highest > Math.max(run.total.highest, snapshot.amount_minor) : run.total.on_button || now.total.times < run.total.times) ? 'changed_total'
+    : now.goes_to.some(origin => !snapshot.card_goes_to.includes(origin)) ? 'changed_card_form' : null;
+  const first = differs(look1) ?? (look1 && (flaw(look1, buttons) ?? (look1.filled !== snapshot.filled_sha256 ? 'changed_filled' : null)));
+  if (first || !look1) { if (look1?.origin === snapshot.shop) await picture(page); await close(page); return { code: first ?? 'page_not_readable' }; }
   if (Date.now() > Date.parse(snapshot.expires_at)) { await close(page); return { code: 'too_late' }; }
 
-  const values: [Field, string, number][] = [['number', card.number, card.number.length], ['exp', card.exp, 4], ['cvc', card.cvc, card.cvc.length], ['name', card.name, 0], ['zip', card.zip, 0]];
-  // A shop may send the order off by itself once the last field is filled. If the checkout is gone, nobody knows that nothing was paid.
+  let { fields } = look1, complete = false;
   const stop = async (code: string): Promise<Record<string, unknown>> => {
-    await empty(seen.fields);
-    await sleep(3000);
-    const now = await quietly(() => page.evaluate(() => ({ origin: location.origin, page: location.href.split('#')[0]! }), null)), stayed = now?.page === snapshot.page && await outcome(page, snapshot, form, run.frames) !== 'order';
-    if (now?.origin === snapshot.shop) await picture(page);
+    const cleared = await empty(fields);
+    if (complete) await sleep(3000);
+    const now = await quietly(() => page.evaluate(() => location.origin, null)), left = await outcome(page, input, run.frames) !== 'checkout';
+    if (cleared && now === snapshot.shop) await picture(page);
     await close(page);
-    return { code: stayed ? code : 'unknown' };
+    return complete || left ? { code: 'unknown', still_open: !left } : { code };
   };
-  for (const [field, value, digits] of values) {
-    const place = seen.fields[field];
-    if (!place || !value) continue;
-    const typed = await type(place, field, value, digits > 0);
-    if (!typed) return stop('changed_card_form');
-    if (digits > 0 && typed.digits !== digits) return stop('fill_failed');
+  const moved = async (): Promise<string | null> => { await sleep(300); return differs(await quietly(() => look(page, input, snapshot.amount_minor, tag))); };
+  const put = async (field: Field, value: string): Promise<string | null> => {
+    const place = fields[field];
+    if (!place || !value) return null;
+    const typed = await type(place, field, value);
+    return !typed ? 'changed_card_form' : typed.done || ['type', 'name', 'first', 'last', 'zip'].includes(field) ? null : 'fill_failed';
+  };
+  const number = await put('type', card.number) ?? await put('number', card.number);
+  if (number) return stop(number);
+  // Many forms show the date and the code only once the number is in.
+  for (const end = Date.now() + 4000; Date.now() < end && !((fields.exp || fields.month && fields.year) && fields.cvc); await sleep(400)) {
+    const now = await quietly(() => look(page, input, snapshot.amount_minor, tag));
+    if (now?.fields.number) fields = now.fields;
+  }
+  if (!fields.exp && !(fields.month && fields.year)) return stop('no_date_field');
+  const grown = await moved();
+  if (grown) return stop(grown);
+  const names = card.name.split(' '), last = names.length > 1 ? names.pop()! : card.name;
+  for (const [field, value] of [['name', card.name], ['first', names.join(' ')], ['last', last], ['zip', card.zip], ...(fields.cvc ? [['exp', card.exp], ['month', card.exp.slice(0, 2)], ['year', card.exp.slice(2)]] : [])] as [Field, string][]) {
+    const failed = await put(field, value);
+    if (failed) return stop(failed);
+  }
+  const before = await moved();
+  if (before) return stop(before);
+  // From here on a shop can send the order off by itself, and nobody knows for certain that nothing was paid.
+  complete = true;
+  for (const [field, value] of (fields.cvc ? [['cvc', card.cvc]] : [['exp', card.exp], ['month', card.exp.slice(0, 2)], ['year', card.exp.slice(2)]]) as [Field, string][]) {
+    const failed = await put(field, value);
+    if (failed) return stop(failed);
   }
   card = { number: '', exp: '', cvc: '', name: '', zip: '' };
-  for (const value of values) value[1] = '';
-  await sleep(300);
-  const again = await quietly(() => look(page, run.button, form, tag));
-  const moved = again ? same(again) : 'page_not_readable';
-  if (moved) return stop(moved);
-  const payButton = `[${MARK}="${tag}-pay"]`;
-  if (!await quietly(() => page.evaluate(readyForOneClick, { selector: payButton }))) return stop('button_not_ready');
-  await quietly(() => page.locator(payButton).click({ timeout: 5000 }));
-  let last: Awaited<ReturnType<typeof outcome>> = 'unreadable';
+  const after = await moved();
+  if (after) return stop(after);
+  if (buttons.next) {
+    if (!await press(page, input, 1, tag)) return stop('button_not_ready');
+    let there: Seen | null = null;
+    for (const end = Date.now() + 20_000; Date.now() < end && !there?.pay; await sleep(700)) there = await quietly(() => look(page, input, snapshot.amount_minor, tag)) ?? null;
+    await sleep(700);
+    there = await quietly(() => look(page, input, snapshot.amount_minor, tag)) ?? null;
+    if (differs(there, true) || !there?.pay) return stop('changed_total');
+  }
+  if (!await press(page, input, 0, tag)) return stop('button_not_ready');
+  let end: Awaited<ReturnType<typeof outcome>> = 'unreadable';
   const started = Date.now();
   // The form's own code reads the fields in the moment of the click. Three seconds later nothing needs them any more.
   await sleep(3000);
-  const cleared = await empty(seen.fields);
-  for (; Date.now() - started < input.wait_ms; await sleep(1000)) {
-    last = await outcome(page, snapshot, form, run.frames);
-    if (last === 'order' && await orderShown(page, snapshot, form, run.frames)) { await picture(page); await close(page); return { code: 'paid' }; }
-    if ((last === 'other_window' || last === 'elsewhere') && Date.now() - started > 4000) { if (cleared) await picture(page); return { code: 'bank' }; }
+  const cleared = await empty(fields);
+  // Aside ends a call after 120 seconds, and there has to be time to look for the order.
+  for (; Date.now() - started < input.wait_ms && Date.now() - began < 95_000; await sleep(1000)) {
+    end = await outcome(page, input, run.frames);
+    if (end === 'order' && await orderShown(page, input, run.frames)) { await picture(page); return { code: 'paid' }; }
+    if ((end === 'other_window' || end === 'elsewhere') && Date.now() - started > 4000) { if (cleared) await picture(page); return { code: 'bank' }; }
   }
   if (cleared) await picture(page); else await close(page);
   const found = await findOrder(input, run.frames);
-  return { code: found ? 'paid' : 'unknown', ...(found ? {} : { still_open: last === 'checkout' }) };
+  return { code: found ? 'paid' : 'unknown', ...(found ? {} : { still_open: end === 'checkout' }) };
 }
 
 /** Opens the checkout's address in a new tab and only reads. It never clicks. */
-async function findOrder({ snapshot, form }: LookInput, big: number): Promise<boolean> {
-  const page = await quietly(() => openTab(snapshot.page));
+async function findOrder(input: LookInput, big: number): Promise<boolean> {
+  const page = await quietly(() => openTab(input.snapshot.page));
   if (!page) return false;
   await sleep(4000);
-  const shown = await orderShown(page, snapshot, form, big);
+  const shown = await orderShown(page, input, big);
   if (shown) await picture(page);
   await close(page);
   return shown;
@@ -286,9 +464,9 @@ async function findOrder({ snapshot, form }: LookInput, big: number): Promise<bo
 /** After the bank or an unclear end: looks at the open tab, then at the checkout's address. */
 async function lookAgain(input: LookInput): Promise<Record<string, unknown>> {
   const run = runs.get(input.snapshot.id);
-  if (run && await orderShown(run.page, input.snapshot, input.form, run.frames)) { await picture(run.page); await close(run.page); return { code: 'paid' }; }
+  if (run && await orderShown(run.page, input, run.frames)) { await picture(run.page); return { code: 'paid' }; }
   if (await findOrder(input, run?.frames ?? 0)) return { code: 'paid' };
-  const now = run ? await outcome(run.page, input.snapshot, input.form, run.frames) : 'unreadable';
+  const now = run ? await outcome(run.page, input, run.frames) : 'unreadable';
   if (run) await picture(run.page);
   return { code: now === 'other_window' || now === 'elsewhere' ? 'bank' : 'unknown' };
 }

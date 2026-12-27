@@ -20,6 +20,8 @@ export interface PaymentSettings { version: 1; enabled: boolean; browser_url: st
 export type PurchaseStatus = 'requested' | 'opening' | 'ready' | 'paying' | 'paid' | 'bank' | 'unknown' | 'refused' | 'declined' | 'expired';
 export interface Purchase {
   version: 1; id: string; status: PurchaseStatus; code: string | null; url: string; item: string; amount_minor: number; currency: string; pay_button: string;
+  /** The button that leads from the card form to `pay_button`, and the choice that brings the card form up. Null when the checkout needs neither. */
+  next_button: string | null; card_choice: string | null;
   requested_by: string; requested_at: string; changed_at: string; snapshot: PurchaseSnapshot | null; card_last4: string | null; approved_at: string | null;
   /** What the page showed instead, when it differs from the request. */
   found_minor: number | null;
@@ -53,7 +55,7 @@ export class PaymentFiles {
     return join(this.dir, 'purchases', id);
   }
 
-  create(request: Pick<Purchase, 'url' | 'item' | 'amount_minor' | 'currency' | 'pay_button' | 'requested_by'>): Purchase {
+  create(request: Pick<Purchase, 'url' | 'item' | 'amount_minor' | 'currency' | 'pay_button' | 'next_button' | 'card_choice' | 'requested_by'>): Purchase {
     const at = new Date(this.now()).toISOString();
     const purchase: Purchase = { version: 1, id: randomBytes(16).toString('base64url'), status: 'requested', code: null, ...request, requested_at: at, changed_at: at, snapshot: null, card_last4: null, approved_at: null, found_minor: null };
     mkdirPrivate(this.folder(purchase.id), this.dir);

@@ -15,17 +15,19 @@ export interface PurchaseSnapshot {
   currency: string;
   /** Full text of the button that pays. */
   button: string;
-  /** Origins of the frames that hold the card fields. */
-  card_frames: string[];
-  /** SHA-256 of the checkout's visible text and filled-in fields, such as cart and address. */
-  text_sha256: string;
+  /** Origins of the pages that hold the card fields: a payment company's frame, or the shop itself. They get the card. */
+  card_goes_to: string[];
+  /** What the owner should look at in the picture, because GBrain can't tell it for certain. */
+  notes: TotalNote[];
+  /** SHA-256 of what is filled in at the checkout, such as address and quantity. */
+  filled_sha256: string;
   /** One-time public key of the browser program, base64url. */
   browser_key: string;
   expires_at: string;
 }
 
 export function canonicalSnapshot(s: PurchaseSnapshot): string {
-  return JSON.stringify(['gbrain-purchase-1', s.id, s.shop, s.page, s.item, s.amount_minor, s.currency, s.button, s.card_frames, s.text_sha256, s.browser_key, s.expires_at]);
+  return JSON.stringify(['gbrain-purchase-1', s.id, s.shop, s.page, s.item, s.amount_minor, s.currency, s.button, s.card_goes_to, s.notes, s.filled_sha256, s.browser_key, s.expires_at]);
 }
 
 /** The card and the 3-digit code, readable only on the phone and inside the browser program. */
@@ -54,42 +56,110 @@ export function cardFlaw({ number, exp }: { number: string; exp: string }, now =
 /** American Express prints four digits on the front, everyone else three on the back. */
 export const codeLength = (number: string): number => isAmex(number) ? 4 : 3;
 
-/** How a currency is written on a page: the signs that mean it and its number of decimals. */
-export interface CurrencyForm { code: string; signs: string[]; decimals: number }
+/** How a currency is written on a page: the signs that mean it, its number of decimals, and the signs and codes of all others. */
+export interface CurrencyForm { code: string; signs: string[]; decimals: number; others: string[] }
 
-const NUMBER = /\d[\d.,'\u2019\u00a0\u202f]*/g;
-const SEPARATORS = ".,'\u2019\u00a0\u202f";
+const NUMBER = /\d[\d.,'\u2019]*/g;
+const SEPARATORS = ".,'\u2019";
 
-/** A written number in the currency's smallest unit, or infinity when it can't be read for certain. */
-function minorUnits(written: string, decimals: number): number {
+/** What a written number can mean in the currency's smallest unit. Usually one amount, none when it isn't one. */
+function readings(written: string, decimals: number): number[] {
   let end = written.length;
   while (SEPARATORS.includes(written[end - 1]!)) end--;
-  const text = written.slice(0, end), last = Math.max(text.lastIndexOf('.'), text.lastIndexOf(',')), mark = text[last];
-  const once = last >= 0 && text.indexOf(mark!) === last;
-  // With three decimals, 1,234 on its own can be both. It counts as the larger one, so a small yes never covers it.
-  const alsoGroup = decimals === 3 && mark === ',' && !/[.'\u2019\u00a0\u202f]/.test(text);
-  const hasDecimals = decimals > 0 && once && !alsoGroup && text.length - last - 1 === decimals;
-  const groups = (hasDecimals ? text.slice(0, last) : text).split(/[.,'\u2019\u00a0\u202f]/);
-  // In India the groups before the last one have two digits, as in 1,23,456.
-  const fits = groups.every((group, index) => groups.length === 1 || (index === 0 ? group.length > 0 && group.length <= 3 : index === groups.length - 1 ? group.length === 3 : group.length === 2 || group.length === 3));
-  const value = Number(groups.join('') + (hasDecimals ? text.slice(last + 1) : '0'.repeat(decimals)));
-  return fits && Number.isSafeInteger(value) ? value : Infinity;
+  const text = written.slice(0, end), last = Math.max(text.lastIndexOf('.'), text.lastIndexOf(',')), tail = last < 0 ? 0 : text.length - last - 1, once = last >= 0 && text.indexOf(text[last]!) === last;
+  const whole = (part: string): string | null => {
+    const groups = part.split(/[.,'\u2019]/), first = groups[0]!;
+    // In India the groups before the last one have two digits, as in 1,23,456.
+    return groups.length === 1 || /^[1-9]\d{0,2}$/.test(first) && groups[groups.length - 1]!.length === 3 && groups.slice(1, -1).every(group => group.length === 2 || group.length === 3) ? groups.join('') : null;
+  };
+  const found: number[] = [], add = (units: string | null, rest: string): void => { const value = Number((units ?? 'x') + rest.padEnd(decimals, '0')); if (Number.isSafeInteger(value)) found.push(value); };
+  if (once && tail >= 1 && tail <= decimals) add(whole(text.slice(0, last)), text.slice(last + 1));
+  if (decimals === 0 && once && text.endsWith('00') && tail === 2) add(whole(text.slice(0, last)), ''); // ¥1,000.00
+  // With three decimals, 1,234 and 1.234 can be both.
+  if (found.length === 0 || tail === 3 && /^\d+[.,]\d+$/.test(text)) add(whole(text), '');
+  return found;
+}
+
+/** The numbers in a text. 1 299,00 is one number: read as two, it would be 299,00. */
+function numbersIn(text: string): { written: string; start: number; end: number }[] {
+  const found: { written: string; start: number; end: number }[] = [];
+  for (const { 0: written, index: start } of text.matchAll(NUMBER)) {
+    const before = found[found.length - 1], end = start + written.length;
+    const goesOn = before && start === before.end + 1 && /[^\S\n]/.test(text[before.end]!) && /^\d{3}(?!\d)/.test(written) && (/^\d{1,3}$/.test(before.written) || (before.end - before.start > before.written.length && /^\d+$/.test(before.written)));
+    if (goesOn) { before.written += written; before.end = end; } else found.push({ written, start, end });
+  }
+  return found;
+}
+
+export interface Amount {
+  readings: number[];
+  /** `own` is this currency for certain, `unclear` a bare sign that several share or no sign at all. */
+  currency: 'own' | 'unclear' | 'other';
+  signed: boolean;
+}
+
+/** Every amount in a text, and every other number with decimals or groups. */
+export function amountsIn(text: string, form: CurrencyForm): Amount[] {
+  type Mark = 'own' | 'own_sign' | 'unclear' | 'other';
+  const marks = new Map<string, Mark>(form.others.map(sign => [sign, sign === '$' || sign === '\u00a5' ? 'unclear' : 'other']));
+  for (const sign of [...form.signs, form.code]) marks.set(sign, sign === '$' ? 'own_sign' : 'own');
+  const longest = Math.max(...[...marks.keys()].map(sign => sign.length));
+  const isSign = (mark: string): boolean => /[^A-Za-z .]/.test(mark);
+  const endingAt = (end: number): { mark: Mark; sign: boolean } | null => {
+    for (let size = Math.min(longest, end); size > 0; size--) {
+      const written = text.slice(end - size, end), mark = marks.get(written), left = text.slice(Math.max(0, end - size - 4), end - size);
+      if (!mark || (!isSign(written) && /[A-Za-z]$/.test(left))) continue;
+      // C$20 is another dollar. Total$20 is a word right before the sign.
+      return { mark: isSign(written) && /(^|[^A-Za-z])[A-Z]{1,3}$/.test(left) ? 'other' : mark, sign: isSign(written) };
+    }
+    return null;
+  };
+  const startingAt = (start: number, alone: boolean): { mark: Mark; sign: boolean } | null => {
+    for (let size = longest; size > 0; size--) {
+      const written = text.slice(start, start + size), mark = marks.get(written), right = text.slice(start + size, start + size + 2);
+      if (!mark || /^[A-Za-z\d]/.test(right) || (!alone && /^\s?\d/.test(right))) continue;
+      return { mark, sign: isSign(written) };
+    }
+    return null;
+  };
+  const found: Amount[] = [];
+  for (const { written, start, end: stop } of numbersIn(text)) {
+    const end = stop + (/^[-\u2013\u2014]{1,2}/.exec(text.slice(stop, stop + 2))?.[0].length ?? 0); // 1.299,-
+    const before = endingAt(start) ?? (/\s/.test(text[start - 1] ?? '') ? endingAt(start - 1) : null);
+    const behind = /[.,]/.test(text[start - 1] ?? '') ? null : startingAt(end, !before) ?? (/\s/.test(text[end] ?? '') ? startingAt(end + 1, !before) : null);
+    const seen = [before, behind].filter(entry => entry !== null), has = (mark: Mark): boolean => seen.some(entry => entry.mark === mark);
+    // A code can also be a word, as in ALL 3 items, so on its own it needs an amount with decimals or groups.
+    const divided = /[.,]\d/.test(written), other = seen.some(entry => entry.mark === 'other' && (entry.sign || seen.length > 1 || divided));
+    const signed = other || has('own') || has('own_sign') || has('unclear');
+    if (!signed && !divided) continue;
+    found.push({ readings: readings(written, form.decimals), currency: has('own') && !other ? 'own' : other ? 'other' : has('own_sign') ? 'own' : 'unclear', signed });
+  }
+  return found;
 }
 
 /**
- * Every amount in this currency that the text shows. A sign with other letters before it, as in CA$, is another currency.
- * One that can't be read is infinity, so it can't be overlooked when the highest amount has to be the total.
+ * What to look at in the picture: the page doesn't write this total in one certain way, it shows higher amounts too, or
+ * amounts in another currency.
  */
-export function amountsIn(text: string, form: CurrencyForm): number[] {
-  const signs = [...form.signs, form.code];
-  const signEndsAt = (end: number): boolean => signs.some(sign => text.endsWith(sign, end) && !/[A-Za-z]/.test(text[end - sign.length - 1] ?? ''));
-  const signStartsAt = (start: number): boolean => signs.some(sign => text.startsWith(sign, start) && !/[A-Za-z\d]/.test(text[start + sign.length] ?? ''));
-  const found: number[] = [];
-  for (const { 0: written, index } of text.matchAll(NUMBER)) {
-    const end = index + written.length;
-    const before = signEndsAt(index) || (/\s/.test(text[index - 1] ?? '') && signEndsAt(index - 1));
-    const behind = !/[.,]/.test(text[index - 1] ?? '') && (signStartsAt(end) || (/\s/.test(text[end] ?? '') && signStartsAt(end + 1)));
-    if (before || behind) found.push(minorUnits(written, form.decimals));
-  }
-  return found;
+export type TotalNote = 'unclear_amount' | 'higher_amounts' | 'other_currency';
+export interface Total {
+  /** The button names the total itself. */
+  on_button: boolean;
+  /** How often the page shows it, and the highest amount beside it. */
+  times: number; highest: number;
+  notes: TotalNote[];
+}
+
+/** Looks for the total that was asked for, first on the button and then on the page. Without it, says what is there instead. */
+export function findTotal(button: string, page: string, form: CurrencyForm, wanted: number): Total | { missing: true; instead: number | null } {
+  const is = (amount: Amount): boolean => amount.currency !== 'other' && amount.readings.includes(wanted);
+  const certain = (amount: Amount): boolean => amount.currency === 'own' && amount.readings.length === 1;
+  const max = (amounts: Amount[]): number => Math.max(0, ...amounts.filter(amount => amount.signed && amount.currency !== 'other').flatMap(amount => amount.readings));
+  const onButton = amountsIn(button, form), onPage = amountsIn(page, form), highest = max(onPage);
+  if (onButton.some(is)) return { on_button: true, times: 1, highest, notes: onButton.some(amount => is(amount) && certain(amount)) ? [] : ['unclear_amount'] };
+  if (onButton.some(amount => amount.signed)) return { missing: true, instead: max(onButton) || null };
+  const signed = onPage.filter(amount => amount.signed && is(amount)), hits = signed.length > 0 ? signed : onPage.filter(is);
+  if (hits.length === 0) return { missing: true, instead: highest || null };
+  return { on_button: false, times: hits.length, highest,
+    notes: [...(hits.some(certain) ? [] : ['unclear_amount' as const]), ...(highest > wanted ? ['higher_amounts' as const] : []), ...(onPage.some(amount => amount.currency === 'other') ? ['other_currency' as const] : [])] };
 }

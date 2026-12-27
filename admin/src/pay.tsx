@@ -6,7 +6,7 @@ import './index.css';
 import './pay.css';
 
 interface Receipt { id: string; status: string; message: string; shop: string; item: string; total: string; found_total: string | null; card_last4: string | null; requested_at: string; changed_at: string; pictures: ('before' | 'after')[] }
-interface Purchase extends Receipt { code: string | null; first_time: boolean; unclear: Receipt[]; unclear_elsewhere: boolean; snapshot?: PurchaseSnapshot; card?: StoredCard }
+interface Purchase extends Receipt { code: string | null; first_time: boolean; unclear: Receipt[]; unclear_elsewhere: boolean; snapshot?: PurchaseSnapshot; notes?: string[]; card?: StoredCard }
 
 const base = window.location.pathname.replace(/\/+$/, '');
 async function ask(path: string, body?: unknown): Promise<Purchase> {
@@ -16,7 +16,8 @@ async function ask(path: string, body?: unknown): Promise<Purchase> {
   return answer;
 }
 const host = (shop: string) => new URL(shop).host;
-const TITLES: Record<string, string> = { paying: 'Paying…', paid: 'Paid', bank: 'Your bank is asking', unknown: 'Not sure', refused: 'Not paid', declined: 'Not paid', expired: 'Too late' };
+const receivers = ({ shop, card_goes_to }: PurchaseSnapshot) => card_goes_to.map(origin => origin === shop ? 'this shop' : host(origin)).join(' and ');
+const TITLES: Record<string, string> = { paying: 'Paying…', paid: 'Paid', bank: 'Another page opened', unknown: 'Not sure', refused: 'Not paid', declined: 'Not paid', expired: 'Too late' };
 
 function Pay() {
   const [purchase, setPurchase] = useState<Purchase>();
@@ -24,6 +25,8 @@ function Pay() {
   const [cvc, setCvc] = useState('');
   const [busy, setBusy] = useState<'' | 'opening' | 'yes' | 'no' | 'look'>('');
   const [left, setLeft] = useState(0);
+  /** The yes is on its way, or got lost on it. Only GBrain knows then whether it pays. */
+  const [sent, setSent] = useState(false);
   const started = useRef(false);
 
   const run = async (what: typeof busy, call: () => Promise<Purchase>) => {
@@ -39,10 +42,10 @@ function Pay() {
     void open();
   }, []);
 
-  const waiting = purchase?.status === 'paying' || purchase?.status === 'opening';
+  const lost = sent && busy === '', waiting = lost || purchase?.status === 'paying' || purchase?.status === 'opening';
   useEffect(() => {
     if (!waiting) return;
-    const tick = setInterval(() => { void ask('state').then(setPurchase, () => undefined); }, 1500);
+    const tick = setInterval(() => { void ask('state').then(now => { setPurchase(now); setSent(false); if (now.status !== 'ready') setError(''); }, () => undefined); }, 1500);
     return () => clearInterval(tick);
   }, [waiting]);
   const until = purchase?.snapshot?.expires_at;
@@ -58,7 +61,7 @@ function Pay() {
     event.preventDefault();
     if (!purchase?.snapshot || !purchase.card) return;
     const { snapshot, card } = purchase, code = cvc;
-    void run('yes', async () => { const yes = await approve(snapshot, card, code); setCvc(''); return ask('approve', yes); });
+    void run('yes', async () => { const yes = await approve(snapshot, card, code); setCvc(''); setSent(true); const now = await ask('approve', yes); setSent(false); return now; });
   };
 
   if (!purchase) return <main className="pay">{error ? <><h1>Payment</h1><p role="alert" className="pay-problem">{error}</p><button type="button" className="btn btn-secondary" onClick={() => void open()}>Try again</button></>
@@ -72,6 +75,7 @@ function Pay() {
       <div><dt>Total</dt><dd className="pay-total">{purchase.total}</dd></div>
       <div><dt>For</dt><dd>{purchase.item}<small>as your agent describes it</small></dd></div>
       {purchase.card_last4 && <div><dt>Card</dt><dd>ending {purchase.card_last4}</dd></div>}
+      {ready && <div><dt>Goes to</dt><dd>{receivers(purchase.snapshot!)}<small>gets the card number</small></dd></div>}
     </dl>
     {ready && purchase.first_time && <p className="pay-note">This agent hasn’t paid at this shop before.</p>}
     {!['paid', 'paying'].includes(status) && purchase.unclear.map(entry => <p key={entry.id} className="pay-problem">An earlier payment here has no clear end: {entry.total} for {entry.item}. Check it first, or you may pay twice.</p>)}
@@ -80,8 +84,10 @@ function Pay() {
       <p>This browser can’t use passkeys. Open the page in Safari to go on.</p>
       <a className="btn btn-primary pay-wide" href={`x-safari-${window.location.href}`}>Open in Safari</a>
     </>}
+    {ready && purchase.notes?.map(note => <p key={note} className="pay-problem">{note}</p>)}
     {ready && <Picture which="before" alt="The checkout as GBrain sees it now" />}
-    {ready && canUsePasskeys() && (left > 0 ? <form onSubmit={pay} autoComplete="off">
+    {lost && <p role="status"><span className="pay-spin" aria-hidden="true" />Asking GBrain whether your yes arrived…</p>}
+    {ready && !lost && canUsePasskeys() && (left > 0 ? <form onSubmit={pay} autoComplete="off">
       <label htmlFor="cvc">3-digit code on the back of the card ending {purchase.card!.last4}</label>
       <input id="cvc" inputMode="numeric" autoComplete="off" maxLength={4} value={cvc} disabled={busy !== ''} aria-describedby="cvc-amex" onChange={event => setCvc(event.target.value.replace(/\D/g, ''))} />
       <p id="cvc-amex" className="grant-help">American Express: the 4 digits on the front.</p>
@@ -89,7 +95,7 @@ function Pay() {
       <button type="button" className="btn btn-secondary pay-wide" disabled={busy !== ''} onClick={() => void run('no', () => ask('decline', {}))}>No, don’t pay</button>
       <p className="grant-help">Your yes pays once, only here and only this total. It runs out in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.</p>
     </form> : <><p>The time for this yes is over.</p><button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void open()}>{busy === 'opening' ? 'Opening…' : 'Look at the checkout again'}</button></>)}
-    {!ready && <p role="status">{waiting && <span className="pay-spin" aria-hidden="true" />}{purchase.message}{purchase.found_total && ` It shows ${purchase.found_total}.`}</p>}
+    {!ready && <p role="status">{waiting && <span className="pay-spin" aria-hidden="true" />}{purchase.message}{purchase.found_total && ` The highest amount on it is ${purchase.found_total}.`}</p>}
     {status === 'requested' && canUsePasskeys() && <button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void open()}>{busy === 'opening' ? 'Opening…' : 'Try again'}</button>}
     {(status === 'bank' || status === 'unknown') && <button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void run('look', () => ask('look', {}))}>{busy === 'look' ? 'Looking…' : 'Look for the order again'}</button>}
     {error && <p role="alert" className="pay-problem">{error}</p>}

@@ -7,7 +7,7 @@ interface Receipt { id: string; status: string; message: string; shop: string; i
 interface PaymentState { csrf_token: string; enabled: boolean; card: { last4: string; saved_at: string; origin: string } | null; new_salt: string; browser: { url: string | null; token_saved: boolean }; purchases: Receipt[] }
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-const WORDS: Record<string, string> = { requested: 'Waiting for you', opening: 'Opening', ready: 'Waiting for you', paying: 'Paying', paid: 'Paid', bank: 'At the bank', unknown: 'Not sure', refused: 'Not paid', declined: 'You said no', expired: 'Too late' };
+const WORDS: Record<string, string> = { requested: 'Waiting for you', opening: 'Opening', ready: 'Waiting for you', paying: 'Paying', paid: 'Paid', bank: 'Finish it in Aside', unknown: 'Not sure', refused: 'Not paid', declined: 'You said no', expired: 'Too late' };
 
 /** The card agents can ask to pay with, its switch, and a receipt for every attempt. */
 export function Payments() {
@@ -85,12 +85,12 @@ function CardForm({ state, busy, problem, onClose, onSave }: { state: PaymentSta
       {!onPhone() && <p style={{ marginBottom: 12, color: 'var(--error)' }}>Do this on your phone. A passkey made on a computer where your agent works could be within its reach.</p>}
       {field('number', 'Card number', '1234 5678 9012 3456', true)}
       {field('exp', 'Expiry date', 'MM/YY', true)}
-      {field('name', 'Name on the card (optional)', '')}
+      {field('name', 'Name on the card', '')}
       {field('zip', 'Billing ZIP or postal code (optional)', '')}
       <p className="grant-help">Next, your phone asks for a passkey. It encrypts the card, so GBrain can’t read it. The 3-digit code is never saved. You type it with each payment.</p>
       <Problem text={error || problem} />
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}><button type="button" className="btn btn-secondary" disabled={working || busy} onClick={onClose}>Cancel</button>
-        <button type="submit" className="btn btn-primary" disabled={working || busy || !typed.number || !typed.exp}>{working || busy ? 'Saving…' : 'Save with a passkey'}</button></div>
+        <button type="submit" className="btn btn-primary" disabled={working || busy || !typed.number || !typed.exp || !typed.name.trim()}>{working || busy ? 'Saving…' : 'Save with a passkey'}</button></div>
     </form>}
   </Dialog>;
 }

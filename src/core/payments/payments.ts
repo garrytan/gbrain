@@ -7,14 +7,14 @@ import { randomBytes } from 'node:crypto';
 import type { BrowserAnswer, ConnectBrowser, PaymentBrowser } from './aside.ts';
 import { BROWSER_PROGRAM } from './browser-program.generated.ts';
 import { verifyApproval, type Assertion } from './passkey.ts';
-import { canonicalSnapshot, type CurrencyForm, type PurchaseSnapshot, type SealedCard } from './shared.ts';
+import { canonicalSnapshot, type CurrencyForm, type PurchaseSnapshot, type SealedCard, type TotalNote } from './shared.ts';
 import { APPROVAL_MINUTES, type PaymentFiles, type Purchase } from './store.ts';
 
 export class PaymentRefused extends Error { constructor(readonly code: string) { super(code); } }
 
 /** The browser program ends with one of these only when it has not pressed the button. `already_used` isn't one: the first call may have. */
-const NOT_SENT = new Set(['browser_restarted', 'card_not_readable', 'card_not_valid', 'changed_shop', 'changed_total', 'changed_card_form', 'changed_button', 'changed_page', 'too_late',
-  'fill_failed', 'button_not_ready', 'page_not_readable', 'no_card_form', 'more_than_one_card_form', 'card_fields_not_protected', 'no_pay_button', 'more_than_one_pay_button']);
+const NOT_SENT = new Set(['browser_restarted', 'card_not_readable', 'card_not_valid', 'changed_shop', 'changed_total', 'changed_card_form', 'changed_filled', 'too_late',
+  'fill_failed', 'button_not_ready', 'page_not_readable', 'no_card_form', 'no_date_field', 'no_pay_button', 'more_than_one_pay_button']);
 /** How long the program watches the page after the click. With loading twice before and a look for the order after it, a call stays under Aside's 120 seconds. */
 const WATCH_MS = 40_000;
 const KEEP_OPEN_MS = 14 * 60_000;
@@ -24,13 +24,20 @@ const KEEP_OPEN_MS = 14 * 60_000;
  * nobody's, because shops write yen and yuan the same way.
  */
 export function currencyForm(code: string): CurrencyForm {
+  allSigns ??= new Map(Intl.supportedValuesOf('currency').map(currency => [currency, signsOf(currency)]));
+  const signs = allSigns.get(code) ?? signsOf(code);
+  return { code, signs: signs.filter(sign => sign !== '¥'), decimals: new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits ?? 2,
+    others: [...new Set([...allSigns].flatMap(([currency, other]) => currency === code ? [] : [currency, ...other]))].concat('¥').filter((sign, index, all) => (sign === '¥' || !signs.includes(sign)) && all.indexOf(sign) === index) };
+}
+let allSigns: Map<string, string[]> | undefined;
+function signsOf(code: string): string[] {
   const sign = (currencyDisplay: 'symbol' | 'narrowSymbol'): string => new Intl.NumberFormat('en-US', { style: 'currency', currency: code, currencyDisplay }).formatToParts(1).find(part => part.type === 'currency')!.value;
-  const own = sign('symbol'), narrow = sign('narrowSymbol'), signs = new Set([own, ...(/[A-Za-z]/.test(narrow) ? [] : [`${code.slice(0, 2)}${narrow}`])]);
-  return { code, signs: [...signs].filter(entry => entry !== code && entry !== '¥'), decimals: new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits ?? 2 };
+  const narrow = sign('narrowSymbol');
+  return [...new Set([sign('symbol'), ...(/[A-Za-z]/.test(narrow) ? [] : [`${code.slice(0, 2)}${narrow}`])])].filter(entry => entry !== code && !entry.includes('¤'));
 }
 export function moneyText(minor: number, currency: string): string {
-  const { decimals } = currencyForm(currency);
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(minor / 10 ** decimals);
+  const format = new Intl.NumberFormat('en-US', { style: 'currency', currency });
+  return format.format(minor / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2));
 }
 /** A total as the agent writes it, such as 19.99, in the smallest unit. */
 export function readTotal(total: string, currency: string): number | null {
@@ -47,6 +54,8 @@ export function checkoutUrl(value: string): URL | null {
   } catch { return null; } // silent-read-ok: the caller says that the address is wrong
 }
 
+const NOTES: TotalNote[] = ['unclear_amount', 'higher_amounts', 'other_currency'];
+const buttonsOf = ({ pay_button, next_button, card_choice }: Purchase) => ({ pay: pay_button, next: next_button, choice: card_choice });
 const text = (value: unknown, max: number): string | null => typeof value === 'string' && value.length > 0 && value.length <= max ? value : null;
 
 export class CardPayments {
@@ -106,16 +115,16 @@ export class CardPayments {
     if (over) await this.letGo(id, true);
     let browser: PaymentBrowser;
     try { browser = await this.browserFor(id); } catch (error) { return back(error instanceof PaymentRefused ? error.code : 'browser_offline'); }
-    const found = await this.call(browser, 'prepare', { id, url: purchase.url, button: purchase.pay_button, amount_minor: purchase.amount_minor, form: currencyForm(purchase.currency), seed: randomBytes(32).toString('base64url') });
+    const found = await this.call(browser, 'prepare', { id, url: purchase.url, buttons: buttonsOf(purchase), amount_minor: purchase.amount_minor, form: currencyForm(purchase.currency), seed: randomBytes(32).toString('base64url') });
     if (found.picture) files.savePicture(id, 'before', found.picture);
     if (this.find(id).status !== 'opening') { await this.letGo(id, true); return this.find(id); } // he said no meanwhile
     if (found.code === 'no_answer' || found.code === 'browser_failed') { await this.letGo(id); return back(found.code === 'no_answer' ? 'browser_offline' : 'browser_failed'); }
-    const shop = text(found.shop, 300), page = text(found.page, 4000), button = text(found.button, 300), browser_key = text(found.browser_key, 60), text_sha256 = text(found.text_sha256, 60), frames = found.card_frames;
-    if (found.code !== 'ready' || !shop || !page || !button || !browser_key || !text_sha256 || !Array.isArray(frames) || !checkoutUrl(page) || new URL(page).origin !== shop) {
+    const shop = text(found.shop, 300), page = text(found.page, 4000), button = text(found.button, 300), browser_key = text(found.browser_key, 60), filled_sha256 = text(found.filled_sha256, 60), goes_to = found.card_goes_to;
+    if (found.code !== 'ready' || !shop || !page || !button || !browser_key || !filled_sha256 || !Array.isArray(goes_to) || goes_to.length === 0 || !checkoutUrl(page) || new URL(page).origin !== shop) {
       await this.letGo(id);
       return files.change(id, { status: 'refused', code: found.code === 'ready' ? 'page_not_readable' : found.code, found_minor: typeof found.amount_minor === 'number' ? found.amount_minor : null });
     }
-    const snapshot: PurchaseSnapshot = { id, shop, page, item: purchase.item, amount_minor: purchase.amount_minor, currency: purchase.currency, button, card_frames: frames.map(String), text_sha256, browser_key,
+    const snapshot: PurchaseSnapshot = { id, shop, page, item: purchase.item, amount_minor: purchase.amount_minor, currency: purchase.currency, button, card_goes_to: goes_to.map(String), notes: NOTES.filter(note => Array.isArray(found.notes) && found.notes.includes(note)), filled_sha256, browser_key,
       expires_at: new Date(files.now() + APPROVAL_MINUTES * 60_000).toISOString() };
     return files.change(id, { status: 'ready', snapshot });
   }
@@ -135,11 +144,11 @@ export class CardPayments {
     return { purchase: paying, done: this.send(paying, snapshot, sealed, held.browser) };
   }
   private async send(purchase: Purchase, snapshot: PurchaseSnapshot, sealed: SealedCard, browser: PaymentBrowser): Promise<Purchase> {
-    const { files, log, watchMs = WATCH_MS } = this.deps, { id } = purchase, form = currencyForm(purchase.currency);
+    const { files, log, watchMs = WATCH_MS } = this.deps, { id } = purchase, form = currencyForm(purchase.currency), buttons = buttonsOf(purchase);
     try {
       if (!files.settings().enabled) { await this.letGo(id); return files.change(id, { status: 'refused', code: 'payments_off' }); }
-      let end = await this.call(browser, 'pay', { snapshot, form, sealed, wait_ms: watchMs });
-      if (end.code === 'no_answer') end = await this.call(await this.browserFor(id), 'lookAgain', { snapshot, form });
+      let end = await this.call(browser, 'pay', { snapshot, buttons, form, sealed, wait_ms: watchMs });
+      if (end.code === 'no_answer') end = await this.call(await this.browserFor(id), 'lookAgain', { snapshot, buttons, form });
       return await this.settle(id, end);
     } catch {
       log(`[payments] ${id} ended without an answer`);
@@ -160,7 +169,7 @@ export class CardPayments {
     const { files } = this.deps, purchase = this.find(id);
     if ((purchase.status !== 'bank' && purchase.status !== 'unknown') || !purchase.snapshot) return purchase;
     const browser = this.open.get(id)?.browser ?? await this.browserFor(id);
-    const end = await this.call(browser, 'lookAgain', { snapshot: purchase.snapshot, form: currencyForm(purchase.currency) });
+    const end = await this.call(browser, 'lookAgain', { snapshot: purchase.snapshot, buttons: buttonsOf(purchase), form: currencyForm(purchase.currency) });
     if (end.picture) files.savePicture(id, 'after', end.picture);
     if (end.code === 'paid') { await this.letGo(id); return files.change(id, { status: 'paid', code: null }); }
     if (end.code === 'no_answer') await this.letGo(id);

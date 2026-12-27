@@ -27,6 +27,8 @@ const request_purchase: Operation = {
     total: { type: 'string', required: true, description: 'Full amount to pay with shipping and tax, digits only, such as 19.99.' },
     currency: { type: 'string', required: true, description: 'Three letters, such as USD.' },
     pay_button: { type: 'string', required: true, description: 'Text on the button that pays, such as Pay now.' },
+    card_choice: { type: 'string', description: 'Only when the card form is hidden until something is picked: the text of that choice, such as Credit card.' },
+    next_button: { type: 'string', description: 'Only when the button that pays comes on a step after the card form: the text of the button that leads there, such as Review order.' },
   },
   mutating: true,
   idempotent: false,
@@ -38,6 +40,7 @@ const request_purchase: Operation = {
   handler: async (ctx, p) => {
     const { checkoutUrl, readTotal } = await import('../payments/payments.ts'), { PaymentFiles } = await import('../payments/store.ts'), { explain } = await import('../payments/messages.ts');
     const currency = String(p.currency ?? '').trim().toUpperCase(), item = String(p.item ?? '').replace(/\s+/g, ' ').trim(), pay_button = String(p.pay_button ?? '').replace(/\s+/g, ' ').trim();
+    const optional = (name: 'card_choice' | 'next_button'): string | null => String(p[name] ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) || null;
     const url = checkoutUrl(String(p.url ?? ''));
     if (!url) throw opError('invalid_params', 'url must be the full https address of the checkout page.', 'Pass the address of the page that has the card form.');
     if (!/^[A-Z]{3}$/.test(currency) || !Intl.supportedValuesOf('currency').includes(currency)) throw opError('invalid_params', 'currency must be a three-letter code.', 'Pass a code such as USD or EUR.');
@@ -50,7 +53,7 @@ const request_purchase: Operation = {
     if (missing) throw opError('payments_not_ready', explain(missing), 'Ask the owner to open the Credentials page of GBrain. Only they can change this.');
     if (ctx.dryRun) return { dry_run: true, action: 'request_purchase', url: url.href, item, currency };
     const unsure = files.purchases().filter(entry => mine(ctx, entry) && (entry.status === 'unknown' || entry.status === 'bank') && new URL(entry.url).origin === url.origin && Date.now() - Date.parse(entry.requested_at) < 7 * 86_400_000);
-    const purchase = files.create({ url: url.href, item, amount_minor, currency, pay_button, requested_by: requester(ctx) });
+    const purchase = files.create({ url: url.href, item, amount_minor, currency, pay_button, next_button: optional('next_button'), card_choice: optional('card_choice'), requested_by: requester(ctx) });
     return { ...await shown(purchase), approve_url: `${card!.origin}/pay/${purchase.id}`,
       next: 'Send approve_url to the owner. Then read purchase_status with this purchase_id. Never ask them for a card number.',
       ...(unsure.length > 0 ? { earlier_unclear: await Promise.all(unsure.slice(0, 3).map(shown)), warning: 'An earlier payment at this shop has no clear end. Tell the owner before they pay again.' } : {}) };

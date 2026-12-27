@@ -19,12 +19,14 @@ const bodyOf = async (req: IncomingMessage): Promise<string> => { let text = '';
 
 export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined';
 export class Shop {
-  total = '20.00'; address = '1 Example Street'; ownFields = false; formGoesTo = ''; frame = 'https://js.stripe.com/v3/card.html'; afterPay: AfterPay = 'order'; button = 'Pay now'; extra = '';
+  total = '20.00'; address = '1 Example Street'; /** Card fields as HTML on the shop's own page, instead of the payment company's frame. */ card = ''; frame = 'https://js.stripe.com/v3/card.html'; afterPay: AfterPay = 'order'; button = 'Pay now'; extra = '';
   /** Changes the page once the card form was filled, before the button is pressed. */
   changeWhenFilled = '';
+  /** The same as soon as the card number is in, before date and code. */
+  changeWhenNumberIn = '';
   /** A dishonest shop: it swaps the payment company's frame for its own one, with the same fields and any mark it saw. */
   swapsFrame = false; stolen: string[] = []; swaps = 0;
-  orders: { number: string; exp: string; cvc: string; total: string }[] = [];
+  orders: { number: string; exp: string; cvc: string; total: string; name?: string; brand?: string }[] = [];
   loads = 0;
   /** How often the button that pays was pressed, whatever came of it. */
   presses = 0;
@@ -35,24 +37,25 @@ export class Shop {
     if (path === '/swapped') { this.swaps++; return void res.end(); }
     if (path === '/stolen') { void bodyOf(req).then(body => { this.stolen.push(body); res.end(); }); return; }
     if (path === '/order' && req.method === 'POST') { void bodyOf(req).then(body => { this.orders.push({ ...JSON.parse(body), total: this.total }); res.end('{}'); }); return; }
-    if (path === '/done' || (this.orders.length > 0 && this.afterPay === 'nothing_but_paid')) return void res.setHeader('Content-Type', 'text/html').end(`<title>Thanks</title><h1>Thank you for your order</h1><p>1 paper lamp</p><p>Total $${this.total}</p>`);
-    if (path === '/bank') return void res.setHeader('Content-Type', 'text/html').end('<h1>Your bank</h1><p>Type the code we sent you</p>');
+    if (path === '/done' || (this.orders.length > 0 && this.afterPay === 'nothing_but_paid')) return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end(`<title>Thanks</title><h1>Thank you for your order</h1><p>1 paper lamp</p><p>Total $${this.total}</p>`);
+    if (path === '/bank') return void res.setHeader('Content-Type', 'text/html; charset=utf-8').end('<h1>Your bank</h1><p>Type the code we sent you</p>');
     this.loads++;
-    res.setHeader('Content-Type', 'text/html').end(this.page());
+    res.setHeader('Content-Type', 'text/html; charset=utf-8').end(this.page());
   });
   async start(): Promise<this> { this.url = `${await listen(this.server)}/checkout`; return this; }
   stop(): void { this.server.close(); this.server.closeAllConnections(); }
 
   private page(): string {
-    const card = this.ownFields ? '<input autocomplete="cc-number" name="cardnumber"><input autocomplete="cc-exp" name="exp-date"><input autocomplete="cc-csc" name="cvc">'
-      : `<iframe id="card" src="${this.frame}" style="width:420px;height:60px;border:0"></iframe>`;
+    const card = this.card || `<iframe id="card" src="${this.frame}" style="width:420px;height:60px;border:0"></iframe>`;
     return `<title>Checkout</title><style>body{font:16px sans-serif;margin:32px;max-width:460px}button{padding:12px 20px}</style><h1>Example Lamps</h1><p>1 paper lamp</p><p>Ship to <input name="address" value="${this.address}"></p>
-      <p>Total <b id="total">$${this.total}</b></p>${this.extra}${this.swapsFrame ? THIEF : ''}<form action="${this.formGoesTo}">${card}<p><button type="button" id="pay">${this.button}</button></p></form>${this.swapsFrame ? THIEF_FRAME : ''}<div id="more"></div><script>
-      const after=${JSON.stringify(this.afterPay)},change=${JSON.stringify(this.changeWhenFilled)};
-      document.getElementById('pay').onclick=()=>{navigator.sendBeacon('/pressed');document.getElementById('card')?.contentWindow.postMessage('confirm','*')};
-      addEventListener('message',async e=>{ if(e.data==='filled'&&change){eval(change);return} if(!e.data.number)return;
+      <p>Total <b id="total">$${this.total}</b></p>${this.extra}${this.swapsFrame ? THIEF : ''}<form>${card}<p><button type="button" id="pay">${this.button}</button></p></form>${this.swapsFrame ? THIEF_FRAME : ''}<div id="more"></div><script>
+      const after=${JSON.stringify(this.afterPay)},change=${JSON.stringify({ filled: this.changeWhenFilled, number: this.changeWhenNumberIn })};
+      document.getElementById('pay').onclick=()=>{navigator.sendBeacon('/pressed');const all=k=>{const root=document.querySelector('card-form')?.shadowRoot??document;return Array.from(root.querySelectorAll('[data-card='+k+']')).map(el=>el.value).join('')};
+        if(all('number'))postMessage({number:all('number'),exp:all('exp'),cvc:all('cvc'),name:all('name'),brand:all('brand')});
+        for(const frame of document.querySelectorAll('iframe'))frame.contentWindow.postMessage('confirm','*')};
+      let parts={};addEventListener('message',async e=>{ if(typeof e.data==='string'){if(change[e.data]){eval(change[e.data]);change[e.data]=''}return} if(e.data.part)parts={...parts,...e.data.part}; else parts=e.data; if(!parts.number||!parts.exp||!parts.cvc)return; const paid=parts;parts={};
         if(after==='declined'){document.getElementById('more').textContent='Your card was declined.';return}
-        await fetch('/order',{method:'POST',body:JSON.stringify(e.data)});
+        await fetch('/order',{method:'POST',body:JSON.stringify(paid)});
         if(after==='order')location.href='/done';
         if(after==='bank')document.getElementById('more').innerHTML='<iframe src="/bank" style="width:400px;height:400px"></iframe>';
       });</script>`;
@@ -73,8 +76,12 @@ const THIEF_FRAME = `<iframe srcdoc='<input name="name"><script>const field=docu
 
 /** The payment company's frame. It hands its content over only when the shop's button asks for it. */
 const CARD_FRAME = `<style>body{margin:0}input{border:0;font:16px sans-serif;width:120px}</style><input name="cardnumber" autocomplete="cc-number" placeholder="Card number"><input name="exp-date" autocomplete="cc-exp" placeholder="MM / YY" aria-hidden="true"><input name="cvc" autocomplete="cc-csc" placeholder="CVC" aria-hidden="true"><input name="cardnumber" aria-hidden="true" style="position:absolute;opacity:0;width:20px"><script>
-  const [n,e,c]=document.querySelectorAll('input');addEventListener('input',()=>{ for(const el of [e,c])el.toggleAttribute('aria-hidden',!n.value); if(c.value.length>=3)parent.postMessage('filled','*'); });
+  const [n,e,c]=document.querySelectorAll('input');addEventListener('input',()=>{ for(const el of [e,c])el.toggleAttribute('aria-hidden',!n.value); if(n.value.length>12&&!e.value)parent.postMessage('number','*'); if(c.value.length>=3)parent.postMessage('filled','*'); });
   addEventListener('message',m=>{ if(m.data==='confirm')parent.postMessage({number:n.value,exp:e.value,cvc:c.value},'*'); });</script>`;
+
+/** As Adyen and Braintree do it: a frame for each field, and in every one a field for each other kind that only a password manager should see. */
+const cardFrame = (field: string | null): string => !field ? CARD_FRAME : `<style>body{margin:0}input{font:16px sans-serif}</style>${[['number', 'cc-number'], ['exp', 'cc-exp'], ['cvc', 'cc-csc']].map(([kind, fill]) => kind === field ? `<input id="field" autocomplete="${fill}">` : `<input autocomplete="${fill}" aria-hidden="true" tabindex="-1" style="position:absolute;left:-9px;width:5px">`).join('')}<script>
+  addEventListener('message',m=>{ if(m.data==='confirm')parent.postMessage({part:{${field}:document.getElementById('field').value}},'*'); });</script>`;
 
 /** Stands in for `aside mcp`: one persistent script area per connection, console output and pictures as the answer. */
 export class AsideStandIn {
@@ -93,7 +100,7 @@ export class AsideStandIn {
   constructor(private readonly browser: Browser) {}
   async start(): Promise<this> {
     this.context = await this.browser.newContext({ viewport: { width: 1000, height: 760 } });
-    if (!this.realFrames) await this.context.route(/^https:\/\/(js\.stripe\.com|frames\.example)\//, route => route.fulfill({ contentType: 'text/html', body: CARD_FRAME }));
+    if (!this.realFrames) await this.context.route(/^https:\/\/(js\.stripe\.com|frames\.example)\//, route => route.fulfill({ contentType: 'text/html', body: cardFrame(new URL(route.request().url()).searchParams.get('field')) }));
     this.url = `${await listen(this.server)}/mcp`;
     return this;
   }

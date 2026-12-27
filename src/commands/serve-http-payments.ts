@@ -12,7 +12,7 @@ import rateLimit from 'express-rate-limit';
 import type { ProblemDetails } from '../core/creds/problem-details.ts';
 import { credentialId, FileVaultBackend, type CredentialVault } from '../core/creds/vault.ts';
 import { connectAside, type ConnectBrowser } from '../core/payments/aside.ts';
-import { explain, tell } from '../core/payments/messages.ts';
+import { explain, NOTE, tell } from '../core/payments/messages.ts';
 import { CardPayments, checkoutUrl, moneyText, PaymentRefused } from '../core/payments/payments.ts';
 import { passkeyPublicKey, type Assertion } from '../core/payments/passkey.ts';
 import type { SealedCard } from '../core/payments/shared.ts';
@@ -112,7 +112,7 @@ export function mountPayments(app: Express, deps: PaymentsDeps): CardPayments | 
     // Whoever asked holds this link too, so of another agent's purchases it only says that one is unclear.
     const own = others.filter(entry => entry.requested_by === purchase.requested_by), open = (entry: Purchase): boolean => entry.status === 'unknown' || entry.status === 'bank';
     return { ...receipt(purchase), code: purchase.code, pay_button: purchase.pay_button, first_time: !own.some(entry => entry.status === 'paid'), unclear: own.filter(open).slice(0, 3).map(receipt), unclear_elsewhere: others.some(entry => open(entry) && !own.includes(entry)),
-      ...(purchase.status === 'ready' && snapshot && card ? { snapshot, card: { last4: card.last4, credential_id: card.credential_id, prf_salt: card.prf_salt, iv: card.iv, data: card.data } } : {}) };
+      ...(purchase.status === 'ready' && snapshot && card ? { snapshot, notes: snapshot.notes.map(note => NOTE[note]), card: { last4: card.last4, credential_id: card.credential_id, prf_salt: card.prf_salt, iv: card.iv, data: card.data } } : {}) };
   };
   const existing = (req: Request): Purchase => { const purchase = files.purchase(idOf(req)); if (!purchase) throw new PaymentRefused('not_found'); return purchase; };
 

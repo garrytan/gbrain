@@ -7,7 +7,7 @@ import { readAnswer, type BrowserAnswer, type PaymentBrowser } from '../src/core
 import { tell } from '../src/core/payments/messages.ts';
 import { verifyApproval, type Assertion } from '../src/core/payments/passkey.ts';
 import { CardPayments, checkoutUrl, currencyForm, readTotal } from '../src/core/payments/payments.ts';
-import { amountsIn, canonicalSnapshot, cardFlaw, codeLength } from '../src/core/payments/shared.ts';
+import { amountsIn, canonicalSnapshot, cardFlaw, codeLength, findTotal, type CurrencyForm } from '../src/core/payments/shared.ts';
 import { PaymentFiles, type Purchase } from '../src/core/payments/store.ts';
 import { paymentsOperations } from '../src/core/ops/payments.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -32,7 +32,7 @@ const saveCard = (files: PaymentFiles): void => {
   files.saveCard({ version: 1, last4: '4242', ...passkey, prf_salt: 'x', iv: 'x', data: 'x', saved_at: '2026-01-01T00:00:00.000Z', viewer_sha256: 'x' });
   files.saveSettings({ version: 1, enabled: true, browser_url: 'http://127.0.0.1:1/mcp' });
 };
-const request = { url: 'https://shop.example/checkout', item: '1 paper lamp', amount_minor: 2000, currency: 'USD', pay_button: 'Pay', requested_by: 'client:a' };
+const request = { url: 'https://shop.example/checkout', item: '1 paper lamp', amount_minor: 2000, currency: 'USD', pay_button: 'Pay', next_button: null, card_choice: null, requested_by: 'client:a' };
 
 /** A browser that answers from a list and remembers what it was asked. */
 class FakeBrowser implements PaymentBrowser {
@@ -45,7 +45,7 @@ class FakeBrowser implements PaymentBrowser {
   }
   async close(): Promise<void> {}
 }
-const ready = async () => ({ code: 'ready', shop: 'https://shop.example', page: 'https://shop.example/checkout', button: 'Pay $20.00', card_frames: ['https://js.stripe.com'], text_sha256: 'abc', browser_key: 'key' });
+const ready = async () => ({ code: 'ready', shop: 'https://shop.example', page: 'https://shop.example/checkout', button: 'Pay $20.00', card_goes_to: ['https://js.stripe.com'], notes: [], filled_sha256: 'abc', browser_key: 'key' });
 async function atTheYes(answers: ConstructorParameters<typeof FakeBrowser>[0], clock = { now: Date.now() }) {
   const files = new PaymentFiles(folder(), () => clock.now), browser = new FakeBrowser({ prepare: ready, ...answers });
   saveCard(files);
@@ -69,9 +69,9 @@ describe('the yes', () => {
   });
 
   test('covers every field of the purchase', () => {
-    const base = { id: '1', shop: 's', page: 'p', item: 'i', amount_minor: 1, currency: 'USD', button: 'b', card_frames: ['f'], text_sha256: 't', browser_key: 'k', expires_at: 'e' };
+    const base = { id: '1', shop: 's', page: 'p', item: 'i', amount_minor: 1, currency: 'USD', button: 'b', card_goes_to: ['f'], notes: [], filled_sha256: 't', browser_key: 'k', expires_at: 'e' };
     for (const field of Object.keys(base) as (keyof typeof base)[]) {
-      expect(canonicalSnapshot({ ...base, [field]: field === 'amount_minor' ? 2 : field === 'card_frames' ? ['f', 'g'] : 'x' } as typeof base), field).not.toBe(canonicalSnapshot(base));
+      expect(canonicalSnapshot({ ...base, [field]: field === 'amount_minor' ? 2 : field === 'card_goes_to' ? ['f', 'g'] : field === 'notes' ? ['higher_amounts'] : 'x' } as typeof base), field).not.toBe(canonicalSnapshot(base));
     }
   });
 
@@ -140,35 +140,50 @@ test('a request nobody opens runs out after a day, and its files are only for th
   expect(statSync(join(files.dir, 'purchases', id, 'purchase.json')).mode & 0o777).toBe(0o600);
 });
 
+/** The amounts that are in this currency for certain. */
+const own = (text: string, form: CurrencyForm) => amountsIn(text, form).filter(amount => amount.currency === 'own').map(amount => amount.readings.length === 1 ? amount.readings[0] : amount.readings);
 test('reads amounts as shops write them', () => {
   const usd = currencyForm('USD'), eur = currencyForm('EUR'), jpy = currencyForm('JPY');
-  expect(amountsIn('Pay $1,234.50', usd)).toEqual([123450]);
-  expect(amountsIn('Total US$ 20', usd)).toEqual([2000]);
-  expect(amountsIn('CA$20.00 A$20.00', usd)).toEqual([]);
-  expect(amountsIn('Summe 1.234,50 €', eur)).toEqual([123450]);
-  expect(amountsIn('JP¥1,200, 1,200 JPY', jpy)).toEqual([1200, 1200]);
-  expect(amountsIn('₹1,23,456.00', currencyForm('INR'))).toEqual([12345600]);
+  expect(own('Pay $1,234.50', usd)).toEqual([123450]);
+  expect(own('Total US$ 20, $4.5', usd)).toEqual([2000, 450]);
+  expect(own('CA$20.00 A$20.00', usd)).toEqual([]);
+  expect(own('Summe 1.234,50 €', eur)).toEqual([123450]);
+  expect(own('1 299,00 € 1\u202f299,00 €, 1.299,- €', eur)).toEqual([129900, 129900, 129900]);
+  expect(own('$1 299.00', usd)).toEqual([129900]);
+  expect(own('1\n299,00 €', eur)).toEqual([29900]);
+  expect(own('JP¥1,200, 1,200 JPY', jpy)).toEqual([1200, 1200]);
+  expect(own('₹1,23,456.00', currencyForm('INR'))).toEqual([12345600]);
   expect([readTotal('19.99', 'USD'), readTotal('20', 'USD'), readTotal('1200', 'JPY')]).toEqual([1999, 2000, 1200]);
   for (const bad of ['0', '-5', '19.999', '1,000', '$5', '1e3', '']) expect(readTotal(bad, 'USD'), bad).toBeNull();
 });
 
-test('a yes in one currency never covers a total in another', () => {
+test('a sign that several currencies share is never taken for one of them without saying so', () => {
   const owners = new Map<string, string>();
   // Cuba's convertible peso, withdrawn in 2021, would share CU$ with the peso.
   for (const code of Intl.supportedValuesOf('currency').filter(code => code !== 'CUC')) for (const sign of currencyForm(code).signs) {
     expect(owners.get(sign), `${sign} means ${code} and another currency`).toBeUndefined();
     owners.set(sign, code);
   }
-  for (const code of ['COP', 'MXN', 'CLP', 'CAD', 'AUD']) expect(amountsIn('Pay $1,000.00', currencyForm(code)), code).toEqual([]);
-  for (const code of ['CNY', 'JPY']) expect(amountsIn('Pay ¥1,000', currencyForm(code)), code).toEqual([]);
-  expect(amountsIn('CO$1,000.00 or COP 1,000.00', currencyForm('COP'))).toEqual([100000, 100000]);
+  for (const code of ['COP', 'MXN', 'CLP', 'CAD', 'AUD']) expect(findTotal('Pay $1,000.00', '', currencyForm(code), readTotal('1000', code)!), code).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
+  for (const code of ['CNY', 'JPY']) expect(findTotal('Pay ¥1,000', '', currencyForm(code), readTotal('1000', code)!), code).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
+  expect(findTotal('Pay CO$1,000.00', '', currencyForm('COP'), 100000)).toMatchObject({ notes: [] });
+  // A yes in one currency never covers a total that the shop clearly writes in another.
+  for (const button of ['Pay CA$20.00', 'Pay 20.00 EUR', 'Pay €20.00', 'Pay C$20.00']) expect(findTotal(button, 'Total $20.00', currencyForm('USD'), 2000), button).toMatchObject({ missing: true });
 });
 
-test('an amount that can be read in two ways, or not at all, is never the smaller one', () => {
-  const kwd = currencyForm('KWD'), usd = currencyForm('USD');
-  expect(amountsIn('Pay KWD 1,234', kwd)).toEqual([1234000]);
-  expect(amountsIn('KWD 1.234, KWD 1,234.500, KWD 1.234,500, 1,234,567 KWD', kwd)).toEqual([1234, 1234500, 1234500, 1234567000]);
-  expect(amountsIn('Lamp $20.00, total $1.2.3 or $1,234,56', usd)).toEqual([2000, Infinity, Infinity]);
+test('finds the total on the button or on the page, and says what it can’t tell', () => {
+  const usd = currencyForm('USD'), kwd = currencyForm('KWD');
+  expect(findTotal('Pay $20.00', 'Lamp $89.00', usd, 2000)).toMatchObject({ on_button: true, notes: [] });
+  expect(findTotal('Pay $25.00', 'Lamp $20.00', usd, 2000)).toEqual({ missing: true, instead: 2500 });
+  expect(findTotal('Pay', 'Lamp $20.00\nTotal $20.00', usd, 2000)).toMatchObject({ on_button: false, times: 2, notes: [] });
+  expect(findTotal('Pay', 'Before $30.00\nTotal $20.00 (€18.00)', usd, 2000)).toMatchObject({ times: 1, highest: 3000, notes: ['higher_amounts', 'other_currency'] });
+  expect(findTotal('Pay', 'Total (USD) 20.00', usd, 2000)).toMatchObject({ times: 1, notes: ['unclear_amount'] });
+  expect(findTotal('Pay', 'Lamp $15.00, shipping $5.00', usd, 2000)).toEqual({ missing: true, instead: 1500 });
+  expect(findTotal('Pay', 'Quantity 20', usd, 2000)).toEqual({ missing: true, instead: null });
+  expect(findTotal('Pay', '1 299,00 €', currencyForm('EUR'), 29900)).toEqual({ missing: true, instead: 129900 });
+  expect(findTotal('Pay KWD 1.234', '', kwd, 1234)).toMatchObject({ on_button: true, notes: ['unclear_amount'] });
+  expect(own('KWD 1.234, KWD 1,234.500, KWD 1.234,500, 1,234,567 KWD', kwd)).toEqual([[1234, 1234000], 1234500, 1234500, 1234567000]);
+  expect(own('Lamp $20.00, total $1.2.3 or $1,234,56', usd)).toEqual([2000, [], []]);
 });
 
 test('a card is checked as a shop would check it', () => {
@@ -181,7 +196,7 @@ test('a card is checked as a shop would check it', () => {
 
 test('a page full of separators is read in one pass', () => {
   const started = performance.now();
-  for (const [text, amounts] of [["1'".repeat(200_000), []], [`$1${"'".repeat(200_000)}1`, [Infinity]]] as const) expect(amountsIn(text, currencyForm('USD'))).toEqual([...amounts]);
+  for (const [text, amounts] of [["1'".repeat(200_000), []], [`$1${"'".repeat(200_000)}1`, [[]]]] as const) expect(own(text, currencyForm('USD'))).toEqual([...amounts] as never);
   expect(performance.now() - started).toBeLessThan(2_000);
 });
 

@@ -4,7 +4,7 @@
 .pay-facts { margin: 0 0 18px; border: 1px solid #333; border-radius: 10px; }
 .pay-facts > div { display: flex; gap: 16px; padding: 11px 14px; border-bottom: 1px solid #262636; }
 .pay-facts > div:last-child { border-bottom: 0; }
-.pay-facts dt { flex: 0 0 52px; color: var(--text-secondary); }
+.pay-facts dt { flex: 0 0 62px; color: var(--text-secondary); }
 .pay-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .pay-facts small { display: block; color: var(--text-secondary); font-size: 13px; }
 .pay-total { font-size: 22px; font-weight: 600; line-height: 1.2; }
