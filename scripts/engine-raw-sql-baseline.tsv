@@ -1300,7 +1300,7 @@ src/core/search/vector-halfvec-index.ts	execute_raw	2	HALFVEC-289839: Postgres-o
 src/core/vector-halfvec-lifecycle.ts	driver_call	1	HALFVEC-289839: schema-replay halfvec-only guard probes pg_index/pg_attribute on reserved initSchema connection
 src/core/vector-halfvec-lifecycle.ts	execute_raw	15	HALFVEC-289839/AUTOPLAN-290144: Postgres-only conn-backed advisory lock, split non-superuser disk/DSM catalog probes, and CONCURRENTLY halfvec DDL lifecycle (mirrors vector-prewarm.ts)
 src/core/vector-prewarm.ts	execute_raw	4
-src/core/verbs/entity-card.ts	execute_raw	7
+src/core/verbs/entity-card.ts	execute_raw	8	+1: which fact keys hold an active fact, one short read in place of a full policy read per empty key; Rust skips it (lacksRawSql)
 src/core/verbs/entity-names.ts	execute_raw	1
 src/core/verbs/entity-references.ts	execute_raw	1
 src/core/verbs/entity-source.ts	execute_raw	1
