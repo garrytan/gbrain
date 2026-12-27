@@ -186,7 +186,7 @@ const PAYMENT_ELSEWHERE = compile('płatno|<kart[ayęou]>|platb|betalning|<kort(
 /** In "Status: Failed", the second word is a sentence of its own. */
 const STATUS = /^([^:]{0,20}?)(?:status|statut|état|estado|stato|状[态態況]|狀態|ステータス|상태) ?: ?(.+)$/u;
 /** Something went wrong, and only the rest of the page tells whether that was the payment or a map beside the order. */
-const ERROR = /went wrong|err(or|eur|o)|fehler|fout|エラー|[错錯][误誤]|오류/;
+const ERROR = /went wrong|err(?:or|eur|o)|fehler|fout|エラー|[错錯][误誤]|오류/;
 /** What can fail on the page of an order that is paid. */
 const SOMETHING_ELSE = /e-?mail|newsletter|coupon|voucher|gutschein|rabatt|discount|promo|gift|cadeau|remise|cup[óo][nm]|descuento|desconto|correo|buono|sconto|korting|クーポン|メール|[优優]惠|[邮郵]件|쿠폰|이메일|할인/;
 /** An order that is being packed, not a payment that isn't over. */
@@ -248,7 +248,7 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
   const certain = sentence.replace(is.maybe, ''), happened = is.needless.test(certain) || SOMETHING_ELSE.test(certain) ? '' : certain;
   if (is.direct.test(certain) || is.wrong.test(happened)) return 'refused';
   const money = MONEY.test(certain) || /\bfunds\b/.test(certain);
-  if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && !money && (SOMETHING_ELSE.test(certain) || !is.order.test(certain) && !DECLINED.test(certain))) return 'broken';
+  if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && !money && !is.refused.test(certain.replace(AGAIN, '').split(ERROR).join(' ')) && (SOMETHING_ELSE.test(certain) || !is.order.test(certain))) return 'broken';
   if (is.refused.test(certain) || is.alone.test(sentence) || (is.noun.test(happened) || MONEY.test(happened)) && is.undone.test(happened) || is.pay.test(happened) && is.failed.test(happened)) return 'refused';
   if (SPAM.test(sentence) && BILL.test(sentence)) return 'waiting'; // "Invoice unpaid, look in your spam folder"
   // Chinese, Japanese and Korean don't put spaces between all words, so there three letters count as one.
