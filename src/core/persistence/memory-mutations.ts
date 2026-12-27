@@ -656,7 +656,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   if (ownPage) await refuseMemberForgetReachingOtherCopies(ctx.engine, sourceId, id, targetHidden, ownPage);
   else await refuseForgetReachingOtherCopies(ctx.engine, sourceId, fact, worldOnly, hidePrivate);
   // A copy of the claim the withdrawal would also end counts like the fact named: a more trusted one asks the owner.
-  const copyTier = remote ? await moreTrustedCopyTier(ctx.engine, sourceId, id) : null;
+  const copyTier = remote ? await moreTrustedCopyTier(ctx.engine, sourceId, id, worldOnly) : null;
   if (copyTier) throw await forgetRequiresOwner(ctx.engine, { sourceId, factId: id, principal, reason, factTier: copyTier, writerTier: 'agent_written', copy: true });
   const slug = fact.source_markdown_slug ?? fact.entity_slug ?? UNATTRIBUTED_MEMORY_SLUG;
   enforceClientSlugFence(ctx, slug, operation); enforceSubagentSlugFence(ctx, slug, operation);

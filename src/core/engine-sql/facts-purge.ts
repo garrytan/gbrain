@@ -50,9 +50,9 @@ export interface PurgeTargetRow {
 }
 
 /** verifyFactPurge: the rows of the claim's fingerprint the purge's scope leaves, outcome markers apart. */
-export async function countFactFingerprintLeftovers(raw: EngineRawRead, sourceId: string, factHash: string, visibility: string, subject: string): Promise<number> {
+export async function countFactFingerprintLeftovers(raw: EngineRawRead, sourceId: string, factHash: string, visibility: string | undefined, subject: string): Promise<number> {
   const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n FROM facts WHERE source_id=${sourceId} AND gbrain_fact_fingerprint(fact)=${factHash}
-    AND NOT (visibility=${visibility} AND (${subject}::text='*' OR entity_slug=${subject}::text)) AND NOT ${trustedSql(outcomeMarkerSql('facts'))}`);
+    AND NOT ((${visibility ?? null}::text IS NULL OR visibility=${visibility ?? null}) AND (${subject}::text='*' OR entity_slug=${subject}::text)) AND NOT ${trustedSql(outcomeMarkerSql('facts'))}`);
   const [other] = await raw<{ n: number }>(text, params);
   return Number(other?.n ?? 0);
 }

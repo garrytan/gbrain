@@ -8,7 +8,6 @@ import { FENCE_MAX_BYTES } from '../page-body/limits.ts';
 import type { BodyRegion } from '../page-body/types.ts';
 import { claimChunkKeySql, claimKeySql, holdsFactsFenceSql } from './withdrawal-schema.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
-import { factInputGoneSql } from './private-fact-pages.ts';
 import type { WithdrawalDiscoveryCandidate, WithdrawalDiscoveryKey } from '../engine-sql/withdrawal-discovery.ts';
 
 export { WITHDRAWAL_LIMITS, chunkJsonRows, withdrawalMatchBatches };
@@ -235,28 +234,4 @@ export function withdrawalDiscoveryFailure(error: unknown): never {
 export function forgetDiscoveryFailure(error: unknown): never {
   if (getCode(error) === '57014' || (error instanceof OperationError && error.message === WITHDRAWAL_TIME_LIMIT.message)) refuseTimeLimit(FORGET_TIME_LIMIT);
   throw error;
-}
-
-/**
- * Those of `ids` that are private because a page they came from is gone (gone-page-readers.ts), while their row on the page that
- * holds them still reads world. What takes such a fact back has to reach that row too, or the next read of the page saves the claim again.
- */
-export async function factRowsReadingWorld(engine: BrainEngine, sourceId: string, ids: readonly number[]): Promise<number[]> {
-  if (!ids.length) return [];
-  const held = await engine.executeRaw<{ id: number; fact: string; row_num: number; page_id: number; segmented: boolean; compiled_truth: string | null; timeline: string | null }>(
-    `SELECT f.id, f.fact, f.row_num, p.id AS page_id, p.body_storage = 'segmented' AS segmented, p.compiled_truth, p.timeline
-      FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug
-      WHERE f.id = ANY($1::bigint[]) AND f.source_id = $2 AND f.visibility = 'private' AND f.row_num IS NOT NULL AND ${factInputGoneSql('f')} ORDER BY f.id`, [[...ids], sourceId]);
-  const world: number[] = [];
-  for (const fact of held) {
-    let found = false;
-    const read = (text: string | null) => { found ||= !!text && withdrawalFenceBlocks(text)
-      .some(block => block.parsed.facts.some(row => row.active && row.rowNum === Number(fact.row_num) && row.visibility === 'world' && row.claim === fact.fact)); };
-    if (fact.segmented) {
-      const { rewriteLiveSegmentedFences } = await import('../page-body/segment-rewrite.ts');
-      await rewriteLiveSegmentedFences(engine, Number(fact.page_id), async fence => { read(fence); return fence; });
-    } else [fact.compiled_truth, fact.timeline].forEach(read);
-    if (found) world.push(Number(fact.id));
-  }
-  return world;
 }

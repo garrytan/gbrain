@@ -3,7 +3,8 @@ import type { ParsedFact } from '../facts-fence.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { strikeFactsFenceRows, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
-import { ambiguousFenceClaims, discoverWithdrawalTargets, factRowsReadingWorld, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
+import { ambiguousFenceClaims, discoverWithdrawalTargets, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
+import { privateFactLostInput } from './private-fact-pages.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
@@ -72,18 +73,21 @@ function withdrawalAdmitSql(excludePrivate?: boolean): string {
 
 type Label = 'private' | 'world';
 /**
- * The labels a withdrawal of fact `id` covers its claim under, for `subject` (its own when left out): the fact's label, and `world`
- * where the row of a private fact it ends still reads that (factRowsReadingWorld).
+ * The labels a withdrawal of fact `id` covers its claim under, for `subject` (its own when left out): the fact's, or both when
+ * a page that a private fact it ends came from is gone (privateFactLostInput). A caller that takes back `world` facts only
+ * (`worldOnly`) never reaches a private copy of one.
  */
-export async function withdrawnLabels(engine: BrainEngine, id: number, sourceId: string, subject?: string): Promise<Label[]> {
+export async function withdrawnLabels(engine: BrainEngine, id: number, sourceId: string, opts: { subject?: string; worldOnly?: boolean } = {}): Promise<Label[]> {
   const ended = await engine.executeRaw<{ id: number; visibility: Label }>(`SELECT l.id, l.visibility FROM facts u
     CROSS JOIN LATERAL (SELECT COALESCE($3::text, ${factWithdrawalSubjectSql('u')}) AS subject) q
-    JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
-      AND (l.id=u.id OR (l.expired_at IS NULL AND ${withdrawalReachedFactSql('q', 'l')}))
-    WHERE u.id=$1 AND u.source_id=$2 ORDER BY l.id`, [id, sourceId, subject ?? null]);
-  if (!ended.length) return [];
-  const label = ended[0].visibility;
-  return label === 'private' && (await factRowsReadingWorld(engine, sourceId, ended.map(row => Number(row.id)))).length ? [label, 'world'] : [label];
+    JOIN facts l ON l.source_id=u.source_id AND l.visibility IN ('private','world') AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
+      AND (l.id=u.id OR (l.visibility='private' AND l.expired_at IS NULL AND ${withdrawalReachedFactSql('q', 'l')}))
+    WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId, opts.subject ?? null]);
+  const label = ended.find(row => Number(row.id) === id)?.visibility;
+  if (!label) return [];
+  if (label === 'world' && opts.worldOnly) return [label];
+  const copies = ended.filter(row => row.visibility === 'private').map(row => Number(row.id));
+  return copies.length && await privateFactLostInput(engine, 'f.id = ANY($1::bigint[])', [copies]) ? ['private', 'world'] : [label];
 }
 
 /**
@@ -102,7 +106,7 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   // Discovery is keyed on the claim and its subject: a subject-scoped
   // withdrawal changes only that entity's pages and its facts' provenance.
   // Only an existing withdrawal covering this subject makes it a no-op.
-  const labels: Label[] = await withdrawnLabels(engine, id, sourceId, loadedSubject);
+  const labels: Label[] = await withdrawnLabels(engine, id, sourceId, { subject: loadedSubject, worldOnly });
   const covered = new Set((await engine.executeRaw<{ visibility: Label }>(`SELECT DISTINCT visibility FROM fact_withdrawals
     WHERE source_id=$1 AND visibility=ANY($2::text[]) AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4)`,
   [sourceId, labels, fact_hash, subject, fact])).map(row => row.visibility));

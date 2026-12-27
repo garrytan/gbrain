@@ -63,7 +63,7 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
   const runScoped = <T>(fn: () => Promise<T>) => (excludePrivate ? withEngineScope(tx, fn) : fn());
   const unbacked = fact.entity_slug !== null && (await tx.executeRaw<{ unbacked: boolean }>(
     `SELECT ${unbackedEntitySql('u')} AS unbacked FROM facts u WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId]))[0]?.unbacked === true;
-  const labels = await withdrawnLabels(tx, id, sourceId);
+  const labels = await withdrawnLabels(tx, id, sourceId, { worldOnly: remote });
   if (fact.entity_slug === null || unbacked) {
     const linked = await runScoped(() => tx.executeRaw<{ id: number; entity_slug: string }>(`SELECT l.id,l.entity_slug FROM facts u
       JOIN facts l ON l.source_id=u.source_id AND l.visibility=ANY($4::text[]) AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
@@ -104,7 +104,7 @@ export async function refuseMemberForgetReachingOtherCopies(tx: BrainEngine, sou
     CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject) q
     JOIN facts l ON l.source_id=u.source_id AND l.visibility=ANY($3::text[]) AND l.id<>u.id AND l.expired_at IS NULL
       AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact) AND ${withdrawalReachedFactSql('q', 'l')}
-    WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR ${withdrawnFactHiddenSql('l')})`, [id, sourceId, await withdrawnLabels(tx, id, sourceId)]);
+    WHERE u.id=$1 AND u.source_id=$2 AND (NOT ${WITHDRAWALS_READABLE_SQL} OR ${withdrawnFactHiddenSql('l')})`, [id, sourceId, await withdrawnLabels(tx, id, sourceId, { worldOnly: true })]);
   for (const copy of reached) {
     if (!await readForgetTarget(tx, Number(copy.id), sourceId, true, excludePrivate, false, ownPage, true, storedAuthority)) throw claimActiveElsewhere(id);
   }
@@ -115,13 +115,13 @@ export async function refuseMemberForgetReachingOtherCopies(tx: BrainEngine, sou
  * reach), when a remote caller may not end it; null otherwise. Asked after the refusals above, so every copy
  * counted here is one the caller reads.
  */
-export async function moreTrustedCopyTier(tx: BrainEngine, sourceId: string, id: number): Promise<TrustTier | null> {
+export async function moreTrustedCopyTier(tx: BrainEngine, sourceId: string, id: number, worldOnly: boolean): Promise<TrustTier | null> {
   const copies = await tx.executeRaw<{ trust_tier: string }>(`SELECT DISTINCT facts.trust_tier FROM facts u
     CROSS JOIN LATERAL (SELECT ${factWithdrawalSubjectSql('u')} AS subject) q
     JOIN facts ON facts.source_id=u.source_id AND facts.visibility=ANY($3::text[]) AND facts.id<>u.id AND facts.expired_at IS NULL
       AND gbrain_fact_fingerprint(facts.fact)=gbrain_fact_fingerprint(u.fact)
       AND ${withdrawalReachedFactSql('q', 'facts')}
-    WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId, await withdrawnLabels(tx, id, sourceId)]);
+    WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId, await withdrawnLabels(tx, id, sourceId, { worldOnly })]);
   return copies.map(c => storedTrustTier(c.trust_tier)).filter(t => supersessionGuarded('agent_written', t)).sort(compareTrust).at(-1) ?? null;
 }
 
@@ -301,7 +301,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       if (remote && supersessionGuarded('agent_written', current.trust_tier)) throw remoteForgetRaced(id);
       if (ownPage) await refuseMemberForgetReachingOtherCopies(tx, sourceId, id, excludePrivate, ownPage, row.authority);
       else await refuseForgetReachingOtherCopies(tx, sourceId, current, worldOnly, copiesHidden);
-      if (remote && await moreTrustedCopyTier(tx, sourceId, id)) throw remoteForgetRaced(id);
+      if (remote && await moreTrustedCopyTier(tx, sourceId, id, worldOnly)) throw remoteForgetRaced(id);
       if (!remote) await assertNoSavedRuleReached(tx, id);
       if (undo) await refuseUndoReachingOtherFacts(tx, sourceId, id);
       await held?.validate?.(tx);

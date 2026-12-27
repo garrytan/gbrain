@@ -7,6 +7,7 @@
  * the predicates it reuses, so both sides load it without a cycle.
  */
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
+import type { BrainEngine } from '../engine.ts';
 import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { derivationPrivateSql } from '../search/private-visibility.ts';
@@ -53,6 +54,15 @@ const INPUTS_READ_COMPLETE_SQL = `(SELECT ${ownerOnlyReadsCompleteExpr("'public.
 export function factInputGoneSql(f: string): string {
   return `(NOT ${INPUTS_READ_COMPLETE_SQL} OR (${factDerivationInputPagesExistSql('odm_any')}
     AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'odm', 'odmp', { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id))))`;
+}
+
+/**
+ * Whether a page that one of the private facts matching `where` (of `f`) came from is gone. That fact may have been `world` before, its row in
+ * a page's text may still say so, and so may a copy of it, so what takes its claim back covers both labels.
+ */
+export async function privateFactLostInput(engine: Pick<BrainEngine, 'executeRaw'>, where: string, params: unknown[]): Promise<boolean> {
+  const [schema] = await engine.executeRaw<{ present: boolean }>("SELECT pg_catalog.to_regclass('public.derivation_inputs') IS NOT NULL AS present");
+  return schema?.present === true && (await engine.executeRaw(`SELECT 1 FROM facts f WHERE f.visibility = 'private' AND ${where} AND ${factInputGoneSql('f')} LIMIT 1`, params)).length > 0;
 }
 
 /** The page reasons fact `f` stays private, in the order the open-facts preview reports them: [reason, condition]. */

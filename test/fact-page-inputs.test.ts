@@ -335,9 +335,12 @@ describe('facts and the pages they were derived from', () => {
         const ids = [Number(held!.id), await add('world', second)];
         for (const id of ids) await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id, sourceId: source }, [{ table: 'pages', id: originId }]));
         await engine.deletePages([ORIGIN], { sourceId: source });
-        const [target] = await engine.executeRaw<PurgeTarget>('SELECT *, gbrain_fact_fingerprint(fact) AS fact_hash FROM facts WHERE id = $1', [ids[0]]);
-        const copy = await add('private', null);
-        expect({ kind: engine.kind, label: target!.visibility, purges: (await planFactPurge(engine, { ...target!, id: ids[0]!, visibility: 'world' }, false)).factIds }).toEqual({ kind: engine.kind, label: 'private', purges: ids });
+        const copy = await add('private', null), plain = await add('world', null);
+        for (const id of [ids[0]!, copy, plain]) {
+          const [row] = await engine.executeRaw<PurgeTarget>('SELECT *, gbrain_fact_fingerprint(fact) AS fact_hash FROM facts WHERE id = $1', [id]);
+          const plan = await planFactPurge(engine, { ...row!, id }, false);
+          expect({ kind: engine.kind, id, labels: plan.labels, purges: plan.factIds, pages: plan.pages.map(p => p.slug) }).toEqual({ kind: engine.kind, id, labels: ['private', 'world'], purges: [...ids, copy, plain], pages: [HOLDER, second] });
+        }
         await engine.transaction(tx => withCoordinatedWrite(tx, [source], () => recordFactWithdrawal(tx, copy, source, false, { loaded: { subject: HOLDER, withdrawnAt: '2026-05-01T00:00:00Z' } }), TEST_WRITE_ATTRIBUTION));
         const page = (await dispatchToolCall(engine, 'get_page', { slug: HOLDER, source_id: source }, { remote: true, sourceId: source })).content.map(c => c.text).join('\n');
         expect({ kind: engine.kind, page: page.includes('First text.'), claim: new RegExp(`(?<!~~)${claim}`).test(page) }).toEqual({ kind: engine.kind, page: true, claim: false });
@@ -347,7 +350,47 @@ describe('facts and the pages they were derived from', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 240_000);
 
-  for (const by of ['itself', 'a copy'] as const) for (const how of ['forget', 'forget_fact', 'purge_fact'] as const) test(`a fact the owner takes back after its page went stays gone when the page that holds it is edited (${how}${by === 'itself' ? '' : `, by ${by}`})`, async () => withEnv({ ...env, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+  test('a forget reaches the copies of a fact whose page went, and a caller who takes back shared facts only the shared ones', async () => {
+    for (const engine of engines) for (const by of ['the fact', 'a copy', 'a copy, shared only'] as const) {
+      const source = await newSource(engine);
+      await putPage(engine, source, HOLDER);
+      const lost = await factFrom(engine, source, await putPage(engine, source, ORIGIN, { visibility: 'private' }), 'world');
+      const [copy] = await engine.executeRaw<{ id: number }>( // gbrain-allow-direct-insert: a second fact with the same claim
+        `INSERT INTO facts (source_id, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, 'cli', 'world') RETURNING id`, [source, HOLDER, lost.text]);
+      await engine.deletePages([ORIGIN], { sourceId: source });
+      const active = () => engine.executeRaw('SELECT id::int AS id, visibility FROM facts WHERE source_id = $1 AND expired_at IS NULL ORDER BY id', [source]);
+      expect(await active()).toEqual([{ id: lost.id, visibility: 'private' }, { id: Number(copy!.id), visibility: 'world' }]);
+      const only = by === 'a copy, shared only';
+      await engine.transaction(tx => withCoordinatedWrite(tx, [source], () => recordFactWithdrawal(tx, by === 'the fact' ? lost.id : Number(copy!.id), source, only), TEST_WRITE_ATTRIBUTION));
+      expect({ kind: engine.kind, by, active: await active() }).toEqual({ kind: engine.kind, by, active: only ? [{ id: lost.id, visibility: 'private' }] : [] });
+      expect(await engine.executeRaw('SELECT visibility FROM fact_withdrawals WHERE source_id = $1 ORDER BY 1', [source])).toEqual((only ? ['world'] : ['private', 'world']).map(visibility => ({ visibility })));
+    }
+  }, 240_000);
+
+  test('the preview of a purge names every row it drops from a page that holds facts about several', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine), claim = `The orchardline pilot starts in May ${randomUUID()}`, about = ['notes/alice-example', 'notes/charlie-example'], shared = 'memory/unattributed';
+      for (const slug of about) await putPage(engine, source, slug);
+      const originId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+      await engine.putPage(shared, { type: 'note', title: 'Shared', timeline: '', compiled_truth: `## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | entity |\n|---|---|---|---|---|---|---|---|---|---|---|\n`
+        + about.map((slug, i) => `| ${i + 1} | ${claim} | fact | 0.9 | world | medium | | | cli | | ${slug} |\n`).join('') + '<!--- gbrain:facts:end -->\n' }, { sourceId: source });
+      const ids: number[] = [];
+      for (const [i, slug] of about.entries()) ids.push(Number((await engine.executeRaw<{ id: number }>( // gbrain-allow-direct-insert: the facts of a shared page's rows
+        `INSERT INTO facts (source_id, source_markdown_slug, row_num, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, $5, 'cli', 'world') RETURNING id`, [source, shared, i + 1, slug, claim]))[0]!.id));
+      await maintenanceTransaction(engine, tx => recordDerivationInputs(tx, { table: 'facts', id: ids[0]!, sourceId: source }, [{ table: 'pages', id: originId }]));
+      const plan = async () => {
+        const [row] = await engine.executeRaw<PurgeTarget>('SELECT *, gbrain_fact_fingerprint(fact) AS fact_hash FROM facts WHERE id = $1', [ids[0]]);
+        const { pages, tableRows, factIds } = await planFactPurge(engine, { ...row!, id: ids[0]! }, false);
+        return { kind: engine.kind, label: row!.visibility, factIds, pages: pages.map(p => p.slug), rows: tableRows.map(r => [r.page, r.row, r.about]) };
+      };
+      const before = await plan();
+      expect(before).toEqual({ kind: engine.kind, label: 'world', factIds: [ids[0]!], pages: [shared], rows: [[shared, 2, about[1]]] });
+      await engine.deletePages([ORIGIN], { sourceId: source });
+      expect(await plan()).toEqual({ ...before, label: 'private' });
+    }
+  }, 240_000);
+
+  for (const by of ['itself', 'a copy'] as const) for (const how of ['forget', 'forget_fact', 'purge_fact', 'forget and purge_fact'] as const) test(`a fact the owner takes back after its page went stays gone when the page that holds it is edited (${how}${by === 'itself' ? '' : `, by ${by}`})`, async () => withEnv({ ...env, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
     try {
       for (const engine of engines) for (const label of by === 'itself' ? ['private', 'world'] as const : ['private'] as const) {
@@ -390,17 +433,13 @@ describe('facts and the pages they were derived from', () => {
           if (by === 'a copy') {
             id = Number((await engine.transaction(tx => withCoordinatedWrite(tx, [home], () => tx.executeRaw<{ id: number }>(`INSERT INTO facts(source_id, fact, entity_slug, visibility, source)
               SELECT source_id, fact, entity_slug, 'private', 'cli' FROM facts WHERE id = $1 RETURNING id`, [first]), TEST_WRITE_ATTRIBUTION)))[0]!.id);
-            if (how === 'purge_fact') {
-              const refused = await dispatchToolCall(engine, 'purge_fact', { id, dry_run: true }, { remote: false, sourceId: home });
-              expect({ refused: refused.isError, names: refused.content.some(c => c.text.includes(`Purge fact ${first} first`)) }).toEqual({ refused: true, names: true });
-              await purge(first);
-            }
           }
-          if (how === 'purge_fact') await purge(id); else await call(how, how === 'forget' ? { id: String(id) } : { id });
+          if (how === 'forget_fact') await call(how, { id }); else if (how !== 'purge_fact') await call('forget', { id: String(id) });
+          if (how.endsWith('purge_fact')) await purge(id);
           await save(readFileSync(file, 'utf8').replace('First text.', 'Second text.'));
           expect({ ...await seen(), active: await engine.executeRaw('SELECT visibility FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL', [home, claim]),
             row: readFileSync(file, 'utf8').split('\n').find(line => line.startsWith('| 1 |'))?.includes(`~~${claim}~~`) ?? null })
-            .toEqual({ kind: engine.kind, label, remote: false, owner: false, keptRemote: label === 'world', keptOwner: true, active: [], row: how === 'purge_fact' ? null : true });
+            .toEqual({ kind: engine.kind, label, remote: false, owner: false, keptRemote: label === 'world', keptOwner: true, active: [], row: how.endsWith('purge_fact') ? null : true });
         } finally {
           await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
           await disposePersistenceConsumer(engine);
