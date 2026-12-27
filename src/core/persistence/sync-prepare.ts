@@ -1021,9 +1021,9 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   // A line the owner took out of the file goes from the page as well, whoever wrote the page last; read once, and only when the page has something the file lacks.
   const activeBase = base && base.page.deleted_at == null && !p.companyApproval && !dbOnly ? base : null;
   let edit: Promise<FileEdit | null> | undefined;
-  if (p.working && activeBase && await halfWritten(engine, { sourceId: row.source_id, incarnation: row.source_incarnation, base: activeBase, body: parsed })) {
+  if (p.working && activeBase && halfWritten(activeBase.page, parsed)) {
     throw syncPublicationRefusal('source_changed', 'The uncommitted file holds only the beginning of its page, so nothing was imported from it.', row, p,
-      `The file of ${row.slug} ends early, as a file does while it is being written. Save it whole and sync again, or commit it if the rest was deleted on purpose.`);
+      `The file of ${row.slug} ends early, as a file does while it is being written. Save it whole and sync again, or commit it if you deleted the rest on purpose.`);
   }
   const originPrefix = p.sourcePath.endsWith(p.path) ? p.sourcePath.slice(0, p.sourcePath.length - p.path.length) : null;
   const renamedFrom = moved && originPrefix !== null && moved.sourcePath.startsWith(originPrefix) ? moved.sourcePath.slice(originPrefix.length) : undefined;

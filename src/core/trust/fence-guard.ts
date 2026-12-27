@@ -32,8 +32,8 @@
  *   asks the owner, whose accept applies the page's text to that row
  *   (trust/held-removals.ts).
  * - A file in Git: a line a person took out of it goes whatever the page's
- *   tier, and a file that is behind the page removes nothing else
- *   (persistence/file-edit-evidence.ts).
+ *   tier, one a commit of gbrain took out follows the rules above, and one
+ *   no commit took out stays (persistence/file-edit-evidence.ts).
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
 import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
@@ -66,7 +66,7 @@ export interface FenceGuard<T extends FenceFact> {
  */
 export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input: { sourceId: string; slug: string; /** The page's permanent id, when the caller read it (a held row is bound to it). */ pageId?: number; incoming: string; rows: T[]; cfg: (db: BrainEngine) => Promise<WriteGateConfig>;
   /** #8819: rows the fence never held, which this write keeps as they are. */ kept?: readonly number[];
-  /** A sync of a file in Git: the claims a person took out of it, and whether it is behind the page (file-edit-evidence.ts). */ file?: { removed: ReadonlySet<string>; behind: boolean } },
+  /** A sync of a file in Git (file-edit-evidence.ts): whether a person took out a row with this claim, given how many the file still has, and the claims a commit of gbrain took out. */ file?: { goes: (fact: string, left: number) => boolean; byTrust: readonly string[] } },
   expire: () => Promise<unknown>): Promise<FenceGuard<T>> {
   const { sourceId, slug, incoming } = input;
   // GST-2511: a contested row a widening proposal stored narrower (pending, rejected or undone) is held at its visibility
@@ -80,8 +80,9 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // any tier, so it is detached before the expiry and moves back in place as world, keeping its id and tier.
   const opened = openedFactRowSql('f', '$3');
   // A more trusted row, or one a guess may not end (guessKeepsFact).
-  const above = `(${trustRankSql('f.trust_tier')} > ${WRITER_RANK} OR ${guessKeepsFactSql('f')}${input.file?.behind ? ' OR TRUE' : ''})`;
-  const follows = (row: { fact: string }) => input.file?.removed.has(row.fact) === true && !input.rows.some(r => r.fact === row.fact);
+  const above = `(${trustRankSql('f.trust_tier')} > ${WRITER_RANK} OR ${guessKeepsFactSql('f')}${input.file ? ' OR NOT f.fact = ANY($4::text[])' : ''})`;
+  const left = (fact: string) => input.rows.filter(r => r.fact === fact).length;
+  const follows = (row: { fact: string }) => left(row.fact) === 0 && input.file?.goes(row.fact, 0) === true;
   const guarded = (await tx.executeRaw<{ id: number; row_num: number; fact: string; visibility: string; trust_tier: string; above: boolean; opened: boolean }>(
     `SELECT f.id, f.row_num, f.fact, f.visibility, f.trust_tier, ${above} AS above, ${opened} AS opened FROM facts f
       WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
@@ -90,7 +91,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
         AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS n(row_num integer, fact text, visibility text)
           WHERE n.row_num = f.row_num AND n.fact = f.fact AND n.visibility = f.visibility)
         AND (${above} OR (${held}) OR ${opened})
-      ORDER BY f.row_num FOR UPDATE`, [sourceId, slug, incoming])).filter(row => !input.kept?.includes(Number(row.id)) && !follows(row));
+      ORDER BY f.row_num FOR UPDATE`, [sourceId, slug, incoming, ...(input.file ? [[...input.file.byTrust, ...input.rows.map(r => r.fact)]] : [])])).filter(row => !input.kept?.includes(Number(row.id)) && !follows(row));
   if (guarded.length) await tx.executeRaw('UPDATE facts SET row_num = NULL WHERE id = ANY($1::bigint[])', [guarded.map(g => Number(g.id))]);
   await expire();
   // A fence with no rows and nothing guarded has nothing to place or gate (#6007: no reads on a fence-free publish).
@@ -100,6 +101,8 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
     .map(r => Number(r.row_num)));
   let rows = input.rows;
   const contested: typeof guarded = [];
+  // Rows of a claim the file states fewer times than before, because a person took one of them out.
+  const repeats: typeof guarded = [];
   const moves: Array<{ id: number; row_num: number; visibility: string }> = [];
   for (const g of guarded) {
     const free = rows.filter(r => r.fact === g.fact && !occupied.has(r.row_num));
@@ -119,7 +122,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
       continue;
     }
     const target = free.find(r => r.visibility === g.visibility) ?? (g.visibility === 'world' ? free.find(r => r.visibility === 'private') : undefined);
-    if (!target) { contested.push(g); continue; }
+    if (!target) { (input.file?.goes(g.fact, left(g.fact)) ? repeats : contested).push(g); continue; }
     moves.push({ id: Number(g.id), row_num: target.row_num, visibility: target.visibility ?? g.visibility });
     occupied.add(target.row_num);
     rows = rows.filter(r => r !== target);
@@ -127,6 +130,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // #6574: every guarded row moves in one statement; each starts detached (row_num NULL), so no move collides with another.
   if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
     WHERE f.id = m.id`, [JSON.stringify(moves)]);
+  if (repeats.length) await tx.executeRaw('UPDATE facts SET expired_at = COALESCE(expired_at, now()) WHERE id = ANY($1::bigint[])', [repeats.map(g => Number(g.id))]);
   const gated: Array<{ row: T; decision: GatedRowDecision }> = [];
   const inserted: T[] = [];
   // Only new rows are gated; owner-tier writers (tool_observed and above) never are, so they read no gate config.
@@ -215,8 +219,8 @@ const OPEN_CONTEST = (table: HeldTable) => `EXISTS (SELECT 1 FROM trust_proposal
 /**
  * Of `ids`, the rows a write may not delete or overwrite, locked: rows more trusted than `writer` (the transaction's
  * declared tier when omitted) and, with `pending`, rows an open contest already holds. A reconcile that restates the
- * page text passes `pending`: the held row is absent from that text by design. `all`: a file that is behind the page may
- * remove none of them.
+ * page text passes `pending`: the held row is absent from that text by design. `all`: rows a file lacks without a
+ * commit having taken them out, held whatever their tier.
  */
 export async function heldRows(tx: BrainEngine, table: HeldTable, ids: readonly number[], opts: { writer?: TrustTier; pending?: boolean; all?: boolean } = {}): Promise<Map<number, TrustTier>> {
   if (!ids.length) return new Map();
@@ -249,8 +253,10 @@ export async function withheldTimelineRows(engine: BrainEngine, ids: readonly nu
 }
 
 type StoredTake = { row_num: number; claim: string; kind: string; holder: string; active: boolean };
-/** `pending` also holds rows an open contest holds, `all` holds every row (a file behind the page), `follows` names a row a person took out of the file. */
-export interface TakeGuardOptions { pending?: boolean; all?: boolean; follows?: (row: StoredTake, change: HeldChange) => boolean }
+/** What the file's history says of a row it lacks: a person took it out, gbrain did (the trust rules decide), or no commit did. */
+export type FileRuling = 'goes' | 'by_trust' | 'stays';
+/** `pending` also holds rows an open contest holds; `ruling` is given for a sync of a file in Git. */
+export interface TakeGuardOptions { pending?: boolean; ruling?: (row: StoredTake, change: HeldChange) => FileRuling }
 
 /**
  * The page's takes a fence re-projection would delete (`gone` row numbers), replace (claim, kind or holder differ at the
@@ -266,19 +272,20 @@ export async function guardFenceTakes(tx: BrainEngine, pageId: number, incoming:
 export async function guardTakeRows(tx: BrainEngine, incoming: ReadonlyArray<{ page_id: number; row_num: number; claim: string; kind: string; holder: string; active: boolean }>,
   gone: ReadonlyArray<{ page_id: number; row_num: number }>, opts: TakeGuardOptions = {}): Promise<Array<HeldRow & { page_id: number; row_num: number }>> {
   if (!incoming.length && !gone.length) return [];
-  const rows = await tx.executeRaw<StoredTake & { id: number; page_id: number; trust_tier: string; change: HeldChange }>(`SELECT x.id, x.page_id, x.row_num, x.trust_tier, x.claim, x.kind, x.holder, x.active,
+  const above = `(${trustRankSql('x.trust_tier')} > ${WRITER_RANK}${opts.pending ? ` OR ${OPEN_CONTEST('takes')}` : ''})`;
+  const rows = await tx.executeRaw<StoredTake & { id: number; page_id: number; trust_tier: string; change: HeldChange; above: boolean }>(`SELECT x.id, x.page_id, x.row_num, x.trust_tier, x.claim, x.kind, x.holder, x.active, ${above} AS above,
       CASE WHEN n.row_num IS NULL THEN 'removed' WHEN (x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) THEN 'replaced'
         ELSE 'deactivated' END AS change
     FROM takes x
     LEFT JOIN jsonb_to_recordset($1::text::jsonb) AS n(page_id integer, row_num integer, claim text, kind text, holder text, active boolean)
       ON n.page_id = x.page_id AND n.row_num = x.row_num
     LEFT JOIN jsonb_to_recordset($2::text::jsonb) AS g(page_id integer, row_num integer) ON g.page_id = x.page_id AND g.row_num = x.row_num
-    WHERE x.page_id = ANY($3::integer[]) AND (${trustRankSql('x.trust_tier')} > ${WRITER_RANK}${opts.pending ? ` OR ${OPEN_CONTEST('takes')}` : ''}${opts.all ? ' OR TRUE' : ''})
+    WHERE x.page_id = ANY($3::integer[]) AND (${above}${opts.ruling ? ' OR TRUE' : ''})
       AND (g.row_num IS NOT NULL OR (n.row_num IS NOT NULL
         AND ((x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) OR (x.active AND NOT n.active))))
     ORDER BY x.page_id, x.row_num FOR UPDATE OF x`,
   [JSON.stringify(incoming), JSON.stringify(gone), [...new Set([...incoming, ...gone].map(r => r.page_id))]]);
-  return rows.filter(r => !opts.follows?.(r, r.change)).map(r => ({ id: Number(r.id), page_id: Number(r.page_id), row_num: Number(r.row_num), tier: storedTrustTier(r.trust_tier), change: r.change }));
+  return rows.filter(r => { const ruling = opts.ruling?.(r, r.change) ?? 'by_trust'; return ruling === 'stays' || (ruling === 'by_trust' && r.above); }).map(r => ({ id: Number(r.id), page_id: Number(r.page_id), row_num: Number(r.row_num), tier: storedTrustTier(r.trust_tier), change: r.change }));
 }
 
 /** Files the owner's `forget` proposal for each held row (an open one is reused); returns their tp refs. */

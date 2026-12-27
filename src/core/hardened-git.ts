@@ -180,8 +180,10 @@ export const REASON_LOG_OPTIONS: readonly string[] = ['-z', '--first-parent', '-
  */
 export const HISTORY_LOG_OPTIONS: readonly string[] = ['-z', '--raw', '--no-abbrev', '--full-history', '--topo-order', '--root', '--diff-merges=first-parent', '--no-renames',
   '--no-relative', '--no-ext-diff', '--no-textconv', '--no-show-signature', '--format=%x1e%H%x1f%ct'];
+/** The same listing with each commit's parents and message, which tell a person's commit from gbrain's (persistence/file-edit-evidence.ts). */
+export const HISTORY_LOG_MESSAGE_OPTIONS: readonly string[] = [...HISTORY_LOG_OPTIONS.slice(0, -1), '--format=%x1e%H%x1f%P%x1f%B'];
 /** Each `log` shape allowed: its options exactly, all of them. `--stdin` only with the full history shape. */
-const LOG_SHAPES: ReadonlyArray<readonly string[]> = [REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, [...HISTORY_LOG_OPTIONS, '--stdin']];
+const LOG_SHAPES: ReadonlyArray<readonly string[]> = [REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, HISTORY_LOG_MESSAGE_OPTIONS, [...HISTORY_LOG_OPTIONS, '--stdin']];
 
 /**
  * The exact options each allowed plumbing subcommand may take; anything not

@@ -245,6 +245,18 @@ onEach('a half-written file takes nothing an agent saved for good', async b => {
   expect(await b.rows()).toEqual(SAVED);
 });
 
+onEach('the end of a note the owner deletes goes once he commits it', async b => {
+  await b.save();
+  await b.sync();
+  const text = b.read();
+  writeFileSync(join(b.root, PATH), text.slice(0, text.indexOf('- **2026-02-01**')));
+  await b.sync({ workingTree: true });
+  expect(await b.rows()).toEqual(SAVED);
+  git(b.root, 'commit', '-qam', 'my edit');
+  await b.sync();
+  expect(await b.rows()).toEqual({ ...SAVED, timeline: [] });
+}, { commits: true });
+
 onEach('an open merge conflict takes nothing, also when its markers are committed', async b => {
   await b.save();
   await b.sync();
@@ -323,3 +335,92 @@ onEach("an agent's own removal doesn't pass as the owner's when he commits the f
   await b.sync();
   expect(await b.rows()).toEqual(ALL);
 });
+
+onEach('of several saves, those the checkout was moved back over stay', async b => {
+  await b.save();
+  const first = git(b.root, 'rev-parse', 'HEAD').trim();
+  await b.agent('remember', { fact: 'Agent saved a hippo', entity: SLUG, provenance: 'chat', visibility: 'world' });
+  await b.agent('add_timeline_entry', { slug: SLUG, date: '2026-05-01', summary: 'Hippo event', source: 'chat' });
+  await b.agent('add_tag', { slug: SLUG, tag: 'hippo' });
+  git(b.root, 'reset', '-q', '--hard', first);
+  expect(b.read()).toMatch(/giraffe/);
+  expect(b.read()).not.toMatch(/hippo/i);
+  b.edit(aboutAlice);
+  await b.sync();
+  expect(await b.rows()).toEqual({ facts: [...SAVED.facts, 'Agent saved a hippo'], takes: ALL.takes, timeline: [...SAVED.timeline, 'Hippo event'], tags: [...SAVED.tags, 'hippo'] });
+}, { commits: true });
+
+onEach('a checkout moved back after a sync had read the saves keeps them', async b => {
+  await b.save();
+  await b.sync();
+  git(b.root, 'reset', '-q', '--hard', git(b.root, 'rev-list', '--max-parents=0', 'HEAD').trim());
+  await b.sync();
+  expect(await b.rows()).toEqual(SAVED);
+  b.edit(aboutAlice);
+  await b.sync();
+  expect(await b.rows()).toEqual(SAVED);
+  expect(await b.kept()).toEqual(['facts', 'timeline_entries']);
+}, { commits: true });
+
+onEach('a rewritten history that no longer has the synced version takes nothing', async b => {
+  await b.save();
+  await b.sync();
+  git(b.root, 'checkout', '-q', '--orphan', 'fresh');
+  writeFileSync(join(b.root, PATH), aboutAlice(NOTE));
+  git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'fresh start');
+  await b.sync();
+  expect(await b.rows()).toEqual(SAVED);
+}, { commits: true });
+
+onEach('a full sync takes the deleted lines out too', async b => {
+  await b.save();
+  await b.sync();
+  b.edit(text => withoutBeta(without(/zebra/i)(text)));
+  await b.sync({ full: true });
+  expect(await b.rows()).toEqual({ facts: ['She likes tea', 'Agent saved a giraffe'], takes: LEFT.takes, timeline: ['Review', 'Giraffe event'], tags: ['alpha', 'giraffe'] });
+}, { commits: true });
+
+onEach('a line the owner took out and put back is his only until gbrain takes it out', async b => {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  const whole = b.read();
+  b.edit(without(/zebra/i));
+  b.edit(() => whole);
+  b.edit(without(/zebra/i), 'gbrain: persist canonical memory update');
+  await b.sync();
+  expect(await b.rows()).toEqual(ALL);
+  expect(await b.kept()).toEqual(['facts', 'takes', 'timeline_entries']);
+}, { commits: true });
+
+onEach('a note moved twice since the last sync keeps what cannot be traced, and says so', async b => {
+  await b.save();
+  await b.sync();
+  writeFileSync(join(b.root, PATH), without(/zebra/i)(b.read()));
+  git(b.root, 'mv', PATH, 'people/alice-between.md'); git(b.root, 'commit', '-qam', 'move and trim');
+  git(b.root, 'mv', 'people/alice-between.md', 'people/alice-moved.md'); git(b.root, 'commit', '-qam', 'move again');
+  const result = await b.sync();
+  expect(await b.rows()).toEqual(SAVED);
+  expect(result.reason_notices?.map(notice => notice.code)).toEqual(['file_lines_kept']);
+}, { commits: true });
+
+onEach('a segmented note half written with other line endings keeps its lines', async b => {
+  await b.engine.setConfig('pages.segmented_storage', 'on');
+  const filler = Array.from({ length: 20_000 }, (_, i) => `Note line ${i} about the acme-example offsite and its agenda.`).join('\n');
+  b.edit(text => text.replace('About Alice.', `About Alice.\n\n${filler}\n`));
+  await b.sync();
+  await b.save();
+  await b.sync();
+  const whole = b.read();
+  writeFileSync(join(b.root, PATH), whole.slice(0, whole.indexOf('- **2026-02-01**')).replaceAll('\n', '\r\n'));
+  await b.sync({ workingTree: true });
+  expect(await b.rows()).toEqual(SAVED);
+}, { commits: true });
+
+for (const gone of [1, 3]) onEach(`of two rows with the same claim, the one the owner deletes goes (row ${gone})`, async b => {
+  b.edit(text => text.replace('<!--- gbrain:facts:end -->', '| 3 | She likes tea | fact | 1.0 | world | high | 2026-02-01 |  | me |  |\n<!--- gbrain:facts:end -->'));
+  await b.sync();
+  expect((await b.rows()).facts).toEqual([...ALL.facts, 'She likes tea']);
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  b.edit(without(new RegExp(`^\\| ${gone} \\| She`)));
+  await b.sync();
+  expect((await b.rows()).facts.sort()).toEqual(ALL.facts);
+}, { commits: true });

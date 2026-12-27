@@ -223,9 +223,11 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     const call = async (v: Vault, name: string, params: Record<string, unknown>) => (await operations.find(op => op.name === name)!.handler({ ...v.ctx, sourceId: S }, params)) as Record<string, unknown>;
     const revision = async (v: Vault, slug: string) => (await v.engine.readPageSnapshot(slug, { sourceId: S }))!.revision;
     const git = kind !== 'plain folder', uncommitted = kind.startsWith('uncommitted');
-    return vault(url, Object.fromEntries(edits.map((_, i) => [`p/n${i}.md`, header('tags: [team]\n')])), async v => {
+    return vault(url, Object.fromEntries(edits.map((_, i) => [`p/n${i}.md`, git ? header('').replace('Works', 'Worked') : header('tags: [team]\n')])), async v => {
       if (git) await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
       await v.sync();
+      // In Git the file never had this tag: one the owner takes out of it goes (file-edits-follow-git.test.ts).
+      if (git) for (const i of edits.keys()) await databaseTag(v.engine, `p/n${i}`, 'team');
       for (const [i, [, text]] of edits.entries()) v.write(`p/n${i}.md`, text);
       if (git && !uncommitted) inGit(v.dir, 'commit', '-qam', 'edit');
       expect(await (uncommitted ? performSync(v.engine, { sourceId: S, noPull: true, noEmbed: true, workingTree: true }) : v.sync())).toMatchObject({ status: 'synced' });
@@ -308,6 +310,8 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     await v.sync();
     for (const slug of ['people/alice-example', 'misc/odd']) await databaseTag(v.engine, slug, 'database-only');
     for (const [round, commit] of [['Once', true], ['Twice', false]] as const) {
+      // The second edit starts from the file with the tag gbrain added: without it, the owner would have taken that tag out.
+      if (!commit) files['people/alice-example.md']![0] = files['people/alice-example.md']![1];
       const edited = (text: string) => text.replace(/(Works|After|Text)/, `${round} $1`);
       for (const [path, [text]] of Object.entries(files)) v.write(path, edited(text));
       if (commit) inGit(v.dir, 'commit', '-qam', round);

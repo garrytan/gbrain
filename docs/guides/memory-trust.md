@@ -93,8 +93,8 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
 - **What you delete in a file is deleted.** In a Git-backed source, a fact,
   take, timeline line or tag you remove from a note by hand leaves the brain
   with the next sync after you commit, whoever saved it and whoever wrote the
-  note last. The file's Git history since the last import decides: a commit
-  of yours has to have removed the line. A line the file lacks for another
+  note last. The file's Git history since the last import decides: the
+  newest commit that removed the line has to be yours. A line the file lacks for another
   reason (a save that never reached the file, an older checkout) stays, the
   sync says so (`file_lines_kept`), and `gbrain trust review` lists it:
   `gbrain trust confirm tp<N>` removes it, `gbrain trust drop tp<N>` keeps it.
