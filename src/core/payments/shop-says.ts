@@ -169,6 +169,8 @@ const LANGUAGES: Record<string, Words> = {
   },
 };
 const ENDS: Record<string, string> = { '<': '(?<!\\p{L})', '>': '(?!\\p{L})', '~': '.{0,40}' };
+// Only the lists in this file come in here.
+// nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
 const compile = (words: string): RegExp => new RegExp(words.replace(/(?<!\?)<|>|~/g, sign => ENDS[sign]!), 'u');
 const KNOWN = Object.values(LANGUAGES).map(words => ({ ...Object.fromEntries(Object.entries(words).map(([name, value]) => [name, compile(value)])) as Record<keyof Words, RegExp>,
   /** For example "Not approved" and nothing else. */
@@ -217,7 +219,7 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
  */
 export function verdict(lines: string[]): Verdict | null {
   const sentences = plain(lines.join('\n')).split(/\n|\u3002|[.!;](?=\s|$)|(?<=\?)/).map(sentence => sentence.trim()).filter(Boolean)
-    .flatMap(sentence => { const [, of, value] = STATUS.exec(sentence) ?? []; return value && (!of || KNOWN.some(is => is.noun.test(of))) ? [sentence, value] : [sentence]; });
+    .flatMap(sentence => { const [, of, value] = STATUS.exec(sentence) ?? []; return value && !SOMETHING_ELSE.test(of!) ? [sentence, value] : [sentence]; });
   const said = new Set(sentences.flatMap((sentence): Said[] => {
     const each = KNOWN.map(is => judge(sentence, is));
     // Two languages can share a word for the payment, and then only one of them understands the rest.
@@ -240,5 +242,5 @@ export function forOwner(lines: string[], number: string, cvc: string): string |
   const digits = readable(lines.join('\n')).replace(/\D/g, '');
   for (let at = 0; at + 5 <= number.length; at++) if (digits.includes(number.slice(at, at + 5))) return null;
   const from = Math.max(0, lines.findIndex(line => verdict([line]) !== null) - 1);
-  return readable(lines.slice(from).join('\n')).replace(new RegExp(`(?<!\\d)${cvc}(?!\\d)`, 'g'), '•'.repeat(cvc.length)).slice(0, 600).trim() || null;
+  return readable(lines.slice(from).join('\n')).replace(/\d+/g, digits => digits === cvc ? '•'.repeat(cvc.length) : digits).slice(0, 600).trim() || null;
 }
