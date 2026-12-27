@@ -127,8 +127,9 @@ for (const kind of testBackends()) for (const [arm, repo, managed] of ARMS) {
       expect(await add(slug, 'Status', '- while shared')).toMatchObject({ isError: false });
       const [row] = await brain.engine.executeRaw<WriteRequest>("SELECT * FROM persistence_requests WHERE slug=$1 AND operation='edit_page'", [slug]);
       const waiting = { ...row!, intent: { slug, section: { heading: 'Absent', mode: 'append', content: '- x' } } } as WriteRequest;
-      const refusal = () => preparePageMutation(brain.engine, waiting, { engine: kind }).then(() => null, error => error);
+      const refusal = (row = waiting) => preparePageMutation(brain.engine, row, { engine: kind }).then(() => null, error => error);
       expect(await refusal()).toMatchObject({ code: 'edit_no_match' });
+      expect(await refusal({ ...waiting, authority: { ...waiting.authority, stdioMember: 'charlie-example' } })).toMatchObject({ code: 'access_member_disabled' });
       const { revision } = (await brain.engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
       await put(slug, BOARD + '\n\n## Hidden heading\n\nhidden words' + filler, 'visibility: private\n', { expected_revision: revision });
       const refused = await refusal();
