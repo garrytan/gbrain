@@ -50,11 +50,8 @@ export interface TwinBrain {
   setSwitch(on: boolean): Promise<void>;
   /** The extraction model's next reply (extract_facts). */
   setChatReply(reply: string): void;
-  /**
-   * `writeWaitMs`: the reply's commit wait (default the agent's 5 s); a reply still pending at it is replayed until the write settles.
-   * `beforeAttempt`: runs before every dispatch, the first and each replay, so a work counter can hold one attempt's work.
-   */
-  call(name: string, params: Record<string, unknown>, target?: string, opts?: { writeWaitMs?: number; beforeAttempt?: () => void }): Promise<Record<string, any>>;
+  /** `writeWaitMs`: the reply's commit wait (default the agent's 5 s); a reply still pending at it is replayed until the write settles. */
+  call(name: string, params: Record<string, unknown>, target?: string, opts?: { writeWaitMs?: number }): Promise<Record<string, any>>;
   view(slug: string): Promise<Record<string, unknown>>;
   hits(term: string): Promise<string[]>;
   storageOf(slug: string): Promise<string>;
@@ -111,7 +108,6 @@ export async function openTwinBrain(kind: 'pglite' | 'postgres', inlineSlugs: re
         // A write still pending after the reply's wait (a page near 24 MiB on PGLite, or any write on a loaded runner) is replayed
         // with the same request_id until it settles. The tool reply names it `write_error: 'write_pending'` under code `unavailable`.
         for (let replay = 0; ; replay++) {
-          opts.beforeAttempt?.();
           const response = await withVerifiedLocalRegistration(engine, cli, () => dispatchToolCall(engine, name, request, {
             remote: false, config: { engine: kind }, sourceId, ...(opts.writeWaitMs !== undefined ? { writeWaitMs: opts.writeWaitMs } : {}),
             logger: { info() {}, warn() {}, error() {} } }));
