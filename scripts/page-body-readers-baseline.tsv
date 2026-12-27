@@ -896,3 +896,6 @@ src/core/transcripts/saved-page.ts	readSavedParts	field	INLINE	segmented pages r
 src/core/transcripts/ingest.ts	purgedPart	call:contentHash	NONE	pages just rendered from the session file, not page rows
 src/mcp/scope-db-targets.ts	computeStep4PageSha256	field	INLINE	short-circuits segmented pages via isSegmentedPage(snap.page) before reading inline body fields for pre-budget expected_sha256
 src/mcp/scope-middleware.ts	derivePostResultSha256	field	NONE	not a stored Page row: reads the wire JSON compiled_truth field returned by get_page to verify post-dispatch expected_sha256
+src/core/persistence/file-edit-evidence.ts	bodyLines	field	INLINE	its caller halfWritten returns before it for a page whose body is unread; a segmented page's half-written file is compared with the committed file instead
+src/core/persistence/file-edit-evidence.ts	editOverPage	field	INLINE	returns null for a page whose body is unread, and the adoption keeps the trust rules
+src/core/persistence/file-edit-evidence.ts	showsLastWrite	field	INLINE	answers false for a page whose body is unread, so every line no commit took out is held

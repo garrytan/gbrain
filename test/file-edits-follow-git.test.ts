@@ -295,6 +295,12 @@ onEach('a note stored in segments follows its file the same way', async b => {
   expect(await b.engine.executeRaw('SELECT body_storage FROM pages WHERE slug=$1', [SLUG])).toEqual([{ body_storage: 'segmented' }]);
   await b.save();
   expect(await b.rows()).toEqual(SAVED);
+  const whole = b.read();
+  writeFileSync(join(b.root, PATH), whole.slice(0, whole.indexOf('- **2026-02-01**')));
+  await b.sync({ workingTree: true });
+  expect(await b.rows()).toEqual(SAVED);
+  writeFileSync(join(b.root, PATH), whole);
+  await b.sync({ workingTree: true });
   b.edit(text => withoutBeta(without(/zebra/i)(text)));
   await b.sync();
   expect(await b.rows()).toEqual({ facts: [...LEFT.facts, 'Agent saved a giraffe'], takes: LEFT.takes, timeline: [...LEFT.timeline, 'Giraffe event'], tags: ['alpha', 'giraffe'] });

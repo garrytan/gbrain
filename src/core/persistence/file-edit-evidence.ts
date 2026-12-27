@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { relative, sep } from 'node:path';
 import { realpathSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { hardenedGitStream, HISTORY_LOG_OPTIONS, NulRecordSplitter } from '../hardened-git.ts';
 import { parseMarkdown, type ParseOpts } from '../markdown.ts';
 import type { Notice } from '../agent-output.ts';
@@ -79,12 +80,17 @@ export async function readFileEdit(engine: BrainEngine, input: FileEditInput): P
     const removed = emptyLines();
     const byCommit = Map.groupBy(found.changes.filter(c => hand.has(c.commit)), change => change.commit);
     for (const changes of byCommit.values()) addRemoved(removed, changes.map(c => linesOf(c.old)), changes.map(c => linesOf(c.new)));
-    if (input.working && committed) addRemoved(removed, [linesOf(committed)], [readLines(input.content, input)]);
-    return { removed, behind: record.revision !== input.base.revision && !showsLastWrite(input, texts.get(found.imported)!) };
-  } catch {
+    // A segmented page is not read whole (`halfWritten`): of its uncommitted file, a mere beginning of the committed one is taken as still being written.
+    const cut = input.working && !!committed && bodyUnread(input.base.page) && beginningOf(input.content, texts.get(committed)!);
+    if (input.working && committed && !cut) addRemoved(removed, [linesOf(committed)], [readLines(input.content, input)]);
+    return { removed, behind: cut || (record.revision !== input.base.revision && !showsLastWrite(input, texts.get(found.imported)!)) };
+  } catch (error) { // silent-read-ok: null is the typed "Git can't answer", and the import then keeps its trust rules
+    rethrowCapabilityRefusal(error);
     return null;
   }
 }
+
+const beginningOf = (text: string, whole: string) => text.trimEnd().length < whole.trimEnd().length && whole.startsWith(text.trimEnd());
 
 const emptyLines = (): FileLines => ({ facts: new Set(), takes: new Set(), timeline: new Set(), tags: new Set() });
 
@@ -136,7 +142,10 @@ export async function revertedByHand(gitRoot: string, from: string, target: stri
       const bytes = blobs.get(change.old!);
       if (bytes && createHash('sha256').update(bytes).digest('hex') === asks.get(change.path)) reverted.add(change.path);
     }
-  } catch { return new Set(); }
+  } catch (error) { // silent-read-ok: without an answer the database stays ahead of the file, which sync status and doctor report
+    rethrowCapabilityRefusal(error);
+    return new Set();
+  }
   return reverted;
 }
 
@@ -227,7 +236,8 @@ export async function keptLinesNotice(engine: BrainEngine, sourceId: string, sin
     return { code: 'file_lines_kept', kind: 'info',
       why: `Sync kept ${total} saved line${total === 1 ? '' : 's'} of ${named} that the file no longer has: Git doesn't show a person deleting ${total === 1 ? 'it' : 'them'}, so the file may only be older than the save.`,
       fix: { argv: ['gbrain', 'trust', 'review', '--source', sourceId], consent: [], actor: 'user', requires_exclusive: false, why: 'Lists the kept lines, each with the command that removes it and the one that keeps it; read-only.' } };
-  } catch {
+  } catch (error) { // silent-read-ok: the notice only names what `gbrain trust review` lists anyway
+    rethrowCapabilityRefusal(error);
     return null;
   }
 }
