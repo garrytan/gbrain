@@ -604,11 +604,11 @@ selectClaimableLaneHead	lane_claim_direct	yes	1	no	yes	yes
 stampLaneHeadClaim	lane_claim_direct	yes	2	no	yes	yes
 reclaimReleasedWrite	lane_claim_direct	yes	2	no	yes	yes
 chargeTransientInterruption	lane_claim_direct	yes	2	no	yes	yes
-readWriteWatermarkRow	source_watermarks_direct	yes	2	no	yes	yes
+readWriteWatermarkRow	source_watermarks_direct	yes	1	no	yes	yes
 readSourceCheckoutRoot	source_watermarks_direct	yes	4	no	yes	yes
 readUnembeddedPageSummary	source_watermarks_direct	yes	3	no	yes	yes
-listHostConsumerRows	source_watermarks_direct	yes	2	no	yes	yes
-insertWriteRequestGroup	source_watermarks_direct	yes	21	no	yes	yes
+listHostConsumerRows	source_watermarks_direct	yes	1	no	yes	yes
+insertWriteRequestGroup	source_watermarks_direct	yes	20	no	yes	yes
 expireStaleWriteClaims	claim_lifecycle_direct	yes	2	no	yes	yes
 hasClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes
 selectClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes
@@ -1412,8 +1412,8 @@ expireAndDetachFact	part7_facts_exact21	yes	1	no	yes	yes
 expireFactInPlace	part7_facts_exact21	yes	1	no	yes	yes
 expireFactsByIds	part7_facts_exact21	yes	1	no	yes	yes
 factsOrAliasesMayMatch	part7_facts_exact21	yes	1	no	yes	yes
-readStaleFactEmbeddingCensus	part7_facts_exact21	yes	5	no	yes	yes
-listStaleFactEmbeddingBatch	part7_facts_exact21	yes	5	no	yes	yes
+readStaleFactEmbeddingCensus	part7_facts_exact21	yes	4	no	yes	yes
+listStaleFactEmbeddingBatch	part7_facts_exact21	yes	4	no	yes	yes
 installFactEmbeddings	part7_facts_exact21	yes	6	no	yes	yes
 linkConversationFact	part7_facts_exact21	yes	1	no	yes	yes
 lockPageById	part7_facts_exact21	yes	1	no	yes	yes

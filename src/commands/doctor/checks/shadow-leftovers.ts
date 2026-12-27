@@ -38,12 +38,14 @@ export function shadowLeftoversVerdict(left: ShadowLeftovers | null, folders: st
 async function runShadowLeftovers(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
   ctx.progress.heartbeat('shadow_leftovers');
+  const checks: Check[] = [];
   try {
     const left = engine.kind === 'postgres' ? await readShadowLeftovers(engine) : null;
-    return [{ name: 'shadow_leftovers', ...shadowLeftoversVerdict(left, shadowFolders()) }];
+    checks.push({ name: 'shadow_leftovers', ...shadowLeftoversVerdict(left, shadowFolders()) });
   } catch (e) {
-    return [checkError('shadow_leftovers', 'look for shadow mode leftovers', e)];
+    checks.push(checkError('shadow_leftovers', 'look for shadow mode leftovers', e));
   }
+  return checks;
 }
 
 export const shadowLeftoversEntry: DoctorEntry = { name: 'shadow_leftovers', emits: ['shadow_leftovers'], run: runShadowLeftovers };

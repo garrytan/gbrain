@@ -346,7 +346,6 @@ SHOWN_CHECKS=(
   # the script leaves the marker out as soon as one is not (docs/ci-guards.md#mixed-checks).
   "check:regen-all"
   "check:public-surface"
-  "check:rust-engine-status"
   "check:agent-contract"
   "check:test-env-opt-ins"
   "check:install-ref"

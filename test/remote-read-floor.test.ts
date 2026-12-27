@@ -18,7 +18,6 @@ const PLAIN: Record<string, string> = {
   'src/core/engine-sql/belief-purge-ledger.ts listPurgeCarrierVersions privatePagesFilterFragment': 'purge maintenance: classifies version carriers with the caller-independent world flag under withoutCallerAccess',
   'src/core/engine-sql/list-reads.ts readChatCensusRows privatePagesFilterFragment': 'world census classification: hidePrivate counts world-readable chat pages under withoutCallerAccess, not a caller-specific remote grant',
   'src/core/engine-sql/page-visibility.ts readPageWorldVisible privatePagesFilterFragment': 'world-flag read: renders withoutCallerAccess; this is not the caller read gate',
-  'src/core/rust-engine/store-members/page-visibility.ts readPageWorldVisible privatePagesFilterFragment': 'world-flag read: explicit restricted anonymous caller replaces ambient access; remote caller gates use readCallerPageAccess',
 
   'src/core/trust/hidden-inputs.ts hiddenPageSql privatePagesFilterFragment': 'write-side: whether what is made from a page is saved private, under withoutCallerAccess; never a remote read',
   'src/core/trust/hidden-inputs.ts hiddenInputSql privatePagesFilterFragment': 'write-side and maintenance: whether an input of a written page is world-readable, under withoutCallerAccess; never a remote read',

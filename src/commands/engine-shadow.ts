@@ -84,7 +84,7 @@ function deleteFolder(dir: string, out: (l: string) => void, err: (l: string) =>
     rmSync(dir, { recursive: true, force: true });
   } catch (e) {
     err(`engine shadow stop: ${dir} could not be fully deleted (${codeOf(e)}); a copy of page text may remain in it.`);
-    err('Fix: make it writable by this user and close any older gbrain that uses it, then run gbrain engine shadow stop --delete again.');
+    err('Fix: make it writable by this user and close any older version still using it, then run gbrain engine shadow stop --delete again.');
     return false;
   }
   out(`Deleted ${dir}.`);

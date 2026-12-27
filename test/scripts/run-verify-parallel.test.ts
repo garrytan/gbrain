@@ -456,7 +456,7 @@ exit 0
     "windows-hide", "engine-sql-ratchet", "engine-raw-sql-ratchet", "engine-kind-branches", "core-world-reads",
     "retired-phrases", "behavior-since", "changelog-headings", "readme-append", "structural-manifest", "regen-all",
     // Mixed checks: their scripts decide per run (test/scripts/check-shown-mixed.test.ts).
-    "public-surface", "rust-engine-status", "agent-contract", "test-env-opt-ins", "install-ref", "skill-refs", "layering",
+    "public-surface", "agent-contract", "test-env-opt-ins", "install-ref", "skill-refs", "layering",
     "bootstrap-templates", "compile-autoload", "guard-self-test",
   ].map((n) => `check:${n}`);
 
