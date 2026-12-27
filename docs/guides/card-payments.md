@@ -53,7 +53,7 @@ A yes is good for one payment, at that shop, for that total, for ten minutes. It
 | **Finish it in Aside** | The shop opened another page after the button. Usually the bank wants a code there; sometimes it is already the shop's thank-you page | Look in Aside on the computer, then choose **Look for the order again** |
 | **Not sure** | The card was filled in, but no order page came | Look for an order email or in the bank's app **before** you ask again |
 
-GBrain never presses the button a second time, whatever happens, and not at all when the shop has already sent the order off by itself. Once the card has been in the page, GBrain takes no more pictures of it. If anything stops it once the number and date are in, the purchase ends as **Not sure**, because some shops send an order off by themselves once the card is complete. Some shops also stay on the checkout after a payment that worked. A declined card usually ends as **Not sure**, because only the shop knows that it was declined.
+GBrain never presses the button a second time, whatever happens, and not at all when the shop has already sent the order off by itself. Once the card has been in the page, GBrain takes no more pictures of it. If anything stops it once the number and date are in, the purchase ends as **Not sure**, because some shops send an order off by themselves once the card is complete. Some shops also stay at the checkout’s address after a payment that worked. A declined card usually ends as **Not sure**, because only the shop knows that it was declined.
 
 Every attempt leaves a receipt on the Credentials page, also one that failed. To stop everything, set the **Card payments** switch there to **Off**; a request that is already waiting then can't be paid either.
 

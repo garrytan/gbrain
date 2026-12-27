@@ -17,7 +17,7 @@ const listen = async (server: Server): Promise<string> => {
 };
 const bodyOf = async (req: IncomingMessage): Promise<string> => { let text = ''; for await (const chunk of req) text += String(chunk); return text; };
 
-export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined' | 'working' | 'working_dots' | 'refused_alone';
+export type AfterPay = 'order' | 'bank' | 'nothing' | 'nothing_but_paid' | 'declined' | 'working' | 'working_dots' | 'refused_alone' | 'refused_here';
 export class Shop {
   total = '20.00'; address = '1 Example Street'; /** Card fields as HTML on the shop's own page, instead of the payment company's frame. */ card = ''; frame = 'https://js.stripe.com/v3/card.html'; afterPay: AfterPay = 'order'; button = 'Pay now'; extra = '';
   /** Changes the page once the card form was filled, before the button is pressed. */
@@ -60,6 +60,7 @@ export class Shop {
         if(after==='working')document.body.innerHTML='<style>@keyframes turn{to{transform:rotate(1turn)}}</style><h1>One moment</h1><p>Total $20.00</p><i style="display:block;width:40px;height:40px;border:4px dotted;animation:turn 1s linear infinite"></i>';
         if(after==='working_dots')document.body.innerHTML='<style>@keyframes fade{to{opacity:.2}}i{display:inline-block;width:8px;height:8px;background:#000;animation:fade 1s infinite alternate}</style><h1>One moment</h1><p>Total $20.00</p><p><i></i> <i></i> <i></i></p>';
         if(after==='refused_alone')document.body.innerHTML='<p role="alert">Your bank said no</p><p>Total $20.00</p>';
+        if(after==='refused_here')document.body.innerHTML='<h1>Payment not completed</h1><p>Your card was declined.</p><p>Total $20.00</p><button>Try again</button>';
         if(after==='bank')document.getElementById('more').innerHTML='<iframe src="/bank" style="width:400px;height:400px"></iframe>';
       });</script>`;
   }

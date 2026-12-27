@@ -27,7 +27,7 @@ type Place = { frame: Frame; origin: string };
 /** The texts by which the agent named what to press: the button that pays, one that comes before it, and a choice such as "Credit card". */
 export interface Buttons { pay: string; next: string | null; choice: string | null }
 type Pressable = { frame: Frame; label: string; able: boolean };
-interface Seen { origin: string; page: string; filled: string; big: number; fields: Partial<Record<Field, Place>>; goes_to: string[]; pay: Pressable | null; next: Pressable | null; same_name: boolean; choice: boolean; busy: boolean; warns: boolean; total: ReturnType<typeof findTotal> }
+interface Seen { origin: string; page: string; filled: string; big: number; fields: Partial<Record<Field, Place>>; goes_to: string[]; pay: Pressable | null; next: Pressable | null; same_name: boolean; choice: boolean; busy: boolean; total: ReturnType<typeof findTotal> }
 export interface PrepareInput { id: string; url: string; buttons: Buttons; amount_minor: number; form: CurrencyForm; seed: string }
 export interface LookInput { snapshot: PurchaseSnapshot; buttons: Buttons; form: CurrencyForm }
 export interface PayInput extends LookInput { sealed: SealedCard; wait_ms: number }
@@ -93,7 +93,7 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
       if (all.length === 0) continue;
       const kind = all.includes('month') && all.includes('year') ? 'exp' : all[0]!;
       // A list can't hold a whole date. The one with a number above twelve is the year.
-      return { kind: kind === 'exp' && isSelect(el) ? Array.from(el.options).some(({ text, value }) => /^20\d\d(?!\d)/.test(value) || /^20\d\d(?!\d)/.test(text.trim()) || Number(/^\d\d(?=\D*$)/.exec(text.trim())?.[0]) > 12) ? 'year' : 'month' : kind, score };
+      return { kind: kind === 'exp' && isSelect(el) ? Array.from(el.options).some(option => [option.text.trim(), option.value].some(text => /^20\d\d(?!\d)/.test(text) || Number(/^\d\d(?=\D*$)/.exec(text)?.[0]) > 12)) ? 'year' : 'month' : kind, score };
     }
     return null;
   };
@@ -204,9 +204,8 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
     ? [{ el: effect.target, turns: effect.getKeyframes().some(frame => /rotate/.test(`${frame.transform} ${'rotate' in frame ? 'rotate' : ''}`)) }] : []);
   const small = (el: Element): boolean => { const box = el.getBoundingClientRect(); return box.width <= 40 && box.height <= 60; };
   const busy = elements.some(el => el.matches('[aria-busy=true], [role=progressbar], progress') && shown(el)) || endless.some(({ el, turns }) => turns && shown(el) || small(el) && endless.some(other => other.el !== el && small(other.el) && other.el.parentElement === el.parentElement));
-  const warns = elements.some(el => el.matches('[role=alert]') && shown(el) && squeeze((el as HTMLElement).innerText ?? '') !== '');
   const fields = Object.fromEntries(kinds.flatMap(([kind]) => { const entry = best(kind); return entry ? [[kind, entry.score]] : []; })) as Partial<Record<string, number>>;
-  return { origin: location.origin, page: location.href, main, visible: main || innerWidth > 30 && innerHeight > 8, text: lines(texts.join('\n')), filled: filled.join('\n'), labels, fields, done, left, digits, holds, busy, warns, choice: matching(choices, wanted[2] ?? null).hits.length > 0,
+  return { origin: location.origin, page: location.href, main, visible: main || innerWidth > 30 && innerHeight > 8, text: lines(texts.join('\n')), filled: filled.join('\n'), labels, fields, done, left, digits, holds, busy, choice: matching(choices, wanted[2] ?? null).hits.length > 0,
     big: elements.filter(el => el.tagName === 'IFRAME' && shown(el, 239, 239)).length };
 }
 type Read = Extract<NonNullable<ReturnType<typeof inFrame>>, { origin: string }>;
@@ -252,7 +251,7 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   // A label alone is only a card number with an expiry date somewhere, unless the card form is all there is to look for.
   const dated = all.some(({ read }) => read.fields.exp || read.fields.month);
   const numbers = all.filter(({ read }) => (read.fields.number ?? 0) > 1 || read.fields.number && (dated || !buttons.choice)).sort((a, b) => b.read.fields.number! - a.read.fields.number!);
-  const number = numbers.find(({ read }) => read.fields.exp || read.fields.month) ?? numbers[0] ?? (begun ? all.find(({ read }) => read.fields.exp || read.fields.month || read.fields.cvc) : undefined), fields: Partial<Record<Field, Place>> = {};
+  const number = numbers.find(({ read }) => read.fields.exp || read.fields.month) ?? numbers[0] ?? (begun ? all.find(({ read }) => read.fields.exp || read.fields.month || read.fields.year || read.fields.cvc) : undefined), fields: Partial<Record<Field, Place>> = {};
   if (number) for (const field of ['number', 'type', 'exp', 'month', 'year', 'cvc', 'name', 'first', 'last', 'zip'] as Field[]) {
     const holder = number.read.fields[field] ? number : field === 'number' ? undefined
       : all.filter(({ read }) => read.fields[field]).sort((a, b) => Number(b.read.origin === number.read.origin) - Number(a.read.origin === number.read.origin) || b.read.fields[field]! - a.read.fields[field]!)[0];
@@ -271,7 +270,7 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   const pay = button(0), next = buttons.next ? button(1) : null;
   // A frame without an address of its own belongs to the page around it.
   const goes_to = [...new Set((['number', 'exp', 'month', 'year', 'cvc'] as Field[]).flatMap(field => fields[field] ? [fields[field].origin === 'null' ? top.origin : fields[field].origin] : []))].sort();
-  return { origin: top.origin, page: top.page, filled: toBase64url(sha256(bytes(top.filled))), big: top.big, fields, goes_to, pay, next, same_name, choice: all.some(({ read }) => read.choice), busy: all.some(({ read }) => read.busy), warns: all.some(({ read }) => read.warns),
+  return { origin: top.origin, page: top.page, filled: toBase64url(sha256(bytes(top.filled))), big: top.big, fields, goes_to, pay, next, same_name, choice: all.some(({ read }) => read.choice), busy: all.some(({ read }) => read.busy),
     total: findTotal(pay?.label ?? '', all.map(({ read }) => read.text).join('\n'), form, amount) };
 }
 const flaw = (seen: Seen, buttons: Buttons): string | null => !seen.fields.number ? 'no_card_form' : buttons.next && seen.pay && (seen.pay.able || seen.pay.label === seen.next?.label) ? 'next_not_needed' : (buttons.next ? seen.next : seen.pay) ? null : seen.same_name ? 'more_than_one_pay_button' : 'no_pay_button';
@@ -398,27 +397,27 @@ async function press(page: Page, input: LookInput, which: 0 | 1, tag: string, wa
 }
 
 /** What the tab shows now. Only the shop's own page with this total, at rest and without anything of the checkout, counts as an order. */
-async function outcome(page: Page, input: LookInput, run: Run | undefined): Promise<'order' | 'other_window' | 'checkout' | 'elsewhere' | 'unreadable'> {
+async function outcome(page: Page, input: LookInput, run: Run | undefined, fresh = false): Promise<'order' | 'other_window' | 'checkout' | 'elsewhere' | 'unreadable'> {
   const { snapshot, buttons } = input, seen = await quietly(() => look(page, { ...input, buttons: { ...buttons, pay: snapshot.button, next: null } }, snapshot.amount_minor, newTag()));
   if (!seen) return 'unreadable';
   if (seen.origin !== snapshot.shop) return 'elsewhere';
   if (seen.big > (run?.frames ?? 0)) return 'other_window';
   if (seen.fields.number || seen.pay || seen.same_name || seen.choice) return 'checkout';
   const path = (url: string): string => url.split(/[?#]/)[0]!;
-  // On the checkout's own address an alert is a refusal. On a page of its own it can be the thanks.
-  return 'missing' in seen.total || seen.busy || seen.warns && path(seen.page) === path(snapshot.page) ? 'unreadable' : 'order';
+  // In the tab, where the checkout was, a refusal can stand as well as the thanks. So that address has to show the order when it is loaded anew.
+  return 'missing' in seen.total || seen.busy || path(seen.page) === path(snapshot.page) && !fresh ? 'unreadable' : 'order';
 }
 
 /**
  * A page that says it is still working on the payment looks like an order too, so it has to stay as it is for a while.
  * So does a review page, so with a step before the last button only a page after that one can be the order.
  */
-async function orderShown(page: Page, input: LookInput, run: Run | undefined): Promise<boolean> {
+async function orderShown(page: Page, input: LookInput, run: Run | undefined, fresh = false): Promise<boolean> {
   if (input.buttons.next && !run?.finished) return false;
   const read = () => quietly(() => page.evaluate(() => `${location.href}\n${document.body.innerText.replace(/\d/g, '')}`, null)); // a countdown may go on
   let before: string | undefined;
   for (let seconds = 0; seconds <= 6; seconds++, await sleep(1000)) {
-    if (await outcome(page, input, run) !== 'order') return false;
+    if (await outcome(page, input, run, fresh) !== 'order') return false;
     const now = await read();
     if (seconds > 0 && now !== before) return false;
     before = now;
@@ -461,7 +460,12 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
     return complete || left ? { code: 'unknown', still_open: !left } : { code };
   };
   let able = false;
-  const moved = async (): Promise<string | null> => { await sleep(300); const now = await lookTwice(page, input, tag, run.total); able = (buttons.next ? now?.next : now?.pay)?.able ?? false; return differs(now); };
+  const keep = (now: Seen | null | undefined): void => {
+    if (now?.fields.month && !now.fields.exp) delete fields.exp; // some swap one field for two lists once they know the brand
+    if (now?.fields.exp) { delete fields.month; delete fields.year; }
+    fields = { ...fields, ...now?.fields };
+  };
+  const moved = async (): Promise<string | null> => { await sleep(300); const now = await lookTwice(page, input, tag, run.total); keep(now); able = (buttons.next ? now?.next : now?.pay)?.able ?? false; return differs(now); };
   const put = async (field: Field, value: string): Promise<string | null> => {
     const place = fields[field];
     if (!place || !value) return null;
@@ -474,12 +478,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   if (refused) return stop(refused);
   // Many forms show the date and the code only once the number is in.
   const until = async (there: () => unknown): Promise<void> => {
-    for (const end = Date.now() + 4000; Date.now() < end && !there(); await sleep(400)) {
-      const now = (await quietly(() => look(page, input, snapshot.amount_minor, tag, true)))?.fields;
-      if (now?.month && !now.exp) delete fields.exp; // some swap one field for two lists once they know the brand
-      if (now?.exp) { delete fields.month; delete fields.year; }
-      fields = { ...fields, ...now };
-    }
+    for (const end = Date.now() + 4000; ; await sleep(400)) { keep(await quietly(() => look(page, input, snapshot.amount_minor, tag, true))); if (there() || Date.now() > end) return; }
   };
   await until(() => (fields.exp || fields.month) && fields.cvc);
   if (!fields.exp && !fields.month) return stop('no_date_field');
@@ -532,7 +531,7 @@ async function findOrder(input: LookInput, run: Run | undefined): Promise<boolea
   const page = await quietly(() => openTab(input.snapshot.page));
   if (!page) return false;
   await sleep(4000);
-  const shown = await orderShown(page, input, run);
+  const shown = await orderShown(page, input, run, true);
   await close(page);
   return shown;
 }

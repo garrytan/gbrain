@@ -223,7 +223,7 @@ test('a frame the owner wasn’t told about gets neither date nor code, even whe
 
 test('a page on which the shop is still at work is no order', async ({ shop, agent }) => {
   test.setTimeout(300_000);
-  for (const [index, afterPay] of (['working', 'working_dots', 'refused_alone'] as const).entries()) {
+  for (const [index, afterPay] of (['working', 'working_dots', 'refused_alone', 'refused_here'] as const).entries()) {
     Object.assign(shop, { afterPay, orders: [] });
     await sayYes(await ask(agent, shop));
     await expect(phone.getByRole('heading', { name: 'Not sure', exact: true })).toBeVisible({ timeout: 90_000 });
@@ -291,7 +291,10 @@ const FORMS: [string, { card?: string; frame?: string; extra?: string; changeWhe
     extra: `<p>Others bought: <b id="offer">$50.00</b></p><script>let n=50;setInterval(()=>{offer.textContent='$'+(++n)+'.00'},2500)</script>` }],
   ['known only by its label, that swaps the date for a month, a year and the code one by one', { goesTo: 'this shop', order: { exp: '1234' },
     card: `<label>Card number <input name="f1" data-card="number"></label><p><input name="expiry" placeholder="MM/YY"></p><p hidden><select name="expiry1" data-card="exp"><option value="">Tháng</option>${Array.from({ length: 12 }, (_, n) => `<option value="${n + 1}">Tháng ${n + 1}</option>`).join('')}</select></p><p hidden><select name="expiry2" data-card="exp">${[31, 32, 33, 34, 35].map(year => `<option value="${year}">${year}年</option>`).join('')}</select></p><p hidden><input name="cvv" data-card="cvc"></p>
-    <script>document.documentElement.lang='vi';const rows=[...document.querySelectorAll('form p')],show=at=>setTimeout(()=>{rows[at].hidden=false},900);document.querySelector('[data-card=number]').oninput=e=>{if(e.target.value)setTimeout(()=>{rows[0].remove();show(1)},300)};rows[1].onchange=()=>show(2);rows[2].onchange=()=>show(3)</script>` }],
+    <script>document.documentElement.lang='vi';const rows=[...document.querySelectorAll('form p')],show=at=>setTimeout(()=>{rows[at].hidden=false},900);document.querySelector('[data-card=number]').oninput=e=>{if(e.target.value)setTimeout(()=>{rows[0].remove();show(1)},300)};rows[1].onchange=()=>{rows[1].hidden=true;show(2)};rows[2].onchange=()=>show(3)</script>` }],
+  ['that swaps the date for two lists once it knows the brand', { goesTo: 'this shop', order: { exp: '1234' },
+    card: `<input name="cardNumber" data-card="number"><p><input name="expiry" placeholder="MM/YY"></p><p hidden><select name="expiry1" data-card="exp">${Array.from({ length: 12 }, (_, n) => `<option>${String(n + 1).padStart(2, '0')}</option>`).join('')}</select><select name="expiry2" data-card="exp">${[31, 32, 33, 34, 35].map(year => `<option value="${year}">Année ${year}</option>`).join('')}</select></p><input name="cvv" data-card="cvc">
+    <script>document.querySelector('[data-card=number]').oninput=e=>{if(e.target.value)setTimeout(()=>{const [one,two]=document.querySelectorAll('form p');one.remove();two.hidden=false},200)}</script>` }],
   ['known only by its label, with the date only once the number is in', { goesTo: 'this shop', order: { exp: '12/34' },
     card: `<label>Card number <input name="f1" data-card="number"></label><p hidden><input name="expiry" placeholder="MM/YY" data-card="exp"><input name="cvv" data-card="cvc"></p><script>document.querySelector('[data-card=number]').oninput=()=>setTimeout(()=>{document.querySelector('form p').hidden=false},600)</script>` }],
 ];
