@@ -2120,7 +2120,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain serve` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain serve`, `gbrain embed` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
@@ -2213,13 +2213,18 @@ What it does differently from the PostgreSQL engine today:
 `gbrain get`, `put`, `edit`, `delete`, `restore`, `remember`, `forget`, `write-request`, `write-conflicts` and `cancel-write-request`, and the MCP tools
 behind them, have today's names and answers. They take fewer options, and refuse any other by name.
 
-- **A brain with repositories.** `gbrain-engine create <dir> --columns '{"voyage_4_2048":2048}' --sources sources.json` makes one whose pages are the files in Git repositories, and reads what is
+- **A brain with repositories.** `gbrain-engine create <dir> --columns '{"voyage_voyage_4_2048":2048}' --sources sources.json` makes one whose pages are the files in Git repositories, and reads what is
   there. `sources.json` lists them: `[{"source": "team", "root": "/home/me/brain", "branch": "main", "push": "never"}]`. The brain keeps its own copy of the list. In one that was loaded instead, nothing can be saved by these commands.
 - **Git is the record.** A save is on disk in a queue before it is confirmed. Everybody who may read the page reads it from then on, and it is committed within seconds with who
   saved it, with which program or key, and the `reason`. `persistence.git_state` says how far it is: `queued`, `private`, `committed`, `pushed`, `conflict`,
   `undone` or `superseded`. What others commit is read within seconds. The database can be deleted: the next start makes it again from the repositories and the small file beside it.
 - **Pushing is up to you.** Commits stay on this machine unless the source's `push` in `sources.json` is `"usual"` (the repository's own remote) or `{"to": "name"}`. Until then every answer about a committed save says
   that it's only on this machine, and why if a push fails. `gbrain-engine status <dir>` says it for each source, with what waits for a person and which of the repository's hooks don't run for these commits.
+- **Found by meaning.** A save never waits for the embedding model and never fails because of it: until its embedding is there, a page is found by its words, and a search that lacks any says `[gbrain degraded: …]`.
+  GBrain then has the passages embedded with the `embedding_model` of the config: after a save on the command line in a process of its own, and in `gbrain serve` as it runs, once a minute at least. An edit pays only for the passages it changed, and one GBrain at a time
+  does it. All passages go to that model, those of private pages too, except pages with `embed_skip: true` between the `---` lines. If the model doesn't answer, everything stays as it is and is tried again.
+  `gbrain embed` does it now, `gbrain embed --dry-run` says what is missing, what it would cost at most, why the last try failed and which passages the model refuses. Above $0.50, or 10,000 passages at an unknown price, nothing starts by itself: `gbrain embed` asks,
+  and `--yes` answers. The brain must have been made with a column for this model: its name and width in small letters with `_` between them, as in `voyage_voyage_4_2048` for 2048 numbers from `voyage:voyage-4`. `gbrain embed` says which ones it has.
 - **Repeating is safe.** The same `request_id` with the same arguments saves once and gets the same answer. With other arguments it is refused (`idempotency_conflict`). If the engine
   stops before it answers, `gbrain` asks again by itself and otherwise names the id to ask with.
 - **Nothing else changes.** An edit leaves every other byte of the file as it is, and `gbrain get` prints the file itself. A page that is there already is only replaced with its

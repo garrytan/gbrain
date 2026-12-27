@@ -710,6 +710,15 @@
             "terminates": false,
             "thinClientCheck": false,
             "unconditionalFor": []
+          },
+          {
+            "condition": "(command === 'serve' || command === 'embed') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
           }
         ],
         "thinClient": "refuse",
@@ -1910,7 +1919,7 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "command === 'serve' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "condition": "(command === 'serve' || command === 'embed') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,

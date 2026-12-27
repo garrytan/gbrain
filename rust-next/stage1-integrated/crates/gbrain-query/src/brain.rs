@@ -82,9 +82,10 @@ pub struct Waiting {
 pub struct Brain {
     pub records: Records,
     pub indexes: Indexes,
-    lookup: Lookup,
+    pub(crate) lookup: Lookup,
     columns: Columns,
-    saving: Mutex<()>,
+    pub(crate) saving: Mutex<()>,
+    pub(crate) embedding: Mutex<()>,
     /// Saves since the last flush.
     pub unflushed: AtomicU64,
 }
@@ -169,6 +170,7 @@ impl Brain {
             lookup: Lookup::default(),
             columns,
             saving: Mutex::default(),
+            embedding: Mutex::default(),
             unflushed: AtomicU64::new(0),
         };
         brain.compare()?;
