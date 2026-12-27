@@ -101,6 +101,7 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     ['a fact that was true before, ended, and is true again', [row(1, LISBON, '2024-01-01', '2025-01-01'), row(2, 'Lives in Porto', '2025-01-01', '2026-01-01')], [row(3, LISBON, '2026-01-01')], [LISBON]],
     ['one of two facts with the same words from two months', [row(1, RENT, '2026-10-01')], [row(2, RENT, '2026-11-01')], [RENT, RENT]],
     ['the older of two facts with the same words', [row(2, RENT, '2026-11-01')], [row(1, RENT, '2026-10-01')], [RENT, RENT]],
+    ['an undated fact with the same words as a later one', [row(2, RENT, '2026-11-01')], [row(1, RENT, '')], [RENT, RENT]],
     ['two facts with the same words from two months', [row(1, 'Has 12 engineers', '2026-01-01')], [row(2, RENT, '2026-10-01'), row(3, RENT, '2026-11-01')], ['Has 12 engineers', RENT, RENT]],
   ];
   for (const [name, kept, lost, after] of cases) brain(`${name}: what was lost is counted and comes back once`, async b => {
@@ -111,12 +112,27 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     expect(preview.listing).toHaveLength(1);
     expect((await repair(b, { since: SINCE }, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
     expect(await facts(b, ALICE)).toEqual(after);
-    const live = await b.engine.executeRaw<{ day: string }>("SELECT to_char(valid_from, 'YYYY-MM-DD') AS day FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL AND fact=$2 ORDER BY 1", [ALICE, after.at(-1)!]);
+    const live = await b.engine.executeRaw<{ day: string }>("SELECT COALESCE(to_char(valid_from, 'YYYY-MM-DD'), '') AS day FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL AND fact=$2 ORDER BY 1", [ALICE, after.at(-1)!]);
     expect(live.map(fact => fact.day)).toEqual([...kept, ...lost].filter(line => line.includes(`| ${after.at(-1)} |`)).map(line => line.split('|')[7]!.trim()).sort());
     const known = await call(b, 'recall', { entity: ALICE }) as { facts: Array<{ fact: string; valid_from: string }> };
     expect(known.facts.find(fact => fact.fact === after.at(-1))!.valid_from.slice(0, 10)).toBe(live.at(-1)!.day);
     expect((await repair(b, { since: SINCE })).listing).toEqual([]);
     expect((await retirements(b)).details).toMatchObject({ items: 0, keys: 0 });
+  });
+
+  for (const dated of [true, false]) brain(`a fact that was replaced, told again and then lost comes back, ${dated ? 'with' : 'without'} days`, async b => {
+    await call(b, 'put_page', { slug: ALICE, content: '# Example\n\nA friend.\n' });
+    let last: string | undefined;
+    for (const [fact, from] of [[LISBON, '2024-01-01'], ['Lives in Porto', '2025-01-01'], [LISBON, '2026-01-01']] as const) {
+      last = (await call(b, 'remember', { fact, entity: ALICE, provenance: 'chat', ...(dated ? { valid_from: from } : {}), ...(last ? { replaces: last } : {}) }) as { id: string }).id;
+    }
+    await edit(b, ALICE, text => text.split('\n').filter(line => !line.startsWith('| 3 |')).join('\n'));
+    expect(await facts(b, ALICE)).toEqual([]);
+    expect((await retirements(b)).details).toMatchObject({ items: 1, keys: 1 });
+    const preview = await repair(b, { since: SINCE });
+    expect((await repair(b, { since: SINCE }, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
+    expect(await facts(b, ALICE)).toEqual([LISBON]);
+    expect((await repair(b, { since: SINCE })).listing).toEqual([]);
   });
 
   for (const edits of [1, 2]) brain(`a fact that is over stays over when one of its two rows is struck and the other taken out, in ${edits} edit${edits === 1 ? '' : 's'}`, async b => {

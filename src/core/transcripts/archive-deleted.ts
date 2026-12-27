@@ -3,6 +3,7 @@
  * day's ledger row, so it outlasts the purge of the deleted page; the ledger holds no text of the chat.
  */
 import type { BrainEngine } from '../engine.ts';
+import { catchUpFrom } from './archive-maintenance.ts';
 import { ledgerSlugs, pendingSnapshot, readArchiveLedger, writeArchiveLedger, type ArchiveLedgerEntry } from './archive-pending.ts';
 
 type PageState = 'live' | 'other' | 'moved' | 'deleted' | 'purged';
@@ -49,7 +50,7 @@ function writtenAgain(row: ArchiveLedgerEntry): ArchiveLedgerEntry {
   return { source_id, harness, conversation_key_hash, day, slug, parts, messages, ids, times };
 }
 
-/** Brings the marks in line with the pages before a run writes anything. A restored page loses its mark; a day whose purge was taken back (`gbrain pages unpurge`) is written again. */
+/** Brings the marks in line with the pages before a run writes anything. A restored page loses its mark; a day whose purge was taken back (`gbrain pages unpurge`) is written again. Either way the maintenance pass reads the day once more, for what was said while it was left out. */
 export async function markDeletedDays(engine: BrainEngine, sourceId: string, ledger: Map<string, ArchiveLedgerEntry>, run: { dryRun: boolean; touched: Set<string>; saveTouched: () => Promise<void> }): Promise<void> {
   const rows = [...ledger].filter(([, row]) => row.hash || row.pending);
   const states = await pageStates(engine, sourceId, rows.flatMap(([, row]) => dayNames(row)));
@@ -62,6 +63,7 @@ export async function markDeletedDays(engine: BrainEngine, sourceId: string, led
     const next: ArchiveLedgerEntry = unpurged ? writtenAgain(row) : { ...rest, ...(replaced?.length ? { replaced } : {}), ...(deleted ? { deleted } : {}) };
     ledger.set(key, next);
     if (run.dryRun) continue;
+    if (row.deleted && !deleted) await catchUpFrom(engine, row.day);
     if (deleted !== row.deleted && !run.touched.has(row.day)) { run.touched.add(row.day); await run.saveTouched(); }
     await writeArchiveLedger(engine, next);
   }
@@ -91,7 +93,10 @@ export async function allowDeletedDay(engine: BrainEngine, sourceId: string, slu
     const states = await pageStates(engine, sourceId, dayNames(row));
     if (!deletedAs(row, states)) continue;
     const purged = dayNames(row).find(page => states.get(page)?.state === 'purged');
-    if (!purged) await writeArchiveLedger(engine, writtenAgain(row));
+    if (!purged) {
+      await catchUpFrom(engine, row.day);
+      await writeArchiveLedger(engine, writtenAgain(row));
+    }
     return { slug, harness: row.harness, day: row.day, source_id: sourceId, ...(purged ? { purged } : {}) };
   }
   return null;

@@ -651,19 +651,23 @@ export async function countUnconsolidatedFacts(exec: LegacyUnscopedRead, source_
 const duplicateCandidateAdmitted = (alias: 'facts' | 'f') =>
   trustedSql(`CASE WHEN ${projectionEligibleSql('facts', alias, undefined)} THEN TRUE ELSE FALSE END`);
 
+/** Only the facts a save of this visibility can end: on the subject's own page or on none, so copies elsewhere don't take the k places. */
+const endableClause = (entitySlug: string, opts?: { onlyPage?: string; endableAs?: FactVisibility }) => opts?.endableAs
+  ? sqlFragment` AND visibility = ${opts.endableAs}${opts.onlyPage ? sqlFragment`` : sqlFragment` AND (source_markdown_slug IS NULL OR source_markdown_slug IN ('', ${entitySlug}))`}` : sqlFragment``;
+
 export async function findCandidateDuplicates(
   exec: LegacyUnscopedRead,
     source_id: string,
     entitySlug: string,
     factText: string,
-    opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string },
+    opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string; endableAs?: FactVisibility },
   ): Promise<FactRow[]> {
     const k = Math.min(Math.max(opts?.k ?? 5, 1), 20);
     const speaker = opts?.attributedTo
       ? sqlFragment`AND (attributed_to IS NULL OR attributed_to = ${opts.attributedTo})`
       : sqlFragment``;
-    const members = opts?.onlyPage ? sqlFragment` AND source_markdown_slug = ${opts.onlyPage}`
-      : opts?.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('facts'))}` : sqlFragment``;
+    const members = sqlFragment`${opts?.onlyPage ? sqlFragment` AND source_markdown_slug = ${opts.onlyPage}`
+      : opts?.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('facts'))}` : sqlFragment``}${endableClause(entitySlug, opts)}`;
     // Validity-lapsed rows are not dedup candidates: a re-stated fact after
     // its valid_until lapses re-inserts fresh (WP5 read-time TTL honesty).
     if (opts?.arm === 'keyword') return findKeywordCandidates(exec, source_id, entitySlug, factText, k, opts);
@@ -719,7 +723,7 @@ export async function findCandidateDuplicates(
  */
 async function findKeywordCandidates(
   exec: LegacyUnscopedRead, source_id: string, entitySlug: string, factText: string, k: number,
-  opts: { embedding?: Float32Array; embeddingModel?: string | null; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string },
+  opts: { embedding?: Float32Array; embeddingModel?: string | null; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string; endableAs?: FactVisibility },
 ): Promise<FactRow[]> {
   if (opts.embedding && !opts.embeddingModel) return [];
   const speaker = opts.attributedTo
@@ -740,7 +744,7 @@ async function findKeywordCandidates(
           AND (f.valid_until IS NULL OR f.valid_until > now())
           AND f.source != ALL(${AUDIT_ROW_SOURCES}::text[])
           ${comparable}
-          ${speaker}${opts.onlyPage ? sqlFragment` AND f.source_markdown_slug = ${opts.onlyPage}` : opts.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('f'))}` : sqlFragment``}
+          ${speaker}${opts.onlyPage ? sqlFragment` AND f.source_markdown_slug = ${opts.onlyPage}` : opts.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('f'))}` : sqlFragment``}${endableClause(entitySlug, opts)}
           AND q.q IS NOT NULL AND to_tsvector(${lang}::regconfig, f.fact) @@ q.q
         ORDER BY rank DESC, f.created_at DESC, f.id DESC LIMIT 9223372036854775807
       ) f
