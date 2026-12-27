@@ -119,18 +119,20 @@ async function heldState(b: BeliefBrain) {
 }
 /** An ordinary page with a line X about itself and, without a line, a fact X about ABOUT, after the page both came from was deleted. */
 const STANDUP = 'meetings/standup-example';
-async function seedStandup(b: BeliefBrain): Promise<void> {
+const deleteOrigin = (b: BeliefBrain, slug: string) => b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], () => tx.deletePages([slug], { sourceId: b.sourceId }), TEST_WRITE_ATTRIBUTION));
+async function seedStandup(b: BeliefBrain, later = false): Promise<void> {
   await b.put(ABOUT, beliefPage({ prose: 'Alice.' }));
   await b.put('notes/origin', beliefPage({ prose: 'Origin.', frontmatter: { visibility: 'private' } }));
   await b.put(STANDUP, beliefPage({ prose: 'Standup.' }));
   await b.put(STANDUP, beliefPage({ facts: [X] }));
-  const [origin] = await b.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = $1 AND slug = 'notes/origin'", [b.sourceId]);
+  if (later) await b.put('notes/later', beliefPage({ prose: 'Later.', frontmatter: { visibility: 'private' } }));
+  const pages = await b.engine.executeRaw<{ id: number; slug: string }>("SELECT id, slug FROM pages WHERE source_id = $1 AND slug IN ('notes/origin', 'notes/later')", [b.sourceId]);
   await b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], async () => {
     await tx.executeRaw( // gbrain-allow-direct-insert: a fact about somebody that a page holds without a line
       "INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, 'mcp:extract_facts', 'world')", [b.sourceId, STANDUP, ABOUT, X]);
-    const rows = await tx.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND fact = $2', [b.sourceId, X]);
+    const rows = await tx.executeRaw<{ id: number; about: string }>('SELECT id, entity_slug AS about FROM facts WHERE source_id = $1 AND fact = $2', [b.sourceId, X]);
     expect(rows).toHaveLength(2);
-    for (const row of rows) await recordDerivationInputs(tx, { table: 'facts', id: row.id, sourceId: b.sourceId }, [{ table: 'pages', id: origin!.id }]);
+    for (const row of rows) await recordDerivationInputs(tx, { table: 'facts', id: row.id, sourceId: b.sourceId }, [{ table: 'pages', id: pages.find(p => p.slug === (later && row.about === ABOUT ? 'notes/later' : 'notes/origin'))!.id }]);
     await tx.deletePages(['notes/origin'], { sourceId: b.sourceId });
   }, TEST_WRITE_ATTRIBUTION));
   await disposePersistenceConsumer(b.engine);
@@ -336,11 +338,11 @@ describe('belief ledger restore (pglite archive)', () => {
     expect(r).toEqual({ outcomes: ['complete'], ...HELD_AFTER });
   }, 300_000);
 
-  test('a purge under both labels leaves an ordinary page the line about itself, live and in the restored brain', async () => {
+  for (const later of [false, true]) test(`a purge under both labels leaves an ordinary page the line about itself, live and in the restored brain${later ? ', when the purged fact lost its page after the backup' : ''}`, async () => {
     const r = await collect<Record<string, unknown>>(resolve => withFileBeliefBrain(SOURCE, async fb => {
-      await fb.open(seedStandup);
+      await fb.open(b => seedStandup(b, later));
       let live: unknown;
-      const { restored, close } = await backupAndRestore(fb, () => fb.open(async b => { await purgeFact(b, X, ABOUT); live = await standupState(b); }));
+      const { restored, close } = await backupAndRestore(fb, () => fb.open(async b => { if (later) await deleteOrigin(b, 'notes/later'); await purgeFact(b, X, ABOUT); live = await standupState(b); }));
       const out = { live, restored: await standupState(restored) };
       await close();
       resolve(out);
@@ -592,7 +594,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       }, { databaseUrl: engineCase.databaseUrl }));
       expect(r).toEqual({ replays: [[true, 'complete']], left: [] });
     }, 300_000);
-    for (const [name, seed, state, after] of [['the page that held it too', seedHeld, heldState, HELD_AFTER], ['no other page', seedStandup, standupState, STANDUP_AFTER]] as const) test(`(postgres) a purge that took a claim under both labels replays for ${name}`, async () => {
+    for (const [name, seed, state, after, later] of [['the page that held it too', seedHeld, heldState, HELD_AFTER, false], ['no other page', seedStandup, standupState, STANDUP_AFTER, false], ['no other page, when it lost its page after the backup', (b: BeliefBrain) => seedStandup(b, true), standupState, STANDUP_AFTER, true]] as const) test(`(postgres) a purge that took a claim under both labels replays for ${name}`, async () => {
       const r = await collect<Record<string, unknown>>(resolve => beliefBrain(async b => {
         await seed(b);
         const url = new URL(engineCase.databaseUrl!), clone = `gbrain_test_restore_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -602,6 +604,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         await admin.unsafe(`CREATE DATABASE ${clone} TEMPLATE ${db}`);
         const archivedAt = new Date().toISOString(), restored = new PostgresEngine();
         try {
+          if (later) await deleteOrigin(b, 'notes/later');
           await purgeFact(b, X, ABOUT);
           url.pathname = `/${clone}`;
           await restored.connect({ database_url: url.toString(), poolSize: 2 });

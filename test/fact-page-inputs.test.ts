@@ -507,6 +507,23 @@ describe('facts and the pages they were derived from', () => {
     }
   }, 240_000);
 
+  test('same readers for a fact on a member\'s own page while that page is closed to the member', async () => {
+    for (const engine of engines) for (const [path, remove] of Object.entries(PATHS).filter(([name]) => name !== 'removeSource')) for (const gone of ['the page itself', 'another page'] as const) {
+      const source = await newSource(engine), own = 'memory/members/alice-example', claim = `Orchardline closed claim ${randomUUID()}`, readable = { readable_by: ['member:alice-example'] }, closed = { readable_by: ['member:charlie-example'] };
+      for (const id of ['alice-example', 'charlie-example']) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1) ON CONFLICT DO NOTHING', [id]);
+      const originId = await putPage(engine, source, ORIGIN, closed), ownId = await putPage(engine, source, own, closed);
+      await engine.executeRaw( // gbrain-allow-direct-insert: a fact on a member's page about another page
+        `INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, 'mcp:remember', 'private')`, [source, own, gone === 'another page' ? ORIGIN : own, claim]);
+      const alice = await tokenCaller(engine, [source], { member: 'alice-example' });
+      const seen = async () => ({ kind: engine.kind, path, gone, alice: (await alice('recall', { entity: gone === 'another page' ? ORIGIN : own, include_expired: true, source_id: source })).includes(claim) });
+      expect(await seen()).toEqual({ kind: engine.kind, path, gone, alice: false });
+      if (gone === 'another page') await remove(engine, source, originId);
+      else await remove(engine, source, ownId, own);
+      await putPage(engine, source, own, readable);
+      expect(await seen()).toEqual({ kind: engine.kind, path, gone, alice: false });
+    }
+  }, 240_000);
+
   for (const by of ['itself', 'a copy'] as const) for (const how of ['forget', 'forget_fact', 'purge_fact', 'forget and purge_fact'] as const) test(`a fact the owner takes back after its page went stays gone when the page that holds it is edited (${how}${by === 'itself' ? '' : `, by ${by}`})`, async () => withEnv({ ...env, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-fact-page-inputs-'));
     try {

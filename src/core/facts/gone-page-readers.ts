@@ -140,11 +140,11 @@ const memberReadsPageSql = (p: string, slug: string, ownerOnly: string) => {
 /**
  * The keys above, with one more for a fact on a member's own page that came from a page this member cannot read, or from one in another source, where the member may have no access: a private
  * fact there is the member's to read, and once the page is gone only this record says it is not (`cameFromClosedPageSql`). The member's page may be gone
- * itself: its next fact brings it back, with the facts still filed there. A quarantined page reads to nobody.
+ * itself, or closed to the member for now: its next fact, or the owner, brings it back with the facts still filed there. A quarantined page reads to nobody.
  */
 const readerKeysSql = (ownerOnly: string, key = 'j.page::text') => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p LEFT JOIN pages t ON t.source_id = f.source_id AND t.slug = f.source_markdown_slug
         WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND (p.source_id <> f.source_id OR COALESCE(p.frontmatter ? 'quarantine', false)
-          OR NOT COALESCE((t.id IS NOT NULL AND ${pageReadsToReadersOfSql('p', 't', false)}) OR ${memberReadsPageSql('p', 'f.source_markdown_slug', ownerOnly)}, false))`;
+          OR NOT COALESCE((t.id <> p.id AND t.page_readers && ARRAY['member:' || substr(t.slug, ${MEMBER_PAGE_PREFIX.length + 1})] AND ${pageReadsToReadersOfSql('p', 't', false)}) OR ${memberReadsPageSql('p', 'f.source_markdown_slug', ownerOnly)}, false))`;
 
 /** What `narrowJudgedFacts` reads besides the pages and facts themselves. */
 const NARROWING_TABLES = ['needs_rederive', 'fact_withdrawals', 'fact_purges'] as const;

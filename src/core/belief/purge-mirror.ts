@@ -361,10 +361,10 @@ async function readReplayedFact(tx: BrainEngine, intent: ReplayedIntent): Promis
     if (!others.some(o => o.visibility === visibility && (subject === '*' || o.entity_slug === subject || o.slug === subject))) tombstones.set(`${fact_hash} ${visibility} ${subject}`, { fact_hash, visibility, subject });
   };
   for (const f of intent.facts) {
-    // A purge under both labels took the row under both, whichever one the restored row has: about what it is about, and on a page that holds facts about others.
-    const labels = new Set(intent.facts.filter(other => other.fact_hash === f.fact_hash).map(other => other.visibility));
-    for (const r of own) for (const [subject, purged] of [[r.entity_slug ?? '*', true], [r.slug, holdsFactsAboutOthers(r.slug)]] as const) {
-      if (subject !== null) for (const label of purged && labels.size > 1 ? labels : [r.visibility]) add(f.fact_hash, label, subject);
+    // A purge under both labels took the row under both, whichever one the restored row has: about what it is about, and on a page only when that page holds facts about others.
+    const labels = new Set(intent.facts.filter(other => other.fact_hash === f.fact_hash).map(other => other.visibility)), both = labels.size > 1;
+    for (const r of own) for (const subject of [r.entity_slug ?? '*', !both || holdsFactsAboutOthers(r.slug) ? r.slug : null]) {
+      if (subject !== null) for (const label of both ? labels : [r.visibility]) add(f.fact_hash, label, subject);
     }
     const page = pageNames.get(f);
     if (page) add(f.fact_hash, f.visibility, page);
