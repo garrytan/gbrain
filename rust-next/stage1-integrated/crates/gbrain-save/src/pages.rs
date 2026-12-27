@@ -1,7 +1,7 @@
 //! Reading, writing, deleting and restoring whole pages.
 
 use crate::commands::{Ask, Plan, Shown, expect, name_taken, notice};
-use crate::facts::{as_shown, as_the_store, has_all_of, timeline, with_facts_of};
+use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
 use crate::page::{
     Mark, body, edited, is_open, mark, revision, with_mark, with_section, with_trust_of,
 };
@@ -251,23 +251,14 @@ impl Ask<'_> {
     /// The finished save of a page's new text.
     fn changed(&self, source: String, slug: &str, old: Option<&Shown>, new: &str) -> Result<Plan> {
         let was = old.map(|o| o.file.as_str());
-        let file = match old {
-            Some(old) if !self.owns(&self.access(), &source) => with_facts_of(&old.file, new)?,
-            _ => new.into(),
-        };
         let was_private = old.is_some_and(Shown::is_private);
-        let kept = with_mark(was_private, &file)?;
-        let is_kept = mark(&kept) != mark(&file);
-        let file = if was == Some(&kept) {
-            kept
-        } else {
-            with_trust_of(was, &kept)?
+        let kept = with_mark(was_private, new)?;
+        let is_kept = mark(&kept) != mark(new);
+        let file = match was {
+            Some(was) if !self.owns(&self.access(), &source) => saved_by_others(was, &kept)?,
+            Some(was) if was == kept => kept,
+            _ => with_trust_of(was, &kept)?,
         };
-        if let Some(was) = was
-            && !self.owns(&self.access(), &source)
-        {
-            has_all_of(was, &file)?;
-        }
         let is_private = mark(&file) == Mark::Private;
         if is_private {
             self.check_private(&self.access(), &source)?;

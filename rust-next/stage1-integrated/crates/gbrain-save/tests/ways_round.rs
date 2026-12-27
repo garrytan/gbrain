@@ -672,3 +672,63 @@ fn a_heading_of_his_own_is_not_taken_for_that_of_a_hidden_table() {
         assert_eq!(b.text("team", slug).unwrap().contains(HIDDEN), slug != "t");
     }
 }
+
+/// Whatever Bob sends, he sees the same on both pages afterwards, and both say the same about it.
+#[test]
+fn a_text_without_its_last_line_break_or_with_other_ones_is_saved_the_same() {
+    let b = Test::new("breaks");
+    let bob = member("bob", "team");
+    let head = "---\ntitle: P\n---\n";
+    let hidden = format!("## Facts\n\n{}", table(HIDDEN));
+    let cases = [
+        (
+            format!("{head}intro\n{hidden}"),
+            format!("{head}intro\n"),
+            format!("{head}intro"),
+        ),
+        (
+            format!("{head}intro\n{hidden}"),
+            format!("{head}intro\n"),
+            format!("{head}new"),
+        ),
+        (
+            format!("{head}{hidden}"),
+            head.into(),
+            "---\ntitle: P\n---".into(),
+        ),
+        (
+            format!("intro\n{}", hidden.replace('\n', "\r\n")),
+            "intro\n".into(),
+            "new\n".into(),
+        ),
+        (
+            format!("---\n{{title: P}}\n---\nintro\n{hidden}"),
+            "---\n{title: P}\n---\nintro\n".into(),
+            "---\n{title: P}\n---\nintro".into(),
+        ),
+    ];
+    for (n, (hers, his, new)) in cases.into_iter().enumerate() {
+        let [one, two] = [("p", hers), ("t", his)].map(|(name, file)| {
+            let slug = format!("{name}{n}");
+            b.write("team", &slug, &file);
+            let said = b.ok(&bob, "put_page", over(&b, &slug, &new, &slug));
+            let read = b.ok(
+                &bob,
+                "get_page",
+                json!({ "slug": slug, "include_content": true }),
+            );
+            assert_eq!(said["revision"], read["revision"]);
+            (
+                said["noop"].clone(),
+                read["revision"].clone(),
+                read["content"].clone(),
+            )
+        });
+        assert_eq!(one, two, "{n}");
+        assert!(
+            b.text("team", &format!("p{n}"))
+                .unwrap()
+                .contains(HIDDEN.trim_end())
+        );
+    }
+}

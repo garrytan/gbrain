@@ -1,6 +1,6 @@
 //! The facts table of a page, in the form of today's GBrain. A change writes only the lines it is about.
 
-use crate::page::{BOM, body, with_mark};
+use crate::page::{BOM, body, with_mark, with_trust_of};
 use crate::{Result, refuse};
 use gbrain_pages::Files;
 use gbrain_pages::tables::{self, FACTS, Row};
@@ -476,10 +476,9 @@ fn counted(line: &str, row: &Row, n: u64, anew_of: &dyn Fn(u64) -> Option<u64>) 
     line
 }
 
-/// The file with what somebody wrote who doesn't own the page, and with everything in the facts table that he can't see. He changes no row here, whether
-/// something is hidden or not: a refusal that only came with a hidden one would say that it's there.
-pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
-    let old = &*as_the_store(old);
+/// The file that is saved when somebody writes it who doesn't own the page: with everything in the facts table that he can't see, and with the line that
+/// says who wrote it. He changes no row here, whether something is hidden or not: a refusal that only came with a hidden one would say that it's there.
+pub fn saved_by_others(old: &str, new: &str) -> Result<String> {
     if new.contains('\0') {
         return refuse(
             "invalid_params",
@@ -489,11 +488,22 @@ pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
     }
     // Hidden rows could make a page of what is none.
     with_mark(false, new)?;
-    let seen = shown_to_others(old);
+    let old = &*as_the_store(old);
+    // A hidden table needs a line of its own below his text, so every page gets the line break.
+    let is_whole = new.strip_prefix(BOM).unwrap_or(new).is_empty() || new.ends_with('\n');
+    let nl = if is_whole { "" } else { end_of_line(new) };
+    let new = format!("{new}{nl}");
     // He sends back what he was given.
-    if new == seen {
+    if new == shown_to_others(old) {
         return Ok(old.into());
     }
+    // Before the hidden rows are back: how their lines end is theirs too.
+    let file = with_facts_of(old, &with_trust_of(Some(old), &new)?)?;
+    has_all_of(old, &file)?;
+    Ok(file)
+}
+fn with_facts_of(old: &str, new: &str) -> Result<String> {
+    let seen = shown_to_others(old);
     let shown = |file: &str| -> Vec<String> {
         shown_to_others(file)
             .lines()
@@ -523,7 +533,7 @@ pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
             ];
             let nl = end_of_line(new);
             let put = |to: usize, heading: &str| {
-                let above = new[..to].trim_start_matches(BOM);
+                let above = new[..to].strip_prefix(BOM).unwrap_or(&new[..to]);
                 let gap = if above.is_empty() || above.ends_with('\n') {
                     ""
                 } else {
@@ -541,13 +551,17 @@ pub fn with_facts_of(old: &str, new: &str) -> Result<String> {
                     &new[to..]
                 )
             };
-            places
+            // A heading of his just above would be taken for the table's, unless it has its own.
+            let all: Vec<String> = places
                 .into_iter()
                 .flatten()
                 .filter(|to| *to >= body(new))
-                // A heading of his just above would be taken for the table's, unless it has its own.
                 .flat_map(|to| ["", "## Facts\n\n"].map(|heading| put(to, heading)))
-                .find(is_it)
+                .filter(is_it)
+                .collect();
+            // Where he sees his text again to the letter, if there is such a place.
+            let exact = all.iter().position(|file| shown_to_others(file) == new);
+            all.into_iter().nth(exact.unwrap_or(0))
         }
         (None, Ok(Some(s)), Ok(Some(n))) if seen[s.all.clone()] == new[n.all.clone()] => {
             table(old)?
@@ -584,7 +598,7 @@ fn changes_facts<T>() -> Result<T> {
 }
 
 /// Whether the store finds the same rows in the file that will be saved as in the old one. One that got among the fields would be read by everybody.
-pub(crate) fn has_all_of(old: &str, new: &str) -> Result<()> {
+fn has_all_of(old: &str, new: &str) -> Result<()> {
     let rows = |file: &str| {
         let text = Files.read("", "page.md", file.as_bytes()).ok()??;
         let facts = text.content.facts.into_iter();
@@ -603,7 +617,6 @@ pub(crate) fn has_all_of(old: &str, new: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::page::with_trust_of;
 
     const ROUNDS: usize = 5_000;
 
@@ -1138,20 +1151,29 @@ mod tests {
                 format!("{}{some}{}", &seen[..at], &seen[at..]),
                 format!("{some}{seen}"),
                 seen.replace("text", "new"),
+                seen.trim_end().to_owned(),
+                format!("{seen}\n\ntext"),
             ] {
-                let saved = |old: &str| {
-                    let mut file = with_facts_of(old, &new)?;
-                    if file != as_the_store(old) {
-                        file = with_trust_of(Some(old), &file)?;
-                    }
-                    has_all_of(old, &file).map(|()| file)
-                };
+                let saved = |old: &str| saved_by_others(old, &new);
                 // As if the page were just what he sees. A broken table that code goes through is its owner's to mend, and so
                 // is one beside fields that nobody closed.
                 let is_begun = new.trim_start_matches(BOM).starts_with("---")
                     && gbrain_pages::fields(&new).is_none();
                 if is_whole || !clean.contains(['`', '~']) && !is_begun {
-                    let is_same = |old: &str| saved(old).map(|f| f == as_the_store(old)).ok();
+                    let is_same = |old: &str| {
+                        let file = saved(old).ok()?;
+                        let text = shown_to_others(&file);
+                        let bare = || {
+                            text.lines()
+                                .filter(|l| !trim(l).is_empty())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        };
+                        Some((
+                            file == as_the_store(old),
+                            if is_whole { text } else { bare() },
+                        ))
+                    };
                     assert_eq!(
                         is_same(&old),
                         is_same(&seen),
