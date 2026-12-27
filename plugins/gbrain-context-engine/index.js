@@ -16758,6 +16758,46 @@ var JSONB_PARAM;
 var init_executor = __esm(() => {
   JSONB_PARAM = Symbol("gbrain.engine-sql.jsonb");
 });
+
+// src/core/facts/gone-page-readers.ts
+var PAGE_READER_TABLES, GUARD_TABLES, readsCompleteSql = (tables) => `NOT EXISTS (
+  SELECT 1 FROM pg_catalog.unnest(ARRAY[${tables.map((t) => `'public.${t}'`).join(",")}]::text[]) AS guard(rel)
+   WHERE pg_catalog.to_regclass(guard.rel) IS NULL
+      OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL, nameKeySql = (slug) => `(CASE WHEN split_part(${slug}, '/', 1) IN (${NAME_KEY_PAGE_DIRS.map((dir) => `'${dir}'`).join(", ")}) AND split_part(${slug}, '/', 3) = '' THEN split_part(${slug}, '/', 2) END)`, FACTS_DERIVED_FROM_GONE_SQL = `SELECT d.derived_id AS id, g.id AS page FROM gone g CROSS JOIN LATERAL (VALUES (g.id::text), (g.source_id || ':' || g.slug)) k(key)
+      JOIN derivation_inputs d ON d.input_table = 'pages' AND d.input_id = k.key AND d.derived_table = 'facts'`, FACTS_JUDGED_BY_GONE_SQL;
+var init_gone_page_readers = __esm(() => {
+  init_owner_only();
+  init_principals();
+  init_sql();
+  init_basename_dirs();
+  init_contract();
+  init_private_visibility();
+  init_provenance_slug_sql();
+  init_withdrawal_schema();
+  PAGE_READER_TABLES = [
+    "pages",
+    "sources",
+    "facts",
+    "links",
+    "derivation_inputs",
+    "needs_rederive",
+    "slug_aliases",
+    "slug_rename_history",
+    "access_rules",
+    "access_pending_coverage",
+    "access_policy_state"
+  ];
+  GUARD_TABLES = [...PAGE_READER_TABLES, "takes", "timeline_entries"];
+  FACTS_NARROWABLE_SQL = `(${readsCompleteSql(["facts", "sources", "derivation_inputs", "needs_rederive", "fact_withdrawals", "fact_purges"])}
+  AND COALESCE(${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass('public.facts')", "'w'")}, false))`;
+  FACTS_JUDGED_BY_GONE_SQL = `${FACTS_DERIVED_FROM_GONE_SQL}
+    UNION SELECT h.id::text, g.id FROM gone g JOIN facts h ON h.source_id = g.source_id AND h.source_markdown_slug = g.slug
+    UNION SELECT e.id::text, g.id FROM gone g CROSS JOIN LATERAL (VALUES (g.slug), (${nameKeySql("g.slug")})) n(name) JOIN facts e ON e.source_id = g.source_id AND e.entity_slug = n.name
+    UNION SELECT x.id::text, k.id FROM (SELECT g.source_id, g.slug, g.id FROM gone g
+        UNION SELECT a.source_id, a.alias_slug, g.id FROM gone g JOIN slug_aliases a ON a.source_id = g.source_id AND a.canonical_slug = g.slug
+        UNION SELECT r.source_id, r.old_slug, g.id FROM gone g JOIN slug_rename_history r ON r.source_id = g.source_id AND r.new_slug = g.slug) k
+      JOIN facts x ON x.source_id = k.source_id AND ${factProvenanceSlugSql("x")} = k.slug`;
+});
 // src/core/engine-sql/sources.ts
 async function listActiveSourceConfigs(exec) {
   return exec.executeRaw(`SELECT id, config, archived FROM sources WHERE archived = false ORDER BY id`);
@@ -16815,6 +16855,7 @@ var init_sources = __esm(() => {
   init_executor();
   init_fragment();
   init_fragment();
+  init_gone_page_readers();
   init_quarantine();
   init_owner_only_sources();
   ADVANCE_SYNC_CHECKPOINT_SQL = [
