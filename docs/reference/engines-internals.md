@@ -2120,7 +2120,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain serve`, `gbrain embed` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
@@ -2253,6 +2253,9 @@ behind them, have today's names and answers. They take fewer options, and refuse
   A fact's id, such as `812-3fa09c`, is new after a brain is rebuilt, and an old one is refused.
 - **Two versions.** If the same lines were changed in Git meanwhile, or somebody put the text back that was there before the save or took its commit out of the branch (`undone`), the file's version counts and the save is held, unless its commit was taken out. `write-conflicts` shows both. Save the merged page, then `cancel-write-request`
   gives up the held save. Only whoever made it, the source's owner or the command line can do that.
+- **Moving.** `gbrain pages move <page> --from <source> --to <source>`, on the brain's machine only, takes a page to another source with [today's arguments, preview and answers](../guides/multi-source-brains.md#move-a-page-to-another-source).
+  Links, facts and embeddings go along, and nothing is embedded again. Everybody reads the page in its new source at once; Git gets it there first and loses it in the old source after that. A private page stays private: a page that leaves a private source gets
+  `visibility: private` unless `--open` is given, and one with the mark keeps it also with `--open`. A page doesn't move while the other source has one of its name, or while one of its saves waits to be merged. The old repository's commits so far keep the text.
 - **Purging.** `gbrain delete <page> --purge`, on the brain's machine only, takes a page out of the brain, the queue and the current files, and no rebuild brings it back. Git's history, other clones and
   older backups may still have the text.
 

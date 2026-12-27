@@ -116,6 +116,7 @@ describe.skipIf(!url)('JIT off for statements past the JIT cost thresholds (#627
       if (!server!.available) return; // a server built without LLVM compiles nothing
       await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth) VALUES ('default', 'notes/harbour', 'note', 'Harbour', 'Cranes.')`);
       const executeRaw = engine.executeRaw.bind(engine);
+      const ownExecuteRaw = engine.executeRaw;
       const compiles = async (sql: string, params?: unknown[], opts?: unknown) => {
         const [row] = await executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params, opts as never);
         const plan = row!['QUERY PLAN'];
@@ -124,9 +125,13 @@ describe.skipIf(!url)('JIT off for statements past the JIT cost thresholds (#627
       expect(await compiles('SELECT count(*) FROM pages')).toBe(true);
       const seen: Record<string, boolean[]> = {};
       for (const op of ['search', 'query', 'recall']) {
-        engine.executeRaw = (async (sql: string, params?: unknown[], opts?: unknown) => {
+        // A transaction's engine inherits this override, so the statement it sends must go to the engine it came from (its
+        // transaction's connection). Sending it to the outer engine instead puts a statement of an open transaction on a
+        // pooled connection: the fact search's keyword read and its nearest-vector read then hold both connections of this
+        // two-connection pool.
+        engine.executeRaw = (async function (this: PostgresEngine, sql: string, params?: unknown[], opts?: unknown) {
           if (sql.includes('AS refuse')) (seen[op] ??= []).push(await compiles(sql, params, opts));
-          return executeRaw(sql, params, opts as never);
+          return ownExecuteRaw.call(this, sql, params, opts as never);
         }) as typeof engine.executeRaw;
         const out = await dispatchToolCall(engine, op, { query: 'zzqnothing' }, { remote: true, transport: 'stdio', sourceId: 'default', takesHoldersAllowList: ['world'] });
         expect(out.isError ?? false).toBe(false);

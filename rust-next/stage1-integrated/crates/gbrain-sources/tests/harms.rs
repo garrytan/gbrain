@@ -331,6 +331,7 @@ fn to(from: &str, to: &str, path: &str, by: Caller, opens: bool) -> Move {
         to: to.into(),
         new_path: path.into(),
         opens,
+        seen: None,
     }
 }
 fn empty(id: &str) -> Save {
