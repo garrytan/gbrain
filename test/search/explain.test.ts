@@ -105,6 +105,22 @@ describe('diagnoseTrace', () => {
     expect(d.fix?.mcp).toEqual({ tool: 'search', arguments: { query: 'q', limit: 8 } });
   });
 
+  test('a page the remote page cap left out is named, not reported as not recorded', () => {
+    const t = new TargetTrace({ slug: 'notes/c' });
+    const pool = [row('notes/a', 1), row('notes/b', 2), row('notes/c', 3)];
+    t.observe('arm:vector', pool);
+    t.observe('fused', pool);
+    t.observe('deduped', pool);
+    t.observe('reranked', pool);
+    t.observe('return_pool', pool);
+    t.observe('limit_slice', pool);
+    t.observe('token_budget', pool);
+    t.observe('page_cap', pool.slice(0, 2));
+    const d = diagnoseTrace(t, pool.slice(0, 2), retry);
+    expect(d).toMatchObject({ state: 'dropped', code: 'target_dropped_remote_page_cap', lost_at: 'page_cap', last_rank: 3 });
+    expect(d.fix?.mcp).toEqual({ tool: 'search', arguments: { query: 'q', limit: 8 } });
+  });
+
   test('a page only the relaxed keyword arm found is attributed to relaxed-row demotion', () => {
     const t = new TargetTrace({ slug: 'notes/x' });
     t.observe('arm:keyword_raw', [row('notes/x', 9)]);

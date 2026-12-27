@@ -75,6 +75,7 @@ const LOSS_STAGES: ReadonlyArray<{ stage: string; code: string; why: string }> =
   { stage: 'return_pool', code: 'target_dropped_return_sizing', why: 'Return sizing cut the page: autocut found a relevance cliff above it, or adaptive return sizing trimmed the tail.' },
   { stage: 'limit_slice', code: 'target_beyond_limit', why: 'The page ranked below the requested result limit (or before the offset).' },
   { stage: 'token_budget', code: 'target_dropped_token_budget', why: 'The token budget filled before the page was reached.' },
+  { stage: 'page_cap', code: 'target_dropped_remote_page_cap', why: 'The remote page cap left the page out: it matched only by meaning, and the cap had already kept its pages. An explicit limit returns it.' },
 ];
 
 export type TargetState = 'retrieved' | 'dropped' | 'reinjected' | 'not_retrieved' | 'not_recorded';
@@ -190,6 +191,9 @@ export function diagnoseTrace(
     if (loss.code === 'target_beyond_limit' && lastSeen?.rank) {
       const armRanks = arms.map(a => a.arm + ' #' + a.rank).join(', ');
       return { ...base, why: loss.why + ' It was #' + lastSeen.rank + ' after ranking' + (armRanks ? ' (arm ranks: ' + armRanks + ')' : '') + '.', fix: retryAction(retry.tool, { ...retry.arguments, limit: Math.min(100, lastSeen.rank + 5) }, `Repeat the same search with a limit that reaches rank ${lastSeen.rank}.`) };
+    }
+    if (loss.code === 'target_dropped_remote_page_cap') {
+      return { ...base, fix: retryAction(retry.tool, { ...retry.arguments, limit: Math.min(100, (lastSeen?.rank ?? 1) + 5) }, 'Repeat the same search with an explicit limit: the remote page cap only applies to a call that names none.') };
     }
     if (loss.code === 'target_dropped_token_budget') {
       return { ...base, fix: retryAction(retry.tool, { ...retry.arguments, token_budget: 12000 }, 'Repeat the same search with a larger evidence token budget, or read the page directly with get_page.') };

@@ -869,6 +869,7 @@ const search: Operation = {
     }).finally(searchDone.resolve);
     const opStages = async (hits: SearchResult[], first: boolean) => {
       const capped = capVectorOnlyPages(hits, pageCap);
+      explainPrep?.trace?.observe('page_cap', capped.rows);
       const primary = capped.rows;
       const declarations = new DeclarationMemo();
       const requireSafeChunks = appliesRemoteReadPolicy(ctx.remote);
@@ -897,11 +898,12 @@ const search: Operation = {
 };
 
 /** GST-2762: the query op's stages after retrieval, run over the rows without the keyless fill (first, with its notices) and again with them (queryFillPage). */
-function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryText: string, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators, dateBounds }: { pageCap: Parameters<typeof capVectorOnlyPages>[1];
+function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryText: string, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators, dateBounds, trace }: { pageCap: Parameters<typeof capVectorOnlyPages>[1]; trace: TargetTrace | undefined;
   timings: SearchTimings; querySourceScope: SourceScope; excludePrivate: boolean; types?: string[]; where?: ReturnType<typeof whereOpParam>; plan: EvidencePlan | null; queryEmbedding: Float32Array | null; resolving: ReturnType<typeof startEntityResolution>; operators: ParsedQueryOperators; dateBounds: DateBounds }) {
   const cutoff = dateBounds.beforeDate ? { beforeDate: dateBounds.beforeDate, beforeDateInclusive: dateBounds.beforeDateInclusive } : {}, matched = {};
   return async (hits: SearchResult[], first: boolean) => {
     const { rows: primaryRows, meta: pageCapMeta } = capVectorOnlyPages(hits, pageCap);
+    trace?.observe('page_cap', primaryRows);
     const declarations = new DeclarationMemo();
     const remoteRead = appliesRemoteReadPolicy(ctx.remote);
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate, ...cutoff },
@@ -1152,7 +1154,7 @@ const query: Operation = {
       relationalRetrieval: typeof p.relational === 'boolean' ? (p.relational as boolean) : undefined,
       explain: p.explain === true, explainTarget: explainPrep?.trace, _timings: timings,
     }).finally(searchDone.resolve);
-    const opStages = queryOpStages(ctx, p, ops.cleanQuery, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators: ops, dateBounds });
+    const opStages = queryOpStages(ctx, p, ops.cleanQuery, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators: ops, dateBounds, trace: explainPrep?.trace });
     const reference = await opStages(withoutFill(found), true);
     let { results, pageCapMeta } = reference;
     const queryShape = classifyQueryShape(ops.cleanQuery);
