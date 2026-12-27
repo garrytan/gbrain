@@ -1,9 +1,9 @@
 /**
  * The persistence consumer's idle probe runs on its reserved lane through `readReservedJitOff`. A reserved query cannot
  * be cancelled from here, so without a server-side `statement_timeout` a lock another session holds (`LOCK TABLE pages`)
- * kept the probe statement and the lane's connection for the server's default (5 minutes): each phase deadline retired
- * the lane and took another connection, until the pool was starved and every other statement (a sync's own budget read
- * included) waited for a free connection. The phase's remaining time now goes to the server with the probe.
+ * kept the probe statement and the lane's connection for the server's default (5 minutes): the phase deadline retired
+ * the lane, and the pooled connection stayed busy on the lock until it dropped. The phase's remaining time now goes to
+ * the server with the probe, so the statement ends there (57014) and the connection returns to the pool.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
