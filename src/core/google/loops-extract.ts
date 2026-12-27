@@ -38,7 +38,7 @@ import { deriveTrust } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
 import { decideFactWrite } from '../write-gate-store.ts';
 import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
-import { withoutOwnText } from './own-text.ts';
+import { withoutOwnText } from './own-text-section.ts';
 import { FACT_WITHDRAWN_MESSAGE } from '../facts/withdrawal.ts';
 import { refusedFence } from '../fence-repair/refusal.ts';
 import { protectedRegions } from '../fence-scan.ts';

@@ -37,17 +37,18 @@ export interface ContactPageIO {
   render(disambiguate: boolean): { relPath: string; markdown: string } | null;
   /** Imports the page; returns the slug that landed, or null when the import was skipped and landed nothing. */
   write(relPath: string, markdown: string): Promise<string | null>;
-  remove(relPath: string): Promise<void>;
+  /** `movedTo`: the page the contact has now, when the one at relPath is retired because of a rename. */
+  remove(relPath: string, movedTo?: string): Promise<void>;
   /** The contact's page moved to a new slug; runs before the page at the old one is retired. */
   moved?(oldSlug: string, newSlug: string): Promise<void>;
   skippedHandAuthored(relPath: string): void;
   applied(): void;
 }
 
-/** Records that a contact's page moved, then links the new page to the group a "same" decision puts it in before a contacts linker looks at it. */
-export async function recordContactMove(engine: BrainEngine, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+/** `before` runs in the same transaction, while the move is not on record yet. Records that a contact's page moved, then links the new page to the group a "same" decision puts it in before a contacts linker looks at it. */
+export async function recordContactMove(engine: BrainEngine, sourceId: string, oldSlug: string, newSlug: string, before?: (tx: BrainEngine) => Promise<unknown>): Promise<void> {
   await engine.transaction(async tx => {
-    const record = () => recordRenameAlias(tx, sourceId, oldSlug, newSlug);
+    const record = async () => { await before?.(tx); await recordRenameAlias(tx, sourceId, oldSlug, newSlug); };
     const attribution = await maintenanceAttribution(tx);
     return await managedPersistenceEnabled(tx) ? withCoordinatedWrite(tx, [sourceId], record, attribution) : withWriteAttribution(tx, attribution, record);
   });
@@ -87,7 +88,7 @@ export async function applyContactPage(contactId: string, deleted: boolean, io: 
   if (landed === null) return false;
   if (existingPath && landed !== slugifyPath(existingPath) && await io.owner(existingPath) === contactId) {
     await io.moved?.(slugifyPath(existingPath), landed);
-    await io.remove(existingPath);
+    await io.remove(existingPath, landed);
   }
   io.applied();
   return true;

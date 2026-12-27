@@ -62,6 +62,7 @@ export async function assertUnscopedReadReachesPages(op: string, params: Record<
                                    WHERE p.deleted_at IS NULL AND s.archived IS NOT TRUE AND NOT (p.source_id = ANY($1::text[]))${visible})
                 END AS refuse`,
         [readable],
+        { jitOff: true }, // the planner prices the visibility rules per page: compiling took up to 5 s, running it 1 ms (#13166)
       );
     });
     refuse = row?.refuse === true;
