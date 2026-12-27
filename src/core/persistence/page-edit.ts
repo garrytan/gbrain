@@ -277,6 +277,33 @@ export function parseEditTarget(params: Record<string, unknown> | undefined | nu
   return { kind: 'edits', edits: parsePageEdits(params!.edits), within: parseEditWithin(params!.within) };
 }
 
+/**
+ * A section append or prepend sent without `expected_revision`. It only adds text, so like append_page it lands on the
+ * page as it is when published, and one that meets a concurrent write prepares again (semantic.ts mayReprepare). A
+ * numbered `occurrence` can point at another section after a concurrent write, so it still needs the revision.
+ */
+export function isUnpinnedSectionAdd(params: Record<string, unknown> | undefined | null): boolean {
+  const section = params?.section as Partial<PageSectionEdit> | null | undefined;
+  return (params?.expected_revision ?? '') === '' && section != null && typeof section === 'object'
+    && (section.mode === 'append' || section.mode === 'prepend') && section.occurrence == null;
+}
+
+/** parseEditTarget, plus the two fields that depend on each other: every edit names `expected_revision`, or is an unpinned section add with a `request_id`. */
+export function parseEditInput(params: Record<string, unknown>, remote: boolean): ParsedEditTarget {
+  const target = parseEditTarget(params);
+  if (!isUnpinnedSectionAdd(params)) {
+    if (params.expected_revision !== undefined) return target;
+    const why = target.kind === 'edits' ? 'edits replace text' : target.section.mode === 'replace' ? 'section.mode "replace" replaces text' : 'section.occurrence counts sections';
+    throw new OperationError('invalid_params', `edit_page needs expected_revision here: ${why}, so the page must be the one you read.`,
+      'Read the page with get_page and pass its revision as expected_revision. Only section.mode "append" or "prepend" without occurrence may omit it.');
+  }
+  if (remote && (params.request_id ?? '') === '') {
+    throw new OperationError('invalid_params', 'edit_page needs request_id when expected_revision is omitted, so a retry never adds the text twice.',
+      'Pass a new UUID as request_id, and reuse it only to retry this same call.');
+  }
+  return target;
+}
+
 /** Validates `within`: integer stored-body offsets with byte_start < byte_end. */
 export function parseEditWithin(value: unknown): EditWithin | undefined {
   if (value === undefined || value === null) return undefined;
@@ -1270,7 +1297,7 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
  * declines to the whole-body path (locateSegmentedEdits, or a splice that does not apply).
  */
 export async function prepareSegmentedEditMutation(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot): Promise<PreparedMutation | null> {
-  assertEditRevision(stored.revision, row.intent?.expected_revision);
+  if (!isUnpinnedSectionAdd(row.intent)) assertEditRevision(stored.revision, row.intent?.expected_revision);
   const target = parseEditTarget(row.intent);
   const [{ prepareSegmentedSpliceMutation }, { snapshotLedger }] = await Promise.all([import('./page-append.ts'), import('./page-prepare.ts')]);
   const head = serializePageToMarkdown({ ...withoutBody(stored.page), compiled_truth: '', timeline: '' } as Page, stored.tags).slice(0, -1);
