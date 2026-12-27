@@ -18,6 +18,29 @@ const GROUP_READS = 40;
 const CPU_ITERATIONS = 20_000_000;
 const ROUNDS = 3;
 
+/** The mean of two measurements of the fixed work: the machine just before a pass and just after it. */
+export function meanReference(a: MachineReference, b: MachineReference): MachineReference {
+  return {
+    cpuMs: (a.cpuMs + b.cpuMs) / 2,
+    wallMs: (a.wallMs + b.wallMs) / 2,
+    cpuLoopMs: (a.cpuLoopMs + b.cpuLoopMs) / 2,
+    dbReadsMs: (a.dbReadsMs + b.dbReadsMs) / 2,
+    rounds: [...a.rounds, ...b.rounds],
+  };
+}
+
+/**
+ * Runs one measured pass with the fixed work measured immediately before and after it, and returns the pass's value
+ * with the mean of those two measurements as its machine reference. A runner that changes speed between the pass and
+ * a single reference reading cannot move the ratio: both readings bracket the pass.
+ */
+export async function betweenReferences<T>(pass: () => Promise<T>): Promise<{ value: T; reference: MachineReference }> {
+  const before = await measureMachineReference();
+  const value = await pass();
+  const after = await measureMachineReference();
+  return { value, reference: meanReference(before, after) };
+}
+
 export interface MachineReference {
   /** Thread CPU time (user + system) of the fixed workload, median of ROUNDS. */
   cpuMs: number;

@@ -117,3 +117,30 @@ fn whoever_loses_his_access_while_he_saves_changes_no_file() {
     assert!(after.take().is_some_and(|files| files == b.on_disk()));
     b.ok(&local(), "remember", say);
 }
+
+/// Its host has listed the sources that are open to all, and one of them is given to somebody before the save is written.
+#[test]
+fn an_agent_without_a_name_saves_in_no_source_that_got_an_owner_meanwhile() {
+    let b = Test::new("given");
+    b.write("team", "people/dora", "# Dora\n");
+    let agent = Who {
+        caller: gbrain_records::access::Caller {
+            sources: Some(["team".into()].into()),
+            ..Default::default()
+        },
+        source: Some("team".into()),
+        now: common::NOW,
+        ..Who::default()
+    };
+    let say = |request: &str| json!({ "fact": request, "provenance": "chat", "entity": "Dora", "request_id": request });
+    b.ok(&agent, "remember", say("r0"));
+    let after = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = after.clone();
+    b.first.replace(Some(Box::new(move |b: &Test| {
+        b.source("team", &["alice"], false);
+        seen.replace(Some(b.on_disk()));
+    })));
+    assert_eq!(b.code(&agent, "remember", say("r1")), "permission_denied");
+    assert!(after.take().is_some_and(|files| files == b.on_disk()));
+    assert_eq!(b.code(&agent, "remember", say("r2")), "permission_denied");
+}
