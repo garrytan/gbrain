@@ -8,6 +8,7 @@
  * session again. The conversation archive leaves a day it saved before the fix as it is until it writes the day again anyway. PGLite, plus Postgres with DATABASE_URL. Synthetic sessions only.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -429,6 +430,7 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
     const backfill = (readers: ReturnType<typeof root>[]) => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-01-01', readers, now: NOW });
     const archiveSource = async () => (await engine.executeRaw<{ source_id: string }>("SELECT source_id FROM pages WHERE slug LIKE 'conversations/%' LIMIT 1"))[0]!.source_id;
     beforeEach(async () => {
+      await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'conversations'");
       await engine.setConfig('brain.audience', 'personal');
       await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
       await setArchiveEnabled(engine, true);
@@ -502,6 +504,52 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
       const readers = [root('two', 'claude-code')];
       expect(await nextDay(readers)).toMatchObject({ written: 1, errors: [] });
       expect((await day('claude-code'))!.frontmatter.speaker_owner).toMatchObject({ turns: 1 });
+    });
+
+    test('a session resumed in a second file, where only a teammate wrote and the agent used a tool, stays the owner\'s', async () => {
+      const files = [[claudeLine('user', at(0, OLD), PROMPT), claudeLine('assistant', at(1, OLD), 'Started two helpers.')],
+        [claudeLine('user', at(30, OLD), LEAD + TEAMMATE), claudeLine('assistant', at(31, OLD), [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }]),
+          claudeLine('user', at(32, OLD), [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }]), claudeLine('assistant', at(33, OLD), 'The build is fine.')]];
+      for (const [i, lines] of files.entries()) {
+        jsonl(`resumed-${backend}/-tmp-example/part-${i}.jsonl`, lines);
+        expect(await nextDay([root(`resumed-${backend}`, 'claude-code')])).toMatchObject({ written: 1, errors: [] });
+        expect((await day('claude-code'))!.frontmatter.speaker_owner).toMatchObject({ label: 'User' });
+      }
+      expect((await day('claude-code'))!.body.match(/^\*\*[^*]+\*\*/gm)).toEqual(['**User**', '**Assistant**', '**Another agent**', '**Assistant**', '**User**', '**Assistant**']);
+      expect(await nextDay([root(`resumed-${backend}`, 'claude-code')])).toMatchObject({ written: 0, unchanged: 1, errors: [] });
+    });
+
+    // A page a checkout's sync brings in names no owner, so there the first save goes to the database.
+    test.each(['the database', 'a Git checkout'])('facts on a day long enough to be stored in segments leave the owner once the day is corrected in %s', async where => {
+      await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\nemails: [alice@example.com]\n---\n\nBrain owner.\n', { noEmbed: true, sourceId: 'default' });
+      const turns: Turn[] = Array.from({ length: 12 }, (_, i) => [i % 2 ? 'assistant' : 'user', at(i + 1, OLD), `${i % 2 ? 'Answer' : 'Request'} ${i}.` + ' word'.repeat(24_000)]);
+      await nextDay([owned('codex', 'long', turns)]);
+      const { slug, frontmatter } = (await day('codex'))!;
+      expect(frontmatter.speaker_owner).toMatchObject({ turns: 6 });
+      const source = await archiveSource();
+      const extract = async (entity: string | null) => {
+        await runExtractConversationFactsCore(engine, { sourceId: source, slugs: [slug], sleepMs: 0, overrideDisabled: true,
+          extractor: async () => [{ fact: 'Wants the risks listed', kind: 'preference', confidence: 0.9, entity_slug: entity, attributed_to: 'user', source: 'test', notability: 'high' } as unknown as ExtractedFact] });
+        return (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM facts WHERE source_markdown_slug = $1 AND entity_slug = 'memory/members/alice-example' AND expired_at IS NULL", [slug]))[0]!.n;
+      };
+      expect(await extract('memory/members/alice-example')).toBeGreaterThan(0);
+      const lines = [codexLines('long', { source: 'vscode', originator: 'Claude Code' }, OLD)[0], ...turns.map(([type, timestamp, text]) => (type === 'user'
+        ? { type: 'event_msg', timestamp, payload: { type: 'user_message', message: text } }
+        : { type: 'response_item', timestamp, payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } }))];
+      const files = `long-${backend}-${where.replaceAll(' ', '-')}`;
+      jsonl(`${files}/rollout-long.jsonl`, lines);
+      const checkout = join(dir, `checkout-${backend}`);
+      const git = (...args: string[]) => execFileSync('git', ['-C', checkout, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'ignore' });
+      if (where === 'a Git checkout') {
+        mkdirSync(checkout);
+        git('init', '-q', '-b', 'main');
+        git('commit', '-q', '--allow-empty', '-m', 'init');
+        await engine.executeRaw('UPDATE sources SET local_path = $2 WHERE id = $1', [source, checkout]);
+      }
+      expect(await runTranscriptArchive(engine, { mode: 'run', readers: [root(files, 'codex')], now: new Date('2026-03-03T12:00:00Z'),
+        commitPaths: async (_root, paths, message) => { git('add', '--', ...paths); git('commit', '-qm', message); } })).toMatchObject({ write_mode: where === 'the database' ? 'database' : 'repo', written: 1, errors: [] });
+      expect((await day('codex'))!.frontmatter.speaker_owner).toBeUndefined();
+      expect(await extract('memory/members/alice-example')).toBe(0);
     });
 
     test('a day with a teammate\'s message closes the next day like any other', async () => {

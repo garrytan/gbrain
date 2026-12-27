@@ -139,6 +139,7 @@ src/core/connectors/fence-carry.ts	carryStoredFences	call:serializePageToMarkdow
 src/core/connectors/fence-carry.ts	carryStoredFences	field	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/connectors/fence-carry.ts	canHandOver	field	INLINE	reads both pages through storedConnectorPage, which returns the whole body of a segmented page as strings
 src/core/connectors/fence-carry.ts	holdsBackRows	field	INLINE	its page comes from storedConnectorPage, which returns the whole body of a segmented page as strings
+src/core/connectors/fence-carry.ts	withFencesInBody	field	INLINE	its page is not segmented, or comes whole from storedConnectorPage or the managed write's whole-body snapshot
 src/core/connectors/fence-carry.ts	withStoredFactsFence	field	INLINE	moved from google/sweep-shared.ts: importRendered refuses a segmented page first; page-file-removal.ts compares a segmented page with segmentedFileMatches instead
 src/core/connectors/page-file-removal.ts	plainFrontmatter	call:serializeMarkdown	NONE	serializes only frontmatter parsed from the checkout file, with an empty body; no page row
 src/core/content-repair/judgment.ts	judgmentParticipant	field	STREAM	

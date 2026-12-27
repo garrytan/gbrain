@@ -26,6 +26,7 @@
  */
 
 import { describe, test, expect, spyOn } from 'bun:test';
+import { join } from 'node:path';
 import { resolveSourceId, resolveSourceWithTier } from '../src/core/source-resolver.ts';
 import * as pathConfine from '../src/core/path-confine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -46,7 +47,7 @@ function makeStub(paths: Array<{ id: string; local_path: string }>): BrainEngine
 describe('resolveSourceWithTier — tier 4 realpath resolution is parallel, not serial (#4091-class)', () => {
   test('all N+1 realpath calls (cwd + every registered source) are in flight together before any settles', async () => {
     const N = 6;
-    const paths = Array.from({ length: N }, (_, i) => ({ id: `src${i}`, local_path: `/slow/path${i}` }));
+    const paths = Array.from({ length: N }, (_, i) => ({ id: `src${i}`, local_path: join('/slow', `path${i}`) }));
     const engine = makeStub(paths);
 
     let inFlight = 0;
@@ -65,7 +66,7 @@ describe('resolveSourceWithTier — tier 4 realpath resolution is parallel, not 
     });
 
     try {
-      const resultPromise = resolveSourceWithTier(engine, null, '/slow/path3/nested');
+      const resultPromise = resolveSourceWithTier(engine, null, join('/slow', 'path3', 'nested'));
       // Let the microtask queue drain so every Promise.all-issued call has
       // started (but none have been released yet — they all hang on their
       // own releaser above). If the tier-4 loop were serial, only the FIRST
