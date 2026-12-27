@@ -794,13 +794,22 @@ const CLAIM_BACKING_FROM = `), false) AS hidden
         AND `;
 const CLAIM_BACKING_WHERE = `
       WHERE f.source_id=$1 AND f.visibility=$2 AND f.expired_at IS NOT NULL
-        AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3) AND (w.subject='*' OR w.subject=$4::text OR w.subject=$5::text)`;
+        AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3)
+        AND (w.subject='*' OR w.subject=$4::text OR w.subject=$5::text
+          OR (NOT starts_with(COALESCE($5::text, ''), 'memory/members/')
+            AND COALESCE(strpos($4::text, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+              WHERE unbacked_page.source_id = $1 AND unbacked_page.slug = $4::text AND unbacked_page.deleted_at IS NULL), false)
+            AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')))`;
 const CLAIM_LEDGER_HEAD = `SELECT w.subject,w.visibility,w.withdrawn_at::text AS withdrawn_at
     FROM fact_withdrawals w LEFT JOIN facts f ON f.source_id=w.source_id AND f.visibility=w.visibility AND f.expired_at IS NOT NULL
       AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact),gbrain_fact_fingerprint_v1(f.fact)) AND `;
 const CLAIM_LEDGER_HAVING = `
     WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
-      AND (w.subject='*' OR w.subject=$4::text OR w.subject=$6::text)
+      AND (w.subject='*' OR w.subject=$4::text OR w.subject=$6::text
+        OR (NOT starts_with(COALESCE($6::text, ''), 'memory/members/')
+          AND COALESCE(strpos($4::text, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+            WHERE unbacked_page.source_id = $1 AND unbacked_page.slug = $4::text AND unbacked_page.deleted_at IS NULL), false)
+          AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')))
     GROUP BY w.subject,w.visibility,w.withdrawn_at
     HAVING $5::boolean=false OR COALESCE(bool_or(`;
 const CLAIM_LEDGER_TAIL = `), false) OR NOT COALESCE(bool_or(f.id IS NOT NULL), false)

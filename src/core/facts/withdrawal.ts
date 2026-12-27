@@ -12,7 +12,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { validateSlug } from '../utils.ts';
 import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
-import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
+import { ownedMemorySubjectSql, unbackedEntitySql, unbackedSlugSql } from './withdrawal-schema.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { oldKey } from '../entities/name-key.ts';
@@ -346,11 +346,14 @@ export async function isFactWithdrawn(
   engine: BrainEngine, sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null = null,
 ): Promise<boolean> {
   // GST-359 D: `memberPage` (a claim saved on a member page) also matches that page's own withdrawals.
+  // GBRA-574 / #14660: match withdrawalCoversRowSql / gbrain_refuse_purged_fact for unbacked name-tag entities.
+  const unbacked = unbackedSlugSql('$4::text', '$1');
   const rows = await engine.executeRaw(`SELECT 1 FROM fact_withdrawals
     WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
-      AND (subject = '*' OR subject = $4::text OR subject = $5::text)
+      AND (subject = '*' OR subject = $4::text OR subject = $5::text
+        OR (NOT starts_with(COALESCE($5::text, ''), 'memory/members/') AND ${unbacked} AND NOT ${ownedMemorySubjectSql('subject')}))
     UNION ALL SELECT 1 FROM fact_purges WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash=gbrain_fact_fingerprint($3)
-      AND (subject = '*' OR subject = $4::text) LIMIT 1`, [sourceId,visibility,claim,entitySlug,memberPage]);
+      AND (subject = '*' OR subject = $4::text OR ${unbacked}) LIMIT 1`, [sourceId,visibility,claim,entitySlug,memberPage]);
   // GST-7207: a claim forgotten under the key its name had before stays forgotten.
   const before = oldKey(entitySlug);
   return rows.length > 0 || before !== null && isFactWithdrawn(engine, sourceId, visibility, claim, before);

@@ -25,10 +25,12 @@ import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 
-/** Whether a purge tombstone of the source at `visibility` names the fingerprint of `claim` for subject '*' or `entitySlug`. */
+/** Whether a purge tombstone of the source at `visibility` names the fingerprint of `claim` for subject '*', `entitySlug`, or any subject when `entitySlug` is an unbacked name tag. */
 export async function isFactPurged(exec: LegacyUnscopedRead, sourceId: string, visibility: string, claim: string, entitySlug: string | null): Promise<boolean> {
   const rows = await exec.executeRaw(`SELECT 1 FROM fact_purges WHERE source_id=$1 AND visibility=$2 AND fact_hash=gbrain_fact_fingerprint($3)
-    AND (subject = '*' OR subject = $4::text) LIMIT 1`, [sourceId, visibility, claim, entitySlug]);
+    AND (subject = '*' OR subject = $4::text
+      OR COALESCE(strpos($4::text, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+        WHERE unbacked_page.source_id = $1 AND unbacked_page.slug = $4::text AND unbacked_page.deleted_at IS NULL), false)) LIMIT 1`, [sourceId, visibility, claim, entitySlug]);
   return rows.length > 0;
 }
 
@@ -69,9 +71,15 @@ export async function hasCoveringFactWithdrawal(exec: LegacyUnscopedRead, source
 export async function isFactWithdrawn(exec: LegacyUnscopedRead, sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null): Promise<boolean> {
   const rows = await exec.executeRaw(`SELECT 1 FROM fact_withdrawals
     WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
-      AND (subject = '*' OR subject = $4::text OR subject = $5::text)
+      AND (subject = '*' OR subject = $4::text OR subject = $5::text
+        OR (NOT starts_with(COALESCE($5::text, ''), 'memory/members/')
+          AND COALESCE(strpos($4::text, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+            WHERE unbacked_page.source_id = $1 AND unbacked_page.slug = $4::text AND unbacked_page.deleted_at IS NULL), false)
+          AND NOT (starts_with(subject, 'memory/members/') OR subject = 'memory/scope')))
     UNION ALL SELECT 1 FROM fact_purges WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3))
-      AND (subject = '*' OR subject = $4::text) LIMIT 1`, [sourceId, visibility, claim, entitySlug, memberPage]);
+      AND (subject = '*' OR subject = $4::text
+        OR COALESCE(strpos($4::text, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+          WHERE unbacked_page.source_id = $1 AND unbacked_page.slug = $4::text AND unbacked_page.deleted_at IS NULL), false)) LIMIT 1`, [sourceId, visibility, claim, entitySlug, memberPage]);
   return rows.length > 0;
 }
 
