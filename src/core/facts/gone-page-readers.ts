@@ -176,16 +176,17 @@ async function narrowFactsOfPagesOnOlderSchema(tx: Pick<BrainEngine, 'executeRaw
  * private in between. `leaving` names a source that goes with all its facts, so only facts elsewhere are kept. A login that cannot
  * see and change every such fact is refused, and the pages stay. `retiredKey` is the `source:slug` key a page that stays behind, deleted, moves
  * to: the facts record that key, because its own purge later takes what names it by id. `shared` names facts that stay as they are, because
- * the purge a restore repeats left them open to everyone; it never comes with `retiredKey`.
+ * the purge a restore repeats left them open to everyone; it never comes with `retiredKey`. `closed`: that purge found the pages not open to
+ * everyone, whatever they are here. Returns whether one of the pages is not open to everyone.
  */
-export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'executeRaw'>, pages: { ids: readonly number[]; leaving?: undefined; retiredKey?: string; shared?: readonly number[] } | { ids?: undefined; leaving: string; retiredKey?: undefined; shared?: undefined }): Promise<void> {
-  const { ids, leaving, retiredKey, shared = [] } = pages;
-  if (ids && !ids.length) return;
+export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'executeRaw'>, pages: { ids: readonly number[]; leaving?: undefined; retiredKey?: string; shared?: readonly number[]; closed?: boolean } | { ids?: undefined; leaving: string; retiredKey?: undefined; shared?: undefined; closed?: undefined }): Promise<boolean> {
+  const { ids, leaving, retiredKey, shared = [], closed = false } = pages;
+  if (ids && !ids.length) return false;
   const params: unknown[] = [ids ? [...ids] : null, leaving ?? null];
   const tables = [...new Set([...GUARD_TABLES, ...NARROWING_TABLES])].map(t => `'public.${t}'`).join(',');
   const [schema] = await tx.executeRaw<{ missing: string[] | null }>(
     `SELECT array_agg(t) AS missing FROM pg_catalog.unnest(ARRAY[${tables}]::text[]) AS t WHERE pg_catalog.to_regclass(t) IS NULL`);
-  if (schema?.missing?.length) return narrowFactsOfPagesOnOlderSchema(tx, ids, leaving, new Set(schema.missing));
+  if (schema?.missing?.length) { await narrowFactsOfPagesOnOlderSchema(tx, ids, leaving, new Set(schema.missing)); return true; }
   const [login] = await tx.executeRaw<{ ready: boolean; lineage_ready: boolean; held: boolean; has_lineage: boolean }>(
     `SELECT ${readsCompleteSql(PAGE_READER_TABLES)} AND ${FACTS_NARROWABLE_SQL} AND COALESCE(${ownerOnlyReadsCompleteExpr(EDGES, "'a'")}, false) AS ready,
       ${readsCompleteSql(['takes', 'timeline_entries', 'owner_only_marks'])} AS lineage_ready, ${OWNER_ONLY_PRESENT_OR_HELD_SQL} AS held,
@@ -197,7 +198,7 @@ export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'execute
     AND d.input_id IN (p.id::text, p.source_id || ':' || p.slug) AND NOT EXISTS (SELECT 1 FROM facts o WHERE o.id = ${factIdSql('d.derived_id')} AND o.source_id = $2::text))`;
   // The plain lineage test reads closed what a login or a missing trigger leaves uncertain; a delete's own marks use the strict one.
   const ownerOnly = !login?.held ? '' : login.has_lineage ? " OR gbrain_owner_only_lineage('pages', p.id::bigint) OR gbrain_owner_only_lineage_strict('pages', p.id::bigint)" : ' OR true';
-  const judged = `gone AS MATERIALIZED (SELECT p.id, p.source_id, p.slug FROM pages p WHERE ${scope} AND (NOT ${openToEveryReaderSql('p')}${ownerOnly})),
+  const judged = `gone AS MATERIALIZED (SELECT p.id, p.source_id, p.slug FROM pages p WHERE ${scope}${closed ? '' : ` AND (NOT ${openToEveryReaderSql('p')}${ownerOnly})`}),
     judged AS MATERIALIZED (${leaving === undefined ? FACTS_JUDGED_BY_GONE_SQL : FACTS_DERIVED_FROM_GONE_SQL})`;
   await lockSources(tx, scope, judged, params);
   await tx.executeRaw(`SELECT count(*) FROM (SELECT 1 FROM pages p WHERE ${scope} AND ($2::text IS NULL OR true) ORDER BY p.id FOR UPDATE) locked`, params);
@@ -205,6 +206,8 @@ export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'execute
   await narrowJudgedFacts(tx, judged, shared.length ? [...params, [...shared]] : params, {
     only: `AND ${only}`, recordParams: retiredKey === undefined ? [] : [retiredKey],
     record: `${recordJudgedSql(readerKeysSql(ownerOnly, retiredKey === undefined ? undefined : '$3::text'))} WHERE ${only} ON CONFLICT DO NOTHING` });
+  const [gone] = await tx.executeRaw<{ closed: boolean }>(`WITH ${judged} SELECT EXISTS (SELECT 1 FROM gone) AS closed WHERE $2::text IS NULL OR true`, params);
+  return gone?.closed === true;
 }
 
 /**

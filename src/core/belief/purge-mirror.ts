@@ -620,7 +620,7 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
           derivedFactIds: pageReplayDerivedFactIds,
           derivedTombstonedClaims: pageReplayDerivedClaims,
           derivedTombstonedHashes: pageReplayDerivedHashes,
-          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !pageReplayNeedles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present, keepCopy: true, sharedFacts });
+          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !pageReplayNeedles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present, keepCopy: true, sharedFacts, closed: intent.closed });
         if (!swept.complete) throw replayIncomplete(intent);
         if (run.present.has('config')) await takeOffReplayed(tx, src, { facts: factIds, takes: takeIds, pages: [restored.id] });
         await deletePurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, claims: pageReplaySegmentClaims, origin: restored, present: run.present, sharedFacts });
@@ -1193,7 +1193,7 @@ export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeR
  * grouped by request, each with its committed line. The database is complete by construction, so `purged_at` bounds nothing.
  */
 export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'executeRaw'>): Promise<PurgeMirrorLine[]> {
-  interface Recorded { request: string; source_id: string; at: string; request_id: string | null; purge: { fact_ids?: number[]; take_ids?: number[]; page_id?: number; created?: CreatedTimes; subject?: string } | null }
+  interface Recorded { request: string; source_id: string; at: string; request_id: string | null; purge: { fact_ids?: number[]; take_ids?: number[]; page_id?: number; created?: CreatedTimes; subject?: string; closed?: true } | null }
   const facts = await preRestore.executeRaw<Recorded & { visibility: string; subject: string; fact_hash: string; has_surviving: boolean }>(`SELECT
       fp.request_id::text AS request, fp.source_id, fp.visibility, fp.subject, fp.fact_hash, fp.purged_at::text AS at,
       (SELECT r.outcome->'purge' FROM persistence_requests r WHERE r.id = fp.request_id) AS purge,
@@ -1244,11 +1244,12 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
   // Read as it was stored: today's page of that name may be another one.
   const read = (purge: Recorded['purge'] | string) => typeof purge === 'string' ? JSON.parse(purge) as Recorded['purge'] : purge;
   for (const p of pages) {
-    const i = intentFor(p.request, p.source_id, p.at), { page_id, created } = read(p.purge) ?? {};
+    const i = intentFor(p.request, p.source_id, p.at), { page_id, created, closed } = read(p.purge) ?? {};
     i.scope = 'page'; i.slug = p.slug; i.request_id = p.request_id ?? i.request_id; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash];
     if (kept) i.kept = kept;
     if (page_id !== undefined) i.page_id = page_id;
     if (created) i.created = created;
+    if (closed) i.closed = true;
   }
   for (const f of facts) {
     const i = intentFor(f.request, f.source_id, f.at), purge = i.scope === 'fact' ? read(f.purge) : null;

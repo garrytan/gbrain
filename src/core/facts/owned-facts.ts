@@ -97,9 +97,10 @@ const allowWrites = (tx: BrainEngine, sourceIds: readonly string[]) => tx.execut
  * keepOwnedFacts when a restore replays the purge. The backup can be older than the page's access rules or the fact's own
  * visibility, so a public fact stays only when the purge recorded that it kept it public. A private one also stays when
  * the record names neither it nor its claim. `shared`: the ones that stay public.
+ * When the purge found the page not open to everyone, it may have made the fact private itself, so a public one stays and becomes private here too.
  */
 export async function keepOwnedFactsInReplay(tx: BrainEngine, page: PurgedPageRef, rows: readonly DerivedRow[],
-  purge: { kept?: readonly KeptFactRecord[]; facts: ReadonlyArray<{ fact_hash: string; subject: string }> }): Promise<{ rows: DerivedRow[]; kept: number; shared: number[] }> {
+  purge: { kept?: readonly KeptFactRecord[]; facts: ReadonlyArray<{ fact_hash: string; subject: string }>; closed?: true }): Promise<{ rows: DerivedRow[]; kept: number; shared: number[] }> {
   const found = await keepOwnedFacts(tx, page, rows, { open: true });
   if (!found.kept.length) return { rows: found.rows, kept: 0, shared: [] };
   const named = new Map((purge.kept ?? []).map(k => [Number(k.id), k]));
@@ -107,9 +108,9 @@ export async function keepOwnedFactsInReplay(tx: BrainEngine, page: PurgedPageRe
     FROM facts WHERE id=ANY($1::bigint[]) ORDER BY id`, [found.kept]);
   const gone = facts.filter(f => {
     const record = named.get(Number(f.id));
-    if (record?.fact_hash === f.fact_hash) return f.visibility === 'world' && record.private;
+    if (record?.fact_hash === f.fact_hash) return f.visibility === 'world' && record.private && !purge.closed;
     return f.visibility === 'world' || purge.facts.some(p => p.fact_hash === f.fact_hash && ['*', f.entity_slug, f.source_markdown_slug].includes(p.subject));
   }).map(f => String(Number(f.id)));
   return { rows: [...found.rows, ...gone.map(id => rows.find(r => r.table === 'facts' && r.id === id) ?? { table: 'facts' as const, id, depth: 1 })], kept: facts.length - gone.length,
-    shared: facts.filter(f => f.visibility === 'world' && !gone.includes(String(Number(f.id)))).map(f => Number(f.id)) };
+    shared: purge.closed ? [] : facts.filter(f => f.visibility === 'world' && !gone.includes(String(Number(f.id)))).map(f => Number(f.id)) };
 }

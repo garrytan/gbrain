@@ -117,10 +117,13 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
     expect(left.find(copy => copy.slug === LIST)!.rows.links!.map(link => link.context)).toEqual(['See the new plan']);
   });
 
-  it('a page purge replayed after a restore leaves a fact saved about the page with the readers it had', async (brain, replay) => {
+  for (const later of [false, true]) it(`a page purge replayed after a restore leaves a fact saved about the page with the readers it had${later ? ', also when the page became private after the backup' : ''}`, async (brain, replay) => {
     await call(brain.engine, 'remember', { fact: CLAIM, entity: PERSON, provenance: 'a call', visibility: 'world', request_id: randomUUID() });
-    await put(brain.engine, PERSON, 'A neighbour.', 'Alice Example', 'visibility: private\n');
+    const hide = () => put(brain.engine, PERSON, 'A neighbour.', 'Alice Example', 'visibility: private\n');
+    if (later) await put(brain.engine, PERSON, 'A neighbour.', 'Alice Example');
+    else await hide();
     const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    if (later) await hide();
     await purgePage(brain.engine, PERSON);
     await replay(restored, archivedAt);
     for (const engine of [brain.engine, restored]) {
