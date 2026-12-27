@@ -5621,6 +5621,7 @@
           "batchSize: number",
           "benchmarkPath?: string | undefined",
           "bootstrapReviewed: boolean",
+          "brainWideCeiling?: \"refuse\" | \"stop\" | undefined",
           "criteriaText?: string | undefined",
           "disableValidationGate?: boolean | undefined",
           "dryRun: boolean",
