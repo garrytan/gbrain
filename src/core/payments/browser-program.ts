@@ -12,7 +12,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ANSWER } from './answer.ts';
 import { amountsIn, brandWords, canonicalSnapshot, cardFlaw, codeLength, findTotal, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard, type Total, type TotalNote } from './shared.ts';
-import { forOwner, isAnswer, isOrder, isRefusal, lineKey, verdict } from './shop-says.ts';
+import { forOwner, isAnswer, isOrder, isRefusal, lineKey, owes, verdict } from './shop-says.ts';
 
 interface Locator { click(o?: object): Promise<unknown> }
 interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>>; locator(selector: string): Locator }
@@ -416,7 +416,7 @@ async function outcome(page: Page, input: LookInput, run: Run | undefined): Prom
   if (isRefusal(lines)) refusals.add(snapshot.id);
   if (seen.big > (run?.frames ?? 0)) return 'other_window';
   if (seen.fields.number || seen.pay || seen.same_name || seen.choice) return 'checkout';
-  if ('missing' in seen.total || seen.busy || seen.fields.exp || seen.fields.cvc || refusals.has(snapshot.id)) return 'unreadable';
+  if ('missing' in seen.total || seen.busy || seen.fields.exp || seen.fields.cvc || owes(seen.said) || refusals.has(snapshot.id)) return 'unreadable';
   const path = (url: string): string => url.split(/[?#]/)[0]!;
   return (path(seen.page) !== path(snapshot.page) ? isOrder(lines) : run && verdict(lines) === 'thanks' && !seen.card_field) ? 'order' : 'unreadable';
 }

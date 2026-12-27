@@ -246,6 +246,7 @@ for (const [name, after] of [['thanks', `${HERE}<h2>Thank you</h2><p>CreditCard 
 for (const [name, after, extra, says] of [
   ['a refusal with a reference number', `${HERE}<p>Payment not completed</p><p>Reference 1042</p><p>Thank you for your patience.</p><p>Total $20.00</p>`, '', 'Payment not completed\nReference 1042\nThank you for your patience.'],
   ['thanks for a payment that isn’t complete', `${HERE}<p>Thank you!</p><p>Your payment requires additional action.</p><p>Total $20.00</p>`, '', 'Thank you!\nYour payment requires additional action.'],
+  ['an order that nobody has paid yet', `${HERE}<h2>Order received</h2><p>Total $20.00</p><table><tr><td>Paid</td><td>$0.00</td></tr><tr><td>Balance</td><td>$20.00</td></tr></table>`, '', 'Order received\nPaid\n$0.00\nBalance\n$20.00'],
   ['a payment that is still pending', `${HERE}<p>Thank you!</p><p>Your payment is pending.</p><p>Total $20.00</p>`, '', 'Thank you!\nYour payment is pending.'],
   ['thanks that stood there all along', `${HERE}<p>Thank you for shopping with us, visitor 1043</p><p>Reference 7</p><p>Total $20.00</p>`, '<p>Thank you for shopping with us, visitor 1042</p>', 'Reference 7'],
   ['thanks without the total', `${HERE}<p>Thank you for your order</p>`, '', 'Thank you for your order'],
@@ -312,7 +313,7 @@ for (const [name, set, says] of [
   if (says) expect(await shopSays(asked)).toContain(says);
   const again = phone.getByRole('button', { name: 'Look for the order again' });
   if (says) {
-    await expect(phone.getByRole('status')).toContainText('the shop says that the payment was refused');
+    await expect(phone.getByRole('status')).toContainText('The shop says that the payment was refused');
     await expect(again).toHaveCount(0);
     // Not even when the shop shows an order by now, such as an earlier one that cost the same.
     shop.other = '<h1>Thank you for your order</h1><p>Total $20.00</p>';

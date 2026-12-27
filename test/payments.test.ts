@@ -8,7 +8,7 @@ import { tell } from '../src/core/payments/messages.ts';
 import { verifyApproval, type Assertion } from '../src/core/payments/passkey.ts';
 import { CardPayments, checkoutUrl, currencyForm, readTotal } from '../src/core/payments/payments.ts';
 import { amountsIn, canonicalSnapshot, brandWords, cardFlaw, codeLength, findTotal, type CurrencyForm } from '../src/core/payments/shared.ts';
-import { forOwner, isAnswer, isOrder, isRefusal, lineKey, verdict } from '../src/core/payments/shop-says.ts';
+import { forOwner, isAnswer, isOrder, isRefusal, lineKey, owes, verdict } from '../src/core/payments/shop-says.ts';
 import { PaymentFiles, type Purchase } from '../src/core/payments/store.ts';
 import { paymentsOperations } from '../src/core/ops/payments.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -359,9 +359,23 @@ describe('what a shop says after the button', () => {
       'Thank you for your order|Your card was declined.', 'Thank you for your order|Your payment is pending', 'Thank you for your order. Your payment is being reviewed.', 'Vielen Dank für Ihre Bestellung. Ihre Zahlung wird geprüft.', 'Total $20.00', 'Hvala na narudžbi|Total $20.00', '']) expect(isOrder(page.split('|')), page).toBe(false);
   });
 
+  test('an order with money still open, or with none paid so far, isn’t paid', () => {
+    for (const page of ['Paid $0.00|Balance $20.00','Paid|$0.00','Paid: 0,00 €','Balance|$20.00','You owe $20.00','We couldn\'t take the money.','Amount due $20.00','Amount due today $0.00|Remaining $20.00','$20.00 due','20,00 € offen','Offener Betrag 20,00 €','Bereits bezahlt: 0,00 €','Solde : 20,00 €','Reste à payer 20,00 €','Payé 0,00 €','Saldo pendiente 20,00 €','Pagado 0,00 €','Pago R$ 0,00','Da pagare 20,00 €','Openstaand € 20,00','Betaald € 0,00','残高 ¥2,000','已付 ¥0.00','欠款 ¥20.00','잔액 ₩20,000','Payments: 0','Paid so far $0.00','Open balance: USD 20.00','No charge was made.','No payment was taken.','Balance of $20.00','Total owed $20.00','Wir konnten das Geld nicht abbuchen','Payment: no charge']) for (const said of ['Thank you for your order', 'Order received']) {
+      const lines = [said, 'Total $20.00', ...page.split('|')];
+      expect(!owes(lines) && (isOrder(lines) || verdict(lines) === 'thanks'), `${said}|${page}`).toBe(false);
+    }
+  });
+
+  test('what an order’s own page says about money that is paid, and about what is free, doesn’t count against it', () => {
+    for (const page of ['Total|$20.00|Paid|$20.00|Balance|$0.00','Amount due: $0.00','Balance due $0.00','Gift card balance $30.00','Store credit balance: $5.00','Total $20.00|Paid $20.00','Payment method|4242','Payment|Visa ending 1111','Payment fee: $0.00','Shipping $0.00|Payment','Only 3 remaining','Paid on 12/27/2026','Paid 20,00 €','Total paid $20.00|Shipping $0.00','Bezahlt 20,00 €|Restbetrag 0,00 €','实付 ¥20.00','You paid $20.00','Free returns within 30 days at no extra charge.','Shipping: no charge','Check your spam folder or try again.','Your order status: Processing','Order total 20.00|Tax 0.00|Payment 1111','30-day money-back guarantee','Refund amount 0','Order placed|Paid|0 items left', 'Bestellung widerrufen']) {
+      const lines = ['Thank you for your order', 'Total $20.00', ...page.split('|')];
+      expect([owes(lines), isOrder(lines)], page).toEqual([false, true]);
+    }
+  });
+
   test('a refusal is one, and what a form says about its fields isn’t', () => {
     for (const text of ['Your card was declined.', 'Payment failed', 'Zahlung fehlgeschlagen', '支付失败', 'Your card was declined. Error code: 05', 'Your card has expired.', 'Your card was declined (postcode mismatch)', 'Votre carte est expirée.', 'Ihre Karte wurde abgelehnt. Code: 05']) expect(isRefusal(['1 paper lamp', text]), text).toBe(true);
-    for (const text of ['Your card number is incomplete.', 'Card number is required', 'Your card’s expiration date is invalid.', 'Invalid card number, please try again', 'If your card is declined, we will email you', 'Thank you for your order', 'Your payment is pending']) expect(isRefusal([text]), text).toBe(false);
+    for (const text of ['Your card number is incomplete.', 'Card number is required', 'Your card’s expiration date is invalid.', 'Invalid card number, please try again', 'If your card is declined, we will email you', 'Thank you for your order', 'Your payment is pending', 'Bestellung widerrufen', 'Free returns at no extra charge.', 'Check your spam folder or try again.']) expect(isRefusal([text]), text).toBe(false);
   });
 
   test('only an answer about the payment is one, and not what a form says about its fields', () => {
@@ -411,7 +425,7 @@ describe('what a shop says after the button', () => {
       await it.payments.close();
       const end = await it.payments.lookAgain(it.id);
       expect(end).toMatchObject({ status: 'unknown', code: 'shop_refused' });
-      expect(tell(end)).toContain('Not sure, and probably not paid');
+      expect(tell(end)).toContain('Not sure. The shop says that the payment was refused');
       expect(await new CardPayments({ files: it.files, connect: async () => new FakeBrowser({ lookAgain: found }), token: async () => null, log: () => {} }).lookAgain(it.id)).toMatchObject({ status: 'unknown' });
     }
   });
