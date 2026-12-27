@@ -12,7 +12,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ANSWER } from './answer.ts';
 import { amountsIn, brandWords, canonicalSnapshot, cardFlaw, codeLength, findTotal, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard, type Total, type TotalNote } from './shared.ts';
-import { forOwner, isAnswer, lineKey, verdict } from './shop-says.ts';
+import { forOwner, isAnswer, isOrder, isRefusal, lineKey, owes, verdict } from './shop-says.ts';
 
 interface Locator { click(o?: object): Promise<unknown> }
 interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>>; locator(selector: string): Locator }
@@ -347,8 +347,10 @@ async function cardInSight(page: Page, number: string): Promise<boolean> {
 }
 const close = async (page: Page): Promise<void> => { await quietly(() => closeTab(page)); };
 
-const store = globalThis as unknown as { gbrainPay?: { runs: Map<string, Run>; prepare: typeof prepare; pay: typeof pay; lookAgain: typeof lookAgain; drop: typeof drop } };
+const store = globalThis as unknown as { gbrainPay?: { runs: Map<string, Run>; refusals: Set<string>; prepare: typeof prepare; pay: typeof pay; lookAgain: typeof lookAgain; drop: typeof drop } };
 const runs: Map<string, Run> = store.gbrainPay?.runs ?? new Map();
+/** The purchases whose shop said that the payment was refused. Nothing seen later counts as their order. */
+const refusals: Set<string> = store.gbrainPay?.refusals ?? new Set();
 
 /** Opens the checkout, reads it and makes the one-time key. Nothing is filled in. */
 async function prepare(input: PrepareInput): Promise<Record<string, unknown>> {
@@ -405,17 +407,18 @@ async function press(page: Page, input: LookInput, which: 0 | 1, tag: string, wa
   return 'button_not_ready';
 }
 
-/** What the tab shows now. Only the shop's own page with this total, at rest, without anything of the checkout and without a refusal, counts as an order. */
+/** What the tab shows now. Only the shop's own page with this total, at rest and without anything of the checkout, counts as an order, and only when it says so. */
 async function outcome(page: Page, input: LookInput, run: Run | undefined): Promise<'order' | 'other_window' | 'checkout' | 'elsewhere' | 'unreadable'> {
   const { snapshot, buttons } = input, seen = await quietly(() => look(page, { ...input, buttons: { ...buttons, pay: snapshot.button, next: null } }, snapshot.amount_minor, newTag()));
   if (!seen) return 'unreadable';
   if (seen.origin !== snapshot.shop) return 'elsewhere';
+  const lines = newLines(seen, run);
+  if (isRefusal(lines)) refusals.add(snapshot.id);
   if (seen.big > (run?.frames ?? 0)) return 'other_window';
   if (seen.fields.number || seen.pay || seen.same_name || seen.choice) return 'checkout';
-  const path = (url: string): string => url.split(/[?#]/)[0]!, says = verdict(newLines(seen, run));
-  if ('missing' in seen.total || seen.busy || says === 'refused') return 'unreadable';
-  // Where the checkout was, anything can stand. So there the shop has to say thanks, in words that weren't there before.
-  return path(seen.page) !== path(snapshot.page) || run && says === 'thanks' && !seen.card_field ? 'order' : 'unreadable';
+  if ('missing' in seen.total || seen.busy || seen.fields.exp || seen.fields.cvc || owes(seen.said) || refusals.has(snapshot.id)) return 'unreadable';
+  const path = (url: string): string => url.split(/[?#]/)[0]!;
+  return (path(seen.page) !== path(snapshot.page) ? isOrder(lines) : run && verdict(lines) === 'thanks' && !seen.card_field) ? 'order' : 'unreadable';
 }
 /** What the shop's page says that it didn't say before the card was in. */
 const newLines = (seen: Seen, run: Run | undefined): string[] => seen.said.filter(line => !run?.said.has(lineKey(line)));
@@ -478,7 +481,9 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   };
   /** The shop's own words, once the fields are empty. */
   const says = async (): Promise<{ shop_says?: string }> => {
-    const now = await read(), text = now?.origin === snapshot.shop ? forOwner(newLines(now, run).filter(line => !complaints.has(lineKey(line)) || isAnswer(line)), number, cvc) : null;
+    const now = await read(), lines = now?.origin === snapshot.shop ? newLines(now, run) : [];
+    if (isRefusal(lines)) refusals.add(snapshot.id);
+    const text = lines.length > 0 ? forOwner(lines.filter(line => !complaints.has(lineKey(line)) || isAnswer(line)), number, cvc) : null;
     return text ? { shop_says: text } : {};
   };
   const stop = async (code: string): Promise<Record<string, unknown>> => {
@@ -486,7 +491,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
     if (complete) await sleep(3000);
     const left = await outcome(page, input, run) !== 'checkout', unsure = complete || left, said = unsure ? await says() : {};
     await close(page);
-    return unsure ? { code: 'unknown', still_open: !left, ...said } : { code };
+    return unsure ? { code: 'unknown', still_open: !left, refused: refusals.has(snapshot.id), ...said } : { code };
   };
   let able = false;
   const keep = (now: Seen | null | undefined): void => {
@@ -547,16 +552,17 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   for (; Date.now() - started < input.wait_ms && Date.now() - began < 88_000; await sleep(1000)) {
     end = await outcome(page, input, run);
     if (end === 'order' && await orderShown(page, input, run)) return { code: 'paid' };
-    if ((end === 'other_window' || end === 'elsewhere') && Date.now() - started > 4000) return { code: 'bank' };
+    if ((end === 'other_window' || end === 'elsewhere') && Date.now() - started > 4000) { if (refusals.has(snapshot.id)) break; return { code: 'bank' }; }
   }
   // The tab stays for the owner to look at, but not with the card in it.
   if (await cardInSight(page, number)) { await clear(); await sleep(200); if (await cardInSight(page, number)) await close(page); }
   const said = await says();
-  return await findOrder(input, run) ? { code: 'paid' } : { code: 'unknown', still_open: end === 'checkout', ...said };
+  return await findOrder(input, run) ? { code: 'paid' } : { code: 'unknown', still_open: end === 'checkout', refused: refusals.has(snapshot.id), ...said };
 }
 
 /** Opens the checkout's address in a new tab and only reads. It never clicks. */
 async function findOrder(input: LookInput, run: Run | undefined): Promise<boolean> {
+  if (refusals.has(input.snapshot.id)) return false;
   const page = await quietly(() => openTab(input.snapshot.page));
   if (!page) return false;
   await sleep(4000);
@@ -570,7 +576,7 @@ async function lookAgain(input: LookInput): Promise<Record<string, unknown>> {
   const run = runs.get(input.snapshot.id);
   if (run && await orderShown(run.page, input, run) || await findOrder(input, run)) return { code: 'paid' };
   const now = run ? await outcome(run.page, input, run) : 'unreadable';
-  return { code: now === 'other_window' || now === 'elsewhere' ? 'bank' : 'unknown' };
+  return refusals.has(input.snapshot.id) ? { code: 'unknown', refused: true } : { code: now === 'other_window' || now === 'elsewhere' ? 'bank' : 'unknown' };
 }
 
 /** Closes the tab of a purchase that is not going to be paid. After a yes it stays, because the bank may be asking there. */
@@ -586,4 +592,4 @@ const answering = <A>(run: (input: A) => Promise<Record<string, unknown>>) => as
   console.log(ANSWER + JSON.stringify(answer));
   return answer;
 };
-store.gbrainPay = { runs, prepare: answering(prepare), pay: answering(pay), lookAgain: answering(lookAgain), drop: answering(drop) };
+store.gbrainPay = { runs, refusals, prepare: answering(prepare), pay: answering(pay), lookAgain: answering(lookAgain), drop: answering(drop) };
