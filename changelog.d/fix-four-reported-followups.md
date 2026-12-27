@@ -10,6 +10,7 @@ important: data-loss
 - `--max-usd off` works for `gbrain skillopt --all` and `gbrain embed --held`. Skills whose estimate is above what is left of `--brain-wide-max-cost-usd` now start and stop at that limit, and the screen gives the reason when a skill can't run.
 - The nightly cycle again folds a page that holds only a name into that person's or company's page when the name has a sign in it, such as `# Harbor & Sons` or `# "Nico"`. A page that says anything more still stays.
 - `gbrain learned` no longer names your own page as one that says too little.
+- `sync.exclude` as a JSON list with a path added behind it, such as `["private/"],latest.md`, keeps out everything it names. Only the added path counted before.
 - The notice about a step that was switched on in an earlier version also appears for the values `yes`, `1` and `on`.
 
 Contributed by @DaCal90, who found and described all of these.
