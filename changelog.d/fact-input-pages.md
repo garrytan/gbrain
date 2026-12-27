@@ -4,6 +4,7 @@
 - When a page is deleted for good, a source is removed, or a page gives its slug to another page, GBrain first settles who reads the facts that came from it, in the same transaction. A fact from a page that not everyone may read gets the label `private`. The owner still reads it with `gbrain recall`.
 - A `private` fact whose source page is no longer there is read by the owner only, also when a token has the private-facts permission, and `gbrain repair open-facts` leaves it private. To share one, save it again with `gbrain remember --visibility world`.
 - Reading a page's `## Facts` table again keeps such a fact `private`.
+- `gbrain forget` of such a fact, with or without `--purge`, covers every copy of the same claim about the same subject, private and shared. A purge's dry run lists them first.
 - Deleting a page stops with `facts_left_behind`, and changes nothing, when the database login cannot read and change every fact that came from it. Run the command as the owner of the database tables.
 
 <!-- behavior-change: facts_keep_readers_after_page_delete -->
