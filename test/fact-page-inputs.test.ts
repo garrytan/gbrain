@@ -472,7 +472,7 @@ describe('facts and the pages they were derived from', () => {
 
   test('same readers for a fact on a member\'s own page', async () => {
     for (const engine of engines) for (const [path, remove] of Object.entries(PATHS).filter(([name]) => name !== 'removeSource')) for (const link of ['from', 'about'] as const) for (const [name, frontmatter] of Object.entries({
-      private: { visibility: 'private' }, others: { readable_by: ['member:charlie-example'] }, ...(link === 'about' ? { own: { readable_by: ['member:alice-example'] }, group: { readable_by: ['group:orchard'] }, folder: {}, 'other group': { readable_by: ['group:harbor'] } } : {}), 'folder, but no reader': { readable_by: [] }, ...(link === 'from' ? { elsewhere: { readable_by: ['group:orchard'] } } : {}), open: {},
+      private: { visibility: 'private' }, others: { readable_by: ['member:charlie-example'] }, ...(link === 'about' ? { own: { readable_by: ['member:alice-example'] }, group: { readable_by: ['group:orchard'] }, folder: {}, 'other group': { readable_by: ['group:harbor'] } } : {}), 'folder, but no reader': { readable_by: [] }, ...(link === 'from' ? { elsewhere: { readable_by: ['group:orchard'] }, quarantined: { quarantine: { reason: 'test' } }, 'private, own page away': { visibility: 'private' } } : {}), open: {},
     })) {
       const source = await newSource(engine), home = name === 'elsewhere' ? await newSource(engine) : source, ruled = name.startsWith('folder'), own = 'memory/members/alice-example', claim = `Orchardline member claim ${randomUUID()}`, entity = link === 'about' ? ORIGIN : own;
       for (const id of ['alice-example', 'charlie-example']) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1) ON CONFLICT DO NOTHING', [id]);
@@ -488,13 +488,22 @@ describe('facts and the pages they were derived from', () => {
       expect((await engine.executeRaw<{ ruled: boolean }>('SELECT folder_rule_ids IS NOT NULL AS ruled FROM pages WHERE id = $1', [originId]))[0]!.ruled).toBe(ruled);
       const alice = await tokenCaller(engine, [source], { member: 'alice-example' });
       const seen = async () => ({ kind: engine.kind, path, link, name, alice: (await alice('recall', { entity, source_id: source })).includes(claim), owner: (await ownerRecall(engine, source, entity)).includes(claim) });
-      const before = { kind: engine.kind, path, link, name, alice: ['own', 'group', 'folder', 'open'].includes(name), owner: true };
+      const before = { kind: engine.kind, path, link, name, alice: ['own', 'group', 'folder', 'open'].includes(name), owner: name !== 'quarantined' };
       expect(await seen()).toEqual(before);
+      if (name.endsWith('away')) await engine.deletePages([own], { sourceId: source });
       await remove(engine, home, originId);
+      if (name.endsWith('away')) await putPage(engine, source, own, { readable_by: ['member:alice-example'] });
       const kept = path !== 'purge' || link === 'about' || home !== source;
       expect(await seen()).toEqual({ ...before, alice: before.alice && kept, owner: kept });
       if (link === 'from') expect(await readForgetTarget(engine, Number(fact!.id), source, true, true, false, own) !== null).toBe(before.alice && kept);
       if (link === 'from') expect((await decideSingleFact(engine, source, { fact: claim, entity_slug: entity, page_slug: own, visibility: 'private' } as never, null, null, null, { excludePrivate: true })).status === 'duplicate').toBe(before.alice && kept);
+      if (link === 'from') expect(await engine.readReplacementTarget({ targetId: Number(fact!.id), sourceId: source, excludePrivate: true, ownPage: own }) !== null).toBe(before.alice && kept);
+      if (link === 'from' && kept) {
+        await engine.executeRaw('UPDATE facts SET expired_at = now() WHERE id = $1', [fact!.id]);
+        await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', '*', gbrain_fact_fingerprint($2))", [source, claim]);
+        const withdrawal = await engine.readMemberPageWithdrawal({ sourceId: source, visibility: 'private', fact: claim, entitySlug: entity, page: own, owner: false, identity: ['member:alice-example'], satisfied: [] });
+        expect({ kind: engine.kind, path, name, told: withdrawal !== null }).toEqual({ kind: engine.kind, path, name, told: before.alice });
+      }
     }
   }, 240_000);
 

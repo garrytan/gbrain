@@ -38,6 +38,8 @@ import { readConfigWithPrefix } from '../engine-sql/config.ts';
 import { listFactPages, listFactsWithoutPage, listPagesById, listPagesOfFacts } from '../engine-sql/closed-sources.ts';
 import type { MarkedPurge } from './closed-sources.ts';
 import { sourcePageFolder } from '../page-folder.ts';
+import { isHoldingSlug } from '../facts-fence.ts';
+import { MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG } from '../access/principals.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { describePlaces, recordPurgedFacts, searchPurgePlaces, type PurgePlace } from '../facts/purge-places.ts';
 import { recordFactWithdrawal } from '../facts/withdrawal.ts';
@@ -322,6 +324,9 @@ interface ReplayedFact {
   /** What says the same under another name, for a purge recorded under another identity of the source. */
   named: Required<Pick<ReplayDetail, 'named_facts' | 'named_takes'>>;
 }
+/** Whether a purge writes its tombstone for page `slug` too, when a purged fact about something else sits there (`ownPageSubjectSql`). */
+const holdsFactsAboutOthers = (slug: string | null): boolean => isHoldingSlug(slug) || slug === SCOPE_PAGE_SLUG || !!slug?.startsWith(MEMBER_PAGE_PREFIX);
+
 /**
  * A fact is the purged one when the purge recorded its id, it says the same and it was made when that one was. Any other row that says the same of the
  * same person or thing may be someone else's by now, so it is hidden and named, never deleted. The person is found by the page the purge
@@ -356,9 +361,11 @@ async function readReplayedFact(tx: BrainEngine, intent: ReplayedIntent): Promis
     if (!others.some(o => o.visibility === visibility && (subject === '*' || o.entity_slug === subject || o.slug === subject))) tombstones.set(`${fact_hash} ${visibility} ${subject}`, { fact_hash, visibility, subject });
   };
   for (const f of intent.facts) {
-    // A purge under both labels took the row under both, whichever one the restored row has.
+    // A purge under both labels took the row under both, whichever one the restored row has: about what it is about, and on a page that holds facts about others.
     const labels = new Set(intent.facts.filter(other => other.fact_hash === f.fact_hash).map(other => other.visibility));
-    for (const r of own) for (const subject of [r.entity_slug ?? '*', r.slug]) if (subject !== null) for (const label of labels.size > 1 ? labels : [r.visibility]) add(f.fact_hash, label, subject);
+    for (const r of own) for (const [subject, purged] of [[r.entity_slug ?? '*', true], [r.slug, holdsFactsAboutOthers(r.slug)]] as const) {
+      if (subject !== null) for (const label of purged && labels.size > 1 ? labels : [r.visibility]) add(f.fact_hash, label, subject);
+    }
     const page = pageNames.get(f);
     if (page) add(f.fact_hash, f.visibility, page);
     // Someone else may have the name the fact had when it was purged.

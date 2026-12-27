@@ -129,9 +129,9 @@ const factsUnreachable = () => opError('facts_left_behind',
 /** Facts and the pages that judged them, recorded as inputs by page id (or by `key`): another page may take the slug later, never the id. */
 const recordJudgedSql = (keys = 'SELECT j.page::text') => `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
       SELECT DISTINCT 'facts', f.id::text, 'pages', k.key, f.source_id FROM judged j JOIN facts f ON f.id = ${factIdSql('j.id')} CROSS JOIN LATERAL (${keys}) k(key)`;
-/** The member whose own page is `t` may read page `p` by its readers and folder rules, named itself or by a group; `ownerOnly` adds, as ` OR ...`, what keeps `p` with the owner. */
-const memberReadsPageSql = (p: string, t: string, ownerOnly: string) => {
-  const member = `substr(${t}.slug, ${MEMBER_PAGE_PREFIX.length + 1})`;
+/** The member whose own page is `slug` (SQL) may read page `p` by its readers and folder rules, named itself or by a group; `ownerOnly` adds, as ` OR ...`, what keeps `p` with the owner. */
+const memberReadsPageSql = (p: string, slug: string, ownerOnly: string) => {
+  const member = `substr(${slug}, ${MEMBER_PAGE_PREFIX.length + 1})`;
   const named = (readers: string) => `(${readers} && ARRAY['member:' || ${member}] OR EXISTS (SELECT 1 FROM access_group_members gm WHERE gm.member_id = ${member} AND 'group:' || gm.group_id = ANY(${readers})))`;
   return `(${privacyPartSql(p)} AND ${originAllowedSql(p)} AND NOT (gbrain_access_pending_covers(${p}.source_id, ${p}.slug)${ownerOnly})
     AND (${p}.page_readers IS NOT NULL OR ${p}.folder_rule_ids IS NOT NULL) AND (CASE WHEN ${p}.page_readers IS NULL THEN NOT ${namesReadersSql(p)} ELSE ${named(`${p}.page_readers`)} END)
@@ -139,10 +139,12 @@ const memberReadsPageSql = (p: string, t: string, ownerOnly: string) => {
 };
 /**
  * The keys above, with one more for a fact on a member's own page that came from a page this member cannot read, or from one in another source, where the member may have no access: a private
- * fact there is the member's to read, and once the page is gone only this record says it is not (`cameFromClosedPageSql`).
+ * fact there is the member's to read, and once the page is gone only this record says it is not (`cameFromClosedPageSql`). The member's page may be gone
+ * itself: its next fact brings it back, with the facts still filed there. A quarantined page reads to nobody.
  */
-const readerKeysSql = (ownerOnly: string, key = 'j.page::text') => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p JOIN pages t ON t.source_id = f.source_id AND t.slug = f.source_markdown_slug
-        WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND (p.source_id <> t.source_id OR NOT (${pageReadsToReadersOfSql('p', 't', false)} OR ${memberReadsPageSql('p', 't', ownerOnly)}))`;
+const readerKeysSql = (ownerOnly: string, key = 'j.page::text') => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p LEFT JOIN pages t ON t.source_id = f.source_id AND t.slug = f.source_markdown_slug
+        WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND (p.source_id <> f.source_id OR COALESCE(p.frontmatter ? 'quarantine', false)
+          OR NOT COALESCE((t.id IS NOT NULL AND ${pageReadsToReadersOfSql('p', 't', false)}) OR ${memberReadsPageSql('p', 'f.source_markdown_slug', ownerOnly)}, false))`;
 
 /** What `narrowJudgedFacts` reads besides the pages and facts themselves. */
 const NARROWING_TABLES = ['needs_rederive', 'fact_withdrawals', 'fact_purges'] as const;
