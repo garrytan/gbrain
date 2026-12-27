@@ -116,7 +116,7 @@ test('heldFactTarget reaches heldTargetPageLive with the master argument vector'
 });
 test('moveRuledSharedHeld reaches heldMoveDue with the master argument vector and moves nothing when not due', async () => {
   const typed: unknown[][] = [];
-  const engine = { kind: 'pglite', getConfig: async () => undefined, heldMoveDue: async (...args: unknown[]) => { typed.push(args); return false; } } as never;
+  const engine = { kind: 'pglite', getConfig: async () => undefined, executeRaw: async () => [], heldMoveDue: async (...args: unknown[]) => { typed.push(args); return false; } } as never;
   expect(await heldMove.moveRuledSharedHeld(engine, 'synthetic-source')).toBeNull();
   expect(typed).toEqual([['synthetic-source']]);
 });
