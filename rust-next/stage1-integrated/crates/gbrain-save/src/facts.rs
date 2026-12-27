@@ -118,7 +118,7 @@ fn tables_of(file: &str) -> Result<Vec<tables::Table>> {
     }
     Ok(all)
 }
-/// The page's table, if every line in it is understood. A change of any other could lose rows.
+/// The page's table, if every line in it is understood. One that has only its markers has no columns. A change of any other could lose rows.
 fn table(file: &str) -> Result<Option<tables::Table>> {
     let mut all = tables_of(file)?;
     let Some(table) = all.pop() else {
@@ -129,9 +129,6 @@ fn table(file: &str) -> Result<Option<tables::Table>> {
     }
     if let Some((_, why)) = table.skipped.first() {
         return broken(why);
-    }
-    if table.columns.is_empty() {
-        return broken("it has no header");
     }
     let mut numbers = BTreeSet::new();
     for row in &table.rows {
@@ -220,7 +217,7 @@ fn header(columns: &[&str], end_of_line: &str) -> String {
     format!("|{names}{end_of_line}|{rule}{end_of_line}")
 }
 
-fn end_of_line(file: &str) -> &'static str {
+pub(crate) fn end_of_line(file: &str) -> &'static str {
     if file.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
@@ -276,6 +273,15 @@ pub fn with_fact(file: &str, new: &Fact) -> Result<(String, u64)> {
         );
         return Ok((format!("{before}{gap}{made}{below}{after}"), 1));
     };
+    if table.columns.is_empty() {
+        // It goes on as an empty one with a header.
+        let (above, below) = file.split_at(table.header.start);
+        let gap = if above.ends_with('\n') { "" } else { nl };
+        return with_fact(
+            &format!("{above}{gap}{}{below}", header(&FACTS.columns[..USUAL], nl)),
+            new,
+        );
+    }
     let last = table.rows.iter().map(number).max().unwrap_or(0);
     let Some(number) = last.checked_add(1) else {
         return broken("no number is left for another row");
@@ -664,6 +670,36 @@ mod tests {
         assert_eq!(changed(&page, &gone).0, [FORGOTTEN]);
         assert_eq!(struck(&gone, 1, "2027-01-01", "again").unwrap(), gone);
         assert_eq!(code(struck(&gone, 2, "", "")), "not_found");
+    }
+
+    #[test]
+    fn a_table_with_only_its_markers_gets_a_header() {
+        for (page, after) in [
+            (format!("{}\n{}\n", FACTS.begin(), FACTS.end()), "\nx"),
+            (format!("{}{}", FACTS.begin(), FACTS.end()), "x"),
+            (
+                format!("a\r\n{}\r\n\r\n{}\r\n", FACTS.begin(), FACTS.end()),
+                "\r\n",
+            ),
+        ] {
+            let page = format!("{page}{after}");
+            assert_eq!(facts(&page).unwrap(), []);
+            let (new, n) = with_fact(&page, &fact("a")).unwrap();
+            let (new, m) = with_fact(
+                &new,
+                &Fact {
+                    entity: "people/b".into(),
+                    ..fact("b")
+                },
+            )
+            .unwrap();
+            assert_eq!((n, m, facts(&new).unwrap().len()), (1, 2, 2), "{new}");
+            assert_eq!(
+                changed(&page, &new).0.len(),
+                if page.contains("begin --><") { 6 } else { 4 },
+                "{new}"
+            );
+        }
     }
 
     #[test]
