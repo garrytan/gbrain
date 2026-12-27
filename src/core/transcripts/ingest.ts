@@ -468,7 +468,7 @@ export async function runTranscriptsIngest(
  * of windows whose text is unchanged, and the owner label is not in that text. Dropping the reuse records makes the next
  * extraction take the facts off the owner. A page a coordinator writes is extracted whole and keeps no such records.
  */
-async function releaseOwnerFacts(engine: BrainEngine, sourceId: string, parts: ReadonlyArray<{ slug: string; frontmatter: Record<string, unknown> }>): Promise<void> {
+export async function releaseOwnerFacts(engine: BrainEngine, sourceId: string, parts: ReadonlyArray<{ slug: string; frontmatter: Record<string, unknown> }>): Promise<void> {
   const unmarked = parts.filter(p => !p.frontmatter[SPEAKER_OWNER_KEY]).map(p => p.slug);
   if (!unmarked.length) return;
   const rows = await engine.executeRaw<{ id: number }>(
@@ -477,8 +477,12 @@ async function releaseOwnerFacts(engine: BrainEngine, sourceId: string, parts: R
 }
 
 /** The purge record the first of these pages would meet, when the owner purged its exact content from this source. */
-async function purgedPart(engine: BrainEngine, sourceId: string, parts: readonly RenderedPart[]): Promise<{ slug: string } | undefined> {
-  const hashes = parts.map(p => contentHash(parseMarkdown(p.content, p.slug)));
+async function purgedPart(engine: BrainEngine, sourceId: string, parts: readonly RenderedPart[], sourceKind: string): Promise<{ slug: string } | undefined> {
+  // A managed brain writes the first import's provenance into the page's header, and its purge record is the hash of that page.
+  const hashes = parts.flatMap(p => {
+    const page = parseMarkdown(p.content, p.slug);
+    return [contentHash(page), contentHash({ ...page, frontmatter: { ...page.frontmatter, source_kind: sourceKind, ingested_via: IMPORTER_INGESTED_VIA } })];
+  });
   return (await engine.executeRaw<{ slug: string }>('SELECT slug FROM page_purges WHERE source_id = $1 AND content_hash = ANY($2::text[]) LIMIT 1', [sourceId, hashes]))[0];
 }
 
@@ -489,7 +493,7 @@ async function purgedPart(engine: BrainEngine, sourceId: string, parts: readonly
 async function refusePurgedSession(engine: BrainEngine, sourceId: string, redacted: RedactedSession, renderOpts: Parameters<typeof renderSessionParts>[1]): Promise<void> {
   const session = withSavedSpeakers(redacted.session);
   if (!session) return;
-  const purged = await purgedPart(engine, sourceId, renderSessionParts({ ...redacted, session }, renderOpts).parts);
+  const purged = await purgedPart(engine, sourceId, renderSessionParts({ ...redacted, session }, renderOpts).parts, `transcript:${renderOpts?.provider ?? session.meta.harness}`);
   if (purged) throw opError('purged_content', `purged_content: ${purged.slug} was purged from this source and cannot be saved again.`,
     `Leave it out, or run gbrain pages unpurge ${purged.slug} to allow it again.`);
 }
