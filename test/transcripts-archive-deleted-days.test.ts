@@ -16,7 +16,7 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { allowDeletedDay } from '../src/core/transcripts/archive-deleted.ts';
-import { readArchiveLedger, writeArchiveLedger } from '../src/core/transcripts/archive-pending.ts';
+import { promotePendingLedger, readArchiveLedger, writeArchiveLedger } from '../src/core/transcripts/archive-pending.ts';
 import { runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { ARCHIVE_TIMEZONE_KEY, archiveStatus, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -214,6 +214,26 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await archive('2026-11-10T10', morning);
     expect((await row()).replaced).toBeUndefined();
     await remove(slug, false);
+    expect(status(await archive('2026-11-10T13', [...morning, noon]))).toBe('deleted');
+  }, 120_000);
+
+  test('a day renamed only in part stays deleted when the user deletes the page with the new name', async () => {
+    const slug = await save();
+    const old = await row();
+    const next = slug.replace(/[^/]+$/, 'group-00000000-00000000');
+    const { frontmatter } = (await pages())[0]!;
+    await op('put_page', { slug: next, content: `---\n${Object.entries(frontmatter).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n')}\n---\n\nThe same day.\n` });
+    await writeArchiveLedger(engine, { ...old, pending: { requests: [], hash: 'h', complete: false, slug: next, parts: 1, messages: 2, ids: old.ids, partial_commit: true, stale_slugs: [slug] } });
+    await remove(next, false);
+    expect(status(await archive('2026-11-10T13', [...morning, noon]))).toBe('deleted');
+  }, 120_000);
+
+  test('a purge counts for a page the archive was to remove, and a finished write takes its notes along', async () => {
+    const slug = await save();
+    const saved = await row();
+    expect(promotePendingLedger({ ...saved, replaced: [slug], pending: { requests: [], hash: 'h', complete: true, slug } }).replaced).toBeUndefined();
+    await writeArchiveLedger(engine, { ...saved, replaced: [slug] });
+    await remove(slug, true);
     expect(status(await archive('2026-11-10T13', [...morning, noon]))).toBe('deleted');
   }, 120_000);
 

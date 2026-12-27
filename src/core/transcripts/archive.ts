@@ -673,6 +673,8 @@ interface DayWrite {
   persistedLedger?: ArchiveLedgerEntry;
   hold: 'backfill' | 'open' | 'release' | null;
   staleSlugs: string[];
+  /** The day's row from before this write noted the pages it removes, put back when nothing of the write went through. */
+  unwritten?: ArchiveLedgerEntry;
   /** Request ids of the coordinator writes accepted and not yet published. */
   pending?: string[];
   /** True when at least one part already committed inline or in a prior partial commit. */
@@ -1277,6 +1279,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     if (row?.hash && w.staleSlugs.length) {
       const replaced = [...new Set([...(row.replaced ?? []), ...w.staleSlugs])];
       await writeLedger(engine, { ...row, replaced });
+      w.unwritten = row;
       if (w.priorLedger) w.priorLedger = { ...w.priorLedger, replaced };
     }
     return true;
@@ -1379,6 +1382,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         w.persistedLedger = buildAcceptedLedgerEntry(w.ledger, w.pending, w.priorLedger, w.partialCommit, w.incomplete, w.staleSlugs);
         await writeLedger(engine, w.persistedLedger);
       }
+      if (w.outcome.status === 'error' && !w.hasProgress && w.unwritten) await writeLedger(engine, w.unwritten);
       if (w.outcome.status !== 'written') return;
       if (w.raw) await engine.putRawData(w.parts[0]!.slug, 'transcript:' + w.harness, w.raw, { sourceId });
       if (w.voiceLinks?.length) {

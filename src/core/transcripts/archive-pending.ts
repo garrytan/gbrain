@@ -128,7 +128,7 @@ export function pendingSnapshot(entry: ArchiveLedgerEntry): ArchivePendingSnapsh
 
 export function promotePendingLedger(entry: ArchiveLedgerEntry): ArchiveLedgerEntry {
   const snap = pendingSnapshot(entry)!;
-  const { pending: _pending, held: _held, reread: _reread, times: _times, ...rest } = entry;
+  const { pending: _pending, held: _held, reread: _reread, times: _times, replaced: _replaced, ...rest } = entry;
   return {
     ...rest,
     hash: snap.hash,
