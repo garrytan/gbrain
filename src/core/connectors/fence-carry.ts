@@ -39,7 +39,7 @@ const holdsBackRows = async (engine: BrainEngine, sourceId: string, page: Page):
  * hold facts. True when either page is gone, which the move itself answers.
  */
 export async function canHandOver(engine: BrainEngine, sourceId: string, from: string, to: string): Promise<boolean> {
-  const old = await storedConnectorPage(engine, sourceId, from, 'Google connector hand-over'), now = await engine.getPage(to, { sourceId });
+  const old = await storedConnectorPage(engine, sourceId, from, 'Google connector hand-over'), now = await storedConnectorPage(engine, sourceId, to, 'Google connector hand-over');
   if (!old || !now) return true;
   if (await holdsBackRows(engine, sourceId, old)) return false;
   // Compared as text: on a brain that does not manage its writes, the rows of the new text are read into tables later.
