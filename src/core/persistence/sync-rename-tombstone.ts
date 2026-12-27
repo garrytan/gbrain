@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { createPageVersion } from '../page-state/versions.ts';
+import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { purgedSlug, recordRenameAlias } from '../page-state/rename-alias.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -222,6 +223,7 @@ export async function vacateTombstoneForRename(
       await repointLegacyPhantomDerivationInputs(tx, input.tombstoneId);
       keepPhantomMarker = await lockedPhantomTombstoneHasResidue(tx, input.tombstoneId, input.sourceId);
     }
+    await keepFactReadersWithoutPages(tx, { ids: [input.tombstoneId], retiredKey: `${input.sourceId}:${aside}` }); // a fact may name the slug only in its own columns, where the next page to hold it would answer
     const moved = await tx.executeRaw<{ id: number; prev_rules: string[] | null; next_rules: string[] | null }>(
       // origin-guard-ok: rekeys a soft-deleted tombstone only (deleted_at IS NOT NULL) and clears its origin
       `WITH prev AS (SELECT id, COALESCE(folder_rule_ids, ARRAY[]::text[]) AS prev_rules FROM pages WHERE id = $2 AND source_id = $3 AND deleted_at IS NOT NULL FOR UPDATE)

@@ -16763,7 +16763,7 @@ var init_executor = __esm(() => {
 var PAGE_READER_TABLES, GUARD_TABLES, readsCompleteSql = (tables) => `NOT EXISTS (
   SELECT 1 FROM pg_catalog.unnest(ARRAY[${tables.map((t) => `'public.${t}'`).join(",")}]::text[]) AS guard(rel)
    WHERE pg_catalog.to_regclass(guard.rel) IS NULL
-      OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL, nameKeySql = (slug) => `(CASE WHEN split_part(${slug}, '/', 1) IN (${NAME_KEY_PAGE_DIRS.map((dir) => `'${dir}'`).join(", ")}) AND split_part(${slug}, '/', 3) = '' THEN split_part(${slug}, '/', 2) END)`, FACTS_DERIVED_FROM_GONE_SQL = `SELECT d.derived_id AS id, g.id AS page FROM gone g CROSS JOIN LATERAL (VALUES (g.id::text), (g.source_id || ':' || g.slug)) k(key)
+      OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL, nameKeySql = (slug) => `(CASE WHEN split_part(${slug}, '/', 1) IN (${NAME_KEY_PAGE_DIRS.map((dir) => `'${dir}'`).join(", ")}) AND split_part(${slug}, '/', 3) = '' THEN split_part(${slug}, '/', 2) END)`, renamedKeyReadsAsSql = (name, slug) => `(CASE WHEN ${isRenamedKeySql(name)} THEN ${slug} = ANY(${nameKeyPagesSql(name)}) ELSE false END)`, FACTS_DERIVED_FROM_GONE_SQL = `SELECT d.derived_id AS id, g.id AS page FROM gone g CROSS JOIN LATERAL (VALUES (g.id::text), (g.source_id || ':' || g.slug)) k(key)
       JOIN derivation_inputs d ON d.input_table = 'pages' AND d.input_id = k.key AND d.derived_table = 'facts'`, FACTS_JUDGED_BY_GONE_SQL;
 var init_gone_page_readers = __esm(() => {
   init_owner_only();
@@ -16793,6 +16793,7 @@ var init_gone_page_readers = __esm(() => {
   FACTS_JUDGED_BY_GONE_SQL = `${FACTS_DERIVED_FROM_GONE_SQL}
     UNION SELECT h.id::text, g.id FROM gone g JOIN facts h ON h.source_id = g.source_id AND h.source_markdown_slug = g.slug
     UNION SELECT e.id::text, g.id FROM gone g CROSS JOIN LATERAL (VALUES (g.slug), (${nameKeySql("g.slug")})) n(name) JOIN facts e ON e.source_id = g.source_id AND e.entity_slug = n.name
+    UNION SELECT e.id::text, g.id FROM gone g JOIN facts e ON e.source_id = g.source_id AND ${renamedKeyReadsAsSql("e.entity_slug", "g.slug")}
     UNION SELECT x.id::text, k.id FROM (SELECT g.source_id, g.slug, g.id FROM gone g
         UNION SELECT a.source_id, a.alias_slug, g.id FROM gone g JOIN slug_aliases a ON a.source_id = g.source_id AND a.canonical_slug = g.slug
         UNION SELECT r.source_id, r.old_slug, g.id FROM gone g JOIN slug_rename_history r ON r.source_id = g.source_id AND r.new_slug = g.slug) k

@@ -36,6 +36,7 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { vacateTombstoneForRename } from '../src/core/persistence/sync-rename-tombstone.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { deleteSourceRow } from '../src/core/source-delete.ts';
@@ -660,6 +661,93 @@ describe('facts and the pages they were derived from', () => {
         .toEqual({ kind: engine.kind, path, owner: [path !== 'rename', path !== 'rename'], facts: [{ visibility: 'world', reason: null }, { visibility: 'private', reason: null }] });
     }
   }, 240_000);
+
+  test('same readers when a synced rename takes the slug of a deleted page', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine), home = await newSource(engine);
+      const pageId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+      await putPage(engine, source, HOLDER);
+      await putPage(engine, home, HOLDER);
+      await putPage(engine, source, 'notes/next');
+      const facts = [[source, await factFrom(engine, source, { provenance: ORIGIN }, 'world')], [source, await factFrom(engine, source, `${source}:${ORIGIN}`, 'private')],
+        [home, await factFrom(engine, home, `${source}:${ORIGIN}`, 'world')]] as const;
+      const about = `Orchardline ${randomUUID()}`;
+      await engine.executeRaw("INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, 'mcp:remember', 'world')", [source, HOLDER, ORIGIN, about]); // gbrain-allow-direct-insert: fact fixture about a page
+      const recall = await grantedToken(engine, [source, home]);
+      const seen = async (read: (source: string, entity: string) => Promise<string>) => ({ kind: engine.kind, about: (await read(source, ORIGIN)).includes(about),
+        derived: await Promise.all(facts.map(async ([at, fact]) => (await read(at, HOLDER)).includes(fact.text))) });
+      const hidden = { kind: engine.kind, about: false, derived: [false, false, false] };
+      expect(await seen(recall)).toEqual(hidden);
+      await engine.softDeletePage(ORIGIN, { sourceId: source });
+      expect(await seen(recall)).toEqual(hidden);
+      const refused = () => new Error('refused');
+      await maintenanceTransaction(engine, async tx => {
+        await vacateTombstoneForRename(tx, { sourceId: source, slug: ORIGIN, tombstoneId: pageId, onMissing: refused, onAccessRestricted: refused });
+        expect(await tx.updateSlug('notes/next', ORIGIN, { sourceId: source })).toBe(1);
+      });
+      expect(await seen(recall)).toEqual(hidden);
+      await engine.executeRaw(RETIRED, [[pageId]]);
+      await purgeDeletedPagesCoordinated(engine, 72);
+      expect(await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [pageId])).toEqual([]);
+      expect(await seen(recall)).toEqual(hidden);
+      expect(await seen((at, entity) => ownerRecall(engine, at, entity))).toEqual({ kind: engine.kind, about: true, derived: [true, true, true] });
+    }
+  }, 240_000);
+
+  test('same readers for a fact about a file name or a name with signs', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine);
+      await putPage(engine, source, HOLDER);
+      const recall = await grantedToken(engine, [source]);
+      for (const [page, name] of [['products/c', 'c--plus--plus'], ['design-doc', 'design-doc.md'], ['products/plain', 'plain']] as const) for (const open of [false, true]) {
+        const text = `Orchardline ${randomUUID()}`;
+        await putPage(engine, source, page, open ? {} : { visibility: 'private' });
+        await engine.executeRaw("INSERT INTO facts (source_id, source_markdown_slug, entity_slug, fact, source, visibility) VALUES ($1, $2, $3, $4, 'mcp:remember', 'world')", [source, HOLDER, name, text]); // gbrain-allow-direct-insert: fact fixture about a name
+        const before = (await recall(source, name)).includes(text);
+        await engine.deletePages([page], { sourceId: source });
+        expect({ kind: engine.kind, name, open, before, after: (await recall(source, name)).includes(text), owner: (await ownerRecall(engine, source, name)).includes(text) })
+          .toEqual({ kind: engine.kind, name, open, before: open, after: open, owner: true });
+      }
+    }
+  }, 240_000);
+
+  test('a fact whose claim was forgotten as private stays active for the owner when its page goes', async () => {
+    for (const engine of engines) for (const [path, remove] of Object.entries(PATHS)) {
+      const origin = await newSource(engine), home = path === 'removeSource' ? await newSource(engine) : origin;
+      const originId = await putPage(engine, origin, ORIGIN, { visibility: 'private' });
+      await putPage(engine, home, HOLDER);
+      const input = path === 'removeSource' ? originId : { provenance: ORIGIN };
+      const forgotten = await factFrom(engine, home, input, 'world'), kept = await factFrom(engine, home, input, 'world');
+      await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', '*', gbrain_fact_fingerprint($2))", [home, forgotten.text]);
+      const owner = async () => { const text = await ownerRecall(engine, home, HOLDER); return [forgotten, kept].map(f => text.includes(f.text)); };
+      expect(await owner()).toEqual([true, true]);
+      await remove(engine, origin, originId);
+      expect({ kind: engine.kind, path, owner: await owner(), facts: await engine.executeRaw('SELECT visibility, expired_at IS NULL AS active FROM facts WHERE id = ANY($1::bigint[]) ORDER BY id', [[forgotten.id, kept.id]]) })
+        .toEqual({ kind: engine.kind, path, owner: [true, true], facts: [{ visibility: 'world', active: true }, { visibility: 'private', active: true }] });
+    }
+  }, 240_000);
+
+  test('a delete and a withdrawal in the same source take their locks in the same order', async () => {
+    for (const engine of engines.filter(e => e.kind === 'postgres')) {
+      const source = await newSource(engine);
+      await putPage(engine, source, ORIGIN, { visibility: 'private' });
+      await putPage(engine, source, HOLDER);
+      const fact = await factFrom(engine, source, { provenance: ORIGIN }, 'world');
+      let removal: Promise<unknown> = Promise.resolve();
+      await engine.transaction(async tx => {
+        await tx.executeRaw('SELECT id FROM sources WHERE id = $1 FOR UPDATE', [source]);
+        removal = engine.deletePages([ORIGIN], { sourceId: source });
+        removal.catch(() => undefined);
+        for (let waited = false; !waited;) {
+          await Bun.sleep(50);
+          waited = (await engine.executeRaw("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).length > 0;
+        }
+        expect(await tx.executeRaw('SELECT id::int AS id FROM facts WHERE id = $1 FOR UPDATE NOWAIT', [fact.id])).toEqual([{ id: fact.id }]);
+      });
+      expect(await removal).toEqual([ORIGIN]);
+      expect(await engine.executeRaw('SELECT visibility FROM facts WHERE id = $1', [fact.id])).toEqual([{ visibility: 'private' }]);
+    }
+  }, 60_000);
 
   test('an older schema with purged claims lets the page go too', async () => {
     for (const engine of engines) {

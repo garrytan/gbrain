@@ -247,7 +247,7 @@ export async function deletePages(exec: SqlExecutor, slugs: string[], opts: { so
       );
     }
     return exec.transaction(async (tx) => {
-      const { rows: candidates } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId} FOR UPDATE`);
+      const { rows: candidates } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId} ORDER BY id FOR UPDATE`);
       const ids = candidates.map(r => Number(r.id));
       const secrets = await pageSecretOccurrences(tx, candidates.map(r => r.id));
       await keepFactReadersWithoutPages(tx, { ids });
@@ -425,7 +425,7 @@ async function purgeDuePages(exec: SqlExecutor, hours: number, excluded: SqlFrag
           AND ${trustedSql(derivedRetirementPurgeHold('pages'))}
           -- GST-2689: an origin whose derived pages could not be labelled private stays parked (derivedOriginPurgeHold).
           AND ${trustedSql(derivedOriginPurgeHold('pages'))}${excluded}`;
-      const { rows: leaving } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages${due} FOR UPDATE`);
+      const { rows: leaving } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages${due} ORDER BY id FOR UPDATE`);
       const ids = leaving.map(r => Number(r.id));
       await keepFactReadersWithoutPages(tx, { ids });
       const { rows } = await tx.run<{ id: number; slug: string; source_id: string; deleted_at: string }>(sqlFragment`

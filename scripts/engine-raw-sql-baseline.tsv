@@ -514,7 +514,7 @@ src/core/facts/fence-write.ts	execute_raw	1
 src/core/facts/file-body-guard.ts	execute_raw	2	#13395: firstTextWrite reads the write journal for the page beside the states replaceableFile compares; both move behind typed methods together
 src/core/facts/forget.ts	execute_raw	3	#11568: under the page lock, before a supersession or retirement strikes its row, forget re-reads the row FOR UPDATE so an expiry a racing reconcile undid is reasserted, or reported as already_expired or not_found (one SELECT; converts with the facts forget path)
 src/core/facts/fts-index.ts	execute_raw	3
-src/core/facts/gone-page-readers.ts	execute_raw	10	settles the readers of a page's facts right before the page goes, inside the delete's own transaction, next to the delete SQL it guards
+src/core/facts/gone-page-readers.ts	execute_raw	11	settles the readers of a page's facts right before the page goes, inside the delete's own transaction, next to the delete SQL it guards
 src/core/facts/held-fact-move.ts	execute_raw	9
 src/core/facts/meta-hook.ts	execute_raw	1
 src/core/facts/ontology-rekey.ts	execute_raw	4

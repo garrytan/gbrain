@@ -8,11 +8,11 @@ import { OWNER_ONLY_PRESENT_OR_HELD_SQL } from '../access/owner-only.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 import { withdrawnFactHiddenSql } from '../eligibility/sql.ts';
-import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
+import { isRenamedKeySql, NAME_KEY_PAGE_DIRS, nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { opError } from '../ops/contract.ts';
 import { derivationPrivateSql, derivedPageSql, originAllowedSql, privacyPartSql } from '../search/private-visibility.ts';
 import { factProvenanceSlugSql } from './provenance-slug-sql.ts';
-import { unbackedEntitySql } from './withdrawal-schema.ts';
+import { unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
 
 /** The purge-style slug a merged or vacated tombstone keeps; `~` is outside the slug grammar, so no file or write can claim it. */
 export function purgedSlug(slug: string, pageId: number): string {
@@ -47,6 +47,8 @@ export const openToEveryReaderSql = (p: string) => `(NOT ${derivationPrivateSql(
 
 /** The bare name a fact may use for the page `slug` (`alice` for `people/alice`), which reads as that page. */
 const nameKeySql = (slug: string) => `(CASE WHEN split_part(${slug}, '/', 1) IN (${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}'`).join(', ')}) AND split_part(${slug}, '/', 3) = '' THEN split_part(${slug}, '/', 2) END)`;
+/** Bare name `name`, written the way a file name or a name with signs is, reads as the page `slug` too (`c--plus--plus` for `products/c`). */
+const renamedKeyReadsAsSql = (name: string, slug: string) => `(CASE WHEN ${isRenamedKeySql(name)} THEN ${slug} = ANY(${nameKeyPagesSql(name)}) ELSE false END)`;
 /** The facts derived from the pages of CTE `gone` (`id`, `source_id`, `slug`), by id or slug: the fact's id as text, and the page's. */
 const FACTS_DERIVED_FROM_GONE_SQL = `SELECT d.derived_id AS id, g.id AS page FROM gone g CROSS JOIN LATERAL (VALUES (g.id::text), (g.source_id || ':' || g.slug)) k(key)
       JOIN derivation_inputs d ON d.input_table = 'pages' AND d.input_id = k.key AND d.derived_table = 'facts'`;
@@ -54,6 +56,7 @@ const FACTS_DERIVED_FROM_GONE_SQL = `SELECT d.derived_id AS id, g.id AS page FRO
 const FACTS_JUDGED_BY_GONE_SQL = `${FACTS_DERIVED_FROM_GONE_SQL}
     UNION SELECT h.id::text, g.id FROM gone g JOIN facts h ON h.source_id = g.source_id AND h.source_markdown_slug = g.slug
     UNION SELECT e.id::text, g.id FROM gone g CROSS JOIN LATERAL (VALUES (g.slug), (${nameKeySql('g.slug')})) n(name) JOIN facts e ON e.source_id = g.source_id AND e.entity_slug = n.name
+    UNION SELECT e.id::text, g.id FROM gone g JOIN facts e ON e.source_id = g.source_id AND ${renamedKeyReadsAsSql('e.entity_slug', 'g.slug')}
     UNION SELECT x.id::text, k.id FROM (SELECT g.source_id, g.slug, g.id FROM gone g
         UNION SELECT a.source_id, a.alias_slug, g.id FROM gone g JOIN slug_aliases a ON a.source_id = g.source_id AND a.canonical_slug = g.slug
         UNION SELECT r.source_id, r.old_slug, g.id FROM gone g JOIN slug_rename_history r ON r.source_id = g.source_id AND r.new_slug = g.slug) k
@@ -74,30 +77,34 @@ async function withSourcesWritable(tx: Pick<BrainEngine, 'executeRaw'>, sourceId
 }
 
 /**
- * The facts of CTE `rows` whose claim was purged as `private`: the purge refuses that claim as `private` again, in any row
- * (facts/purge-schema.ts), so these cannot take the label.
+ * The facts of CTE `rows` whose claim was purged or withdrawn as `private`. The purge refuses that claim as `private` again,
+ * in any row (facts/purge-schema.ts), and a withdrawal ends an active row that takes the label (withdrawal-schema.ts), so
+ * these keep the one they have.
  */
-const PURGED_AS_PRIVATE_SQL = (rows: string) => `SELECT f.id FROM ${rows} f JOIN fact_purges p ON p.source_id = f.source_id AND p.fact_hash = gbrain_fact_fingerprint(f.fact) AND p.visibility = 'private'
-      WHERE p.subject = '*' OR p.subject = f.entity_slug OR ${unbackedEntitySql('f')}`;
+const SETTLED_AS_PRIVATE_SQL = (rows: string) => `SELECT f.id FROM ${rows} f JOIN fact_purges p ON p.source_id = f.source_id AND p.fact_hash = gbrain_fact_fingerprint(f.fact) AND p.visibility = 'private'
+      WHERE p.subject = '*' OR p.subject = f.entity_slug OR ${unbackedEntitySql('f')}
+    UNION SELECT f.id FROM ${rows} f JOIN fact_withdrawals w ON w.source_id = f.source_id AND w.visibility = 'private' AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact))
+      WHERE f.expired_at IS NULL AND ${withdrawalCoversRowSql('w', 'f')}`;
 
 /**
  * Makes the `world` facts among `judged` (a CTE of fact ids, as text) `private`, so they keep the readers a page about to
  * go or to give up its slug left them, and the owner keeps reading them. One whose claim was
- * purged as `private` stays as it is: a delete never hides a fact from the owner. A claim withdrawn as `world`
+ * purged or withdrawn as `private` stays as it is: a delete never hides a fact from the owner. A claim withdrawn as `world`
  * keeps that label, which its withdrawal matches by.
  *
  * The facts are locked first, whatever their label: a write that is making one `world` commits before they are read, or
- * waits and then finds the page gone. `record` is a CTE that writes, with its last parameter in `recordParams`.
+ * waits and then finds the page gone. Their sources come before them, as in a withdrawal or purge, which lock in that order. `record` is a CTE that writes, with its last parameter in `recordParams`.
  */
 async function narrowJudgedFacts(tx: Pick<BrainEngine, 'executeRaw'>, judged: string, params: unknown[], opts: { only?: string; record?: string; recordParams?: unknown[] } = {}): Promise<void> {
   const { only = '', record, recordParams = [] } = opts;
+  await tx.executeRaw(`WITH ${judged} SELECT s.id FROM sources s WHERE s.id IN (SELECT f.source_id FROM facts f WHERE f.id IN (SELECT ${factIdSql('j.id')} FROM judged j) AND f.visibility = 'world' ${only}) ORDER BY s.id FOR SHARE OF s`, params);
   const [locked] = await tx.executeRaw<{ sources: string[] | null }>(`WITH ${judged} SELECT array_agg(DISTINCT l.source_id) AS sources FROM (SELECT f.source_id FROM facts f WHERE f.id IN (SELECT ${factIdSql('j.id')} FROM judged j) ${only} ORDER BY f.id FOR UPDATE OF f) l`, params);
   if (!locked?.sources) return;
   await withSourcesWritable(tx, locked.sources, () => tx.executeRaw(`WITH ${judged},${record ? ` recorded AS (${record}),` : ''}
-    shared AS MATERIALIZED (SELECT f.id, f.source_id, f.source_markdown_slug, f.row_num, f.fact, f.entity_slug FROM facts f
+    shared AS MATERIALIZED (SELECT f.id, f.source_id, f.source_markdown_slug, f.row_num, f.fact, f.entity_slug, f.expired_at FROM facts f
       WHERE f.id IN (SELECT ${factIdSql('j.id')} FROM judged j) AND f.visibility = 'world' ${only} AND ${withdrawnFactHiddenSql('f')}),
-    purged AS MATERIALIZED (${PURGED_AS_PRIVATE_SQL('shared')}),
-    narrowed AS (UPDATE facts f SET visibility = 'private' FROM shared s WHERE f.id = s.id AND s.id NOT IN (SELECT id FROM purged))
+    settled AS MATERIALIZED (${SETTLED_AS_PRIVATE_SQL('shared')}),
+    narrowed AS (UPDATE facts f SET visibility = 'private' FROM shared s WHERE f.id = s.id AND s.id NOT IN (SELECT id FROM settled))
     SELECT 1`, [...params, ...recordParams]));
 }
 
@@ -121,7 +128,7 @@ async function narrowFactsOfPagesOnOlderSchema(tx: Pick<BrainEngine, 'executeRaw
   if (missing.has('public.facts')) return;
   const edges = !missing.has('public.derivation_inputs'), params = [ids ? [...ids] : null, leaving ?? null], only = 'AND f.source_id IS DISTINCT FROM $2::text';
   const judged = `gone AS MATERIALIZED (SELECT p.id, p.source_id, p.slug FROM pages p WHERE CASE WHEN $1::bigint[] IS NULL THEN p.source_id = $2::text ELSE p.id = ANY($1::bigint[]) END),
-    judged AS MATERIALIZED (SELECT x.id::text AS id, g.id AS page FROM gone g JOIN facts x ON x.source_id = g.source_id AND (x.source_markdown_slug = g.slug OR x.entity_slug IN (g.slug, ${nameKeySql('g.slug')}) OR ${factProvenanceSlugSql('x')} = g.slug)
+    judged AS MATERIALIZED (SELECT x.id::text AS id, g.id AS page FROM gone g JOIN facts x ON x.source_id = g.source_id AND (x.source_markdown_slug = g.slug OR x.entity_slug IN (g.slug, ${nameKeySql('g.slug')}) OR ${renamedKeyReadsAsSql('x.entity_slug', 'g.slug')} OR ${factProvenanceSlugSql('x')} = g.slug)
       ${edges ? `UNION ${FACTS_DERIVED_FROM_GONE_SQL}` : ''})`;
   if (!NARROWING_TABLES.some(t => missing.has(`public.${t}`))) {
     return narrowJudgedFacts(tx, judged, params, { only, record: edges ? `${recordJudgedSql()} WHERE f.source_id IS DISTINCT FROM $2::text ON CONFLICT DO NOTHING` : undefined });
@@ -156,7 +163,7 @@ export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'execute
   }
   const scope = ids ? 'p.id = ANY($1::bigint[])' : `$1::bigint[] IS NULL AND p.source_id = $2::text AND EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.input_table = 'pages' AND d.derived_table = 'facts'
     AND d.input_id IN (p.id::text, p.source_id || ':' || p.slug) AND NOT EXISTS (SELECT 1 FROM facts o WHERE o.id = ${factIdSql('d.derived_id')} AND o.source_id = $2::text))`;
-  await tx.executeRaw(`SELECT count(*) FROM (SELECT 1 FROM pages p WHERE ${scope} AND ($2::text IS NULL OR true) FOR UPDATE) locked`, params);
+  await tx.executeRaw(`SELECT count(*) FROM (SELECT 1 FROM pages p WHERE ${scope} AND ($2::text IS NULL OR true) ORDER BY p.id FOR UPDATE) locked`, params);
   // The plain lineage test reads closed what a login or a missing trigger leaves uncertain; a delete's own marks use the strict one.
   const ownerOnly = !login?.held ? '' : login.has_lineage ? " OR gbrain_owner_only_lineage('pages', p.id::bigint) OR gbrain_owner_only_lineage_strict('pages', p.id::bigint)" : ' OR true';
   await narrowJudgedFacts(tx, `gone AS MATERIALIZED (SELECT p.id, p.source_id, p.slug FROM pages p WHERE ${scope} AND (NOT ${openToEveryReaderSql('p')}${ownerOnly})),
