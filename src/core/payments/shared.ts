@@ -67,11 +67,16 @@ export interface CurrencyForm { code: string; signs: string[]; shared: string[];
 const NUMBER = /\d[\d.,'\u2019]*/g;
 const SEPARATORS = ".,'\u2019";
 
-/** What a written number can mean in the currency's smallest unit. Usually one amount, none when it isn't one. */
-function readings(written: string, decimals: number): number[] {
+/** Without the punctuation after it. A pattern would take minutes on a page full of separators. */
+function bareOf(written: string): string {
   let end = written.length;
   while (SEPARATORS.includes(written[end - 1]!)) end--;
-  const text = written.slice(0, end), last = Math.max(text.lastIndexOf('.'), text.lastIndexOf(',')), tail = last < 0 ? 0 : text.length - last - 1, once = last >= 0 && text.indexOf(text[last]!) === last;
+  return written.slice(0, end);
+}
+
+/** What a written number can mean in the currency's smallest unit. Usually one amount, none when it isn't one. */
+function readings(written: string, decimals: number): number[] {
+  const text = bareOf(written), last = Math.max(text.lastIndexOf('.'), text.lastIndexOf(',')), tail = last < 0 ? 0 : text.length - last - 1, once = last >= 0 && text.indexOf(text[last]!) === last;
   const whole = (part: string): string | null => {
     const groups = part.split(/[.,'\u2019]/), first = groups[0]!;
     // In India the groups before the last one have two digits, as in 1,23,456.
@@ -109,8 +114,8 @@ export interface Amount {
 
 /** Every amount in a text, and every other number with decimals or groups. */
 export function amountsIn(shown: string, form: CurrencyForm): Amount[] {
-  // Arabic, Persian and wide digits and signs, each for the one that is read below.
-  const text = shown.replace(/[\u0660-\u0669\u06f0-\u06f9\uff10-\uff19]/g, digit => String(digit.charCodeAt(0) & 15)).replace(/[\u066b\u066c\uff0e\uff0c\uffe5\uffe6]/g, sign => ({ '\u066b': '.', '\u066c': ',', '\uff0e': '.', '\uff0c': ',', '\uffe5': '\u00a5' }[sign] ?? '\u20a9'));
+  // Arabic, Persian and wide digits and signs, each for the one that is read below. Between other digits, a wide comma only ends a clause.
+  const text = shown.replace(/(?<=[\uff10-\uff19])[\uff0e\uff0c](?=[\uff10-\uff19])/g, sign => sign === '\uff0e' ? '.' : ',').replace(/[\u0660-\u0669\u06f0-\u06f9\uff10-\uff19]/g, digit => String(digit.charCodeAt(0) & 15)).replace(/[\u066b\u066c\uffe5\uffe6]/g, sign => ({ '\u066b': '.', '\u066c': ',', '\uffe5': '\u00a5' }[sign] ?? '\u20a9'));
   type Mark = 'own' | 'own_sign' | 'unclear' | 'other';
   const marks = new Map<string, Mark>(form.others.map(sign => [sign, sign === '$' || sign === '\u00a5' ? 'unclear' : 'other']));
   for (const sign of [...form.signs, form.code]) marks.set(sign, sign === '$' ? 'own_sign' : 'own');
@@ -144,7 +149,7 @@ export function amountsIn(shown: string, form: CurrencyForm): Amount[] {
   const found: Amount[] = [];
   const numbers = numbersIn(text), whole = /^(\d+|\d{1,3}([.,'\u2019]\d{3})+)$/;
   for (let index = 0; index < numbers.length; index++) {
-    const { written, start, end: stop } = numbers[index]!, next = numbers[index + 1], rest = next?.written.replace(/[.,'\u2019]+$/, ''), between = next ? text.slice(stop, next.start) : '', inner = isSign(between.trim()) && !between.includes('\n') ? marks.get(between.trim()) : undefined;
+    const { written, start, end: stop } = numbers[index]!, next = numbers[index + 1], rest = next && bareOf(next.written), between = next ? text.slice(stop, next.start) : '', inner = isSign(between.trim()) && !between.includes('\n') ? marks.get(between.trim()) : undefined;
     // In France, 149€99 is 149.99. In 15€10€ the second amount has its own sign.
     const cents = inner && !endingAt(start) && whole.test(written) && rest!.length === form.decimals && /^\d+$/.test(rest!) && !startingAt(next!.start + rest!.length, true) ? Number(written.replace(/\D/g, '') + rest) : undefined;
     if (cents !== undefined && inner && between.length === between.trim().length) {
@@ -165,10 +170,11 @@ export function amountsIn(shown: string, form: CurrencyForm): Amount[] {
       continue;
     }
     if (!signed && !divided) continue;
-    // Raised cents: $19 99 can be 19.99.
-    const raised = signed && form.decimals === 2 && whole.test(written) ? /^\s(\d\d)(?!\d|[.,]\d)/.exec(text.slice(stop, stop + 5))?.[1] : undefined;
-    found.push({ readings: [...new Set([...readings(written, form.decimals), ...(raised ? [Number(written.replace(/\D/g, '') + raised)] : []), ...(cents !== undefined ? [cents] : [])])], currency: has('own') && !other ? 'own' : other ? 'other' : has('own_sign') ? 'own' : 'unclear', signed,
-      shared: !other && !has('own') && has('own_sign'), money: signed || form.decimals > 0 && /[.,](\d+)$/.exec(written)?.[1]!.length === form.decimals });
+    // Raised cents: $19 99 can be 19.99, and so can $19. with the 99 on the next line.
+    const bare = bareOf(written), after = stop - written.length + bare.length;
+    const raised = signed && form.decimals === 2 && whole.test(bare) ? /^(?:\s|[.,]\s|\s[.,]\s?)(\d\d)(?!\d|[.,]\d)/.exec(text.slice(after, after + 7))?.[1] : undefined;
+    found.push({ readings: [...new Set([...readings(written, form.decimals), ...(raised ? [Number(bare.replace(/\D/g, '') + raised)] : []), ...(cents !== undefined ? [cents] : [])])], currency: has('own') && !other ? 'own' : other ? 'other' : has('own_sign') ? 'own' : 'unclear', signed,
+      shared: !other && !has('own') && has('own_sign'), money: signed || form.decimals > 0 && /[.,](\d+)$/.exec(bare)?.[1]!.length === form.decimals });
   }
   return found;
 }
@@ -201,7 +207,7 @@ export function findTotal(button: string, page: string, form: CurrencyForm, want
     return { on_button: true, times: 1, higher, notes: notes(named, higher, onButton.some(amount => amount.currency === 'other') ? ['other_currency'] : named.some(amount => certain(amount) && !amount.shared) ? [] : foreign) };
   }
   if (onButton.some(amount => amount.signed)) return { missing: true, instead: max(onButton) || null };
-  const signed = onPage.filter(amount => amount.signed && is(amount)), hits = signed.length > 0 ? signed : onPage.filter(is), higher = above(onPage);
+  const signed = onPage.filter(amount => amount.signed && is(amount)), hits = signed.length > 0 ? signed : onPage.filter(is), higher = above([...onButton, ...onPage]); // the page's text leaves out what stands on some buttons
   if (hits.length === 0) return { missing: true, instead: max(onPage) || null };
   return { on_button: false, times: hits.length, higher, notes: notes(onPage.filter(is), higher, foreign) };
 }

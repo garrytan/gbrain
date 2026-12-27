@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { APIRequestContext, CDPSession, Page } from '@playwright/test';
 import { test as base, expect } from './fixtures';
-import { AsideStandIn, Shop } from './shop';
+import { AsideStandIn, Shop, withoutAddress } from './shop';
 
 const NUMBER = '4242424242424242', CODE = '987';
 interface Asked { purchase_id: string; approve_url: string; status: string; message: string; total: string; card: string | null; earlier_unclear?: unknown[] }
@@ -282,6 +282,8 @@ const FORMS: [string, { card?: string; frame?: string; extra?: string; changeWhe
   ['with the number in four boxes and lists for brand, month and year', { card: `<select name="cardType" data-card="brand"><option value="">Choose</option><option value="m">Mastercard</option><option value="v">Visa</option></select>${[1, 2, 3, 4].map(n => `<input name="cardNumber${n}" maxlength="4" size="4" data-card="number">`).join('')}
     <select name="expiry1" data-card="exp"><option value="">Month</option>${Array.from({ length: 12 }, (_, n) => `<option value="${n}">${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[n]}</option>`).join('')}</select><select name="expiry2" data-card="exp"><option value="">Year</option>${Array.from({ length: 12 }, (_, n) => `<option>${2026 + n}</option>`).join('')}</select><input name="cvv2" data-card="cvc">`, goesTo: 'this shop', order: { exp: '112034', brand: 'v' } }],
   ['with a frame of its own for each field', { card: ['number', 'exp', 'cvc'].map(field => `<iframe src="https://frames.example/part.html?field=${field}" style="width:300px;height:40px;border:0"></iframe>`).join(''), goesTo: 'frames.example', order: { exp: '12/34' } }],
+  ['in a frame of the shop without an address of its own', { card: withoutAddress, goesTo: 'this shop', order: { exp: '12/34' } }],
+  ['in a sandboxed frame of a payment company', { card: '<iframe sandbox="allow-scripts" src="https://frames.example/card.html" style="width:420px;height:60px;border:0"></iframe>', goesTo: 'frames.example', order: { exp: '12/34' } }],
   ['with a frame of its own for each field, one with only a label', { card: ['said', 'exp', 'cvc'].map(field => `<iframe src="https://frames.example/part.html?field=${field}" style="width:300px;height:40px;border:0"></iframe>`).join(''), goesTo: 'frames.example', order: { exp: '12/34' } }],
   ['in a web component, with date and code only once the number is in', { card: `<card-form></card-form><script>customElements.define('card-form',class extends HTMLElement{connectedCallback(){const root=this.attachShadow({mode:'open'});root.innerHTML='<input autocomplete="cc-number" data-card="number"><p hidden><input autocomplete="cc-exp" data-card="exp"><input autocomplete="cc-csc" data-card="cvc"></p>';root.querySelector('input').oninput=()=>setTimeout(()=>{root.querySelector('p').hidden=false},600)}})</script>`, goesTo: 'this shop', order: { exp: '12/34' } }],
   ['behind a choice, on a page that never stands still, with a notice over the button', { frame: 'https://frames.example/card.html', ask: { card_choice: 'Credit card' }, goesTo: 'frames.example', order: { exp: '12/34' },
@@ -340,6 +342,19 @@ test('a shop that swaps the card form for its own while GBrain fills it gets not
     expect(shop.stolen.filter(value => /\d/.test(value))).toEqual([]);
   }
   expect(shop.orders).toHaveLength(1);
+});
+
+test('a form inside someone else’s frame is never taken for the shop’s own', async ({ shop, aside, agent }) => {
+  const foreign = '<iframe src="https://frames.example/ad.html?field=inside" style="width:420px;height:80px;border:0"></iframe>';
+  shop.card = OWN;
+  aside.beforePay = () => { shop.card = foreign; };
+  await sayYes(await ask(agent, shop));
+  await ends('Not paid');
+  aside.beforePay = null;
+  await phone.goto(local((await ask(agent, shop)).approve_url));
+  await ends('Not paid');
+  await expect(phone.getByRole('status')).toContainText('GBrain found no field for a card number');
+  expect(shop.orders).toEqual([]);
 });
 
 test('a page that is no checkout leaves no picture', async ({ shop, agent }) => {

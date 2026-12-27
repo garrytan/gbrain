@@ -50,7 +50,10 @@ const quietly = async <T>(run: () => Promise<T>): Promise<T | undefined> => { tr
  */
 function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string; wanted: (string | null)[]; put: Put | null; choose: string | null }) {
   // Not `self.origin`: a page can write something else into that, and Adyen's frames do.
-  if (put && location.origin !== put.origin) return null;
+  // A frame without an address of its own is the shop's only when it may read the shop's page. Any other could be anyone's, and gets no card.
+  const ofShop = (): string => { try { return window.top!.location.origin; } catch { return 'null'; } };
+  const origin = location.origin === 'null' ? ofShop() : location.origin;
+  if (put && origin !== put.origin) return null;
   // Not `window.parent`: a page can write something else into that too.
   const main = window.top === window, texts: string[] = [], elements: Element[] = [];
   const walk = (root: Document | ShadowRoot): void => {
@@ -207,7 +210,7 @@ function inFrame({ mark, tag, wanted, put, choose }: { mark: string; tag: string
   const small = (el: Element): boolean => { const box = el.getBoundingClientRect(); return box.width <= 40 && box.height <= 60; };
   const busy = elements.some(el => el.matches('[aria-busy=true], [role=progressbar], progress') && shown(el)) || endless.some(({ el, turns }) => turns && shown(el) || small(el) && endless.some(other => other.el !== el && small(other.el) && other.el.parentElement === el.parentElement));
   const fields = Object.fromEntries(kinds.flatMap(([kind]) => { const entry = best(kind); return entry ? [[kind, entry.score]] : []; })) as Partial<Record<string, number>>;
-  return { origin: location.origin, page: location.href, main, visible: main || innerWidth > 30 && innerHeight > 8, text: lines(texts.join('\n')), filled: filled.join('\n'), labels, fields, done, left, digits, holds, busy, choice: matching(choices, wanted[2] ?? null).hits.length > 0,
+  return { origin, page: location.href, main, visible: main || innerWidth > 30 && innerHeight > 8, text: lines(texts.join('\n')), filled: filled.join('\n'), labels, fields, done, left, digits, holds, busy, choice: matching(choices, wanted[2] ?? null).hits.length > 0,
     big: elements.filter(el => el.tagName === 'IFRAME' && shown(el, 239, 239)).length };
 }
 type Read = Extract<NonNullable<ReturnType<typeof inFrame>>, { origin: string }>;
@@ -245,7 +248,7 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
   const all: { frame: Frame; read: Read }[] = [];
   for (const frame of page.frames()) {
     const read = await quietly(() => frame.evaluate(inFrame, { mark: MARK, tag, wanted: [buttons.pay, buttons.next, buttons.choice], put: null, choose: null }));
-    if (read && 'origin' in read && read.visible) all.push({ frame, read });
+    if (read && 'origin' in read && read.visible) all.push({ frame, read: read.origin === 'null' ? { ...read, fields: {} } : read });
   }
   // Aside gives out the same frame as another object each time, so only the frame itself can say that it is the page.
   const top = all.find(({ read }) => read.main)?.read;
@@ -270,8 +273,7 @@ async function look(page: Page, { buttons, form }: { buttons: Buttons; form: Cur
     return label === null ? null : { frame: best.frame, label, able };
   };
   const pay = button(0), next = buttons.next ? button(1) : null;
-  // A frame without an address of its own belongs to the page around it.
-  const goes_to = [...new Set((['number', 'exp', 'month', 'year', 'cvc'] as Field[]).flatMap(field => fields[field] ? [fields[field].origin === 'null' ? top.origin : fields[field].origin] : []))].sort();
+  const goes_to = [...new Set((['number', 'exp', 'month', 'year', 'cvc'] as Field[]).flatMap(field => fields[field] ? [fields[field].origin] : []))].sort();
   return { origin: top.origin, page: top.page, filled: toBase64url(sha256(bytes(top.filled))), big: top.big, fields, goes_to, pay, next, same_name, choice: all.some(({ read }) => read.choice), busy: all.some(({ read }) => read.busy),
     total: findTotal(pay?.label ?? '', all.map(({ read }) => read.text).join('\n'), form, amount) };
 }
@@ -471,8 +473,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   const put = async (field: Field, value: string): Promise<string | null> => {
     const place = fields[field];
     if (!place || !value) return null;
-    const receiver = place.origin === 'null' ? snapshot.shop : place.origin;
-    if (['number', 'exp', 'month', 'year', 'cvc'].includes(field) && !snapshot.card_goes_to.includes(receiver)) return 'changed_card_form';
+    if (['number', 'exp', 'month', 'year', 'cvc'].includes(field) && !snapshot.card_goes_to.includes(place.origin)) return 'changed_card_form';
     const typed = await type(place, field, value);
     return !typed ? 'changed_card_form' : typed.done || ['type', 'name', 'first', 'last', 'zip'].includes(field) ? null : 'fill_failed';
   };
