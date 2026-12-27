@@ -1341,7 +1341,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   }
   const validate = async (tx: BrainEngine) => {
     await validateSyncAuthority(tx, p.syncAuthority, row.slug);
-    const [source] = await tx.executeRaw<ConnectorSource>('SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1', [row.source_id]);
+    const [source] = await tx.executeRaw<ConnectorSource & { purges: boolean }>('SELECT incarnation,archived,local_path,config,EXISTS(SELECT 1 FROM page_purges WHERE source_id=$1) AS purges FROM sources WHERE id=$1', [row.source_id]);
     if (!source || source.archived || source.incarnation !== row.source_incarnation || source.config.kind !== p.connector ||
         !connectorIdentityMatches(connectorIdentity(p.connector, source.config, source.local_path), p.configHash) || source.local_path !== p.sourceRoot) {
       throw connectorPublicationRefusal('source_changed', 'The connector configuration changed after admission.', row,
@@ -1365,6 +1365,10 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
       if (!ownRun && digest(cursorOnly(checkpoint?.completed_keys)) !== digest(cursorOnly(p.checkpointBefore))) throw connectorPublicationRefusal('revision_conflict', 'The connector checkpoint changed before publication.', row,
         `Another run moved the connector cursor of ${row.source_id} before this write published.`);
     }
+    // The page can have been purged while this write waited, or since the sync began.
+    const purged = source.purges && p.kind === 'connector_v2_import' && typeof p.content === 'string' ? await purgedPageOfItem(tx, row.source_id, p.content, row.slug) : null;
+    if (purged) throw connectorPublicationRefusal('purged_content', 'The page of this item was purged.', row,
+      `The owner purged ${purged} in ${row.source_id}, the page of this item, so the item stays out of the brain. To let it back in: gbrain pages unpurge ${purged} --source ${row.source_id}`);
   };
   await validate(engine);
   if (p.kind === 'connector_v2_checkpoint') return { observedRevision: null, sourceExclusive: true, validate, apply: async tx => {

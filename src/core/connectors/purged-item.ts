@@ -21,17 +21,17 @@ async function hasLivePage(engine: BrainEngine, sourceId: string, item: Record<s
 }
 
 /**
- * What a purge keeps about the item its page was made for, to store beside the hashes of the page's text. A person page
- * that was no contact's, or whose contact has another page, says so: its name alone must not keep a contact out.
+ * What a purge keeps about the item its page was made for, to store beside the hashes of the page's text. The first mark
+ * is the purge's own and says that it looked: without another one its page's name keeps no item out.
  */
-export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId: number): Promise<string[]> {
+export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId: number, requestId: string): Promise<string[]> {
+  const marks = [markOf({ purge: requestId })];
   const [page] = await tx.executeRaw<LivePage>(`${pageSql} WHERE id=$1`, [pageId]);
-  if (!page) return [];
-  const marks: string[] = [];
+  if (!page) return marks;
   for (const item of itemIds((page.frontmatter ?? {}) as Record<string, unknown>)) {
     if (isPageOfItem(page, item) && !await hasLivePage(tx, sourceId, item, pageId)) marks.push(markOf(item));
   }
-  return marks.length || page.type !== 'person' ? marks : [markOf({ none: page.slug })];
+  return marks;
 }
 
 /**

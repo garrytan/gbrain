@@ -100,12 +100,12 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
     const ctx = { engine, sourceId: id, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
     const live = async () => (await engine.executeRaw<{ slug: string; text: string }>("SELECT slug, title || ' ' || compiled_truth || ' ' || frontmatter::text AS text FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug", [id]));
     /** Changes the item, syncs and answers the live pages. The run itself is clean either way. */
-    const sync = (change: () => void) => quietly(async () => {
+    const sync = (change: () => void, settled = () => settleConnectorWrites(engine, id)) => quietly(async () => {
       change();
       const result = await runGoogleSync(engine, id, parseGoogleSourceConfig(config, dir), { ...options, sourceId: id } as never, withGoogleAccount(item.fetch as never, OWNER));
       expect(result.failedFiles ?? 0).toBe(0);
       expect(result.status).not.toBe('partial');
-      if (managed) await settleConnectorWrites(engine, id);
+      if (managed) await settled();
       return live();
     });
     const mutate = (operation: 'delete_page' | 'put_page', params: Record<string, unknown>) => quietly(async () => {
@@ -166,6 +166,40 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       if (item.add) expect((await s.sync(item.add)).map(page => page.slug)).toEqual([first!.slug, second!.slug].sort());
     }, 240_000);
 
+    test('a purge while a sync already runs holds too', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      const listed = item.fetch;
+      let purging: Promise<unknown> | undefined;
+      item.fetch = async url => { await (purging ??= s.purge(first!.slug)); return listed(url); };
+      // With managed writes the item's write was accepted before anybody could see the purge: its publication is refused, and its receipt keeps no text.
+      expect(await s.sync(item.move, async () => {
+        const refused = await engine.executeRaw<{ state: string; error_code: string; intent: unknown }>("SELECT state, error_code, intent FROM persistence_requests WHERE source_id=$1 AND state<>'committed'", [s.id]);
+        expect(refused).toEqual([{ state: 'failed', error_code: 'purged_content', intent: null }]);
+      })).toEqual([]);
+      item.fetch = listed;
+      expect(purging).toBeDefined();
+      const writes = async () => (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='connector_v2_import'", [s.id]))[0]!.n;
+      const before = await writes();
+      expect(await s.sync(() => item.say('zebracorn two'), async () => expect(await writes()).toBe(before))).toEqual([]);
+    }, 240_000);
+
+    test('its pages of two names are purged one after the other, and unpurging the one the sync names brings it back', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      const [second] = await s.sync(item.move);
+      await s.purge(first!.slug);
+      await s.purge(second!.slug);
+      expect(await s.sync(() => item.say('zebracorn two'))).toEqual([]);
+      expect(s.lines.join('\n')).toContain(`gbrain pages unpurge ${second!.slug} --source ${s.id}`);
+      await s.unpurge(second!.slug);
+      const after = await s.sync(() => item.say('zebracorn three'));
+      expect(after.map(page => page.slug)).toEqual([second!.slug]);
+      expect(after[0]!.text).toContain('zebracorn three');
+    }, 240_000);
+
     test('a page its owner writes for it again gets its changes', async () => {
       const item = make();
       const s = await start(item, managed);
@@ -177,6 +211,13 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       const after = await s.sync(() => item.say('zebracorn two'));
       expect(after.map(page => page.slug)).toEqual([first!.slug]);
       expect(after[0]!.text).toContain('zebracorn two');
+
+      const [second] = await s.sync(item.move);
+      expect(second!.slug).not.toBe(first!.slug);
+      await s.purge(second!.slug);
+      expect(await s.sync(() => item.say('zebracorn three'))).toEqual([]);
+      await s.unpurge(second!.slug);
+      expect((await s.sync(() => item.say('zebracorn four')))[0]!.text).toContain('zebracorn four');
     }, 240_000);
 
     test("somebody's own page about it neither counts as its page nor brings it back", async () => {

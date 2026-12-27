@@ -367,7 +367,7 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
     if (hash) hashes.add(hash);
   }
   // The item a connector made the page for: its next text has another hash.
-  for (const mark of await purgedItemMarks(tx, sourceId, pageId)) hashes.add(mark);
+  for (const mark of await purgedItemMarks(tx, sourceId, pageId, requestId)) hashes.add(mark);
   await tx.executeRaw(`INSERT INTO page_purges(source_id,content_hash,slug,request_id) SELECT $1,h,$3,$4::uuid FROM unnest($2::text[]) AS h
     ON CONFLICT (source_id,content_hash) DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id,purged_at=now()`, [sourceId, [...hashes], slug, requestId]);
 }
