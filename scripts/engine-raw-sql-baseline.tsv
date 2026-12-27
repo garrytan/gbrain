@@ -1011,7 +1011,7 @@ src/core/persistence/sync-streamed.ts	execute_raw	1
 src/core/persistence/sync-tail-record.ts	execute_raw	3
 src/core/persistence/sync-tail.ts	execute_raw	2
 src/core/persistence/sync-undone-rename.ts	execute_raw	1	#13015: one read of the deleted page and the renamed one, whether the file only goes back to its deleted page; moves with the persistence engine-sql conversion
-src/core/persistence/sync-waivers.ts	execute_raw	8
+src/core/persistence/sync-waivers.ts	execute_raw	9	#14684: the sync preparation budget's own row is read with a time limit so a pool a lock holds cannot hold a sync past its budget
 src/core/persistence/sync-window.ts	execute_raw	2
 src/core/persistence/takes-prepare.ts	execute_raw	13	#13326: calibration --undo-wave clears a grade and marks its verdict as not applied in the transaction that takes it off the page; #12355: the checks and row locks that refuse to change or drop a take graded only in the database
 src/core/persistence/terminal-failures.ts	execute_raw	5
