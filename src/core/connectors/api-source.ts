@@ -29,6 +29,7 @@ import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { carryStoredFences, storedConnectorPage } from './fence-carry.ts';
 import { hasHeaderComment } from './header-comment.ts';
 import { withStoredLabels } from './owner-labels.ts';
+import { purgedItemSkipped, purgedPageOfItem } from './purged-item.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -348,6 +349,11 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let status: 'imported' | 'skipped';
   let created: boolean;
   let retire: OwedRetirement | undefined;
+  const purged = managed ? null : await purgedPageOfItem(engine, sourceId, markdown, slug);
+  if (purged) {
+    process.stderr.write(`[${ctx.tag}] ${purgedItemSkipped(sourceId, slug, purged)}\n`);
+    return 'unchanged';
+  }
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
     const result = await managed.importMarkdown(relPath, markdown);

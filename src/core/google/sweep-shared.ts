@@ -23,6 +23,7 @@ import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { hideGonePages } from '../persistence/sync-delete-tombstones.ts';
+import { purgedItemSkipped, purgedPageOfItem } from '../connectors/purged-item.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { carryOwnText, markRendered } from './own-text.ts';
@@ -291,6 +292,11 @@ export async function importRendered(
   assertContained(deps.cfg.dir, filePath);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (existing) assertInlineBody(existing, 'Google connector materialization');
+  const purged = existing ? null : await purgedPageOfItem(deps.engine, deps.sourceId, markdown, slug);
+  if (purged) {
+    deps.log(`[google] ${purgedItemSkipped(deps.sourceId, slug, purged)}`);
+    return null;
+  }
   const leftFor = existing ? [] : await pagesLeftFor(deps.engine, deps.sourceId, parseMarkdown(markdown, relPath).frontmatter, slug);
   const leaves = await pageItemLeaves(deps.engine, deps.sourceId, slug, leftFor, 'Google connector fence carry');
   const left = leaves === 'kept' ? null : leaves;

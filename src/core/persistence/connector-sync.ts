@@ -58,6 +58,7 @@ import { markMovedOn } from './moved-on.ts';
 import { maintenanceAttribution, suppliedTrustMarkerView } from './attribution.ts';
 import { readConnectorV2Cutoff } from './connector-checkpoint-migration.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
+import { purgedItemSkipped, purgedPageOfItem } from '../connectors/purged-item.ts';
 import { intentCarriesPurgedContent } from './purged-intent.ts';
 import { PERSISTENCE_IPC_MAX_BYTES } from './ipc.ts';
 import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.ts';
@@ -1011,14 +1012,14 @@ export class ManagedConnectorSync {
    * checkpoint waits on, and it never joins the automatic retry set. The item stays skipped on every run that lists the
    * same content until the owner clears the tombstone (`gbrain pages unpurge <slug>`).
    */
-  private skipPurged(slug: string, row: WriteRequest | null): void {
+  private skipPurged(slug: string, row: WriteRequest | null, item?: string): void {
     if (row) {
       this.receipts = this.receipts.filter(id => id !== row.id);
       for (const stage of this.staged) stage.receipts = stage.receipts.filter(id => id !== row.id);
     }
     this.counts.purged_skipped++;
     this.purged.push({ slug, request_id: row?.request_id ?? null, at: new Date().toISOString() });
-    process.stderr.write(`[connector] ${this.sourceId}: skipped ${slug}: its content matches a page purge tombstone${row ? ` (request ${row.request_id})` : ''}; `
+    process.stderr.write(item ? `[connector] ${this.sourceId}: ${purgedItemSkipped(this.sourceId, slug, item)}\n` : `[connector] ${this.sourceId}: skipped ${slug}: its content matches a page purge tombstone${row ? ` (request ${row.request_id})` : ''}; `
       + `the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug}\n`);
   }
   /**
@@ -1033,15 +1034,18 @@ export class ManagedConnectorSync {
    * #6831: screens a page import against the source's page purge tombstones before admission, with the content hash
    * the pages guard compares (`intentCarriesPurgedContent`), so a purged item that keeps being listed costs no refused
    * receipt per run. A miss here (the publication renders different bytes, or a purge lands mid-run) still ends in the
-   * guard's refusal, which `submit` and the pending-set paths skip the same way.
+   * guard's refusal, which `submit` and the pending-set paths skip the same way. An item whose page was purged and that
+   * has another text now is skipped too: the answer then names the purged page.
    */
-  private async carriesPurgedPage(slug: string, content: string | undefined): Promise<boolean> {
-    return this.hasPagePurges && this.purgedNow(slug, content);
+  private async carriesPurgedPage(slug: string, content: string | undefined): Promise<{ item?: string } | null> {
+    return this.hasPagePurges ? this.purgedNow(slug, content) : null;
   }
-  /** Whether a page tombstone of the source matches this content now, read without the per-run presence shortcut. */
-  private async purgedNow(slug: string, content: string | undefined): Promise<boolean> {
-    if (!content) return false;
-    return intentCarriesPurgedContent(this.engine, { source_id: this.sourceId, slug, intent: { content } }, { facts: false, pages: true });
+  /** Whether a page tombstone of the source matches this content or its item now, read without the per-run presence shortcut. */
+  private async purgedNow(slug: string, content: string | undefined): Promise<{ item?: string } | null> {
+    if (!content) return null;
+    if (await intentCarriesPurgedContent(this.engine, { source_id: this.sourceId, slug, intent: { content } }, { facts: false, pages: true })) return {};
+    const item = await purgedPageOfItem(this.engine, this.sourceId, content, slug);
+    return item ? { item } : null;
   }
   /**
    * Fix wave 4: marks connector items held by this run. Only their terminal,
@@ -1201,7 +1205,8 @@ export class ManagedConnectorSync {
     // #6831: a replayed purged refusal stays skipped (even under --retry-failed) while its tombstone stands; once the
     // owner cleared it, the item gets one automatic retry through the guarded retry path below.
     if (kind === 'connector_v2_import' && row && purgedRefusal(row) && row.request_id === (this.retryApprovals.get(baseRequestId) ?? baseRequestId)) {
-      if (await this.purgedNow(slug, extra.content)) { this.skipPurged(slug, row); return { row: null, pending: false, created: false, purged: true }; }
+      const purged = await this.purgedNow(slug, extra.content);
+      if (purged) { this.skipPurged(slug, row, purged.item); return { row: null, pending: false, created: false, purged: true }; }
       this.autoRetry.add(baseRequestId);
     }
     const automatic = this.autoRetry.has(baseRequestId);
@@ -1262,8 +1267,9 @@ export class ManagedConnectorSync {
         this.counts.skipped_unchanged++;
         return { row: null, pending: false, created: false };
       }
-      if (kind === 'connector_v2_import' && await this.carriesPurgedPage(slug, extra.content)) {
-        this.skipPurged(slug, null);
+      const purged = kind === 'connector_v2_import' ? await this.carriesPurgedPage(slug, extra.content) : null;
+      if (purged) {
+        this.skipPurged(slug, null, purged.item);
         return { row: null, pending: false, created: false, purged: true };
       }
       row = await this.engine.transaction(async tx => {
