@@ -23,7 +23,7 @@
 import type { SearchOpts } from '../types.ts';
 import { frontmatterWhereSql } from './frontmatter-where.ts';
 import { timelineStaleAtCutoffSql } from './read-policy-sql.ts';
-import { escapeLikePattern, cjkMatchAlternatives, cjkMatchTerms } from '../cjk.ts';
+import { chineseQuestionAnchors, escapeLikePattern, cjkMatchAlternatives, cjkMatchTerms } from '../cjk.ts';
 
 /** Query-shape context shared by both engines' CJK fallback call sites. */
 export interface CjkKeywordCtx {
@@ -164,7 +164,8 @@ export function buildCJKCandidateSql(
   ctx: CjkKeywordCtx,
   stage: { match: 'all' | 'any'; cap: number; excludeIds?: number[] },
 ): CjkKeywordSql | null {
-  const words = stage.match === 'any' ? ctx.questionWords : undefined;
+  // Bind only the words that may admit a candidate. Modifiers still rank it in the scoring query.
+  const words = stage.match === 'any' && ctx.questionWords ? chineseQuestionAnchors(ctx.questionWords) : undefined;
   const groups = cjkMatchAlternatives(query);
   const any = stage.match === 'any' && cjkMatchTerms(query).length > 1;
   // Bind only the terms the stage's WHERE names: a relaxed alternative holding a quoted phrase names its phrases alone.
@@ -215,12 +216,15 @@ function literalMatch(term: string, index: number): string {
 
 /** Require co-occurrence on longer questions so a common word alone cannot exhaust the cap (#9852). */
 function questionClauses(words: string[], indices: number[]) {
-  const matches = words.map((word, i) => `(${literalMatch(word, indices[i]!)})::int`).join(' + ');
-  const minimum = words.length >= 3 ? 2 : 1;
+  const votes = words.map((word, i) => `(${literalMatch(word, indices[i]!)})::int`);
+  const matches = votes.join(' + ');
+  const anchors = chineseQuestionAnchors(words);
+  const required = anchors.map(word => votes[words.indexOf(word)]).join(' + ');
+  const minimum = anchors.length >= 3 ? 2 : 1;
   // Spell out the upper bound too. On a 570k-chunk Postgres 16 fixture, a
   // one-sided estimate picked a serial index scan for rare matches. The same
   // predicate as a closed range let the planner choose a parallel scan.
-  return { whereLikeClause: `(${matches}) BETWEEN ${minimum} AND ${words.length}`, matchedExpr: () => matches };
+  return { whereLikeClause: `(${required}) BETWEEN ${minimum} AND ${anchors.length}`, matchedExpr: () => matches };
 }
 
 /**

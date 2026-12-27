@@ -33,6 +33,17 @@ for (const backend of testBackends()) describe(`Chinese questions (${backend})`,
     fixed: '服务费调整至200元。',
     mixed: 'API配额用完了吗？先查看账户。',
     mixedanswer: 'api的配额可以申请上调。',
+    destination: '本次出行的目的地为杭州。',
+    road: '从北京到上海，驾车约十二小时。',
+    rail: '从北京到上海，高铁约四小时。',
+    rate: '昨天的汇率已归档。',
+    current: '现在公布的汇率为一比七。',
+    news: '现在开始播报，现在请留意。',
+    invoice: '凭订单可以开票。',
+    consent: '是否同意需要再确认。',
+    stock: '这款商品还有货。',
+    admission: '公园门票每张五元。',
+    broadcast: '现在公园开始广播。',
   };
   beforeAll(async () => {
     if (backend === 'postgres') {
@@ -73,6 +84,26 @@ for (const backend of testBackends()) describe(`Chinese questions (${backend})`,
     ] as const) {
       const hits = await operationsByName.query!.handler(ctx, { query: q, expand: false, limit: 5 }) as SearchResult[];
       expect([q, hits[0]?.slug, hits[0]?.evidence]).toEqual([q, expected, 'weak_keyword']);
+    }
+  });
+
+  test('destination and duration questions retrieve the relevant note', async () => {
+    for (const [query, slug] of [['目的地是哪里？', 'destination'], ['北京到上海的高铁要多久', 'rail']] as const) {
+      const hits = await engine.searchKeyword(query, { orFallback: true, limit: 1 });
+      expect([query, hits[0]?.slug, hits[0]?.keyword_relaxed]).toEqual([query, slug, true]);
+    }
+  });
+
+  test('a modifier can rank a short question but cannot match it on its own', async () => {
+    for (const config of [{}, { cjkKeyword: { deadlineMs: 3000, pgliteCappedChunks: 0 } }]) {
+      const slugs = async (q: string) =>
+        (await engine.searchKeyword(q, { ...config, orFallback: true })).map(row => row.slug);
+      expect(await slugs('现在的汇率是多少')).toEqual(['current', 'rate']);
+      expect(await slugs('是否开票？')).toEqual(['invoice']);
+      expect(await slugs('是否缺货？')).toEqual([]);
+      expect(await slugs('是否有货？')).toEqual(['stock']);
+      expect(await slugs('现在有货吗？')).toEqual(['stock']);
+      expect((await slugs('现在的公园门票多少钱'))[0]).toBe('admission');
     }
   });
 
