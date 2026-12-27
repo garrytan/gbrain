@@ -117,6 +117,18 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
     expect(left.find(copy => copy.slug === LIST)!.rows.links!.map(link => link.context)).toEqual(['See the new plan']);
   });
 
+  it('a page purge replayed after a restore leaves a fact saved about the page with the readers it had', async (brain, replay) => {
+    await call(brain.engine, 'remember', { fact: CLAIM, entity: PERSON, provenance: 'a call', visibility: 'world', request_id: randomUUID() });
+    await put(brain.engine, PERSON, 'A neighbour.', 'Alice Example', 'visibility: private\n');
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await purgePage(brain.engine, PERSON);
+    await replay(restored, archivedAt);
+    for (const engine of [brain.engine, restored]) {
+      expect(await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1', [PERSON])).toEqual([]);
+      expect(await engine.executeRaw('SELECT visibility, expired_at IS NULL AS live FROM facts WHERE fact = $1', [CLAIM])).toEqual([{ visibility: 'private', live: true }]);
+    }
+  });
+
   it('a page purge replayed after a restore keeps the copy of another page that was given the name since', async (brain, replay) => {
     // Both pages start from the same text.
     await put(brain.engine, LIST, 'Agenda.', 'Meeting');
