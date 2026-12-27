@@ -1,0 +1,6 @@
+**A relay public key that starts with `--` is read as its flag's value, and three unstable tests measure what they mean to.**
+
+### Fixed
+- `gbrain relay keygen` can print a public key beginning with `--`. Asking for a mailbox with such a key failed with "unknown flag"; the key is now read as the value of `--pubkey` / `--x25519-pubkey`, and keygen keeps drawing until the key does not begin with `-`.
+- `test/large-pages/segmented-file-drift.test.ts` replays a write that answered `write_pending`, as the other large-page tests do.
+- `test/large-pages/remember-cost.test.ts` bounds the segments one attempt splices: a write still pending at its wait is replayed with the same request id and prepares the page again, so the shared work counter held two attempts' segments.

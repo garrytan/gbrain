@@ -44,7 +44,21 @@ for (const kind of testBackends()) {
   describe(`remember on a segmented page whose facts fence crosses a forced cut (${kind})`, () => {
     let brain: TwinBrain;
     const pageId = async (slug: string) => Number((await brain.engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2', [brain.sourceId, slug]))[0]!.id);
-    const remember = (slug: string, fact: string) => brain.call('remember', { fact, entity: slug, provenance: 'chat 2026-11-27' }, slug);
+    /**
+     * The segments the one attempt that spliced wrote. A reply still pending at its wait (a loaded runner) is replayed
+     * with the same request_id: its retry splices nothing or splices again, so one attempt's figure is what is bounded.
+     */
+    let spliceBytes = 0;
+    const resetWork = () => {
+      spliceBytes = Math.max(spliceBytes, spliceWork.segmented);
+      Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0 });
+    };
+    const remember = async (slug: string, fact: string) => {
+      spliceBytes = 0;
+      const reply = await brain.call('remember', { fact, entity: slug, provenance: 'chat 2026-11-27' }, slug, { beforeAttempt: resetWork });
+      spliceBytes = Math.max(spliceBytes, spliceWork.segmented);
+      return reply;
+    };
     /** Everything the write changes, with the twins' names made neutral. */
     const result = async (slug: string) => {
       const neutral = (text: string) => text.replaceAll(slug, '<slug>').replaceAll('Owner Example', '<name>').replaceAll('Twin Example', '<name>');
@@ -82,8 +96,8 @@ for (const kind of testBackends()) {
       Object.assign(bodyDigestWork, { fileBytes: 0, segmentBytes: 0, largestPiece: 0, largestHeld: 0 });
       const r = await remember(OWNER, 'Owner Example prefers window seats');
       expect(r).toMatchObject({ status: 'inserted', entity_slug: OWNER });
-      expect(spliceWork.segmented).toBeGreaterThan(0);
-      expect(spliceWork.segmented).toBeLessThanOrEqual(2 * SEGMENT_MAX_BYTES);
+      expect(spliceBytes).toBeGreaterThan(0);
+      expect(spliceBytes).toBeLessThanOrEqual(2 * SEGMENT_MAX_BYTES);
       expect(bodyDigestWork.largestHeld).toBe(0);
       const after = await result(OWNER);
       expect(after.body).toContain('Owner Example prefers window seats'.replace('Owner Example', '<name>'));
@@ -97,7 +111,7 @@ for (const kind of testBackends()) {
       try {
         expect(await remember(TWIN, 'Twin Example prefers window seats')).toMatchObject({ status: 'inserted', entity_slug: TWIN });
       } finally { fenceAppendProbe.wholeBody = false; }
-      expect(spliceWork.segmented).toBe(0);
+      expect(spliceBytes).toBe(0);
       const [owner, twin] = [await result(OWNER), await result(TWIN)];
       expect(owner.body === twin.body).toBe(true);
       // The whole-body path re-screens the page, so the frontmatter's size assessment is newer there; the body is the same.
@@ -110,7 +124,7 @@ for (const kind of testBackends()) {
       for (const fact of ['Owner Example moved the offsite to May', 'Owner Example likes chess']) {
         Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0 });
         expect(await remember(OWNER, fact)).toMatchObject({ status: 'inserted', entity_slug: OWNER });
-        expect(spliceWork.segmented).toBeGreaterThan(0);
+        expect(spliceBytes).toBeGreaterThan(0);
       }
       const id = await pageId(OWNER);
       const snapshot = (await brain.engine.readPageSnapshot(OWNER, { sourceId: brain.sourceId }))!;
