@@ -32,6 +32,14 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "Synthetic relay public key used by the flag-parsing test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/relay-v2-mailbox\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^--hN9ztQC6rqR0ztFD5_40nnTCXBzNltB3anOJtC7dk$''']
+
+[[allowlists]]
 description = "Exact synthetic nonfunctional credentials used by mount/init redaction tests"
 targetRules = ["generic-api-key"]
 condition = "AND"
