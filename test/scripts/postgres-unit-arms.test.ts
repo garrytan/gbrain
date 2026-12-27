@@ -257,7 +257,7 @@ test('${name}', async () => {
       });
       expect(r.status, r.stderr).toBe(0);
       expect(r.stdout).toContain('3 files, 1 workers, 1 on the PostgreSQL side only');
-      const backends = Object.fromEntries([...r.stdout.matchAll(/::group::(\S+)\n[\s\S]*?saw (\{.*\})/g)].map(m => [m[1]!, JSON.parse(m[2]!).backend]));
+      const backends = Object.fromEntries([...r.stdout.matchAll(/::group::(\S+\.test\.ts)\n[\s\S]*?saw (\{.*\})/g)].map(m => [m[1]!, JSON.parse(m[2]!).backend]));
       expect(backends).toEqual({ 'test/a.test.ts': 'postgres', 'test/b.test.ts': '', 'test/c.test.ts': '' });
     } finally {
       rmSync(root, { recursive: true, force: true });
