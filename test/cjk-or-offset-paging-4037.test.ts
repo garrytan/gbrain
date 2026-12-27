@@ -83,6 +83,14 @@ for (const backend of testBackends()) describe(`[${backend}] GST-4037 steady OFF
     expect(await whole('“只有席位 0” 缺失', 'long')).toEqual(['notes/seats-0']);
   });
 
+  test('adjacent words and mixed delimiters preserve strict and relaxed phrases', async () => {
+    for (const query of ['“只有席位 0“', '”只有席位 0”', '只有“席位 0"', '席位＂只有席位 0＂']) {
+      expect(await engine.countKeywordPages(query, { sourceId: 'long' })).toBe(1);
+      expect(await whole(query, 'long')).toEqual(['notes/seats-0']);
+    }
+    expect(await whole('缺失“只有席位 0”', 'long')).toEqual(['notes/seats-0']);
+  });
+
   test('a long multi-chunk page beside shorter matching pages: every OFFSET page is a slice of one fixed page order', async () => {
     const all = await whole('席位 升级', 'long');
     expect(new Set(all)).toEqual(new Set(['notes/long', ...[0, 1, 2, 3, 4].map(i => `notes/both-${i}`), ...[0, 1, 2, 3].map(i => `notes/seats-${i}`)]));

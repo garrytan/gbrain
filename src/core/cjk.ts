@@ -259,6 +259,22 @@ export function cjkMatchGroups(query: string): string[][] {
   });
 }
 
+// Odd slots are quote marks. Any double quote can end a phrase, as in
+// parseQueryOperators. Preserve balanced inner pairs in "他说“开会”", but
+// don't read the separator in "東京“ OR ”京都" as an inner quotation.
+function cjkPhraseEnd(parts: string[], start: number): number {
+  const closing = (mark: string) => mark === '“' ? '”' : mark;
+  const outer = parts[start]!;
+  let end = start + 2;
+  while (end + 4 < parts.length) {
+    const inner = parts[end]!;
+    if (inner === outer || inner === '”' || parts[end + 2] !== closing(inner)) break;
+    if (!parts[end + 1]!.trim() || /^\s+OR\s+$/i.test(parts[end + 1]!)) break;
+    end += 4;
+  }
+  return parts[end] === closing(outer) ? end : start + 2;
+}
+
 /**
  * cjkMatchGroups with the quoted phrases of each alternative (GST-4037): the any-term fallback relaxes only an
  * alternative's unquoted words, so a chunk it returns always holds every quoted phrase of the alternative it matched.
@@ -266,15 +282,19 @@ export function cjkMatchGroups(query: string): string[][] {
  */
 export function cjkMatchAlternatives(query: string): Array<{ terms: string[]; phrases: string[] }> {
   const items: Array<{ term: string; quoted: boolean } | 'OR'> = [];
-  // Without exclusions or paths, parseQueryOperators keeps the raw query.
-  // Recognize smart and fullwidth double quotes at the start of a token here
-  // too. Match each pair separately so "他说“开会”" keeps its inner punctuation.
-  const tokens = /"([^"]*)(?:"|$)|“([^”]*)(?:”|$)|＂([^＂]*)(?:＂|$)|([^\s"]+)/g;
-  for (const [, straight, smart, fullwidth, word] of query.matchAll(tokens)) {
-    const quoted = straight ?? smart ?? fullwidth;
-    if (quoted !== undefined) { const phrase = quoted.trim(); if (phrase) items.push({ term: phrase, quoted: true }); }
-    else if (word!.toUpperCase() === 'OR') items.push('OR');
-    else items.push({ term: stripKoreanParticle(word!), quoted: false });
+  const parts = query.split(/(["“”＂])/);
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 2 === 0) {
+      for (const word of parts[i]!.match(/\S+/g) ?? []) {
+        if (word.toUpperCase() === 'OR') items.push('OR');
+        else items.push({ term: stripKoreanParticle(word), quoted: false });
+      }
+    } else {
+      const end = cjkPhraseEnd(parts, i);
+      const phrase = parts.slice(i + 1, end).join('').trim();
+      if (phrase) items.push({ term: phrase, quoted: true });
+      i = end;
+    }
   }
   const alternatives: Array<Array<{ term: string; quoted: boolean }>> = [[]];
   for (const item of items) {
