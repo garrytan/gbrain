@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_gbrain-engine");
 
@@ -101,10 +102,18 @@ fn an_older_program_says_that_the_brain_is_a_newer_ones_and_changes_nothing() {
         let said = ask(dir, "put_page", &json!({ "slug": slug, "content": text, "request_id": slug }));
         assert_eq!(said["answer"]["status"], "created_or_updated", "{said}");
     }
-    // Killed, so what the last save needs is only in the log.
+    let until = Instant::now() + Duration::from_secs(60);
+    while ask(dir, "get_write_request", &json!({ "request_id": "open" }))["answer"]["persistence"]["git_state"] != "committed" {
+        assert!(Instant::now() < until, "it isn't in Git");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Killed, so what the last save needs is only in the log. A Git it started can go on for a moment, so the repository isn't looked at file by file.
     drop(running);
 
-    let was = files(dir);
+    let brain = &dir.join("brain");
+    let was = files(brain);
+    let in_git = || run("git", &repo, &["rev-parse", "main"]) + &run("git", &repo, &["status", "--porcelain"]);
+    let git_was = in_git();
     let records = dir.join("brain/records.redb");
     let store_is = |more: i64| {
         let db = Database::create(&records).unwrap();
@@ -140,19 +149,20 @@ fn an_older_program_says_that_the_brain_is_a_newer_ones_and_changes_nothing() {
     ];
     for (what, make_newer) in ways {
         make_newer();
-        let newer = files(dir);
+        let newer = files(brain);
         let said = serve(dir).err().unwrap_or_else(|| panic!("{what}: it started"));
         assert!(said.contains("newer version of GBrain"), "{what}: {said}");
-        let now = files(dir);
+        let now = files(brain);
         // redb notes in its file that somebody has it open, so that one is looked at below.
         for one in newer.keys().chain(now.keys()).filter(|f| **f != records) {
             assert!(newer.get(one) == now.get(one), "{what}: {} was changed", one.display());
         }
+        assert_eq!(in_git(), git_was, "{what}");
         // The newer one goes on with the store as the older one left it.
         if what == "its store" {
             store_is(-1);
         } else {
-            put_back(dir, &was);
+            put_back(brain, &was);
         }
         let running = serve(dir).unwrap();
         for (slug, text) in texts {
@@ -160,7 +170,7 @@ fn an_older_program_says_that_the_brain_is_a_newer_ones_and_changes_nothing() {
             assert!(page["answer"]["content"].as_str().unwrap().ends_with(text.rsplit("---\n").next().unwrap()), "{what}: {page}");
         }
         drop(running);
-        put_back(dir, &was);
+        put_back(brain, &was);
     }
 
 }
