@@ -52,7 +52,7 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
   const values = new Map<string, string>();
   const flags = new Set<string>();
   const positionals: string[] = [];
-  const booleans = new Set(['json', 'dry-run', 'yes', 'confirm-destructive', 'keep-storage', 'force',
+  const booleans = new Set(['json', 'dry-run', 'preview', 'yes', 'confirm-destructive', 'keep-storage', 'force',
     'federated', 'no-federated', 'no-federate', 'refederate', 'no-harden', 'ingest-tiers', 'no-ingest-tiers', 'confirm-owner']);
   const valued = new Set(['request-id', 'expected-incarnation', 'brain', 'path', 'url', 'name', 'clone-dir',
     'pat-file', 'kind', 'account', 'access', 'token-command', 'token-env', 'gbrainio-command', 'private-senders-file', 'services', 'history-days',
@@ -66,7 +66,7 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     if (!token.startsWith('--')) throw invalid(`Unknown option: ${token}.`, `Write options in long form with two dashes (e.g. --dry-run); sources ${verb} has no short options.`);
     const equal = token.indexOf('=');
     const key = token.slice(2, equal < 0 ? undefined : equal);
-    if (flags.has(key) || values.has(key)) throw invalid(`Duplicate option --${key}.`, `Pass --${key} once, with the one value you mean.`);
+    if (key !== 'dry-run' && (flags.has(key) || values.has(key))) throw invalid(`Duplicate option --${key}.`, `Pass --${key} once, with the one value you mean.`);
     if (booleans.has(key)) {
       if (equal >= 0) throw invalid(`--${key} does not accept a value.`, `Write --${key} on its own, without =value; leave it out to keep it off.`);
       flags.add(key); continue;
@@ -87,11 +87,11 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     throw invalid('--request-id and --expected-incarnation must be UUIDs.',
       `Pass --request-id and --expected-incarnation as UUIDs exactly as an earlier sources ${verb} printed them; omit --request-id to start a new request.`);
   }
-  const dryRun = flags.has('dry-run');
+  const dryRun = flags.has('dry-run') || flags.has('preview');
   const params: Record<string, unknown> = { action: verb === 'set-path' ? 'rebind' : verb,
     source_id: id, request_id: requestId, ...(incarnation ? { expected_incarnation: incarnation } : {}),
     ...(dryRun ? { dry_run: true } : {}) };
-  const common = new Set(['request-id', 'expected-incarnation', 'brain', 'json', 'dry-run']);
+  const common = new Set(['request-id', 'expected-incarnation', 'brain', 'json', 'dry-run', 'preview']);
   const allowed = verb === 'add' ? new Set([...common, ...valued, 'federated', 'no-federated', 'force', 'no-harden', 'ingest-tiers', 'no-ingest-tiers', 'confirm-owner'])
     : new Set([...common, ...(verb === 'set-path' ? ['path', 'force'] : []),
       ...(['remove', 'purge'].includes(verb) ? ['yes', 'confirm-destructive', 'keep-storage'] : []),

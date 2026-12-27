@@ -6,6 +6,7 @@ import { LARGE_PAGE_VERSIONS_KEPT, readPageBodyPolicy } from '../page-body/limit
 import { opError, type OperationError } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { AGENT_POLICY_TYPE } from '../policy/slugs.ts';
+import { markPrunedHistory } from '../engine-sql/version-prune.ts';
 
 export { LARGE_PAGE_VERSIONS_KEPT };
 /** GST-2497: the most saved versions of a holding page one save removes, so a page with a long history drains over later saves. */
@@ -15,8 +16,9 @@ export const HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE = 100;
  * GBRA-217: what a sync import knows about the write a snapshot records: the reason Git gives for it
  * (`page_versions.change_reason`), the commit and repository path that reason came from, and whether the import consumed
  * more than one commit for the page's file, or could not tell (`pages.version_history_gap_at`).
+ * `keepOld` prunes no older inline version.
  */
-export interface VersionHistory { reason?: string | null; reasonSource?: { commit: string; path: string }; historyGap?: boolean }
+export interface VersionHistory { reason?: string | null; reasonSource?: { commit: string; path: string }; historyGap?: boolean; keepOld?: boolean }
 
 /**
  * #8635: a Git reason is read before its publication, so a purge may tombstone its (commit, path) in between. The snapshot
@@ -45,7 +47,7 @@ export async function createPageVersion(engine: BrainEngine, slug: string, sourc
       (page_id,compiled_truth,frontmatter,knowledge_revision,timeline,title,type,tags,is_deleted,source_path,change_reason)
       VALUES ($1,$2,$3::text::jsonb,$4::uuid,$5,$6,$7,$8::text::jsonb,$9,$10,$11) RETURNING *`,
     [page.id, page.compiled_truth, JSON.stringify(page.frontmatter), revision, page.timeline, page.title, page.type, JSON.stringify(tags), page.deleted_at != null, page.source_path ?? null, reason]);
-    if (page.type !== AGENT_POLICY_TYPE && isLargePageBytes(Buffer.byteLength(page.compiled_truth ?? '', 'utf-8') + Buffer.byteLength(page.timeline ?? '', 'utf-8'))) {
+    if (!history.keepOld && page.type !== AGENT_POLICY_TYPE && isLargePageBytes(Buffer.byteLength(page.compiled_truth ?? '', 'utf-8') + Buffer.byteLength(page.timeline ?? '', 'utf-8'))) {
       const pruned = await tx.executeRaw<{ id: number }>(`DELETE FROM page_versions WHERE page_id = $1 AND id IN (SELECT id FROM page_versions WHERE page_id = $1
         AND octet_length(compiled_truth) + octet_length(COALESCE(timeline, '')) > $2 ORDER BY id DESC OFFSET $3) RETURNING id`,
       [page.id, PAGE_INLINE_MAX_BYTES, LARGE_PAGE_VERSIONS_KEPT]);
@@ -143,18 +145,6 @@ export async function pruneInlineVersionsById(tx: BrainEngine, page: { pageId: n
     RETURNING id`, [pageId, [...versionIds], AGENT_POLICY_TYPE, page.sourceId, page.slug, page.type ?? null, page.keep ?? null]);
   await markPrunedHistory(tx, pageId, pruned.map(row => Number(row.id)));
   return pruned.length;
-}
-
-/**
- * GBRA-217: after a prune, the retained snapshot just before each pruned one has lost its successor (`successor_pruned`,
- * so a remote reader is never shown its reason: the successor's visibility can no longer be checked), and the page has
- * lost history (`version_history_gap_at`, read by valid-time answers).
- */
-async function markPrunedHistory(tx: BrainEngine, pageId: number, pruned: number[]): Promise<void> {
-  if (!pruned.length) return;
-  await tx.executeRaw(`UPDATE page_versions SET successor_pruned = true WHERE page_id = $1 AND id IN (
-      SELECT (SELECT max(k.id) FROM page_versions k WHERE k.page_id = $1 AND k.id < d.id) FROM unnest($2::int[]) AS d(id))`, [pageId, pruned]);
-  await tx.executeRaw('UPDATE pages SET version_history_gap_at = now() WHERE id = $1', [pageId]);
 }
 
 /**

@@ -1,5 +1,7 @@
 # Research records
 
+> **New public research entries (December 2026 onward):** add dated public beliefs, negative findings, and open hypotheses to [docs/research/README.md](../../../docs/research/README.md). This directory remains the earlier internal experiment archive (November 2026 and prior) and living research maps below.
+
 Everything we try in gbrain gets a page here, whatever the outcome: experiments,
 evals, pilots, quick looks and trial features. Read the matching page before you
 repeat an approach. These are historical evidence, not promises about current
@@ -28,7 +30,7 @@ a page here links them instead of copying them.
 
 Older recorded experiments, including answer-evidence packets and the
 October external-ideas waves, are listed in
-[eval-bench.md](../eval-bench.md#recorded-experiments-including-negative-results).
+[docs/eval-bench.md](../../../docs/eval-bench.md#recorded-experiments-including-negative-results).
 
 ## Adding a page
 
@@ -69,5 +71,5 @@ The evidence or change that would make this worth trying again.
 
 | Research | What it is |
 |---|---|
-| [Rust rewrite research maps](rust-engine/README.md) | Maps of what TypeScript gbrain and gbrain-evals do today (storage engine, agent contract, jobs, tests, evals), pinned to a reference commit, with five maps and the data snapshots refreshed to master `d97ddd139c` (see the pin table in that README). The plan of record is [docs/designs/RUST_ENGINE.md](../designs/RUST_ENGINE.md) (PR #9593); the draft [PLAN.md](../plans/PLAN.md) is kept as research. |
+| [Rust rewrite research maps](rust-engine/README.md) | Maps of what TypeScript gbrain and gbrain-evals do today (storage engine, agent contract, jobs, tests, evals), pinned to a reference commit, with five maps and the data snapshots refreshed to master `d97ddd139c` (see the pin table in that README). The plan of record is [docs/designs/RUST_ENGINE.md](https://github.com/garrytan/gbrain/blob/archive/legacy-rust-engine/internal/docs/designs/RUST_ENGINE.md) (PR #9593); the draft [PLAN.md](../plans/PLAN.md) is kept as research. |
 | [executeRaw calls on the CLI path](rust-cli-executeraw-map.md) | Each `executeRaw` call that `import`, `extract` and seven read commands make on a PGLite brain, with the typed member that can replace it on a Rust brain. Pinned to one commit. |

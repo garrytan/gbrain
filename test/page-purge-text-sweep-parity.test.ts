@@ -1,22 +1,16 @@
 /**
- * MF-2 parity: the page purge's segment-text statements on PGLite and Postgres against the Rust store's members.
+ * MF-2 parity: the page purge's segment-text statements on Postgres against PGLite.
  *
- * 1. Protects: the claim sweep (`sweepPageTextsForClaims`) and the purged page's text delete (`deletePageSegmentTexts`)
- *    return the same chunks (`last`, `deleted`), delete the same texts and leave the same stored bytes as the statements
- *    in src/core/persistence/page-purge.ts, on a source that holds published pages, an open upload's recorded texts and
- *    loose texts. (A closed upload a queued write request still holds is not in this file; the Rust side covers it in
- *    rust/crates/gbrain-store/src/page_body/purge_sweep.rs: `a_closed_staging_a_queued_request_holds_keeps_its_text_from_the_sweep_and_the_delete`
- *    and `a_retention_purge_keeps_a_text_a_queued_request_still_holds`.)
- * 2. Fails when: the Rust store deletes a text a page's manifest row or a live upload still names (the data loss the
- *    keyed lookups must not cause), keeps one the SQL deletes, or cuts a chunk at another place.
- * 3. Existing coverage: rust/crates/gbrain-store/tests/page_purge_sweep.rs and page_body/purge_sweep.rs check the Rust
- *    side against a model of the SQL; no case ran the SQL itself beside the Rust members (the BrainEngine members that
- *    call them land later).
+ * 1. Protects: the claim sweep and the purged page's text delete return the same chunks (`last`, `deleted`), delete the same
+ *    texts and leave the same stored bytes on both engines, on a source that holds published pages, an open upload's recorded
+ *    texts and loose texts.
+ * 2. Fails when: a statement deletes a text a page's manifest row or a live upload still names, or an engine deletes, keeps or
+ *    cuts a chunk differently.
+ * 3. Existing coverage: no other case runs these statements on both engines.
  * 4. Seam: none. Real engines. The statements are page-purge.ts's own text (pinned below, so a change there fails this
  *    file until it is copied again); the fixture uses typed members only.
  *
- * Engines: PGLite always; Postgres too when DATABASE_URL is set (listed in test/postgres-unit-arms.txt); the Rust store
- * with GBRAIN_TEST_RUST_ARM=1 (a lane in .github/workflows/rust-addon-required.yml).
+ * Engines: PGLite always; Postgres too when DATABASE_URL is set (listed in test/postgres-unit-arms.txt).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -28,7 +22,6 @@ import { hexOf, pageMeta, publishSegmentedPage, segmentText, sha256, stagingInpu
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { createSource } from './engine-parity/harness.ts';
-import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
 
 // ---------------------------------------------------------------- page-purge.ts's statements
 
@@ -81,23 +74,6 @@ function sqlSide(engine: BrainEngine): Side {
     async deleteTexts(sourceId, shas) {
       return (await engine.executeRaw(DELETE_PAGE_TEXTS, [sourceId, shas])).length;
     },
-  };
-}
-
-interface SweepBrain {
-  sweepPageTextsForClaims(sourceId: string, cursor: string, forms: string[], chunkBytes: number): Promise<Sweep>;
-  deletePageSegmentTexts(sourceId: string, shas: string[]): Promise<number>;
-}
-
-function rustSide(engine: BrainEngine): Side {
-  const brain = () => (engine as unknown as { openStore(member: string): { brain: SweepBrain } }).openStore('pagePurgeSweep').brain;
-  return {
-    engine,
-    async sweep(sourceId, cursor, forms, chunkBytes) {
-      const out = await brain().sweepPageTextsForClaims(sourceId, cursor, forms, chunkBytes);
-      return { last: out.last ?? null, deleted: out.deleted };
-    },
-    deleteTexts: (sourceId, shas) => brain().deletePageSegmentTexts(sourceId, shas),
   };
 }
 
@@ -170,17 +146,6 @@ if (process.env.DATABASE_URL) {
     },
   });
 }
-if (rustArmRequested()) {
-  arms.push({
-    name: 'rust',
-    async open() {
-      const { engine, dir } = await openRustBrain();
-      const brain = engine as unknown as BrainEngine;
-      await createSource(brain, 'rust', SOURCE);
-      return { side: rustSide(brain), close: async () => { await brain.disconnect(); removeBrainDir(dir); } };
-    },
-  });
-}
 
 describe('the page purge\'s segment-text statements on every engine', () => {
   const results = new Map<string, Awaited<ReturnType<typeof play>>[]>();
@@ -226,5 +191,4 @@ describe('the page purge\'s segment-text statements on every engine', () => {
     });
   }
   describe.skipIf(!process.env.DATABASE_URL)('Postgres against PGLite', () => compare('postgres'));
-  describe.skipIf(!rustArmRequested())('the Rust store against PGLite', () => compare('rust'));
 });

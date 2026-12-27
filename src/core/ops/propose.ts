@@ -10,10 +10,12 @@
  */
 import { randomUUID } from 'node:crypto';
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
+import { rejectDryRun } from './op-fix.ts';
 import { PROPOSE_SIGNALS } from '../onboard/propose-signals.ts';
 import { StructuredAgentError } from '../errors.ts';
 import { GBrainError } from '../types.ts';
 import { classifyPgAccessError } from '../pg-access-classify.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 
 /**
  * The owner's own unnarrowed view: the install's owner, and for a remote call no audience it speaks for, no attested
@@ -23,7 +25,7 @@ async function requireOwner(ctx: OperationContext, action: string): Promise<void
   const { callerIsInstallOwner } = await import('./onboarding.ts');
   const { currentCallerAccess } = await import('../search/private-visibility.ts');
   const acc = currentCallerAccess();
-  const narrowed = ctx.remote !== false && (!!acc.audience?.length || !!acc.actor || acc.labelledOnly);
+  const narrowed = appliesRemoteReadPolicy(ctx.remote) && (!!acc.audience?.length || !!acc.actor || acc.labelledOnly);
   if (!narrowed && await callerIsInstallOwner(ctx)) return;
   throw opError('propose_owner_only', `Only the owner of this install can ${action} job proposals, and this connection is not bound to the owner, so nothing was ${action === 'read' ? 'read' : 'changed'}.`,
     'Ask the brain owner to run gbrain propose on the brain host.', { why: 'Job proposals read the owner\'s mail, calendar, open loops and agent history; a member-bound connection never sees them.' });
@@ -73,7 +75,7 @@ const propose_jobs: Operation = {
     await requireOwner(ctx, 'read');
     return guarded('propose_jobs', 'nothing was changed.', async () => {
       const { proposeJobs } = await import('../onboard/propose.ts');
-      return proposeJobs(ctx.engine, { days: p.days as number | undefined, sourceIds: await sourceIdsOf(ctx), forCaller: ctx.remote !== false });
+      return proposeJobs(ctx.engine, { days: p.days as number | undefined, sourceIds: await sourceIdsOf(ctx), forCaller: appliesRemoteReadPolicy(ctx.remote) });
     });
   },
 };
@@ -98,6 +100,7 @@ const propose_decide: Operation = {
   cliHints: { name: 'propose-decide', hidden: true },
   handler: async (ctx, p) => {
     await requireOwner(ctx, 'answer');
+    rejectDryRun(ctx, p, 'propose_decide', 'Use propose_jobs to check the current proposals before recording an answer.');
     const { isProposeSignal } = await import('../onboard/propose.ts');
     const days = p.days;
     const offer = p.offer;
@@ -110,7 +113,7 @@ const propose_decide: Operation = {
     const decision = p.decision;
     const r = await guarded('propose_decide', 'whether the answer was stored is unknown (each job in propose_jobs shows its stored decision).', async () => {
       const { ProposeOfferChanged, answerProposal } = await import('../onboard/propose-accept.ts');
-      return answerProposal(ctx.engine, { signal, decision, days: days as number | undefined, offer: offer as string | undefined, by: ctx.remote === false ? 'cli' : 'mcp', sourceIds: await sourceIdsOf(ctx), forCaller: ctx.remote !== false }).catch(e => {
+      return answerProposal(ctx.engine, { signal, decision, days: days as number | undefined, offer: offer as string | undefined, by: ctx.remote === false ? 'cli' : 'mcp', sourceIds: await sourceIdsOf(ctx), forCaller: appliesRemoteReadPolicy(ctx.remote) }).catch(e => {
         if (e instanceof ProposeOfferChanged) throw opError('propose_list_changed', e.message, 'Call propose_jobs again and offer the job as it is now.');
         throw e;
       });

@@ -49,7 +49,7 @@ describe('generated files (pure)', () => {
       + "    exit 1\n"
       + "  fi\n"
       + "fi\n"
-      + "exec \"$_gbrain\" '/opt/gbrain/src/cli.ts' maintain --unattended --runner schedule\n",
+      + "exec \"$_gbrain\" '/opt/gbrain/src/cli.ts' --brain host maintain --unattended --runner schedule\n",
     );
     expect(renderScheduleWrapper({ gbrainCommand: ['/usr/local/bin/gbrain'], gbrainEnvFile: '/h/.gbrain/env' })).toContain("export PATH=\"$HOME/.bun/bin:$PATH\"\ncd \"$HOME\"\n");
   });
@@ -97,7 +97,7 @@ describe('generated files (pure)', () => {
   });
 
   test('Windows: the schtasks line to add by hand', () => {
-    expect(windowsScheduleCommand(['C:\\gbrain\\gbrain.exe'])).toBe('schtasks /Create /SC HOURLY /MO 6 /TN gbrain-maintain /TR "C:\\gbrain\\gbrain.exe maintain --unattended --runner schedule"');
+    expect(windowsScheduleCommand(['C:\\gbrain\\gbrain.exe'])).toBe('schtasks /Create /SC HOURLY /MO 6 /TN gbrain-maintain /TR "C:\\gbrain\\gbrain.exe --brain host maintain --unattended --runner schedule"');
   });
 });
 

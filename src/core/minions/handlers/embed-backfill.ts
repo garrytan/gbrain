@@ -60,7 +60,7 @@ import { parseUsdLimit, usdLimitToCap, resolveSpendPosture } from '../../spend-p
 import { recordMinionJobSpend } from '../../minion-spend.ts';
 
 import { embedBackfillLockId, EMBED_BACKFILL_LOCK_TTL_MIN } from '../../embed-backfill-lock.ts';
-import { keylessEmbedBackfill, reportKeylessNotice } from '../../embed-backfill-submit.ts';
+import { embeddingIsFree, keylessEmbedBackfill, reportKeylessNotice } from '../../embed-backfill-submit.ts';
 import type { RenderedNotice } from '../../agent-output.ts';
 
 const DEFAULT_MAX_USD_PER_JOB = DEFAULT_JOB_CAP_USD;
@@ -282,7 +282,7 @@ export function makeEmbedBackfillHandler(
       const progressWrites = new Set<Promise<unknown>>();
       let outcome = 'failed';
       try {
-        if (capUsd !== undefined && capUsd <= 0) {
+        if (capUsd !== undefined && capUsd <= 0 && !embeddingIsFree(pricingOverrides)) {
           outcome = 'budget_exhausted';
           return { status: 'budget_exhausted', sourceId, embedded: 0, chunksProcessed: 0, pagesProcessed: 0, invalidated: 0, spentUsd: 0, budgetCapUsd: 0 };
         }

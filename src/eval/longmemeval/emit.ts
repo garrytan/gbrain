@@ -203,6 +203,9 @@ export function formatRecallBucketsStderr(buckets: Record<string, RecallBucket>,
 export function formatQaAccuracyStderr(qa: QaAccuracyBlock): string {
   const pct = (x: number | null): string => (x === null ? 'n/a' : `${(x * 100).toFixed(1)}%`);
   const ci = qa.ci95_bootstrap;
+  const incomplete = qa.unknown_hold_usd || qa.run_unknown_hold_usd || qa.cost_incomplete
+    ? `; spend incomplete (unknown holds: this run $${(qa.run_unknown_hold_usd ?? 0).toFixed(4)}, all rows $${(qa.unknown_hold_usd ?? 0).toFixed(4)})`
+    : '';
   return (
     `[longmemeval] qa_accuracy: headline ${pct(qa.accuracy_headline)} (${qa.correct}/${qa.total_questions}; ` +
     `judge_errors ${qa.judge_errors}, skipped_budget ${qa.skipped_budget}, reader_errors ${qa.reader_errors}), ` +
@@ -210,7 +213,7 @@ export function formatQaAccuracyStderr(qa: QaAccuracyBlock): string {
     `non-abstention ${pct(qa.accuracy_470)} (n=${qa.non_abstention_total}), abstention ${qa.abstention.correct}/${qa.abstention.total}; ` +
     `ci95 [${pct(ci.lower)}, ${pct(ci.upper)}] (${ci.label}); judge ${qa.judge_model} v=${qa.judge_prompt_version}; ` +
     `spend est ${qa.est_cost_usd === null ? 'unpriced' : `$${qa.est_cost_usd.toFixed(4)}`}, ` +
-    `this run $${(qa.run_cost_usd ?? 0).toFixed(4)}, all rows $${qa.actual_cost_usd.toFixed(4)}\n`
+    `this run $${(qa.run_cost_usd ?? 0).toFixed(4)}, all rows $${qa.actual_cost_usd.toFixed(4)}${incomplete}\n`
   );
 }
 
@@ -264,6 +267,11 @@ export function buildLongMemEvalRunRecord(input: {
             accuracy_headline: qa.accuracy_headline, accuracy_excluding_errors: qa.accuracy_excluding_errors,
             judged: qa.judged, correct: qa.correct, judge_errors: qa.judge_errors, skipped_budget: qa.skipped_budget,
             judge_model: qa.judge_model, judge_config_hash: qa.judge_config_hash, complete: qa.complete,
+            ...(qa.unknown_attempts ? { unknown_attempts: qa.unknown_attempts } : {}),
+            ...(qa.unknown_hold_usd ? { unknown_hold_usd: qa.unknown_hold_usd } : {}),
+            ...(qa.run_unknown_attempts ? { run_unknown_attempts: qa.run_unknown_attempts } : {}),
+            ...(qa.run_unknown_hold_usd ? { run_unknown_hold_usd: qa.run_unknown_hold_usd } : {}),
+            ...(qa.cost_incomplete ? { cost_incomplete: true } : {}),
           }
         : null,
     },

@@ -10,6 +10,7 @@
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
 
 export const WRITEBACK_CONTRACT_BEGIN = '<!-- gbrain:writeback-contract:begin -->';
 export const WRITEBACK_CONTRACT_END = '<!-- gbrain:writeback-contract:end -->';
@@ -102,6 +103,7 @@ export function repairWritebackContract(workspaceDir: string): WritebackContract
   }
 
   const original = readFileSync(audit.agentsPath, 'utf8');
+  assertNotLossyRewrite(audit.agentsPath, original);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupPath = join(workspaceDir, '.gbrain-bootstrap-backups', stamp, 'AGENTS.md');
   mkdirSync(dirname(backupPath), { recursive: true });

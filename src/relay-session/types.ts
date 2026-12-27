@@ -4,7 +4,7 @@
  * or BrainEngine).
  */
 
-export const RELAY_V2_SQLITE_SCHEMA_VERSION = 1 as const;
+export const RELAY_V2_SQLITE_SCHEMA_VERSION = 2 as const;
 export const RELAY_V2_TOKEN_PREFIX = 'gbrain_rs_' as const;
 export const RELAY_V1_TOKEN_PREFIX = 'gbrain_rl_' as const;
 export const RELAY_V2_ED25519_SCHEME = 'gbrain-relay-ed25519-v1' as const;
@@ -20,8 +20,25 @@ export const RELAY_V2_DEFAULT_MAX_RETAINED_BYTES = 16 * 1024 * 1024;
 export const RELAY_V2_DEFAULT_DEDUPE_TTL_MS = 24 * 60 * 60 * 1000;
 export const RELAY_V2_DEFAULT_CANARY_TTL_HOURS = 24 as const;
 export const RELAY_V2_DEFAULT_GRANT_TTL_DAYS = 30 as const;
+export const RELAY_V2_MAILBOX_DEFAULT_RETENTION_SECONDS = 7 * 86_400;
+export const RELAY_V2_MAILBOX_MAX_RETENTION_SECONDS = 30 * 86_400;
 
-export type RelayV2Role = 'controller' | 'observer' | 'worker' | 'admin';
+export type RelayV2Role = 'controller' | 'observer' | 'worker' | 'admin' | 'peer';
+export type RelayV2MailboxScope =
+  | 'mailbox:send'
+  | 'mailbox:reply'
+  | 'mailbox:poll'
+  | 'mailbox:ack'
+  | 'mailbox:status';
+export const RELAY_V2_MAILBOX_SCOPES: readonly RelayV2MailboxScope[] = [
+  'mailbox:send',
+  'mailbox:reply',
+  'mailbox:poll',
+  'mailbox:ack',
+  'mailbox:status',
+] as const;
+export type RelayV2MailboxContentMode = 'plaintext' | 'e2ee_v1';
+export type RelayV2MailboxMessageStatus = 'queued' | 'leased' | 'acked' | 'expired' | 'purged';
 export type RelayV2RequireRoute = 'any' | 'loopback' | 'tailnet';
 export type RelayV2ListenerRouteClass = 'loopback' | 'tailnet' | 'proxied';
 export type RelayV2IsolationLevel = 'os_isolated' | 'same_uid_advisory';
@@ -131,6 +148,7 @@ export interface RelayV2GrantRecord {
   role: RelayV2Role;
   token_sha256: string | null;
   ed25519_pubkey_b64url: string | null;
+  x25519_pubkey_b64url: string | null;
   require_route: RelayV2RequireRoute;
   allowed_tailnet_node_id: string | null;
   allowed_tailnet_tag: string | null;
@@ -278,4 +296,63 @@ export interface RelayV2CanaryRunRecord {
 export interface RelayV2TailnetIdentity {
   node_id: string;
   tags: readonly string[];
+}
+
+export interface RelayV2E2eeV1Envelope {
+  version: 'e2ee_v1';
+  alg: 'x25519-hkdf-sha256-aes256gcm';
+  sender_ed25519_pubkey: string;
+  recipient_x25519_pubkey: string;
+  ephemeral_x25519_pubkey: string;
+  ephemeral_sig_ed25519: string;
+  nonce: string;
+  ciphertext: string;
+  aad_sha256: string;
+}
+
+export interface RelayV2MailboxRouteRecord {
+  route_id: string;
+  from_principal_id: string;
+  to_principal_id: string;
+  require_e2ee: boolean;
+  allowed_thread_prefix: string | null;
+  retention_seconds: number | null;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+export interface RelayV2MailboxThreadRecord {
+  thread_id: string;
+  participant_a: string;
+  participant_b: string;
+  created_by_principal_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RelayV2MailboxMessageRecord {
+  message_id: string;
+  seq: number;
+  thread_id: string;
+  in_reply_to: string | null;
+  from_principal_id: string;
+  to_principal_id: string;
+  from_grant_id: string;
+  idempotency_key: string;
+  request_hash: string;
+  content_mode: RelayV2MailboxContentMode;
+  body: Record<string, unknown> | RelayV2E2eeV1Envelope | null;
+  metadata: Record<string, string | number | boolean | null> | null;
+  status: RelayV2MailboxMessageStatus;
+  lease_id: string | null;
+  lease_expires_at: string | null;
+  leased_by_grant_id: string | null;
+  delivery_count: number;
+  last_leased_at: string | null;
+  acked_at: string | null;
+  acked_by_grant_id: string | null;
+  acked_lease_id: string | null;
+  created_at: string;
+  expires_at: string;
+  purged_at: string | null;
 }

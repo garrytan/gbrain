@@ -370,18 +370,14 @@ CREATE TABLE IF NOT EXISTS page_segment_derivation_purge_pages (
   PRIMARY KEY (request_id, page_id)
 );
 ${DERIVATION_SCOPE_ENTRY_FUNCTION_SQL};
-DROP TRIGGER IF EXISTS page_body_manifest_derivation_scope_retire ON page_body_manifest;
-CREATE TRIGGER page_body_manifest_derivation_scope_retire AFTER UPDATE OF gen_to ON page_body_manifest
+CREATE OR REPLACE TRIGGER page_body_manifest_derivation_scope_retire AFTER UPDATE OF gen_to ON page_body_manifest
   FOR EACH ROW WHEN (OLD.gen_to IS NULL AND NEW.gen_to IS NOT NULL AND OLD.staging_id IS NULL) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
-DROP TRIGGER IF EXISTS page_body_manifest_derivation_scope_delete ON page_body_manifest;
-CREATE TRIGGER page_body_manifest_derivation_scope_delete AFTER DELETE ON page_body_manifest
+CREATE OR REPLACE TRIGGER page_body_manifest_derivation_scope_delete AFTER DELETE ON page_body_manifest
   FOR EACH ROW WHEN (OLD.gen_to IS NULL AND OLD.staging_id IS NULL) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
-DROP TRIGGER IF EXISTS pages_derivation_scope_delete ON pages;
-CREATE TRIGGER pages_derivation_scope_delete AFTER UPDATE OF deleted_at ON pages
+CREATE OR REPLACE TRIGGER pages_derivation_scope_delete AFTER UPDATE OF deleted_at ON pages
   FOR EACH ROW WHEN (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
 ${REFUSE_PURGING_DERIVATION_FUNCTION_SQL};
-DROP TRIGGER IF EXISTS page_segment_derivations_refuse_purging ON page_segment_derivations;
-CREATE TRIGGER page_segment_derivations_refuse_purging BEFORE INSERT OR UPDATE OF output, receipt ON page_segment_derivations
+CREATE OR REPLACE TRIGGER page_segment_derivations_refuse_purging BEFORE INSERT OR UPDATE OF output, receipt ON page_segment_derivations
   FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purging_derivation();`;
 
 /**
@@ -405,8 +401,7 @@ DECLARE target TEXT;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
     FOREACH target IN ARRAY ARRAY[${PAGE_BODY_RLS_TABLES.map(t => `'${t}'`).join(',')}] LOOP
-      IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname = current_schema() AND c.relname = target AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+      IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass(quote_ident(target)) AND NOT c.relrowsecurity) THEN
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', target);
       END IF;
     END LOOP;

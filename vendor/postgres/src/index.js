@@ -53,7 +53,7 @@ function Postgres(a, b) {
 
   let ending = false
 
-  const queries = Queue()
+  const queries = WaitQueue()
       , connecting = Queue()
       , reserved = Queue()
       , closed = Queue()
@@ -61,6 +61,7 @@ function Postgres(a, b) {
       , open = Queue()
       , busy = Queue()
       , full = Queue()
+      , draining = Queue()
       , queues = { connecting, reserved, closed, ended, open, busy, full }
 
   const connections = [...Array(options.max)].map(() => Connection(options, queues, { onopen, onend, onclose, onstuck, ondesync }))
@@ -79,7 +80,7 @@ function Postgres(a, b) {
         max: options.max,
         open: open.length,
         busy: busy.length,
-        full: full.length,
+        full: full.length + draining.length,
         reserved: reserved.length,
         connecting: connecting.length,
         closed: closed.length,
@@ -607,9 +608,54 @@ function Postgres(a, b) {
     if (closed.length)
       return connect(closed.shift(), query)
 
-    busy.length && !(query.options && query.options.onexecute)
-      ? go(busy.shift(), query)
-      : queries.push(query)
+    // GBrain (#12122): a pool of one connection may be inside a transaction its user opened with a plain BEGIN. Its next
+    // statement is sent at once, as in stock, and what other callers have waiting stays behind it.
+    if (connections.length === 1 && busy.length && !claimsConnection(query))
+      return go(busy.shift(), query)
+
+    queries.push(query)
+    claimsConnection(query) || dispatch()
+  }
+
+  function dispatch() {
+    for (let c; queries.statements && (c = pipelineTarget());)
+      go(c, queries.shift(true))
+  }
+
+  // GBrain (#12122, #12134): the connection the next statement is pipelined behind, or undefined when it has to wait for
+  // one to free up. It is the busy one with the fewest statements waiting, and not one that has stalled.
+  //
+  // A BEGIN or a reserve() needs a connection with nothing in flight, which one that keeps being given statements never
+  // is. So each claim waiting has a connection leave `busy` for `draining`, where it takes nothing new, answers what it
+  // has and reaches onopen. Membership of the queue is the only record of it, so a cancelled claim or a closed connection
+  // leaves nothing to clear.
+  //
+  // Whoever holds a connection may be waiting on this very statement. So while one is held, the last connection taking
+  // statements is not drained, and a statement always gets a connection if any is busy: a draining one comes back for
+  // it, and failing that it goes behind a stalled one.
+  function pipelineTarget() {
+    const now = performance.now()
+        , held = connections.some(c => c.reserved)
+        , among = (queue, slow) => connections.filter(c => c.queue === queue && (slow || !stalled(c, now))).sort((a, b) => a.waiting - b.waiting)
+        , taking = among(busy)
+
+    if (held && !taking.length)
+      return among(draining)[0] || among(busy, true)[0] || among(draining, true)[0]
+
+    const leaving = among(draining).length + among(full).filter(c => !c.reserved).length
+    let spare = held || leaving || taking.length > 1
+      ? taking.length - 1
+      : taking.length
+
+    for (let owed = queries.claims - leaving; owed > 0 && spare > 0; owed--, spare--)
+      move(taking.shift(), draining)
+
+    return taking[0]
+  }
+
+  // GBrain (#12134): a connection whose current statement has run for 250 ms beyond the network's round trip.
+  function stalled(c, now) {
+    return c.inflightSince > 0 && now - c.inflightSince > 250 + options.shared.roundTrip
   }
 
   function go(c, query) {
@@ -708,11 +754,13 @@ function Postgres(a, b) {
         queries.shift()
         continue
       }
-      if (executed && (queries.peek().reserve || queries.peek().options && queries.peek().options.onexecute))
+      if (executed && claimsConnection(queries.peek()))
         break
       const query = queries.shift()
-      if (query.reserve)
-        return query.reserve(c)
+      if (query.reserve) {
+        query.reserve(c)
+        return dispatch()
+      }
 
       executed = true
       ready = c.execute(query)
@@ -724,6 +772,9 @@ function Postgres(a, b) {
     ready
       ? move(c, busy)
       : move(c, full)
+
+    // The statements that waited behind this BEGIN may be what its transaction waits on.
+    c.reserved && dispatch()
   }
 
   // GBrain (#6383): a connection the in-flight watchdog retired leaves rotation before its socket closes, so no
@@ -914,7 +965,7 @@ function parseOptions(a, b) {
     socket          : o.socket,
     transform       : parseTransform(o.transform || { undefined: undefined }),
     parameters      : {},
-    shared          : { retries: 0, typeArrayMap: {}, completed: 0 },
+    shared          : { retries: 0, typeArrayMap: {}, completed: 0, roundTrip: 0 },
     ...mergeUserTypes(o.types)
   }
 }
@@ -974,6 +1025,34 @@ function parseUrl(url) {
       searchParams: urlObj.searchParams
     },
     multihost: host.indexOf(',') > -1 && host
+  }
+}
+
+// GBrain (#12122): a BEGIN or a reserve(), which needs a connection to itself.
+function claimsConnection(query) {
+  return !!(query.reserve || query.options && query.options.onexecute)
+}
+
+// GBrain (#12122): the pool's wait queue. It hands queries out in order of arrival and counts the statements and the
+// claims in it. `shift(true)` takes the oldest statement, ahead of any claim.
+function WaitQueue() {
+  const statements = Queue()
+      , claims = Queue()
+
+  let arrivals = 0
+
+  const next = () => !claims.length || statements.length && statements.peek().arrival < claims.peek().arrival
+    ? statements
+    : claims
+
+  return {
+    get length() { return statements.length + claims.length },
+    get statements() { return statements.length },
+    get claims() { return claims.length },
+    push: x => (x.arrival = arrivals++, (claimsConnection(x) ? claims : statements).push(x)),
+    peek: () => next().peek(),
+    shift: statement => (statement ? statements : next()).shift(),
+    remove: x => (claimsConnection(x) ? claims : statements).remove(x)
   }
 }
 

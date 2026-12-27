@@ -93,6 +93,45 @@ public struct Problem: Error, Equatable {
     public static let internalError = Problem(code: "internal", status: 500, title: "Internal error",
                                               detail: "The helper hit an unexpected error; the request id is in the helper's log.", retryable: true, retryAfter: 5)
 
+    public static let attachmentsNotAllowed = Problem(code: "attachments_not_allowed", status: 403, title: "Attachment reading is off for this token",
+                                                      detail: "The owner has not let this token read attachments. Reading messages is unchanged.",
+                                                      fix: "Ask the owner; only they decide this. To allow it, they run at the Mac: \"$HOME/Applications/\(HelperIdentity.appName).app/Contents/MacOS/\(HelperIdentity.executable)\" attachments-setup --token <the token's name>")
+    public static let attachmentsNotAllowedFromHere = Problem(code: "attachments_not_allowed", status: 403, title: "Attachment reading is off for this token and machine",
+                                                              detail: "The owner has not let this machine read attachments with this token.",
+                                                              fix: "Ask the owner; only they decide this. To allow it, they run at the Mac: \"$HOME/Applications/\(HelperIdentity.appName).app/Contents/MacOS/\(HelperIdentity.executable)\" attachments-setup --token <the token's name> --from <this machine's Tailscale address>")
+    public static let attachmentNotFound = Problem(code: "attachment_not_found", status: 404, title: "Attachment not found",
+                                                   detail: "That thread has no message with that id and that attachment. A retracted message has none.",
+                                                   fix: "Take thread_id, message_id and attachment_id from the same /v1/imessage/attachments answer.")
+    public static let attachmentNotDownloaded = Problem(code: "attachment_not_downloaded", status: 409, title: "Attachment not on this Mac",
+                                                        detail: "The file has not been downloaded from iCloud yet. The helper never starts a download.",
+                                                        fix: "Open the chat in Messages on the Mac so it downloads the file, then ask again.")
+    public static let attachmentAccessDenied = Problem(code: "attachment_access_denied", status: 503, title: "No access to the attachment",
+                                                       detail: "macOS refused to open the file, although the Messages database opened.",
+                                                       fix: "Check that \(HelperIdentity.appName) is on under Full Disk Access on the Mac.")
+    public static let attachmentMissing = Problem(code: "attachment_missing", status: 410, title: "Attachment file missing",
+                                                  detail: "Messages lists the file as received, but it is not on this Mac. It may have been deleted, or moved to iCloud.",
+                                                  fix: "Open the chat in Messages on the Mac to see whether it can still be downloaded.")
+    public static let attachmentUnsupportedType = Problem(code: "attachment_unsupported_type", status: 415, title: "Unsupported attachment type",
+                                                          detail: "The helper reads text from images and PDFs only.")
+    public static func attachmentTooLarge(_ detail: String) -> Problem {
+        Problem(code: "attachment_too_large", status: 413, title: "Attachment too large", detail: detail)
+    }
+
+    public static let attachmentUnreadable = Problem(code: "attachment_unreadable", status: 422, title: "Attachment unreadable",
+                                                     detail: "The file is damaged or could not be read.")
+    public static let attachmentPasswordProtected = Problem(code: "attachment_password_protected", status: 422, title: "Attachment needs a password",
+                                                            detail: "The PDF is locked with a password.")
+    public static let attachmentRefused = Problem(code: "attachment_refused", status: 403, title: "Attachment refused",
+                                                  detail: "The file is not a regular file inside the Messages attachments folder, or a symbolic link is in the way.")
+    public static let attachmentChanged = Problem(code: "attachment_changed", status: 409, title: "Attachment changed",
+                                                  detail: "The file no longer has the sha256 in the request.", fix: "Start again from page 1 without sha256.")
+    public static let attachmentTimeout = Problem(code: "attachment_timeout", status: 504, title: "Reading the attachment took too long",
+                                                  detail: "No page finished within the time limit.", retryable: true, retryAfter: 5)
+    public static let attachmentBusy = Problem(code: "attachment_busy", status: 503, title: "Another attachment is being read",
+                                               detail: "The helper reads one attachment at a time.", retryable: true, retryAfter: 5)
+    public static let attachmentExtractFailed = Problem(code: "attachment_extract_failed", status: 500, title: "Reading the attachment failed",
+                                                        detail: "The text reader stopped before it finished a page.", retryable: true, retryAfter: 5)
+
     public static func from(_ error: Error, dbPath: String) -> Problem {
         if let problem = error as? Problem { return problem }
         switch error as? DBError {

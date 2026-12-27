@@ -43,6 +43,10 @@
 import type { BrainEngine } from '../engine.ts';
 import {
   closeThreadLoops,
+  dropOrphanedEvidenceThreadLoops,
+  reconcileStaleLlmThreadLoops,
+  reopenExcludedLlmThreadLoops,
+  rewindReplyClosedThreadLoop,
   loadSuppressions,
   settleMuteRecheck,
   upsertOpenLoop,
@@ -50,12 +54,12 @@ import {
   type SuppressionSet,
 } from '../loops/loops-store.ts';
 import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
-import { isCalendarSystemMail, isNoiseSender, isPositivelyAutomated, textAboveForward } from './google-render.ts';
+import { isCalendarSystemMail, isNoiseSender, isPositivelyAutomated, renderThreadPage, textAboveForward } from './google-render.ts';
 export { isPositivelyAutomated } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { ownerWroteToFor } from './loops-reciprocity.ts';
-import type { GmailMessageMeta, GmailThreadData } from './types.ts';
+import { isExcludedGmailMessage, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 
 export const INBOUND_GRACE_HOURS = 24;
 export const OUTBOUND_GRACE_HOURS = 72;
@@ -151,7 +155,7 @@ export function detectThreadLoop(
   suppressions?: SuppressionSet,
   policy: LoopDetectPolicy = {},
 ): ThreadLoopVerdict {
-  const messages = thread.messages.filter((m) => m.internalDateMs > 0);
+  const messages = thread.messages.filter((m) => m.internalDateMs > 0 && !isExcludedGmailMessage(m.labelIds));
   if (messages.length === 0) return { open: [], close: [] };
 
   // Substantive = not from a noise sender, and not Google Calendar system
@@ -317,6 +321,22 @@ export function invalidateSuppressionCache(engine: BrainEngine): void {
   suppressionCache.delete(engine);
 }
 
+/** Check cached `mute_recheck` membership for a thread without running a Seq Scan UPDATE. */
+export async function hasMuteRecheckThread(engine: BrainEngine, sourceId: string, threadId: string): Promise<boolean> {
+  const suppressions = await suppressionsFor(engine, sourceId);
+  return Boolean(suppressions.recheckThreads?.has(threadId));
+}
+
+/** Remove a settled thread from the in-process `mute_recheck` cache. */
+export function clearMuteRecheckCacheEntry(engine: BrainEngine, sourceId: string, threadId: string): void {
+  suppressionCache.get(engine)?.get(sourceId)?.set.recheckThreads?.delete(threadId);
+}
+
+/** Mark a thread in the in-process cache when an `llm_extract` loop is dropped as `excluded_thread`. */
+export function markExcludedLlmCacheEntry(engine: BrainEngine, sourceId: string, threadId: string): void {
+  suppressionCache.get(engine)?.get(sourceId)?.set.excludedLlmThreads?.add(threadId);
+}
+
 /**
  * Apply the verdict: close thread loops that no longer hold, upsert the ones
  * that do (dedup key 'thread:<threadId>:<loop_type>' — reopen on conflict).
@@ -331,23 +351,85 @@ export async function applyThreadLoopVerdict(
   pageSlug: string | null,
   now: Date = new Date(),
   exclusion: LoopsExclusionPolicy = NO_EXCLUSION,
+  opts?: { allowReplyReopen?: boolean; allowLlmReopen?: boolean },
 ): Promise<ThreadLoopVerdict> {
   const suppressions = await suppressionsFor(engine, sourceId);
   const policy: LoopDetectPolicy = { ownerWroteTo: await ownerWroteToFor(engine, sourceId, myAddresses) };
+  const visibleMessages = thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds));
+  const visibleLabels = visibleMessages.flatMap((m) => m.labelIds);
   // One verdict, two lanes: `close` is the turn-flip set (suppression- and
   // grace-independent — only a genuine reply closes, and only the answered
   // type); `open` is suppression-filtered. A held loop (grace window,
   // CC-only nudge, muted sender) is neither opened nor closed.
-  const verdict = withLabelExclusion(detectThreadLoop(thread, myAddresses, now, suppressions, policy), exclusion,
-    thread.messages.flatMap((m) => m.labelIds));
+  const verdict = withLabelExclusion(detectThreadLoop(thread, myAddresses, now, suppressions, policy), exclusion, visibleLabels);
+
+  const hasOmitted = thread.messages.some((m) => m.omitted);
+  const hasTruncated = visibleMessages.some((m) => m.bodyTruncated);
+  const hasExcluded = (thread.excludedMessageCount ?? 0) > 0 || thread.messages.some((m) => isExcludedGmailMessage(m.labelIds));
+  const canReopenReplyClosed = !hasOmitted && (hasExcluded || Boolean(opts?.allowReplyReopen));
 
   const desired = new Set(verdict.open.map((s) => s.loopType));
   const toClose = verdict.close.filter((t) => !desired.has(t));
   if (toClose.length > 0) {
-    await closeThreadLoops(engine, sourceId, thread.threadId, 'reply_detected', toClose);
+    await closeThreadLoops(engine, sourceId, thread.threadId, 'reply_detected', toClose, hasExcluded ? { rewindActivityForReopen: true } : undefined);
+  }
+  if (canReopenReplyClosed) {
+    const visibleIds = visibleMessages.map((m) => m.id);
+    await dropOrphanedEvidenceThreadLoops(engine, sourceId, thread.threadId, visibleIds, [...desired]);
+    const newestVisibleMs = visibleMessages.reduce((max, m) => Math.max(max, m.internalDateMs), 0);
+    if (newestVisibleMs > 0) {
+      const newestVisibleIso = new Date(newestVisibleMs).toISOString();
+      let cachedBodies: string[] | undefined;
+      const getVisibleBodies = (): string[] => {
+        if (!cachedBodies) {
+          const rendered = renderThreadPage(thread);
+          cachedBodies = [
+            ...visibleMessages.flatMap((m) => [m.subject, m.bodyText]),
+            ...(rendered ? [rendered.markdown] : []),
+          ];
+        }
+        return cachedBodies;
+      };
+      if (!hasTruncated) {
+        const { dropped } = await reconcileStaleLlmThreadLoops(engine, sourceId, thread.threadId, newestVisibleIso, getVisibleBodies);
+        if (dropped > 0) suppressions.excludedLlmThreads?.add(thread.threadId);
+      }
+      const labelOk = !isExcludedByLabels(exclusion, visibleLabels) && exclusion.unresolved.length === 0;
+      const anyVisibleSenderMuted = visibleMessages.some((m) => {
+        const addr = m.fromAddress.trim().toLowerCase();
+        return addr.length > 0 && suppressions.senders.has(addr);
+      });
+      const allowLlmReopen = opts?.allowLlmReopen ?? true;
+      if (allowLlmReopen && labelOk && !anyVisibleSenderMuted && !suppressions.threads.has(thread.threadId.toLowerCase()) && suppressions.excludedLlmThreads?.has(thread.threadId)) {
+        const { remaining } = await reopenExcludedLlmThreadLoops(
+          engine,
+          sourceId,
+          thread.threadId,
+          newestVisibleIso,
+          getVisibleBodies,
+          suppressions.senders,
+          pageSlug,
+        );
+        if (remaining === 0) suppressions.excludedLlmThreads.delete(thread.threadId);
+      }
+    }
   }
 
-  for (const spec of verdict.open) await upsertThreadLoop(engine, sourceId, thread.threadId, spec, pageSlug);
+  for (const spec of verdict.open) {
+    if (canReopenReplyClosed) {
+      await rewindReplyClosedThreadLoop(engine, sourceId, thread.threadId, spec.loopType, new Date(spec.lastActivityMs).toISOString());
+    }
+    await upsertThreadLoop(engine, sourceId, thread.threadId, spec, pageSlug);
+  }
+  if (canReopenReplyClosed && verdict.held) {
+    await rewindReplyClosedThreadLoop(
+      engine,
+      sourceId,
+      thread.threadId,
+      verdict.held.spec.loopType,
+      new Date(verdict.held.spec.lastActivityMs).toISOString(),
+    );
+  }
   // #5012: an unmute's re-check that neither reopened nor answered the queued loop leaves it closed;
   // a grace hold keeps it queued until the hold settles.
   if (!verdict.held && suppressions.recheckThreads?.has(thread.threadId)) {

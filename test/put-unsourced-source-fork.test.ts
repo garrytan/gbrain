@@ -150,6 +150,134 @@ describe('an unsourced local put does not fork a page that lives in another sour
     expect(out.body?.source_id).toBe('default');
     expect(lines).toContain("[gbrain] sole non-default source 'vault' exists, but 'default' is non-empty — routing to 'default' (#3070 emptiness guard). Pass --source vault or set sources.default to target it.");
   }, 120_000);
+
+  test('GST-7048: unsourced local edit_page and append_page refuse with canonical-source redirect naming --source-id vault, while remote=true leaks nothing', async () => {
+    const snap = (await engine.readPageSnapshot(SLUG, { sourceId: 'vault' }))!;
+    // Trusted local unsourced edit_page (real + dry_run)
+    for (const dryRun of [false, true]) {
+      const out = await dispatchToolCall(engine, 'edit_page', {
+        slug: SLUG,
+        expected_revision: snap.revision,
+        edits: [{ old_text: 'acme-example', new_text: 'widget-co' }],
+        ...(dryRun ? { dry_run: true } : { request_id: randomUUID() }),
+      }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+      expect(out.isError).toBe(true);
+      const err = JSON.parse(out.content.map(c => c.text).join('\n')) as { code?: string; error?: string; detail?: string; message: string };
+      expect(err.error ?? err.code).toBe('invalid_params');
+      expect(err.detail).toBe('slug_in_other_source');
+      expect(err.message).toContain('--source-id vault');
+    }
+    // Trusted local unsourced append_page (real + dry_run)
+    for (const dryRun of [false, true]) {
+      const out = await dispatchToolCall(engine, 'append_page', {
+        slug: SLUG,
+        text: 'Appended line.',
+        request_id: randomUUID(),
+        ...(dryRun ? { dry_run: true } : {}),
+      }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+      expect(out.isError).toBe(true);
+      const err = JSON.parse(out.content.map(c => c.text).join('\n')) as { code?: string; error?: string; detail?: string; message: string };
+      expect(err.error ?? err.code).toBe('invalid_params');
+      expect(err.detail).toBe('slug_in_other_source');
+      expect(err.message).toContain('--source vault');
+    }
+    // S7: mutate a dedicated slug so shared fixture SLUG stays untouched regardless of test order.
+    const dedicated = 'people/dedicated-edit-example';
+    expect((await put(dedicated, page('Works at acme-example.'), { implicit: false, ctxSource: 'vault' })).isError).toBe(false);
+    const dedicatedSnap = (await engine.readPageSnapshot(dedicated, { sourceId: 'vault' }))!;
+    const edited = await dispatchToolCall(engine, 'edit_page', {
+      slug: dedicated,
+      source_id: 'vault',
+      expected_revision: dedicatedSnap.revision,
+      edits: [{ old_text: 'acme-example', new_text: 'acme-example (verified)' }],
+      request_id: randomUUID(),
+    }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+    expect(edited.isError, edited.content.map(c => c.text).join('\n')).not.toBe(true);
+    const appended = await dispatchToolCall(engine, 'append_page', {
+      slug: dedicated,
+      source_id: 'vault',
+      text: 'Verified append.',
+      request_id: randomUUID(),
+    }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+    expect(appended.isError, appended.content.map(c => c.text).join('\n')).not.toBe(true);
+
+    // S8: multi-holder slug refuses unsourced edit_page, append_page, and begin_page_upload(mode: 'replace') naming both sources.
+    const multiSlug = 'people/multi-holder-example';
+    await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('vault-two', 'Vault Two', '{}'::jsonb) ON CONFLICT (id) DO UPDATE SET archived = false");
+    try {
+      expect((await put(multiSlug, page('In vault.'), { implicit: false, ctxSource: 'vault' })).isError).toBe(false);
+      expect((await put(multiSlug, page('In vault-two.'), { implicit: false, ctxSource: 'vault-two' })).isError).toBe(false);
+      const multiSnap = (await engine.readPageSnapshot(multiSlug, { sourceId: 'vault' }))!;
+      const multiEdit = await dispatchToolCall(engine, 'edit_page', {
+        slug: multiSlug,
+        expected_revision: multiSnap.revision,
+        edits: [{ old_text: 'In vault', new_text: 'Updated' }],
+        request_id: randomUUID(),
+      }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+      expect(multiEdit.isError).toBe(true);
+      const multiEditErr = JSON.parse(multiEdit.content.map(c => c.text).join('\n')) as { detail?: string; message: string };
+      expect(multiEditErr.detail).toBe('slug_in_other_source');
+      expect(multiEditErr.message).toContain('vault');
+      expect(multiEditErr.message).toContain('vault-two');
+
+      const { createHash } = await import('node:crypto');
+      const repBytes = Buffer.from(page('Replacement body.'), 'utf8');
+      const repUpload = await dispatchToolCall(engine, 'begin_page_upload', {
+        slug: multiSlug,
+        mode: 'replace',
+        expected_revision: multiSnap.revision,
+        total_bytes: repBytes.length,
+        sha256: createHash('sha256').update(repBytes).digest('hex'),
+        request_id: randomUUID(),
+      }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+      expect(repUpload.isError).toBe(true);
+      const repErr = JSON.parse(repUpload.content.map(c => c.text).join('\n')) as { detail?: string; message: string };
+      expect(repErr.detail).toBe('slug_in_other_source');
+      expect(repErr.message).not.toContain('--source-id default');
+    } finally {
+      await engine.executeRaw("UPDATE sources SET archived = true WHERE id = 'vault-two'");
+    }
+
+    // R1: enforcedMember mode (GBRAIN_ENFORCED_MEMBER) NEVER probes other sources via slug_in_other_source!
+    const enforcedEdit = await dispatchToolCall(engine, 'edit_page', {
+      slug: SLUG,
+      expected_revision: snap.revision,
+      edits: [{ old_text: 'acme-example', new_text: 'probe' }],
+      request_id: randomUUID(),
+    }, { remote: false, sourceId: 'default', localSourceImplicit: true, enforcedMember: true, takesHoldersAllowList: ['world'] });
+    expect(enforcedEdit.isError).toBe(true);
+    const enforcedText = enforcedEdit.content.map(c => c.text).join('\n');
+    expect(enforcedText).toContain('not_found');
+    expect(enforcedText).not.toContain('vault');
+    expect(enforcedText).not.toContain('slug_in_other_source');
+
+    // CRITICAL SECURITY INVARIANT: remote=true MUST NEVER leak cross-source existence!
+    const remoteEdit = await dispatchToolCall(engine, 'edit_page', {
+      slug: SLUG,
+      expected_revision: snap.revision,
+      edits: [{ old_text: 'acme-example', new_text: 'probe' }],
+      request_id: randomUUID(),
+    }, { remote: true, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+    expect(remoteEdit.isError).toBe(true);
+    const remoteEditText = remoteEdit.content.map(c => c.text).join('\n');
+    expect(remoteEditText).not.toContain('vault');
+    expect(remoteEditText).not.toContain('slug_in_other_source');
+    expect(remoteEditText).not.toContain('--source-id');
+
+    const remoteAppend = await dispatchToolCall(engine, 'append_page', {
+      slug: SLUG,
+      text: 'Probe line.',
+      request_id: randomUUID(),
+    }, { remote: true, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+    expect(remoteAppend.isError).toBe(true);
+    const remoteAppendText = remoteAppend.content.map(c => c.text).join('\n');
+    expect(remoteAppendText).not.toContain('vault');
+    expect(remoteAppendText).not.toContain('slug_in_other_source');
+    expect(remoteAppendText).not.toContain('--source-id');
+
+    // Default still holds no shadow copy.
+    expect(await engine.readPageSnapshot(SLUG, { sourceId: 'default', includeDeleted: true })).toBeNull();
+  }, 120_000);
 });
 
 describe('a restricted local writer is not told about pages in sources its grant does not cover (PGLite)', () => {

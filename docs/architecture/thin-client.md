@@ -1,6 +1,6 @@
 # Thin-client routing (remote MCP)
 
-On-demand reference (see CLAUDE.md Reference map). Current behavior + invariants
+On-demand reference. Current behavior + invariants
 only; release history lives in `CHANGELOG.md` + git.
 
 `gbrain init --mcp-only` sets up a thin-client install: no local brain content,
@@ -81,7 +81,7 @@ carries the routing-seam picture):
   without its own route fails with its hint, never "No database URL". localOnly ops on
   thin-client refuse via `refuseThinClient` (with pinpoint hint table
   `THIN_CLIENT_REFUSE_HINTS`, which covers the full DB-bound command surface —
-  sync, embed, extract, migrate, enrich, dream, jobs, sources, pages, files,
+  sync, embed, extract, migrate, dream, jobs, sources, pages, files,
   eval, code-*, and more). Banner via `printIdentityBannerBestEffort`
   before each routed call (suppressed by `--quiet`, `GBRAIN_NO_BANNER=1`,
   non-TTY default). Exhaustive TS `never` switch on `RemoteMcpError.reason`
@@ -95,6 +95,11 @@ carries the routing-seam picture):
   `checkHostHonoredParams` fails the command when the host's unknown-parameter
   warning names a scope param the client sent (an older host would otherwise
   answer unscoped); hosts that predate those warnings cannot be detected.
+  The host's notices are kept as they arrive (`onRemoteNotices` in
+  `mcp-client.ts`, `keepHostNotices` in `src/cli/op-notices.ts`), rewritten to
+  the command a shell can run, and printed with the result: under `notices` in
+  a `--json` object, else on stderr. A command that prints its own document and
+  never asks for them gets them on stderr at exit (#13245).
 - `src/core/mcp-client.ts` — `callRemoteTool(config, toolName, args, opts)`,
   the transport under the routing seam. All transport errors normalize to
   `RemoteMcpError` via the `toRemoteMcpError` funnel, with a stable
@@ -176,11 +181,14 @@ same entry it would use for a local one.
   (`gbrain auth register-client <name> --grant-types client_credentials
   --scopes read`) used from its own `GBRAIN_HOME`.
 - **Failures.** A transport failure becomes the v1 agent envelope with a
-  bounded `recovery` and a `fix` that never adds a scope. A write that may
+  bounded `recovery` and a `fix` that never adds a scope. A journaled write that may
   have reached the host keeps its `request_id` with
   `submission_status: "unknown"` (`write_outcome_unknown`): read the receipt
   with `get_write_request` or `gbrain write-request -- <id>`, or resend with
-  the same `request_id`. One HTTP 401 re-mints the token and resends once with
+  the same `request_id`. For `log_action` and `policy_reserve`, check
+  `get_action` with the original `request_id` instead. If you sent no ID,
+  do not resend: check `ledger_entries` or ask the host owner to check for
+  the entry or hold. One HTTP 401 re-mints the token and resends once with
   the same `request_id`. URLs in every envelope and stderr line lose their
   userinfo, query and fragment. An unexpected fault writes a 0600 trace under
   `<GBRAIN_HOME>/.gbrain/bridge-traces/`, answers `internal_error`, and the
@@ -192,8 +200,10 @@ same entry it would use for a local one.
 - **Lifecycle.** Same as local stdio serve: signals, the parent watchdog,
   `MCP_STDIO=1` (stdin EOF is not a disconnect), and a stdin-EOF drain whose
   bound is the call timeout (`gbrain --timeout=Ns serve`, default 180 s). A
-  write still in flight when the drain expires is logged with its
-  `request_id` and the exit code is 1.
+  write still in flight when the drain expires is logged as
+  `write_outcome_unknown` with its `request_id` (when set; blank ledger IDs
+  are omitted) and recovery advice (`get_action` or `ledger_entries` for
+  `log_action` and `policy_reserve`), and the exit code is 1.
 
 Code: `src/mcp/remote-bridge.ts`, `src/mcp/remote-bridge-errors.ts`,
 `src/mcp/remote-bridge-args.ts`, `src/mcp/stdio-lifecycle.ts`, and

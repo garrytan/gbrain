@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { join } from 'node:path';
+import { registerSignalOwner } from '../core/process-cleanup.ts';
 import {
   computeRelayReleaseSha,
   resolveRelayDeploymentConfig,
@@ -46,6 +47,7 @@ import {
   runRelayV2Session,
   withRelayV1InitGuard,
 } from './relay-v2.ts';
+import { runRelayV2Mailbox } from './relay-v2-mailbox.ts';
 import { runRelayV2Webhook } from './relay-v2-webhook.ts';
 import { runRelayV2HookBridge, runRelayV2Worker } from './relay-v2-worker.ts';
 
@@ -153,6 +155,7 @@ Subcommands:
   attach <id>        Attach to a live Agent Relay v2 SSE session event stream
   worker <cmd>       Manage/run Agent Relay v2 ACP worker daemon (start|probe|repo)
   webhook <cmd>      Manage Agent Relay v2 Standard Webhooks (create|list|pause|resume|delete|deliveries|replay)
+  mailbox <cmd>      Manage Agent Relay v2 peer mailbox routes, X25519 keys, and purge (route|keygen|purge)
   canary [--v2]      Run the release-SHA isolation canary (v1 or --v2 full-closure)
   catalog-refresh    Build & Ed25519-sign a per-age-band YouTube UULF watch catalog
   sync-decision      Ingest one GHome decisionSyncCommand / bobochangDecisionSyncCommand payload
@@ -185,12 +188,15 @@ Key flags:
                    [--release-sha <sha>] [--db-path <file>] [--resolved-path <file>] --json\n`);
 }
 
-function waitForShutdownSignal(onShutdown: () => Promise<void>): Promise<void> {
+/** `ordered`: SIGTERM and SIGHUP wait for `onShutdown` instead of the generic exit, which would leave a running hand-off unrecorded. */
+function waitForShutdownSignal(onShutdown: () => Promise<void>, opts: { ordered?: boolean } = {}): Promise<void> {
   return new Promise<void>((resolve) => {
     let stopping = false;
+    const releaseOwner = opts.ordered ? registerSignalOwner('relay listen', () => handler(), ['SIGTERM', 'SIGHUP']) : null;
     const handler = (): void => {
       if (stopping) return;
       stopping = true;
+      releaseOwner?.();
       process.off('SIGINT', handler);
       process.off('SIGTERM', handler);
       void onShutdown().finally(resolve);
@@ -418,6 +424,7 @@ async function runListen(args: string[]): Promise<void> {
     try {
       await listener.register();
       const tick = await listener.runOnce();
+      await listener.settleHandoffs();
       await emitOutput(
         jsonMode,
         { harness, endpoint_id: listener.endpointId, ...tick },
@@ -442,7 +449,7 @@ async function runListen(args: string[]): Promise<void> {
     waitForShutdownSignal(async () => {
       await listener.stop();
       directStore?.close();
-    }),
+    }, { ordered: true }),
   ]);
   await listener.stop();
   directStore?.close();
@@ -855,6 +862,10 @@ export async function runRelayCommand(args: string[]): Promise<void> {
     await runRelayV2Webhook(rest);
     return;
   }
+  if (sub === 'mailbox') {
+    await runRelayV2Mailbox(rest);
+    return;
+  }
   if (sub === 'hook-bridge') {
     await runRelayV2HookBridge(rest);
     return;
@@ -909,9 +920,13 @@ export async function runRelayCommand(args: string[]): Promise<void> {
       '--out-secret-file',
       '--allow-cidr',
       '--push-remote',
+      '--x25519-pubkey',
+      '--require-e2ee',
+      '--expected-audience',
+      '--mailbox-retention-hours',
     ]);
     const V2_SERVE_ALLOWED_FLAGS = new Set([
-      '--v2', '--surface', '--behind-serve', '--funnel', '--require-canary', '--v2-db-path', '--mock-driver', '--seed-operator-token', '--with-local-worker', '--worker-uds', '--worker-socket', '--worker-secret-path', '--experimental-acp-v2', '--claude-bare', '--enable-codex-app-server', '--codex-schema-hash', '--webhook-allow-cidr', '--tailnet-whois-socket',
+      '--v2', '--surface', '--behind-serve', '--funnel', '--require-canary', '--v2-db-path', '--mock-driver', '--seed-operator-token', '--with-local-worker', '--worker-uds', '--worker-socket', '--worker-secret-path', '--experimental-acp-v2', '--claude-bare', '--enable-codex-app-server', '--codex-schema-hash', '--webhook-allow-cidr', '--tailnet-whois-socket', '--require-e2ee', '--expected-audience', '--mailbox-retention-hours',
     ]);
     for (const arg of rest) {
       if (arg === '--') break;

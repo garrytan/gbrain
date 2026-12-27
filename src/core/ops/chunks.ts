@@ -8,7 +8,7 @@
 
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { dropHeldFenceRows, stampPageTrust } from '../eligibility/stamp.ts';
-import { worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
 import { isOperatorMeetingRow } from '../search/operator-meetings.ts';
 import type { Operation } from './contract.ts';
@@ -81,7 +81,7 @@ const get_chunks: Operation = {
     const stamped = (await stampPageTrust(ctx.engine, kept.map(c => ({ ...c, slug: p.slug as string })), floor)).map(({ slug: _slug, ...chunk }) => chunk);
     // GST-687: an untrusted reader gets a chat page's chunks, or chunks below the owner's tier, quoted (tool calls summarized on a chat page).
     // GST-4961: a verified operator-authored meeting's chunks are not a chat page's.
-    const info = ctx.remote === false ? null : await pageQuoteInfoById(ctx.engine, stamped.map(c => c.page_id));
+    const info = !appliesRemoteReadPolicy(ctx.remote) ? null : await pageQuoteInfoById(ctx.engine, stamped.map(c => c.page_id));
     const chunks = info === null ? stamped : stamped.map(c => {
       const type = info.types.get(c.page_id);
       const own = isOperatorMeetingRow(info.operatorMeetings, { type, page_id: c.page_id, chunk_text: c.chunk_text, trust_tier: (c as { trust_tier?: unknown }).trust_tier });

@@ -13,11 +13,10 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ChunkInput, CRMode } from '../types.ts';
 import { jsonRowBatches } from '../batch-rows.ts';
-import { readPartialEmbedProgress } from '../ai/embed-batch-plan.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import { wrapChunkTextsForStoredMode } from '../embedding-context.ts';
 import { embeddingInputHash, plainEmbeddingTier } from '../embedding-input-hash.ts';
-import { meterPageBatch, spendGrant } from '../page-embedding-budget.ts';
+import { meterPageBatch, spendGrantKeepingPaid } from '../page-embedding-budget.ts';
 import { acquirePageEmbeddingLease, vectorlessChunkIndexes } from '../page-embedding-lease.ts';
 import { embeddingInputContext, embeddingWriteTarget } from '../page-state/projections.ts';
 import { quoteIdentifier, vectorCastSuffix } from '../search/embedding-column.ts';
@@ -41,8 +40,12 @@ export interface SegmentedEmbedOpts {
   signal?: AbortSignal;
   signature?: string | null;
   approvedCapUsd?: number;
+  /** The save being embedded is by a writer who may use paid model calls: a `paid_calls_off` hold on the page ends. */
+  liftPaidCallsOff?: boolean;
   /** Runs inside the install transaction after the page guard (ownership, effect claim); throwing installs nothing. */
   beforeInstall?: (tx: BrainEngine) => Promise<void>;
+  /** Asked under the page's embedding lease, with the vector column its rows would go to: true sends nothing more of the page. */
+  isDone?: (column: string) => Promise<boolean>;
   /** Runs before each wait for the page's embedding lease (page-embedding-lease.ts); an effect renews its claim there. */
   whileWaiting?: () => Promise<void>;
 }
@@ -105,32 +108,25 @@ export async function listSegmentedStaleRows(engine: Pick<BrainEngine, 'executeR
  * text while that row is in the live generation and the page's title, mode and
  * write target are unchanged. Returns how many rows were still pending and how
  * many took a vector; null when the budget holds the page or the cap left
- * nothing to embed.
+ * nothing to embed. When the call failed after paying for some rows, those are installed and `failure` holds the error.
  */
 export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmbedPage, listed: readonly SegmentedStaleRow[],
-  opts: SegmentedEmbedOpts & { includeEmbedded?: boolean }): Promise<{ pending: number; installed: number; busy?: true; budgetStopped?: true; budgetError?: BudgetExhausted } | null> {
+  opts: SegmentedEmbedOpts & { includeEmbedded?: boolean }): Promise<{ pending: number; installed: number; busy?: true; budgetStopped?: true; budgetError?: BudgetExhausted; failure?: unknown } | null> {
   if (listed.length === 0) return { pending: 0, installed: 0 };
   await using lease = await acquirePageEmbeddingLease(engine, page.id, { signal: opts.signal, whileWaiting: opts.whileWaiting });
   if (lease.busy) return { pending: listed.length, installed: 0, busy: true };
   const target = await embeddingWriteTarget(engine);
+  if (await opts.isDone?.(target.column.name)) return { pending: 0, installed: 0 };
   const missing = opts.includeEmbedded ? null : await vectorlessChunkIndexes(engine, page.id, target.column.name);
   const rows = missing ? listed.filter(row => missing.has(row.chunk_index)) : listed;
   if (rows.length === 0) return { pending: 0, installed: 0 };
   const asRead = await readChunkInputHashes(engine, page.id, rows.map(row => row.chunk_index));
-  const metered = await meterPageBatch(engine, page, rows, { signature: opts.signature ?? null, approvedCapUsd: opts.approvedCapUsd });
+  const metered = await meterPageBatch(engine, page, rows, { signature: opts.signature ?? null, approvedCapUsd: opts.approvedCapUsd, liftPaidCallsOff: opts.liftPaidCallsOff });
   if (!metered) return null;
   const chunks = metered.chunks;
-  let vectors: (Float32Array | null)[];
-  let budgetStopError: BudgetExhausted | null = null;
-  try {
-    vectors = await spendGrant(metered.grant, () => opts.embedFn(wrapChunkTextsForStoredMode(page, chunks), { abortSignal: opts.signal }));
-  } catch (error) {
-    const partial = readPartialEmbedProgress(error);
-    if (!(error instanceof BudgetExhausted) || !partial || partial.completed === 0 || partial.vectors.length !== chunks.length) throw error;
-    vectors = partial.vectors;
-    budgetStopError = error;
-  }
-  if (vectors.length !== chunks.length || vectors.some(v => v === null ? budgetStopError === null : (!v?.length || !v.every(Number.isFinite)))) {
+  const { vectors, stopped } = await spendGrantKeepingPaid(metered.grant, chunks.length,
+    () => opts.embedFn(wrapChunkTextsForStoredMode(page, chunks), { abortSignal: opts.signal }));
+  if (vectors.length !== chunks.length || vectors.some(v => v === null ? stopped === undefined : (!v?.length || !v.every(Number.isFinite)))) {
     throw new Error('Embedding provider returned an incomplete or invalid batch');
   }
   const tier = plainEmbeddingTier(page.contextual_retrieval_mode);
@@ -142,12 +138,11 @@ export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmb
     const chunk = chunks[i]!;
     updates.push({ chunk_index: chunk.chunk_index, chunk_text: chunk.chunk_text, vector, hash: embeddingInputHash(provenance, tier, chunk), expected: asRead.get(chunk.chunk_index) ?? null });
   }
-  const budgetStopped = budgetStopError !== null;
   return {
     pending: rows.length,
     installed: await installSegmentedVectors(engine, page, target, updates,
       async tx => { await lease.assertHeld(tx); await opts.beforeInstall?.(tx); }),
-    ...(budgetStopError ? { budgetStopped: true as const, budgetError: budgetStopError } : {}),
+    ...(stopped instanceof BudgetExhausted ? { budgetStopped: true as const, budgetError: stopped } : stopped !== undefined ? { failure: stopped } : {}),
   };
 }
 
@@ -226,12 +221,12 @@ export async function listSegmentChunkRows(engine: Pick<BrainEngine, 'executeRaw
  * `occurrenceIds`, the occurrences an append added; every live row with
  * `all`), newest first, one keyset batch at a time, until the rows run out
  * (`complete`), the budget holds the page or leaves no room (`stopped:
- * 'budget'`), or the page moved under an install (`stopped: 'page_moved'`).
+ * 'budget'`), the provider failed after paying for some rows (`failure`, for the caller to raise), or the page moved under an install (`stopped: 'page_moved'`).
  * An approval (`approvedCapUsd`) raises the page's cap once per run: later
  * batches keep the approval's lifted hold but spend under the cap it set.
  */
 export async function embedSegmentedPage(engine: BrainEngine, page: SegmentedEmbedPage,
-  opts: SegmentedEmbedOpts & { occurrenceIds?: readonly number[]; batchRows?: number; all?: boolean }): Promise<{ embedded: number; complete: boolean; stopped?: 'budget' | 'page_moved' | 'busy' }> {
+  opts: SegmentedEmbedOpts & { occurrenceIds?: readonly number[]; batchRows?: number; all?: boolean }): Promise<{ embedded: number; complete: boolean; stopped?: 'budget' | 'page_moved' | 'busy' | 'failed'; failure?: unknown }> {
   const column = (await embeddingWriteTarget(engine)).column.name;
   const limit = opts.batchRows ?? SEGMENTED_EMBED_BATCH_ROWS;
   let embedded = 0;
@@ -244,6 +239,7 @@ export async function embedSegmentedPage(engine: BrainEngine, page: SegmentedEmb
     if (done === null) return { embedded, complete: false, stopped: 'budget' };
     if (done.busy) return { embedded, complete: false, stopped: 'busy' };
     embedded += done.installed;
+    if (done.failure !== undefined) return { embedded, complete: false, stopped: 'failed', failure: done.failure };
     if (done.budgetStopped) return { embedded, complete: false, stopped: 'budget' };
     if (done.pending > 0 && done.installed === 0) return { embedded, complete: false, stopped: 'page_moved' };
     if (done.installed < done.pending) return { embedded, complete: false, stopped: 'budget' };

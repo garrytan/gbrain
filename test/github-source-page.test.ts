@@ -509,6 +509,7 @@ describe('GitHub App tokens', () => {
         }
         if (url.includes('/access_tokens')) {
           return new Response(
+            // expiry-clock-ok: mocked GitHub API response payload verified by exact timestamp equality
             JSON.stringify({ token: 'ghs_install-token', expires_at: '2026-08-14T02:00:00Z' }),
             { status: 200 },
           );
@@ -538,6 +539,7 @@ describe('GitHub App tokens', () => {
       const fakeFetch = async (url: string, init: RequestInit): Promise<Response> => {
         urls.push(url);
         return new Response(
+          // expiry-clock-ok: mocked GitHub API response payload, never compared to wall clock
           JSON.stringify({ token: 'ghs_x', expires_at: '2026-08-14T02:00:00Z' }),
           { status: 200 },
         );

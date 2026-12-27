@@ -306,13 +306,12 @@ const CORE_PATTERNS: ReadonlyArray<CorePattern> = [
   { name: 'perplexity', source: 'pplx-[A-Za-z0-9]{48}(?![A-Za-z0-9])', since: PROVIDER_KEYS_SINCE },
   { name: 'replicate', source: 'r8_[A-Za-z0-9_-]{37}(?![A-Za-z0-9_-])', since: PROVIDER_KEYS_SINCE },
   // gbrain's own tokens: generateToken (core/utils.ts) mints 'gbrain_' plus an
-  // optional OAuth infix (at_ access / rt_ refresh / cs_ client secret /
-  // code_ auth code) plus 32 random bytes hex. Without this entry the scanner
-  // redacts every vendor's keys but ships its own live tokens — MCP client
-  // tooling prints the Authorization header verbatim into session logs, and
-  // transcript ingest carries it into pages. gbrain_cl_ client ids are public
-  // identifiers, deliberately not listed here.
-  { name: 'gbrain_token', source: 'gbrain_(?:at_|rt_|cs_|code_|rl_|rs_)?[0-9a-f]{64}' },
+  // optional infix (at_/rt_/cs_/code_ OAuth, rl_/rs_ relay, l1_ Level 1 grant)
+  // plus 32 random bytes hex. Without this entry the scanner redacts every
+  // vendor's keys but ships its own live tokens — MCP client tooling prints
+  // the Authorization header verbatim into session logs, and transcript ingest
+  // carries it into pages. gbrain_cl_ client ids are public, not listed here.
+  { name: 'gbrain_token', source: 'gbrain_(?:at_|rt_|cs_|code_|rl_|rs_|l1_)?[0-9a-f]{64}' },
   // JWT: three base64url segments (header.payload.signature). No vendor
   // prefix — this is the wire format of many service-role / session
   // credentials, so it is matched on shape. Same source as the PII family in
@@ -1298,7 +1297,7 @@ export const ECHO_MIN_CHARS_ENTROPY = 12;
  */
 export const ECHO_MIN_CHARS_VENDOR = 20;
 const NON_ECHO_CORE_PATTERNS = new Set(['bearer', 'db_url_credentials', 'url_credentials', 'basic_auth']);
-const VENDOR_ECHO_PATTERNS = new Set(CORE_PATTERNS.map((p) => p.name).filter((name) => !NON_ECHO_CORE_PATTERNS.has(name)));
+export const VENDOR_ECHO_PATTERNS = new Set(CORE_PATTERNS.map((p) => p.name).filter((name) => !NON_ECHO_CORE_PATTERNS.has(name)));
 
 /**
  * A claimed value longer than this is redacted at its claimed span but does
@@ -1428,11 +1427,10 @@ function startEchoSweep(text: string, dict: EchoDictionary): EchoSweep {
  * Splice a plan: `<REDACTED:pattern>` over every claimed span, and over every
  * echo-dictionary occurrence that lies ENTIRELY inside an unclaimed gap,
  * leftmost-longest. The dictionary is read now, not at plan time — a caller
- * that planned several fields into one map gets every field's values here.
- * Output is emitted incrementally as the cursor advances; nothing but the
- * output parts and the O(values) sweep state is retained.
+ * that planned several fields into one map gets every field's values here. Output is emitted as the cursor
+ * advances; only its parts and the O(values) sweep state are retained. `spans` gets each redacted span, in order.
  */
-export function applyRedaction(plan: RedactionPlan): string {
+export function applyRedaction(plan: RedactionPlan, spans?: Array<[from: number, to: number, rule: string]>): string {
   const { text, claimed, echoValues } = plan;
   if (claimed.length === 0 && echoValues.size === 0) return text;
   const sweep = echoValues.size > 0 ? startEchoSweep(text, echoValues) : null;
@@ -1466,6 +1464,7 @@ export function applyRedaction(plan: RedactionPlan): string {
         if (bestPos > at) parts.push(text.slice(at, bestPos));
         parts.push(tokens[best]!);
         at = bestPos + values[best]!.length;
+        spans?.push([bestPos, at, echoValues.get(values[best]!)!]);
       }
     }
     if (at < to) parts.push(text.slice(at, to));
@@ -1480,6 +1479,7 @@ export function applyRedaction(plan: RedactionPlan): string {
     // emitted as its own token rather than skipped, so nothing claimed is
     // ever left in the output.
     parts.push(`<REDACTED:${c.pattern}>`);
+    spans?.push([Math.max(cur, c.abs), c.end, c.pattern]);
     cur = c.end;
   }
   emitGap(cur, text.length);

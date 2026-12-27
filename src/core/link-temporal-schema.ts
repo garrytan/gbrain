@@ -20,7 +20,8 @@
  */
 
 const rls = (table: string) => `DO $rls$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('${table}') AND NOT c.relrowsecurity) THEN
     ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;
   END IF;
 END $rls$;`;

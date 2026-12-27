@@ -105,9 +105,10 @@ export interface FindDuplicatesOptions {
   matchers?: DuplicateMatcher[];
   /**
    * The owner's recorded decisions (gbrain dedupe confirm and reject): every pair inside an `apart` set is kept out of every
-   * group, like `distinct_from`; a group whose members all sit in one `confirmed` set is decided and left out.
+   * group, like `distinct_from`; a group whose members all sit in one `confirmed` set is decided and left out. `heldIds`
+   * are the ids decisions already use: pages that took renamed pages' old names get another one.
    */
-  decided?: { apart: DuplicateMember[][]; confirmed: DuplicateMember[][]; apartEvidence?: string[][] };
+  decided?: { apart: DuplicateMember[][]; confirmed: DuplicateMember[][]; apartEvidence?: string[][]; heldIds?: ReadonlySet<string> };
   /**
    * Read only these pages and every page that shares an exclusive key value (LinkedIn, GitHub, a declared id) with them,
    * two hops out: every group a `clean` class can come from (the company sweep after a sync). Other groups of these pages
@@ -198,7 +199,8 @@ const STRONG_KEYS: ReadonlySet<KeyType> = new Set(['linkedin', 'github', 'domain
  * so "Acme" and "Acme Ltd" agree) and its strong key values (LinkedIn, GitHub, domain, declared ids), never the values
  * themselves. A "different" decision keeps its members' fingerprints, so the pair stays apart after a new slug, a move
  * to another source or a suffix added to the name; a page edited to new keys or another name is new evidence. A page
- * with no strong key has none, since its name alone would keep every namesake apart; its pair stays apart by slug.
+ * with no strong key has none, since its name alone would keep every namesake apart; its pair stays apart by slug,
+ * which follows a rename (membersNow).
  */
 export function pageFingerprint(type: EntityKind, name: string, keys: ReadonlyMap<string, PageKey>): string | null {
   const values = [...keys].filter(([, k]) => STRONG_KEYS.has(k.key)).flatMap(([id, k]) => [...k.values].map(v => `${id}=${v}`)).sort();
@@ -573,9 +575,12 @@ function decidedChecks(decided: FindDuplicatesOptions['decided']) {
   };
 }
 
-function groupId(kind: DuplicateKind, members: DuplicateMember[]): string {
+function groupId(kind: DuplicateKind, members: DuplicateMember[], held?: ReadonlySet<string>): string {
   const lines = members.map(pageKey).sort(cmp).join('\n');
-  return `dedupe/${createHash('sha256').update(`${kind}\n${lines}`).digest('hex').slice(0, 16)}`;
+  for (let n = 1; ; n++) {
+    const id = `dedupe/${createHash('sha256').update(`${kind}\n${lines}${n > 1 ? `\n${n}` : ''}`).digest('hex').slice(0, 16)}`;
+    if (!held?.has(id)) return id;
+  }
 }
 
 /** The finder's view of these pages (missing ones are left out), for the fingerprints a "different" decision keeps. */
@@ -656,7 +661,7 @@ export async function findTypedDuplicateGroups(engine: BrainEngine, opts: FindDu
       .sort((a, b) => cmp(a.source_id, b.source_id) || cmp(a.slug, b.slug));
     const sorted = [...new Map(evidence.map(e => [evidenceKey(e), e])).values()]
       .sort((a, b) => cmp(a.matcher, b.matcher) || cmp(a.rule, b.rule) || cmp(a.key ?? '', b.key ?? '') || cmp(a.field ?? '', b.field ?? ''));
-    const id = groupId(d.kind, members);
+    const id = groupId(d.kind, members, opts.decided?.heldIds);
     kindOf.set(id, d.members[0]!.type);
     groups.push({ id, kind: d.kind, class: cls, members, evidence: sorted });
   }

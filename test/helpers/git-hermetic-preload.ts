@@ -50,6 +50,11 @@ for (const name of ['spawn', 'spawnSync'] as const) {
 }
 
 const kept = gitChildEnv({}, process.env);
+// gitChildEnv's last config entry is its own core.fsync=all, not an inherited one: the tests' own git commands don't flush.
+const inherited = Number(kept.GIT_CONFIG_COUNT) - 1;
+delete kept[`GIT_CONFIG_KEY_${inherited}`];
+delete kept[`GIT_CONFIG_VALUE_${inherited}`];
+if (inherited) kept.GIT_CONFIG_COUNT = String(inherited); else delete kept.GIT_CONFIG_COUNT;
 for (const key of Object.keys(process.env)) if (!(key in kept)) delete process.env[key];
 Object.assign(process.env, kept);
 for (const key of GIT_IDENTITY_ENV_VARS) delete process.env[key];

@@ -92,7 +92,9 @@ async function currentCursor(engine: Pick<BrainEngine, 'executeRaw'>): Promise<C
 interface Row { id: number | string; source_id: string | null; trust_tier: string; write_origin: unknown; [k: string]: unknown }
 
 const SELECT: Readonly<Record<ScanTable, string>> = {
-  pages: `SELECT p.id, p.source_id, p.trust_tier, p.write_origin, p.title, p.compiled_truth, p.timeline, p.frontmatter FROM pages p
+  pages: `SELECT p.id, p.source_id, p.trust_tier, p.write_origin, p.title, p.compiled_truth, p.timeline, p.frontmatter,
+      COALESCE((SELECT array_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id = p.id), ARRAY[]::text[]) AS tags
+    FROM pages p
     WHERE p.id > $1 AND p.deleted_at IS NULL AND p.trust_tier IN (${tierList}) ORDER BY p.id LIMIT $2`,
   facts: `SELECT f.id, f.source_id, f.trust_tier, f.write_origin, f.fact, f.context, f.value, f.source FROM facts f
     WHERE f.id > $1 AND f.trust_tier IN (${tierList}) ORDER BY f.id LIMIT $2`,
@@ -111,7 +113,7 @@ const json = (v: unknown): Record<string, unknown> | null => {
 function assess(table: ScanTable, row: Row): WriteGateAssessment {
   const input = { tier: storedTrustTier(row.trust_tier), origin: json(row.write_origin) as never };
   switch (table) {
-    case 'pages': return assessPageForGate({ title: text(row.title), compiled_truth: text(row.compiled_truth) ?? '', timeline: text(row.timeline), frontmatter: json(row.frontmatter) }, input, SCAN_CONFIG);
+    case 'pages': return assessPageForGate({ title: text(row.title), compiled_truth: text(row.compiled_truth) ?? '', timeline: text(row.timeline), frontmatter: json(row.frontmatter), tags: Array.isArray(row.tags) ? row.tags.filter((t): t is string => typeof t === 'string') : [] }, input, SCAN_CONFIG);
     case 'facts': return assessFactForGate({ fact: text(row.fact) ?? '', context: text(row.context), value: text(row.value), source: text(row.source) }, input, SCAN_CONFIG);
     case 'takes': return assessTakeForGate({ claim: text(row.claim) ?? '', source: text(row.source) }, input, SCAN_CONFIG);
     case 'timeline_entries': return assessTimelineForGate({ summary: text(row.summary) ?? '', detail: text(row.detail), source: text(row.source) }, input, SCAN_CONFIG);

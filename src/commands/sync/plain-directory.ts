@@ -7,7 +7,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
-import { loadConfig } from '../../core/config.ts';
+import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import { matchesAnyGlob, readMetafilePagesMode } from '../../core/sync.ts';
 import { isAnchorOwnedSyncPath } from '../../core/sync-anchor.ts';
@@ -21,6 +21,11 @@ import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from '../../core/persistence/root-registry.ts';
+import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
+import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
+import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
+import { incompleteExportRefusal } from '../import-source-refusal.ts';
+import { collectUnreadablePaths } from '../import-unreadable.ts';
 
 
 /**
@@ -42,7 +47,12 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
     root = realpathSync(registered);
     if (!statSync(root).isDirectory()) return null;
     if (opts.repoPath && realpathSync(opts.repoPath) !== root) return null;
-  } catch { return null; }
+  } catch (err) {
+    const tcc = classifyRemovableVolumeTccFailure(registered, err, hostMacOsVolumeProbe());
+    if (tcc) throw removableVolumeTccOpError(tcc, { sourceId, operation: 'sync' });
+    return null;
+  }
+  assertHostRemovableVolumeReadable(root, { sourceId, operation: 'sync' });
   if (belongsToGitCheckout(root) || hasOwnGitFile(root)) return null;
   if (!managed && await isAnchorOwnedSyncPath(engine, opts, root)) return null;
   if (source.last_commit) {
@@ -69,18 +79,22 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
   const empty = { fromCommit: null, toCommit: '', modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
   serr(`[sync] ${root} is a plain directory, not a Git checkout, so sync imports its files into source ${sourceId}; a file removed from it keeps its page.`);
   const { runImport, collectSyncableFiles, ImportAbortError } = await import('../import.ts');
+  const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;
   if (opts.dryRun) {
-    const files = collectSyncableFiles(root, { strategy: opts.strategy ?? 'markdown', includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine) })
+    const partialExport = firstSync ? incompleteExportRefusal(root) : null;
+    if (partialExport) throw new ImportAbortError(partialExport.message, 1, undefined, partialExport);
+    const unreadable = collectUnreadablePaths({ root, exclude, includeHidden: opts.includeHidden, managed, syncedBefore: !firstSync });
+    const files = collectSyncableFiles(root, { strategy: opts.strategy ?? 'markdown', includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine), onUnreadable: unreadable.onUnreadable })
       .map(abs => relative(root, abs)).filter(path => !matchesAnyGlob(path, exclude) && !(managed && isReservedSkillBundlePath(path)));
     slog(`Plain-directory dry run: ${files.length} file(s) would be imported from ${root}.`);
+    if (unreadable.report() > 0) return { ...empty, status: 'blocked_by_failures', added: files.length, failedFiles: unreadable.failures.length };
     return { ...empty, status: 'dry_run', added: files.length };
   }
-  const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;
-  const keyless = loadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
+  const keyless = tryLoadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
     result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],
-      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
+      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', syncedBefore: !firstSync, ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
     if (opts.signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
   } catch (error) {
     // #7819: a --timeout stop is a resumable partial, as in the full Git import (sync/full.ts).
@@ -88,9 +102,11 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     if (!(error instanceof ImportAbortError) || !error.partialResult || !opts.signal?.aborted || currentJobSignal()?.aborted) throw error;
     const partial = error.partialResult;
     return buildPartialResult({ fromCommit: null, toCommit: '', filesImported: partial.imported, pagesAffected: [], chunksCreated: partial.chunksCreated,
-      added: partial.imported, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' });
+      added: partial.total ?? partial.imported, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' });
   }
   if (result.errors > 0) return { ...empty, status: 'blocked_by_failures', added: result.imported, chunksCreated: result.chunksCreated, failedFiles: result.errors };
+  if (result.pending) return buildPartialResult({ fromCommit: null, toCommit: '', filesImported: result.imported, pagesAffected: [], chunksCreated: result.chunksCreated,
+    added: result.imported + result.pending, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' });
   // A managed brain fences source checkpoints to coordinated writers; the classic import stamps last_sync_at itself.
   if (managed) {
     const attribution = await maintenanceAttribution(engine);

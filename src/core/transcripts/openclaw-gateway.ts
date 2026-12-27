@@ -14,7 +14,9 @@
  *     page oldest first. It still reads an archived session by key. A reset in place keeps the sessionId and drops
  *     the earlier messages from this read. A page holds at most limit messages (up to 1000) within maxBytes (default
  *     512 KiB; since 2026.11 up to a 6 MiB ceiling, before that never above 512 KiB); a Gateway from before 2026.10
- *     refuses maxBytes as an unexpected property.
+ *     refuses maxBytes as an unexpected property. Every text is cut at 8,000 characters unless the call names maxChars
+ *     (500,000 at most), and a message over 128 KiB is only named; both carry __openclaw.truncated (#13413).
+ *   - chat.message.get {sessionKey, messageId, maxChars}: one message whole, up to 8,000,000 characters a text.
  *
  * Every call is one openclaw process, and a process start costs far more than the Gateway's answer, so the reader
  * asks for the largest page the Gateway gives and reads up to HISTORY_CONCURRENCY sessions side by side. Pages of one
@@ -36,14 +38,43 @@ import { execFileBounded } from '../bounded-child-exec.ts';
 import { opError } from '../ops/contract.ts';
 import { applyRedaction, planRedaction } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
-import type { TranscriptMessage } from './types.ts';
-import { utcTimestamp } from './types.ts';
+import { archiveMessageId } from './archive-message-id.ts';
+import { mergeMessageVoiceMetadata, setFilteredMessages, utcTimestamp, type TranscriptMessage } from './types.ts';
+import { CUT_MARK } from './saved-turns.ts';
+import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import type { ArchiveChannel } from './archive-day.ts';
 import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
 import { conversationHash8 } from './archive-day.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
+
+export type GatewayErrorKind = 'unreachable' | 'auth' | 'failed' | 'audit_unavailable' | 'oversized' | 'invalid_response';
+
+export class GatewayTransportError extends Error {
+  readonly kind: GatewayErrorKind;
+  readonly method: string;
+  readonly gatewayVersion?: string;
+  readonly exitCode?: number | null;
+  readonly timedOut?: boolean;
+  constructor(info: { kind: GatewayErrorKind; method: string; gatewayVersion?: string; exitCode?: number | null; timedOut?: boolean }) {
+    super('openclaw gateway call ' + info.method + ' failed (' + info.kind + ')');
+    this.name = 'GatewayTransportError';
+    this.kind = info.kind;
+    this.method = info.method;
+    if (info.gatewayVersion) this.gatewayVersion = info.gatewayVersion;
+    if (info.exitCode !== undefined) this.exitCode = info.exitCode;
+    if (info.timedOut !== undefined) this.timedOut = info.timedOut;
+  }
+}
+
+export interface GatewayCallOptions {
+  timeoutMs?: number;
+  hardDeadlineMs?: number;
+  termGraceMs?: number;
+  maxOutputBytes?: number;
+}
 
 export interface GatewayTransport {
-  call(method: string, params: Record<string, unknown>): Promise<unknown>;
+  call(method: string, params: Record<string, unknown>, callOpts?: GatewayCallOptions): Promise<unknown>;
 }
 
 export interface GatewayConversation {
@@ -54,12 +85,14 @@ export interface GatewayConversation {
   scopeKey: string;
   via: 'gateway';
   channel: ArchiveChannel;
-  session: { meta: { harness: 'openclaw'; sessionId: string; startedAt?: string; raw: Record<string, unknown> }; messages: TranscriptMessage[] };
+  session: { meta: { harness: 'openclaw'; sessionId: string; startedAt?: string; raw: Record<string, unknown> }; messages: TranscriptMessage[]; filteredMessageIds?: string[] };
 }
 
 const LIST_PAGE = 100;
 const HISTORY_PAGE = 1000;
 const HISTORY_MAX_BYTES = 4 * 1024 * 1024;
+const HISTORY_MAX_CHARS = 500_000;
+const MESSAGE_MAX_CHARS = 8_000_000;
 const HISTORY_CONCURRENCY = 4;
 const MAX_PAGES = 10_000;
 
@@ -105,6 +138,54 @@ export function parseGatewayCliOutput(stdout: string, exitCode: number | null): 
   throw gatewayError('failed', message);
 }
 
+const SAFE_GATEWAY_VERSION_RE = /^[0-9]{1,4}\.[0-9]{1,3}\.[0-9]{1,3}(?:-[a-z0-9.]{1,24})?$/i;
+const AUDIT_UNAVAILABLE_CODE_RE = /^(?:METHOD_NOT_FOUND|UNKNOWN_METHOD|NOT_IMPLEMENTED|UNSUPPORTED_METHOD|AUDIT_DISABLED|AUDIT_UNAVAILABLE|LEDGER_DISABLED|LEDGER_UNAVAILABLE|FEATURE_DISABLED)$/i;
+const AUDIT_UNAVAILABLE_MSG_RE = /\b(?:unknown method|method not found|not implemented|unsupported method|logging\.audit|audit[^\n]{0,40}(?:disabled|unavailable)|ledger[^\n]{0,40}(?:disabled|unavailable))\b/i;
+const AUTH_ERROR_CODE_RE = /^(?:AUTH_|UNAUTHORIZED|FORBIDDEN)/i;
+const AUTH_ERROR_MSG_RE = /\b(?:unauthori[sz]ed|forbidden|missing scope|insufficient scope|operator\.read)\b/i;
+const POST_KILL_SETTLE_RESERVE_MS = 1_000;
+
+function extractSafeGatewayVersion(rec: Record<string, unknown> | null): string | undefined {
+  const gw = rec?.gateway && typeof rec.gateway === 'object' ? rec.gateway as Record<string, unknown> : null;
+  const v = typeof gw?.version === 'string' ? gw.version.trim() : '';
+  return SAFE_GATEWAY_VERSION_RE.test(v) ? v : undefined;
+}
+
+export function parseGatewayCliOutputStructured(stdout: string, exitCode: number | null, method: string): unknown {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(stdout.trim());
+  } catch {
+    if (exitCode === 0) throw new GatewayTransportError({ kind: 'invalid_response', method, exitCode });
+    throw new GatewayTransportError({ kind: exitCode !== null && exitCode > 0 ? 'failed' : 'unreachable', method, exitCode });
+  }
+  const rec = doc && typeof doc === 'object' && !Array.isArray(doc) ? doc as Record<string, unknown> : null;
+  const gatewayVersion = extractSafeGatewayVersion(rec);
+  if (rec && rec.ok !== false && (exitCode === 0 || exitCode === null)) return doc;
+  if (!rec) {
+    throw new GatewayTransportError({ kind: exitCode === 0 ? 'invalid_response' : 'failed', method, exitCode });
+  }
+  if (rec.ok !== false) {
+    throw new GatewayTransportError({ kind: 'failed', method, gatewayVersion, exitCode });
+  }
+  const err = (rec.error && typeof rec.error === 'object' ? rec.error : {}) as Record<string, unknown>;
+  const type = String(err.type ?? '');
+  const code = String(err.code ?? '');
+  const message = String(err.message ?? '');
+  const details = (err.details && typeof err.details === 'object' ? err.details : {}) as Record<string, unknown>;
+  const detailsCode = String(details.code ?? '');
+  if (type === 'gateway_transport_error') {
+    throw new GatewayTransportError({ kind: 'unreachable', method, gatewayVersion, exitCode });
+  }
+  if (type === 'gateway_credentials_required' || AUTH_ERROR_CODE_RE.test(detailsCode) || AUTH_ERROR_CODE_RE.test(code) || AUTH_ERROR_MSG_RE.test(message)) {
+    throw new GatewayTransportError({ kind: 'auth', method, gatewayVersion, exitCode });
+  }
+  if (type === 'method_not_found' || type === 'unsupported_method' || AUDIT_UNAVAILABLE_CODE_RE.test(code) || AUDIT_UNAVAILABLE_CODE_RE.test(detailsCode) || AUDIT_UNAVAILABLE_MSG_RE.test(message)) {
+    throw new GatewayTransportError({ kind: 'audit_unavailable', method, gatewayVersion, exitCode });
+  }
+  throw new GatewayTransportError({ kind: 'failed', method, gatewayVersion, exitCode });
+}
+
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 /** The parent variables the openclaw child gets: where binaries and the home folder are, and the locale. */
@@ -115,24 +196,47 @@ export function cliGatewayTransport(opts: {
   bin?: string; url?: string; token?: string; timeoutMs?: number;
   /** Largest stdout the child may write before it is stopped (default 256 MiB). Internal: tests pass a small bound. */
   maxOutputBytes?: number;
+  hardDeadlineMs?: number;
+  termGraceMs?: number;
+  structuredErrors?: boolean;
   /** Test seam: the child launcher (default execFileBounded: array arguments, no shell, SIGKILL after the TERM grace). */
   spawn?: typeof execFileBounded;
 } = {}): GatewayTransport {
   const bin = opts.bin ?? 'openclaw';
-  const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const defaultMaxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const launch = opts.spawn ?? execFileBounded;
+  const structuredErrors = opts.structuredErrors === true;
   // OpenClaw's own OPENCLAW_GATEWAY_URL/_TOKEN count when gbrain's are unset: a working-folder .env cannot set them (env-trust).
   const { GBRAIN_OPENCLAW_GATEWAY_URL, GBRAIN_OPENCLAW_GATEWAY_TOKEN, OPENCLAW_GATEWAY_URL, OPENCLAW_GATEWAY_TOKEN } = process.env;
   const url = opts.url ?? GBRAIN_OPENCLAW_GATEWAY_URL ?? OPENCLAW_GATEWAY_URL;
   const urlVar = opts.url !== undefined || GBRAIN_OPENCLAW_GATEWAY_URL !== undefined ? 'GBRAIN_OPENCLAW_GATEWAY_URL' : 'OPENCLAW_GATEWAY_URL';
   const token = opts.token ?? GBRAIN_OPENCLAW_GATEWAY_TOKEN ?? OPENCLAW_GATEWAY_TOKEN;
-  const timeoutMs = opts.timeoutMs ?? 60_000;
+  const defaultTimeoutMs = opts.timeoutMs ?? 60_000;
   return {
-    call(method, params) {
+    call(method, params, callOpts) {
       if (url && !/^(wss?|https?):\/\/[^\s]+$/i.test(url)) {
+        if (structuredErrors) return Promise.reject(new GatewayTransportError({ kind: 'failed', method }));
         return Promise.reject(gatewayError('failed', urlVar + ' must use the ws, wss, http or https scheme; nothing was run'));
       }
-      const args = ['gateway', 'call', method, '--json', '--params', JSON.stringify(params), '--timeout', String(timeoutMs)];
+      const requestedTimeoutMs = Math.max(50, Math.floor(callOpts?.timeoutMs ?? defaultTimeoutMs));
+      const maxOutputBytes = callOpts?.maxOutputBytes ?? defaultMaxOutputBytes;
+      const hardDeadlineMs = callOpts?.hardDeadlineMs ?? opts.hardDeadlineMs;
+      let rpcTimeoutMs = requestedTimeoutMs;
+      let execTimeoutMs = requestedTimeoutMs + 10_000;
+      let termGraceMs = callOpts?.termGraceMs ?? opts.termGraceMs;
+      if (hardDeadlineMs !== undefined) {
+        const cappedHard = Math.max(0, Math.floor(hardDeadlineMs));
+        const effectiveGrace = termGraceMs ?? Math.min(2_000, Math.max(100, Math.floor(Math.max(0, cappedHard - POST_KILL_SETTLE_RESERVE_MS) / 4)));
+        const availableExecMs = cappedHard - effectiveGrace - POST_KILL_SETTLE_RESERVE_MS;
+        if (availableExecMs < 50) {
+          if (structuredErrors) return Promise.reject(new GatewayTransportError({ kind: 'unreachable', method, timedOut: true }));
+          return Promise.reject(gatewayError('unreachable', 'openclaw gateway call deadline exceeded before launch'));
+        }
+        termGraceMs = effectiveGrace;
+        rpcTimeoutMs = Math.max(50, Math.min(requestedTimeoutMs, availableExecMs));
+        execTimeoutMs = Math.min(availableExecMs, rpcTimeoutMs + 1_000);
+      }
+      const args = ['gateway', 'call', method, '--json', '--params', JSON.stringify(params), '--timeout', String(rpcTimeoutMs)];
       // The URL goes through OPENCLAW_GATEWAY_URL: OpenClaw refuses a --url override whose credential comes only from
       // the environment (gateway_credentials_required, 2026.10.9 and 2026.11.3), and accepts the environment pair.
       // Only the allow-listed parent variables pass, so no inherited OPENCLAW_* value (a cwd .env's included) redirects the child.
@@ -140,8 +244,26 @@ export function cliGatewayTransport(opts: {
       for (const [k, v] of Object.entries(process.env)) if (v !== undefined && CHILD_ENV_ALLOW.has(k)) env[k] = v;
       if (url) env.OPENCLAW_GATEWAY_URL = url;
       if (token) env.OPENCLAW_GATEWAY_TOKEN = token;
-      return launch(bin, args, { env, timeout: timeoutMs + 10_000, maxBuffer: maxOutputBytes, killTree: true }).then(({ error, stdout }) => {
+      return launch(bin, args, {
+        env,
+        timeout: execTimeoutMs,
+        maxBuffer: maxOutputBytes,
+        killTree: true,
+        ...(termGraceMs !== undefined ? { termGraceMs } : {}),
+      }).then(({ error, stdout }) => {
         const code = error && typeof (error as NodeJS.ErrnoException).code === 'string' ? (error as NodeJS.ErrnoException).code : null;
+        if (structuredErrors) {
+          if (code === 'ENOENT') throw new GatewayTransportError({ kind: 'unreachable', method });
+          if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new GatewayTransportError({ kind: 'oversized', method });
+          if (code === 'ETIMEDOUT' || code === 'ABORT_ERR' || Boolean((error as { killed?: boolean } | null)?.killed)) {
+            throw new GatewayTransportError({ kind: 'unreachable', method, timedOut: true });
+          }
+          const outText = String(stdout);
+          if (Buffer.byteLength(outText, 'utf8') > maxOutputBytes) {
+            throw new GatewayTransportError({ kind: 'oversized', method });
+          }
+          return parseGatewayCliOutputStructured(outText, error ? (typeof error.code === 'number' ? error.code : 1) : 0, method);
+        }
         if (code === 'ENOENT') throw gatewayError('unreachable', bin + ' is not on PATH');
         if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw gatewayError('failed', 'openclaw gateway call wrote more than ' + maxOutputBytes + ' bytes, so it was stopped and nothing it wrote was read');
         return parseGatewayCliOutput(String(stdout), error ? (typeof error.code === 'number' ? error.code : 1) : 0);
@@ -179,23 +301,55 @@ function messageTimestamp(value: unknown): string {
 
 const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? v as Record<string, unknown> : {});
 
-/** Whether this Gateway takes the maxBytes page budget; a Gateway from before 2026.10 refuses it as an unexpected property. */
-interface HistoryBudget { maxBytes: boolean }
+/** What this Gateway takes: one from before 2026.10 refuses maxBytes as an unexpected property. */
+interface HistoryBudget { maxBytes?: number; maxChars?: number }
 
 async function historyPage(transport: GatewayTransport, budget: HistoryBudget, sessionKey: string, offset: number): Promise<Record<string, unknown>> {
-  const params = { sessionKey, limit: HISTORY_PAGE, ...(offset ? { offset } : {}) };
-  if (!budget.maxBytes) return asRecord(await transport.call('chat.history', params));
-  try {
-    return asRecord(await transport.call('chat.history', { ...params, maxBytes: HISTORY_MAX_BYTES }));
-  } catch (err) {
-    const e = err as { code?: string; message?: string };
-    if (e.code !== 'archive_gateway_failed' || !/unexpected property '?maxBytes/.test(String(e.message))) throw err;
-    budget.maxBytes = false;
-    return asRecord(await transport.call('chat.history', params));
+  for (;;) {
+    const asked = { ...budget };
+    try {
+      return asRecord(await transport.call('chat.history', { sessionKey, limit: HISTORY_PAGE, ...(offset ? { offset } : {}), ...asked }));
+    } catch (err) {
+      const e = err as { code?: string; message?: string };
+      const properties = [...String(e.message).matchAll(/unexpected property '?(\w+)/g)].map(m => m[1]);
+      const refused = (['maxBytes', 'maxChars'] as const).filter(name => asked[name] !== undefined && properties.includes(name));
+      if (e.code !== 'archive_gateway_failed' || !refused.length) throw err;
+      for (const name of refused) delete budget[name];
+    }
   }
 }
 
-async function readHistory(transport: GatewayTransport, budget: HistoryBudget, sessionKey: string): Promise<{ sessionId?: string; messages: TranscriptMessage[] }> {
+const CUT_CHARS = 8_000;
+const OMITTED = '[chat.history omitted: message too large]';
+
+/** The row with its whole text, or as it is (`left` true) when chat.history shortened it and this Gateway cannot return the message whole. */
+async function wholeRow(transport: GatewayTransport, sessionKey: string, row: Record<string, unknown>): Promise<{ m: Record<string, unknown>; left?: true }> {
+  const { id, truncated, truncatedField } = asRecord(row.__openclaw);
+  // A tool payload shortened beside the text names its field.
+  if (truncated !== true || truncatedField !== undefined) return { m: row };
+  if (typeof id !== 'string') return { m: row, left: true };
+  try {
+    const answer = asRecord(await transport.call('chat.message.get', { sessionKey, messageId: id, maxChars: MESSAGE_MAX_CHARS }));
+    const { content, __openclaw } = asRecord(answer.message);
+    if (answer.ok !== true || !(typeof content === 'string' || Array.isArray(content))) return { m: row, left: true };
+    const stillCut = asRecord(__openclaw).truncated === true && messageText(content).includes(CUT_MARK);
+    return { m: { ...row, content }, ...(stillCut ? { left: true } : {}) };
+  } catch (err) {
+    if ((err as { code?: string }).code !== 'archive_gateway_failed') throw err;
+    return { m: row, left: true };
+  }
+}
+
+/** The texts an earlier release archived of this message, which the whole text replaces on the day's page. */
+function cutTexts(content: unknown, omitted: boolean): string[] {
+  const cut = (text: string) => (text.length <= CUT_CHARS ? text : text.slice(0, /[\uD800-\uDBFF]/.test(text[CUT_CHARS - 1]!) ? CUT_CHARS - 1 : CUT_CHARS) + CUT_MARK);
+  const whole = messageText(content);
+  const shown = messageText(typeof content === 'string' ? cut(content)
+    : Array.isArray(content) && content.map(b => { const { text } = asRecord(b); return typeof text === 'string' ? { ...asRecord(b), text: cut(text) } : b; }));
+  return [...(shown === whole ? [] : [shown]), ...(omitted ? [OMITTED] : [])];
+}
+
+async function readHistory(transport: GatewayTransport, budget: HistoryBudget, sessionKey: string): Promise<{ sessionId?: string; messages: TranscriptMessage[]; cut: TranscriptMessage[]; left: boolean }> {
   const pages: Array<Record<string, unknown>> = [];
   let offset = 0;
   for (let i = 0; i < MAX_PAGES; i++) {
@@ -204,25 +358,54 @@ async function readHistory(transport: GatewayTransport, budget: HistoryBudget, s
     if (page.hasMore !== true || typeof page.nextOffset !== 'number' || page.nextOffset <= offset) break;
     offset = page.nextOffset;
   }
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   const messages: TranscriptMessage[] = [];
+  const cut: TranscriptMessage[] = [];
+  let someLeft = false;
+  const library = new LibraryMarkTracker();
   for (const page of pages.reverse()) {
     for (const raw of Array.isArray(page.messages) ? page.messages : []) {
-      const m = asRecord(raw);
+      const row = asRecord(raw);
+      const { m, left } = row.role === 'user' || row.role === 'assistant' ? await wholeRow(transport, sessionKey, row) : { m: row };
+      library.observe(m);
       const id = asRecord(m.__openclaw).id;
-      if (typeof id === 'string') {
-        if (seen.has(id)) continue;
-        seen.add(id);
+      if (m.role !== 'user' && m.role !== 'assistant') {
+        if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
+        continue;
       }
-      if (m.role !== 'user' && m.role !== 'assistant') continue;
       const text = messageText(m.content);
       const timestamp = messageTimestamp(m.timestamp);
-      if (!text || !timestamp) continue;
-      messages.push({ role: m.role, timestamp, text });
+      if (left) someLeft = true;
+      if (timestamp && (!left || m !== row)) for (const shown of cutTexts(m.content, m !== row)) cut.push({ role: m.role, timestamp, text: shown });
+      if (!text || !timestamp) {
+        if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
+        continue;
+      }
+      const voice = extractExplicitVoiceIdentity(m);
+      const voiceFields = voice.status === 'ok'
+        ? { voiceRef: voice.value.voiceRef, ...(voice.value.originatingEvent ? { originatingEvent: voice.value.originatingEvent } : {}) }
+        : voice.status === 'conflict'
+          ? {
+              voiceRefConflict: true as const,
+              ...(voice.conflictedVoiceRefs?.length ? { voiceRefConflictRefs: voice.conflictedVoiceRefs } : {}),
+            }
+          : {};
+      const nextMsg: TranscriptMessage = library.keep({ role: m.role, timestamp, text, ...voiceFields });
+      if (typeof id === 'string') {
+        const existingIdx = seen.get(id);
+        if (existingIdx !== undefined) {
+          if (existingIdx >= 0) {
+            messages[existingIdx] = mergeMessageVoiceMetadata(messages[existingIdx]!, nextMsg);
+          }
+          continue;
+        }
+        seen.set(id, messages.length);
+      }
+      messages.push(nextMsg);
     }
   }
   const sessionId = pages.map(p => p.sessionId).find((v): v is string => typeof v === 'string');
-  return { ...(sessionId ? { sessionId } : {}), messages };
+  return { ...(sessionId ? { sessionId } : {}), messages, cut, left: someLeft };
 }
 
 export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {}) {
@@ -230,7 +413,7 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
   return {
     harness: 'openclaw' as const,
     name: 'openclaw-gateway',
-    async list(listOpts: { sinceMs?: number } = {}): Promise<GatewayConversation[]> {
+    async list(listOpts: { sinceMs?: number; onUnread?: (kind: 'cut') => void } = {}): Promise<GatewayConversation[]> {
       const rows: Array<Record<string, unknown>> = [];
       let offset = 0;
       for (let i = 0; i < MAX_PAGES; i++) {
@@ -244,7 +427,7 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
         const updated = typeof row.updatedAt === 'number' ? row.updatedAt : null;
         return listOpts.sinceMs === undefined || updated === null || updated >= listOpts.sinceMs;
       });
-      const budget: HistoryBudget = { maxBytes: true };
+      const budget: HistoryBudget = { maxBytes: HISTORY_MAX_BYTES, maxChars: HISTORY_MAX_CHARS };
       const histories: Array<Awaited<ReturnType<typeof readHistory>>> = new Array(wanted.length);
       let next = 0;
       let failure: { error: unknown } | null = null;
@@ -265,8 +448,9 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
         const key = String(row.key);
         const history = histories[i]!;
         if (history.messages.length === 0) continue;
+        if (history.left) listOpts.onUnread?.('cut');
         const sessionId = typeof row.sessionId === 'string' ? row.sessionId : history.sessionId ?? key;
-        out.push({
+        const conv: GatewayConversation = {
           harness: 'openclaw',
           conversationKey: sessionId,
           scopeKey: key,
@@ -280,8 +464,11 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
               raw: { session_id: sessionId, conversation: conversationHash8('openclaw', key), agent_id: typeof row.agentId === 'string' ? row.agentId : null, chat_type: typeof row.chatType === 'string' ? row.chatType : null },
             },
             messages: history.messages,
+            ...(history.cut.length ? { filteredMessageIds: history.cut.map(archiveMessageId) } : {}),
           },
-        });
+        };
+        setFilteredMessages(conv.session, history.cut);
+        out.push(conv);
       }
       return out;
     },

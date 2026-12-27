@@ -121,7 +121,9 @@ gbrain loops drop sender <email> --dry-run   # preview closing one sender's repl
   null`, the sources could not be read (retry). Present the answer as partial:
   name each held item (sender, and subject when shown) and its retry command
   (`gbrain sources retry-held <id>`). Never say "you are clean" on a partial
-  answer.
+  answer. `unread_mail` counts saved threads of the last 30 days that were not
+  read for promises, per source: say how many, and read them yourself
+  (`gbrain list --type email --source-id <id>`, then `gbrain get <slug>`).
 - When presenting loops, show: the counterparty, what's owed (summary), the
   evidence quote, the deep link (opens the exact Gmail thread in the right
   account), and the due date when present. The trusted-local result already
@@ -182,7 +184,7 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 
 - Setup prints `[SHOW USER]` blocks: relay them verbatim, one message per block. `gbrain mcp expose` and `gbrain google` still exit 2 when they need the user's confirmation (documented legacy), so read the block, not just the exit code.
 - A Google credential error (`invalid_grant_revoked`, `consent_timeout`, `wrong_account_consented`, …) carries `{ code, problem, cause, fix }`: show the user the problem and fix; most fixes are "run it again" by the user.
-- `gbrain waiting` refuses on stale data or reports partial coverage from held items: run the sync it names, or `gbrain sources status <id>` then, after the user agrees, `gbrain sources retry-held <id>`.
+- `gbrain waiting` refuses on stale data or reports partial coverage: run the sync it names, or for held items `gbrain sources status <id>` then, after the user agrees, `gbrain sources retry-held <id>`.
 
 ## Anti-Patterns
 
@@ -196,7 +198,8 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
   record is `open_loops` / `gbrain waiting` — search results have no
   loop-state semantics and will happily surface answered threads.
 - **Dropping `completeness: "partial"`.** A partial answer with no loops is
-  not an empty inbox; say which items are held and how to re-attempt them.
+  not an empty inbox; say which items are held and how to re-attempt
+  them, or how many threads were not read.
 - **Bypassing the staleness refusal with `--stale-ok` silently.** Run the
   named `gbrain sync --source <id>` first; only pass `--stale-ok` when the
   user explicitly accepts possibly-outdated loops.

@@ -13,13 +13,17 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import { gbrainPath, isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
+import { capabilitiesForEngineKind } from '../core/engine-capabilities.ts';
+import { isSqlEngineKind } from '../core/sql-engine-kind.ts';
 import { opError } from '../core/ops/contract.ts';
 import type { Action } from '../core/agent-output.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { SERVE_LAUNCHD_LABEL, SERVE_SYSTEMD_UNIT, serveServiceRestartArgv, serveServiceRunsWrapper } from '../core/serve-service.ts';
+import { detectRuntimeInstallMethod } from '../core/macos-removable-volume.ts';
+import { checkUpgradeMacOsRemovableVolumeRisk } from './macos-removable-volume-host.ts';
 import { autopilotLockPath, resolveAutopilotJob } from '../core/autopilot-paths.ts';
-import { cronLineBelongsToBrain, plistPath, scriptWrapperPath, systemdUnitPath } from './autopilot/jobs.ts';
+import { cronLineStartsBrain, plistPath, scriptWrapperPath, systemdUnitPath } from './autopilot/jobs.ts';
 import { readSupervisorBuild, readSupervisorPid } from '../core/minions/supervisor-pid.ts';
 import { parseEtimeToMs, readWorkers } from '../core/minions/worker-registry.ts';
 import { installedVersion, runtimeInstallRoot } from '../core/runtime-build.ts';
@@ -29,6 +33,7 @@ import { resolveQuietHoursWindow, resolveSelfUpgradeMode } from '../core/self-up
 import { evaluateQuietHours } from '../core/minions/quiet-hours.ts';
 import { logSelfUpgrade } from '../core/audit/self-upgrade-audit.ts';
 import { isProcessAlive } from '../core/pglite-lock.ts';
+import { bunStartArgs } from '../core/bun-start-flags.ts';
 import {
   classifyGbrainCommand, collectHostProcesses, copyFix, gbrainEntry, launcherName, mismatchedBuilds, PENDING_BUILD, planRestart, runRestartSteps, verifyRestart,
   homeFromPsEnvironment, unitFromCgroup,
@@ -186,7 +191,7 @@ function readCrontab(): string | null {
 export function autopilotLauncher(crontab: () => string | null = readCrontab, declared: string | undefined = loadConfig()?.self_upgrade?.autopilot_launcher,
   lockPid: number | null = readAutopilotLockPid()): AutopilotLauncher | null {
   const job = resolveAutopilotJob();
-  const relaunches = (line: string) => /^\*(?:\/[1-5])?\s+\*\s+\*\s+\*\s+\*\s/.test(line.trim()) && scriptWrapperPath(line) !== null && cronLineBelongsToBrain(line, job);
+  const relaunches = (line: string) => /^\*(?:\/[1-5])?\s+\*\s+\*\s+\*\s+\*\s/.test(line.trim()) && scriptWrapperPath(line) !== null && cronLineStartsBrain(line, job);
   if (crontab()?.split('\n').some(relaunches)) return { kind: 'cron', wait_ms: HANDOFF_WAIT_MS, pid: lockPid };
   return declared === 'external' ? { kind: 'declared', wait_ms: HANDOFF_WAIT_MS, pid: lockPid } : null;
 }
@@ -230,10 +235,18 @@ async function hostSources(withHeartbeats = true): Promise<{ sources: ProcessSou
       const hostId = localHostIdentity().id;
       heartbeats = async () => (await listHostConsumers(engine, hostId)).filter(row => row.liveness === 'live' && !row.self)
         .map(row => ({ pid: row.pid, kind: row.kind, version: row.version || null }));
+      const macRisk = await checkUpgradeMacOsRemovableVolumeRisk(detectRuntimeInstallMethod(), { engine }).catch(() => null);
+      if (macRisk) notes.push(macRisk.message);
       close = () => engine.disconnect();
     } catch (error) {
       notes.push(`The consumer heartbeat rows could not be read (${(error as Error).message}); builds come from the PID file, the worker registry and process start times.`);
     }
+  } else {
+    const macRisk = await checkUpgradeMacOsRemovableVolumeRisk(
+      detectRuntimeInstallMethod(),
+      withHeartbeats ? undefined : { engine: null },
+    ).catch(() => null);
+    if (macRisk) notes.push(macRisk.message);
   }
   const { resolveExistingSupervisorPidFile } = await import('../core/minions/supervisor.ts');
   const activePidFile = resolveExistingSupervisorPidFile();
@@ -262,7 +275,7 @@ async function hostSources(withHeartbeats = true): Promise<{ sources: ProcessSou
 function selfInvocation(): string[] {
   const entry = process.argv[1];
   if (!entry) return ['gbrain'];
-  return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [process.execPath] : [process.execPath, ...process.execArgv, entry];
+  return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [process.execPath] : [process.execPath, ...bunStartArgs(process.execArgv), entry];
 }
 
 /** The real executor for restart steps; `pidFile` is the default supervisor PID file. */
@@ -384,6 +397,29 @@ export async function preflightHostRestart(opts: HostRestartOptions): Promise<bo
   } finally {
     await close();
   }
+}
+
+const MCP_EXIT_TIMEOUT_MS = 20_000;
+
+/**
+ * #13642, `gbrain upgrade --stop-mcp`: an MCP server an agent harness started holds a local (PGLite) brain open, so its
+ * migrations cannot run until that server is gone. The user said it may be stopped, so stop it before them, not after.
+ * On Postgres nothing is held, and the servers stay up until the restart. A server whose brain home cannot be read may hold
+ * another brain, so it is left alone here.
+ */
+export async function stopMcpForMigrations(): Promise<void> {
+  const config = loadConfig();
+  const kind = config && !isThinClient(config) ? toEngineConfig(config).engine : undefined;
+  if (!isSqlEngineKind(kind) || !capabilitiesForEngineKind(kind).has('single_owner')) return;
+  const { sources, close, pidFile } = await hostSources(false);
+  try {
+    const plan = planRestart((await collectHostProcesses(sources)).filter(p => p.role === 'mcp' && !p.home_unread), { expected: PENDING_BUILD, serveService: null, autopilotService: null, stopMcp: true, ownInstallRoot: null });
+    if (!plan.steps.length) return;
+    for (const r of await runRestartSteps(plan, hostExecutor(pidFile))) console.log(`Before the migrations: ${r.detail}`);
+    const pids = plan.steps.flatMap(step => step.kind === 'stop' ? [step.pid] : []);
+    for (const until = Date.now() + MCP_EXIT_TIMEOUT_MS; pids.some(isProcessAlive) && Date.now() < until;) await new Promise(r => setTimeout(r, 200));
+    console.log('Reconnect gbrain in the harness of each stopped MCP server after the upgrade: Claude Code /mcp, then reconnect; other harnesses: start a new session.');
+  } finally { await close(); }
 }
 
 /**

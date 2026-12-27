@@ -50,6 +50,11 @@ export function calendarBaseUrl(): string {
   return twin ? `${twin}/calendar/v3` : 'https://www.googleapis.com/calendar/v3';
 }
 
+export function driveBaseUrl(): string {
+  const twin = resolveGoogleTwinOrigin();
+  return twin ? `${twin}/drive/v3` : 'https://www.googleapis.com/drive/v3';
+}
+
 export function peopleBaseUrl(): string {
   const twin = resolveGoogleTwinOrigin();
   return twin ? `${twin}/v1` : 'https://people.googleapis.com/v1';

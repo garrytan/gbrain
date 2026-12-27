@@ -167,7 +167,7 @@ export interface HandleSessionEventsOpts {
 }
 
 export async function handleSessionEventsRequest(opts: HandleSessionEventsOpts): Promise<Response> {
-  if (opts.grant.role === 'worker') {
+  if (opts.grant.role === 'worker' || opts.grant.role === 'peer') {
     return jsonResponse(403, { error: 'forbidden', code: 'forbidden' });
   }
   const nowMs = (opts.now ?? Date.now)();

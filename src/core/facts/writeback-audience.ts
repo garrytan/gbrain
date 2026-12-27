@@ -178,12 +178,27 @@ async function tryInsertAutoPersonal(engine: Pick<BrainEngine, 'getConfig' | 'se
  * an explicit declaration, never stamping a multi-user setup, and still yielding
  * to a subsequent explicit bootstrap `SURFACE_MULTIUSER=shared` answer.
  */
+const SHARED_INIT_SCHEMA_PACKS = new Set(['company-brain', 'company', 'team', 'org']);
+
+function isMountedOrSharedInitTarget(opts: { schemaPack?: string | null; brainId?: string | null }): boolean {
+  const pack = opts.schemaPack?.trim().toLowerCase();
+  if (pack && SHARED_INIT_SCHEMA_PACKS.has(pack)) return true;
+  if (opts.brainId !== undefined && opts.brainId !== null) return opts.brainId !== HOST_BRAIN_ID;
+
+  try {
+    return resolveBrainId(getCliOptions().brain) !== HOST_BRAIN_ID;
+  } catch { // silent-read-ok: fail closed — do not stamp personal when mount routing is broken/ambiguous
+    return true;
+  }
+}
+
 export async function ensureSoloDeclaredAudience(
   engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>,
   config: GBrainConfig,
-  opts: { fresh: boolean; skip?: boolean },
+  opts: { fresh: boolean; skip?: boolean; schemaPack?: string | null; brainId?: string | null },
 ): Promise<boolean> {
   if (opts.skip || !opts.fresh) return false;
+  if (isMountedOrSharedInitTarget(opts)) return false;
   const existingFile = config.brain?.audience?.trim().toLowerCase();
   if (existingFile === 'personal' || existingFile === 'shared') return false;
   const existingDb = (await engine.getConfig(BRAIN_AUDIENCE_KEY))?.trim().toLowerCase();

@@ -23,21 +23,17 @@
  *    refusal, which a parity case counts as a pass, so plain tests read the Rust store through its own handle with
  *    the options and policy the SQL arms use and must return the same answers.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { PageSnapshotAmbiguousError } from '../../src/core/page-state/types.ts';
-import { storePagePolicy, storePageTextPolicy } from '../../src/core/rust-engine/store-members/private-provenance.ts';
-import { privatePagesFilterForCaller, withCallerAccess, type CallerAccess } from '../../src/core/search/private-visibility.ts';
+import { withCallerAccess, type CallerAccess } from '../../src/core/search/private-visibility.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 import { encodeDeepResearchId } from '../../src/core/deep-research-id.ts';
-import { createSource, parityArms, resetArm, type ParityBackend } from './harness.ts';
+import { createSource, parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
-import { rustArmTally } from './harness.ts';
-import { storeNativeCached } from '../../src/core/rust-engine/store-members/private-provenance.ts';
-import { rustArmRequested } from './rust-arm.ts';
 
 const page = (title: string, frontmatter: Record<string, unknown> = {}): PageInput =>
   ({ type: 'note', title, compiled_truth: `About ${title}.`, timeline: '', frontmatter });
@@ -162,30 +158,7 @@ const callerEngineRead = (engine: BrainEngine, c: Caller) => (slug: string, lega
     ...SOURCE_READS, requireUnambiguous: legacy, excludePrivate: true,
   })));
 
-type RustStore = { readPageSnapshot(slug: string, scope: object): Promise<{ page: { source_id: string; slug: string } } | null> };
-const rustStore = (engine: BrainEngine): RustStore =>
-  (engine as unknown as { openStore(member: string): { brain: RustStore } }).openStore('readPageSnapshot').brain;
-
 const SOURCE_PAIR = ['default', 'other'] as const;
-
-/**
- * Which caller records the Rust store's page policy expresses. The rest (a labelled-only member, an audience of
- * several members, an owner's lineage read) are refused before any read, so they never reach the store's exact-slug
- * check. When the store learns one of them, this list changes and the case above then asserts that caller's answers.
- */
-const RUST_CALLER_POLICY = {
-  // The native store serves the reader-only forms: the named member and the private-grant caller read through it.
-  // Every other record widens the policy past what the store can express, and refuses by its exact code below.
-  served: ['a named member', 'a caller with a private-readable grant for the source'],
-  refused: ['a labelled-only member', 'an audience of two members', 'an owner read'],
-};
-
-/** The exact refusal each refused caller's policy widens into (the named member and the grant caller serve). */
-const REFUSALS: Record<string, string> = {
-  'a labelled-only member': 'excludePrivate for a caller whose member pages, grants or lineage widen the policy',
-  'an audience of two members': 'excludePrivate for a caller whose member pages, grants or lineage widen the policy',
-  'an owner read': 'excludePrivate for a caller whose member pages, grants or lineage widen the policy',
-};
 
 /** Where the legacy read lands in a brain with two allowed sources: the page's source and `self` or `target`, or `ambiguous`. */
 function answerIn(asked: string, got: { page: { source_id: string; slug: string } } | null): string | null {
@@ -282,7 +255,6 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
       return got;
     },
   );
-
 
   // One case per caller record: the caller's own filter decides which pages are hidden.
   parityTest(
@@ -389,84 +361,4 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
     },
   );
 
-  // A parity case counts a typed refusal as a pass, and the Rust member refuses these options, so this reads the store.
-  test('the Rust store answers nothing for a hidden page at an aliased slug, never the alias target', async () => {
-    const arm = arms().find((a) => a.backend === 'rust');
-    if (!arm) return; // GBRAIN_TEST_RUST_ARM is off: nothing to read
-    await resetArm(arm);
-    const engine = arm.engine;
-    await aliasOf(engine, 'notes/never-written', 'notes/target-missing');
-    await aliasWithPage(engine, 'notes/hidden-private', 'notes/target-private', { visibility: 'private' });
-    await aliasWithPage(engine, 'notes/hidden-readers', 'notes/target-readers', { readable_by: ['bob-example'] });
-    await aliasWithPage(engine, 'notes/open-twin', 'notes/target-open', {});
-    const store = (engine as unknown as { openStore(member: string): { brain: { readPageSnapshot(slug: string, scope: object): Promise<{ page: { slug: string } } | null> } } })
-      .openStore('readPageSnapshot').brain;
-    const policy = await storePagePolicy(null, 'readPageSnapshot', true);
-    const read: Read = async (slug, remote, legacy) => answer(slug, await store.readPageSnapshot(slug, {
-      ...SOURCE_READS, requireUnambiguous: legacy, ...(remote ? { excludePrivate: policy } : {}),
-    }));
-    for (const hidden of ['notes/hidden-private', 'notes/hidden-readers']) {
-      expectHiddenFailsClosed(await reads(read, hidden, 'notes/never-written', 'notes/open-twin'));
-    }
-  });
-  // The Rust store gets the policy each caller's record renders. A caller whose policy the store cannot express is
-  // refused before any read, so such a caller never reaches the store's exact-slug check; it is pinned by name.
-  test('the Rust store answers as the SQL engines do for each caller record, or refuses the caller by name', async () => {
-    const arm = arms().find((a) => a.backend === 'rust');
-    if (!arm) return;
-    const served: string[] = [];
-    const refused: string[] = [];
-    const nativeStore = await storeNativeCached(rustStore(arm.engine) as unknown as Parameters<typeof storeNativeCached>[0]);
-    expect(nativeStore).toBe(true); // the parity arm is a native store: its reader-only callers serve
-    for (const c of CALLERS) {
-      await resetArm(arm);
-      await seedCaller(arm.engine, c);
-      let policy: ReturnType<typeof storePageTextPolicy>;
-      try {
-        policy = await withCallerAccess(c.access, () => storePageTextPolicy('readPageSnapshot', () => privatePagesFilterForCaller('p'), { callerReaders: true, nativeStore }));
-      } catch (e) {
-        // A caller the store cannot express is refused before any read, by the exact refusal its policy widens:
-        // the widened-policy refusal, the private-grant refusal or the restricted-copy refusal (never reached on
-        // this native arm). An unnamed refusal fails this case.
-        const message = String((e as Error).message);
-        expect(message).toContain(REFUSALS[c.name]);
-        refused.push(c.name);
-        continue;
-      }
-      const store = rustStore(arm.engine);
-      expectCallerAnswers(await callerReads(async (slug, legacy) => answer(slug, await store.readPageSnapshot(slug, {
-        ...SOURCE_READS, requireUnambiguous: legacy, excludePrivate: policy,
-      }))));
-      served.push(c.name);
-    }
-    expect({ served, refused }).toEqual(RUST_CALLER_POLICY);
-  });
-
-  test('the Rust store answers a hidden page over two allowed sources as the SQL engines do, adding no candidate', async () => {
-    const arm = arms().find((a) => a.backend === 'rust');
-    if (!arm) return;
-    await resetArm(arm);
-    await seedTwoSources(arm.engine, 'rust');
-    const store = rustStore(arm.engine);
-    const policy = await storePagePolicy(null, 'readPageSnapshot', true);
-    const got = await twoSourceReads(async (slug, scope) => {
-      try {
-        return answerIn(slug, await store.readPageSnapshot(slug, { ...SOURCE_READS, ...scope, excludePrivate: policy }));
-      } catch (e) {
-        if (isAmbiguity(e)) return 'ambiguous';
-        throw e;
-      }
-    });
-    expectTwoSourceAnswers(got);
-  });
-
-  // The parity cases this file runs must compare on the Rust arm exactly as they do today: a case that starts
-  // refusing instead of comparing (or the reverse) changes these counts, and the change is the regression, not a
-  // pass. `rustArmTally` counts what this file's own parity cases did.
-  test('the Rust arm compares and refuses the same number of cases as it does today', () => {
-    if (!rustArmRequested()) return;
-    const tally = rustArmTally('test/engine-parity/hidden-exact-identity.test.ts');
-    expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-      .toEqual({ compared: 6, refused: 4, diverged: 0 });
-  });
 });

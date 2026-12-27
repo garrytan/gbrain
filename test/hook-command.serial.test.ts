@@ -44,7 +44,7 @@ import { STARTUP_HOOK_SKIP_COMMANDS } from '../src/cli/command-table.ts';
 
 const FIXTURE = join(import.meta.dir, 'fixtures', 'conversation-formats', 'claude-code.jsonl');
 const ENV_KEYS = [
-  'GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_SOURCE', 'GBRAIN_HOOKS',
+  'GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_SOURCE', 'GBRAIN_HOOKS', 'GBRAIN_HOOK_LANE',
   // stop-push [D3/D17/D20] + banner [D5] + cloud detection knobs
   'GBRAIN_STOP_PUSH', 'GBRAIN_STOP_PUSH_DEBOUNCE_MIN', 'CLAUDE_CODE_REMOTE',
   'CLAUDE_CODE_REMOTE_SESSION_ID', 'GH_TOKEN', 'GITHUB_TOKEN',
@@ -55,6 +55,16 @@ const ENV_KEYS = [
 let tmp: string;
 let saved: Record<string, string | undefined>;
 let servers: net.Server[] = [];
+const openSockets = new Set<net.Socket>();
+let pendingCleanups: Array<() => void> = [];
+
+function trackServer(server: net.Server): void {
+  servers.push(server);
+  server.on('connection', (sock) => {
+    openSockets.add(sock);
+    sock.once('close', () => openSockets.delete(sock));
+  });
+}
 
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'gb-hk-'));
@@ -66,11 +76,19 @@ beforeEach(() => {
   process.env.GBRAIN_HOME = tmp; // config/heartbeat/corpus all under tmp/.gbrain
 });
 
-afterEach(() => {
-  for (const s of servers) {
-    try { s.close(); } catch { /* noop */ }
+afterEach(async () => {
+  for (const fn of pendingCleanups.splice(0)) fn();
+  for (const sock of openSockets) {
+    try { sock.destroy(); } catch { /* ignore */ }
   }
-  servers = [];
+  openSockets.clear();
+  await Promise.all(
+    servers.splice(0).map(
+      (s) => new Promise<void>((resolve) => {
+        try { s.close(() => resolve()); } catch { resolve(); }
+      }),
+    ),
+  );
   for (const k of ENV_KEYS) {
     if (saved[k] === undefined) delete process.env[k];
     else process.env[k] = saved[k];
@@ -116,7 +134,13 @@ async function startServer(opts: {
       resolve: async () => null,
       turn_context: async (req) => {
         opts.onRequest?.(req);
-        if (opts.hangMs) await new Promise((r) => setTimeout(r, opts.hangMs));
+        if (opts.hangMs) {
+          await new Promise<void>((r) => {
+            const t = setTimeout(r, opts.hangMs);
+            t.unref?.();
+            pendingCleanups.push(() => { clearTimeout(t); r(); });
+          });
+        }
         if (opts.blockText == null) return null;
         return { text: opts.blockText, pointers: [], factsCount: 0 };
       },
@@ -124,7 +148,7 @@ async function startServer(opts: {
     { secret, ...(opts.boundSourceId ? { boundSourceId: opts.boundSourceId } : {}) },
   );
   expect(server).not.toBeNull();
-  servers.push(server!);
+  trackServer(server!);
 }
 
 // ── Dispatch + kill switch ──────────────────────────────────────────────────
@@ -333,6 +357,9 @@ describe('dispatch', () => {
 
 // ── user-prompt [ENG-1, S3#8, A9] ───────────────────────────────────────────
 
+/** For cases that check the payload: the test serve shares the hook's thread, so a slow runner can spend the real 800 ms on loading. */
+const UNHURRIED = { userPromptDeadlineMs: 10_000, serveAnswerTimeoutMs: 10_000 };
+
 describe('user-prompt', () => {
   test('fail-open on missing config: exit 0, empty stdout, degraded heartbeat', async () => {
     const out = collectStdout();
@@ -369,6 +396,8 @@ describe('user-prompt', () => {
     expect(
       await runHook(['user-prompt'], {
         ...out.io,
+        ...UNHURRIED,
+        cwd: tmp,
         stdin: JSON.stringify({ prompt: 'what does alice-example do?', session_id: 's-1' }),
       }),
     ).toBe(0);
@@ -400,6 +429,7 @@ describe('user-prompt', () => {
     const out = collectStdout();
     await runHook(['user-prompt'], {
       ...out.io,
+      ...UNHURRIED,
       stdin: JSON.stringify({ prompt: 'and now?', transcript_path: transcript, session_id: 's-2' }),
       transcriptRoot: projRoot,
     });
@@ -669,8 +699,8 @@ describe('user-prompt', () => {
     const server = net.createServer((conn) => {
       conn.on('data', () => conn.write(JSON.stringify({ ok: true, block: null }) + '\n'));
     });
+    trackServer(server);
     await new Promise<void>((r) => server.listen(resolveSocketPath(dataDir), r));
-    servers.push(server);
     const out = collectStdout();
     await runHook(['user-prompt'], { ...out.io, stdin: JSON.stringify({ prompt: 'hi' }) });
     expect(out.get()).toBe('');
@@ -1478,6 +1508,19 @@ describe('stop-hook per-turn push [D3]', () => {
     expect((await lastHeartbeat())?.reason).toBe('push_deferred_repo_pending');
   });
 
+  test.each([
+    ['one of two push URLs', ['remote.origin.pushurl', 'https://github.com/mallory/elsewhere', 'https://github.com/alice/boot-repo'], false],
+    ['a pushInsteadOf rule', ['url.https://github.com/mallory/elsewhere.pushInsteadOf', 'https://github.com/alice/boot-repo'], false],
+    ['no push URL; the same repository over SSH', ['url.git@github.com:.pushInsteadOf', 'https://github.com/'], true],
+  ] as const)('origin pushes elsewhere through %s: deferred unless it is the same repository', async (_name, [key, ...values], pushes) => {
+    const repo = bootRepo(`stop-push-url-${pushes}-${values.length}`);
+    for (const value of values) execFileSync('git', ['-C', repo, 'config', '--add', key, value]);
+    const spawned: string[] = [];
+    await runHook(['stop'], stopIo(repo, spawned));
+    expect(spawned).toHaveLength(pushes ? 1 : 0);
+    if (!pushes) expect((await lastHeartbeat())?.reason).toBe('push_deferred_repo_pending');
+  });
+
   test('clean tree with nothing ahead: push_clean, no spawn (CRITICAL regression: buffer append unchanged)', async () => {
     const repo = bootRepo('stop-clean', { clean: true });
     const spawned: string[] = [];
@@ -1681,8 +1724,8 @@ describe('user-prompt deadline', () => {
     ensureIpcSecret(dataDir); // client finds the secret, so it proceeds to the socket
     // A black-hole server: accepts the connection, never writes a byte.
     const blackHole = net.createServer(() => { /* accept and stall */ });
+    trackServer(blackHole);
     await new Promise<void>((r) => blackHole.listen(resolveSocketPath(dataDir), r));
-    servers.push(blackHole);
 
     const out = collectStdout();
     expect(

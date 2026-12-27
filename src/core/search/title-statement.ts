@@ -13,6 +13,7 @@ import { chunkGenerationFilter, requiresSafeChunks } from './safe-chunks.ts';
 import { normalizeAlias } from './alias-normalize.ts';
 import { titleNameVariants } from './title-match.ts';
 import { frontmatterWhereSql } from './frontmatter-where.ts';
+import { timelineStaleAtCutoffSql } from './read-policy-sql.ts';
 import { resolveBoostMap, resolveHardExcludes } from './source-boost.ts';
 import {
   boundWebsearchQuery,
@@ -47,6 +48,8 @@ export interface SearchTitlesDialect {
    * reads whenever the count reaches `$3`.
    */
   rareOnly?: boolean;
+  /** Rank titles among the first this many matching pages only: the answer of a step that ran out of time. */
+  partial?: number;
 }
 
 /**
@@ -115,9 +118,11 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
     params.push(opts.afterDate);
     filters += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
   }
+  let beforeDateParam: string | undefined;
   if (opts?.beforeDate) {
     params.push(opts.beforeDate);
-    filters += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
+    beforeDateParam = `$${params.length}::text::timestamptz`;
+    filters += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
   }
   if (opts?.sourceIds && opts.sourceIds.length > 0) {
     params.push(opts.sourceIds);
@@ -135,8 +140,7 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
   // chunkless row dedups on empty chunk_text (fusion's compiledTruthBoost
   // skips it since #3695); detail='low' filters only the representative.
   const staleSql = dialect.staleProbe
-    ? `CASE WHEN tp.updated_at < (SELECT MAX(te.created_at) FROM timeline_entries te
-         WHERE te.page_id = tp.page_id) THEN true ELSE false END`
+    ? timelineStaleAtCutoffSql('tp.page_id', 'tp.updated_at', beforeDateParam, opts?.beforeDateInclusive)
     : 'false';
   const pageFilters = `${filters}
         ${hardExcludeClause}
@@ -165,6 +169,13 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
         ${pageFilters}
       LIMIT $3
     ),
+    ` : dialect.partial ? `partial_candidates AS MATERIALIZED (
+      SELECT p.id FROM pages p
+      JOIN sources s ON s.id = p.source_id
+      WHERE ${matchSql}
+        ${pageFilters}
+      LIMIT ${dialect.partial}
+    ),
     ` : ''}top_pages AS (
       SELECT p.slug, p.id AS page_id, p.title, p.type, p.source_id,
         p.effective_date, p.effective_date_source, p.updated_at, p.body_storage, p.body_generation,
@@ -174,12 +185,16 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
         ? `(SELECT id FROM candidates ORDER BY id LIMIT ${wholeVectorCandidates}) c ${pageProbe}`
         : rareOnly
           ? `rare_candidates c ${pageProbe}`
+          : dialect.partial
+          ? `partial_candidates c ${pageProbe}`
           : `pages p
       JOIN sources s ON s.id = p.source_id`}
       WHERE ${capped
         ? (dialect.completeOnly ? `(SELECT count(*) FROM candidates) <= ${wholeVectorCandidates}` : 'true')
         : rareOnly
           ? '(SELECT count(*) FROM rare_candidates) < $3'
+          : dialect.partial
+          ? 'true'
           : `${matchSql}
         ${pageFilters}`}
       ORDER BY exact_title DESC, score DESC, p.id ASC

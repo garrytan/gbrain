@@ -80,17 +80,24 @@ export function defaultWeightsPath(lane: WeightLane = "unit", root: string = REP
 export const UNIT_SHARDS = 64;
 /** Unit shards each test.yml `test` job runs at once (scripts/test-shard-pack.sh); test/scripts/ci-gates.test.ts pins the matrix to it. */
 export const UNIT_SHARDS_PER_JOB = 2;
-/** test.yml's `test` job `timeout-minutes: 22`: the only bound on a unit shard, its setup steps included. */
-export const UNIT_JOB_TIMEOUT_MS = 22 * 60 * 1000;
+/**
+ * test.yml's `test` job `timeout-minutes: 45`: the only bound on a unit shard, its setup steps
+ * included. Over the 19 complete Test runs ending 2026-12-26 the slowest shard job (`test (29,
+ * 30)`, run 52005342720) took 19.7 min and the per-run median of each run's slowest shard job was
+ * 16.6 min. Twice the worst, plus setup, rounded up, leaves a machine twice as slow time to
+ * finish while a hanging test is still stopped by the job timeout.
+ */
+export const UNIT_JOB_TIMEOUT_MS = 45 * 60 * 1000;
+/** The slowest unit shard job in those 19 Test runs: 19.7 min of 22 allowed, cut off at the limit. */
+export const UNIT_SLOWEST_SHARD_JOB_MS = 19.7 * 60 * 1000;
 /** The job's steps before the shard (checkout, Bun, cache restores, install): 10-20 s measured on a warm cache. */
 export const UNIT_SETUP_ALLOWANCE_MS = 60 * 1000;
 /**
  * A unit shard's mined weight may be at most this: on a runner twice as slow
- * as the mined weights (master shards ran 0.8-1.4x their prediction, and one
- * cancelled at the timeout) it still ends a minute inside the job timeout
- * after setup.
+ * as the mined weights (master shards ran 0.8-1.4x their prediction) it still
+ * ends inside the job timeout after setup.
  */
-export const UNIT_SHARD_BUDGET_MS = (UNIT_JOB_TIMEOUT_MS - UNIT_SETUP_ALLOWANCE_MS - 60_000) / 2;
+export const UNIT_SHARD_BUDGET_MS = 10 * 60 * 1000;
 
 /** Each unit shard's files as test.yml runs them: scripts/test-shard.sh's own discovery and partition. */
 export function unitShards(root: string, n: number = UNIT_SHARDS): string[][] {
@@ -111,19 +118,48 @@ export function unitShards(root: string, n: number = UNIT_SHARDS): string[][] {
 export const MEMORY_HEAVY_UNIT_FILES: readonly string[] = [
   "test/belief-ledger-restore.test.ts",
   "test/concept-rebuild-holds-managed-9653.test.ts",
+  "test/concept-rebuild-holds-unmanaged-9653.test.ts",
+  "test/concept-rebuild-purge-9653.test.ts",
+  "test/concept-rebuild-races-9653.test.ts",
   "test/contacts-relist-checkpoint-8906.slow.test.ts",
   "test/export-surface-golden.test.ts",
   "test/export-surface-normalization.test.ts",
+  "test/folder-holding-page-gst2492.test.ts",
+  "test/large-pages-ingress-matrix.slow.test.ts",
   "test/large-pages/remote-get-page-privacy.test.ts",
   "test/large-pages/remote-window-privacy.test.ts",
   "test/large-pages/segmented-facts-reconcile.test.ts",
   "test/large-pages/segmented-forced-cuts.test.ts",
+  "test/large-pages/segmented-retained-blocks.test.ts",
   "test/large-pages/segmented-semantic-writes-near-ceiling.slow.test.ts",
   "test/large-pages/segmented-withdrawal-mirror.test.ts",
+  "test/large-pages/segmented-withdrawn-fence-delete.test.ts",
   "test/large-pages/segmented-write-sweep-over-ceiling.slow.test.ts",
   "test/large-pages/upload-over-ceiling.test.ts",
   "test/purge-shared-origin-tombstone-7311.test.ts",
 ];
+
+/**
+ * Path prefixes whose suites construct multi-MB large-page fixtures and should
+ * be spread automatically across paired runners as a second tier after
+ * MEMORY_HEAVY_UNIT_FILES so newly added suites cannot cluster on one runner.
+ */
+export const MEMORY_HEAVY_UNIT_PREFIXES: readonly string[] = [
+  "test/large-pages/",
+  "test/large-pages-",
+];
+
+export function isLargePageMemoryUnitFile(path: string): boolean {
+  return MEMORY_HEAVY_UNIT_PREFIXES.some((prefix) => path.startsWith(prefix));
+}
+
+export function unitSpreadOpts(files: readonly string[]): NonNullable<PartitionOpts["spread"]> {
+  return {
+    files: new Set(MEMORY_HEAVY_UNIT_FILES),
+    secondary: new Set(files.filter(isLargePageMemoryUnitFile)),
+    groupSize: UNIT_SHARDS_PER_JOB,
+  };
+}
 
 export type WeightMap = Map<string, number>;
 
@@ -216,11 +252,13 @@ export interface PartitionOpts {
    */
   fallbackWeight?: number;
   /**
-   * Files to place before the rest, each in the group of `groupSize`
-   * consecutive shards holding the fewest of them (then the lightest group),
-   * so no group gets a second one before every group has one.
+   * Files to spread evenly across groups of `groupSize` consecutive shards
+   * during descending-weight LPT assignment so no group gets a second primary
+   * file before every group has one (and optional `secondary` files are spread
+   * evenly across groups in a second count tier, preferring groups without a
+   * primary file) without stacking extra weight onto long single-file shards.
    */
-  spread?: { files: ReadonlySet<string>; groupSize: number };
+  spread?: { files: ReadonlySet<string>; groupSize: number; secondary?: ReadonlySet<string> };
 }
 
 /**
@@ -310,21 +348,67 @@ export function partition(
   if (spread) {
     const size = spread.groupSize;
     const groups = Math.ceil(n / size);
-    const held = new Array<number>(groups).fill(0);
-    const groupTotal = (g: number) => totals.slice(g * size, (g + 1) * size).reduce((a, b) => a + b, 0);
-    tuples.forEach((t, k) => {
-      if (!spread.files.has(t.path)) return;
+    const heldPrimary = new Array<number>(groups).fill(0);
+    const heldSecondary = new Array<number>(groups).fill(0);
+    const secondary = spread.secondary;
+    const groupTotal = (g: number) => {
+      let sum = 0;
+      const end = Math.min(n, (g + 1) * size);
+      for (let i = g * size; i < end; i++) sum += totals[i]!;
+      return sum;
+    };
+    const groupMinShard = (g: number) => {
+      let min = Infinity;
+      const end = Math.min(n, (g + 1) * size);
+      for (let i = g * size; i < end; i++) if (totals[i]! < min) min = totals[i]!;
+      return min;
+    };
+    // Place overlap files (primary ∩ secondary) before primary-only files so
+    // secondary counts stay balanced within ±1 even across multi-round |primary| > groups.
+    const placePrimary = (k: number, isAlsoSecondary: boolean) => {
       let g = 0;
       for (let j = 1; j < groups; j++) {
-        if (held[j]! < held[g]! || (held[j] === held[g] && groupTotal(j) < groupTotal(g))) g = j;
+        if (
+          heldPrimary[j]! < heldPrimary[g]! ||
+          (heldPrimary[j] === heldPrimary[g] && isAlsoSecondary && heldSecondary[j]! < heldSecondary[g]!) ||
+          (heldPrimary[j] === heldPrimary[g] && (!isAlsoSecondary || heldSecondary[j] === heldSecondary[g]) && groupTotal(j) < groupTotal(g))
+        ) {
+          g = j;
+        }
       }
-      held[g] = held[g]! + 1;
+      heldPrimary[g] = heldPrimary[g]! + 1;
+      if (isAlsoSecondary) heldSecondary[g] = heldSecondary[g]! + 1;
       place(k, g * size, Math.min(n, (g + 1) * size));
+    };
+    tuples.forEach((t, k) => {
+      if (spread.files.has(t.path) && secondary?.has(t.path)) placePrimary(k, true);
     });
+    tuples.forEach((t, k) => {
+      if (spread.files.has(t.path) && !secondary?.has(t.path)) placePrimary(k, false);
+    });
+    tuples.forEach((t, k) => {
+      if (spread.files.has(t.path)) return;
+      if (secondary?.has(t.path)) {
+        let g = 0;
+        for (let j = 1; j < groups; j++) {
+          if (
+            heldSecondary[j]! < heldSecondary[g]! ||
+            (heldSecondary[j] === heldSecondary[g] && heldPrimary[j]! < heldPrimary[g]!) ||
+            (heldSecondary[j] === heldSecondary[g] && heldPrimary[j] === heldPrimary[g] && groupMinShard(j) < groupMinShard(g)) ||
+            (heldSecondary[j] === heldSecondary[g] && heldPrimary[j] === heldPrimary[g] && groupMinShard(j) === groupMinShard(g) && groupTotal(j) < groupTotal(g))
+          ) {
+            g = j;
+          }
+        }
+        heldSecondary[g] = heldSecondary[g]! + 1;
+        place(k, g * size, Math.min(n, (g + 1) * size));
+      } else {
+        place(k, 0, n);
+      }
+    });
+  } else {
+    tuples.forEach((_, k) => place(k, 0, n));
   }
-  tuples.forEach((t, k) => {
-    if (!spread?.files.has(t.path)) place(k, 0, n);
-  });
   tuples.forEach((t, k) => shards[assigned[k]!]!.push(t.path));
   return shards;
 }
@@ -462,7 +546,7 @@ async function main(): Promise<number> {
     if (!fallbackOnError) return 1;
     weights = new Map();
   }
-  const shards = partition(files, weights, total, spreadMemoryHeavy ? { spread: { files: new Set(MEMORY_HEAVY_UNIT_FILES), groupSize: UNIT_SHARDS_PER_JOB } } : {});
+  const shards = partition(files, weights, total, spreadMemoryHeavy ? { spread: unitSpreadOpts(files) } : {});
   for (const f of shards[idx - 1]!) {
     process.stdout.write(`${f}\n`);
   }

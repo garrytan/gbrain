@@ -139,6 +139,8 @@ const SWEEP: Record<string, Row> = {
   storage_find: { skip: 'Cards refuse secret-shaped values when written (storage_record_secret) and the shelf is not federated, so this fixture has no card a remote caller can read; test/storage-manifest.test.ts covers both.' },
   storage_get: { skip: 'Cards refuse secret-shaped values when written (storage_record_secret) and the shelf is not federated, so this fixture has no card a remote caller can read; test/storage-manifest.test.ts covers both.' },
   storage_list: { skip: 'Cards refuse secret-shaped values when written (storage_record_secret) and the shelf is not federated, so this fixture has no card a remote caller can read; test/storage-manifest.test.ts covers both.' },
+  library_list: { args: {}, content: false },
+  library_cite: { skip: 'Reopens external read-only library slices fenced in gbrain-library-quote with live revocation checks; test/libraries/d3-revocation-isolation.test.ts covers redaction and isolation.' },
   search: { args: { query: 'PLANTMARK note body', limit: 20 } },
   query: { args: { query: 'PLANTMARK note body', limit: 20 } },
   search_exact: { args: { phrase: 'PLANTMARK' } },
@@ -191,6 +193,8 @@ const SWEEP: Record<string, Row> = {
   check_claims: { args: { text: 'PLANTMARK has 3 widgets.' }, content: false },
   household_due: { args: {}, content: false },
   at_risk: { args: {}, content: false },
+  correct_explain: { args: {}, remote: false, content: false },
+  task_context: { args: {}, content: false },
   // retrieval — write/admin/agent (add_timeline_entry echoes the stored entry in its receipt)
   add_timeline_entry: { args: { slug: 'notes/n1', date: TODAY, summary: planted('new timeline'), request_id: randomUUID() } },
   ontology_propose: { skip: 'write op; returns the merged ontology row, covered by the wrapper registration test' },
@@ -210,6 +214,7 @@ const SWEEP: Record<string, Row> = {
   takes_scorecard: { args: {} },
   takes_calibration: { args: {} },
   whoami: { args: {} },
+  purchase_status: { args: {} },
   capabilities: { args: {} },
   onboarding_status: { args: {} },
   propose_jobs: { args: { days: 7 } },
@@ -230,6 +235,7 @@ const SWEEP: Record<string, Row> = {
   schema_review_orphans: { args: { limit: 50 } },
   list_write_conflicts: { args: {} },
   get_memory_settings: { args: {} },
+  episode_query: { skip: 'opt-in publish-gated episode projection (never reads stored page/fact text; requires verified principal and private-source grant); owned by test/episodes-mcp-op.test.ts' },
   // no_stored_text — write receipts (the planted content is the caller's own
   // input here; the receipt must not echo it)
   remember: { args: { fact: planted('remembered'), provenance: 'test:sweep', request_id: randomUUID() } },

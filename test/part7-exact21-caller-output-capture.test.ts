@@ -116,7 +116,7 @@ test('heldFactTarget reaches heldTargetPageLive with the master argument vector'
 });
 test('moveRuledSharedHeld reaches heldMoveDue with the master argument vector and moves nothing when not due', async () => {
   const typed: unknown[][] = [];
-  const engine = { kind: 'pglite', getConfig: async () => undefined, heldMoveDue: async (...args: unknown[]) => { typed.push(args); return false; } } as never;
+  const engine = { kind: 'pglite', getConfig: async () => undefined, executeRaw: async () => [], heldMoveDue: async (...args: unknown[]) => { typed.push(args); return false; } } as never;
   expect(await heldMove.moveRuledSharedHeld(engine, 'synthetic-source')).toBeNull();
   expect(typed).toEqual([['synthetic-source']]);
 });
@@ -141,7 +141,9 @@ test('expireSuperseded reaches linkSupersededFact with the master argument vecto
   const tx = {
     readTransactionSettings: async () => ['', '', '', '', ''],
     applyTransactionSettings: async () => {},
-    executeRaw: async (sql: string) => (sql.includes('UPDATE facts SET valid_until') ? [{ id: '5' }] : []),
+    // the expiry's RETURNING row: the stored valid_until and the expired_at token
+    // expiry-clock-ok: mocked SQL RETURNING row, never compared to wall clock
+    executeRaw: async (sql: string) => (sql.includes('UPDATE facts SET valid_until') ? [{ id: '5', valid_until: '2026-12-14T00:00:00.000Z', token: '2026-12-14T00:00:00.000000' }] : []),
     linkSupersededFact: (async (...args: unknown[]) => { typed.push(args); }) as never,
   };
   const engine = {

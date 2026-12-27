@@ -11,10 +11,6 @@
  *   3. Explicitly preserves literals (`-5`, `-3.14`, `-20%`, `--flag`, `-#tag`,
  *      `-@handle`, lone `-`, `---`, `-(...)`, interior hyphens, quoted text,
  *      URLs, YAML `path: /usr`, `PYTHONPATH:`, `file:`).
- *   4. Compiles `compiledWebsearchQuery` from the AST: quotes leading-dash
- *      literals so PG/Rust `websearch_to_tsquery` never negates them, distributes
- *      exclusions across every `OR` branch, guards stopword-only branches against
- *      bare `!'term'` full-corpus matches, and keeps CJK tokens out of English FTS.
  *   5. O(N) non-regex `matchesNegativeFilter` with Unicode word boundaries for
  *      non-CJK terms, substring matching for CJK, and whitespace-folded phrases,
  *      strictly over authored text (never synthetic labels, slugs, or cross-field).
@@ -22,6 +18,7 @@
 import { hasCJK } from '../cjk.ts';
 import { getFtsLanguage } from '../fts-language.ts';
 import type { SearchResult } from '../types.ts';
+import { LEADING_DATE_HEADER_RE } from './evidence-date.ts';
 
 export const MAX_PATH_GLOBS = 8;
 export const MAX_COMPILED_WEBSEARCH_CHARS = 4096;
@@ -866,22 +863,23 @@ type FilterableRow = Pick<Partial<SearchResult>, 'slug' | 'result_type' | 'title
  * checking slugs or synthetic labels). Fact rows (`result_type === 'fact'`) are
  * filtered on raw authored `c.fact` inside `facts-arm.ts` before wrapping.
  */
-export function rowMatchesNegativeFilter(row: FilterableRow, ops: ParsedQueryOperators): boolean {
+export function rowMatchesNegativeFilter(row: FilterableRow, ops: ParsedQueryOperators, hasDateHeader = false): boolean {
   if (!ops.hasExclusions) return false;
   if (row.result_type === 'fact') return false;
   if (row.title && matchesNegativeFilter(row.title, ops)) return true;
   if (row.source_subject && matchesNegativeFilter(row.source_subject, ops)) return true;
   if (!row.evidence_omitted && row.chunk_text) {
-    const authored = stripSyntheticSnippetSuffix(row.chunk_text);
+    const raw = hasDateHeader ? row.chunk_text.replace(LEADING_DATE_HEADER_RE, '') : row.chunk_text;
+    const authored = stripSyntheticSnippetSuffix(raw);
     if (matchesNegativeFilter(authored, ops)) return true;
   }
   return false;
 }
 
 /** Filter out any rows whose authored text matches `ops` exclusions. */
-export function filterExcludedRows<T extends FilterableRow>(rows: T[], ops?: ParsedQueryOperators): T[] {
+export function filterExcludedRows<T extends FilterableRow>(rows: T[], ops?: ParsedQueryOperators, hasDateHeader = false): T[] {
   if (!ops?.hasExclusions || rows.length === 0) return rows;
-  return rows.filter(r => !rowMatchesNegativeFilter(r, ops));
+  return rows.filter(r => !rowMatchesNegativeFilter(r, ops, hasDateHeader));
 }
 
 /** Caller-only deterministic operator summary for `_meta.retrieval.operators` (zero corpus counts). */

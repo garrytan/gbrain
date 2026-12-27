@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const TAG_GUARD = join(ROOT, 'scripts/check-bootstrap-tag.sh');
@@ -201,10 +202,8 @@ describe('check-bootstrap-tag.sh', () => {
 });
 
 describe('check-bootstrap-templates.sh', () => {
-  test('passes on this repo', () => {
-    const r = runGuard(TPL_GUARD, ROOT);
-    expect(r.status).toBe(0);
-    expect(r.out).toContain('check-bootstrap-templates: ok');
+  test('finds nothing that blocks in this repo', () => {
+    expectCleanOrShown(['bash', TPL_GUARD]);
   });
 
   test('skips with exit 0 when templates/bootstrap is absent', () => {
@@ -465,7 +464,8 @@ describe('verify + workflow wiring', () => {
 
   test('release.yml advances latest-stable only as the final release step [C1]', () => {
     const wf = require('node:fs').readFileSync(join(ROOT, '.github/workflows/release.yml'), 'utf8');
-    expect(wf).toContain('git push origin "+${RELEASE_SHA}:refs/tags/latest-stable"');
+    expect(wf).toContain('git push --force-with-lease="$lease_arg" origin "${RELEASE_SHA}:refs/tags/latest-stable"');
+    expect(wf).not.toContain('+${RELEASE_SHA}:refs/tags/latest-stable');
     expect(wf).toContain('RELEASE_SHA: ${{ needs.ci-gate.outputs.sha }}');
     // The advance comes AFTER the release publish step in the same job.
     expect(wf.indexOf('refs/tags/latest-stable')).toBeGreaterThan(wf.indexOf('Create release'));

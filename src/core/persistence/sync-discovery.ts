@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { BrainEngine } from '../engine.ts';
@@ -9,9 +9,12 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { managedForbiddenFlag, managedSyncFlagRefusal } from './managed-sync-flags.ts';
 import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
-import { buildDetachedWorkingTreeManifest, computeSyncDelta } from '../sync-delta.ts';
+import { buildDetachedWorkingTreeManifestWithUncheckable, computeSyncDelta } from '../sync-delta.ts';
+import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir } from '../../commands/sync/uncheckable.ts';
+import { assertRemovableVolumeReadable, classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../macos-removable-volume.ts';
+import { serr } from '../console-prefix.ts';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, identityHeadDigest } from '../sync-rename-identity.ts';
-import { isSyncable, isSyncMetafile, isCodeFilePath, isImageFilePath, matchesAnyGlob, readMetafilePagesMode, resolveSlugForPath, slugifyPath, type DowngradedRename, type SyncManifest } from '../sync.ts';
+import { excludeGlobs, isSyncable, isSyncMetafile, isCodeFilePath, isImageFilePath, matchesAnyGlob, readMetafilePagesMode, resolveSlugForPath, slugifyPath, type DowngradedRename, type SyncManifest } from '../sync.ts';
 import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNamedBlobs, metafilePagePredicate, type GitMetafileHeads } from '../sync-metafile-pages.ts';
 import { databaseOnlyPageSql } from './unbound-pages.ts';
 import { validateSlug } from '../utils.ts';
@@ -43,6 +46,9 @@ import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from './r
 import { dbOnlyVerdict, storageConfigFromYaml, unresolvedDbOnlyIn } from '../storage-config.ts';
 import { movedDriftHolds, prescreenSyncEntries, type SyncDriftSide } from './sync-prescreen.ts';
 import { sliceEntries, type SyncSliceCursor, type SyncSliceState } from './sync-slices.ts';
+import { purgedSlug } from '../page-state/rename-alias.ts';
+import { hasExactPageAccessRestriction, isMarkdownTombstoneRenamePath, tombstoneAccessRuleMessage } from './sync-rename-tombstone.ts';
+import { undoesRename } from './sync-undone-rename.ts';
 
 /** The page an import takes over from its previous origin: a Git rename, or a file that replaced a vanished origin at the same slug. */
 export interface SyncRename { sourcePath: string; slug: string; pageId: number; revision: string; }
@@ -52,6 +58,10 @@ export interface SyncEntry { path: string; sourcePath: string; action: 'import' 
   identityHead?: string;
   /** #5565: a deleted file no page records as its origin; its slug's page keeps another origin, so the deletion is a fenced no-op. */
   unownedDeletion?: boolean;
+  /** #13015: delete of a live page superseded by an undone rename; automatic purge holds it even with a live content twin. */
+  keepWithTwin?: boolean;
+  /** #13015: live page whose deletion waits on this undone-rename revival (not a rename move). */
+  undoneFrom?: SyncRename;
   /** G3: a strict source's entry; the freeze reads its commit alone and publication never compares the working tree. */
   committedOnly?: true;
   /** #5988: a held rename destination whose source page changed since the rename was recorded; the freeze screen holds it as `rename_held`. */
@@ -117,8 +127,7 @@ export interface ManagedSyncContext { binding: WorktreeBinding; root: string; gi
   source: { last_commit: string | null; config: Record<string, unknown> }; }
 /** The persisted `sync.exclude` globs (plus a run's `--exclude`), as discovery matches them against a path relative to the source root. */
 export async function syncExcludePatterns(engine: Pick<BrainEngine, 'getConfig'>, extra: readonly string[] = []): Promise<string[]> {
-  return [...extra, ...(await engine.getConfig('sync.exclude') ?? '').split(/[\n,]/).map(v => v.trim()).filter(Boolean)]
-    .map(v => v.endsWith('/') ? `${v}**` : v);
+  return excludeGlobs(await engine.getConfig('sync.exclude'), extra);
 }
 /** GST-2331: one managed-sync Git read, under `HARDENED_GIT_ARGS` and `NO_LAZY_FETCH_ENV`: no repository program runs, and a partial clone fetches nothing (a missing object fails the read). */
 export function syncGit(root: string, args: string[]): string {
@@ -325,7 +334,15 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
         why: 'Shows the owning host, binding state and incarnation of the source.' } });
   }
   const registeredRoot = resolve(binding.local_path, binding.relative_path);
-  const root = realpathSync(registeredRoot);
+  assertRemovableVolumeReadable(registeredRoot, { sourceId, operation: 'managed sync', probe: { statSync, readdirSync: (p) => readdirSync(p), lstatSync, readlinkSync } });
+  let root: string;
+  try {
+    root = realpathSync(registeredRoot);
+  } catch (err) {
+    const tcc = classifyRemovableVolumeTccFailure(registeredRoot, err, { lstatSync, readlinkSync });
+    if (tcc) throw removableVolumeTccOpError(tcc, { sourceId, operation: 'managed sync' });
+    throw err;
+  }
   if (root !== registeredRoot) throw opError('source_changed', 'The registered source root identity changed.',
     `The registered root of ${sourceId} now resolves somewhere else (a symlink or a moved directory), so nothing was synced. Restore the directory on the owner, then run gbrain sync --no-pull --source ${sourceId}.`,
     { fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
@@ -347,7 +364,7 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
 }
 /** #6865: which Git paths of one managed source sync admits, and the page origin each maps to under the source's slug mode. */
 export interface SyncEligibility { scope: string; slugMode: 'git-root' | 'source-root'; nativeRoot: string; nativeGitRoot: string;
-  eligible: (gitPath: string) => boolean; sourcePath: (gitPath: string) => string;
+  eligible: (gitPath: string) => boolean; excluded: (gitPath: string) => boolean; includeHidden: string[]; sourcePath: (gitPath: string) => string;
   /** GBRA-150: the blob heads `eligible` judges a metafile-named path by; a caller streaming a tree primes them in batches. */
   metafileHeads: GitMetafileHeads; }
 /**
@@ -376,10 +393,11 @@ export async function loadSyncEligibility(engine: BrainEngine, context: Pick<Man
     metafileRead.working ? firstMetafileHead(diskMetafileHeads(nativeGitRoot), metafileHeads.read) : metafileHeads.read,
     scopeRel);
   // Reserved skillpack paths belong to the shared skill publisher; the managed importer always refuses them.
+  const excluded = (path: string) => matchesAnyGlob(scopeRel(path), exclude);
   const eligible = (path: string) => (!scope || path.startsWith(`${scope}/`)) &&
-    !matchesAnyGlob(scope ? path.slice(scope.length + 1) : path, exclude) && !isReservedSkillBundlePath(sourcePath(path)) &&
+    !excluded(path) && !isReservedSkillBundlePath(sourcePath(path)) &&
     isSyncable(path, { strategy: strategy as 'markdown', includeHidden, metafilePage, ...(scope ? { scopeRel } : {}) });
-  return { scope, slugMode, nativeRoot, nativeGitRoot, eligible, sourcePath, metafileHeads };
+  return { scope, slugMode, nativeRoot, nativeGitRoot, eligible, excluded, includeHidden, sourcePath, metafileHeads };
 }
 /** The cursor bound: entries and serialized bytes one frozen manifest may hold. */
 let cursorBound = { entries: 100_000, bytes: 16 * 1024 ** 2 };
@@ -473,6 +491,38 @@ function retireDbOnlyDeletes(entries: readonly SyncEntry[], retired: Set<SyncEnt
   return storageInvalidKept.length ? { storageInvalidKept } : {};
 }
 
+function loadManagedWorkingTreeManifest(
+  gitRoot: string,
+  working: boolean,
+  sourceId: string,
+  scope: string,
+  eligible: (gitPath: string) => boolean,
+  excluded: (gitPath: string) => boolean,
+  includeHidden: string[],
+): SyncManifest {
+  const { manifest, uncheckable } = buildDetachedWorkingTreeManifestWithUncheckable(gitRoot);
+  if (!working || uncheckable.length === 0) return manifest;
+  const inScope = uncheckable.filter(u => {
+    if (u.isDir) {
+      const isAncestor = u.path === '.' || u.path === '' || (!!scope && (u.path === scope || scope.startsWith(`${u.path}/`)));
+      if (isAncestor) return true;
+      if (scope && !u.path.startsWith(`${scope}/`)) return false;
+      const rel = scope ? u.path.slice(scope.length + 1) : u.path;
+      return !isSubtreeExcludedDir(u.path, excluded) && !isPrunedUnreadableDir(rel, includeHidden);
+    }
+    return eligible(u.path);
+  });
+  if (inScope.length === 0) return manifest;
+  const warning = formatUncheckableWarning(inScope, 'working-tree sync', gitRoot);
+  serr(warning);
+  throw opError(
+    'file_unreadable',
+    `Working-tree sync for source ${sourceId} stopped because ${inScope.length} path(s) could not be checked on disk.`,
+    `Restore directory/file permissions or disk access and run gbrain sync --no-pull --source ${sourceId} again. No pages were deleted.`,
+    { reason: 'permission_denied', why: warning.trim() },
+  );
+}
+
 export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, context?: ManagedSyncContext,
   stage?: { target: string; head: string; slice?: Pick<SyncSliceCursor, 'phase' | 'after'> }, walk = false): Promise<SyncDiscovery> {
   const { binding, root, gitRoot, sourceId, incarnation, source } = context ?? await resolveManagedSyncContext(engine, opts);
@@ -485,11 +535,11 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const working = !company && !stage && (detached || (opts.workingTree ?? (await engine.getConfig('sync.include_working_tree') === 'true')));
   // GBRA-150: a metafile is judged by the bytes this run imports (the target's blob, the checkout in working mode) or,
   // deleted, by the blob it was last synced from.
-  const { scope, slugMode, nativeRoot, nativeGitRoot, eligible, sourcePath, metafileHeads } = await loadSyncEligibility(engine, { root, gitRoot, sourceId, source }, opts, !!company,
+  const { scope, slugMode, nativeRoot, nativeGitRoot, eligible, excluded, includeHidden, sourcePath, metafileHeads } = await loadSyncEligibility(engine, { root, gitRoot, sourceId, source }, opts, !!company,
     { commits: [target, source.last_commit], working });
   const originScope: SyncOriginScope = { sourceId, root, scope, slugMode };
   // #6729: inexact renames keep their page identity only when confirmed (an imported dirty tree reads its target side from the working tree).
-  const confirm = { sourceId, sourcePathOf: sourcePath }, built: SyncManifest = company ? { added: [], modified: [], deleted: [], renamed: [] } : buildDetachedWorkingTreeManifest(gitRoot);
+  const confirm = { sourceId, sourcePathOf: sourcePath }, built: SyncManifest = company ? { added: [], modified: [], deleted: [], renamed: [] } : loadManagedWorkingTreeManifest(gitRoot, working, sourceId, scope, eligible, excluded, includeHidden);
   const dirty = working ? await confirmRenameIdentities(engine, gitRoot, 'HEAD', null, built, confirm) : built;
   const delta = !opts.full && !walk && source.last_commit ? await confirmedSyncDelta(engine, gitRoot, source.last_commit, target, confirm) : null;
   const entries = new Map<string, SyncEntry>();
@@ -504,7 +554,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const retry = new Set(company ? [] : await readGitHoldRetryPaths(engine, sourceId, incarnation));
   const toGitPath = (path: string) => scope ? `${scope}/${path}` : path;
   const holdByPath = new Map(holds.map(hold => [hold.path, hold]));
-  const holdRenameOrigins = new Set(holds.flatMap(hold => hold.meta.rename_from ? [syncOriginPath(hold.meta.rename_from.sourcePath)] : []));
+  const holdRenameOrigins = new Set(holds.flatMap(hold => [hold.meta.rename_from, hold.meta.undone_from].flatMap(r => r ? [syncOriginPath(r.sourcePath)] : [])));
   // #5032: a ':' path has no file on Windows. Each eligible one gets a named
   // refusal and takes no part in this run, including the origin checks below.
   // A deletion or rename touching one is refused on both sides, so the page
@@ -705,13 +755,15 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   }
   const deletions = new Map(selected.filter(entry => entry.action === 'delete').map(entry => [syncOriginPath(entry.sourcePath), entry]));
   // A soft-delete advances knowledge_revision, so the frozen revisions still guard this read.
-  const deleted = new Set(claims.size ? (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL', [sourceId])).map(row => row.id) : []);
+  const deleted = new Set(claims.size || renamedFrom.size || holdByPath.size ? (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL', [sourceId])).map(row => row.id) : []);
   // Origins that differ only by case or separator spelling may be one file on another platform; refuse rather than
   // guess. The one exception is a case-only respelling whose old file this very sync removes.
   const spelling = (origin: string) => origin.replaceAll('\\', '/').toLowerCase();
   const retired = new Set<SyncEntry>();
   const collisions: SyncSlugCollision[] = [];
   const gitPath = (entry: SyncEntry) => relative(nativeGitRoot, join(nativeRoot, entry.path)).split(sep).join('/');
+  const renameCtx = { engine, level: { ...originScope!, gitRoot, baselineCommit: source.last_commit }, discovered, identities, deletions, deleted, renamedFrom, holdByPath, originScope, retired, gitPath };
+  if (!company && (renamedFrom.size || holdByPath.size)) await matchDiscoveryTombstoneRenames(engine, sourceId, selected, renameCtx);
   for (const [slug, candidates] of claims) {
     const holder = bySlug.get(slug);
     // A legacy Git-root spelling of a source-root origin (#5610) is matched against this sync's deletions by its source-relative form.
@@ -730,6 +782,11 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     for (const entry of losers) retired.add(entry);
     if (losers.length) collisions.push({ slug, kept: kept ?? winner!.sourcePath, skipped: losers.map(entry => entry.sourcePath) });
     if (!winner) continue;
+    if (holder && deleted.has(holder.id) && isMarkdownTombstoneRenamePath(winner.sourcePath) && await matchDiscoveryLiveRename(winner, renameCtx, holder.id)) {
+      await assertTombstoneVacateAllowed(engine, sourceId, winner.path, slug, holder.id);
+      Object.assign(winner, { pageId: holder.id, revision: holder.knowledge_revision });
+      continue;
+    }
     if (holder) {
       assertTakeoverIdentity(discovered, winner, holder);
       // Same slug, vanished origin: the file takes over the page (and its history) instead of racing a deletion.
@@ -742,22 +799,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
       continue;
     }
     Object.assign(winner, { pageId: null, revision: null });
-    const { from, identityHead } = renamedFrom.get(gitPath(winner)) ?? {};
-    const deletion = from === undefined ? undefined : [...deletions.values()].find(entry => gitPath(entry) === from);
-    const moved = deletion?.pageId == null ? undefined : identities.find(page => page.id === deletion.pageId);
-    if (deletion && moved && !deleted.has(moved.id) && moved.source_path != null) {
-      // A Git rename moves the page to its new slug, like the library path's updateSlug: same page id, inbound links and an alias.
-      Object.assign(winner, { renameFrom: { sourcePath: moved.source_path, slug: moved.slug, pageId: moved.id, revision: moved.knowledge_revision }, ...(identityHead ? { identityHead } : {}) });
-      retired.add(deletion);
-      continue;
-    }
-    // #5988: a held rename destination (or a held one renamed again) still owes its page the move; the deletion of a held path stays to clear its hold.
-    const held = holdByPath.get(winner.path)?.meta.rename_from ?? (deletion ? holdByPath.get(deletion.path)?.meta.rename_from : undefined);
-    const origin = held ? identities.find(page => page.id === held.pageId) : undefined;
-    if (held && origin && !deleted.has(origin.id) && origin.source_path != null && sameSyncOrigin(origin.source_path, held.sourcePath, originScope, origin.slug) && !explicitIdVeto(incomingId(discovered, winner), origin.fm_id)) {
-      if (origin.knowledge_revision === held.revision) winner.renameFrom = held;
-      else winner.renameHeld = held;
-    }
+    await matchDiscoveryLiveRename(winner, renameCtx);
   }
   Object.assign(discovered, retireDbOnlyDeletes(selected, retired, company ? committedDbOnlyVerdict(gitRoot, target, root) : slug => sourceDbOnlyVerdict(root, slug)));
   if (retired.size) discovered.entries = selected.filter(entry => !retired.has(entry));
@@ -772,6 +814,54 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     if (uncommitted.added || uncommitted.modified || uncommitted.deleted) discovered.uncommitted = uncommitted;
   }
   return discovered;
+}
+async function assertTombstoneVacateAllowed(engine: BrainEngine, sourceId: string, path: string, slug: string, tombstoneId: number): Promise<void> {
+  if (await hasExactPageAccessRestriction(engine, sourceId, slug, purgedSlug(slug, tombstoneId))) {
+    throw opError('page_identity_changed', 'The destination tombstone is protected by an exact page access rule.', tombstoneAccessRuleMessage(sourceId, path, slug));
+  }
+}
+async function matchDiscoveryTombstoneRenames(engine: BrainEngine, sourceId: string, selected: readonly SyncEntry[], renameCtx: Parameters<typeof matchDiscoveryLiveRename>[1]): Promise<void> {
+  for (const entry of selected) {
+    if (entry.action === 'import' && entry.pageId != null && renameCtx.deleted.has(entry.pageId) && isMarkdownTombstoneRenamePath(entry.sourcePath) && entry.slug === resolveSlugForPath(entry.sourcePath)) {
+      if (await matchDiscoveryLiveRename(entry, renameCtx, entry.pageId)) await assertTombstoneVacateAllowed(engine, sourceId, entry.path, entry.slug!, entry.pageId);
+    }
+  }
+}
+async function matchDiscoveryLiveRename(
+  entry: SyncEntry,
+  ctx: {
+    engine: BrainEngine;
+    level: Parameters<typeof undoesRename>[1];
+    discovered: SyncDiscovery;
+    identities: ReadonlyArray<LegacyIdentity & { knowledge_revision: string }>;
+    deletions: ReadonlyMap<string, SyncEntry>;
+    deleted: ReadonlySet<number>;
+    renamedFrom: ReadonlyMap<string, { from: string; identityHead?: string }>;
+    holdByPath: ReadonlyMap<string, { meta: { rename_from?: SyncRename } }>;
+    originScope: SyncOriginScope;
+    retired: Set<SyncEntry>;
+    gitPath: (entry: SyncEntry) => string;
+  },
+  deletedId?: number,
+): Promise<boolean> {
+  const { from, identityHead } = ctx.renamedFrom.get(ctx.gitPath(entry)) ?? {};
+  const deletion = from === undefined ? undefined : [...ctx.deletions.values()].find(item => !ctx.retired.has(item) && ctx.gitPath(item) === from);
+  const moved = deletion?.pageId == null ? undefined : ctx.identities.find(page => page.id === deletion.pageId);
+  const undone = async (pageId: number) => deletedId !== undefined && await undoesRename(ctx.engine, ctx.level, deletedId, pageId);
+  if (deletion && moved && !ctx.deleted.has(moved.id) && moved.source_path != null) {
+    if (await undone(moved.id)) return false;
+    Object.assign(entry, { renameFrom: { sourcePath: moved.source_path, slug: moved.slug, pageId: moved.id, revision: moved.knowledge_revision }, ...(identityHead ? { identityHead } : {}) });
+    ctx.retired.add(deletion);
+    return true;
+  }
+  const held = ctx.holdByPath.get(entry.path)?.meta.rename_from ?? (deletion ? ctx.holdByPath.get(deletion.path)?.meta.rename_from : undefined);
+  const origin = held ? ctx.identities.find(page => page.id === held.pageId) : undefined;
+  if (held && origin && !ctx.deleted.has(origin.id) && origin.source_path != null && sameSyncOrigin(origin.source_path, held.sourcePath, ctx.originScope, origin.slug) && !explicitIdVeto(incomingId(ctx.discovered, entry), origin.fm_id) && !await undone(origin.id)) {
+    if (origin.knowledge_revision === held.revision) entry.renameFrom = held;
+    else entry.renameHeld = held;
+    return true;
+  }
+  return false;
 }
 export type LegacyIdentity = { id: number; slug: string; source_path: string | null; deleted_at: Date | string | null; fm_id: string | null };
 /**

@@ -1,6 +1,6 @@
 import { normalizeSlug } from '../utils.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
-import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM } from '../persistence/params.ts';
+import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM, WRITE_WAIT_PARAM } from '../persistence/params.ts';
 /**
  * Timeline operation cluster — pure move from operations.ts (v0.46.x
  * tranche 1). Op consts stay module-private; `timelineOperations` below
@@ -11,12 +11,16 @@ import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM } from '../persistence/p
 
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { opTransport } from './op-fix.ts';
-import { parseSourceIdParam, readPolicyOpts } from './context.ts';
+import { localFederatedScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
+import { resolvePreferredPageSnapshot } from './get-page-twin.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
+import { appliesRemoteReadPolicy, isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
+import { withScopedEngineRead } from './scoped-raw-read.ts';
 import { unquoteTranscriptText } from '../search/transcript-quote.ts';
+import { TIMELINE_SOURCE_MAX_BYTES } from '../timeline-citations.ts';
 import {
   enforceSubagentSlugFence,
   enforceClientSlugFence,
@@ -49,6 +53,7 @@ const add_timeline_entry: Operation = {
   description: 'Append a dated timeline entry (replays no-op; Timeline section needs no call). To change or remove, edit its bullet via edit_page with expected_revision.',
   params: {
     request_id: WRITE_REQUEST_PARAM,
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
     ...MERGE_PRECONDITION_PARAMS,
     slug: { type: 'string', description: 'Page slug.', required: true },
     date: { type: 'string', required: true, description: 'YYYY-MM-DD.' },
@@ -69,7 +74,11 @@ const add_timeline_entry: Operation = {
     assertTimelineDate(ctx, p.date);
     // #8377: an entry an agent copied out of a quoted read (get_timeline, chronicle) is stored without the fence, so its replay key matches; #8384: its source too.
     const unquote = (v: unknown) => typeof v === 'string' && ctx.remote !== false ? unquoteTranscriptText(v, normalizeSlug(String(p.slug))) : v;
-    return submitPageMutation(ctx, { operation: 'add_timeline_entry', params: { ...p, summary: unquote(p.summary), ...(p.detail !== undefined ? { detail: unquote(p.detail) } : {}), ...(p.source !== undefined ? { source: unquote(p.source) } : {}) } });
+    const source = unquote(p.source);
+    const sourceBytes = typeof source === 'string' ? Buffer.byteLength(source.trim(), 'utf-8') : 0;
+    if (sourceBytes > TIMELINE_SOURCE_MAX_BYTES) throw opError('invalid_params', `The timeline entry's source is ${sourceBytes} bytes; a source can be at most ${TIMELINE_SOURCE_MAX_BYTES} bytes.`,
+      `Nothing was written. Pass ${opTransport(ctx) === 'cli' ? '--source' : '`source`'} as a short label or URL, and put the text in ${opTransport(ctx) === 'cli' ? 'the summary or --detail' : '`summary` or `detail`'}.`);
+    return submitPageMutation(ctx, { operation: 'add_timeline_entry', params: { ...p, summary: unquote(p.summary), ...(p.detail !== undefined ? { detail: unquote(p.detail) } : {}), ...(p.source !== undefined ? { source } : {}) } });
   },
   cliHints: { name: 'timeline-add', positional: ['slug', 'date', 'summary'] },
 };
@@ -95,7 +104,7 @@ const get_timeline: Operation = {
     // #9920: a malformed window date or limit is the caller's input, never a database internal_error.
     for (const field of ['after', 'before', 'since', 'until'] as const) {
       const value = p[field];
-      if (typeof value !== 'string' || value === '') continue;
+      if (typeof value !== 'string') continue;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) {
         throw opError('invalid_params', `get_timeline: ${field} "${value}" is not a YYYY-MM-DD calendar date.`,
           `Pass ${opTransport(ctx) === 'cli' ? `--${field}` : `\`${field}\``} as a date such as 2026-04-03.`);
@@ -111,7 +120,34 @@ const get_timeline: Operation = {
     const sourceIds = parseSourceIdsParam(ctx, 'get_timeline', p.source_ids);
     const named = sourceIdParam !== undefined || sourceIds !== undefined ? await requestSourceScope(ctx, sourceIdParam, sourceIds) : undefined;
     if (named?.sourceIds?.length === 0) return [];
-    const scope = await readPolicyOpts(ctx, named);
+    let targetSlug = p.slug as string;
+    let resolvedScope = named;
+    // #12126: on an unqualified local read over federated sources, resolve the
+    // single preferred page the same way get_page does (exact slug before alias,
+    // anchor source first, fresher proven twin) and read that page's timeline.
+    if (named === undefined && ctx.remote === false) {
+      const fedScope = localFederatedScope(ctx);
+      if (fedScope.sourceIds && fedScope.sourceIds.length > 1 && typeof ctx.engine.readPageSnapshot === 'function') {
+        const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+        const rawSlug = p.slug as string;
+        const snapshot = await resolvePreferredPageSnapshot(ctx, rawSlug, {
+          snapshot: await ctx.engine.readPageSnapshot(rawSlug, { includeDeleted: false, excludePrivate, ...fedScope, resolveAlias: true }),
+          sourceIdParam: undefined,
+          sourceOpts: fedScope,
+          includeDeleted: false,
+          excludePrivate,
+          minTrust: p.min_trust,
+        });
+        let page = snapshot?.page ?? null;
+        if (page && excludePrivate && isPrivatePageForCaller(page)) page = null;
+        if (!page) return [];
+        targetSlug = page.slug;
+        resolvedScope = { sourceId: page.source_id };
+      } else {
+        resolvedScope = fedScope;
+      }
+    }
+    const scope = await readPolicyOpts(ctx, resolvedScope);
     // #4352 remediation: a `visibility: private` page's timeline reads
     // exactly like a missing page's ([]) for untrusted callers — no
     // existence oracle.
@@ -119,14 +155,16 @@ const get_timeline: Operation = {
     const before = typeof p.before === 'string' ? p.before : typeof p.until === 'string' ? p.until : undefined;
     const limit = typeof p.limit === 'number' ? p.limit : undefined;
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
-    const entries = await ctx.engine.getTimeline(p.slug as string, {
+    const entries = await ctx.engine.getTimeline(targetSlug, {
       ...scope,
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
       ...(after ? { after } : {}),
       ...(before ? { before } : {}),
       ...(limit !== undefined ? { limit } : {}),
       eligibility,
     });
-    return quoteTimelineRows(ctx, p.slug as string, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id));
+    const stamped = await withScopedEngineRead(ctx.engine, scope, tx => stampRowTrust(tx, 'timeline_entries', entries, e => (e as { id: number }).id));
+    return quoteTimelineRows(ctx, targetSlug, stamped, scope);
   },
   scope: 'read',
   cliHints: { name: 'timeline', positional: ['slug'] },

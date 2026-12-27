@@ -1,12 +1,10 @@
 /**
- * Link temporal state (temporal typed edges): the `link_relationships` and
- * `link_transitions` statements, and the reads that join them, once for both
- * engines. The callers are link-relationships.ts, link-temporal-apply.ts,
- * link-relationship-notes.ts, doctor's edge_validity check and the referrer
- * record metadata of mentions/referrers.ts; the state itself is built by the
- * pure `buildRelationshipStateWrite` there. The entity card's referrer groups read here too; their text is
- * mentions/referrers-sql.ts's. The Rust store answers the same
- * members (rust/docs/store/link_temporal.md).
+ * Link temporal state (temporal typed edges): the `link_relationships` and `link_transitions` statements,
+ * and the reads that join them, once for both engines. The callers are link-relationships.ts,
+ * link-temporal-apply.ts, link-relationship-notes.ts, doctor's edge_validity check and the referrer
+ * record metadata of mentions/referrers.ts; the state itself is built by the pure
+ * `buildRelationshipStateWrite` there. The entity card's referrer groups read here too; their text is
+ * mentions/referrers-sql.ts's.
  *
  * Every statement here ran on master from the caller named on its function.
  * They keep master's text and run on master's raw path (`exec.executeRaw`)

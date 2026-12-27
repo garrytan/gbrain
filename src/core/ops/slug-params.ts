@@ -28,7 +28,7 @@ import { spellingKeys } from '../slug-spelling-key.ts';
 import { STORED_SPELLINGS_PAGE } from '../engine-sql/slug-spellings.ts';
 import type { Page } from '../types.ts';
 import { opError, type Operation, type OperationError } from './contract.ts';
-import { federatedSearchScope, pageNotFoundError, parseSourceIdParam, sourceScopeOpts } from './context.ts';
+import { federatedSearchScope, localFederatedScope, pageNotFoundError, parseSourceIdParam, sourceScopeOpts } from './context.ts';
 import { readFix } from './op-fix.ts';
 import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { inspectSlugLineAnchor } from '../line-anchors.ts';
@@ -44,6 +44,7 @@ export const SLUG_PARAMS: Readonly<Record<string, readonly string[]>> = {
   takes_scorecard: ['domain_prefix'], get_recent_salience: ['slugPrefix'],
   chronicle_last_seen: ['entity'], ontology_get: ['entity'],
   context_pack: ['entity_refs[].slug'], find_conflicts: ['slug'], entity_timeline: ['slug'],
+  correct_explain: ['entity_slug'],
   // page writes (listed for the registry check; the write path normalizes through validateSlug, see withNormalizedSlugParams)
   put_page: ['slug'], put_pages: ['pages[].slug'], append_page: ['slug'], edit_page: ['slug'],
   delete_page: ['slug'], restore_page: ['slug'], unpurge_page: ['slug'], revert_version: ['slug'],
@@ -197,10 +198,18 @@ function ambiguousSpelling(op: string, raw: string, a: string, b: string) {
     });
 }
 
+const LOCAL_FEDERATED_SLUG_OPS: ReadonlySet<string> = new Set([
+  'get_timeline', 'takes_list', 'get_recent_salience', 'chronicle_last_seen',
+]);
+
 /** The source scope the op's own handler reads in: a per-call `source_id` and the caller's grant narrow it, as `get_page` resolves it. */
 function readScope(ctx: Ctx, op: string, params: Params): { sourceId?: string; sourceIds?: string[] } {
   const sourceIdParam = parseSourceIdParam(params.source_id, op, { allowAll: true });
-  return op === 'get_page' || sourceIdParam !== undefined ? federatedSearchScope(ctx, sourceIdParam) : sourceScopeOpts(ctx);
+  if (op === 'get_page' || sourceIdParam !== undefined) return federatedSearchScope(ctx, sourceIdParam);
+  if (ctx.remote === false && params.source_ids === undefined && LOCAL_FEDERATED_SLUG_OPS.has(op)) {
+    return localFederatedScope(ctx);
+  }
+  return sourceScopeOpts(ctx);
 }
 
 /**
@@ -247,8 +256,8 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
     const pages = new Map(await Promise.all(order.map(async slug => [slug, await ctx.engine.getPage(slug, { ...scope, excludePrivate, includeDeleted: true })] as const)));
     const readable = (page: Page | null | undefined) => page !== null && page !== undefined && !(excludePrivate && isPrivatePageForCaller(page));
     const visible = (slug: string) => readable(pages.get(slug));
-    // get_page also answers a former slug of a page (an alias), which no row of this name holds.
-    const reached = op === 'get_page'
+    // get_page (and local get_timeline) also answers a former slug of a page (an alias), which no row of this name holds.
+    const reached = op === 'get_page' || (op === 'get_timeline' && ctx.remote === false)
       ? new Map(await Promise.all(order.map(async slug => [slug, (await ctx.engine.readPageSnapshot(slug, { ...scope, excludePrivate, includeDeleted, resolveAlias: true }))?.page ?? null] as const)))
       : null;
     const eligible = (slug: string) => reached ? readable(reached.get(slug)) : visible(slug) && (includeDeleted || !pages.get(slug)!.deleted_at);
@@ -339,7 +348,14 @@ export function withNormalizedSlugParams(op: Operation, handler: Operation['hand
     };
     if (normalized === params) {
       // Already in normal form: master read it as sent. Only where that finds no page, a page stored under another spelling of the name answers.
-      try { return await handler(ctx, params); } catch (err) {
+      try {
+        const result = await handler(ctx, params);
+        if (op.name === 'get_timeline' && ctx.remote === false && params.source_ids === undefined && Array.isArray(result) && result.length === 0 && scalars.length > 0) {
+          const { chosen, run } = await choose(false);
+          if (JSON.stringify(chosen) !== JSON.stringify(params)) return await run(chosen);
+        }
+        return result;
+      } catch (err) {
         if ((err as { code?: unknown } | null)?.code !== 'page_not_found' || scalars.length === 0) throw err;
         const { chosen, run } = await choose(false);
         if (JSON.stringify(chosen) === JSON.stringify(params)) throw err;

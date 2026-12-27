@@ -19,6 +19,10 @@ import { resolveSlugForPath } from '../sync.ts';
 import { sameSyncOrigin, syncOriginPath, syncOriginScope, type SyncOriginScope } from './sync-origin.ts';
 
 export const ORIGIN_INDEX_NAME = 'pages_live_origin_key';
+/** `assertOriginUnclaimed`'s holder lookup on POSIX. */
+export const ORIGIN_UNCLAIMED_SQL = 'SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path=ANY($2::text[]) AND id<>$3 ORDER BY slug';
+/** `assertOriginUnclaimed`'s holder lookup on Windows, backed by `pages_source_lower_path_idx`. */
+export const ORIGIN_UNCLAIMED_WIN32_SQL = "SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND lower(replace(source_path,chr(92),'/'))=ANY($2::text[]) AND id<>$3 ORDER BY slug";
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -130,9 +134,8 @@ export async function assertOriginUnclaimed(tx: BrainEngine, target: OriginTarge
   for (const key of [...new Set(forms.map(lockKey))].sort()) {
     await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`gbrain:origin:${JSON.stringify([target.sourceId, key])}`]);
   }
-  const pathSql = process.platform === 'win32' ? "lower(replace(source_path,chr(92),'/'))=ANY($2::text[])" : 'source_path=ANY($2::text[])';
   const holders = (await tx.executeRaw<{ slug: string; source_path: string }>(
-    `SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${pathSql} AND id<>$3 ORDER BY slug`, [target.sourceId, spellings, row?.id ?? -1]))
+    process.platform === 'win32' ? ORIGIN_UNCLAIMED_WIN32_SQL : ORIGIN_UNCLAIMED_SQL, [target.sourceId, spellings, row?.id ?? -1]))
     .filter(holder => sameOrigin(holder.source_path, holder.slug, origin, slug, scope));
   if (holders.length) throw originAlreadyClaimed(target.sourceId, origin, holders.map(holder => holder.slug), slug);
 }

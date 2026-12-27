@@ -31,13 +31,14 @@ import { grantFromTokenRow, type TokenGrantRow } from '../grants/model.ts';
 import { tokenReadSources } from '../grants/read-shared.ts';
 import { NO_SOURCES } from '../source-id.ts';
 import { sqlQueryForEngine } from '../sql-query.ts';
-import { hasScope, parseScopeString } from '../scope.ts';
+import { hasAnyWorkScope, hasScope, parseScopeString } from '../scope.ts';
 import { WakeshiftError, type WakeshiftApi } from './client.ts';
 import { wakeshiftRuntime, type WakeshiftRuntime } from './config.ts';
 import { CRON_FINISHED, JOB_FINISHED, WRITE_SETTLED, cronMarker, cronWake, jobMarker, jobWake, wakeEmitId, writeMarker, writeWake, type JobSnapshot, type WriteSnapshot } from './events.ts';
 import { operatorTerms, termsAccepted, type OperatorTerms } from './terms.ts';
 import { ingestCronSpool } from './spool.ts';
 import { managedFilesystemDatastorePath } from '../persistence/filesystem-guard.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 
 export const WAKE_RETRY_SCHEDULE_S = [30, 120, 480, 1800] as const;
 export const WAKE_MAX_ATTEMPTS = 5;
@@ -155,14 +156,14 @@ function retryDelayS(attempts: number, err?: WakeshiftError): number {
 /** GST-363: the local_stdio principal id of a watch from a stdio server started with --stdio-member. */
 export const STDIO_REGISTRATION_PRINCIPAL = 'registration';
 
-/** The subscribing credential still exists and, when it was bound to a member, that member is still live. */
+/** The subscribing credential still exists, isn't limited to work scopes and, when it was bound to a member, that member is still live. */
 export async function principalLive(engine: BrainEngine, row: Pick<WakeRow, 'principal_kind' | 'principal_id' | 'member_id'>): Promise<boolean> {
   if (row.principal_kind === 'oauth_client') {
-    const live = await engine.executeRaw('SELECT 1 FROM oauth_clients WHERE client_id = $1 AND deleted_at IS NULL', [row.principal_id]);
-    if (live.length === 0) return false;
+    const [live] = await engine.executeRaw<{ scope: string | null }>('SELECT scope FROM oauth_clients WHERE client_id = $1 AND deleted_at IS NULL', [row.principal_id]);
+    if (!live || hasAnyWorkScope(parseScopeString(live.scope))) return false;
   } else if (row.principal_kind === 'legacy_token') {
-    const live = await engine.executeRaw('SELECT 1 FROM access_tokens WHERE id::text = $1 AND revoked_at IS NULL', [row.principal_id]);
-    if (live.length === 0) return false;
+    const [live] = await engine.executeRaw<{ scopes: string[] | null }>("SELECT to_jsonb(t)->'scopes' AS scopes FROM access_tokens t WHERE t.id::text = $1 AND t.revoked_at IS NULL", [row.principal_id]);
+    if (!live || hasAnyWorkScope(live.scopes)) return false;
   }
   if (!row.member_id) return true;
   // GST-363: a watch from a stdio server started with --stdio-member re-checks that member, not config mcp.stdio_member.
@@ -329,6 +330,7 @@ async function drainForgets(engine: BrainEngine, api: WakeshiftApi, report: Drai
  */
 export async function drainWakes(engine: BrainEngine, opts: { ids?: number[]; runtime?: WakeshiftRuntime } = {}): Promise<DrainReport> {
   const report: DrainReport = { delivered: 0, retried: 0, dead: 0, ended: 0 };
+  if (isReadOnlyEngine(engine)) return { ...report, skipped: 'off' };
   const runtime = opts.runtime ?? wakeshiftRuntime();
   if (!runtime) return { ...report, skipped: 'off' };
   const { api } = runtime;
@@ -367,6 +369,7 @@ export async function drainWakesUntilIdle(engine: BrainEngine): Promise<DrainRep
 
 /** The 5 s drainer timer for a long-lived process (serve, worker). Never throws, never keeps the process alive; logs each distinct failure once to stderr. */
 export function startWakeDrain(engine: BrainEngine, opts: { intervalMs?: number; onError?: (e: unknown) => void } = {}): { stop(): void } {
+  if (isReadOnlyEngine(engine)) return { stop() {} };
   const logged = new Set<string>();
   const onError = opts.onError ?? ((e: unknown) => {
     const message = e instanceof Error ? e.message : String(e);

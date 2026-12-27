@@ -38,6 +38,11 @@ export const KEYWORD_RANK_CANDIDATES = 50_000;
  * bound keeps the memory this can use per statement small.
  */
 export const KEYWORD_STATEMENT_SETTINGS = { work_mem: '32MB' } as const;
+/**
+ * The same for a statement nobody waits for as long as for the keyword step: the count beside it and the re-run after
+ * a timeout. Read-ahead for those would fill the disk queue in which the reads of a search then wait.
+ */
+export const KEYWORD_BACKGROUND_SETTINGS = { ...KEYWORD_STATEMENT_SETTINGS, effective_io_concurrency: '0' } as const;
 
 /**
  * The display columns of the keyword statement's ranked chunks, joined by key

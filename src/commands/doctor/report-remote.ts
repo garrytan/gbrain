@@ -11,7 +11,8 @@
  */
 import type { BrainEngine } from '../../core/engine.ts';
 import { LATEST_VERSION } from '../../core/migrate.ts';
-import { isThinClient, loadConfig } from '../../core/config.ts';
+import { isThinClient } from '../../core/config.ts';
+import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { loadCompletedMigrations } from '../../core/preferences.ts';
 import { hostWorkOwedForVersion, hostWorkOwedMessage, indexCompletedEntries, isFreshInstallStamp, migrationLedgerSummary, trailingPartialCount } from '../../core/migration-ledger.ts';
 import { VERSION } from '../../version.ts';
@@ -71,6 +72,7 @@ import { embeddingsDisabled } from '../../core/embedding-disabled.ts';
 import { formatDoctorBrainScoreCheck } from './brain-score.ts';
 import { checkError } from './check-fix.ts';
 import type { RenderContext } from '../../core/agent-output.ts';
+import { redactedErrorMessage } from '../../core/audit/redact-connection-info.ts';
 
 // Same alias the local doctor keeps for its own freshness checks; the alias
 // is a private one-liner in doctor.ts's check-fn library, so this module
@@ -99,7 +101,7 @@ export async function doctorReportRemote(
     checks.push({
       name: 'connection',
       status: 'fail',
-      message: e instanceof Error ? e.message : String(e),
+      message: redactedErrorMessage(e),
     });
     // #2674: on PGLite, a dead connection is exactly the ambiguous case the
     // scratch probe exists for — pay its cold start only on this failure path.
@@ -109,7 +111,11 @@ export async function doctorReportRemote(
     // config refusal classifies 'unknown' and gets the hedged message.
     if (engine.kind === 'pglite') {
       let realStorePath: string | undefined;
-      try { realStorePath = loadConfig()?.database_path; } catch { /* no config */ }
+      try {
+        const rawStorePath = tryLoadConfig()?.database_path;
+        const { inspectPgliteDatabasePath } = await import('../../core/pglite-path-guard.ts');
+        realStorePath = rawStorePath && !inspectPgliteDatabasePath(rawStorePath) ? rawStorePath : undefined;
+      } catch { /* no config */ }
       let storeDamageEvidence = false;
       try {
         const { classifyPgliteInitError, stringifyPgliteInitError } = await import('../../core/pglite-engine.ts');
@@ -246,7 +252,7 @@ export async function doctorReportRemote(
       if (partialCount >= 3) wedged.push(v);
     }
     const newestRun = completedVersions.reduce<string | null>((a, v) => (a === null || compareVersions(v, a) > 0 ? v : a), null);
-    const thinNow = isThinClient(loadConfig());
+    const thinNow = isThinClient(tryLoadConfig());
     const pending = completed.length === 0 ? [] : migrationLedgerSummary(VERSION).pending.filter(v => {
       const last = history.get(v)?.at(-1);
       if (thinNow && last?.status === 'retry' && last.reason === 'thin_client_no_local_db') return false;
@@ -462,7 +468,7 @@ export async function doctorReportRemote(
 
   // 13. v0.42 self_upgrade_health: mode, whether behind, recent failures.
   // File-plane only (no engine) — works on thin clients too. Then #5836 unlinked_facts inside the caller's grant.
-  checks.push(checkSelfUpgradeHealth(), await remoteUnlinkedFactsCheck(engine, opts));
+  checks.push(checkSelfUpgradeHealth(undefined, { remote: opts.remote !== false }), await remoteUnlinkedFactsCheck(engine, opts));
 
   // 14. Wave checks as sanitized host-action lines (doctor/wave-checks.ts):
   // stable check id, a count-free impact summary and the on-host preview

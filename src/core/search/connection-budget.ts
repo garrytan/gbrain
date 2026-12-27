@@ -29,6 +29,11 @@ export function withSearchConnectionBudget<T>(fn: () => Promise<T>): Promise<T> 
   return budgets.run({ free: SEARCH_CONNECTION_LIMIT, waiters: [], urgent: [] }, fn);
 }
 
+/** Run `fn` outside any enclosing per-search connection budget (background flushes). */
+export function withoutSearchConnectionBudget<T>(fn: () => T): T {
+  return budgets.run(null, fn);
+}
+
 /**
  * GBRA-156: reads `fn` starts take the next free slot ahead of every waiting read started outside one. The
  * retrieval arms (keyword, title, vector) set the search's critical path; the reads a search starts early for its

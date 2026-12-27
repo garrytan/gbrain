@@ -9,7 +9,9 @@
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { getMountsPath, loadMounts } from '../../core/brain-registry.ts';
-import { configPath, gbrainPath, loadConfig } from '../../core/config.ts';
+import { configPath, gbrainPath } from '../../core/config.ts';
+import { tryLoadConfig } from '../../cli/safe-config.ts';
+import { inspectPgliteDatabasePath } from '../../core/pglite-path-guard.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
 import { installPgliteCreateGuard } from '../../core/pglite-create-guard.ts';
 import { pgliteLockDirFor } from '../../core/pglite-lock.ts';
@@ -43,6 +45,7 @@ function selectedDatastore(brainId: string): MissingState | null {
     // silent-read-ok: a mounts.json that does not load is not a missing brain; the registry loads the same file and fails with its own error before any folder is opened, so nothing can be created
     try { mount = loadMounts().find((m) => m.id === brainId && m.enabled !== false); } catch { return null; }
     const dir = mount && localFolder(mount.engine, mount.database_path);
+    if (dir && inspectPgliteDatabasePath(dir)) return null;
     return mount && dir ? { config_path: getMountsPath(), brain_path: dir, mount: mount.id } : null;
   }
   const state = probeStatus();
@@ -50,8 +53,9 @@ function selectedDatastore(brainId: string): MissingState | null {
   // still gets the folder test: an unreadable leftover lock reads as held while no process holds it, and the connect would
   // take that lock and build an empty brain in a folder with no PG_VERSION.
   if (state && state.reason !== 'missing_brain' && state.reason !== 'lock_held') return null;
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   const dir = cfg && localFolder(cfg.engine, cfg.database_path, gbrainPath('brain.pglite'));
+  if (dir && inspectPgliteDatabasePath(dir)) return null;
   return dir ? { config_path: configPath(), brain_path: dir } : null;
 }
 

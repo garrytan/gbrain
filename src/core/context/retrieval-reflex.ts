@@ -27,6 +27,8 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { loadConfigFileOnly } from '../config.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { proactiveEligibility } from '../eligibility/registry.ts';
@@ -75,7 +77,7 @@ const PURE_CJK_RE = new RegExp(`^[${CJK_SLUG_CHARS}]+$`, 'u');
  * resolved the n-gram. Concepts and other types are excluded: their titles are
  * common phrases ("open source"). Fail-open: the alias arm already ran.
  */
-async function weakTitleHits(engine: BrainEngine, scope: ReflexScope, norms: string[]): Promise<PageRow[]> {
+async function weakTitleHits(engine: BrainEngine, scope: ReflexScope, norms: string[], onDegraded?: (stage: string, err: unknown) => void): Promise<PageRow[]> {
   if (!norms.length) return [];
   try {
     // Candidate rows carry a bounded body prefix (the synopsis reads only its first sentence).
@@ -85,6 +87,7 @@ async function weakTitleHits(engine: BrainEngine, scope: ReflexScope, norms: str
     return [...byTitle.values()].filter((list) => list.length === 1 && WEAK_TITLE_ENTITY_TYPES.has(String(list[0].type))).map((list) => list[0]);
   } catch (err) {
     rethrowCapabilityRefusal(err);
+    onDegraded?.('reflex_weak_title', err);
     return [];
   }
 }
@@ -100,25 +103,37 @@ export type ResolveArm = 'alias' | 'title' | 'slug-suffix' | 'title-surname' | '
  * volunteer layer imports these; small deterministic boosts (multi-turn /
  * newest-turn mention) are added on top there.
  *
- * 'title-surname' (v0.46.15 identity wave) sits at 0.72 — deliberately ABOVE
- * the volunteer layer's 0.70 default gate (a 0.6x score would be silently
- * discarded there) and below 'title' (an exact-title hit is stronger
- * evidence than a surname-tail match).
+ * 'title-surname' sits at 0.6, so that even with the 0.05 salience boost it
+ * stays under the volunteer layer's 0.70 default gate: a last name alone is
+ * too weak to push a page (GST-7076). surnamePushEnabled() restores 0.72.
  *
  * 'cjk-title' (#3746) also sits at 0.72: a pure-CJK weak n-gram that exactly
  * matches a unique page title/slug. Exact evidence, but the gram lacks the
- * capitalization signal a strong 'title' candidate carries — score it with
- * the surname class, above the volunteer gate.
+ * capitalization signal a strong 'title' candidate carries — score it below
+ * 'title' but above the volunteer gate.
  */
 export const ARM_CONFIDENCE: Record<ResolveArm, number> = {
   alias: 0.9,
   title: 0.8,
-  'title-surname': 0.72,
+  'title-surname': 0.6,
   'cjk-title': 0.72,
   'weak-title': 0.72,
   'slug-suffix': 0.6,
   recall: 0.5,
 };
+
+/** The surname arm's score while surnamePushEnabled(): over the volunteer gate, as before GST-7076. */
+export const SURNAME_PUSH_CONFIDENCE = 0.72;
+
+/**
+ * GST-7076: whether a page may be pushed when a last name is the only
+ * evidence. Default off. Read here rather than threaded through the callers,
+ * so no push channel can miss it; called only when a turn has a possible
+ * surname, and read per call like the other reflex switches.
+ */
+export function surnamePushEnabled(): boolean {
+  return loadConfigFileOnly()?.retrieval_reflex_surname_push === true;
+}
 
 export interface ReflexPointer {
   display: string;
@@ -128,7 +143,7 @@ export interface ReflexPointer {
   synopsis: string;
   /** Resolution provenance (v0.43 #2095). */
   arm: ResolveArm;
-  /** Base arm confidence (ARM_CONFIDENCE[arm]); callers may boost. */
+  /** Base arm confidence (ARM_CONFIDENCE[arm], or SURNAME_PUSH_CONFIDENCE); callers may boost. */
   confidence: number;
   /**
    * normalizeAlias form of the CANDIDATE that resolved this pointer (v0.43
@@ -186,9 +201,16 @@ export interface ResolvePointersOpts {
    * enabled); `false` reproduces pre-wave resolution exactly. Threaded from
    * the file-plane config `retrieval_reflex_lexical_arms` / env
    * `GBRAIN_RETRIEVAL_REFLEX_LEXICAL_ARMS` by callers that own a loaded
-   * config — the resolver itself never touches config (sync hot path).
+   * config — the resolver itself reads only surnamePushEnabled().
    */
   lexicalArms?: boolean;
+  /**
+   * Also resolve a last name alone to the one person page that carries it.
+   * Off by default (unless surnamePushEnabled()): pointers are pushed, and
+   * the arm must not take a slot from a stronger match. The volunteer layer
+   * sets it for a caller that asked for a lower min_confidence.
+   */
+  surnameMatches?: boolean;
   /**
    * Hide `visibility: private` (and derived-private) pages from every arm,
    * using the same predicate remote search applies. Default true
@@ -208,6 +230,8 @@ export interface ResolvePointersOpts {
   eligibility?: ReadEligibility;
   /** #5575 DX-10: receives the page keys (`source_id:slug`) of deliverable pointers activation control withheld. */
   onWithheld?: (keys: string[]) => void;
+  /** Optional observer notified whenever a reflex read arm fails open after a store/timeout error. */
+  onDegraded?: (stage: string, err: unknown) => void;
 }
 
 /** A candidate page row: the bounded body prefix stands in for `compiled_truth`. */
@@ -217,7 +241,8 @@ export type PageRow = ReflexPageRow;
  * Resolve candidates to a pointer block. Returns null when nothing resolves
  * (so the caller injects nothing). Never throws for data reasons — each arm is
  * independently guarded so a pre-v110 brain (no page_aliases) still gets the
- * title/slug arm.
+ * title/slug arm. Reads in the engine's scope whatever scope the caller is in: outside it, a brain that has held an
+ * owner-only source hides every page (access/owner-only.ts).
  */
 export async function resolveEntitiesToPointers(
   engine: BrainEngine,
@@ -225,7 +250,15 @@ export async function resolveEntitiesToPointers(
   candidates: EntityCandidate[],
   opts: ResolvePointersOpts = {},
 ): Promise<PointerBlock | null> {
-  if (!candidates.length) return null;
+  return candidates.length ? withEngineScope(engine, () => resolveInScope(engine, sourceId, candidates, opts)) : null;
+}
+
+async function resolveInScope(
+  engine: BrainEngine,
+  sourceId: string,
+  candidates: EntityCandidate[],
+  opts: ResolvePointersOpts,
+): Promise<PointerBlock | null> {
   const maxPointers = opts.maxPointers ?? DEFAULT_MAX_POINTERS;
   const priorLc = (opts.priorContextText ?? '').toLowerCase();
 
@@ -249,6 +282,7 @@ export async function resolveEntitiesToPointers(
   const surnamePatterns: string[] = [];
   const surnameTokens: string[] = []; // lower(token), parallel to patterns
   const surnameTokenToNorm = new Map<string, string>();
+  let surnamePush: boolean | undefined;
   // Reverse maps for arm-2 provenance (which candidate produced a row) —
   // populated in this same pass so the derivations happen exactly once.
   const titleToNorm = new Map<string, string>();
@@ -286,7 +320,8 @@ export async function resolveEntitiesToPointers(
     // token ≥3 chars may be a surname-only reference ("Did Galewright ever…").
     // Escaped for LIKE (backslash is Postgres' default escape char — no
     // ESCAPE clause, which the `LIKE ANY(array)` form doesn't accept).
-    if (lexicalArms && !/\s/.test(c.query) && c.query.length >= 3 && /^\p{Lu}/u.test(c.query)) {
+    if (lexicalArms && !/\s/.test(c.query) && c.query.length >= 3 && /^\p{Lu}/u.test(c.query)
+      && ((surnamePush ??= surnamePushEnabled()) || opts.surnameMatches)) {
       const tokenLc = c.query.toLowerCase();
       if (!surnameTokenToNorm.has(tokenLc)) {
         surnameTokenToNorm.set(tokenLc, norm);
@@ -354,7 +389,7 @@ export async function resolveEntitiesToPointers(
         liveCheckOk = true;
       } catch (err) {
         rethrowCapabilityRefusal(err);
-        /* fall back below */
+        opts.onDegraded?.('reflex_live_check', err);
       }
     } else {
       liveCheckOk = true;
@@ -411,6 +446,7 @@ export async function resolveEntitiesToPointers(
     });
   } catch (err) {
     rethrowCapabilityRefusal(err);
+    opts.onDegraded?.('reflex_names', err);
     rows = [];
   }
   // Hydrate alias-resolved pages too (their bodies for the synopsis) if not in rows.
@@ -423,7 +459,7 @@ export async function resolveEntitiesToPointers(
       for (const r of extra) rowByKey.set(keyOf(r.source_id, r.slug), r);
     } catch (err) {
       rethrowCapabilityRefusal(err);
-      /* ignore — alias slug may be stale */
+      opts.onDegraded?.('reflex_alias_hydrate', err);
     }
   }
   // Title/slug matches that weren't alias hits, appended after alias hits.
@@ -517,27 +553,22 @@ export async function resolveEntitiesToPointers(
         }
       } catch (err) {
         rethrowCapabilityRefusal(err);
-        /* fail-open — the alias arm already ran */
+        opts.onDegraded?.('reflex_cjk_exact', err);
       }
     }
   }
 
   // Arm 2.6 — lowercase multi-word weak exact-title (#6195; see weakTitleHits).
-  if (lexicalArms && weakTitleNorms.size) for (const r of await weakTitleHits(engine, scope, [...weakTitleNorms].filter((n) => !resolved.some((x) => x.matchedNorm === n)))) {
+  if (lexicalArms && weakTitleNorms.size) for (const r of await weakTitleHits(engine, scope, [...weakTitleNorms].filter((n) => !resolved.some((x) => x.matchedNorm === n)), opts.onDegraded)) {
     rowByKey.set(keyOf(r.source_id, r.slug), r); push(r.slug, r.source_id, 'weak-title', (r.title ?? '').toLowerCase());
   }
 
   const trust = await gatePointerCandidates(engine, resolved, opts); // #5575 gate; then pointers by confidence, suppression + cap
   const suppression = opts.suppression ?? 'slug-and-title';
-  const pointers: ReflexPointer[] = [];
+  const selected: Array<{ row: PageRow; slug: string; source_id: string; arm: ReflexPointer['arm']; matchedNorm?: string }> = [];
   for (const { slug, source_id, arm, matchedNorm } of await preferEntityTitleMatches(engine, resolved, m => rowByKey.get(keyOf(m.source_id, m.slug)), m => trust.has(pageKey(m)), slugToNorm)) {
     const row = rowByKey.get(keyOf(source_id, slug));
     if (!row || !trust.has(pageKey({ source_id, slug }))) continue;
-    // Suppression: already present in PRIOR context. The current turn is
-    // deliberately excluded from priorContextText. Under windowing
-    // ('slug-only', codex D7) only the slug counts — a slug appears in prior
-    // context only when a pointer/page was actually surfaced there, while a
-    // title appears on any bare mention.
     if (priorLc) {
       if (priorLc.includes(slug.toLowerCase())) continue;
       if (suppression === 'slug-and-title') {
@@ -545,14 +576,32 @@ export async function resolveEntitiesToPointers(
         if (titleLc && wholeWordIncludes(priorLc, titleLc)) continue;
       }
     }
-    const display = displayForRow(row, displayByNorm);
-    const synopsis = safeSynopsis((await overlaidBoundedRows(engine, [row]))[0]!);
-    pointers.push({ display, slug, source_id, synopsis, arm, confidence: ARM_CONFIDENCE[arm], matchedNorm, ...trust.get(pageKey({ source_id, slug })) });
-    if (pointers.length >= maxPointers) break;
+    selected.push({ row, slug, source_id, arm, matchedNorm });
+    if (selected.length >= maxPointers) break;
   }
-
-  if (!pointers.length) return null;
+  if (!selected.length) return null;
+  const overlaid = await overlaidBoundedRows(engine, selected.map((s) => s.row), { excludePrivate: opts.excludePrivate !== false });
+  const pointers: ReflexPointer[] = selected.map((s, i) => ({
+    display: displayForRow(s.row, displayByNorm), slug: s.slug, source_id: s.source_id,
+    synopsis: safeSynopsis(overlaid[i]!), arm: s.arm,
+    confidence: s.arm === 'title-surname' && surnamePush ? SURNAME_PUSH_CONFIDENCE : ARM_CONFIDENCE[s.arm], matchedNorm: s.matchedNorm,
+    ...trust.get(pageKey({ source_id: s.source_id, slug: s.slug })),
+  }));
   return { pointers, text: renderPointerBlock(pointers) };
+}
+
+/** The pointers of pages already known by slug, through the same scope, privacy filter, trust gate and synopsis as above; a page left out may not be shown now. */
+export async function resolveKnownPages(engine: BrainEngine, sourceId: string, slugs: readonly string[], opts: Pick<ResolvePointersOpts, 'eligibility'> = {}): Promise<PointerBlock | null> {
+  return withEngineScope(engine, () => knownPagesInScope(engine, sourceId, slugs, opts));
+}
+
+async function knownPagesInScope(engine: BrainEngine, sourceId: string, slugs: readonly string[], opts: Pick<ResolvePointersOpts, 'eligibility'>): Promise<PointerBlock | null> {
+  const rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: 'floor' }, { kind: 'slugs', slugs });
+  const trust = await gatePointerCandidates(engine, rows, opts);
+  const shown = rows.filter((r) => trust.has(pageKey(r)));
+  if (!shown.length) return null;
+  const overlaid = await overlaidBoundedRows(engine, shown, { excludePrivate: true });
+  return { text: '', pointers: shown.map((r, i) => ({ display: r.title, slug: r.slug, source_id: r.source_id, synopsis: safeSynopsis(overlaid[i]!), arm: 'slug-suffix', confidence: ARM_CONFIDENCE['slug-suffix'], ...trust.get(pageKey(r)) })) };
 }
 
 /**
@@ -631,8 +680,8 @@ export function safeSynopsis(
   return clip(collapse(sentence), maxLen);
 }
 
-function collapse(s: string): string {
-  return s.replace(/\s+/g, ' ').trim();
+function collapse(s: unknown): string {
+  return typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '';
 }
 function clip(s: string, n: number): string {
   return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s;

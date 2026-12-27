@@ -11,6 +11,7 @@
  */
 
 import { opError, type OperationContext } from './contract.ts';
+import { invalidParam } from './op-fix.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
 import { canonicalTypeOf, loadSourcePack, typeAliasPairs } from '../mentions/policy.ts';
 import type { LinkReadPage } from '../link-validity.ts';
@@ -28,6 +29,16 @@ export interface BacklinkPage {
   truncated: boolean;
   cursor: string | null;
   coverage: MentionCoverage;
+}
+
+export function parseBacklinkType(ctx: OperationContext, value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (value.trim() === '') {
+    throw invalidParam(ctx, 'get_backlinks', 'type', 'get_backlinks: omit type for unrestricted selection or pass a non-empty value.', {
+      example: 'untyped',
+    });
+  }
+  return value;
 }
 
 function parseLimit(p: Record<string, unknown>, fallback: number | undefined): number | undefined {
@@ -107,12 +118,12 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
   if (p.cursor !== undefined && !cursor) {
     throw opError('invalid_params', 'get_backlinks: cursor is not one this tool returned.', 'Pass the cursor from the previous get_backlinks response unchanged, or omit it to start from the newest page.');
   }
+  const type = parseBacklinkType(ctx, p.type);
   const resolved = await referrerScope(ctx, String(p.slug), policy);
   const coverage = await readMentionCoverage(ctx.engine, resolved?.sources ?? await scopeSources(ctx, policy));
   const notice = mentionCoverageNotice(coverage);
   if (notice) ctx.emitNotice?.(notice);
   if (!resolved) return { rows: [], total: 0, truncated: false, cursor: null, coverage };
-  const type = typeof p.type === 'string' && p.type ? p.type : undefined;
   if (type) await assertKnownType(ctx, resolved.scope, type);
   // F1: a record type's continuation rows carry the same record metadata as the record view (membership unchanged).
   const recordMetadata = type !== undefined && canonicalRecordTypes((await readEntityReferencesConfig(ctx.engine)).recordTypes, resolved.scope.pack)
@@ -127,11 +138,14 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
  * own `status` (the relationship's temporal state) and the `status` input
  * filter are unchanged.
  */
-export async function withLinkPageStatus(ctx: OperationContext, policy: () => Promise<PageReadPolicy>, links: Link[]): Promise<Array<Link & { page_status?: string }>> {
-  if (!links.length || !(await readRowPageStatus(ctx.engine))) return links;
-  const excludePrivate = (await policy()).excludePrivate === true;
-  const status = await readPageStatusByRef(ctx.engine, links.map(l => ({ source_id: l.from_source_id, slug: l.from_slug })), { excludePrivate })
+export async function readLinkPageStatus(ctx: OperationContext, policy: PageReadPolicy, links: Link[]): Promise<Map<string, string>> {
+  if (!links.length || !(await readRowPageStatus(ctx.engine))) return new Map();
+  return readPageStatusByRef(ctx.engine, links.map(l => ({ source_id: l.from_source_id, slug: l.from_slug })), { excludePrivate: policy.excludePrivate === true })
     .catch(() => new Map<string, string>());
+}
+
+/** Puts each referring page's status from `readLinkPageStatus` on its link row. */
+export function withLinkPageStatus(status: Map<string, string>, links: Link[]): Array<Link & { page_status?: string }> {
   return links.map(l => {
     const value = status.get(`${l.from_source_id}:${l.from_slug}`);
     return value ? { ...l, page_status: value } : l;
@@ -145,7 +159,7 @@ export async function withLinkPageStatus(ctx: OperationContext, policy: () => Pr
  * stored alias its own source's pack maps to `type`.
  */
 export async function backlinkTypeFilter(ctx: OperationContext, p: Record<string, unknown>, policy: PageReadPolicy): Promise<LinkReadPage['fromType']> {
-  const type = typeof p.type === 'string' && p.type ? p.type : undefined;
+  const type = parseBacklinkType(ctx, p.type);
   if (!type) return undefined;
   const resolved = await referrerScope(ctx, String(p.slug), policy);
   if (resolved) await assertKnownType(ctx, resolved.scope, type);

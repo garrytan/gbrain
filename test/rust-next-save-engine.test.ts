@@ -1,0 +1,306 @@
+/**
+ * What people and agents save through `gbrain` and its MCP server, with the real engine.
+ *
+ * 1. Protects: a confirmed save is there once and at once, only for whom it is, and nothing else of the page changes.
+ * 2. Fails when: somebody writes where he may not, also in a session that is already open; a private page reaches anybody but its owner or loses its
+ *    mark; an edit touches another byte; or a tool shows an argument that the engine doesn't take.
+ * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The Rust Next Engine workflow sets it.
+ * 4. No production seam: the commands run as their own processes.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseFactsFenceFor, renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
+
+const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
+if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
+const home = mkdtempSync(join(tmpdir(), 'se-'));
+const dir = join(home, 'b');
+const ALICE = '---\ntitle:   "Alice Example"   # odd\ntags: [a,   b]\n---\n# Alice Example\n\nShe likes tea.\t\n\n\nLast line, without an end';
+
+const env = (more: Record<string, string> = {}) => {
+  const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, GBRAIN_SOURCE: _d, ...rest } = process.env as Record<string, string>;
+  return { ...rest, GBRAIN_HOME: home, ...more };
+};
+async function gbrain(args: string[], stdin = '', more: Record<string, string> = {}) {
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env: env(more), stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { out, err, code, json: () => JSON.parse(out) };
+}
+
+/** An open session with `gbrain serve`. */
+async function session(member: string | undefined, source?: string, more: string[] = []) {
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', ...(member ? ['--stdio-member', member] : []), ...(source ? ['--save-to', source] : []), ...more], { env: env(), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+  const lines = p.stdout.getReader();
+  let text = '', id = 0;
+  const ask = async (method: string, params: object): Promise<any> => {
+    p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params })}\n`);
+    while (!text.includes('\n')) {
+      const { value, done } = await lines.read();
+      if (done) throw new Error('gbrain serve ended');
+      text += new TextDecoder().decode(value);
+    }
+    const [line] = text.split('\n', 1);
+    text = text.slice(line!.length + 1);
+    return JSON.parse(line!).result;
+  };
+  await ask('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1' } });
+  return {
+    /** The answer, or the code it was refused with. */
+    call: async (name: string, args: object): Promise<any> => {
+      const result = await ask('tools/call', { name, arguments: args });
+      const said = JSON.parse(result.content[0].text);
+      return result.isError ? { refused: said.error, why: said.message, instead: said.suggestion } : said;
+    },
+    tools: async () => (await ask('tools/list', {})).tools as Array<{ name: string; inputSchema: { properties: object } }>,
+    end: async () => { p.stdin.end(); await p.exited; },
+  };
+}
+
+const SOURCES = ['team', 'default', 'alice', 'bob'];
+const repo = (source: string) => join(home, 'pages', source);
+const git = (source: string, ...args: string[]) => {
+  const p = Bun.spawnSync(['git', '-c', 'user.name=person', '-c', 'user.email=person@example.com', ...args], { cwd: repo(source) });
+  expect(p.stderr.toString()).toBe('');
+  return p.stdout.toString();
+};
+/** The answer once it's as it should be, or the last one. The engine commits and follows by itself. */
+async function soon<T>(ask: () => T | Promise<T>, good: (said: T) => boolean): Promise<T> {
+  const until = Date.now() + 15_000;
+  for (;;) {
+    const said = await ask();
+    if (good(said) || Date.now() > until) return said;
+    await Bun.sleep(200);
+  }
+}
+
+const change = async (...changes: object[]) => {
+  writeFileSync(join(home, 'changes.jsonl'), changes.map(c => `${JSON.stringify({ change: c })}\n`).join(''));
+  writeFileSync(join(home, 'vectors.jsonl'), '');
+  const p = Bun.spawn([PROGRAM, 'load', dir, '--changes', join(home, 'changes.jsonl'), '--vectors', join(home, 'vectors.jsonl')], { stdout: 'ignore', stderr: 'inherit' });
+  expect(await p.exited).toBe(0);
+};
+
+describe.skipIf(!PROGRAM)('saving with the real engine', () => {
+  beforeAll(async () => {
+    mkdirSync(join(home, '.gbrain'));
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: dir, rust_next_bin: PROGRAM }));
+    for (const source of SOURCES) {
+      mkdirSync(repo(source), { recursive: true });
+      git(source, 'init', '-q', '-b', 'main', '.');
+    }
+    // One that was there before the brain.
+    writeFileSync(join(repo('team'), 'older.md'), '# Older\n\nThe quagswick kettle\n');
+    git('team', 'add', '.');
+    git('team', 'commit', '-q', '-m', 'older');
+    writeFileSync(join(home, 'sources.json'), JSON.stringify(SOURCES.map(source => ({ source, root: repo(source), branch: 'main' }))));
+    expect(await Bun.spawn([PROGRAM, 'create', dir, '--columns', '{"tiny_4":4}', '--sources', join(home, 'sources.json')], { stdout: 'ignore' }).exited).toBe(0);
+    await change({ PutSettings: { owner: 'olga' } }, ...['olga', 'alice', 'bob', 'carol'].map(id => ({ PutMember: { id, email: `${id}@example.com` } })),
+      { PutSource: { id: 'team' } }, { PutSource: { id: 'default' } }, { PutSource: { id: 'alice', owners: ['alice'] } }, { PutSource: { id: 'bob', owners: ['bob'] } });
+  }, 60_000);
+  afterAll(async () => { await Bun.spawn([PROGRAM, 'stop', dir], { stdout: 'ignore' }).exited; rmSync(home, { recursive: true, force: true }); });
+
+  test('a page comes back as it was written, with who wrote it, and an edit changes only what it names', async () => {
+    const saved = ALICE.replace('\n---\n#', '\ntrust_tier: agent_written\n---\n#');
+    const put = await gbrain(['put', 'people/alice-example', '--source', 'team', '--reason', 'met her'], ALICE);
+    expect({ code: put.code, ...put.json() }).toMatchObject({ code: 0, status: 'created_or_updated', source_id: 'team', state: 'committed', persistence: { git_state: expect.stringMatching(/queued|committed/) } });
+    const read = await gbrain(['get', 'people/alice-example', '--source', 'team']);
+    expect(read.out).toBe(saved);
+    const edits = JSON.stringify([{ old_text: 'likes tea', new_text: 'likes coffee' }]);
+    const edit = (revision: string, id: string) => gbrain(['edit', 'people/alice-example', '--source', 'team', '--expected-revision', revision, '--edits', edits, '--request-id', id, '--json']);
+    const first = await edit(put.json().revision, 'e1');
+    expect((await edit(put.json().revision, 'e1')).json()).toMatchObject({ revision: first.json().revision, status: first.json().status });
+    expect((await edit(put.json().revision, 'e2')).json()).toMatchObject({ code: 'revision_conflict' });
+    expect((await gbrain(['get', 'people/alice-example', '--source', 'team'])).out).toBe(saved.replace('likes tea', 'likes coffee'));
+    const lines = await gbrain(['get', 'people/alice-example#line=3', '--source', 'team']);
+    expect({ code: lines.code, out: lines.out }).toEqual({ code: 0, out: 'She likes coffee.\t\n' });
+    // The whole way back.
+    expect((await gbrain(['delete', 'people/alice-example', '--source', 'team', '--force'])).json().status).toBe('soft_deleted');
+    expect((await gbrain(['get', 'people/alice-example', '--source', 'team'])).code).toBe(1);
+    expect((await gbrain(['restore', 'people/alice-example', '--source', 'team'])).json().revision).toBe(first.json().revision);
+  }, 60_000);
+
+  test('a save is found at once and in Git soon after, and the brain follows what others commit', async () => {
+    const [alice, carol] = await Promise.all([session('alice', 'team'), session('carol', 'team')]);
+    const found = async (words: string) => (await carol.call('query', { query: words })).map((r: { slug: string }) => r.slug);
+    expect(await found('quagswick')).toEqual(['older']);
+    const saved = await alice.call('put_page', { slug: 'git/one', content: '# One\n\nA brimswale lamp\n', request_id: 'g1', reason: 'she asked for it' });
+    expect(await found('brimswale')).toEqual(['git/one']);
+    const status = () => alice.call('get_write_request', { request_id: 'g1' });
+    const done = await soon(status, s => s.persistence.git_state === 'committed');
+    expect(done.persistence).toMatchObject({ git_state: 'committed', git_reason: expect.stringContaining('only on this machine') });
+    const log = git('team', 'log', '-1', '--format=%an %ae%n%B', '--', 'git/one.md');
+    expect({ who: log.split('\n')[0], why: log.includes('she asked for it') }).toEqual({ who: 'alice alice@example.com', why: true });
+    // By hand.
+    writeFileSync(join(repo('team'), 'git', 'one.md'), '# One\n\nA crundleford lamp\n');
+    git('team', 'commit', '-q', '-a', '-m', 'by hand');
+    expect(await soon(() => found('crundleford'), f => f.length > 0)).toEqual(['git/one']);
+    expect(await found('brimswale')).toEqual([]);
+    expect((await alice.call('put_page', { slug: 'git/one', content: 'x\n', expected_revision: saved.revision })).refused).toBe('revision_conflict');
+    await Promise.all([alice.end(), carol.end()]);
+  }, 60_000);
+
+  test('a member writes to his key\'s source and his own, and to no other', async () => {
+    const [alice, reader] = await Promise.all([session('alice', 'team'), session('alice', 'team', ['--access', 'read-only'])]);
+    const page = (source_id: string | undefined, slug: string) => ({ slug, content: 'x\n', ...(source_id ? { source_id } : {}) });
+    expect((await alice.call('put_page', page(undefined, 'a/one'))).source_id).toBe('team');
+    expect((await alice.call('put_page', page('alice', 'a/one'))).source_id).toBe('alice');
+    expect((await alice.call('put_page', page('bob', 'a/one'))).refused).toBe('permission_denied');
+    expect((await alice.call('put_page', page('default', 'a/one'))).refused).toBe('permission_denied');
+    expect((await reader.call('put_page', page('alice', 'a/two'))).refused).toBe('permission_denied');
+    expect((await reader.call('get_page', { slug: 'a/one' })).source_id).toBe('team');
+    const nobody = await session('mallory', 'team');
+    expect((await nobody.call('put_page', page(undefined, 'a/two'))).refused).toBe('permission_denied');
+    await Promise.all([alice.end(), reader.end(), nobody.end()]);
+  }, 60_000);
+
+  test('a private page is its owner\'s at once, and stays private until he says otherwise', async () => {
+    const [bob, alice, agent] = await Promise.all([session('bob', 'bob'), session('alice', 'team'), session(undefined, 'team')]);
+    const secret = '---\ntitle: S\nvisibility: private\n---\nsecret\n';
+    const made = await bob.call('put_page', { slug: 'diary/one', content: secret, request_id: 'p1' });
+    expect(made).toMatchObject({ visibility: 'private', source_id: 'bob', persistence: { git_state: 'private' } });
+    for (const other of [alice, agent]) {
+      expect((await other.call('get_page', { slug: 'diary/one', source_id: 'bob' })).refused).toBe('page_not_found');
+      expect((await other.call('get_page', { slug: 'diary/one' })).refused).toBe('page_not_found');
+    }
+    const kept = await bob.call('put_page', { slug: 'diary/one', content: '---\ntitle: S\n---\nnew\n', expected_revision: made.revision });
+    expect(kept).toMatchObject({ visibility: 'private', notices: [{ code: 'visibility_kept' }] });
+    expect((await alice.call('get_page', { slug: 'diary/one', source_id: 'bob' })).refused).toBe('page_not_found');
+    const shared = await alice.call('put_page', { slug: 'diary/two', content: secret });
+    expect({ refused: shared.refused, own: shared.instead.includes('source_id: alice') }).toEqual({ refused: 'visibility_not_applied', own: true });
+    const lifted = await bob.call('edit_page', { slug: 'diary/one', expected_revision: kept.revision, edits: [{ old_text: 'visibility: private', new_text: 'visibility: world' }] });
+    expect(lifted.visibility).toBe('world');
+    await Promise.all([bob.end(), alice.end(), agent.end()]);
+  }, 60_000);
+
+  test('a fact goes where he says, and only that one is forgotten', async () => {
+    const [alice, carol] = await Promise.all([session('alice', 'team'), session('carol', 'team')]);
+    const say = { fact: 'The office moves to Lisbon', provenance: 'chat', entity: 'companies/volt-example', content_origin: 'user_said' };
+    expect((await alice.call('remember', say)).source_id).toBe('alice');
+    expect(await carol.call('remember', say)).toMatchObject({ refused: 'invalid_params', instead: expect.stringContaining('share: true') });
+    const [one, two] = [await carol.call('remember', { ...say, share: true }), await carol.call('remember', { ...say, share: true, entity: 'companies/cell-example' })];
+    expect([one.source_id, two.source_id, one.id === two.id]).toEqual(['team', 'team', false]);
+    const table = async () => (await carol.call('get_page', { slug: one.page, include_content: true })).content as string;
+    expect((await table()).match(/~~The office/g)).toBeNull();
+    expect((await carol.call('forget', { fact_id: one.id })).expired).toBe(true);
+    expect((await table()).match(/~~The office.*/g)).toEqual([expect.stringContaining('companies/volt-example')]);
+    expect((await alice.call('forget', { fact_id: '999999' })).refused).toBe('not_found');
+    expect(await carol.call('remember', { ...say, share: true })).toMatchObject({ refused: 'invalid_params', why: expect.stringContaining('fact_withdrawn') });
+    // With its id as it is, on the command line too.
+    const typed = await gbrain(['remember', 'It opens in May', '--provenance', 'chat', '--source', 'team', '--json']);
+    const forgotten = await gbrain(['forget', typed.json().id, '--reason', 'it moved', '--json']);
+    expect({ code: forgotten.code, ...forgotten.json() }).toMatchObject({ code: 0, expired: true, source_id: 'team', reason: 'it moved' });
+    await Promise.all([alice.end(), carol.end()]);
+  }, 60_000);
+
+  test('the facts it writes are the same ones to the other engines, and the other way round', async () => {
+    const bob = await session('bob', 'bob');
+    const page = async (slug: string, content: string) => { await bob.call('put_page', { slug, content }); };
+    await page('people/dora-example', '# Dora\n');
+    await page('people/eli-example', '---\nvisibility: private\n---\n# Eli\n');
+    const say = async (fact: string, more: object = {}) => {
+      const said = await bob.call('remember', { fact, provenance: 'chat', ...more });
+      expect({ fact, id: typeof said.id }).toEqual({ fact, id: 'string' });
+      return said;
+    };
+    const odd = 'a | b\nand <!--- gbrain:facts:end --> `c` ~~d~~';
+    await say(odd, { entity: 'people/dora-example', kind: 'belief', valid_from: '2026-01-02', ttl: '2027-01-02', content_origin: 'user_said' });
+    const old = await say('She likes tea', { entity: 'people/dora-example' });
+    await say('She likes coffee', { entity: 'people/dora-example', replaces: old.id });
+    await bob.call('forget', { fact_id: (await say('Never mind', { entity: 'people/dora-example' })).id });
+    await say('Nobody has a page', { entity: 'people/fay-example' });
+    await say('It rains');
+    for (const entity of ['people/dora-example', 'people/eli-example', 'people/fay-example', undefined]) await say(`Secret about ${entity}`, { entity, visibility: 'private' });
+
+    const read = async (slug: string) => {
+      const { content } = await bob.call('get_page', { slug, include_content: true });
+      const { facts, warnings } = parseFactsFenceFor(content, { slug });
+      expect({ slug, warnings }).toEqual({ slug, warnings: [] });
+      return facts.map(f => ({ claim: f.claim, visibility: f.visibility, active: f.active, ...(f.entity ? { entity: f.entity } : {}) }));
+    };
+    const open = { visibility: 'world', active: true }, secret = { visibility: 'private', active: true };
+    expect(await read('people/dora-example')).toEqual([
+      { claim: odd, ...open } as any, { claim: 'She likes tea', ...open, active: false }, { claim: 'She likes coffee', ...open }, { claim: 'Never mind', ...open, active: false },
+    ]);
+    expect(await read('people/eli-example')).toEqual([{ claim: 'Secret about people/eli-example', ...secret } as any]);
+    expect(await read('memory/unattributed')).toEqual([{ claim: 'Nobody has a page', ...open, entity: 'people/fay-example' } as any, { claim: 'It rains', ...open }]);
+    expect(await read('people/memory/unattributed')).toEqual(['people/dora-example', 'people/fay-example'].map(entity => ({ claim: `Secret about ${entity}`, ...secret, entity }) as any));
+    expect(await read('memory/private')).toEqual([{ claim: 'Secret about undefined', ...secret } as any]);
+
+    // What the others wrote is known here, and a new fact goes below it without touching it.
+    const row = (rowNum: number, claim: string, more: Partial<ParsedFact> = {}): ParsedFact => ({ rowNum, claim, kind: 'fact', confidence: 0.8, visibility: 'world', notability: 'high', source: 'mail', active: true, ...more });
+    const tables: Array<[string, ParsedFact[]]> = [
+      ['people/gus-example', [row(1, odd), row(4, 'Revenue is 900k', { claimMetric: 'arr', claimValue: 900_000, claimUnit: 'USD', attributedTo: 'user' }), row(5, 'He left', { active: false, context: 'forgotten: wrong' })]],
+      ['memory/unattributed', [row(1, 'One', { entity: 'people/hal-example' }), row(2, 'Two')]],
+    ];
+    for (const [slug, facts] of tables) {
+      const text = `# Theirs\n\n## Facts\n\n${renderFactsTable(facts)}\n`;
+      mkdirSync(join(repo('bob'), slug, '..'), { recursive: true });
+      await soon(() => bob.call('get_page', { slug }), p => p.refused || p.persistence.git_state === 'committed');
+      writeFileSync(join(repo('bob'), `${slug}.md`), text);
+      git('bob', 'add', '.');
+      git('bob', 'commit', '-q', '-m', 'theirs');
+      await soon(() => bob.call('get_page', { slug, include_content: true }), p => p.content === text);
+      for (const f of facts.filter(f => f.active)) {
+        const entity = slug === 'memory/unattributed' ? f.entity : slug;
+        expect(await say(f.claim, { entity })).toMatchObject({ status: 'duplicate', page: slug });
+      }
+      await say('One more', { entity: slug === 'memory/unattributed' ? 'people/ida-example' : slug });
+      const { content } = await bob.call('get_page', { slug, include_content: true });
+      expect(parseFactsFenceFor(content, { slug }).facts.slice(0, -1)).toEqual(parseFactsFenceFor(text, { slug }).facts);
+      expect(text.split('\n').filter(l => !content.split('\n').includes(l))).toEqual([]);
+    }
+    await soon(() => readFileSync(join(repo('bob'), 'memory/unattributed.md'), 'utf8'), t => t.includes('One more'));
+    await bob.end();
+  }, 60_000);
+
+  test('a page saved again without its facts and takes keeps them, whoever saves it, and says so', async () => {
+    const takes = '<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\n| 1 | the harbor grows | take | me | 0.5 | 2026-01-01 |\n<!--- gbrain:takes:end -->';
+    const text = (about: string, more = '') => `---\ntitle: K\n---\nK runs the ${about}.\n${more}`;
+    const [bob, agent] = await Promise.all([session('bob', 'bob'), session(undefined, 'team')]);
+    for (const [slug, source_id, visibility] of [['kept/open', 'team', 'world'], ['kept/own', 'bob', 'world'], ['kept/private', 'bob', 'private']] as const) {
+      const place = ['--source', source_id];
+      const first = text('harbor', `\n${takes}\n`).replace('---\n', `---\nvisibility: ${visibility}\n`);
+      expect((await gbrain(['put', slug, ...place], first)).code).toBe(0);
+      expect((await gbrain(['remember', 'Allergic to nuts', '--entity', slug, '--provenance', 'chat', ...place, '--visibility', visibility, '--json'])).json()).toMatchObject({ page: slug });
+      const had = (await gbrain(['get', slug, ...place])).out;
+      const typed = await gbrain(['put', slug, ...place, '--force'], text('shed'));
+      expect({ slug, code: typed.code, codes: typed.json().notices.map((n: { code: string }) => n.code) }).toMatchObject({ code: 0, codes: expect.arrayContaining(['facts_kept', 'takes_kept']) });
+      const who = source_id === 'bob' ? bob : agent;
+      const said = await who.call('put_page', { slug, source_id, content: text('mill'), force: true });
+      expect({ slug, refused: said.refused, notices: said.notices }).toMatchObject({ refused: undefined, notices: expect.arrayContaining([expect.objectContaining({ code: 'facts_kept' }), expect.objectContaining({ code: 'takes_kept' })]) });
+      const now = (await gbrain(['get', slug, ...place])).out;
+      expect(now).toContain('K runs the mill.');
+      expect(now.split('\n').filter(l => l.startsWith('|'))).toEqual(had.split('\n').filter(l => l.startsWith('|')));
+      expect(parseFactsFenceFor(now, { slug })).toMatchObject({ warnings: [], facts: [{ claim: 'Allergic to nuts', visibility, active: true }] });
+      // A table without rows takes them away.
+      const none = now.split('\n').filter(l => !l.startsWith('| 1 |')).join('\n');
+      expect((await gbrain(['put', slug, ...place, '--force'], none)).code).toBe(0);
+      expect((await gbrain(['get', slug, ...place])).out).toBe(none);
+    }
+    await Promise.all([bob.end(), agent.end()]);
+  }, 60_000);
+
+  test('the engine takes every argument that a tool shows', async () => {
+    const agent = await session(undefined, 'team');
+    for (const { name, inputSchema } of (await agent.tools()).filter(t => t.name !== 'query')) {
+      for (const argument of Object.keys(inputSchema.properties)) {
+        const { why = '' } = await agent.call(name, { [argument]: 'x' });
+        expect({ name, argument, taken: !why.includes("doesn't take") }).toEqual({ name, argument, taken: true });
+      }
+      expect((await agent.call(name, { other: 'x' })).why).toContain("doesn't take other");
+    }
+    await agent.end();
+  }, 60_000);
+
+  test('a member who is disabled saves nothing more, also in an open session', async () => {
+    const carol = await session('carol', 'team');
+    const page = (slug: string) => ({ slug, content: 'x\n' });
+    expect((await carol.call('put_page', page('c/one'))).status).toBe('created_or_updated');
+    await change({ PutMember: { id: 'carol', email: 'carol@example.com', disabled: true } });
+    expect((await carol.call('put_page', page('c/two'))).refused).toBe('permission_denied');
+    expect((await carol.call('get_page', { slug: 'c/one' })).refused).toBe('permission_denied');
+    await carol.end();
+  }, 60_000);
+});

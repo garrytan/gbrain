@@ -33,7 +33,7 @@
  * Versioned local-configuration outcomes preserve the typed permanent fault.
  */
 
-import { accessSync, constants, readdirSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { spawnSync } from '../spawn.ts';
 import { JobDeferredError, UnrecoverableError } from './types.ts';
@@ -176,6 +176,24 @@ export function reconstructHandlerError(o: Extract<ChildOutcome, { outcome: 'err
     (err as Error & { childStack?: string }).childStack = o.stack;
   }
   return err;
+}
+
+/** Exists beside the outcome file while the worker itself is stopping; the child's SIGTERM alone does not say why. */
+export function workerShutdownMarker(resultPath: string): string {
+  return `${resultPath}.worker-shutdown`;
+}
+
+/** Worker-side: writes the marker before the child is told to stop, or removes it when the stop turns out to be the job's own. */
+export function markWorkerShutdown(resultPath: string, stopping: boolean): void {
+  try {
+    if (stopping) writeFileSync(workerShutdownMarker(resultPath), '');
+    else rmSync(workerShutdownMarker(resultPath), { force: true });
+  } catch { /* without the marker the child holds its page instead of retrying it */ }
+}
+
+/** Child-side: whether the worker that started this child is itself stopping. */
+export function workerIsStopping(resultPath: string): boolean {
+  return existsSync(workerShutdownMarker(resultPath));
 }
 
 /** Child-side: atomic outcome write (tmp + rename on the same filesystem). */

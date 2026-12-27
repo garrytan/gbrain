@@ -26,6 +26,7 @@ import {
   type KeywordPlanCount,
   type KeywordPlanProbe,
 } from '../src/commands/doctor/checks/keyword-plan.ts';
+import type { ChunkFtsStatus } from '../src/core/postgres-engine/chunk-fts-builder.ts';
 import { KEYWORD_STATEMENT_TIMEOUT_KEY } from '../src/core/postgres-engine/keyword-statement-timeout.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -112,6 +113,20 @@ describe('keyword_plan on a fake probe', () => {
     required(check.message);
   });
 
+  test('a large brain whose keyword projection was never built warns with the repair command; a small or finished one does not', async () => {
+    const projection = (state: string, sourceChunksCount: number) => ({ tableExists: true, useChunkFts: 'on', selectable: true, rlsActive: false, rlsReadable: false, state,
+      indexExists: state === 'ready', indexValid: state === 'ready', indexBuilding: false, indexMode: 'btree_gin', sampledDrift: { missing: 0, drifted: 0, nullVector: 0, total: 0 }, sourceChunksCount }) as unknown as ChunkFtsStatus;
+    const check = (status: ChunkFtsStatus) => keywordPlanCheck(postgresEngine, { ...fakeProbe({ outcome: 'counted', pages: 1200, ms: 310 }), chunkFts: async () => status });
+    for (const state of ['pending', 'building']) {
+      const stuck = await check(projection(state, 1_800_000));
+      expect(stuck.status).toBe('warn');
+      expect(stuck.details?.outcome).toBe('chunk_fts_degraded');
+      expect(stuck.message).toContain('gbrain repair chunk-fts --apply');
+      expect((await check(projection(state, 12_000))).status).toBe('ok');
+    }
+    expect((await check(projection('ready', 1_800_000))).status).toBe('ok');
+  });
+
   test('small brains and missing statistics are skipped with the reason, and nothing is counted', async () => {
     const small = fakeProbe({ outcome: 'timed_out', ms: 2000 }, { chunks: KEYWORD_PLAN_MIN_CHUNKS - 1 });
     const skippedSmall = await keywordPlanCheck(postgresEngine, small);
@@ -133,6 +148,15 @@ describe('keyword_plan on a fake probe', () => {
     expect(check.status).toBe('warn');
     expect(check.details?.health).toBe('unknown');
     expect(check.message).toContain('permission denied for table pg_stats');
+  });
+
+  test('chunk_fts inspection error surfaces as warn instead of silently returning ok', async () => {
+    const probe = fakeProbe({ outcome: 'counted', pages: 10, ms: 50 }, { chunks: KEYWORD_PLAN_MIN_CHUNKS - 1 });
+    probe.chunkFts = async () => { throw new Error('chunk_fts status timed out'); };
+    const check = await keywordPlanCheck(postgresEngine, probe);
+    expect(check.status).toBe('warn');
+    expect(check.details?.chunk_fts_error).toBe('chunk_fts status timed out');
+    expect(check.message).toContain('chunk_fts status inspection failed');
   });
 
   test('PGLite is skipped before any probe read', async () => {
@@ -188,7 +212,7 @@ if (testBackends().includes('postgres')) {
       let locked!: () => void;
       const lockedUp = new Promise<void>(resolve => { locked = resolve; });
       const held = locker.begin(async tx => {
-        await tx.unsafe('LOCK TABLE content_chunks IN ACCESS EXCLUSIVE MODE');
+        await tx.unsafe('LOCK TABLE content_chunks, chunk_fts IN ACCESS EXCLUSIVE MODE');
         locked();
         await released;
       }).catch(() => {});

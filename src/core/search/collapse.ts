@@ -35,9 +35,11 @@ import type { PageTwinRow } from '../engine-sql/search-reads.ts';
 import type { SearchResult } from '../types.ts';
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { truncateUtf8 } from '../text-safe.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { type IdentityTierOpts, isExcludedIdentity } from './alias-hop.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
+import { pageSatisfiesDateBoundsExact } from './date-bounds.ts';
 import { sameImportedFile } from '../duplicate-import-check.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import {
@@ -46,7 +48,7 @@ import {
   extractRedirectTargetFromBody,
 } from './stub-hygiene.ts';
 
-export type CollapseReason = 'twin' | 'redirect' | 'family';
+export type CollapseReason = 'twin' | 'redirect' | 'family' | 'echo';
 export interface CollapsedRef { slug: string; source_id?: string; reason: CollapseReason }
 
 export interface CollapseDecision { twins: number; redirects: number; families: number; redirect_reads: number }
@@ -182,26 +184,30 @@ async function readPageFacts(engine: Pick<BrainEngine, 'pageCollapseFacts'>, all
 }
 
 /** A bare-word target resolves only to the one page of the source whose slug is that word or ends in it. */
-async function resolveBareTarget(engine: Pick<BrainEngine, 'slugsEndingIn'>, sourceId: string, word: string, pages: Map<string, SearchResult[]>): Promise<string | null> {
+async function resolveBareTarget(engine: Pick<BrainEngine, 'slugsEndingIn'>, sourceId: string, word: string, pages: Map<string, SearchResult[]>, opts?: IdentityTierOpts): Promise<string | null> {
   const inPool = [...pages.values()].map(rows => rows[0]).filter(r => (r.source_id ?? 'default') === sourceId && leaf(r.slug) === word.toLowerCase());
   if (inPool.length === 1) return inPool[0].slug;
+  const policy = (opts?.beforeDate || (opts?.excludePrivate && !lacksRawSql(engine)))
+    ? { sourceId, excludePrivate: opts.excludePrivate, ...(opts?.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) }
+    : undefined;
   try {
-    const slugs = await engine.slugsEndingIn(sourceId, word);
+    const slugs = await engine.slugsEndingIn(sourceId, word, policy);
     return slugs.length === 1 ? slugs[0] : null;
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (opts?.beforeDate) rethrowCapabilityRefusal(err);
     return null;
   }
 }
 
 /** Read a redirect target the arms did not return, under the alias hop's policy; null when it may not be shown. */
-async function readTarget(engine: BrainEngine, sourceId: string, slug: string, score: number, opts: IdentityTierOpts): Promise<SearchResult | null> {
+async function readTarget(engine: BrainEngine, sourceId: string, slug: string, score: number, opts: IdentityTierOpts): Promise<SearchResult | 'excluded_by_date' | null> {
   if (isExcludedIdentity(slug, opts)) return null;
   if (opts.sourceIds && !opts.sourceIds.includes(sourceId)) return null;
   if (opts.sourceId && opts.sourceId !== sourceId) return null;
   try {
     const page = await engine.getPage(slug, { sourceId, excludePrivate: opts.excludePrivate });
     if (!page || (opts.excludePrivate && isPrivatePageForCaller(page)) || await isPageHiddenByRederive(engine, page)) return null;
+    if (!(await pageSatisfiesDateBoundsExact(engine, page, opts))) return 'excluded_by_date';
     const lead = await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? sourceId, compiled_truth: await pageLeadSource(engine, page) });
     if (!lead.trim()) return null;
     return {
@@ -209,7 +215,8 @@ async function readTarget(engine: BrainEngine, sourceId: string, slug: string, s
       chunk_text: truncateUtf8(lead, INJECTED_LEAD_CHARS), chunk_source: 'compiled_truth', chunk_id: 0, chunk_index: 0,
       score, base_score: score, stale: false,
     };
-  } catch {
+  } catch (err) {
+    if (opts.beforeDate) rethrowCapabilityRefusal(err);
     return null;
   }
 }
@@ -285,19 +292,42 @@ export async function collapseResults(
     const raw = fm ?? bodyTarget ?? (REDIRECT_TYPE.test(r.type) ? rows.map(x => x.chunk_text ?? '').join(' ').match(/\[\[[^\]]+\]\]|\[[^\]]*\]\([^)]+\)|`[^`\n\r]+`/)?.[0] : undefined);
     const written = raw ? redirectTargetSlug(raw) : null;
     if (!written || written === r.slug) continue;
-    written_.set(k, written);
-    if (r.exact_lookup === 'slug') continue;
-    const target = written.includes('/') ? written : await resolveBareTarget(engine, r.source_id ?? 'default', written, pages);
+    const hasCutoff = Boolean(opts.beforeDate || opts.afterDate);
+    if (r.exact_lookup === 'slug' && !hasCutoff) {
+      written_.set(k, written);
+      continue;
+    }
+    const target = written.includes('/') ? written : await resolveBareTarget(engine, r.source_id ?? 'default', written, pages, opts);
+    if (r.exact_lookup === 'slug') {
+      if (!target || target === r.slug) continue;
+      const targetKey = pageKey({ source_id: r.source_id, slug: target });
+      if (!pages.has(targetKey)) {
+        if (opts.skipRedirectReads) continue;
+        const probe = await readTarget(engine, r.source_id ?? 'default', target, r.score, opts);
+        if (probe === 'excluded_by_date' || probe === null) continue;
+      }
+      written_.set(k, written);
+      continue;
+    }
+    const canWriteStubTarget = !hasCutoff
+      || (target && target !== r.slug && (!opts.skipRedirectReads || pages.has(pageKey({ source_id: r.source_id, slug: target }))));
+    if (canWriteStubTarget) written_.set(k, written);
     if (target && target !== r.slug) targets.set(k, target);
   }
   const injected = new Map<string, SearchResult>();
   if (!opts.skipRedirectReads) {
+    const hasCutoff = Boolean(opts.beforeDate || opts.afterDate);
     for (const [stubKey, target] of targets) {
       const stub = pages.get(stubKey)![0];
       const targetKey = pageKey({ source_id: stub.source_id, slug: target });
       if (pages.has(targetKey) || injected.has(targetKey)) continue;
       const row = await readTarget(engine, stub.source_id ?? 'default', target, stub.score, opts);
-      if (row) { injected.set(targetKey, row); decision.redirect_reads++; }
+      if (row === 'excluded_by_date' || (hasCutoff && row === null)) {
+        written_.delete(stubKey);
+      } else if (row) {
+        injected.set(targetKey, row);
+        decision.redirect_reads++;
+      }
     }
     for (const [targetKey, row] of injected) { pages.set(targetKey, [row]); order.set(targetKey, Number.MAX_SAFE_INTEGER - order.size); }
   }

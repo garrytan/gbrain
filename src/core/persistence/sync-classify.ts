@@ -66,6 +66,8 @@ export interface SyncPathState {
    * GST-2843 `moved`: the hold's basis or drift moved since it was written (`holdBasisMoved`, `movedDriftHolds`).
    */
   hold: { atLevel: boolean; rescreenDue: boolean; retried: boolean; unscreened?: boolean; deletionSide?: boolean; moved?: boolean; retryOnly?: boolean } | null;
+  /** #12197: named in `sync-hold-retry` (e.g. `sources retry-held --unindexed`), with or without an existing hold row. */
+  retried?: boolean;
   /**
    * A deletion marker at the origin: `deleted` (with the blob ids it held) or `legacy` (the baseline blob of a page deleted
    * before PR 4; `deletion` is the committed deleting request that proves it, and a legacy marker without one settles nothing).
@@ -196,6 +198,15 @@ function firstMatch(s: SyncPathState, strict = false): Matched {
   return rest;
 }
 
+/**
+ * Whether a page's class can depend on its proof (`attested`, `published`). A path without a file at the level settles
+ * before `afterHold` reads the proof when its page is deleted, is under a declared `storage.db_only` dir, or still has its
+ * file on disk (`present`; false for a strict source, which never reads the disk). The pass reads no proof for those.
+ */
+export function proofMatters(page: { live: boolean; level: string | null; dbOnly: () => SyncPathState['dbOnly']; present: () => boolean }): boolean {
+  return page.level !== null || (page.live && page.dbOnly() !== true && !page.present());
+}
+
 function afterHold(s: SyncPathState): Matched {
   const live = s.page?.live === true;
   const tombstone = s.page !== null && !s.page.live;
@@ -204,7 +215,11 @@ function afterHold(s: SyncPathState): Matched {
   const proof = dbSame || s.attested !== null;
   const inPlace = fileSame && dbSame && s.derivedCurrent === true && s.hold === null;
   const obligation = !s.record?.parserSame || !s.page?.originMatches || (s.episodeUnsatisfied && !inPlace);
-  if (s.spelling) return { cls: 'spelling', settled: s.spelling === 'legacy', action: s.spelling === 'legacy' ? 'none' : 'refuse' };
+  const unheldRetried = s.retried === true && s.hold === null;
+  if (s.spelling) {
+    const settled = s.spelling === 'legacy' && !unheldRetried;
+    return { cls: 'spelling', settled, action: settled ? 'none' : 'refuse' };
+  }
   if (s.mode === 'committed' && s.tree === null && !live) return { cls: 'untracked', settled: true, action: 'none' };
   if (live && s.level === null) {
     if (s.mode === 'committed' && s.present) return { cls: 'kept', settled: true, action: 'none' };

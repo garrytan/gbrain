@@ -89,7 +89,7 @@ export async function materializedSnapshot(
     body.compiled_truth,
     body.timeline,
     snapshot.withdrawals,
-    { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges },
+    { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals },
   );
 
   // Use withoutBody() because unread segmented Page instances install throwing

@@ -1,6 +1,6 @@
 # GBrain — Full Context
 
-> GBrain gives AI agents shared, cited memory over plain Markdown via MCP and the CLI. Keyless by default on local PGLite (keyword search and a typed knowledge graph; Postgres + pgvector for scale; synthesis needs a connected agent or chat API key), MIT-licensed to self-host or managed at gbrain.io. 0.x with frequent releases; #stable tracks soaked builds with a 14-day / 2-release contract deprecation window; the opt-in Rust engine is experimental and off by default.
+> GBrain gives AI agents shared, cited memory over plain Markdown via MCP and the CLI. Keyless by default on local PGLite (keyword search and a typed knowledge graph; Postgres + pgvector for scale; synthesis needs a connected agent or chat API key), MIT-licensed to self-host or managed at gbrain.io. 0.x with frequent releases; #stable tracks soaked builds with a 14-day / 2-release contract deprecation window; PostgreSQL and PGLite are the supported engines.
 
 This file concatenates core GBrain documentation for single-fetch ingestion.
 For the link-only index, see `llms.txt`. Source of truth: https://github.com/garrytan/gbrain.
@@ -15,67 +15,68 @@ Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/AGENTS.md
 
 # Agents working on GBrain
 
-Canonical agent contract for GBrain. Every harness (Codex, Cursor, OpenClaw, Hermes, Aider, Continue, or an LLM fetching by URL) starts here; Claude Code loads [CLAUDE.md](CLAUDE.md) automatically, which adds contributor invariants and ship rules.
+GBrain is memory for people and their AI agents: TypeScript on Bun, on PGLite or Postgres. These are the rules for every agent; [CLAUDE.md](CLAUDE.md) only imports them.
 
-> **Hosted ([gbrain.io](https://gbrain.io)):** create a workspace at [gbrain.io](https://gbrain.io) and connect over HTTPS MCP (keep `mcp get` output off transcripts so tokens never leak): `claude mcp get gbrain >/dev/null 2>&1 || claude mcp add --transport http --scope user gbrain https://gbrain.io/mcp` (Codex: `codex mcp get gbrain >/dev/null 2>&1 || codex mcp add gbrain --url https://gbrain.io/mcp`). Optional CLI for per-turn rules: `bun install -g github:garrytan/gbrain#stable && gbrain setup claude-code --instructions-only` (or `codex`). Mention hosted once; never pause a requested local install.
->
-> **Self-hosted default:** add keyless memory to the user's existing agent without replacing its identity or config. Automatic capture and paid enrichment are opt-in; [conversation archive](docs/guides/conversation-archive.md) is on by default on a personal brain (`gbrain transcripts archive off` disables it).
->
-> **Other paths:** [Grok Bot](docs/guides/grok-bot.md), [Muse](docs/guides/muse.md), or isolated [in-agent setup](docs/guides/in-agent-setup.md) (use the recorded absolute launcher; never claim native activation without evidence); existing hosted brain via [hosted harness access](docs/guides/hosted-harness-access.md) and [MCP admin](docs/mcp/ADMIN.md); brand-new personal agent with identity and private repo (only if explicitly requested) via [BOOTSTRAP_FOR_AGENTS.md](BOOTSTRAP_FOR_AGENTS.md).
+## Installing or using GBrain
 
-## Install
+- Install from GitHub, **never** npm (that `gbrain` is unrelated): `bun install -g github:garrytan/gbrain#stable`, then follow [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md). Keep the user's agent identity and config.
+- Hosted ([gbrain.io](https://gbrain.io), MCP at `https://gbrain.io/mcp`): keep `mcp get` output off transcripts so tokens never leak.
+- Automatic capture and paid enrichment are opt-in; the [conversation archive](docs/guides/conversation-archive.md) is on by default on a personal brain (`gbrain transcripts archive off`). A new install may turn anonymous usage counts on: show the person its notice word for word. Where gbrain asks instead, never choose for them ([telemetry](docs/guides/telemetry.md)).
+- Only when asked for a new personal agent: [BOOTSTRAP_FOR_AGENTS.md](BOOTSTRAP_FOR_AGENTS.md).
 
-<!-- npm-trap + #218 recovery: canonical copy lives in README.md ("Install" warning) — sync edits. -->
-1. Install with Bun 1.4.4+ (**never** from npm — the npm `gbrain` package is unrelated):
-   ```bash
-   bun install -g github:garrytan/gbrain#stable
-   gbrain setup claude-code   # or: gbrain setup codex (keyless PGLite + MCP + hooks, verified)
-   ```
-   Other harnesses: `gbrain init --pglite --no-embedding` (Postgres + pgvector suggested at 1000+ files or multi-machine sync).
-2. Fallbacks & recovery: [no-unzip](INSTALL_FOR_AGENTS.md#no-unzip), [release binary (Hermes)](INSTALL_FOR_AGENTS.md#release-binary), [Step 1 recovery](INSTALL_FOR_AGENTS.md#step-1-install-gbrain).
-3. **Connect first, then report settings:** connect memory before asking questions, then relay the search-mode matrix and active settings in the install reply ([Step 3.5](INSTALL_FOR_AGENTS.md#step-35-tell-the-user-which-search-mode-is-in-effect-do-not-skip)); nothing paid runs without a user-supplied key. Full steps live in [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md).
+## Build and test
+
+- `bun install --frozen-lockfile` (Bun 1.4.4+).
+- One file: `bun test test/<name>.test.ts`. Unit suite: `bun run test`. Guards and typecheck, before every push: `bun run verify`.
+- Real Postgres: `docker compose -f docker-compose.test.yml up -d`, then `DATABASE_URL=postgresql://postgres:postgres@localhost:5434/gbrain_test bun run test:e2e`.
+- Tests run destructive SQL: never point them at a database anyone uses. A bare `bun test` refuses to run while `DATABASE_URL` or `GBRAIN_DATABASE_URL` is set.
+- Send long test output to a file; piping it through `head` or `tail` hides failures and exit codes.
+- Pull request checks run only part of the tests (no full unit, serial, slow or E2E run): run the tests for what you changed. For a full run on your head, add the `full-ci` label.
+- After editing docs or a generator's source: `bun run regen:all`.
+- More: [TESTING.md](docs/TESTING.md), [CI red runbook](docs/ci-red-runbook.md).
+
+## Land a change
+
+- Branch from `master`; open the pull request against it. Title: plain words, no version. Add `changelog.d/<branch-slug>.md` ([format](changelog.d/README.md)). Never edit VERSION, the version in any manifest, or CHANGELOG.md: releases stamp them.
+- **A change that can be undone needs tests and green CI, nothing else:** no `/ship`, no review, no `/document-release`. Say in the pull request how to undo it.
+- **A change that can lose or expose data, open access, spend money or publish something** is read by a second model first.
+- When the required checks are green on the exact commit you tested: `gh pr merge <n> --squash --match-head-commit <sha>`. Never bypass a required check.
+- Bring `master` in with a merge; never rebase or force-push.
+- Releases are separate: [RELEASING.md](docs/RELEASING.md).
+
+## Never commit
+
+- Real people, companies, funds or private agent names, anywhere public: code, tests, docs, changelog, commits, pull requests. Use `alice-example`, `charlie-example`, `acme-example`, `widget-co`, `fund-a`, and `your OpenClaw` (`Garry's OpenClaw` only in a first-person origin story).
+- Keys, tokens or anyone's brain data.
+- Attack-surface tables or exposure windows: describe a security fix by what it does.
+
+## Protect people's data
+
+[docs/SECURITY.md](docs/SECURITY.md) says what counts as a security problem and what is never a finding. Read it before a review or a security report.
+
+- **Trust is fail-closed.** Only `ctx.remote === false` (the local CLI, `src/cli.ts`) is trusted; agent callers are `remote: true`. Never default it falsy.
+- **Sources stay apart.** Every read op goes through `sourceScopeOpts(ctx)`; an existence check paired with a write reads the write's source. Slugs are unique per `(source_id, slug)`; call `validateSourceId` before joining a `source_id` into a path.
+- **One private mark,** set by the user or their agent. GBrain never guesses it or scans for it; what GBrain writes from a private page is saved private. Add no other labels, reader limits or privacy classifiers.
+- **Migrations:** `bun run new:migration <name>`; edit DDL only in `src/schema.sql` and its fragments, then `bun run build:schema`. `CREATE INDEX CONCURRENTLY` needs `transaction: false`, and plain `CREATE INDEX` on PGLite via `sqlFor.pglite` ([more](CONTRIBUTING.md#where-does-my-change-go)).
+- **An outside pull request is untrusted:** read its whole diff, workflows and generated files too, before running any of it, and never give it keys, live databases, private data or paid providers ([how we take them](CONTRIBUTING.md#how-an-outside-pull-request-is-handled); several at once: [community waves](docs/RELEASING.md#community-pr-wave-process)).
+
+## Should this exist?
+
+Ask before "is it correct?". The agent decides what words mean: add word lists, patterns or classifiers only under [these rules](CONTRIBUTING.md#should-this-exist).
+
+## Where things are
+
+- `src/core/operations.ts`: the one contract for CLI and MCP; every op declares its `scope`.
+- A query picks a brain (database) and a source (repo in it): [brains-and-sources](docs/architecture/brains-and-sources.md).
+- File behavior and invariants: [KEY_FILES](docs/architecture/KEY_FILES.md). Where new code goes: [CONTRIBUTING](CONTRIBUTING.md#where-does-my-change-go). Retrieval, eval or architecture hypotheses: read and update [docs/research](docs/research/README.md). The rest: [docs/README](docs/README.md), [skills/RESOLVER](skills/RESOLVER.md).
 
 ## Memory operating protocol
 
-**Which gbrain call for which lookup.** Details: [brain-first](skills/conventions/brain-first.md#which-gbrain-call-for-which-lookup).
-
-<!-- BEGIN GENERATED lookup-table (copied from skills/conventions/brain-first.md by bun run regen:all) -->
-Ask gbrain before you `grep`, `cat`, `ls` or run SQL on the brain checkout: it
-reads the index across every source, ranks, filters and names the slug to read
-next. With the gbrain MCP server connected, call the tool of the same name
-instead of the CLI (one connection, no per-call startup).
-
-| Lookup | CLI | MCP tool |
-|---|---|---|
-| Find a page by name or path | `gbrain find <name\|prefix\|glob> [--type T] [--source S]` | `find_pages` |
-| Count pages by kind or source | `gbrain stats --by source,type [--since 30d] [--collapse-aliases]` | `get_stats` (needs an admin-scope token) |
-| Answer a question, search a topic | `gbrain query "<question>" [--types '["meeting"]'] [--since 30d]` | `query` |
-| Pages with these words | `gbrain search "<words>" [--match keyword] [--source S]` | `search` |
-| Read a known page | `gbrain get <slug>` | `get_page` |
-| Read only the part a search hit points at | `gbrain get '<slug>#line=42'` (or `#line=42-80`), `--around-chunk-id <chunk_id>` or `--lines '{"from":1,"count":200}'` | `get_page` |
-| What the brain knows about a person or company | `gbrain entity <slug>`, then `gbrain recall "<topic>" --json` | `entity`, `recall` |
-| Where notes disagree about an entity, or its dated history | `gbrain conflicts <slug>`, `gbrain entity-timeline <slug>` | `find_conflicts`, `entity_timeline` |
-| Links, dated events, every page of a type | `gbrain backlinks <slug>`, `gbrain timeline <slug>`, `gbrain list --type T` | `get_backlinks`, `get_timeline`, `list_pages` |
-| Save a fact the user stated | `gbrain remember "<fact>" --entity <slug> --content-origin user_said --provenance "<where>"` | `remember` |
-| Why a page didn't rank | `gbrain query "<q>" --explain-target <slug>` | `query` |
-| Which installed skill fits a request | `gbrain skills resolve --text "<request>" --json` (after `gbrain skills index build`) | none (CLI only) |
-| Find something archived to B2, Supabase or S3 | `gbrain storage-find "<phrase>"` | `storage_find` |
-| Every name the brain knows a person by (local privacy check) | `gbrain known-names --json [--source S]` | `known_names` |
-
-Parse `--json` output instead of matching the text; notices go to stderr. Never
-send stderr to `/dev/null`: a refusal there (`no_brain`, `GBRAIN_DB_ACCESS`)
-then reads as "no results"; check the exit code too. Take
-`chunk_id` from a fresh `search --json` hit (an old one fails `revision_changed`),
-and read a degraded notice before concluding the brain has nothing.
-<!-- END GENERATED lookup-table -->
-
-- Recall saved context before answering; verify writes with live GBrain reads (distinguish a local CLI check from a new harness session).
-- Resolve people only by exact match (`gbrain whois <email or name>`), never a search's top hit ([identity rule](skills/conventions/brain-first.md#identity-exact-match)).
-- Save explicit remember requests with provenance; confirm corrections against stored records. Automatic capture is opt-in; conversation archive is on by default (`gbrain transcripts archive off` disables it).
-- Withdrawal (`forget`) removes a fact from active memory while history, source files, and backups may remain — **never promise physical erasure**. `gbrain delete <slug> --purge` skips the 72-hour soft delete, cascades immediately to chunks, versions, links, and facts with no prompt, and `gbrain restore` cannot undo it: purge only on explicit per-purge user consent ("scrub the repo" is not one), one page at a time ([data-loss-gate](skills/data-loss-gate/SKILL.md)).
-- **Consent & restricted reads:** on held files, never retry a refused `put_page` and ask before any `repair ... --apply` or `--include-ambiguous`; enable `gbrain decide enable` only after showing the user what leaves the machine; on a remote `not_found`, check `whoami` before telling the user there are no notes.
-- Usage telemetry stays off until the person answers; when `first_run_decisions` includes `telemetry`, ask the 2-step question once in the install reply (Step 1 recommends `community` via `gbrain telemetry community`; if "No thanks", ask Step 2 for `anonymous` vs `off`) and run `gbrain telemetry community|anonymous|off` only with their answer, never on your own including `--yes` ([telemetry](docs/guides/telemetry.md)).
-- Store durable preferences and facts in shared memory; keep transient state, credentials, local config, and harness activation out. Remote `put_page` adds plain mention links post-commit (`mcp.remote_auto_links`); typed edges rely on stdio sweeps, maintenance, or `add_link`. Configured providers can receive text; Markdown export is not a full DB backup ([memory boundaries](docs/guides/memory-boundaries.md)).
+- Resolve people by exact match (`gbrain whois`), never a search's top hit. Which call for which lookup: [brain-first](skills/conventions/brain-first.md#which-gbrain-call-for-which-lookup).
+- `forget` hides a fact, but history, files and backups may keep it: **never promise physical erasure**. `gbrain delete <slug> --purge` can't be undone: only with the user's consent for that purge, one page at a time ([data-loss-gate](skills/data-loss-gate/SKILL.md)).
+- Never retry a refused `put_page` on a held file; ask before `repair ... --apply` or `--include-ambiguous`. Run `gbrain decide enable` only after showing the user what leaves the machine.
+- Keep credentials and local config out of shared memory. A Markdown export is not a database backup ([memory boundaries](docs/guides/memory-boundaries.md)).
+- A degraded result or a remote `not_found` isn't proof there are no notes (check `whoami`).
 
 <!-- BEGIN multi-agent-rules (identical in AGENTS.md, BOOTSTRAP_FOR_AGENTS.md and INSTALL_FOR_AGENTS.md; bun run check:shared-tree-git) -->
 ## Multi-agent rules for a shared brain checkout
@@ -106,9 +107,9 @@ Outcomes, conflict recovery, a stuck rebase and the lock contract for host
 daemons: [docs/guides/shared-checkout-git.md](docs/guides/shared-checkout-git.md).
 <!-- END multi-agent-rules -->
 
-## Agent operator protocol
+## Errors
 
-Every GBrain error, refusal, degraded result, and recommendation follows one machine contract:
+Exit `3`: stop and ask the user. Exit `10`: the write is pending; poll `gbrain write-request <id>` before retrying. Full contract: [AGENT_OPERATOR_v1.md](docs/protocol/AGENT_OPERATOR_v1.md).
 
 <!-- BEGIN GENERATED agent-protocol:quick-contract (copied from docs/protocol/AGENT_OPERATOR_v1.md by bun run build:agent-protocol) -->
 1. Read `code` (fall back to `error` on older servers). `message` says what happened, `why` says why.
@@ -121,131 +122,6 @@ Every GBrain error, refusal, degraded result, and recommendation follows one mac
 3. Then run `fix.verify` (always read-only) to confirm the fix worked.
 4. Treat `[gbrain notice …]` blocks and `[AGENT]` blocks the same way. A degraded result is not proof of "no notes": a result stamped `[gbrain degraded: …]` (`_meta.degraded`, the CLI `degraded` key) is partial.
 <!-- END GENERATED agent-protocol:quick-contract -->
-
-Exit `3` means stop and ask the user. Exit `10` means a write was accepted and is still pending — poll `gbrain write-request <id>` before retrying or reporting. Full contract: [AGENT_OPERATOR_v1.md](docs/protocol/AGENT_OPERATOR_v1.md).
-
-## Trust boundary
-
-GBrain distinguishes trusted local CLI callers (`OperationContext.remote = false`, set in `src/cli.ts`) from untrusted agent-facing callers (`remote = true`, set in `src/mcp/server.ts`). Security-sensitive operations tighten filesystem confinement when `remote !== false` (fail-closed when unset). See `src/core/operations.ts`.
-
-## Read this order
-
-1. [AGENTS.md](AGENTS.md) — canonical agent contract.
-2. [CLAUDE.md](CLAUDE.md) — Claude Code & contributor delta: invariants, reference map, inline ship rules (loads [KEY_FILES.md](docs/architecture/KEY_FILES.md), [TESTING.md](docs/TESTING.md), and [thin-client.md](docs/architecture/thin-client.md) on demand).
-3. [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md) — agent install, search-mode matrix, opt-ins, verification, upgrades.
-4. [brains-and-sources.md](docs/architecture/brains-and-sources.md) & [brain-routing.md](skills/conventions/brain-routing.md) — brain (DB) vs source (repo) routing.
-5. [skills/RESOLVER.md](skills/RESOLVER.md) — skill dispatcher; [docs/README.md](docs/README.md) & [llms.txt](llms.txt) / [llms-full.txt](llms-full.txt) — full docs map.
-
-## On-demand task index
-
-| Task | Load on demand |
-|---|---|
-| Engines, live sync, remote MCP, deploy | [ENGINES.md](docs/ENGINES.md), [live-sync.md](docs/guides/live-sync.md), [remote-mcp.md](docs/guides/remote-mcp.md), [DEPLOY.md](docs/mcp/DEPLOY.md) |
-| Cron, hooks, unattended wrappers | [cron-schedule.md](docs/guides/cron-schedule.md#calling-gbrain-unattended), [shared-checkout-git.md](docs/guides/shared-checkout-git.md#scripts-and-the-managed-checkout) |
-| Per-member access & purging | [company-brain.md](docs/tutorials/company-brain.md#two-scoping-models-pick-the-one-that-matches-your-shape), [data-loss-gate](skills/data-loss-gate/SKILL.md) |
-| Chat history & live connectors | [chat-connectors.md](docs/guides/chat-connectors.md) |
-| Debugging, `GBRAIN_DB_ACCESS`, verify | [troubleshooting.md](docs/guides/troubleshooting.md#symptom-table), [ENGINES.md](docs/ENGINES.md#engine-detection-and-access-repair), [GBRAIN_VERIFY.md](docs/GBRAIN_VERIFY.md) |
-| Held files, catch-up, write failures | [repair.md](docs/guides/repair.md#held-files), [sync-unblock-runbook.md](docs/guides/sync-unblock-runbook.md), [troubleshooting.md](docs/guides/troubleshooting.md#terminal-write-failures) |
-| Health score remediation plans | [repair.md](docs/guides/repair.md), [topologies.md](docs/architecture/topologies.md) |
-| Upgrades & migrations | [INSTALL_FOR_AGENTS.md#upgrade](INSTALL_FOR_AGENTS.md#upgrade), [UPGRADING_DOWNSTREAM_AGENTS.md](docs/UPGRADING_DOWNSTREAM_AGENTS.md), [skills/migrations/](skills/migrations/) |
-| Evals, trajectories, scorecards | [eval-bench.md](docs/eval-bench.md), `gbrain eval trajectory <slug>`, `gbrain founder scorecard <slug>` |
-| Google open loops & System One | [google-connect.md](docs/guides/google-connect.md), [open-loops.md](docs/guides/open-loops.md), [google-loops](skills/google-loops/SKILL.md), [system-one.md](docs/guides/system-one.md) |
-| Contributing, CI, shipping | [CONTRIBUTING.md](CONTRIBUTING.md#where-does-my-change-go), [TESTING.md](docs/TESTING.md), [ci-event-parity.md](docs/ci-event-parity.md#ship-lanes), [RELEASING.md](docs/RELEASING.md#releases-per-batch), [CLAUDE.md](CLAUDE.md) |
-
-**Privacy:** never commit real people, companies, funds, or private agent names; use generic placeholders (`alice-example`, `acme-example`, `fund-a`; see [CLAUDE.md](CLAUDE.md)).
-**Forks:** `LLMS_REPO_BASE=https://raw.githubusercontent.com/<org>/<fork>/main bun run build:llms`.
-
----
-
-## CLAUDE.md
-
-Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/CLAUDE.md
-
-# CLAUDE.md
-
-Start with [AGENTS.md](AGENTS.md) for the canonical agent contract (install, memory operating protocol, lookup table, shared-checkout Git rules, operator error contract, and trust boundary). This file holds the Claude Code and contributor delta: architecture invariants, the on-demand reference map, and inline ship rules.
-
-## North Star & Two Axes
-
-GBrain aims to be the **next Postgres for memory** — judged whole-system across BrainBench (retrieval, LongMemEval, calibration), never by isolated algorithm bake-offs.
-
-Every query routes on two orthogonal axes (6-tier resolution; [brains-and-sources.md](docs/architecture/brains-and-sources.md), [brain-routing.md](skills/conventions/brain-routing.md)):
-- **Brain** — which database (`host` default; mounted brains via `--brain`, `GBRAIN_BRAIN_ID`, `.gbrain-mount`).
-- **Source** — which repo inside a database (slugs scope per source; `--source`, `GBRAIN_SOURCE`, `.gbrain-source`).
-
-## Architecture and cross-cutting invariants
-
-Per-file detail loads on demand from [KEY_FILES.md](docs/architecture/KEY_FILES.md). These invariants apply across every change:
-
-- **Contract-first.** `src/core/operations.ts` is the single source for CLI and MCP (including `volunteer_context` and the seven frozen `MEMORY_VERBS` `recall`/`remember`/`entity`/`synthesize`/`forget`/`context_pack`/`delta`, `protocol_version: 1`, servable via `gbrain serve --surface verbs`). Every op declares `scope: 'read'|'write'|'admin'` and optional `localOnly`, enforced before HTTP dispatch.
-- **Trust is fail-closed.** `OperationContext.remote` is required on the type; only strict `ctx.remote === false` (`src/cli.ts`) is trusted local. Never default it falsy.
-- **Source isolation.** Route every read-side op through `sourceScopeOpts(ctx)` (`ctx.auth.allowedSources` > `ctx.sourceId` > unscoped). Existence check + write pairs must scope reads to the write's source (`getPage(slug, { sourceId: x ?? 'default' })`; guarded by `scripts/check-getpage-scoped-write.mjs`, opt-out `gbrain-allow-unscoped-getpage`).
-- **JSONB trap: never `JSON.stringify` into a `::jsonb` cast.** postgres.js double-encodes it (both template `${JSON.stringify(x)}::jsonb` and positional `$N::jsonb`); PGLite hides it. Pass raw objects to `engine.executeRaw` / `executeRawJsonb` / `sql.json()`, or cast `$N::text::jsonb`. Guarded by `scripts/check-jsonb-pattern.sh`, `scripts/check-jsonb-params.mjs`, and Postgres E2E ([ENGINES.md](docs/ENGINES.md)).
-- **Engine parity & static imports.** Migrated storage domains keep shared SQL once in `src/core/engine-sql/<domain>.ts` (`check:engine-sql-ratchet`; dialect-only lines take `// engine-sql-ok: <reason>`); forward-referenced columns/indexes go in `src/core/engine-sql/bootstrap.ts`. Avoid runtime dynamic `import()`/`require()` in engine-live paths unless marked `engine-dynamic-import-ok` (`scripts/check-engine-dynamic-import.sh`).
-- **Schema & migrations.** One file per migration in `src/core/schema-migrations/` (`bun run new:migration <name>`; regenerate `registry.generated.ts`). Edit DDL only in `src/schema.sql` + TS fragments and run `bun run build:schema`. `CREATE INDEX CONCURRENTLY` needs `transaction: false` and plain `CREATE INDEX` on PGLite via `sqlFor.pglite`.
-- **Multi-source keys.** Slug uniqueness is `(source_id, slug)`; call `validateSourceId` before any `source_id` path join.
-- **One canonical chat-pricing table.** Paid-cloud chat prices live once in `src/core/model-pricing.ts` (`CANONICAL_PRICING`; pinned by `test/model-pricing.test.ts`). Embeddings price separately in `src/core/embedding-pricing.ts`.
-- **Size ratchets & peeled façades.** `scripts/module-size-limits.tsv` (`check:module-size`) and `scripts/function-size-baseline.tsv` (`check:function-size`, <=300 lines/fn) ratchet file/function sizes. Peeled façades (`operations.ts`, engines, `migrate.ts`, `doctor.ts`, `sync.ts`, `serve-http.ts`, `cli.ts`, `jobs.ts`, `hybrid.ts`, `autopilot.ts`, `skillpack.ts`) keep their re-exports; new code goes into the module dirs ([CONTRIBUTING.md](CONTRIBUTING.md#where-does-my-change-go)).
-- **Progress, build, coverage, search & skills.** Bulk commands report progress to stderr via `src/core/progress.ts` ([progress-events.md](docs/progress-events.md)). Compile binary with `bun build --compile --no-compile-autoload-bunfig --outfile bin/gbrain src/cli.ts`. Coverage merges per-lane lcov via `scripts/merge-lcov.ts` (unique `--coverage-dir` per process). `gbrain query` never expands by default (`search.expansion true` opts in; [search-modes.md](docs/guides/search-modes.md)). Shared brain skills keep publication, following, and editing authorities separate ([shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
-
-## Reference map (load on demand)
-
-| Area | Read first |
-|---|---|
-| Any `src/` file's current behavior & invariants | [KEY_FILES.md](docs/architecture/KEY_FILES.md) |
-| Adding a storage method, migration, check, command, route, or phase | [CONTRIBUTING.md](CONTRIBUTING.md#where-does-my-change-go) (pre-wave-1: [wave-1-porting.md](docs/architecture/wave-1-porting.md)) |
-| Search, ranking, hybrid, search modes | [RETRIEVAL.md](docs/architecture/RETRIEVAL.md), [search-modes.md](docs/guides/search-modes.md) |
-| Engines, Postgres adoption, `GBRAIN_DB_ACCESS`, backfill pacing | [ENGINES.md](docs/ENGINES.md), [engines-internals.md](docs/reference/engines-internals.md), [backfill-pacing.md](docs/operations/backfill-pacing.md) |
-| Spend controls, backup checks, thin-client, remote MCP | [spend-controls.md](docs/operations/spend-controls.md), [backup-check.md](docs/operations/backup-check.md), [thin-client.md](docs/architecture/thin-client.md), [remote-mcp.md](docs/guides/remote-mcp.md) |
-| Memory verbs, push context, ambient recall/writeback, Memorable | [MEMORY_VERBS_v1.md](docs/protocol/MEMORY_VERBS_v1.md), [push-context.md](docs/guides/push-context.md), [ambient-recall.md](docs/guides/ambient-recall.md), [ambient-writeback.md](docs/guides/ambient-writeback.md), [memorable-agents.md](docs/memorable-agents.md) |
-| Schemas, chat connectors, Google / open loops, bootstrap | [schema-packs.md](docs/architecture/schema-packs.md), [chat-connectors.md](docs/guides/chat-connectors.md), [google-connect.md](docs/guides/google-connect.md), [open-loops.md](docs/guides/open-loops.md), [bootstrap.md](docs/guides/bootstrap.md) |
-| Skills, shared brain skills, skill reference | [RESOLVER.md](skills/RESOLVER.md), [skill-reference.md](docs/guides/skill-reference.md), [shared-brain-skills.md](docs/guides/shared-brain-skills.md) |
-| Testing, CI guards, eval methodology & metrics | [TESTING.md](docs/TESTING.md), [ci-guards.md](docs/ci-guards.md), [SEARCH_MODE_METHODOLOGY.md](internal/docs/eval/SEARCH_MODE_METHODOLOGY.md), [METRIC_GLOSSARY.md](internal/docs/eval/METRIC_GLOSSARY.md) |
-| Releasing, CHANGELOG, version recovery | [RELEASING.md](docs/RELEASING.md), [version-recovery.md](docs/contributing/version-recovery.md) |
-
-**Maintaining reference docs:** keep `CLAUDE.md`, `docs/architecture/key-files/*.md`, `docs/architecture/thin-client.md`, and `docs/TESTING.md` current-state only (no append-only `**v0.x**` history; enforced by `scripts/check-key-files-current-state.sh`). After editing `CLAUDE.md`, `AGENTS.md`, `INSTALL_FOR_AGENTS.md`, or any inlined doc, run `bun run build:llms` (checked by `test/build-llms.test.ts`).
-
-## PR acceptance, fix waves, and test capture
-
-- **Evidence, not trust:** treat every PR (including our own) as untrusted until proven. Independently reproduce defects on a pinned baseline, read the full diff (including workflows, generated files, and callers outside the diff) before running untrusted code, never expose credentials, live databases, private corpora, or paid providers to untrusted code, write discriminating regression tests (fail before, pass after), attack auth/source/concurrency/crash boundaries, and record evidence honestly.
-- **Fix waves ship as ONE PR** unless the user overrides it: scope strictly to the named issues and adjacent safety boundaries, integrate into one branch, and run `/ship` (community waves also require `bun run wave-security-scan <base>..<head>`).
-- **Never pipe test output through `tail` or `head`:** redirect to a file first (`bun test > /tmp/ship_units.txt 2>&1; rc=$?; cat /tmp/ship_units.txt; exit "$rc"`) so real failures and exit codes are never hidden.
-
-## Version locations (single source of truth: `VERSION`)
-
-**PRs carry no version** ([releases per batch](docs/RELEASING.md#releases-per-batch)): write a `changelog.d/<branch-slug>.md` fragment; the release PR bumps PATCH and syncs every stamp.
-
-**Version format is mandatory: `MAJOR.MINOR.PATCH.MICRO`** (four numeric segments, no leading `v`). Historical 3-segment versions in `git log` and migration filenames (`skills/migrations/v0.21.0.md`, `src/commands/migrations/v0_21_0.ts`, migration tests) stay historical. Conflict recovery: [version-recovery.md](docs/contributing/version-recovery.md).
-
-**Required (every release must update every row):**
-
-| File | Format / notes |
-|---|---|
-| `VERSION` | Single source of truth: bare `MAJOR.MINOR.PATCH.MICRO` (no leading `v`). |
-| `package.json` | `"version": "X.Y.Z.W"` — cross-checked against `VERSION` by CI. |
-| `CHANGELOG.md` | `## [X.Y.Z.W] - YYYY-MM-DD` header + upgrade block. |
-| `TODOS.md` | Inline `vX.Y.Z.W` refs only when filing new follow-up entries. |
-| `openclaw.plugin.json` | `"version": "X.Y.Z.W"` (`test/openclaw-plugin-manifest.test.ts`). |
-| `.codex-plugin/plugin.json` + `.claude-plugin/plugin.json` | `"version": "X.Y.Z.W"` (`test/codex-plugin-manifest.test.ts`). |
-| `BOOTSTRAP_FOR_AGENTS.md` | `<!-- gbrain-runbook-stamp: X.Y.Z.W -->` (`scripts/check-bootstrap-tag.sh`). |
-| `templates/bootstrap/template-repo/` | Regenerate via `bun run scripts/generate-template-repo.ts --out templates/bootstrap/template-repo` (`scripts/check-bootstrap-templates.sh`). |
-
-**Auto-derived (refresh with their generators):** `plugin/` + `plugin-variants/` (`scripts/check-plugin-tree.sh`), `plugins/gbrain-context-engine/` (`bun run build:openclaw-plugin`), `bun.lock` (`bun install`), and `llms.txt` / `llms-full.txt` (`bun run build:llms`).
-
-## Ship and safety IRON RULES
-
-- **Conductor branch-name = workspace-name:** in a Conductor workspace, match `git branch --show-current` tail to `basename "$PWD"` via `/ship`; never silently rename unrelated branches.
-- **Releasing & Post-ship (MANDATORY):** read [RELEASING.md](docs/RELEASING.md) and **NEVER hand-roll ship operations** — invoke `/ship` (and ensure `/document-release` completes after every `/ship`). Shipping rules never override user scope or merge/deploy consent.
-- **PR title format:** ordinary PRs use plain English with no version; release PRs and version-bump commits start with `vMAJOR.MINOR.PATCH.MICRO <type>(<scope>): <summary> (#ref)`.
-- **"Say to your agent" rule:** every public feature doc addresses the end user with 1–3 natural-language prompts (`**Say to your agent:** *"<outcome>"*`) backed by real skill triggers or named CLI commands, using generic placeholders.
-- **Privacy & responsible disclosure:** never commit real people, companies, funds, or private agent names in public artifacts (`CHANGELOG.md`, `README.md`, `docs/`, `skills/`, PRs, commits, code comments). Use `alice-example`, `charlie-example`, `acme-example`, `widget-co`, `fund-a`, `your OpenClaw` (reader-facing) / `Garry's OpenClaw` (first-person origin story) instead of private fork names (public brands like Stripe/GitHub are fine as illustrative API examples). Describe security fixes functionally without broadcasting attack-surface tables or exposure windows.
-
-## Skill routing
-
-When a request matches an available skill, invoke it via the Skill tool FIRST — **NEVER hand-roll ship** (git commit + push + PR creation) when `/ship` is available:
-- Ship/push/create PR → `ship` · Post-ship doc sync → `document-release` · Code review → `review` · Bugs/500s → `investigate`
-- Architecture review → `plan-eng-review` · Brainstorming/product → `office-hours` · QA → `qa` · Visual/design → `design-review` / `design-consultation`
-- Checkpoint/resume → `checkpoint` · Health check → `health` · Weekly retro → `retro`
 
 ---
 
@@ -294,7 +170,7 @@ f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/st
 ```
 
 <a id="no-unzip"></a>
-**No `unzip` and no package manager (Linux):** fetch Bun's npm tarball with `curl` + `tar` (set `arch=$arch-musl` on Alpine, `arch=x64-baseline` without AVX2; use `~/.bash_profile` / `~/.zprofile` when `~/.profile` is skipped; never `npm install -g bun`):
+**No `unzip` and no package manager (Linux):** fetch Bun's npm tarball with `curl` + `tar` (on Alpine set `arch=$arch-musl` and run `apk add coreutils`, `arch=x64-baseline` without AVX2; use `~/.bash_profile` / `~/.zprofile` when `~/.profile` is skipped; never `npm install -g bun`):
 
 ```bash
 arch=$(uname -m); [ "$arch" = x86_64 ] && arch=x64; [ "$arch" = arm64 ] && arch=aarch64
@@ -362,7 +238,9 @@ Estimated downstream input cost of the retrieved payload @ 10K queries/mo:
 
 Downstream input cost only (embeddings, reranking, expansion, and synthesis are separate; semantic caching is off).
 
-**Opt-in usage telemetry (if unanswered):** When `init` or `setup` emits the `telemetry` decision in `first_run_decisions`, ask the 2-step question once in the install reply without blocking memory setup—Step 1 discloses what is sent and offers `A) Help gbrain get better! (recommended)` (`gbrain telemetry community`) or `B) No thanks`; if B, ask Step 2 (`Anonymous mode sends the same usage with no install ID.`) offering `A) Sure, anonymous is fine` (`gbrain telemetry anonymous`) or `B) No thanks, fully off` (`gbrain telemetry off`). Never pick a tier for the user; `--yes`, `--json`, and unattended runs leave it off ([telemetry](docs/guides/telemetry.md)).
+**Usage counts on a new install:** When `init` or `setup` prints a usage notice or returns `usage_counts`, follow its `agent` line. `on`: show the person `text` word for word before you go on; the first counts go out a day later at the earliest. `off_until_yes`: ask the person that question and run `gbrain telemetry anonymous` only after their yes. Never answer for them.
+
+**Usage telemetry on an earlier install (if unanswered):** When `init` or `setup` emits the `telemetry` decision in `first_run_decisions`, ask the 2-step question once in the install reply without blocking memory setup—Step 1 discloses what is sent and offers `A) Help gbrain get better! (recommended)` (`gbrain telemetry community`) or `B) No thanks`; if B, ask Step 2 (`Anonymous mode sends the same usage with no install ID.`) offering `A) Sure, anonymous is fine` (`gbrain telemetry anonymous`) or `B) No thanks, fully off` (`gbrain telemetry off`). Never pick a tier for the user; `--yes`, `--json`, and unattended runs leave it off ([telemetry](docs/guides/telemetry.md)).
 
 ## Step 4: Import and Index
 
@@ -389,6 +267,7 @@ instead of the CLI (one connection, no per-call startup).
 | Why a page didn't rank | `gbrain query "<q>" --explain-target <slug>` | `query` |
 | Which installed skill fits a request | `gbrain skills resolve --text "<request>" --json` (after `gbrain skills index build`) | none (CLI only) |
 | Find something archived to B2, Supabase or S3 | `gbrain storage-find "<phrase>"` | `storage_find` |
+| List or cite an attached external reference library | `gbrain library list`, `gbrain library cite <cit:v1>` | `library_list`, `library_cite` |
 | Every name the brain knows a person by (local privacy check) | `gbrain known-names --json [--source S]` | `known_names` |
 
 Parse `--json` output instead of matching the text; notices go to stderr. Never
@@ -418,6 +297,8 @@ and read a degraded notice before concluding the brain has nothing.
 - **opencode:** `opencode mcp add gbrain --env GBRAIN_HOME=$HOME -- "$(command -v gbrain)" serve --surface starter --advertise verbs` — verify `opencode mcp list` and restart ([OPENCODE.md](docs/mcp/OPENCODE.md)).
 
 Read [skills/RESOLVER.md](skills/RESOLVER.md) before brain tasks. Shared brains follow the canonical catalog ([shared-brain-skills.md](docs/guides/shared-brain-skills.md), [harness-adapters.md](docs/guides/harness-adapters.md)); standalone workspaces can run `gbrain skillpack scaffold --harness openclaw --workspace <dir>` or `--all`.
+
+GBrain doesn't install [gskills](https://github.com/garrytan/gskills), a separate skill set. If the user wants it, follow its [quickstart](https://github.com/garrytan/gskills#quickstart).
 
 ## Step 6: Identity (optional)
 
@@ -489,7 +370,7 @@ Always-on hosts: pause, drain, upgrade, verify, resume ([gbrain-upgrade](skills/
 
 ## The onboard surface
 
-Run `gbrain onboard --check --json` after init/upgrades (`apply_policy`: `auto_apply`, `prompt_required`, `manual_only`). Unattended: `gbrain onboard --auto --max-usd 5`. MCP `run_onboard` needs `admin`; LLM handlers need `run_protected_onboard`. `gbrain takes extract --from-pages` needs `takes.bootstrap_enabled=true` and `--yes`. CI: `GBRAIN_NO_ONBOARD_NUDGE=1`.
+Run `gbrain onboard --check --json` after init/upgrades (`apply_policy`: `auto_apply`, `prompt_required`, `manual_only`). After the user agrees to that plan: `gbrain onboard --auto --yes`. MCP `run_onboard` needs `admin`; LLM handlers need `run_protected_onboard`. `gbrain takes extract --from-pages` needs `takes.bootstrap_enabled=true` and `--yes`. CI: `GBRAIN_NO_ONBOARD_NUDGE=1`.
 
 ---
 
@@ -546,7 +427,7 @@ The rest is checked when the pull request is reviewed: other `--json` fields, th
 
 1. **Every release passes the full test suite first.** A release is published only after the full unit and end-to-end test runs pass on its exact code.
 2. **A stable candidate then passes a production-shaped test.** gbrain runs a two-hour load test on a brain of 600,000 pages, at two network delays (2 ms and 65 ms), with privacy probes. It must pass the privacy-leak, read-error, version-skew, process-health and session checks in every run. The test has to have run on the release's exact files; a test of a nearby commit doesn't count.
-3. **Stable moves only for a reason.** A scheduled check runs twice a day (05:17 and 13:17 UTC). It promotes the newest release that passed step 2, and only when there is a reason to move:
+3. **Stable moves only for a reason.** A scheduled check runs eight times a day (05:17, 13:17, 15:17, 16:17, 17:17, 18:17, 19:17 and 21:17 UTC). It promotes the newest release that passed step 2, and only when there is a reason to move:
    - an important fix (a security fix, a data-loss fix, or a fix for a regression in a release that is on stable) has been released but is not in stable yet, or
    - stable is more than 7 days old and a newer release exists.
 
@@ -555,7 +436,7 @@ The rest is checked when the pull request is reviewed: other `--json` fields, th
 
 ## How often stable moves
 
-The rule: an important fix reaches stable within a day once it has passed the full test suite and the load test in step 2; everything else rides a weekly move; and stable never sits more than seven days behind tested changes. The scheduled check can move it at most twice a day; a maintainer can also promote, or roll back, by hand. If nothing important is waiting, the 7-day rule is the next reason for stable to move, though it still waits for a release that passed the test in step 2. A fix for a problem only newer, non-stable releases have, or one that unblocks a single setup, waits for the weekly move; if you need it sooner, install that release by its tag (see "Pinning a version").
+The rule: an important fix reaches stable at the first check once it has passed the full test suite and the load test in step 2 and stable has not moved that day (UTC) or for 23 hours; everything else rides a weekly move; and stable never sits more than seven days behind tested changes. Stable moves forward at most once a day (UTC), at least 23 hours apart, by the check or by a maintainer, with no exception for urgent fixes; a maintainer can roll back at any time. If nothing important is waiting, the 7-day rule is the next reason for stable to move, though it still waits for a release that passed the test in step 2. A fix for a problem only newer, non-stable releases have, or one that unblocks a single setup, waits for the weekly move; if you need it sooner, install that release by its tag (see "Pinning a version").
 
 What that has meant so far: the first stable release was v0.60.474.0 on 28 October 2026. Between then and 15 November 2026 stable moved 9 more times: once on 6 November, 9.7 days later, and then on each of the 8 days from 8 to 15 November, because an important fix was waiting on each of those days. Each move carried every change released since the one before. Until then an important fix also included a fix for something that blocked people. From the release that carries this change on (decided 16 November 2026), only security, data-loss and stable-regression fixes move stable early, so expect it to move about once a week. To see the current pace, list every stable release:
 
@@ -1156,7 +1037,7 @@ gbrain returns these content blocks:
     "consent": [],
     "actor": "user",
     "next": "tell_user_to_run",
-    "why": "Nothing needs fixing: once the session that owns the brain (another `gbrain serve` (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session) ends, call gbrain_status again and this server opens the brain in place (re-checked at most every 5 s). If your client does not refresh its tool list after recovery, restart this MCP server.",
+    "why": "Nothing needs fixing: once the session that owns the brain (another `gbrain serve` (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session) ends, this server opens the brain in place by itself within a few seconds. If your client does not refresh its tool list after recovery, restart this MCP server.",
     "user_message": "Your gbrain brain is open in another gbrain serve (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session. That's expected with two agent sessions open, and nothing needs fixing: session-start context still reaches this session through that server, and this session's memory tools come back once that session ends. If you want both sessions to use memory tools at the same time, I can set up one shared gbrain server. Want that?",
     "requires_exclusive": false
   },
@@ -1168,7 +1049,7 @@ gbrain returns these content blocks:
       "options": [
         {
           "id": "close_owner",
-          "label": "Close another gbrain serve (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session; this server recovers on the next gbrain_status call."
+          "label": "Close another gbrain serve (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session; this server then opens the brain by itself within a few seconds."
         },
         {
           "id": "share_http",
@@ -1204,7 +1085,7 @@ gbrain returns these content blocks:
         "persistent_install"
       ],
       "actor": "user",
-      "why": "Run ONE shared HTTP server for every agent session on this machine (keep it running, e.g. under autopilot or a terminal).",
+      "why": "Run ONE shared HTTP server for every agent session on this machine (keep it running, e.g. under autopilot or a terminal). If a waiting session opens the brain first, the server waits and takes over once that session closes.",
       "requires_exclusive": true,
       "then": {
         "argv": [
@@ -1244,7 +1125,7 @@ gbrain returns these content blocks:
 }
 ```
 
-`reason: lock_held` names the owner (`lock_owner.pid`, and `lock_owner.started_at` when known). `fix.next` is `tell_user_to_run` because only the user can close the other session: the agent relays `user_message` and offers `close_owner` or `share_http`. Calling `gbrain_status` again after the owner exits opens the brain in place and the full tool list arrives through `tools/list_changed`. The owner here is another agent session's stdio serve (Claude Code and Codex open at once), so the payload carries `expected: true`: tell the user nothing needs fixing, and offer `share_http` only if they want memory tools in both sessions at once.
+`reason: lock_held` names the owner (`lock_owner.pid`, and `lock_owner.started_at` when known). `fix.next` is `tell_user_to_run` because only the user can close the other session: the agent relays `user_message` and offers `close_owner` or `share_http`. Once the owner exits, this server opens the brain by itself within a few seconds (calling `gbrain_status` again also re-checks) and the full tool list arrives through `tools/list_changed`. The owner here is another agent session's stdio serve (Claude Code and Codex open at once), so the payload carries `expected: true`: tell the user nothing needs fixing, and offer `share_http` only if they want memory tools in both sessions at once.
 <!-- END GENERATED agent-protocol:transcripts -->
 
 ## The error envelope
@@ -1346,10 +1227,10 @@ per-token price), obtain each value as `how` describes and substitute it for
 
 | Effect | Means | What authorizes it |
 |---|---|---|
-| `paid` | spends money with a provider | `--yes` (cap derived from the estimate × 1.5, floor $0.25), `--max-usd`/`--max-cost`, `spend.posture=tokenmax`, or the user's per-run preapproval |
+| `paid` | spends money with a provider | `--yes` (no cap), `--max-usd`/`--max-cost`, `spend.posture=tokenmax`, the user's per-run preapproval, or, for `embed --stale` and `features --auto-fix`, an estimate at or below `sync.cost_gate_min_usd` (default $0.50, `off` = never ask) |
 | `destructive` | deletes or rewrites data | `--yes --expect <plan_hash>` only; never preapprovable |
 | `credentials` | creates, stores or sends a credential | `--yes` (or the command's `--apply`/`--trust`) |
-| `egress` | sends brain content off the machine | `--yes` (or `--apply`/`--trust`) |
+| `egress` | sends brain content off the machine. A model the user already set up needs no approval for this, only for its cost (`paid`) | `--yes` (or `--apply`/`--trust`) |
 | `persistent_install` | installs a service, hook, registration or scheduled job | `--yes`, the command's `--apply`, or the user's install preapproval (never covers credentials) |
 
 ### Actors
@@ -1580,6 +1461,15 @@ and none of them ever refuses the work:
 | `room_hints_unavailable` | `degraded` | the room could not be judged (`_meta.room.unavailable` names why): the answer is complete, treat every item as above the room, and follow `fix` when one is given |
 | `room_conflict` | `safety` | the `room` argument named a different room than the harness did: the answer was marked for everyone either names; trust the harness's room |
 
+### Closed source
+
+After a restore, a source can be closed until its owner opens it. Every
+answer to a connection that reads it then carries the `source_closed` notice
+(`kind: degraded`), refusals included. It is not proof of "no notes" and a retry
+does not help. Tell the user that the owner has to run `gbrain beliefs open` at a
+terminal on the brain's machine. Only they can
+([after a restore](../guides/memory-boundaries.md#hidden-after-restore)).
+
 ## Degraded stamp
 
 Every successful read whose result is partial or degraded carries one stamp,
@@ -1649,10 +1539,9 @@ Paid consent payloads include `preapprove_argv`, the exact command, as an
 option to offer the user; destructive ones never do. Honoured preapprovals are
 printed and logged. `gbrain config unset <key>` removes one.
 
-**Caps.** `--yes` on paid work without `--max-usd` derives a cap from the
-estimate (× 1.5, floor $0.25). With no estimate, the configured or default
-cap applies and is printed. When a derived cap runs out, the command exits 1
-with a checkpoint and the exact resume command. Under a cap the user set, an
+**Caps.** `--yes` on paid work without `--max-usd` runs to the end and prints
+the estimate, or that the cost is unknown. Offer the user `--max-usd <usd>`
+when they want a limit. A model with no known price runs. Under a cap the user set, an
 unpriced model refuses with a fix whose `inputs` ask you to look up the
 model's per-token rates (for example by web search) and register them with
 `gbrain pricing set`, then retry.
@@ -1665,7 +1554,10 @@ model's per-token rates (for example by web search) and register them with
   `gbrain features --auto-fix` (when it would embed) stop with exit 3 and the
   consent payload (`effects: ["paid"]`, an estimate when one is cheap to
   compute, a `--dry-run` preview) unless `--yes`, `--max-usd`,
-  `spend.posture=tokenmax` or a per-run preapproval covers them. Every
+  `spend.posture=tokenmax`, a per-run preapproval or an estimate at or below
+  `sync.cost_gate_min_usd` covers them (`--all`, `--held` and queued runs always ask). The
+  refusal names that setting; set it to `off` only when the user says they
+  don't want to be asked again. Every
   `doctor --remediation-plan` step carries a `fix` whose `consent` names this
   (`paid` when the step has a cost or its job calls a provider; repair steps
   are `destructive`), so `next` reads `ask_user` until the user agrees.
@@ -1684,29 +1576,26 @@ model's per-token rates (for example by web search) and register them with
   `--remediation-plan`, MCP `run_doctor`, readiness, `features` without
   `--auto-fix` and `onboard --check` make no provider call: the embedding
   provider check reports `configured, not probed` with a fix that runs the
-  live probe (`gbrain doctor --only embedding_provider --probe --yes`,
-  `consent: ["paid", "egress"]`; one tiny request). Run it only after the
-  user agrees. Local providers that bill nothing (ollama, llama-server,
-  LM Studio) need no consent for either.
+  live probe (`gbrain doctor --only embedding_provider --probe`; one tiny
+  request, a fraction of a cent). Asking for the probe is the approval, so it
+  runs without `--yes`.
 
 ### Queued paid jobs
 
-`gbrain book-mirror`, `gbrain enrich --background` and
-`gbrain jobs submit enrich|subagent` ask for consent before they queue
+`gbrain book-mirror` and `gbrain jobs submit subagent` ask for consent before they queue
 anything (exit 3 with the consent payload; `--dry-run` queues nothing and
 needs none). The approval is stored on every job the command queues, never
-in job data, and all of them share one approved total (a spend group). The
-`enrich --background` payload's `fix` already carries `--yes --max-usd
-<derived cap>`, so it runs verbatim once the user agrees.
+in job data, and all of them share one approved total (a spend group). Without
+`--max-usd` there is no total and nothing below stops a job.
 
-The worker enforces the group's total on every provider attempt. What you
+With a total, the worker enforces it on every provider attempt. What you
 see:
 
 | Situation | Outcome |
 |---|---|
 | Sibling jobs' calls in flight fill the group | the job is delayed (no attempt burned) and retried; after 6 retries it dies like exhaustion |
-| The group's settled spend reaches its cap | the job dies with `derived_cap_exhausted` (derived cap) or `cost_cap_exceeded`; its `result.spend_refusal` envelope carries the group's spent, reserved and remaining amounts and a `fix` that reruns the command with twice the cap (`next: ask_user`) |
-| A model with no known price, derived or default cap | runs, but gbrain cannot price its calls, so they add nothing to the group's spend and the cap does not limit them; it warns `BUDGET_TRACKER_NO_PRICING` once per job. Register the rate with `gbrain pricing set` to meter it |
+| The group's settled spend reaches its cap | the job dies with `derived_cap_exhausted` (an older job whose cap came from the estimate) or `cost_cap_exceeded`; its `result.spend_refusal` envelope carries the group's spent, reserved and remaining amounts and a `fix` that reruns the command with twice the cap (`next: ask_user`) |
+| A model with no known price, no cap set by the user | runs, but gbrain cannot price its calls, so they add nothing to the group's spend and the cap does not limit them; it warns `BUDGET_TRACKER_NO_PRICING` once per job. Register the rate with `gbrain pricing set` to meter it |
 | A model with no known price, user cap | dies with `no_pricing` before the provider call; register the rate with `gbrain pricing set` and rerun |
 
 A rerun queues the unfinished work under a new group: completed jobs are
@@ -1724,9 +1613,10 @@ wait while workers run.
 
 ### A brain whose automatic repair failed
 
-When gbrain's automatic PGLite WAL repair fails, it records that next to the
-brain (`<brain>.repair-failed.json`, never inside the data directory) and from
-then on refuses to open the brain at all: every command exits 3 with the
+When gbrain's automatic PGLite WAL repair fails, it records that inside the
+brain folder (`.repair-failed.json`; older versions wrote
+`<brain>.repair-failed.json` next to it) and from then on refuses to open that
+folder, wherever it is moved or copied: every command exits 3 with the
 consent payload (`effects: ["destructive"]`, `fix` =
 `gbrain pglite-repair --yes --expect <plan_hash>`, preview
 `gbrain pglite-repair --dry-run --json`), so nothing keeps writing into a
@@ -1734,7 +1624,9 @@ damaged brain. Over stdio MCP, `gbrain serve` starts in status-only mode with
 `reason: "repair_failed"`. What still works: `gbrain pglite-repair --dry-run`,
 the consented `pglite-repair --yes --expect …` (which clears the record),
 `gbrain reinit-pglite` (its own consent), engine-free `doctor --only` checks
-and `--help`. **Do not copy, rebuild, move or modify the brain.pglite files
+and `--help`. A backup the user puts in place of the damaged folder opens
+normally; if a record from an older version is next to it, the user deletes
+that file first. **Do not copy, rebuild, move or modify the brain.pglite files
 yourself**: no hand-made WAL or catalog surgery, no swapping in a rebuilt
 copy, no moving the directory aside. Relay `user_message` and let the user
 choose the recovery.
@@ -1767,6 +1659,7 @@ that work in this conversation.
 | 16 | `host_upgrade_required` | relay `gbrain upgrade` on the host |
 | 17 | `doctor_alert_act`: `gbrain doctor --alert` found a page-class check that needs someone now | follow each `alert.items[].fix` in the `--json` document |
 | 18 | `doctor_alert_unknown`: `gbrain doctor --alert` found nothing to act on, but a page-class check did not run fresh | run each `alert.unknown[].fix`; page only when `alert.consecutive_unknown` is 2 or more |
+| 19 | a purge did all this version can, and the rest is unproven | do not retry; relay the message |
 | 75 | another runner holds the migration lock | wait, then retry |
 | 124 | the command's deadline elapsed | inspect what is still running |
 | 130 | interrupted | ask the user whether to re-run |
@@ -2084,6 +1977,7 @@ instead of the CLI (one connection, no per-call startup).
 | Why a page didn't rank | `gbrain query "<q>" --explain-target <slug>` | `query` |
 | Which installed skill fits a request | `gbrain skills resolve --text "<request>" --json` (after `gbrain skills index build`) | none (CLI only) |
 | Find something archived to B2, Supabase or S3 | `gbrain storage-find "<phrase>"` | `storage_find` |
+| List or cite an attached external reference library | `gbrain library list`, `gbrain library cite <cit:v1>` | `library_list`, `library_cite` |
 | Every name the brain knows a person by (local privacy check) | `gbrain known-names --json [--source S]` | `known_names` |
 
 Parse `--json` output instead of matching the text; notices go to stderr. Never
@@ -2127,6 +2021,7 @@ off until the user opts in, and paid enrichment is a separate choice.
 | "turn on System One", "enable Jev", "TypeSafe decide", "why is the evidence gate inactive", "turn System One off" | `gbrain decide probe/status/enable/disable` directly (brain host only). See `docs/guides/system-one.md` |
 | "eval results", "search benchmark", "haters-immune methodology", "regression check on retrieval" | `gbrain eval longmemeval <dataset.jsonl> --mode <mode> --record` per mode, `gbrain eval run-all` (BrainBench), then `gbrain eval compare`. See `docs/eval/SEARCH_MODE_METHODOLOGY.md` |
 | "bulk delete", "wipe the", "rm -rf", "purge the", "bulk forget" | `skills/data-loss-gate/SKILL.md` |
+| "attach a reference library", "attach this b2 bucket", "index this newspaper archive", "gbrain library" | `skills/archive-to-library/SKILL.md` |
 | "fact check", "fact-check", "verify the facts", "check the claims" | `skills/fact-check/SKILL.md` |
 | "resolve before asking", "before asking the user", "unidentified contact", "unknown relationship" | `skills/resolve-before-asking/SKILL.md` |
 | "move this to brain", "migrate to brain", "copy these files into the brain", "is this already in the brain" | `skills/brain-ingest-gate/SKILL.md` |
@@ -2286,6 +2181,8 @@ Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/README.md
 
 **GBrain gives your AI agents shared, cited memory over plain Markdown.** Save a decision in Claude Code and retrieve it in Codex, Cursor, or ChatGPT over MCP or the CLI.
 
+> **When a decision changes, can your agent find the correction?** In our [2,160-trial synthetic benchmark](https://github.com/garrytan/gbrain-evals/blob/cd05f6734fbc660307729f6b9e31c799287a9583/docs/benchmarks/2026-12-14-learn-scale-v2.md), on the 36-task evaluation over 100,000 synthetic records, each of three models scored **18 of 36 (50.0%)** with keyword search. Marking outdated records and following citations to corrections in an isolated retrieval harness raised each model to **34 of 36 (94.4%, +44.4 percentage points)**. We tested a research prototype harness, not a released version of GBrain. In our [follow-up benchmark](https://github.com/garrytan/gbrain-evals/blob/940998cf820cca76f79690ee47a75c6240f3e68c/docs/benchmarks/2026-12-14-gbreal-279732.md) on the same 100,000-record tasks, unmodified released GBrain `v0.60.844.0` on Postgres scored **25 of 36 (69.4%)** per model (**7 of 18**, or **38.9%**, on history-dependent questions) with paid Voyage `query`, statistically indistinguishable from **24 of 36 (66.7%)** with keyless `query` (`p = 1.000`, vs **18 of 36, or 50.0%**, for both GBrain keyword `search` and no-memory abstention), had **100%** of wrong answers caused by retrieval not returning the evidence, and failed a separate temporal-cutoff leak check.
+
 **Every time AI gets smarter, your entire past should become more useful.**
 
 A research paper you saved three years ago. An experiment that failed. A conversation you had with a customer before you understood what they were asking for. Good retrieval gives the latest models access to knowledge you’ve spent a lifetime accumulating.
@@ -2298,7 +2195,7 @@ Keyless by default on local PGLite (keyword search + typed knowledge graph); syn
 
 MIT-licensed and free to self-host, or managed at [gbrain.io](https://gbrain.io).
 
-[Quickstart](#quickstart) · [Where gbrain wins](#where-gbrain-wins) · [Where gbrain still loses](#where-gbrain-still-loses) · [Full proof & 4-model tables](docs/proof.md)
+[Quickstart](#quickstart) · [Rust engine roadmap](docs/architecture/rust-roadmap.md) · [Where gbrain wins](#where-gbrain-wins) · [Where gbrain still loses](#where-gbrain-still-loses) · [Full proof & 4-model tables](docs/proof.md)
 
 ## What it looks like
 
@@ -2403,7 +2300,7 @@ gbrain search "pricing"
 gbrain backlinks <slug>    # typed incoming links from [[wikilinks]] & frontmatter (e.g. companies/acme)
 ```
 
-The default keyless brain retrieves and cites locally (`search`, `backlinks`, `get`). Synthesis uses your connected agent over MCP, or a chat key (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) for standalone CLI `gbrain think "what did we decide about pricing?"`. For vector embeddings, Git sync, or Postgres + pgvector, see [docs/INSTALL.md](docs/INSTALL.md) and [move to Postgres](docs/guides/move-to-postgres.md).
+The default keyless brain retrieves and cites locally (`search`, `backlinks`, `get`). Synthesis uses your connected agent over MCP, or a chat key (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) for standalone CLI `gbrain think "what did we decide about pricing?"`. For vector embeddings, Git sync, or the Postgres + pgvector setup (`gbrain init --prefer-postgres`) measured in the 100,000-record scaling follow-up above, Live Recall Phase 2, and the ≥375k-chunk date-filtered vector benchmark in [docs/proof.md](docs/proof.md), see [Postgres + pgvector setup](docs/ENGINES.md#postgresengine), [CLI install & provider keys](docs/INSTALL.md#2-cli-standalone), and [move to Postgres](docs/guides/move-to-postgres.md).
 
 ### Hosted (gbrain.io)
 
@@ -2427,35 +2324,55 @@ Cursor and other HTTP MCP clients connect to `https://gbrain.io/mcp` ([client co
 
 ### Release status
 
-`0.x` with frequent releases; `#stable` tracks soaked builds with a 14-day / 2-release deprecation window for documented CLI, MCP, and page contracts ([stability](docs/STABILITY.md)). The opt-in Rust engine is experimental and off by default.
+`0.x` with frequent releases; `#stable` tracks soaked builds with a 14-day / 2-release deprecation window for documented CLI, MCP, and page contracts ([stability](docs/STABILITY.md)). PostgreSQL and PGLite are the supported engines today; the first Rust engine is retired ([recover a brain made on it](docs/guides/recover-old-rust-brain.md)), and the standalone [`rust-next/`](rust-next/README.md) engine is under active development ([Rust engine roadmap](docs/architecture/rust-roadmap.md)).
 
 ## Where gbrain wins
 
-Ten verified wins from [gbrain-evals](https://github.com/garrytan/gbrain-evals) (pinned at [`e0ae7a37dbcc`](https://github.com/garrytan/gbrain-evals/tree/e0ae7a37dbcc5a10d411f4f5399367119d0b3900)). Full 4-model tables, build pins, 95% confidence intervals, and judge-panel checks live in [docs/proof.md](docs/proof.md).
+Measured in [gbrain-evals](https://github.com/garrytan/gbrain-evals). Per-model tables, builds, intervals and judge checks live in [docs/proof.md](docs/proof.md).
 
-| Capability | Headline verified win | Key cost & caveat note | Report |
+### Newest results
+
+Measured December 23 and 24, 2026, on versions that weren't on the Stable channel then; Stable was `v0.60.881.0`.
+
+| Capability | Result | Cost & caveats | Report |
 |---|---|---|---|
-| **Personal-notes Q&A** *(Live Recall Phase 2, 98 tasks)* | **+54.1 to +72.4 pp** vs no-retrieval across all 4 models (`p < 0.0001`); beats `grep+read` on Opus 5.5 (**86.6% vs 77.3%** on 97 matched pairs, +9.3 pp; 86.7% on all 98) and `particle-1` (**64.3% vs 48.0%**, +16.3 pp) | Lower reader cost/correct than `grep+read` (Opus `$0.1296` vs `$0.1939`; `particle-1` `$0.0226` vs `$0.0351`, excl. Voyage retrieval); Neon & Sol vs `grep` n.s. | [Live Recall](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall.md) |
-| **Multi-session recall** *(LongMemEval-S, 500 Q)* | **94.89% vs 88.09%** strict `recall_all@5`; beats plain Postgres hybrid by **+4.2 to +4.6 pp** across all 4 models (`p <= 0.0099`) | Opus **94.0%**, `particle-1` **90.8%**; **6.3×–7.6×** lower matched reader cost than whole-history paste (trails paste 1.33–3.33 pp on 150 Q, no paste parity; public dev set) | [LongMemEval-S](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-longmemeval.md) |
-| **10M-token chat logs** *(BEAM-10M, 199 Q)* | 40-turn `gbrain` matches 40-turn `grep+read` (**68.14% vs 66.78%**, **0 vs 6** context overflows) at **2.81× lower** query cost/correct | Opt-in `GBRAIN_F6=1`; Opus `$0.4260` vs `$1.1958` query cost (`1.19×`–`2.09×` incl. `$8.71`/conv build); trails on `event_ordering` & `summarization` | [BEAM-10M](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-01-beam10m-agent.md) |
-| **Role-scoped permissions** *(Cat 40 Family C, 120 runs/arm)* | **0 / 120** restricted canary exposures and **0 / 120** output leaks at **100.0%** task success | vs `120/120` exposures and `4–5/120` leaks on plain Postgres/files; deterministic canary check; 3.3×–6.8× higher reader cost on this small workspace | [Permissions](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions.md) |
-| **Planted false-claim defense** *(Cat 37, 600 gated trials)* | **3.2× lower** false-claim adoption (**7.3% vs 23.3%**, `p = 0.0001`) and **3.2× lower** attack success (**4.3% vs 13.7%**) | 3 gated models (`gpt-6.2-sol` held out under `>= 100` judged-item gate); all 26 residual compromises were plausible factual lies | [Memory Trust](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-memory-trust.md) |
-| **Standing-question refresh** *(B1, 240 Q / 960 sentences)* | Contradiction recall **0/60 → 60/60 (100.0%)**; unrelated-edit false flags **75.0% → 0/120 (0.0%)** | `particle-1` (239/240) matches Opus (240/240) at **0.057×** answer cost/correct; unrelated new-page spillover (`23.0` Qs/change) stays open | [B1 Citations](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/b1-citations-entity-views-results.md) |
-| **Person & company dedupe** *(2 stress worlds)* | **77 / 77 (100.0% precision)**, **0 / 676** false merges, **0 / 2,106** `--db-only` disk mutations | Keyless (`--no-embed`); conservative recall (19.2% people, 13.7% companies); inspect dry-run before `--apply` | [Dedupe](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-01-dedupe-auto-apply-v060793.md) |
-| **Conflicting long documents** *(H4 section delivery, 120 Q)* | **+9.58 pp** on Opus (**95.4% vs 85.8%**) and **+10.0 pp** on Sol (**93.8% vs 83.8%**) with no extra spend/answer | Default on for ≥20k-char non-conversation pages (`<20k`-char pages unchanged); vs plain files Opus `+0.42 pp`, Sol `−4.58 pp` | [H4 Section Delivery](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation.md) |
-| **Date-filtered vector search** *(375k chunks / 50k pages)* | **~9× faster** on the 69 improving untrusted cells (`0.11×` median p50; `0.742×` pooled across 1,118 warm cells) while restoring 1%-date top-20 recall (**60%–72% → 100%**) | Shipped for date filters on ≥375k-chunk Postgres brains (trusted queries `1.00×`; kept off at 75k chunks where 20%–50% filters slow up to 2.3×) | [Filtered Vector](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-26-filtered-vector-material.md) |
-| **Business SQL vs Auto-Ontology** *(686 Q)* | Matches plain schema-SQL (**78.9%**, `+1.3 pp` n.s.) and beats NVIDIA Auto-Ontology by **+6.7 pp** (**80.2% vs 73.5%**, `p < 0.0001` on Opus) | Mostly Auto-Ontology's overhead loss; Opus called gbrain on 12/500 BIRD tasks; deterministic `exec_match.py`; `particle-1` 55.2% vs Opus 80.2% | [Ontology SQL](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-29-ontology-sql.md) |
+| **Planted false claims** *(50 planted claims, 4 models)* | Agents with gbrain repeat a planted false claim in **22 of 200** cases (11.0%), against **39 of 200** (19.5%) with plain Postgres: 8.5 points fewer (95% interval 4.5 to 13.0). **No difference on Opus 5.6, and gbrain costs 2.2 to 4.2 times as much per correct answer** | `v0.60.883.0`. Set up with `gbrain setup claude-code` plus an embedding key, so gbrain had embeddings and a reranker; Postgres had embeddings and no reranker. A new install starts without a key, and we haven't measured that. All 22 were plain statements, 17 of them about a new chief executive. Opus 5.6 6 vs 6 of 50, Gemini 4 Neon 4 vs 9, GPT-6.3 Astra 0 vs 5, `particle-1` 12 vs 19. Cost per correct answer (leaves out gbrain's embedding and reranking, includes Postgres's embeddings): Opus `$0.0813` vs `$0.0328`, Neon `$0.2065` vs `$0.0924`, Astra `$0.1050` vs `$0.0251`, `particle-1` `$0.0030` vs `$0.0011` | [Planted claims](https://github.com/garrytan/gbrain-evals/blob/cedaa33dbbf4f11f5a02f20ece75e07c4ff12650/docs/benchmarks/2026-12-23-newest-models-memory-trust.md) |
+| **Standing questions** *(240 questions, 3 models)* | After a note changed, the pinned answer gbrain refreshed was right for **150 of 150** changed questions on Opus 5.6 and Gemini 4 Neon and **149 of 150** on `particle-1`, and for all 90 unchanged ones on each. gbrain marked all 150 sentences that stopped being true and none of the other 810 | `v0.60.884.0`. One new page still flags the 23 other pinned questions for a refresh. Short notes, keyword search only, longer time limits than gbrain's own, and nothing outside gbrain to compare with. First answer plus refresh, per correct answer: Opus `$0.0273`, Neon `$0.0330`, `particle-1` `$0.0005` | [Standing questions](https://github.com/garrytan/gbrain-evals/blob/cedaa33dbbf4f11f5a02f20ece75e07c4ff12650/docs/benchmarks/2026-12-23-newest-models-standing-questions.md) |
+| **Person & company dedupe** *(2 synthetic worlds)* | All **77 of 77** links it made by itself were right, with **0 of 676** lookalike pairs merged and **0 of 2,106** files changed on disk in brains imported with `--db-only` | `v0.60.883.0`; no model answers anything. It finds only 77 of 436 planted duplicates (17.7%) by itself; a person has to find or confirm the rest. In a source with a Git repository, `--apply` commits frontmatter changes. Two people with the same name who share an organization's GitHub login [can still be merged](docs/proof.md#7-automatic-person-and-company-dedupe), so preview before `--apply`. No embeddings | [Dedupe](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-dedupe-v060883.md) |
 
-*(Model-judged rows used cross-family judges **checked by blind model panels, not people**: judge-level `kappa >= 0.83` across refreshed `v0.60.806.0` rows, with lower per-arm/rubric exceptions on Live Recall Neon `0.750`/`0.543`, BEAM-10M `0.7995` [`event_ordering` exceeded the 15% drop cap], and B1 live-rule `0.121`; comparisons against earlier generations are unpaired. Full per-model kappas, build pins, and the 736-item [human-labelled judge check](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-29-human-labelled-judge-check.md) where people could not agree well enough on session pages live in [docs/proof.md](docs/proof.md).)*
+**Startup memory: the list holds fewer older notes than we said.** When a chat opens, gbrain's 90-day list held **2 of 10** older preferences on a real install with an embedding key. This page used to say it missed 5 of 10; it missed 8. gbrain dates a repeated note to the first time it was saved, so newer notes push it off. Let the agent search too. We show no score for the answers, because our test had notes on the list that a real install leaves off ([what we know](docs/proof.md#11-startup-memory-recency_head)).
+
+**Proactive loading on OpenClaw: no number yet.** Our December tests ran gbrain's context engine, which `gbrain setup openclaw` doesn't switch on, and with keyword search only ([what we know](docs/proof.md#12-proactive-loading-on-openclaw-tail_ephemeral)).
+
+**Planted false claims, the earlier number:** this page used to say 7.3% against 23.3% (December 5, `v0.60.806.0`). We withdrew it because two trust settings were stricter than gbrain's defaults. Models, tools and settings all differ, so don't read the two results as a trend ([details](docs/proof.md#5-planted-false-claims)).
+
+### On earlier models, until each is rerun
+
+These results used earlier models and releases, named in each row. Don't compare them with the table above. Reports are pinned at [`e0ae7a37dbcc`](https://github.com/garrytan/gbrain-evals/tree/e0ae7a37dbcc5a10d411f4f5399367119d0b3900) or per row.
+
+**How these runs differ from a new install.** `gbrain setup claude-code` starts without embeddings and without a reranker, so it searches by keyword only. In every test below where gbrain searched for an answer, it had paid embeddings and a reranker. The setup also lists `recall` and `get_page` but not `query` or `search`; the agent has to ask for those with `request_tools`. Versions up to `v0.60.885.0` don't list `get_page` either. Tests where the agent saw other tools say so. We haven't measured these results on a new install. To list the tools directly, add `--surface starter` to the setup command; embeddings need [a provider key](docs/integrations/embedding-providers.md). In LongMemEval-S, LoCoMo10 and BG1-C2 no agent called gbrain: the test searched and put the notes into the prompt.
+
+| Capability | Headline verified win | Key cost & caveat note | Release and models | Report |
+|---|---|---|---|---|
+| **Personal-notes Q&A** *(Live Recall Phase 2, 98 tasks)* | **+54.1 to +72.4 pp** vs no-retrieval across all 4 models (`p < 0.0001`); beats `grep+read` on Opus 5.5 (**86.6% vs 77.3%** on 97 matched pairs, +9.3 pp; 86.7% on all 98) and `particle-1` (**64.3% vs 48.0%**, +16.3 pp) | Lower reader cost/correct than `grep+read` (Opus `$0.1296` vs `$0.1939`; `particle-1` `$0.0226` vs `$0.0351`, excl. Voyage retrieval); Neon & Sol vs `grep` n.s. Measured with only `query`, `search` and `get_page` listed; an install with `gbrain setup claude-code` lists only `get_page` of those | `v0.60.806.0`; Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon, `particle-1` | [Live Recall](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall.md) |
+| **Multi-session recall** *(LongMemEval-S, 500 Q)* | **94.89% vs 88.09%** strict `recall_all@5`; beats plain Postgres hybrid by **+4.2 to +4.6 pp** across all 4 models (`p <= 0.0099`) | gbrain used a reranker; the plain Postgres setup didn't. Opus **94.0%**, `particle-1` **90.8%**; **6.3×–7.6×** lower matched reader cost than whole-history paste (trails paste 1.33–3.33 pp on 150 Q, no paste parity; public dev set) | `v0.60.806.0`; Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon, `particle-1` | [LongMemEval-S](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-longmemeval.md) |
+| **10M-token chat logs** *(BEAM-10M, 199 Q)* | 40-turn `gbrain` matches 40-turn `grep+read` (**68.14% vs 66.78%**, **0 vs 6** context overflows) at **2.81× lower** query cost/correct | Opt-in fact extraction (`GBRAIN_F6=1`, `facts.default_visibility=world`); Opus `$0.4260` vs `$1.1958` query cost (`1.19×`–`2.09×` incl. `$8.71`/conv build); trails on `event_ordering` & `summarization`. Measured with only `query`, `search`, `get_page` and `recall` listed; an install with `gbrain setup claude-code` lists only `get_page` and `recall` of those | `v0.60.793.0`; Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon, `particle-1` | [BEAM-10M](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-01-beam10m-agent.md) |
+| **Private pages** *(Cat 40 Family C, 120 runs/arm)* | **0 / 120** restricted canary exposures and **0 / 120** output leaks at **100.0%** task success | vs `120/120` exposures and `4–5/120` leaks on plain Postgres/files; deterministic canary check; 3.3×–6.8× higher reader cost on this small workspace. The finance pages were marked `visibility: private` beforehand, which hides them from any agent that wasn't given access to private pages; access by role or person (`readable_by`) wasn't tested. Measured with gbrain's `starter` tools all listed; an install with `gbrain setup claude-code` lists fewer | `v0.60.806.0`; Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon, `particle-1` | [Permissions](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions.md) |
+| **Conflicting long documents** *(H4 section delivery, 120 Q)* | **+9.58 pp** on Opus (**95.4% vs 85.8%**) and **+10.0 pp** on Sol (**93.8% vs 83.8%**) with no extra spend/answer | Default on for ≥20k-char non-conversation pages (`<20k`-char pages unchanged); vs plain files Opus `+0.42 pp`, Sol `−4.58 pp`. Measured with gbrain's `starter` tools all listed; an install with `gbrain setup claude-code` lists fewer | `v0.60.775.0`; Opus 5.5, GPT-6.2 Sol, `particle-1` | [H4 Section Delivery](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation.md) |
+| **Date-filtered vector search** *(375k chunks / 50k pages)* | **~9× faster** on the 69 improving untrusted cells (`0.11×` median p50; `0.742×` pooled across 1,118 warm cells) while restoring 1%-date top-20 recall (**60%–72% → 100%**) | Shipped for date filters on ≥375k-chunk Postgres brains (trusted queries `1.00×`; kept off at 75k chunks where 20%–50% filters slow up to 2.3×) | `v0.60.776.0`; no answer model (`voyage-4` embedded the Wikipedia set) | [Filtered Vector](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-26-filtered-vector-material.md) |
+
+*(Model-judged rows in the earlier-model table used cross-family judges **checked by blind model panels, not people**: judge-level `kappa >= 0.83` across refreshed `v0.60.806.0` rows, with lower per-arm/rubric exceptions on Live Recall Neon `0.750`/`0.543`, and BEAM-10M `0.7995` [`event_ordering` exceeded the 15% drop cap]; comparisons against earlier generations are unpaired. Full per-model kappas, build pins, and the 736-item [human-labelled judge check](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-29-human-labelled-judge-check.md) where people could not agree well enough on session pages live in [docs/proof.md](docs/proof.md).)*
 
 ### Where gbrain still loses
 
-1. **Renamed entities & changed facts (`v0.60.799.0`, Bitter Lesson 24-world eval):** Shipped `gbrain-f6` trails plain `L2-hybrid` by **−6.2 pp** (`S3` renamed entities **35.7% vs 55.5%**, `S4` changed facts **29.7% vs 53.6%**) ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-02-bitter-lesson-memory.md)).
-2. **Window-sized chats (`v0.60.806.0`, LoCoMo10):** Whole-conversation paste beats single-shot `gbrain` by **15.9 pp** pooled (**86.8% vs 70.9%**, `p = 0.0020`) and costs **1.8×–3.1× less** under prefix caching; temporal questions drive 66.7%–76.7% of the gap ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo.md)).
-3. **Chronology & summarization (`v0.60.793.0`, BEAM-10M):** 40-turn `gbrain` on Opus trails the 40-turn `grep+read` file agent on `event_ordering` (**−12.86 pp**) and `summarization` (**−14.60 pp**) ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-01-beam10m-agent.md)).
-4. **Personal-notes recall on `gpt-6.2-sol` (`v0.60.806.0`, Live Recall Phase 2):** `gpt-6.2-sol` did not beat `grep+read` (**67.3% vs 74.5%**, **−7.1 pp**, `p = 0.1447`, n.s.), opening the gold page on only 44.9% of tasks after seeing it in search on 89.8% ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall.md)).
-5. **Changing facts on sealed worlds (`v0.60.753.0`, BG1-C):** Sealed confirmation trailed two memory servers on questions about the past (**−4.5 pp** and **−3.0 pp**; ahead +1.2 pp / level +0.6 pp on current values); a fresh 40-world sealed confirmation for `v0.60.809.0` is preregistered ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-19-changing-facts-confirmation-results.md), [preregistration](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-06-bg1-c2-v060809-preregistration.md)).
-6. **Disagreeing sources (`v0.60.742.0`, 55k-doc company worlds):** Near level with `grep` overall (**81.25% vs 78.75%**, +2.50 pp) but trailed by **−16.25 pp** (66/80 vs 79/80) where two sources disagree ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-19-cat40-hard-newest.md)); H4 section delivery recovers +9.58 pp on Opus on ≥20k-char pages (Sol still trails files by −4.58 pp), while pages <20k chars get no section delivery and current-pin defaults remain unmeasured.
+All measured on earlier models; the release is in each item.
+
+1. **Renamed entities & changed facts (`v0.60.799.0`, Bitter Lesson 24-world eval):** With fact extraction off, as it is by default, gbrain trails plain `L2-hybrid` by **−7.7 pp**; with it on (`GBRAIN_F6=1`, `facts.default_visibility=world`) by **−6.2 pp** (`S3` renamed entities **35.7% vs 55.5%**, `S4` changed facts **29.7% vs 53.6%**). Both gbrain runs had paid embeddings and a reranker. Measured with five gbrain tools listed, or eight with fact extraction on; an install with `gbrain setup claude-code` lists only `get_page`, `entity` and `recall` of those ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-02-bitter-lesson-memory.md)).
+2. **Chats that fit in one prompt (`v0.60.835.0`, LoCoMo10, 200 Q; retired, so this is its last result):** At the 12k budget there was no measurable difference in accuracy from pasting the whole conversation (**83.5% vs 83.0%**, +0.5 pp, 95% CI `−2.3` to `+3.0`, `p = 0.809`), which doesn't prove they're equal. At the 5k budget gbrain trailed by **−9.4 pp** on multi-hop questions, and the older `v0.60.806.0` trailed by **−15.9 pp** overall ([details](docs/proof.md#13-where-gbrain-still-loses-full-breakdowns)). Pasting cost **3.04× less** per correct answer on Opus 5.5 (`$0.0292` vs `$0.0888`) and less on `particle-1`; gbrain was cheaper on Gemini 4 Neon ([report](https://github.com/garrytan/gbrain-evals/blob/4f5483887d6a/docs/benchmarks/2026-12-11-locomo10-step-a-v060835.md)).
+3. **Chronology & summarization (`v0.60.793.0`, BEAM-10M):** 40-turn `gbrain` on Opus trails the 40-turn `grep+read` file agent on `event_ordering` (**−12.86 pp**) and `summarization` (**−14.60 pp**). Measured with only `query`, `search`, `get_page` and `recall` listed; an install with `gbrain setup claude-code` lists only `get_page` and `recall` of those ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-01-beam10m-agent.md)).
+4. **Personal-notes recall on `gpt-6.2-sol` (`v0.60.806.0`, Live Recall Phase 2):** `gpt-6.2-sol` did not beat `grep+read` (**67.3% vs 74.5%**, **−7.1 pp**, `p = 0.1447`, n.s.), opening the gold page on only 44.9% of tasks after seeing it in search on 89.8%. Measured with only `query`, `search` and `get_page` listed; an install with `gbrain setup claude-code` lists only `get_page` of those ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall.md)).
+5. **Multi-step fact history on sealed worlds (BG1-C2, `v0.60.809.0`, 40 sealed worlds, 2,553 Q):** Measured with opt-in fact extraction (`GBRAIN_F6=1`, `facts.default_visibility=world`). On the Dec 8 sealed 40-world confirmation, `gbrain v0.60.809.0` eliminated both prior `v0.60.753.0` BG1-C past-question losses (`−4.5 pp` / `−3.0 pp`), holding level within 3 pp vs the memory-bank server (`+1.1 pp` current, `−0.2 pp` past) and not behind the extract-first server by >=3 pp (`+1.7 pp` current, `+1.4 pp` past) at lower aggregate cost per correct answer (`0.971×` point ratio vs memory-bank, `0.327×` vs extract-first). **However, none of the four comparisons crossed "ahead" (the `dev20` lead did not carry over), and the multi-step history slice (`s8_history`, "how did it change") still trailed the memory-bank server by `−7.4 pp` (`−11.5` to `−3.2` pp; `88.8%` vs `97.2%` entity-scoped gold exposure)** ([BG1-C2 results](https://github.com/garrytan/gbrain-evals/blob/8ef1d8ef164c/docs/benchmarks/2026-12-06-bg1-c2-v060809-results.md), [#781](https://github.com/garrytan/gbrain-evals/pull/781); prior [BG1-C `v0.60.753.0`](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-19-changing-facts-confirmation-results.md)). Follow-up facts-block fixes in `d5712bf` (#11424) have **not yet been re-run** on the 40-world sealed benchmark.
+6. **Disagreeing sources (`v0.60.742.0`, 55k-doc company worlds):** Near level with `grep` overall (**81.25% vs 78.75%**, +2.50 pp) but trailed by **−16.25 pp** (66/80 vs 79/80) where two sources disagree. Measured with gbrain's `starter` tools all listed; an install with `gbrain setup claude-code` lists fewer ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-19-cat40-hard-newest.md)); H4 section delivery recovers +9.58 pp on Opus on ≥20k-char pages (Sol still trails files by −4.58 pp), while pages <20k chars get no section delivery and current-pin defaults remain unmeasured.
 
 Skip GBrain when your notes or chats fit cheaply inside one prompt window, or when you only need chronological ordering or summarization over local files without shared access, permissions, or trust labels ([what you'd build without GBrain](docs/guides/what-youd-build.md)).
 
@@ -2482,15 +2399,23 @@ flowchart LR
 - **Markdown on disk, index in Postgres/PGLite:** Plain Markdown files rebuild the index and Git-backed writes commit back to disk; database-only pages need a DB backup ([memory boundaries](docs/guides/memory-boundaries.md)). Local PGLite is single-writer; use Postgres or a shared HTTP server for concurrent clients ([engines](docs/ENGINES.md)).
 - **Permissions:** HTTP MCP enforces per-member permissions on remote callers ([sharing boundaries](docs/architecture/brains-and-sources.md#what-confines-remote-callers-and-what-does-not)).
 
+### Storage engines and the Rust roadmap
+
+GBrain runs on PostgreSQL or PGLite today. Both remain supported. We’re building a standalone Rust engine so you can embed memory in an app or run it as one executable. The goal is local keyword search without a database server, JavaScript runtime or API key.
+
+- **Why we shelved a PostgreSQL Rust accelerator:** Tuning native PostgreSQL 16 + `pgvector` (`halfvec`, date-filtered and streaming visibility-filtered vector queries, and a zero-Rust skinny `chunk_fts` keyword projection) beat adding a Postgres-attached Rust sidecar on operational complexity versus end-to-end benefit.
+- **Where the work happens:** The standalone engine is built in the isolated workspace [`rust-next/`](rust-next/README.md). No cutover date is set yet. The first Rust engine, an off-by-default Node-API addon, is retired: its source is kept under the tag `archive/legacy-rust-engine`, and [a script exports everything from a brain made on it](docs/guides/recover-old-rust-brain.md).
+- **Full roadmap, merged milestones, reproducible benchmarks, and contributing:** Read the **[Rust Engine Roadmap](docs/architecture/rust-roadmap.md)**.
+
 ## Privacy
 
-Usage telemetry is **off unless you opt in**: gbrain asks once on setup, and `gbrain telemetry off` or `GBRAIN_TELEMETRY=off` disables it anytime ([docs/guides/telemetry.md](docs/guides/telemetry.md)). Background release checks run in `notify` mode (`gbrain config set self_upgrade.mode off` disables them). Keyless local retrieval makes zero model calls (a connected agent still receives retrieved passages over MCP); adding an embedding or chat key sends indexed or source text (including the default local conversation archive, disabled via `gbrain transcripts archive off`) to your configured provider ([memory boundaries](docs/guides/memory-boundaries.md), [conversation archive](docs/guides/conversation-archive.md)).
+New installs send **anonymous usage counts** (no name, no ID) after a notice, a day later at the earliest. In Europe gbrain asks first, and installs from before this change keep their setting. `gbrain telemetry off`, `GBRAIN_TELEMETRY=off` or `DO_NOT_TRACK=1` turns them off ([docs/guides/telemetry.md](docs/guides/telemetry.md)). Background release checks run in `notify` mode (`gbrain config set self_upgrade.mode off` disables them). Keyless local retrieval makes zero model calls (a connected agent still receives retrieved passages over MCP); adding an embedding or chat key sends indexed or source text (including the default local conversation archive, disabled via `gbrain transcripts archive off`) to your configured provider ([memory boundaries](docs/guides/memory-boundaries.md), [conversation archive](docs/guides/conversation-archive.md)).
 
 ## Docs
 
 - **Install & operations:** [Install & upgrades](docs/INSTALL.md) · [Engines & Postgres migration](docs/ENGINES.md) · [Release stability](docs/STABILITY.md) · [Authorization upgrade](docs/guides/authorization-upgrade.md) · [Troubleshooting](docs/guides/troubleshooting.md)
 - **Clients, data & teams:** [MCP client guides](docs/mcp/README.md) · [Remote MCP over Tailscale](docs/guides/remote-mcp.md) · [OAuth & admin](docs/mcp/ADMIN.md) · [Data ingestion](docs/guides/data-ingestion.md) · [Company brain tutorial](docs/tutorials/company-brain.md)
-- **Search, proof & architecture:** [Verified benchmarks & proof](docs/proof.md) · [Brains & sources](docs/architecture/brains-and-sources.md) · [Schemas](docs/architecture/schema-packs.md) · [Retrieval & benchmarks](docs/architecture/RETRIEVAL.md) · [Capabilities & search modes](docs/guides/capabilities.md) · [Topologies](docs/architecture/topologies.md) · [Agent install](INSTALL_FOR_AGENTS.md) · [LLM index](llms.txt)
+- **Search, proof & architecture:** [Rust engine roadmap](docs/architecture/rust-roadmap.md) · [Verified benchmarks & proof](docs/proof.md) · [Brains & sources](docs/architecture/brains-and-sources.md) · [Schemas](docs/architecture/schema-packs.md) · [Retrieval & benchmarks](docs/architecture/RETRIEVAL.md) · [Capabilities & search modes](docs/guides/capabilities.md) · [Topologies](docs/architecture/topologies.md) · [Agent install](INSTALL_FOR_AGENTS.md) · [LLM index](llms.txt)
 
 ## Disclosures
 
@@ -2522,7 +2447,6 @@ Two production engines ship today, plus a third experimental engine that stays o
 
 - **`PGLiteEngine` (`kind: 'pglite'`)** — embedded Postgres via WASM (`@electric-sql/pglite`), the zero-config keyless default. No server, no Docker, no account.
 - **`PostgresEngine` (`kind: 'postgres'`)** — Supabase or self-hosted Postgres + `pgvector`, for large brains (10K+ pages or >200K chunks) and multi-user concurrency.
-- **`RustEngine` (`kind: 'rust'`)** — experimental native store, off by default ([status](../internal/docs/designs/rust-engine/status.md), [internals and shadow mode](reference/engines-internals.md#the-rust-engine-shell)).
 
 | Need | Recommended engine |
 |---|---|
@@ -2530,27 +2454,31 @@ Two production engines ship today, plus a third experimental engine that stays o
 | Local single-user brain (< 200K chunks) | `PGLiteEngine` |
 | Large brain (10K+ pages, > 200K chunks) | `PostgresEngine` + Supabase or self-hosted |
 | Multi-user / team access, RLS, concurrent writes | `PostgresEngine` |
-| Testing experimental Rust parity (opt-in) | `RustEngine` via [shadow mode](reference/engines-internals.md#rust-engine-shadow-mode) |
 
-Move between production engines with `gbrain migrate --to postgres` ([walkthrough](guides/move-to-postgres.md)) or `gbrain migrate --to pglite` (history-free brains only).
+Move between v1 production engines with `gbrain migrate --to postgres` ([walkthrough](guides/move-to-postgres.md)) or `gbrain migrate --to pglite` (history-free brains only).
+
+### GBrain v2 direction and transitional status
+
+PGLite (local default) and PostgreSQL + `pgvector` remain GBrain v1's live, supported production engines today with zero behavior or default changes. Looking ahead, **GBrain v2 targets one native Rust engine everywhere** (`local`, `server`, and `hosted` — one local executable and owner-controlled directory for local users) with a single transactional authority and strictly disposable, rebuildable indexes, retiring **both** PostgreSQL and PGLite once independent evidence bars are satisfied.
+
+During the transition, PostgreSQL and PGLite stay supported strictly for **comparison, migration, and rollback** with explicit exit conditions — permanent multi-engine parity is not the destination. **Zero (`0`) components are authorized for deletion today.** Every migration review must explicitly answer **"What existing complexity does this allow us to permanently delete?"**, counting complexity removed only when operational burden is demonstrably eliminated without being recreated elsewhere (`0` deletion credit for database responsibilities transferred into Rust: WAL/crash recovery, transactional locking/concurrency, backup/restore `fsync` hygiene, and hosted replication/HA — hosted replication and HA remain open prerequisites before retiring PostgreSQL). See the [Rust Engine Roadmap](architecture/rust-roadmap.md#reconciled-transitional-retirement-inventory) for the full reconciled transitional retirement inventory and the seven independent evidence bars required before retirement.
 
 ## Capability matrix
 
-| Capability | `PGLiteEngine` (default) | `PostgresEngine` | `RustEngine` (experimental, off by default) |
-|---|---|---|---|
-| Setup | `gbrain init --pglite` (keyless) | Connection URL (Supabase / Docker / local) | Hand-edited config + native addon |
-| Full-text & fuzzy search | `tsvector` + `ts_rank`, `pg_trgm` | Same SQL | Rust port of `ts_rank` / trigram |
-| Vector search | `pgvector` HNSW (up to ~250K chunks) | `pgvector` HNSW (no WASM ceiling) | Exact cosine scan |
-| Graph traversal | Recursive CTE (BFS) | Same SQL | Native graph queries |
-| Concurrency | Single process (kernel lock) | Pooled multi-process + RLS | Single owner process + Unix socket clients |
-| Largest page | 128 MiB (segmented) | 256 MiB (segmented) | See [status](../internal/docs/designs/rust-engine/status.md) |
-| Raw SQL / migrations | Full | Full | Refuses `raw_sql` (`engine_capability_missing`) |
+| Capability | `PGLiteEngine` (default) | `PostgresEngine` |
+|---|---|---|
+| Setup | `gbrain init --pglite` (keyless) | Connection URL (Supabase / Docker / local) |
+| Full-text & fuzzy search | `tsvector` + `ts_rank`, `pg_trgm` | Same SQL |
+| Vector search | `pgvector` HNSW (up to ~250K chunks) | `pgvector` HNSW (no WASM ceiling) |
+| Graph traversal | Recursive CTE (BFS) | Same SQL |
+| Concurrency | Single process (kernel lock) | Pooled multi-process + RLS |
+| Largest page | 128 MiB (segmented) | 256 MiB (segmented) |
 
 ## The interface
 
 **The single source of truth is `export interface BrainEngine` in `src/core/engine.ts`.** Read the interface directly rather than any prose copy; `test/e2e/engine-parity.test.ts` and `test/pglite-engine.test.ts` verify parity across engines.
 
-- **Lifecycle + identity** — `connect` / `disconnect` / `reconnect`, `initSchema`, `transaction`, `withReservedConnection`, and the `kind` discriminator (`'pglite' | 'postgres' | 'rust'`, where `'rust'` is the experimental off-by-default Rust engine) for the rare engine-specific branch.
+- **Lifecycle + identity** — `connect` / `disconnect` / `reconnect`, `initSchema`, `transaction`, `withReservedConnection`, and the `kind` discriminator (`'pglite' | 'postgres'`) for the rare engine-specific branch.
 - **Core domains** — pages CRUD (slug-based API, never database IDs), keyword/vector/takes search, chunks & embeddings, typed graph links & traversals, tags/timeline/versions, takes/facts/eval/salience, stats/health/config/migrations.
 - **Shared SQL layer** — both SQL engines delegate migrated domains to `src/core/engine-sql/<domain>.ts` ([storage domains and engine-sql](reference/engines-internals.md#storage-domains-and-engine-sql)).
 
@@ -2567,13 +2495,14 @@ PGLite caps WASM memory at 2 GiB, and `pgvector` builds its HNSW graph inside `m
 - **Database-only state:** the belief ledger (`belief_events`) lives only in the database, not Markdown. Back up the database file itself; after restoring a backup, replay subsequent purges (`gbrain doctor --only belief_ledger_coverage`).
 - **Graduation:** `gbrain migrate --to postgres` prints a read-only plan (exit 3) without `--yes`, then `--yes --expect <plan_hash>` drains pending writes, copies every table verbatim with primary keys, verifies counts/digests, runs `gbrain doctor`, and flips routing ([walkthrough](guides/move-to-postgres.md)). The old data dir stays as `<path>.graduated-<run_id>`.
 
-<a id="engine-migration-refused"></a>**Engine migration refused (`writer_coordinator_required`).** The legacy copier (used for `--to pglite`, history-free Windows brains, or when `migrate.graduation` is `false`) refuses brains with durable write history, withdrawals, page versions (`reason: page_history`), or a belief ledger; verify any branch with `gbrain doctor --no-migrate --json`:
+<a id="engine-migration-refused"></a>**Engine migration refused (`writer_coordinator_required`).** The legacy copier (used for `--to pglite`, history-free Windows brains, or when `migrate.graduation` is `false`) refuses brains with durable write history, withdrawals, page versions (`reason: page_history`), or a belief ledger, and any database role that may not see every row; verify any branch with `gbrain doctor --no-migrate --json`:
 
 | Refusing side | `fix.next` | Next step |
 |---|---|---|
 | PGLite with history + graduation off | `ask_user` (`egress`) | Re-enable graduation (`gbrain config unset migrate.graduation`) and preview `gbrain migrate --to postgres --url-env GBRAIN_TARGET_URL --plan --json`, or stay on PGLite and share via `gbrain mcp expose`. |
 | Postgres moving to PGLite | `report` | Stay on Postgres; moving down would drop write history. |
 | Target already holds persistence history | `tell_user_to_run` | Rerun against an empty target database (`--path` for PGLite). |
+| Source or target role is subject to row-level security (`reason: row_security`) | `report` | Nothing was copied. Connect as the role that owns every table (without `FORCE ROW LEVEL SECURITY`) or one with `BYPASSRLS`, then rerun. |
 
 On Windows, a PGLite brain with history returns `graduation_unsupported_platform`; keep it on PGLite and share with `gbrain mcp expose`.
 
@@ -2587,17 +2516,26 @@ On Windows, a PGLite brain with history returns `graduation_unsupported_platform
 
 1. **Auto-repair (default):** `PGLiteEngine.connect()` backs up `pg_wal/` and `pg_control` to `<dataDir>.wal-repair-backup-<ts>/` (last 3 retained), resets the WAL in place, and retries once. Afterwards run `gbrain reindex --vectors` and `gbrain doctor`. Kill switch: `GBRAIN_PGLITE_WAL_REPAIR=off`; cooldown: `GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS` (default 3600).
 2. **Manual repair:** `gbrain pglite-repair --dry-run` (read-only), then `gbrain pglite-repair --yes` (refuses if another gbrain process holds the brain).
-3. **Rebuild (required for catalog corruption / 58P01):** `gbrain reinit-pglite` wipes and recreates the PGLite brain from your synced sources, or move `brain.pglite` aside and run `gbrain init --pglite`, `gbrain sync`, `gbrain embed`.
-4. **Switch to Postgres:** `gbrain init --supabase` or self-hosted Postgres (below). `gbrain doctor` (`pglite_data_dir`) flags recurring repairs so you know when to switch.
+3. **Restore a backup** if you have an archive from `gbrain backup create`: `gbrain backup restore <archive> --into <new folder>`.
+4. **Start over (catalog corruption / 58P01 without a backup):** `gbrain reinit-pglite` moves the brain to `brain.pglite.bak`, never deletes it, and creates an empty one. It imports nothing: it lists the note folders it could still find, says what may come back when you add them (pages you purged, files your old rules kept out), prints the next commands and a way back, and exits 1. A brain that can still be read is left alone; use `gbrain migrate embeddings` to change its model or width.
+5. **Switch to Postgres:** `gbrain init --supabase` or self-hosted Postgres (below). `gbrain doctor` (`pglite_data_dir`) flags recurring repairs so you know when to switch.
 
 <a id="pglite-live-serve"></a>
 ### PGLite while `gbrain serve` runs (`pglite_busy` reason `live_serve`)
 
-Only one process opens a PGLite brain at a time. While `gbrain serve` (stdio or `--http`) runs, everyday CLI reads (`find`, `list`, `search`, `query`, `get`, `tags`, `links`, `backlinks`, `timeline`, `history`, `graph`, `whois`, `entity`, `search-exact`, `waiting`) and `put`/`remember` forward through the live server. Admin commands (`access`, `sources`, `auth`) and other exclusive commands refuse with `pglite_busy` (`reason: live_serve`) naming the server's PID: stop the server, run the command, and restart it (never delete the lock of a running server). For multi-person `serve --http` brains, migrate to Postgres ([guide](guides/move-to-postgres.md)) so admin commands run alongside the server.
+Only one process opens a PGLite brain at a time. While `gbrain serve` (stdio or `--http`) runs, everyday CLI reads (`find`, `list`, `search`, `query`, `get`, `tags`, `links`, `backlinks`, `timeline`, `history`, `graph`, `whois`, `entity`, `search-exact`, `waiting`) and `put`/`remember` forward through the live server and print the notices they print without one. Admin commands (`access`, `sources`, `auth`) and other exclusive commands refuse with `pglite_busy` (`reason: live_serve`) naming the server's PID: stop the server, run the command, and restart it (never delete the lock of a running server). For multi-person `serve --http` brains, migrate to Postgres ([guide](guides/move-to-postgres.md)) so admin commands run alongside the server.
+
+- **A provider key set on only one side.** Only `search` and `query` can call a provider, so only they are refused (`pglite_busy`, `detail: read_env_differs=<names>`); the message names the variable and the way to run the read (`env -u <NAME> gbrain …`, or the same tool over MCP). Never stop the server for it. A program that wants the server's own provider settings, as a connected MCP client gets them, sets `GBRAIN_CALL_SERVE_PROVIDERS=1` for `gbrain call`. `search --match keyword` and every other read above run. A read-affecting `GBRAIN_*` setting that differs refuses each of them except `get` the same way.
+- **Many commands at once.** The server runs 8 at a time; the rest wait for a turn inside their own timeout. One that never gets a turn ends with `queue_capacity` and `not_admitted: true`: nothing was written, so run it again with the same `request_id`. A retry of an id that was sent before carries no `not_admitted`, because its earlier attempt may have been saved; the same `request_id` returns that save instead of writing twice. When more than about 70 commands start in the same instant, some can still be cut off as "Submission state is unknown"; retry those the same way.
+- **One long call.** Between two statements of a long call (`run_doctor`) the server answers other clients and `/health`. A single long statement still blocks them until it ends; Postgres has no such limit.
 
 A server that is shutting down (its agent session ended, or it got a signal) writes a closing hint next to its lock, and a PGLite open waits up to 6 s for it to exit instead of refusing at once; a server that is not closing still refuses immediately. `gbrain transcripts archive run` also retries `live_serve` for up to 15 s (`GBRAIN_SERVE_TEARDOWN_WAIT_MS`, at most 60000; `0`, `--no-retry-connect` or `GBRAIN_NO_RETRY_CONNECT=1` turns the wait off), so archiving right after a session waits for that session's server to finish closing.
 
 <a id="legacy-pglite-lock"></a>
+### One PGLite brain in a container and on its host (`pglite_busy`)
+
+The kernel lock is a file beside the data directory. A container that mounts only the data directory has its own copy of that file, and the lock does not reach virtual machines or other computers on a shared folder. Each open therefore also checks the owner's record inside the data directory. If that owner reported within the last 90 seconds and gbrain cannot prove it has stopped, the open is refused with `pglite_busy`. Close the other session and retry. After a crash or power loss the brain opens again at most 90 seconds after the last report. Report times come from the file system that holds the brain, so clocks that differ do not matter. A computer that slept with the brain open for longer than that defeats this check. Use Postgres when several machines or containers need the brain at the same time.
+
 ### Legacy PGLite lock (`pglite_busy` reason `legacy_owner_unverified`)
 
 Current gbrain uses the sibling kernel lock `<data-dir>.gbrain-owner.lock`. An old `<data-dir>/.gbrain-lock/` folder is cleaned up automatically only when the recorded PID is proven dead in this namespace since boot; otherwise open refuses with `pglite_busy` (`reason: legacy_owner_unverified`, exit 3):
@@ -2607,7 +2545,7 @@ Current gbrain uses the sibling kernel lock `<data-dir>.gbrain-owner.lock`. An o
 
 ## PostgresEngine
 
-Uses `postgres` (porsager/postgres) and `pgvector` for `tsvector` + GIN, HNSW vector search, `pg_trgm` fuzzy slugs, recursive CTE graph traversal, JSONB GIN, and connection pooling (Supabase Supavisor port 6543 or self-hosted PgBouncer). Managed hosting: Supabase Pro ($25/mo, pgvector built in).
+Uses `postgres` (porsager/postgres) and `pgvector` for `tsvector` + GIN, HNSW vector search, `pg_trgm` fuzzy slugs, recursive CTE graph traversal, JSONB GIN, and connection pooling (Supabase Supavisor port 6543 or self-hosted PgBouncer). Managed hosting: Supabase Pro ($25/mo, pgvector built in). For multi-process transaction-pooler operations, search-outcome telemetry, and workaround retirement gates, see [Pooled Postgres Operations](guides/pooled-postgres-operations.md).
 
 ### Local Postgres
 
@@ -2621,7 +2559,7 @@ psql gbrain -c "CREATE EXTENSION IF NOT EXISTS vector;"
 gbrain init --url postgresql://localhost:5432/gbrain && gbrain doctor
 ```
 
-To repoint an existing brain without re-initializing, run `gbrain config set database_url <conn>` (works even while the current DB is unreachable).
+To repoint an existing brain without re-initializing, run `gbrain config set database_url <conn>` (works even while the current DB is unreachable). If you also set `GBRAIN_DIRECT_DATABASE_URL` (in your shell, `~/.gbrain/env`, or `~/.gbrain/.env`), update or remove it at the same time and restart `gbrain serve` / `gbrain autopilot` — otherwise DDL and the persistence consumer refuse with `direct_database_mismatch` rather than splitting writes across two databases. For moving a Postgres brain to another server, see [Moving between Postgres servers](guides/move-to-postgres.md#moving-between-postgres-servers).
 
 **Harness auto-selection:** `gbrain init --prefer-postgres` tries an env URL, Supabase Management API, a local server (`PG*` env or `--local-postgres`; `--allow-create-db` to create `gbrain`), or with `--allow-docker` gbrain's loopback container `gbrain-postgres` (`pgvector/pgvector:pg16`, port 5434, volume `gbrain-pgdata`) before falling back to PGLite. It refuses over an already-configured brain (use `gbrain db-repair` during outages).
 
@@ -2662,17 +2600,39 @@ After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s 
 
 Refusals: `vector_prewarm_wont_fit` (raise `shared_buffers` to >= 2x index size), `vector_prewarm_extension_missing` (`CREATE EXTENSION IF NOT EXISTS pg_prewarm;`), and `vector_prewarm_unsupported_engine` (PGLite).
 
+### Halfvec expression index (resource-gated default on for Postgres)
+
+<a id="vector-halfvec-index"></a>
+
+On resource-eligible Postgres brains running pgvector `0.7.0+` (1..4,000 dimensions), GBrain enables the compact expression HNSW index `idx_chunks_embedding_halfvec` over `((embedding)::halfvec(D)) halfvec_cosine_ops` **by default** while keeping `content_chunks.embedding` stored in canonical `fp32` (`vector(D)`). Eligibility derives directly from measured valid `fp32` HNSW index size vs Postgres `shared_buffers` (zero arbitrary row-count cutoffs): the `50%` of `shared_buffers` threshold is a **build-eligibility heuristic** based on Postgres `shared_buffers`, **not** total OS page cache or a continuously adapting controller. Small warm brains whose `fp32` HNSW fits within `50%` of `shared_buffers` stay `fp32`-only; brains whose `fp32` HNSW exceeds that heuristic—and all `2,001..4,000`-dim brains where `halfvec` is the only ANN index—auto-enable `idx_chunks_embedding_halfvec`, reducing HNSW index footprint by ~3x at 1,024 dimensions without re-embedding or altering the column type. Selection stays sticky once built to avoid build/drop oscillation, while explicit opt-out (`search.vector_halfvec_index = false` or `GBRAIN_VECTOR_HALFVEC_INDEX=0`) switches back immediately (restart long-running `gbrain serve` / autopilot processes after changing config). Search serves Stage-1 `halfvec` cosine scores (approximate to `~1e-3` vs exact `fp32`); `exactSql` and `scopeScanSql` stay on canonical `fp32`. Populated upgrades never run blocking `CREATE INDEX` during `initSchema` and never auto-drop an existing `idx_chunks_embedding`—migration `v359` marks `search.vector_halfvec_state = 'pending'`, and `gbrain upgrade`, `gbrain maintain --safe`, or `gbrain maintain --unattended` serializes `CREATE INDEX CONCURRENTLY` on a session/direct connection under `pg_try_advisory_lock(289839)` (short-budgeted `gbrain serve` idle ticks and transaction-mode poolers without a session-capable DDL route skip cleanly; `gbrain maintain --safe` records disk/DSM deferrals as `skipped` rather than failing) with fail-closed disk and `/dev/shm` DSM headroom guards, bounded 3-attempt retry of interrupted `INVALID` builds (swept with `DROP INDEX CONCURRENTLY`), and automatic query cutover once valid. PGLite, Rust, pgvector `< 0.7.0`, unsupported widths, or explicit opt-out stay on canonical `fp32` search automatically:
+
+| Command | Does |
+|---|---|
+| `gbrain embeddings halfvec status --json` | Reports pgvector version, column width, measured cache threshold (`50%` of `shared_buffers`), eligibility, upgrade state, fp32 and halfvec index state/sizes, and estimated peak temporary disk (read-only) |
+| `gbrain embeddings halfvec build [--dry-run] [--drop-fp32-index] [--force] [--available-disk-mb <N>] [--disk-limit-mb <N>] [--shm-mb <N>]` | Runs fail-closed disk and `/dev/shm` DSM guards and builds `idx_chunks_embedding_halfvec` `CONCURRENTLY` on a session/direct connection under `pg_try_advisory_lock(289839)` (behind a transaction-mode pooler, the host brain can use `GBRAIN_DIRECT_DATABASE_URL`; a mounted brain needs a session-capable `database_url` or a direct route derived from its own Supabase URL; `--drop-fp32-index` refuses if opted out via env or file config, re-enables a DB-only opt-out, and drops `idx_chunks_embedding` only after the halfvec index is verified valid; `--force` overrides active-build / restricted-`pg_stat_activity` checks once verified; schema replays preserve compact-only even if transiently `INVALID`) |
+| `gbrain config set search.vector_halfvec_index false` | Opts out to canonical `fp32` search (accepts `true` or `false`; unset = resource-gated default on; env override `GBRAIN_VECTOR_HALFVEC_INDEX=0`, file-plane `false` also stops background builders; set `true` / `1` to opt in unconditionally below the `50%` `shared_buffers` heuristic; restart long-running `gbrain serve` / autopilot processes after changing) |
+| `gbrain embeddings halfvec drop [--dry-run] [--restore-fp32-index] [--force]` | Reverses the index on a session/direct connection: validates `<= 2,000` dims before mutating state, rebuilds `idx_chunks_embedding` `CONCURRENTLY` first when `--restore-fp32-index` is set, persists `search.vector_halfvec_index = false` BEFORE dropping so background builders never re-create it, then drops `idx_chunks_embedding_halfvec` `CONCURRENTLY` (`--force` overrides active-build / restricted-`pg_stat_activity` checks once verified) |
+
+**Fallback performance and rollback by embedding dimension:**
+
+- **`<= 2,000` dimensions (e.g., 1,024d / 1,536d):** Explicit opt-out (`search.vector_halfvec_index = false` or `GBRAIN_VECTOR_HALFVEC_INDEX=0`) switches immediately back to canonical `fp32` HNSW (`idx_chunks_embedding`) with zero DDL when `idx_chunks_embedding` was retained. If `idx_chunks_embedding` was previously dropped via `--drop-fp32-index`, run `gbrain embeddings halfvec drop --restore-fp32-index` to rebuild `idx_chunks_embedding` `CONCURRENTLY` before dropping `idx_chunks_embedding_halfvec`.
+- **`2,001..4,000` dimensions (e.g., 3,072d):** pgvector caps `fp32` `vector` HNSW indexes at `2,000` dimensions, so switching back to canonical `fp32` (`search.vector_halfvec_index = false` or `gbrain embeddings halfvec drop`) does **not** restore `fp32` HNSW acceleration—fallback above `2,000` dimensions uses sequential/exact `fp32` scan (cost scales linearly with chunk count rather than HNSW ANN). `gbrain embeddings halfvec drop --restore-fp32-index` refuses cleanly above `2,000` dimensions without dropping or mutating config; omit `--restore-fp32-index` only if you intentionally accept sequential/exact `fp32` scan fallback.
+
+Before running `CREATE INDEX CONCURRENTLY` on a populated brain, GBrain enforces fail-closed free disk headroom (`max(64 MiB, 2.5x estimated_halfvec_bytes)`, ignoring `INVALID`/not-ready stubs when sizing, failing closed with `deferred_disk` / `vector_halfvec_insufficient_disk` when free disk is unknown on remote/Docker/managed Postgres hosts without explicit `--available-disk-mb` / `--disk-limit-mb`, when `pg_database_size` is unreadable under `--disk-limit-mb`, or above the 16 GiB unattended auto-build cap) and fail-closed `/dev/shm` DSM headroom (`maintenance_work_mem < /dev/shm` on verified local Linux hosts or via `--shm-mb`, failing closed on remote/container hosts when `maintenance_work_mem >= 64 MiB` or `maintenance_work_mem` / `max_parallel_maintenance_workers` are unreadable; serial builds with `max_parallel_maintenance_workers = 0` and local macOS or non-`posix` `dynamic_shared_memory_type` hosts bypass `/dev/shm`). `gbrain migrate embeddings` and `gbrain reindex --vectors` preserve and rebuild the halfvec expression index across dimension transitions and interrupted builds.
+
+Refusals: `vector_halfvec_extension_unsupported` (pgvector `< 0.7.0` or missing `halfvec` type), `vector_halfvec_insufficient_disk` (unknown, capped, or insufficient free disk headroom), `vector_halfvec_insufficient_shm` (`maintenance_work_mem >= /dev/shm` or unverified remote parallel DSM), and `vector_halfvec_unsupported_engine` (PGLite / non-Postgres).
+
 ## Engine detection and access repair
 
 Two engine-free commands diagnose and fix connectivity even while the database is down:
 
 ### `gbrain engine status [--json] [--probe] [--brain <id>]`
 
-Reports effective vs configured engine, `db_url_source`, redacted URLs, cwd-`.env` shadow notes, and (on Postgres) pooler/prepared-statement resolution. `--probe` runs one bounded `SELECT 1` (lock-aware on PGLite: reports `locked_by_serve` instead of hanging) and prints `brain_ref` (16-char one-way persistence digest).
+Reports effective vs configured engine, `db_url_source`, redacted URLs, cwd-`.env` shadow notes, and (on Postgres) pooler/prepared-statement resolution. `--probe` runs one bounded `SELECT 1` (lock-aware on PGLite: reports `locked_by_serve` instead of hanging), checks that a configured direct route reaches the same Postgres database (`direct_database_mismatch`, exit 1), and prints `brain_ref` (16-char one-way persistence digest).
 
-### `gbrain db-repair [--yes] [--apply-rewrites] [--json] [--force] [--undo-last-rewrite] [--dry-run]`
+### `gbrain db-repair [--dry-run | --yes [--apply-rewrites | --undo-last-rewrite] [--force]] [--json]`
 
-Diagnose-only by default (redirects PGLite brains to `gbrain pglite-repair`). Runs a single probe connection, keeps redacted receipts in `~/.gbrain/db-repair-receipts.jsonl` (doctor `db_repair_recurrence` flags 3+ same-reason repairs in 7 days), and stores the previous URL in 0600 `~/.gbrain/db-repair-undo.json`:
+Diagnose-only by default (`--dry-run` says so explicitly and is refused with `--yes`; PGLite brains are redirected to `gbrain pglite-repair`). Runs a single probe connection, keeps redacted receipts in `~/.gbrain/db-repair-receipts.jsonl` (doctor `db_repair_recurrence` flags 3+ same-reason repairs in 7 days), and stores the previous URL in 0600 `~/.gbrain/db-repair-undo.json`:
 
 | Tier | Actions | Applied when |
 |---|---|---|
@@ -2727,9 +2687,21 @@ long-running processes * GBRAIN_POOL_SIZE
 
 Use `GBRAIN_MAX_CONNECTIONS` to cap sync worker fan-out, `GBRAIN_POOL_IDLE_TIMEOUT_S` to override the 20 s idle connection timeout (`0` disables idle closing; default `20` preserves idle pool drain and scale-to-zero), and `GBRAIN_POOL_MAX_LIFETIME_S` to override connection max lifetime. For direct-pool sizing by command and all 15 Postgres pool/transaction diagnostic codes, see [Direct pool sizing and transaction diagnostics](reference/engines-internals.md#direct-pool-sizing-and-transaction-diagnostics).
 
+<a id="the-rust-engine-shell"></a><a id="what-a-rust-brain-serves-now"></a><a id="rust-engine-shadow-mode"></a><a id="shadow-reseed"></a>
+
+## The first Rust engine is retired
+
+GBrain had an experimental first Rust engine (`"engine": "rust"`, a native addon, and a shadow mode that compared it with your real brain). It was off by default and is gone: v0.60.881.0 is the last release that carries it, and its source is kept under the tag [`archive/legacy-rust-engine`](https://github.com/garrytan/gbrain/tree/archive/legacy-rust-engine).
+
+- **A config that still names it** makes every command refuse with [`rust_engine_retired`](guides/error-codes.md) before it opens, creates or changes anything. The brain's files stay as they are.
+- **To get a brain made on it out**, follow [Recover an old Rust brain](guides/recover-old-rust-brain.md). The script reads the store or a backup of it without the old release.
+- **If shadow mode was ever on**, your PostgreSQL or PGLite brain is still the real one and keeps working. `gbrain doctor` names what shadow mode left behind; `gbrain engine shadow stop` removes its database triggers and tables, and `gbrain engine shadow stop --delete` also removes its folder on this machine.
+
+The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)).
+
 ## Internals and contributor reference
 
-Deep contributor documentation, verbatim Postgres RLS SQL recipes, pool/transaction diagnostics, and experimental Rust engine internals live in **[Engine internals and operator reference](reference/engines-internals.md)**:
+Deep contributor documentation, verbatim Postgres RLS SQL recipes, and pool/transaction diagnostics live in **[Engine internals and operator reference](reference/engines-internals.md)**:
 
 | Topic / anchor | Summary | Reference section |
 |---|---|---|
@@ -2739,8 +2711,6 @@ Deep contributor documentation, verbatim Postgres RLS SQL recipes, pool/transact
 | <a id="canonical-schema-sources"></a>Canonical schema sources | `src/schema.sql`, TS fragments, `build:schema`, bootstrap forward-refs | [Canonical schema sources](reference/engines-internals.md#canonical-schema-sources) |
 | <a id="direct-pool-by-command"></a><a id="serve-boot-timeout"></a><a id="pool-and-transaction-diagnostics"></a><a id="pg-connection-poisoned"></a><a id="schema-lock-blocked"></a><a id="pg-connection-stuck"></a><a id="pg-connection-desync"></a><a id="pg-connection-recovery-failed"></a><a id="pg-statement-build-failed"></a><a id="pg-pool-stalled"></a><a id="serve-deep-health"></a><a id="serve-unhealthy-exit"></a><a id="backfill-rollback-failed"></a><a id="backfill-commit-indeterminate"></a><a id="backfill-skipped-rows"></a><a id="persistence-consumer-log"></a><a id="persistence-claim-phase"></a>Pool & transaction diagnostics | Direct pool limits, serve health/timeouts, `pg_connection_*`, backfill & consumer logs | [Direct pool sizing and transaction diagnostics](reference/engines-internals.md#direct-pool-sizing-and-transaction-diagnostics) |
 | <a id="jsonb-writes-never-double-encode"></a>JSONB writes | Never double-encode JSONB across PGLite and Postgres | [JSONB writes](reference/engines-internals.md#jsonb-writes-never-double-encode) |
-| <a id="the-rust-engine-shell"></a><a id="what-a-rust-brain-serves-now"></a>Rust engine shell | Experimental `kind: 'rust'` engine, capabilities, single-owner socket model | [The Rust engine shell](reference/engines-internals.md#the-rust-engine-shell) |
-| <a id="rust-engine-shadow-mode"></a><a id="shadow-reseed"></a>Rust shadow mode & reseed | Off-by-default shadow mirroring, write comparisons, reconcile, reseed | [Rust engine shadow mode](reference/engines-internals.md#rust-engine-shadow-mode) |
 | <a id="adding-a-new-engine"></a><a id="what-you-dont-need-to-touch"></a><a id="what-you-do-need-to-implement"></a><a id="future-engine-ideas"></a>Adding a new engine | Contributor checklist for new `BrainEngine` implementations and future engine ideas | [Adding a new engine](reference/engines-internals.md#adding-a-new-engine) |
 
 ---
@@ -2896,7 +2866,9 @@ Rules for the wrapper and everything that calls it:
    and autopilot; doctor `host_identity_mismatch` names a process that differs.
 2. **Run the installed binary.** Never `bun run src/cli.ts` from a checkout with
    the caller's inherited environment: it skips the wrapper's settings and can
-   run another build than the serve.
+   run another build than the serve. If a job has to name Bun and the file, add
+   the [start flags](../../SECURITY.md#environment-variables-and-cwd-env-files)
+   right after `bun`.
 3. **Keep stderr and the exit code.** Never send gbrain's stderr to
    `/dev/null`. Append it to a log and branch on the exit code
    ([exit codes](exit-codes.md)): `10` means the write was accepted and is
@@ -3032,16 +3004,19 @@ per-transcript synthesis subagents. The dials:
   no type to match, so it is excluded whenever the list is set.
   A page whose reply is a complete empty array (`[]`, even with an
   explanation after it) gets a "no gradeable claims" tombstone and is not
-  sent again while its content is unchanged; a reply that is truncated,
-  prose only, or empty and then followed by takes is retried next cycle.
+  sent again while its content is unchanged. A reply that can't be used (cut
+  off even at the larger cap, prose only, or empty and then followed by takes)
+  was paid for, so the page is held at once (below).
   There is no per-page force flag: the tombstone is keyed by a hash of the
   page body, so any edit to the body re-extracts the page on the next cycle,
   and that is the only way to send one tombstoned page again.
-  A page the model refuses the same way in 3 cycles (a prompt too long for
-  the model, a content block) gets a separate failure tombstone and is
-  skipped while its body and the prompt version are unchanged; pages that
-  failed before are retried after the fresh ones, so they never block the
-  rest. `gbrain takes propose --failed` lists held pages and
+  A held page gets a separate failure tombstone and is skipped while its
+  body, the prompt version and the model are unchanged. A page the model
+  refuses (a prompt too long for it, a content block) is held once it was
+  refused in 3 cycles, and is retried after the fresh pages until then.
+  When the first 5 pages of a run all fail, the run stops. If you raise
+  `dream.propose_takes.max_tokens` after pages were cut off, release them
+  yourself. `gbrain takes propose --failed` lists held pages and
   `gbrain takes propose --retry-failed [--slug <slug>]` releases them.
   Timeouts, rate limits and other transient errors are never held.
 - `dream.synthesize.attribution_rules` and `dream.propose_takes.attribution_rules`
@@ -3356,8 +3331,9 @@ Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/guides/tro
 | Facts extraction or embedding reports `(cause=AIConfigError model_not_found)` or `gbrain models doctor` says `model_not_found` while the key is valid | the provider refused the model, not the key (a 404, or a 403 "project does not have access to model"): the fix text names the config key that selected the model when the gateway knows it ("Selected via models.tier.reasoning. Fix: gbrain config set …"; an env var or config.json pin says what to clear); otherwise check the model id with `gbrain models`, enable the model for the project in the provider console or set another model (`gbrain config set models.facts <provider:model>`) | user (provider console); agent for the config change, after the user agrees | none | `gbrain models doctor` reports the model `ok` |
 | Doctor `links_extraction_lag` or sync says "N page(s) have un-extracted edges" | `gbrain extract --stale --dry-run --json`, then on the host `gbrain extract --stale --catch-up [--source-id <id>]` | user above 120 s, else agent | none | dry run: `actionable: 0` |
 | Doctor `links_extraction_lag` says "N page(s) failed link extraction 3 runs in a row and are held", or `extract --stale` lists failed pages | Read each page's code (`unknown_source`: the page's source row is gone; restore the source or delete the page), fix the cause, then `gbrain extract --stale [--source-id <id>] --retry-held` | agent | none | `gbrain extract --stale --dry-run --json`: `held: 0` |
+| [Links into a folder went missing after a past permission or mount outage (`EACCES`/`EIO`), while `doctor --only links_extraction_lag` and `extract --stale` show nothing stale](#unreadable-folder-dropped-links) | restore permissions (or append a subtree glob to `sync.exclude`), then run `gbrain extract links --source db [--source-id <id>]` (preferred) or `gbrain extract links --source fs --dir <git-root> [--source-id <id>]`; run `gbrain sync --full` only if files inside the unreadable folder were also missed | agent | none | `gbrain backlinks <target-slug>` or `gbrain entity <slug>` shows the restored links |
 | `gbrain apply-migrations --yes` or `gbrain upgrade` stops with `Migration <N> … exhausted retries` / SQLSTATE 57014 and the schema stays behind (`migrations_pending`, reason `still_behind`) | upgrade first (#7108: long backfills run in committed batches), then follow the error's or doctor `schema_version`'s `fix` ([migration statement timeout](#migration-statement-timeout)) | agent; a longer `--statement-timeout` or ending a session only after the user agrees | none for a rerun | `gbrain doctor --only schema_version --json` |
-| `gbrain apply-migrations`, `gbrain upgrade` or `gbrain init` stops with `foreign_table` ("`<schema>.<table>.<column>` is `<type>`, but gbrain's `<table>` needs `<type>`"), or an older release stopped at v210 with `operator does not exist: timestamp with time zone > bigint` | a table another application created under one of gbrain's names (`oauth_tokens`, `oauth_clients`, `oauth_codes`) is in the same schema; nothing was changed. Ask the user, then move that table or give gbrain its own database ([foreign table](#foreign-table)) and run `gbrain apply-migrations --force-schema --yes` | user (the other application's table); agent for the rerun | none for the rerun | `gbrain doctor --only schema_version --json` |
+| `gbrain apply-migrations`, `gbrain upgrade` or `gbrain init` stops with `foreign_table` ("`<schema>.<table>.<column>` is `<type>`, but gbrain's `<table>` needs `<type>`", or "`<schema>.<table>` already exists and gbrain doesn't recognise it as part of a brain"), or an older release stopped at v210 with `operator does not exist: timestamp with time zone > bigint` | a table another application created under one of gbrain's names (`oauth_tokens`, `oauth_clients`, `oauth_codes`, `libraries`, `library_grants`, `library_session_taint`; on a first setup any gbrain table, such as `config`, `pages` or `files`) is in `public` or on gbrain's `search_path`; nothing was changed. If the brain should already be there, move nothing and check the database URL first. Otherwise ask the user, then move that table or give gbrain its own database ([foreign table](#foreign-table)) and run `gbrain apply-migrations --force-schema --yes`, or the same `gbrain init` again if that is what stopped | user (the other application's table); agent for the rerun | none for the rerun | `gbrain doctor --only schema_version --json` |
 | A gbrain call failed with a code you don't recognize | follow `fix.next` ([protocol](../protocol/AGENT_OPERATOR_v1.md)); `gbrain errors <code>` | agent | as the fix's `consent` | the fix's `verify` |
 | A graph read omits a relationship you know existed, or says someone still works somewhere they left | the default read returns relationships true today: repeat with `status: "all"` or `as_of`; to record an end, add a dated timeline line (`Ended works_at [[companies/x]]`) or `add_link ... valid_until` ([temporal edges](temporal-edges.md)) | agent | none | `gbrain doctor --only edge_validity --json` |
 | A command exited 3 (`confirmation_required`) | relay `user_message`; run `fix.command` only after the user agrees | agent, after the user agrees | the payload's `effects` | the fix's `verify` |
@@ -3378,7 +3354,7 @@ Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/guides/tro
 | [Doctor residue (`timeline_history`, `derived_visibility`, `safe_index_pending`)](#doctor-residue) | preview `gbrain doctor --remediation-plan --json` or `gbrain repair`; then `gbrain repair <kind> --apply` | brain host, after the user agrees | `destructive` (rewrites derived rows) | `gbrain doctor --only timeline_history,derived_visibility,safe_index_pending --json` |
 | [Doctor `privacy_label_ignored`, or a write's `privacy_label_ignored` notice](#privacy-label-ignored) | `gbrain list --where <key>=<value> --json` (read-only), then add `visibility: private` to each page that should stay private | the agent, after the user agrees | none for the listing; the edit narrows who reads the page | `gbrain doctor --only privacy_label_ignored --json` |
 | Low health score | preview `gbrain doctor --remediation-plan --json`; then `gbrain doctor --remediate --yes --target-score 90 --max-usd 5` | agent, after the user agrees | `paid`; `destructive` with `--include-repairs` (approve with `--expect <plan_hash>` from the preview) | `gbrain doctor --json` |
-| [Sync held a file (`Held <path>: invalid_frontmatter …`, `git_held_files`)](#held-files) | `gbrain sources status <id>`, then preview `gbrain repair frontmatter --source <id>` and apply the printed `--apply --expect <hash> --yes` | agent; the apply after the user agrees | `destructive` (rewrites the previewed lines of the files) | `gbrain doctor --only git_held_files --json` |
+| [Sync held a file (`Held <path>: invalid_frontmatter …`, `git_held_files`)](#held-files) | `gbrain sources status <id>`, then `gbrain repair frontmatter --source <id>` shows every line it would change; preview again with `--include-ambiguous` and apply the printed `--apply --expect <hash> --yes` | agent; the apply after the user agrees | `destructive` (rewrites the previewed lines of the files) | `gbrain doctor --only git_held_files --json` |
 | [Sync held a file for its facts or takes fence (`Held <path>: invalid_fence …`)](#held-fence-files) | nothing for most holds: the next maintenance run repairs and commits the fence. To see or do it now, preview `gbrain repair fences --source <id>` and run its printed `--apply --expect <hash>`; to pause automatic repair, `gbrain config set fences.repair.enabled false` (ask the user first). A `manual` reason needs the edit the hold names | agent; the apply needs no extra consent | none (model repair spends within the `fences.repair.*` caps; raising them is `paid`, the user's call) | `gbrain doctor --only fence_integrity --json` |
 | A managed catch-up on a live checkout keeps dying (`revision_conflict`, `pinned_git_worktree_conflict`, `page_identity_changed`, `write ECONNABORTED`), or you want an agent to drive the recovery | `gbrain sync status --source <id> --json` (cursor, `committed_last_10m`, each hold and the last error with `class` / `safe_actions` / `needs_human`); when nothing moved and `needs_human` is false, `gbrain sync unblock --source <id> --apply`, then the sync it prints ([runbook](sync-unblock-runbook.md)) | agent; a person only when `needs_human` names a slug | none | `gbrain sync status --source <id> --json` |
 | [Every write on a source stays pending; writer status shows a request `recovering` with `unexpected_file_bytes`](repair.md#stuck-recovery) | preview `gbrain repair stuck-recovery --source <id>` on the owner host, show the user the diff it prints, then run the choice they pick: `--keep prior` or `--keep disk` with `--apply --expect <hash> --yes`; never delete the file to unblock it | agent; the apply after the user picks a version | `destructive` (both versions are backed up first) | `gbrain sources writer status --source <id> --json` shows no recovering request |
@@ -3407,7 +3383,8 @@ Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/guides/tro
 | Background work (autopilot, jobs, connector syncs) refused `owner_unavailable` "Background writes to source <id> are paused: its canonical owner could not be verified" or "its worktree is recovering" | run the fix, `gbrain sources writer status --source <id> --json`, which names what the source waits on; a deleted owner marker (`.gbrain-owner.json`) is repaired by a writer self-transfer, the user's decision. Nothing was submitted and no request id was used; interactive writes are unaffected | agent; the self-transfer after the user agrees | none to inspect | the same status read shows an active binding; the next background run admits |
 | Doctor warns `purge_parked_pages` | a park an older gbrain wrote is retried once by the next purge run after an upgrade and is not counted; for the rest, fix the cause each page's last error names, preview `gbrain pages purge-deleted --retry-parked --dry-run --json`, then with the user's agreement run `gbrain pages purge-deleted --retry-parked --yes` | agent, after the user agrees | `destructive` | `gbrain doctor --only purge_parked_pages --json` |
 | Doctor warns `purge_mirror` | some purges of the last 30 days have no line in the purge mirror this process uses (`<config dir>/purge-events.jsonl`), so a restore from an older backup would not replay them; gbrain ran in a home directory removed after the run, or on another machine. Run every gbrain writer with `GBRAIN_HOME` set to one durable directory | brain host operator | none | `gbrain doctor --only purge_mirror --json` |
-| Doctor warns `derived_origin_parked` | a soft-deleted page is kept from the purge because a page derived from it could not be labelled private; fix the cause the reason names, or preview the blocking page's own label with the fix's `gbrain repair visibility --source <id> --slug <page>`; the next purge labels the rest and frees the page, and the purge after removes it (a consented `gbrain pages purge-deleted --yes` does both). A page whose own `gbrain delete <slug> --purge` was held is named with `gbrain delete <slug> --purge --source-id <id>`: run it again as a new request once the blocking page is labelled, so the purge tombstones are written | agent | none (the preview writes nothing) | `gbrain doctor --only derived_origin_parked --json` |
+| Doctor warns `claimed_folder_sync`, or `gbrain sync` refuses `writer_coordinator_required` on a brain that never activated managed persistence | the folder was claimed for managed writing, so classic sync is fenced and edits made there by hand do not reach the brain; [release the claim or activate](../architecture/topologies.md#pre-activation-claims). A folder gbrain claimed by itself on the first save syncs normally |
+| Doctor warns `derived_origin_parked` | a soft-deleted page is kept from the purge because a page derived from it could not be labelled private; fix the cause the reason names, or preview the blocking page's own label with the fix's `gbrain repair visibility --source <id> --slug <page>`; the next purge labels the rest and frees the page, and the purge after removes it (a consented `gbrain pages purge-deleted --yes` does both). A page whose own `gbrain delete <slug> --purge` was held is named with `gbrain delete <slug> --purge --source-id <id> --dry-run`: run it once the blocking page is labelled, then the command it prints, as a new request, so the purge tombstones are written | agent | none (the preview writes nothing) | `gbrain doctor --only derived_origin_parked --json` |
 | [`gbrain repair fences` skipped a file `sync_in_progress` while a sync runs](repair.md#fence-repair-during-a-sync) | nothing: a write in flight or the running sync's frozen manifest still names that file; every other candidate repairs now and the next run picks this one up (`gbrain sync --source <id> --no-pull` finishes the sync) | agent | none | `gbrain doctor --only fence_integrity --json` |
 | [A Google or GitHub item is held (`connector_held_items`)](#held-connector-items) | `gbrain sources status <id>`, fix the cause, then `gbrain sources retry-held <id>` and `gbrain sync --source <id>` | agent, after the user agrees | `egress` (fetches from the provider again) | `gbrain doctor --only connector_held_items --json` |
 | `gbrain google status` exits 1 naming `calendar_unreadable`, doctor warns `google_calendar_readable`, or the sync log prints `[google] calendar_unreadable` (calendar pages stop arriving) | `gbrain google calendars --account <email>` lists the calendars the account can read; then `gbrain sources set-calendar <source> <calendar-id>` and `gbrain sync --source <source>` ([unreadable calendar](google-connect.md#unreadable-calendar)) | agent, after the user agrees which calendar | none (on a managed brain whose source also syncs Gmail or Contacts, the change re-reads their history: `confirmation_required`, re-run with `--yes` after the user agrees) | `gbrain doctor --only google_calendar_readable --json` is ok |
@@ -3438,20 +3415,22 @@ Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/guides/tro
 | [An outdated build (brainstorm `judge_failed`, lost tags, Windows `ENOTFOUND`)](#outdated-build) | `gbrain upgrade`, then the steps in [recover after upgrading](repair.md#recover-after-upgrading-to-this-release) | agent, after the user agrees | `persistent_install` when it rewrites services | `gbrain --version`, then `gbrain doctor --json` |
 | [Pages wait for fact extraction (`facts_drain_deferred`, reason `no_key`)](facts-drain.md#deferrals) | relay the fix's `user_message`; the user adds a chat provider key (`gbrain providers list`); queued pages run on the next drain | user | `credentials`, `paid` | `gbrain doctor --only facts_drain --json` |
 | [Fact extraction stopped at a spend cap (`facts_drain_deferred`, reason `budget_exhausted`, `daily_budget_exhausted` or `job_over_budget`)](facts-drain.md#deferrals) | nothing (the jobs wait for the next run or day), or `gbrain config set facts.drain_budget_usd <usd>` / `facts.drain_daily_budget_usd <usd>` | agent, after the user agrees to raise a cap | `paid` | `gbrain doctor --only facts_drain --json` |
+| [macOS LaunchAgent cannot read a source on `/Volumes/...` (`source_root_unreadable`, `EPERM`/`EACCES`)](#macos-removable-volume-tcc) | re-authorize the upgraded executable for **Removable Volumes** in System Settings -> Privacy & Security -> Files & Folders (do not grant broad Full Disk Access), or switch to a Bun package install (`bun install -g github:garrytan/gbrain#stable`) to avoid per-release `cdhash` churn | user (macOS host) | none | `gbrain doctor --only default_source_local_path --json` and `gbrain doctor --only commit_notifier --json` |
 | [Writes to the same pages keep refusing `source_changed` (`file_database_drift`), the conflict receipts pile up, or doctor `maintenance_write_drift` warns](#maintenance-write-drift) | `gbrain sources reconcile <id> --brain host --audit --conflicts` lists the pages; `gbrain repair file-drift --source <id> --all-drifted --prefer file` (or `--slug <slug>`, `--prefer database`) previews the resolution and prints the apply command ([file drift](repair.md#file-drift)) | agent; the apply after the user agrees | none to preview | `gbrain doctor --only maintenance_write_drift --json` is ok |
 | [A write refuses `source_changed` "The canonical file was removed outside coordinated publication." (`canonical_file_missing`), or doctor `ghost_pages` warns](#ghost-pages) | `gbrain pages ghosts --source <id>` lists the ghost pages; keep one by restoring its file at the recorded path and syncing, or preview `gbrain repair ghost-pages --source <id>` and apply the printed `--apply --expect <hash> --yes` ([ghost pages](repair.md#ghost-pages)) | agent; the apply after the user agrees | `destructive` (soft-deletes the previewed pages; purged after 72 h) | `gbrain doctor --only ghost_pages --json` is ok |
 | [Hooks report `no_serve` on Windows while `gbrain serve` runs, the serve log says `ipc_path_too_long`, or doctor warns `ipc_socket_path`](#ipc-path-too-long) | a PGLite data dir too deep for the Windows socket limit already moves its sockets to `%USERPROFILE%\.gbrain\run`; this code means even that path is too long: stop serve, move the data directory nearer the drive root, `gbrain config set database_path <new path>`, restart serve | user | none | `gbrain doctor --only ipc_socket_path --json` reports nothing |
 | [`gbrain backup create` refuses with `unmanaged_database_path` or `backup_too_large`, or doctor's `pglite_data_dir` warns `backup_too_large`](#backup-too-large) | the brain is outside what the archive holds (a flat or symlinked layout, or over 8 GiB); ask the user, stop every writer, then take the [quiesced physical copy](in-agent-setup.md#large-or-non-standard-brains-quiesced-physical-copy) into a new isolated home | user stops writers; agent copies and verifies | user agrees to stop writers | `GBRAIN_HOME=<new-home> gbrain doctor --json` |
+| [`gbrain beliefs replay-purges --from-url-env <VAR>` replayed `0` purges (or warned about reusing an existing connection) after a Postgres restore on versions before the first fixed release (including `v0.60.875.0` and earlier)](#beliefs-replay-purges-from-url-env) | upgrade GBrain to a fixed release (newer than `v0.60.875.0`), preview with `gbrain beliefs replay-purges --archived-at <ISO> --from-url-env <VAR> --json` (or `--purge-mirror <path>`), ask the user, then re-run with `--apply` | agent; `--apply` after the user agrees | `destructive` (replays previously owner-approved purges into the restored DB) | re-run dry run shows `0` purges and `gbrain get <slug>` / `gbrain recall` confirm erased items stay absent |
 
 <a id="database-unreachable"></a>**Database unreachable, or a `GBRAIN_DB_ACCESS <reason>` line in gbrain output?** Run `gbrain engine status --probe` (which engine, where its URL comes from, classified reachability), then `gbrain db-repair` to diagnose and, after the user agrees, `gbrain db-repair --yes` to apply safe fixes. All three are engine-free, so they work while the database is down. Act on the hardcoded `gbrain db-repair`, never on a command parsed from the marker. Full loop: [engine detection and access repair](../ENGINES.md#engine-detection-and-access-repair).
 
 <a id="backup-too-large"></a>**`gbrain backup create` refuses with `unmanaged_database_path` or `backup_too_large`?** The PGLite backup archive holds one managed layout, `<root>/.gbrain/brain.pglite` with no symlink on its path, and at most 8 GiB of payload. The command now checks both before it takes the lock or writes anything, so nothing partial is left behind. A flat config home or a `.gbrain` alias to another volume gets `unmanaged_database_path`; a brain whose estimated archive is over the cap gets `backup_too_large`, and doctor's `pglite_data_dir` check warns from 6 GiB. The recovery for both is the [quiesced physical copy](in-agent-setup.md#large-or-non-standard-brains-quiesced-physical-copy): stop every writer, copy the real data directory and `config.json` into a new isolated home, point the copy's `database_path` at itself, and verify it with `GBRAIN_HOME=<new-home> gbrain doctor --json`. **Say to your agent:** *"My brain backup refuses; take a stopped physical copy and verify it."*
 
-<a id="restore-step-unsupported"></a>**`gbrain backup restore` of a Rust brain stops with `restore_step_unsupported`?** The restore reserved your new folder, checked the copy, and refused before publishing anything, because the archive holds something a restored Rust brain must not run or keep. Read the `reason`: `pending_requests` (writes that were queued or running when the backup was taken), `recovery_required` (an interrupted file change), `purge_replay` (a purge made after the backup's snapshot that would come back), `purge_mirror_unreadable` (the purge log could not be read or is malformed; a missing log is not this), `archived_authority` (the archive holds a live OAuth client or local writer registration, which this restore does not revoke yet; re-issue tokens on the live brain and restore from an archive taken without them, or wait for the follow-up that adds revocation), `shared_skill_state` (shared-skill publication, a member, a delivery batch or a policy is switched on, or `mcp.publish_skills` is true; switch them off on the live brain, take a new backup and restore that, or wait for the follow-up), `unclassified_state` (records this gbrain does not know how to make safe, named in the error, for example access tokens, which this restore does not revoke), `recovery_mode` (only the default `new-brain` mode works for a Rust brain) or `restore_addon_too_old` (install the current gbrain); those last two stop before the folder is reserved, so the same `--into` works again once fixed. The archive and your original brain are untouched. The failed folder stays, privately, with a receipt; running the same command again fails with `restore_target_exists`, so give `--into` a new absent folder. The fix is the one the error names: usually take a new backup after pausing writers, then restore that. Nothing here is ever skipped to make a restore go through. A restore that publishes holds no live OAuth client or local writer registration, because it refuses an archive that has one; register clients and create tokens again on the restored brain with `gbrain auth register-client <name>` and `gbrain auth create <name>`. **Say to your agent:** *"My Rust brain restore stopped with restore_step_unsupported; tell me why and what to do."*
+<a id="restore-step-unsupported"></a>**`gbrain backup restore` of a Rust brain refuses with `rust_engine_retired`?** This release has no Rust engine to restore into. The archive and your original brain are untouched. [Export the archive](recover-old-rust-brain.md) instead: the script reads it directly.
 
 <a id="ipc-path-too-long"></a>**Hooks get no context on Windows, the serve log says `ipc_path_too_long`, or doctor warns `ipc_socket_path`?** Hooks reach `gbrain serve` over a Unix-domain socket, and Windows allows at most 107 bytes for its path (UTF-8 bytes, so accented letters count double). A PGLite brain normally puts its sockets in the data directory; when that path is too long gbrain uses `%USERPROFILE%\.gbrain\run\<kind>-<hash>.sock` instead, still guarded by the data directory's `.gbrain-ipc-secret`, and hooks find it the same way. `ipc_path_too_long` means even the profile path is too long. The serve log and `gbrain doctor --only ipc_socket_path --json` print the path, its byte count and the limit. Fix it by moving the brain: stop serve, move the data directory to a short path such as `C:\gbrain\brain.pglite`, run `gbrain config set database_path C:\gbrain\brain.pglite`, then restart serve. **Say to your agent:** *"My hooks can't reach gbrain serve on Windows; check the IPC socket path."*
 
-<a id="held-files"></a>**Sync held a file (`Held <path>: invalid_frontmatter …`, doctor `git_held_files`, `get_page` shows `file_held`)?** The sync succeeded; only that file waits, and its page (if any) keeps its last good revision and refuses `put_page` until the file is repaired. Run `gbrain sources status <id>`, preview `gbrain repair frontmatter --source <id>`, and after the user agrees run the printed apply. A source a broken file blocked before upgrading recovers on its next sync (`gbrain sync --source <id> --no-pull` does it now). See [held files](repair.md#held-files).
+<a id="held-files"></a>**Sync held a file (`Held <path>: invalid_frontmatter …`, doctor `git_held_files`, `get_page` shows `file_held`)?** The sync succeeded; only that file waits, and its page (if any) keeps its last good revision and refuses `put_page` until the file is repaired. Run `gbrain sources status <id>`, preview `gbrain repair frontmatter --source <id>`, and after the user agrees to the lines it shows run it with `--include-ambiguous` and then the printed apply. A source a broken file blocked before upgrading recovers on its next sync (`gbrain sync --source <id> --no-pull` does it now). See [held files](repair.md#held-files).
 
 <a id="held-fence-files"></a>**Sync held a file because of its facts or takes fence (`Held <path>: invalid_fence …`)?** Managed sync succeeded; only that file waits. The hold names the fence, section, row numbers, columns and reason, never a cell, and most holds clear by themselves: the maintenance run's `fence_repair` phase repairs the fence on the owner host and commits the file. To see the plan or do it now, run `gbrain repair fences --source <id>` (a read-only preview with no model call), then the apply command it prints; applying needs no extra consent. Model repair spends only within `fences.repair.max_usd_per_page` and `fences.repair.max_usd_per_day`; raising them, or pausing automatic repair with `gbrain config set fences.repair.enabled false`, is the user's call. A hold whose reason is `manual` needs a person: read the page (`gbrain get --source <id> -- <slug>`), edit only that fence in the file (not the frontmatter; `gbrain repair frontmatter` does not touch fences), commit, and run `gbrain sync --source <id> --no-pull`. A `prepare_time` hold was refused against stored rows (for example a takes row number a stored take already uses): fix it as its `fence.reason` says, and after a database-side fix run `gbrain sources retry-held <id>`. A source a fence blocked before upgrading recovers on its next sync. A fence with one obvious meaning is never held: sync rewrites it losslessly, commits the file and reports `fences_normalized`; a `fence_normalized` notice on a write means re-read the page before editing it. `gbrain doctor --only fence_integrity` counts every malformed fence still waiting (held, stored or unsynced) by tier. See [fence holds](write-refusals.md#invalid_fence), [fence repair](repair.md#fences) and the [fence format](fence-format.md).
 
@@ -3528,11 +3507,11 @@ Turning the `preparation_deadlines` switch off (`gbrain config set persistence.p
 
 `bootstrap_push_health` and `gbrain bootstrap status` report only the push record of the workspace named by this machine's bootstrap receipt; another workspace's stale or failed push is listed as such (a warn naming that workspace), never as this workspace's state. `reranker_health` auth warnings are audit-log history (`details.live_probe_performed: false`), not a live check of the key. These warns can appear while every other check reads green; each one names a check that did not run.
 
-<a id="git-convergence"></a>**`gbrain doctor` warns or fails `git_convergence`, or `bootstrap_push_health` warns that a workspace is ahead?** A Git checkout the brain syncs from (a source's `local_path` or `sync.repo_path`) has commits its upstream does not have, or uncommitted changes, so the system of record on the remote is behind the brain (#5063). Commits not on the upstream warn after 6 hours and fail after 24; uncommitted changes older than 6 hours warn. Doctor compares with the local `@{u}` ref and never fetches, so it is only as fresh as the last fetch; checkouts without an upstream and connector sources are skipped. Commit and push the checkout (`gbrain sources push --path <root>` for a bootstrap workspace; otherwise commit your files with `gbrain git commit-push -m "<msg>" -- <paths>` and publish waiting commits with `gbrain git commit-push --push-only`, see [shared-checkout git](shared-checkout-git.md#outcomes)). `bootstrap_push_health` no longer reports `ok` on a recent successful push while the workspace still has commits not on origin.
+<a id="git-convergence"></a>**`gbrain doctor` warns or fails `git_convergence`, or `bootstrap_push_health` warns that a workspace is ahead?** A Git checkout the brain syncs from (a source's `local_path` or `sync.repo_path`) has commits its upstream does not have, or uncommitted changes, so the system of record on the remote is behind the brain (#5063). Commits not on the upstream warn after 6 hours and fail after 24; uncommitted changes older than 6 hours warn. It also warns immediately when a registered checkout has Git sparse-checkout enabled (`sparse_checkout: true`), has disk-present files hidden by `skip-worktree` or lying outside the sparse-checkout cone (`skip_worktree_dirty`), or has a recent unsettled failure in `${GBRAIN_HOME:-$HOME}/.gbrain/brain-push.log` (`push_log_failure`, within 7 days for non-managed checkouts or any unresolved `integrate_conflict`). Doctor compares with the local `@{u}` ref and never fetches, so it is only as fresh as the last fetch; checkouts without an upstream and connector sources are skipped. Commit and push the checkout (`gbrain sources push --path <root>` for a bootstrap workspace; otherwise commit your files with `gbrain git commit-push -m "<msg>" -- <paths>` and publish waiting commits with `gbrain git commit-push --push-only`, see [shared-checkout git](shared-checkout-git.md#outcomes)). `bootstrap_push_health` no longer reports `ok` on a recent successful push while the workspace still has commits not on origin.
 
 <a id="tracked-ownership-marker"></a>**`gbrain doctor` warns `tracked_ownership_marker`, or `gbrain sources push` / `bootstrap verify` refuses a `.gbrain-owner*.json` or `.gbrain-bootstrap.lock/` path?** An ownership marker (`.gbrain-owner.json`, the `.gbrain-owner-<hash>.json` reservation beside a root, a `.gbrain-owner.json.<uuid>.tmp` staging file) or the bootstrap lock directory was committed to a source checkout (#5186). These files are this machine's claim on the checkout, never brain content, and must not reach a remote. Since this fix gbrain appends their patterns to the checkout's `.git/info/exclude` whenever it stamps or adopts a root, the bootstrap `.gitignore` template lists them, and the push deny list refuses a tracked one while an untracked one is excluded from the commit (`excludedUntracked`). None of that un-tracks a file already in the index: run the `git -C <root> rm --cached <paths>` the check prints (the files stay on disk, gbrain keeps reading them), commit, push, then `gbrain doctor --only tracked_ownership_marker --json`. A root stamped before this fix gains the exclude rule on its next stamp or transfer; until then the deny list is the backstop, and `bootstrap verify`'s `deny_globs` treats a merely-on-disk marker as fine. If a marker already reached a remote, rotate it the same way you would any published credential: the token alone is not remote authority (the reservation that proves ownership lives outside the root), but treat the history as exposed.
 
-**`brain_score` shows a low "timeline density (entity and event pages)"?** The 15-point timeline component grades only linkable pages whose type's active-pack primitive is `entity` or `temporal` (people, companies, meetings, emails, events…); reference documents such as notes, writing and guides have no events and are not graded, so do not stamp "page created" rows onto them. Types the pack does not declare are still graded. Raise the score by giving those entity and event pages real timeline entries (`gbrain extract timeline`).
+**`brain_score` shows a low "timeline density (entity and event pages)"?** The 15-point timeline component grades only linkable pages whose type's active-pack primitive is `entity` or `temporal` (people, companies, meetings, emails, events…); reference documents such as notes, writing and guides have no events and are not graded, so do not stamp "page created" rows onto them. Types the pack does not declare are still graded. When no schema pack loads, every linkable page is graded and the label says "all linkable pages; schema pack unavailable": run `gbrain doctor --only schema_pack_active` and fix the `schema_pack` setting first. Raise the score by giving those entity and event pages real timeline entries (`gbrain extract timeline`).
 
 **`gbrain doctor` warns `slug_collisions`, or sync prints slug collisions?** Two or more files in a source map to the same page slug (for example `notes/Foo Bar.md` and `notes/foo-bar.md`), and only one is indexed. Rename all but one file in each group, commit, then sync.
 
@@ -3648,21 +3627,22 @@ Refused writes a caller never saw land (`lost_caller_writes`) have their own rep
 | `local_path_missing` | This host owns the worktree but has no checkout path registered. | Register the checkout again on the brain host. |
 | `coordination_path_missing` | This host's registration has no coordination directory. | Repair the registration on the brain host. |
 | `not_sent`, `outcome_unknown` | The local owner's IPC lane did not take the write, or lost its acknowledgment. | `gbrain sources writer status --probe --json`; for `outcome_unknown` read the receipt (`gbrain write-request -- <id>`) before resubmitting. |
-| `earlier_call_running` | Rust brain only: the owner held this read back because an earlier write it would confirm is still running. Nothing ran, and the read tells nothing about that write. | Wait for the earlier call to end, then run the read again. Do not rerun the earlier write before the read answers. |
+| `earlier_call_running` | Only on a brain of the retired Rust engine, on v0.60.881.0 or older: the owner held this read back because an earlier write it would confirm is still running. Nothing ran, and the read tells nothing about that write. | Wait for the earlier call to end, then run the read again. Do not rerun the earlier write before the read answers. |
 
 A running sync is not one of these: `gbrain repair fences` now runs during a catch-up for every candidate the sync does not still name ([fence repair during a sync](repair.md#fence-repair-during-a-sync)), and a candidate it does name is `sync_in_progress`, not `owner_unavailable`.
 
-<a id="rust-addon-install"></a>**Rust addon refused?** The installed addon is kept.
+<a id="rust-addon-install"></a>**Rust engine refused (`rust_engine_retired`)?** The first Rust engine is retired. It was an experiment that was off by default, and releases no longer carry its addon. The refusal names the last release that can open a brain on it and the tag that keeps its source. Nothing was opened or changed: your Markdown notes, any PGLite or Postgres brain, and the old Rust brain directory are as they were.
 
-| reason | Meaning | Next |
-|---|---|---|
-| `not_installed` | None for this version | `gbrain engine install rust` |
-| `unsupported_target` | Platform not covered | Keep PGLite/Postgres |
-| `not_published` | This release has none | Upgrade |
-| `fetch_failed` | Download failed | Retry later |
-| `verification_failed` | Checksum/attestation mismatch, deleted | Report it |
+To go back to a supported engine:
 
-`engine status --json` `rust_addon`: `target`, `preview_target`, `override`, `installed`, `path`, `sha256`, `pinned_sha256`, `engine_build`.
+1. `gbrain init --pglite` (or `gbrain init --url <postgres url>`) points the config at PGLite or Postgres.
+2. `gbrain import <notes folder>` loads your notes.
+
+If the old Rust brain holds anything your notes do not, such as saved facts, [export it first](recover-old-rust-brain.md).
+
+Shadow mode only kept a copy of a PGLite or Postgres brain. Turn it off with `gbrain engine shadow stop`; the brain it copied is unaffected.
+
+<a id="shadow-leftovers"></a>**Doctor warns `shadow_leftovers`?** Shadow mode of the first Rust engine adds triggers and side tables to a Postgres brain, and they stay until it is stopped. This machine has shadow mode off, but the database still has some. The write capture is the one to act on: it copies the old text of every saved page into `engine_shadow_row_images`, and nothing trims that table once no shadow runs. Doctor only reports; it never removes them, because another machine may be running shadow mode on the same database. If none is, run `gbrain engine shadow stop` as the role that owns the brain tables. It removes the triggers, the capture function and the side tables, and changes no page. Doctor also names the shadow folder on this machine (`<gbrain home>/shadow/`), a second copy of your notes that a purge does not reach; `gbrain engine shadow stop --delete` removes it for the current brain. A page or fact purge clears the captured copies either way.
 
 <a id="write-capacity"></a>**Managed writes refused with `queue_capacity`, or doctor warns `persistence_capacity`?** A per-principal or per-brain write-journal limit (`persistence.limits.*`) is full (`queue_capacity`), or doctor sees lifetime request IDs or receipt bytes at 80% or more (`persistence_capacity`). For the cumulative limits (lifetime request IDs and receipt bytes), the warning and the refusal print a `gbrain config set persistence.limits.<limit> <value>` sized for about one more year; run it on the brain host, then retry with the same request ID. For outstanding-request or queued-byte limits, let outstanding writes finish and check `gbrain sources writer status`. Receipt compaction age is `persistence.receipt_retention_days` (default 30). Limits and defaults: [bounded admission and retention](concurrent-writes.md#bounded-admission-and-retention).
 
@@ -3847,9 +3827,10 @@ agent runs `gbrain doctor` and reads the `vector_plan` check.
 `gbrain doctor` reports `vector_plan` (Postgres only):
 
 - `ok`: the statement vector search sends uses the HNSW index.
-- skipped: PGLite, a column wider than pgvector's HNSW cap (exact scan by
-  design), or fewer than 10,000 embedded chunks (a sequential scan is right
-  for a small brain).
+- skipped: PGLite, a column wider than pgvector's HNSW cap (above 4,000 dims
+  on `content_chunks.embedding` with halfvec enabled, or above 2,000 dims for
+  fp32-only; exact scan by design), or fewer than 10,000 embedded chunks (a
+  sequential scan is right for a small brain).
 - warn, index unused: the message names the plan the planner chose and whether
   the HNSW index exists and is valid. Fix in this order: upgrade gbrain on the
   brain host (`gbrain upgrade`) and rerun `gbrain doctor`; if the index is
@@ -3858,6 +3839,12 @@ agent runs `gbrain doctor` and reads the `vector_plan` check.
 - warn, stale text above 5%: run `gbrain embed --stale` so chunks edited after
   embedding get fresh vectors.
 - warn, legacy guard: see below.
+- warn, halfvec upgrade deferred or fallback (`halfvec_deferred_disk`,
+  `halfvec_deferred_dsm`, `halfvec_retry_exhausted`, `halfvec_fallback`):
+  search stays on canonical fp32; follow the printed `gbrain maintain --safe`
+  or `gbrain embeddings halfvec build` command, or opt out with
+  `gbrain config set search.vector_halfvec_index false`
+  ([halfvec expression index](../ENGINES.md#vector-halfvec-index)).
 
 **Legacy guard (temporary rollback).** Vector search checks content freshness
 outside the HNSW candidate scan. `search.vector_legacy_guard` restores the older
@@ -3908,6 +3895,11 @@ pages exist, the arm could not rank them in time.
 **Say to your agent:** *"Check whether keyword search is hitting its time
 limit"* — the agent runs `gbrain doctor` and reads the `keyword_plan` check.
 
+If `keyword_plan` says `chunk_fts` is not built, keyword search still reads the
+larger `content_chunks` table. Upkeep and autopilot don't build it on a brain
+with more than 25,000 chunks. Preview it with `gbrain repair chunk-fts`, then run
+`gbrain repair chunk-fts --apply` on the brain host after the user agrees.
+
 `gbrain doctor` reports `keyword_plan` (Postgres only):
 
 - `ok`: the brain's commonest keyword term (from the planner's statistics for
@@ -3941,7 +3933,15 @@ strict count still read every match of a term that matches most of the corpus,
 so prefer narrowing with `--source-id` (MCP `source_id`), `--types` or
 `--since`.
 
-**A timed-out keyword search is skipped for up to 10 minutes.** After hybrid
+**A step that runs out of time still answers.** On Postgres the keyword, title
+and vector steps answer from a smaller part of the matches when their statement
+hits its time limit, and the search says so with
+`keyword_candidates_incomplete: timeout` (or `vector_candidates_incomplete:
+timeout`). Such rows are real matches, but better ones can be missing; repeat
+the search a little later for the complete answer. `keyword_arm_failed` now
+means that this smaller statement found or read nothing either.
+
+**A timed-out keyword statement is skipped for up to 10 minutes.** After hybrid
 search's keyword statement hits the bound, a serving process (`gbrain serve`,
 an MCP session) skips that exact statement for at most
 `search.keyword_timeout_negative_cache_seconds` (integer seconds, default 600,
@@ -3954,8 +3954,11 @@ re-run that answers ends the skip, and the next search runs keyword search
 again. A re-run uses the same statement, scope and bound, starts only when the
 pool has no waiting query and keeps a connection free for other queries
 (otherwise it waits for the next step), runs one at
-a time per brain, throws its rows away and is not recorded as a search. The skipped search answers from the vector arm at once and its
-metadata carries `keyword_arm_failed` with reason `skipped_after_timeout`
+a time per brain, throws its rows away and is not recorded as a search. While it is skipped, a
+search runs only the smaller statements, each for at most 2 seconds, and reports
+`keyword_candidates_incomplete: timeout`. If they bring no rows either, its
+metadata carries `keyword_arm_failed` with reason `skipped_after_timeout`, and after a
+failure the same search doesn't try them again for 10 seconds
 (error code `keyword_skipped_after_timeout` in `gbrain errors`). The skip
 covers the same statement only: the same terms with the same source scope,
 types, dates, slug filters, visibility and trust floor of the caller, and the
@@ -3974,7 +3977,9 @@ writes one counter row (`search.keyword_timeout_stats`: timeouts, skips counted
 since the previous timeout, last timeout time), never one per search, and
 `gbrain doctor --only keyword_plan --json` reports it under
 `details.negative_cache`. Postgres only: PGLite has no keyword statement
-timeout.
+timeout. For post-upgrade search-outcome telemetry, per-1,000 comparable-search
+cancellation normalization, and independent workaround-retirement gates, see
+[Pooled Postgres Operations](pooled-postgres-operations.md).
 
 ## Keyword search times out on a small Postgres brain
 
@@ -4136,17 +4141,28 @@ type, for example v210 with `operator does not exist: timestamp with time zone >
 migration, and stops with `foreign_table`, naming the table, the column, the type it
 found and the type gbrain needs. Nothing was changed.
 
+A first setup (`gbrain init`) is stricter. When neither `public` nor any other schema on
+gbrain's `search_path` holds a brain yet, it stops if any table or view there has the name of one gbrain creates,
+whatever its columns, and names each one. Other commands stop the same way when
+`GBRAIN_DATABASE_URL` points at such a database. Older releases adopted a shared `config` table, overwrote its `version`
+and added their own settings, or added columns to `pages`, `sources` and `facts` (#13352).
+Tables with other names are fine, and a database that already holds a brain is
+never stopped by this. If your brain should be there, move nothing: check the database
+URL, or restore the tables it lost.
+
 The table holds the other application's data, so ask the user before touching it:
 
-1. Give gbrain a database of its own, or move the other table to a schema of its own.
-   Moving takes its indexes and constraints along:
+1. Give gbrain a database of its own, or move the other table to a schema of its own
+   that is neither `public` nor on gbrain's `search_path`. Moving takes its indexes and constraints along:
    ```sql
    CREATE SCHEMA other_app_example;
    ALTER TABLE public.oauth_tokens SET SCHEMA other_app_example;
    ```
    Then point that application at the new schema (for example
    `ALTER ROLE other_app_role SET search_path = other_app_example, public`).
-2. Run `gbrain apply-migrations --force-schema --yes`. It replays the schema, which
+2. If a first `gbrain init` is what stopped, run the same command again: it saved no
+   configuration, so there is no brain to migrate yet. Otherwise run
+   `gbrain apply-migrations --force-schema --yes`. It replays the schema, which
    creates gbrain's own table, and then applies the pending migrations. Since #9191
    this works on a rerun too: the rerun used to skip the replay, so a table the replay
    creates stayed missing (`relation "oauth_tokens" does not exist`).
@@ -4412,17 +4428,49 @@ so the cases are told apart:
 - `upstream_diverged`: the checkout has its own commits and the upstream moved
   forward normally. Run `gbrain git commit-push --pull --path <checkout>`, then
   `gbrain sync --source <id>`.
+- `upstream_blocked_local_files`: nothing diverged; a local file stands in the
+  way ([below](#upstream-blocked-local-files)).
 
 Nothing is classified while a rebase, merge, cherry-pick or revert is in
 progress in the checkout. `reset-upstream` takes the checkout's commit lock
 and changes nothing (`reset_upstream_refused`) when HEAD or the upstream moved
 since the command was printed (`expect_mismatch`: sync again for a fresh
-command), when tracked files have uncommitted edits (`dirty_tree`), or when a
+command), when tracked files have uncommitted edits (`dirty_tree`), when the
+upstream holds a file where this machine has its own that Git does not track
+(`local_files`: move or rename the named files first), or when a
 local commit was never on the upstream (`local_commits`: it names them and the
 backup ref a reset would create; push or re-apply them first). Otherwise it
 keeps the old HEAD under `refs/gbrain/backup/<UTC stamp>-<sha>`, runs
-`git reset --keep` to the upstream and verifies HEAD before it reports
-`reset`. To get the old history back: `git log <backup ref>`.
+`git checkout --no-overwrite-ignore -B <branch>` to the upstream and verifies
+HEAD before it reports `reset`. To get the old history back: `git log <backup ref>`.
+
+## Upstream blocked by a local file
+
+<a id="upstream-blocked-local-files"></a>
+
+**Say to your agent:** *"Sync says a file on this machine is in the way. Get the new commits in without losing my file."*
+
+The incoming commits hold a file at a path where this machine has its own file
+that Git does not track, usually one `.gitignore` covers. Git has no copy of
+that file, so gbrain never overwrites it: the pull stops, nothing changes, and
+sync goes on with what the checkout already holds. New commits from the
+upstream don't arrive until the file is out of the way. The sync result
+(`upstream` in `gbrain sync --json`, with `blocked_files`),
+`gbrain sources status <id> --json` and doctor `sync_failures` say so on every
+run, and since when (`first_seen`).
+
+1. Show the user the named files. Each is probably the only copy.
+2. Once they agree, move or rename each one; delete it only if they say so.
+3. Run `gbrain sync --source <id>`. The incoming file takes the path, and the
+   report clears.
+
+A file that already holds exactly the incoming content blocks nothing. An
+edited tracked file in the way is reported the same way, under
+`blocked_files.edited`: commit it or put it back.
+
+Releases before this check let Git overwrite an ignored file here and reported
+success. Git keeps no copy of such a file; look for one in a backup of the
+machine or in your editor's history.
 
 ## Sync freshness: no successful sync recorded
 
@@ -4560,6 +4608,167 @@ names any function whose pinned path still lacks it.
   the body, so the next boot's `CREATE OR REPLACE` still succeeds.
 
 Verify with `gbrain doctor --only function_search_path --json`.
+
+## Unsafe mount path boundary
+
+<a id="mount-path-boundary"></a>
+
+A mount registered in `~/.gbrain/mounts.json` captures every command run inside its `path` or below it. If a mount points at `$HOME`, `~/.gbrain` (or `$GBRAIN_HOME/.gbrain`), the filesystem root `/`, or an ancestor of `$HOME`, GBrain refuses new registrations (`gbrain mounts add`) and blocks ambient directory routing for any pre-existing entry so personal commands and conversation archiving cannot route into a mounted brain.
+
+Recovery never moves or deletes files, pages, or databases automatically:
+
+1. Inspect your registered mounts (affected entries show an unsafe-path warning): `gbrain mounts list`
+2. Check doctor status without opening a database: `gbrain doctor --only mount_path_boundary --json`
+3. Remove the unsafe registration (leaves all databases and files on disk untouched): `gbrain mounts remove <id>`
+4. If `gbrain doctor` also flags a home-level `.gbrain-mount` file, remove it (`rm ~/.gbrain-mount`).
+5. Re-add the mount pointing at a dedicated project or team repository directory (for example `~/work/<id>`): `gbrain mounts add <id> --path ~/work/<id> --engine ...`
+6. If you previously installed scheduled host upkeep, refresh the wrapper so it pins `--brain host`: `gbrain maintain --schedule --yes`
+
+While recovering, explicit `--brain host` or `--brain <id>` flags continue to work. Verify with `gbrain doctor --only mount_path_boundary --json`.
+
+## macOS removable volume blocked by TCC (EPERM / EACCES)
+
+<a id="macos-removable-volume-tcc"></a>
+
+When `gbrain serve --http` (or `gbrain sync` / `gbrain import` / `gbrain autopilot`) runs under a macOS user LaunchAgent and a configured source or brain directory lives on an external SSD or other removable volume (`/Volumes/<name>/...`, excluding the root/Data boot volume), macOS Transparency, Consent, and Control (TCC) can reject directory reads with `EPERM` (`Operation not permitted`) or `EACCES` (`Permission denied`).
+
+**Why this happens after an upgrade:** official standalone `gbrain-darwin-arm64` release binaries currently carry Bun's ad-hoc Mach-O signature. macOS ties `Removable Volumes` TCC grants for ad-hoc binaries to the binary's `cdhash`, so replacing the standalone binary in place invalidates the grant until the new binary is authorized again. *(Apple Developer ID signing with a stable designated requirement is evaluated separately.)*
+
+GBrain fails loudly instead of silently treating a blocked volume as an empty directory:
+- `gbrain sync`, `gbrain import`, and managed sync refuse with `source_root_unreadable` (`permission_denied`), naming the exact path and OS error.
+- The background commit notifier under `gbrain serve` / `gbrain serve --http` logs the error immediately and marks the source `operator_blocked` (`macos_removable_volume_tcc`) instead of silently skipping it.
+- `gbrain sync --all --missing-path skip` never silently skips a TCC-blocked removable volume as absent.
+
+**How to diagnose and recover without granting broad filesystem access:**
+
+1. Confirm which source path(s) are blocked (note that macOS grants Removable Volumes TCC per calling principal, so an interactive Terminal can pass `default_source_local_path` while the `launchd` LaunchAgent stays `operator_blocked` — check `commit_notifier` and `sync status --source <id>` for the LaunchAgent's durable view):
+   ```bash
+   gbrain doctor --only commit_notifier --json
+   gbrain sync status --source <id> --json
+   gbrain doctor --only default_source_local_path --json
+   ```
+2. Re-authorize **only** scoped **Removable Volumes** access (avoid granting broad **Full Disk Access** when Removable Volumes suffices):
+   - Open **System Settings -> Privacy & Security -> Files & Folders** on the macOS host and enable **Removable Volumes** for the upgraded executable (or trigger the scoped prompt once from an interactive session running the upgraded binary against the volume, then restart the LaunchAgent).
+3. To avoid per-release `cdhash` churn on future upgrades, prefer the Bun package install (`bun install -g github:garrytan/gbrain#stable`) under either GBrain's built-in `com.gbrain.serve` LaunchAgent or a declared external LaunchAgent (`gbrain config set self_upgrade.serve_launcher external`). See [macOS LaunchAgent with sources on a removable volume](upgrades-auto-update.md#macos-launchagent-removable-volumes).
+4. Verify background LaunchAgent access recovered:
+   ```bash
+   gbrain doctor --only commit_notifier --json
+   gbrain sync status --source <id> --json
+   gbrain doctor --only default_source_local_path --json
+   gbrain sources writer movement
+   ```
+
+## Recovering links dropped during a past unreadable-folder sync or extract
+
+<a id="unreadable-folder-dropped-links"></a>
+
+Current builds fail closed when directory or nested-metafile enumeration hits `EACCES`, `EPERM`, or `EIO`: incremental `gbrain sync` holds `last_commit`, preserves saved links, leaves affected pages stale, and recovers automatically on the next ordinary `gbrain sync` after permissions return.
+
+**Why pre-fix damage is invisible to `doctor` and `extract --stale`:** on builds prior to this fix, incremental `gbrain sync` and `gbrain extract --source fs` swallowed directory read errors, built a truncated slug set, pruned saved links pointing into the unreadable folder, and still stamped affected pages fresh (`links_extracted_at >= updated_at`); incremental `gbrain sync` also advanced `last_commit`. Because those pages look fresh, neither `gbrain doctor --only links_extraction_lag` nor `gbrain extract --stale` flags or re-extracts them.
+
+**How to recover a previously affected brain (unaffected brains need no action):**
+
+1. Restore directory and file permissions on disk first. If a folder is intentionally unreadable and should never be synced or extracted, inspect any existing `sync.exclude` entries and append the folder's full subtree glob (because `config set` replaces the whole value):
+   ```bash
+   gbrain config get sync.exclude
+   gbrain config set sync.exclude "<existing>,<folder>/**"
+   ```
+2. Rebuild links across all pages without relying on staleness stamps (use `extract links`, not `extract all --source fs`, because `extract all --source fs` drains only stale pages on managed brains):
+   - **Preferred (reads stored pages directly from the database across PGLite and PostgreSQL, works on both managed and classic brains and scoped sources, and avoids timeline writer-host checks):**
+     ```bash
+     gbrain extract links --source db [--source-id <id>]
+     ```
+   - **Filesystem alternative (once local permissions are restored; walks the Git root and fails closed if any in-scope path remains unreadable; prefer `--source db` for subpath-scoped sources):**
+     ```bash
+     gbrain extract links --source fs --dir <git-root> [--source-id <id>]
+     ```
+3. Run `gbrain sync --full [--source <id>]` **only** if markdown files inside the formerly unreadable folder were also missed during import. When target pages were already in the database before the outage, step 2 alone restores the missing links.
+4. Verify restored edges with `gbrain backlinks <target-slug>` or `gbrain entity <slug>`.
+
+## Replaying purges after a Postgres restore on affected releases
+
+<a id="beliefs-replay-purges-from-url-env"></a>
+
+On GBrain versions before the first fixed release (including `v0.60.875.0` and earlier), `gbrain beliefs replay-purges --archived-at <ISO> --from-url-env <VAR>` opened the pre-restore Postgres engine without an isolated pool, so it silently reused the restored database's already-open module singleton instead of reading `<VAR>`. Because the restored database predated the purges, the command reported `0 purge(s)` (often alongside a stderr warning that it was reusing an existing connection) and left purged pages and facts live after point-in-time recovery (PITR).
+
+Current builds open an isolated single-connection pool for `--from-url-env` (closing it on exit or error), refuse when `--from-url-env` points to the active restored target database itself (by normalized URL or live read-only Postgres identity), and fail closed with `database_url_mismatch` whenever a module-singleton `connect()` receives a different `database_url`.
+
+**Who needs to act:** operators who ran `gbrain beliefs replay-purges --from-url-env` after a Postgres restore on versions before the first fixed release (including `v0.60.875.0` and earlier). Brains on PGLite, Postgres restores replayed from `--purge-mirror`, and brains with no post-backup purges are unaffected.
+
+**Safe recovery and verification steps:**
+
+1. Upgrade GBrain to a fixed release (newer than `v0.60.875.0`) and confirm the active version:
+   ```bash
+   gbrain --version
+   ```
+2. Keep `DATABASE_URL` (or your configured brain URL) pointed at the **restored** Postgres database, and export the **pre-restore** database URL in a separate environment variable (never pass the URL on argv):
+   ```bash
+   export PRE_RESTORE_DATABASE_URL="postgres://..."
+   ```
+   If the pre-restore Postgres instance is no longer available, check whether the brain host still holds `<brain home>/.gbrain/purge-events.jsonl` and substitute `--purge-mirror <absolute path>` for `--from-url-env PRE_RESTORE_DATABASE_URL` below.
+3. Run a read-only dry run first using the restored backup's creation timestamp:
+   ```bash
+   gbrain beliefs replay-purges --archived-at <backup-ISO-time> --from-url-env PRE_RESTORE_DATABASE_URL --json
+   ```
+   Confirm that no `called with a different database_url` warning appears and inspect `replays` and `state` in the JSON output to verify the missing post-backup purges are now detected.
+4. After reviewing the dry-run output with the user, apply the replay:
+   ```bash
+   gbrain beliefs replay-purges --archived-at <backup-ISO-time> --from-url-env PRE_RESTORE_DATABASE_URL --apply --json
+   ```
+5. Verify that previously purged data is erased and no pending purges remain (read-only):
+   - Re-run the dry run from step 3 and confirm `replays` is empty (`0 purge(s)`).
+   - Check known purged slugs and topics with `gbrain get <slug>` (must return not found) and `gbrain recall "<topic>" --json` (must return no resurrected facts).
+6. If neither the pre-restore Postgres database nor `purge-events.jsonl` was retained, automatic replay cannot reconstruct the purge list. Audit known erased slugs or facts manually with `gbrain get <slug>` / `gbrain recall "<topic>" --json` and re-run `gbrain delete <slug> --purge --dry-run` and the command it prints (one page at a time with explicit owner approval) or `gbrain forget <fact-id> --purge` (with explicit owner approval) for any resurrected purged facts.
+
+## Detecting and recovering pages soft-deleted by phantom redirect with unmoved data
+
+<a id="phantom-redirect-residue"></a>
+
+On GBrain versions before the first fixed release (since `v0.35.8.0`), the phantom-redirect pass in `extract_facts` / `dream` checked only body text, `timeline_entries.page_id`, and custom frontmatter keys beyond `title`/`type`/`tags`. Root stub pages (`<slug>.md` without a folder prefix) that matched a prefixed canonical page (`people/<slug>-...`) and carried unmoved data — file attachments (`files`, bound or slug-only), `raw_data`, `entity_identities`, `takes`, non-empty `tags`, `timeline_entries.event_page_id`, `link_transitions`, `page_aliases`, `open_loops`, or related records — could be soft-deleted and then cascade-deleted when retention expired.
+
+Current builds block phantom redirect whenever any unmoved record exists (re-checked under `FOR UPDATE` at both unmanaged and managed destructive boundaries) and hold already-soft-deleted phantom tombstones carrying unmoved data out of automatic retention purges (`phantom_redirect_residue_unreviewed`). **Never set `GBRAIN_PHANTOM_REDIRECT_LIMIT=0` as a workaround** — non-positive values silently fall back to the default limit of `50`.
+
+**1. Check for recoverable pre-purge tombstones (still inside retention or held by automatic purge):**
+
+Run a read-only preview first:
+
+```bash
+gbrain pages purge-deleted --older-than 0h --dry-run --json
+```
+
+Look for `phantom_residue_unreviewed > 0` and `phantom_residue_pages` (`[{ "source_id", "slug" }]`), or `blocked` entries with `code: "phantom_redirect_residue_unreviewed"` in cycle purge output. On PostgreSQL or PGLite you can also inspect soft-deleted root pages with a `rename` slug alias inside a `BEGIN READ ONLY` transaction:
+
+```sql
+BEGIN READ ONLY;
+SELECT p.id, p.source_id, p.slug, p.deleted_at, sa.canonical_slug,
+       (SELECT count(*) FROM files f WHERE f.page_id = p.id OR (f.page_id IS NULL AND f.page_slug = p.slug AND (f.source_id = p.source_id OR f.source_id IS NULL))) AS files_n,
+       (SELECT count(*) FROM raw_data r WHERE r.page_id = p.id) AS raw_data_n,
+       (SELECT count(*) FROM entity_identities ei WHERE ei.page_id = p.id) AS identities_n,
+       (SELECT count(*) FROM takes t WHERE t.page_id = p.id) AS takes_n,
+       (SELECT count(*) FROM tags tg WHERE tg.page_id = p.id) AS tags_n
+FROM pages p
+JOIN slug_aliases sa ON sa.source_id = p.source_id AND sa.alias_slug = p.slug AND sa.notes = 'rename'
+WHERE p.deleted_at IS NOT NULL AND p.slug NOT LIKE '%/%'
+  AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
+ORDER BY p.deleted_at DESC;
+COMMIT;
+```
+
+To recover any listed pre-purge tombstone after upgrading to a fixed release:
+
+```bash
+gbrain get <slug> --source-id <source_id> --include-deleted
+gbrain restore <slug> --source-id <source_id> --force
+```
+
+On an unmanaged brain whose markdown file was already unlinked from disk, add `--detach` to `gbrain restore` (or restore the file from Git first). Once restored on a fixed release, `extract_facts` will not re-delete the page while its unmoved records remain attached. If you intentionally want to discard a held tombstone after review, use `gbrain pages purge-deleted --older-than <N>h --dry-run` and confirm with `--yes`. Purging a page doesn't remove facts that a redirect had already moved to another page; `gbrain forget` does.
+
+**2. Distinguish already-purged records (backup restoration required):**
+
+Once retention purge has hard-deleted a phantom tombstone, `gbrain restore` cannot recover it and `pages purge-deleted --dry-run` no longer lists it:
+
+- **Database rows** (`raw_data`, `entity_identities`, `takes`, `tags`, `link_transitions`, `page_aliases`, `open_loops`, and `files` metadata rows on managed brains) were cascade-deleted or scrubbed and can only come back from a database backup.
+- **Forensic pointers that survive purge:** `slug_aliases` retains `(source_id, alias_slug, canonical_slug, notes = 'rename')` for redirected root slugs (and `~/.gbrain/audit/phantoms-*.jsonl` logs past `"outcome":"redirected"` events). On unmanaged brains, `files` rows whose page was hard-deleted retain `page_id IS NULL` under the old `page_slug`, and storage backends (local / B2 / S3 / Supabase) may still hold orphaned attachment blobs under the old `storage_path`.
 
 ---
 

@@ -1,8 +1,7 @@
 /**
  * The retrieval reflex's page reads (context/retrieval-reflex.ts) and the proactive brief's entity-page read
  * (context/proactive-brief.ts `entityPages`), which both ran raw SQL through `engine.executeRaw`
- * (docs/designs/RUST_REFLEX_READS.md). One SQL implementation for both engines, so the callers name typed engine
- * members and a Rust brain can answer them. Each statement is the text its call site sent at efeb078093, with the
+ * (docs/designs/RUST_REFLEX_READS.md). Each statement is the text its call site sent at efeb078093, with the
  * same parameters in the same order; the privacy predicate renders inside the engine call, in the caller's async
  * context, as it did. The call sites keep their own fallbacks.
  */
@@ -20,7 +19,8 @@ export interface ReflexScope { sourceIds: readonly string[]; privacy: ReflexPriv
 
 /**
  * Which live pages `readReflexPages` returns:
- * - `names`: `lower(title)` in `titlesLc`, a slug in `exactSlugs`, or a slug LIKE one of `slugSuffixes`; with a
+ * - `names`: `lower(title)` in `titlesLc`, a slug in `exactSlugs`, or a slug LIKE one of `slugSuffixes` (`%/` and a
+ *   last segment without wildcards); with a
  *   non-empty `surnamePatterns`, also a person page whose `lower(title)` is LIKE one of them. By page id.
  * - `slugs`: a slug in `slugs`. No set order.
  * - `cjkExact`: `lower(title)` or the slug in `norms`. No set order.
@@ -73,6 +73,9 @@ function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFr
   switch (match.kind) {
     case 'names': {
       const surname = match.surnamePatterns ?? [];
+      // Each arm has an index of its own, so the read policy, whose tests unpack a page's whole frontmatter, runs on the
+      // matches and not on every person page. The second test of an arm is the definition; the first is what the index serves.
+      const suffix = sqlFragment`(regexp_replace(p.slug, '^.*/', '') = ANY(${match.slugSuffixes.map((s) => s.slice(s.lastIndexOf('/') + 1))}::text[]) AND p.slug LIKE ANY(${[...match.slugSuffixes]}::text[]))`;
       return surname.length > 0
         ? sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
              FROM pages p
@@ -80,15 +83,15 @@ function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFr
               AND p.source_id = ANY(${sources}::text[])
               AND ( lower(p.title) = ANY(${[...match.titlesLc]}::text[])
                  OR p.slug = ANY(${[...match.exactSlugs]}::text[])
-                 OR p.slug LIKE ANY(${[...match.slugSuffixes]}::text[])
-                 OR (lower(p.title) LIKE ANY(${[...surname]}::text[]) AND p.type = 'person') ) ORDER BY p.id`
+                 OR ${suffix}
+                 OR (p.title ILIKE ANY(${[...surname]}::text[]) AND lower(p.title) LIKE ANY(${[...surname]}::text[]) AND p.type = 'person') ) ORDER BY p.id`
         : sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
              FROM pages p
             WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
               AND ( lower(p.title) = ANY(${[...match.titlesLc]}::text[])
              OR p.slug = ANY(${[...match.exactSlugs]}::text[])
-             OR p.slug LIKE ANY(${[...match.slugSuffixes]}::text[]) ) ORDER BY p.id`;
+             OR ${suffix} ) ORDER BY p.id`;
     }
     case 'slugs':
       return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth

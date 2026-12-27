@@ -153,7 +153,7 @@ describe('compile-context e2e (PGLite)', () => {
     await engine.putPage('concepts/leaky', {
       type: 'note',
       title: 'Leaky page',
-      compiled_truth: 'Contact droptest@example.com for access.',
+      compiled_truth: 'Call 555-123-4567 for access.',
     });
 
     const dropped = await run(['--target', 'claude-code', '--stdout', '--json']);
@@ -161,12 +161,12 @@ describe('compile-context e2e (PGLite)', () => {
     const env = JSON.parse(dropped.stdout);
     expect(env.scan_drops.length).toBe(1);
     expect(env.scan_drops[0].slug).toBe('concepts/leaky');
-    expect(env.scan_drops[0].family).toBe('pii:email');
+    expect(env.scan_drops[0].family).toBe('pii:phone');
     expect(env.text).not.toContain('concepts/leaky');
-    expect(env.text).not.toContain('droptest@example.com');
+    expect(env.text).not.toContain('555-123-4567');
     expect(dropped.stderr).toContain('concepts/leaky');
-    expect(dropped.stderr).toContain('pii:email');
-    expect(dropped.stderr).not.toContain('droptest@example.com');
+    expect(dropped.stderr).toContain('pii:phone');
+    expect(dropped.stderr).not.toContain('555-123-4567');
 
     // The uniform escape hatch: allowlist the fingerprint, entry compiles.
     writeFileSync(join(cwd, SCAN_ALLOW_FILENAME), `${env.scan_drops[0].fingerprint}\n`);
@@ -319,9 +319,9 @@ describe('spliceCompiledBlock negatives (pre-landing review pins)', () => {
     const lines = first.split('\n');
     expect(lines.filter((l) => l === COMPILED_BLOCK_BEGIN)).toHaveLength(1);
     expect(lines.filter((l) => l === COMPILED_BLOCK_END)).toHaveLength(1);
-    // ...the poisoned text is still visible (leading space, not deleted)...
-    expect(first).toContain(` ${COMPILED_BLOCK_END}`);
-    expect(first).toContain(` ${COMPILED_BLOCK_BEGIN}`);
+    // ...the poisoned text is still visible (escaped, not deleted)...
+    expect(first).toContain(`&lt;${COMPILED_BLOCK_END.slice(1)}`);
+    expect(first).toContain(`&lt;${COMPILED_BLOCK_BEGIN.slice(1)}`);
     // ...and a SECOND splice over the written file succeeds (idempotent, no wedge).
     const second = spliceCompiledBlock(first, poisoned);
     expect(second).toBe(first);

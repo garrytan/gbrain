@@ -6,14 +6,14 @@
  *   locks. persistence/admin-intent.ts hashes its text. Source ids and lock ids sort in byte order (`COLLATE "C"`), so
  *   the digest does not depend on the server's locale.
  * - `writerAdminTransaction` (over `BrainEngine.writerAdminStore`) runs the operator lock (persistence/admin-lock.ts) and transfer prepare,
- *   accept and cancel (persistence/ownership.ts) through a store, so the checks and the error texts stay in those files and a Rust brain
- *   hands them the same store over its own records (src/core/rust-engine/store-members/writer-admin.ts).
+ *   accept and cancel (persistence/ownership.ts) through a store, so the checks and the error texts stay in those files.
  * - `readWorktreeManifest` is the prepared manifest an accept reads before its transaction, to hash the successor in the
  *   scope the owner recorded.
  * - `sqlContentReceiptStore` is the content-receipt half of the store (shared-skills/receipt-root.ts), for a caller
  *   that holds a SQL transaction but no writer-admin store (`sources set-path`).
  */
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine, ReadOnlyEngineViolationError } from '../read-only-state.ts';
 import { PAGE_EMBEDDING_LEASE_PREFIX } from '../page-embedding-lease.ts';
 import { assertWriterAdminState } from '../persistence/admin-intent.ts';
 import { WRITER_ADMIN_LOCK_KEY } from '../persistence/admin-contract.ts';
@@ -24,8 +24,7 @@ import type { HostBindingInsert } from './worktree-claim.ts';
 export interface WriterAdminStateOptions {
   /**
    * Lock the brain row and the topology tables (SHARE ROW EXCLUSIVE) before the read, so the state cannot change
-   * before the transaction commits. Only inside a transaction. A Rust brain runs one write transaction at a time and
-   * ignores it.
+   * before the transaction commits. Only inside a transaction.
    */
   lock?: boolean;
 }
@@ -85,7 +84,8 @@ export type WriterAdminBody<T> = (store: WriterAdminStore, tx: BrainEngine) => P
 
 type RawSql = Pick<BrainEngine, 'executeRaw'>;
 
-const WRITER_ADMIN_STATE_SQL = `SELECT jsonb_build_object(
+/** `claim_origins` (persistence/claim-origins.ts) is in it only when recorded: a person claiming a folder a save had claimed changes nothing else. */
+const WRITER_ADMIN_STATE_SQL = `SELECT (jsonb_build_object(
     'brain', (SELECT jsonb_build_object('id',brain_id,'enabled',enabled,
       'skill_bundles_enabled',to_jsonb(persistence_brain)->'skill_bundles_enabled',
       'writer_protocol_floor',to_jsonb(persistence_brain)->'writer_protocol_floor',
@@ -97,12 +97,17 @@ const WRITER_ADMIN_STATE_SQL = `SELECT jsonb_build_object(
     'hosts', (SELECT jsonb_agg(jsonb_build_array(worktree_id,host_id,local_path,coordination_path,git_durability) ORDER BY worktree_id,host_id) FROM persistence_host_bindings),
     'legacy_locks', (SELECT jsonb_agg(jsonb_build_array(id,holder_pid,holder_host,acquisition_token,acquired_at) ORDER BY id COLLATE "C") FROM gbrain_cycle_locks
       WHERE NOT starts_with(id, $1))
-  )::text AS state`;
+  ) || COALESCE((SELECT jsonb_build_object('claim_origins', value) FROM config WHERE key='persistence.claim_origins'), '{}'::jsonb))::text AS state`;
 
 /** The worktree's recorded manifest; null when it has none or the worktree is missing. */
 export async function readWorktreeManifest(engine: RawSql, worktreeId: string): Promise<StoredWorktreeManifest | null> {
   const [row] = await engine.executeRaw<{ manifest: StoredWorktreeManifest | null }>('SELECT manifest FROM persistence_worktrees WHERE id=$1::uuid', [worktreeId]);
   return row?.manifest ?? null;
+}
+
+export async function readWorktreeOwnerReadOnly(engine: RawSql, worktreeId: string): Promise<{ owner_host_id: string; state: string } | null> {
+  const [row] = await engine.executeRaw<{ owner_host_id: string; state: string }>('SELECT owner_host_id,state FROM persistence_worktrees WHERE id=$1::uuid', [worktreeId]);
+  return row ?? null;
 }
 
 /** The content-receipt store over a transaction-bound engine. */
@@ -208,6 +213,30 @@ export async function writerAdminStore(tx: BrainEngine): Promise<WriterAdminStor
  * Runs `body` in one `engine.transaction` with the transaction's writer-admin store; the body takes the locks it needs
  * through the store. The transaction starts on `engine` itself, so a wrapper of `engine` sees it.
  */
+function readOnlyWriterAdminStore(tx: BrainEngine): WriterAdminStore {
+  const base = sqlWriterAdminStore(tx);
+  const block = (member: string) => () => { throw new ReadOnlyEngineViolationError('writerAdminStore.' + member, 'writer_admin:read_only'); };
+  return {
+    ...base,
+    lockBrain: async () => {},
+    assertAdminState: expected => assertWriterAdminState(tx, expected, false),
+    assertAdminUnlocked: () => assertWriterAdminUnlocked(tx, false),
+    async lockWorktree(id) {
+      const [row] = await tx.executeRaw<WriterAdminWorktreeRow>('SELECT owner_host_id,owner_epoch::text AS owner_epoch,state,manifest FROM persistence_worktrees WHERE id=$1::uuid', [id]);
+      return row ?? null;
+    },
+    setAdminLockValue: block('setAdminLockValue'),
+    markWorktreeDraining: block('markWorktreeDraining'),
+    reactivateWorktree: block('reactivateWorktree'),
+    upsertHostBinding: block('upsertHostBinding'),
+    acceptWorktreeOwner: block('acceptWorktreeOwner'),
+    swapConfigValue: block('swapConfigValue'),
+  };
+}
+
 export function writerAdminTransaction<T>(engine: BrainEngine, body: WriterAdminBody<T>): Promise<T> {
+  if (isReadOnlyEngine(engine)) {
+    return engine.transaction(async tx => body(readOnlyWriterAdminStore(tx), tx), { readOnly: true });
+  }
   return engine.transaction(async tx => body(await tx.writerAdminStore(), tx));
 }

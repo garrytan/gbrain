@@ -43,7 +43,7 @@ export type CliThinClientMode = 'none' | 'refuse' | 'route-then-refuse';
 
 /** What handleCliOnly hands a command module: the dispatcher-owned pieces a moved body used to close over. */
 export interface CliDispatchContext {
-  connectEngine(opts?: { probeOnly?: boolean }): Promise<BrainEngine>;
+  connectEngine(opts?: { probeOnly?: boolean; readOnly?: boolean }): Promise<BrainEngine>;
   /** A4: finish startup (migrations, marker cleanup, config merge) on an observational command's engine once consent is granted. */
   completeStartup?(engine: BrainEngine): Promise<void>;
   /** Read-only DB-plane config hydration before consent (no migrations; skipped for mounted brains). */
@@ -161,7 +161,7 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   // gbrain telemetry: opt-in usage telemetry controls; engine-free, and the detached `telemetry sync` child skips startup hooks.
   { name: 'telemetry', phase: 'pre-connect', thinClient: 'none', selfHelp: true, json: 'document', skipStartupHooks: true, load: () => import('./commands/telemetry.ts') },
   // Standalone, engine-free MCP relay surface (surface: 'relay', POST /relay/mcp); never touches BrainEngine.
-  { name: 'relay', phase: 'pre-connect', thinClient: 'none', selfHelp: true, skipStartupHooks: true, jsonSubcommands: { status: 'document', canary: 'document', 'catalog-refresh': 'document', token: 'document', grant: 'document', session: 'document', worker: 'document', webhook: 'document', 'sync-decision': 'document', 'homework-push': 'document', 'digest-list': 'document' }, load: () => import('./commands/relay.ts') },
+  { name: 'relay', phase: 'pre-connect', thinClient: 'none', selfHelp: true, skipStartupHooks: true, jsonSubcommands: { status: 'document', canary: 'document', 'catalog-refresh': 'document', token: 'document', grant: 'document', session: 'document', worker: 'document', webhook: 'document', mailbox: 'document', 'sync-decision': 'document', 'homework-push': 'document', 'digest-list': 'document' }, load: () => import('./commands/relay.ts') },
   // GST-5756 (Wave 1B): standalone box-local usage/spend/prompt-cache ledger sidecar (~/.gbrain/usage.sqlite); engine-free.
   { name: 'usage', phase: 'pre-connect', thinClient: 'none', selfHelp: true, json: 'document', skipStartupHooks: true, load: () => import('./commands/usage.ts') },
   { name: 'bundled-skill', phase: 'pre-connect', thinClient: 'none', selfHelp: true, json: 'document', read_only: true, skipStartupHooks: true, load: () => import('./commands/bundled-skill.ts') },
@@ -202,6 +202,7 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   // + waiting (usage blocks in loops.ts). All engine-free or help-before-engine; the generic stub
   // would hide the [SHOW USER] setup contract agents depend on.
   { name: 'google', phase: 'pre-connect', thinClient: 'none', selfHelp: true, load: () => import('./commands/google.ts') },
+  { name: 'custody', phase: 'pre-connect-own-engine', thinClient: 'none', selfHelp: true, skipStartupHooks: true, load: () => import('./commands/custody.ts') },
   { name: 'creds', phase: 'pre-connect', thinClient: 'none', selfHelp: true, load: () => import('./commands/creds.ts') },
   { name: 'remote', phase: 'pre-connect', thinClient: 'none', selfHelp: true, load: () => import('./commands/remote.ts') },
   // selfHelp: `gbrain connect --help` prints its own usage (flags + examples) from runConnect; route
@@ -317,6 +318,7 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   { name: 'pricing', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/pricing.ts') },
   { name: 'policy', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/policy.ts') },
   { name: 'ledger', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/ledger.ts') },
+  { name: 'episodes', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, json: 'document', skipStartupHooks: true, load: () => import('./commands/episodes.ts') },
   { name: 'migrate', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/migrate.ts') },
   { name: 'retrieval-upgrade', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/retrieval-upgrade.ts') },
   // selfHelp: #3686 (the #578 residue): eval / storage / reindex each ship real usage — eval's
@@ -346,9 +348,6 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   // splitting + checkpointing + budget caps + the unified types config story. Route around the
   // generic short-circuit.
   { name: 'extract-conversation-facts', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/extract-conversation-facts.ts') },
-  // selfHelp: v0.41.39 (#1700) — enrich ships its own detailed HELP (ordering, budget best-effort
-  // caveat, provenance, --reenrich-after). Route around the stub.
-  { name: 'enrich', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, routes_source: true, load: () => import('./commands/enrich.ts') },
   { name: 'features', phase: 'post-connect', thinClient: 'none', selfHelp: true, load: () => import('./commands/features.ts') },
   { name: 'autopilot', phase: 'post-connect', thinClient: 'none', help: () => import('./help/autopilot.ts'), load: () => import('./commands/autopilot.ts') },
   { name: 'graph-query', phase: 'post-connect', thinClient: 'none', selfHelp: true, routes_source: true, load: () => import('./commands/graph-query.ts') },
@@ -387,7 +386,7 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   { name: 'calibration', phase: 'post-connect', thinClient: 'none', routes_source: true, load: () => import('./commands/calibration.ts') },
   // selfHelp: cathedral-4: transcripts ships its own HELP (the ingest import lane + the v0.29 recent
   // reader). Without this the generic stub hides both.
-  { name: 'transcripts', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, routes_source: true, load: () => import('./commands/transcripts.ts') },
+  { name: 'transcripts', phase: 'post-connect', thinClient: 'route-then-refuse', selfHelp: true, routes_source: true, load: () => import('./commands/transcripts.ts') },
   { name: 'models', phase: 'post-connect', thinClient: 'none', selfHelp: true, load: () => import('./commands/models.ts') },
   // selfHelp: `gbrain takes --help` printed the generic one-line stub, so the nine subcommands
   // (add/update/supersede/resolve/scorecard/calibration/revisit/ extract/search) were undiscoverable
@@ -407,7 +406,7 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   { name: 'founder', phase: 'post-connect', thinClient: 'none', selfHelp: true, load: () => import('./commands/founder.ts') },
   { name: 'profile', phase: 'post-connect', thinClient: 'none', selfHelp: true, json: 'document', load: () => import('./commands/profile.ts') },
   { name: 'think', phase: 'post-connect', thinClient: 'none', selfHelp: true, routes_source: true, load: () => import('./commands/think.ts') },
-  { name: 'recall', phase: 'post-connect', thinClient: 'none', selfHelp: true, routes_source: true, load: () => import('./commands/recall.ts') },
+  { name: 'recall', phase: 'post-connect', thinClient: 'none', selfHelp: true, end_of_options: true, routes_source: true, load: () => import('./commands/recall.ts') },
   // CLI_ONLY: v0.42.58 (#2035 class, caught by the handleCliOnly reachability sweep): full handler
   // at `case 'notability-eval'` but never dispatchable.
   { name: 'notability-eval', phase: 'post-connect', thinClient: 'none', load: () => import('./commands/notability-eval.ts') },
@@ -445,9 +444,14 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   // selfHelp: Apple Contacts writes through GBrain Helper (commands/apple-contacts.ts HELP), docs/guides/apple-contacts.md. Thin client:
   // refused, because the owner signing key and the helper route live on the brain host, never behind a remote brain.
   { name: 'apple-contacts', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/apple-contacts.ts') },
+  // selfHelp: one iMessage attachment's text through GBrain Helper (commands/imessage-attachment.ts HELP), docs/guides/apple-setup.md.
+  // Thin client: refused, because the helper's port and token live on the brain host.
+  { name: 'imessage-attachment', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/imessage-attachment.ts') },
   // selfHelp: published-works catalog CLI (commands/works.ts WORKS_HELP), docs/guides/published-works.md.
   // Thin client: refused on registration/sync/management; remote agents read published works via search and get_page.
   { name: 'works', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/works.ts') },
+  // Read-only external B2/S3/local reference libraries (GBLIB-289767).
+  { name: 'library', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/library.ts') },
   // selfHelp: Wakeshift report-back switch (commands/wakeshift.ts HELP), docs/guides/wakeshift.md. Thin client: only
   // `watch` routes (watch_job / watch_write_request / watch_cron over MCP); the rest writes the host file plane and key.
   { name: 'wakeshift', phase: 'post-connect', thinClient: 'route-then-refuse', selfHelp: true, load: () => import('./commands/wakeshift.ts') },

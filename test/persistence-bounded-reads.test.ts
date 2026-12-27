@@ -14,13 +14,17 @@
  * Postgres error (a `storage_error` receipt), or when a member's bound leaks
  * into a sibling's shared read.
  */
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import postgres from '#postgres';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { boundedReads, isStatementTimeout, PreparationDeadlineError, TYPED_PREPARATION_READS } from '../src/core/persistence/bounded-reads.ts';
 import { readDeadline } from '../src/core/read-deadline.ts';
 import { startClaimPhase, enterClaimStep } from '../src/core/persistence/claim-phase.ts';
 import { preparationAbortReason } from '../src/core/persistence/coordinator.ts';
 import { preparationReads } from '../src/core/persistence/group-publish.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
 
 type Call = { sql: string; opts?: { signal?: AbortSignal; timeoutMs?: number } };
 function fakeEngine(kind: 'postgres' | 'pglite', respond: (call: Call) => Promise<unknown[]>) {
@@ -129,3 +133,98 @@ test('a typed preparation read runs under the clock\'s deadline in every prepare
     expect(clock.lastSql?.label).toBe('SELECT getPageSealState');
   }
 });
+
+/** A fake Postgres engine whose typed preparation read (`matchTakeRows`) and engine read (`getStats`) fail with `fail()`. */
+function failingReads(fail: () => unknown) {
+  return { kind: 'postgres', executeRaw: async () => [],
+    matchTakeRows: async () => { throw fail(); },
+    getStats: async () => { throw fail(); } } as unknown as BrainEngine;
+}
+
+/**
+ * #11727: a 55P03 a shorter session `lock_timeout` raised on a typed preparation read, before the budget, is the
+ * member's `preparation_deadline`, as it already is for a raw statement. Fails when the typed-read catch lets the raw
+ * Postgres lock-timeout error reach the user (the pre-fix path: it rethrew every timeout that arrived before the deadline).
+ */
+test('an early 55P03 on a typed preparation read is the member\'s preparation_deadline (#11727)', async () => {
+  const fail = pgError('55P03', 'canceling statement due to lock timeout');
+  const cancel = new AbortController();
+  const clock = startClaimPhase(Date.now(), cancel.signal, 10_000);
+  enterClaimStep(clock, 'take_collisions', undefined, 'db');
+  const reads = boundedReads(failingReads(() => fail), clock);
+  expect(TYPED_PREPARATION_READS.has('matchTakeRows')).toBe(true);
+  const error = await reads.matchTakeRows(7, [], 10).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(PreparationDeadlineError);
+  expect(error).toMatchObject({ code: 'preparation_deadline', step: 'take_collisions', sqlstate: '55P03' });
+  expect((error as PreparationDeadlineError).cause).toBe(fail);
+  expect(preparationAbortReason(error, cancel.signal)).toBe('preparation_deadline');
+});
+
+/**
+ * #11727 guard: only a typed read's early 55P03 maps. An early 57014 on a typed or engine read can be the read's own
+ * timeout (a keyword search's), an early 55P03 on an engine read stays the engine's, and a non-timeout error is the
+ * preparer's own: each passes through unchanged. Fails when the fix maps every early timeout, or every error.
+ */
+test('an early 57014 on a typed or engine read, an engine read\'s early 55P03, and any other error pass through unchanged (#11727)', async () => {
+  let fail: unknown;
+  const clock = startClaimPhase(Date.now(), new AbortController().signal, 10_000);
+  const reads = boundedReads(failingReads(() => fail), clock, { engineReads: true });
+  fail = pgError('57014', 'canceling statement due to statement timeout');
+  expect(await reads.matchTakeRows(7, [], 10).catch((e: unknown) => e)).toBe(fail);
+  expect(await reads.getStats().catch((e: unknown) => e)).toBe(fail);
+  fail = pgError('55P03', 'canceling statement due to lock timeout');
+  expect(await reads.getStats().catch((e: unknown) => e)).toBe(fail);
+  fail = pgError('42P01', 'relation "takes" does not exist');
+  expect(await reads.matchTakeRows(7, [], 10).catch((e: unknown) => e)).toBe(fail);
+  expect(await reads.getStats().catch((e: unknown) => e)).toBe(fail);
+});
+
+/**
+ * #11727 on Postgres: a database whose session `lock_timeout` (40 ms) is far shorter than the 5,000 ms budget, and another
+ * session holding `takes` ACCESS EXCLUSIVE. The raw statement and the typed `matchTakeRows` read both end at the lock timeout,
+ * long before the budget, and both reach the consumer as `preparation_deadline`. Fails when the typed read's 55P03 reaches the
+ * caller as the raw Postgres error (the pre-fix path).
+ */
+const postgresArm = testBackends().includes('postgres');
+let lockTimeoutDb: { engine: PostgresEngine; url: string; close: () => Promise<void> } | undefined;
+beforeAll(async () => {
+  if (!postgresArm) return;
+  const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+  try {
+    const name = new URL(pg.databaseUrl).pathname.slice(1);
+    await pg.engine.executeRaw(`ALTER DATABASE ${name} SET lock_timeout = '40ms'`);
+    const engine = new PostgresEngine();
+    await engine.connect({ database_url: pg.databaseUrl, poolSize: 4 });
+    lockTimeoutDb = { engine, url: pg.databaseUrl, close: async () => { await engine.disconnect(); await pg.close(); } };
+  } catch (error) { await pg.close(); throw error; }
+}, 120_000);
+afterAll(async () => { await lockTimeoutDb?.close(); });
+
+test.skipIf(!postgresArm)('on Postgres: a short session lock_timeout ends a raw and a typed preparation read as preparation_deadline (#11727)', async () => {
+  const { engine, url } = lockTimeoutDb!;
+  expect((await engine.executeRaw<{ lock_timeout: string }>('SHOW lock_timeout'))[0]!.lock_timeout).toBe('40ms');
+  const holder = postgres(url, { max: 1, prepare: false, onnotice: () => {} });
+  const locked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const holding = holder.begin(async sql => {
+    await sql.unsafe('LOCK TABLE takes IN ACCESS EXCLUSIVE MODE');
+    locked.resolve();
+    await release.promise;
+  }).catch(error => { locked.reject(error); throw error; });
+  try {
+    await locked.promise;
+    const clock = startClaimPhase(Date.now(), new AbortController().signal, 5_000);
+    enterClaimStep(clock, 'take_collisions', undefined, 'db');
+    const reads = boundedReads(engine, clock);
+    const started = Date.now();
+    const raw = await reads.executeRaw('SELECT row_num FROM takes WHERE page_id=$1', [1]).catch((e: unknown) => e);
+    const typed = await reads.matchTakeRows(1, [{ row_num: 1, claim: 'a claim', kind: 'fact', holder: 'brain' }], 10).catch((e: unknown) => e);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    for (const error of [raw, typed]) {
+      expect(error).toBeInstanceOf(PreparationDeadlineError);
+      expect(error).toMatchObject({ code: 'preparation_deadline', step: 'take_collisions', sqlstate: '55P03' });
+    }
+  } finally {
+    release.resolve();
+    try { await holding; } finally { await holder.end(); }
+  }
+}, 30_000);

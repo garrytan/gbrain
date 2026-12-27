@@ -22,7 +22,7 @@ function ctxWith(overrides: Partial<OperationContext>): OperationContext {
   // Shape exposes only what whoami reads. Every required field gets a
   // safe stub; the test-relevant overrides come last to win.
   return {
-    engine: { executeRaw: async () => [] } as any,
+    engine: { executeRaw: async () => [], getConfig: async () => null } as any,
     config: {} as any,
     logger: { info() {}, warn() {}, error() {} },
     dryRun: false,

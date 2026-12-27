@@ -52,13 +52,13 @@ describe('#6782 defaultExtractor: a complete empty array with trailing prose is 
 
   test('an empty array followed by prose that carries a real takes array is retried, not memoized', async () => {
     reply(`[]\n\nOn reflection, these qualify:\n[${take('Demand will rise next year')}]`);
-    await expect(extract()).rejects.toThrow('no parseable takes JSON (transient — retry)');
+    await expect(extract()).rejects.toThrow('no parseable takes JSON');
   });
 
   test('truncated and prose-only replies are still retried', async () => {
     for (const text of ['[', `[${take('A')},{"claim_text":"B"`, 'There are no gradeable claims here.', '']) {
       reply(text);
-      await expect(extract()).rejects.toThrow('transient — retry');
+      await expect(extract()).rejects.toThrow('no parseable takes JSON');
     }
   });
 

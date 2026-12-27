@@ -15,6 +15,7 @@ import { scanText } from '../secret-scan.ts';
 import { stripNul } from '../batch-rows.ts';
 import { randomUUID } from 'node:crypto';
 import { pageQuarantinedNotice } from '../quarantine.ts';
+import { cliRenderContext, redactForTransport, renderAction, renderNotice, type RenderContext } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { fenceNormalizedNotice, mergeFencesNormalized, type FencesNormalized } from '../fence-repair/report.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -26,7 +27,7 @@ import { declareDurablePersistence } from './protocol.ts';
 import { digest } from './digest.ts';
 import { queueLinksReconcile } from './effect-journal.ts';
 import { pageBatchChildRequestId, pageBatchChildRequestIds } from './page-batch-id.ts';
-import { isUnsourcedLocalPut } from './unsourced-put-fork.ts';
+import { isUnsourcedPut } from './unsourced-put-fork.ts';
 import { precheckUncommittedLocalEdit } from './uncommitted-precheck.ts';
 
 export { pageBatchChildRequestId };
@@ -39,11 +40,10 @@ import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import type { PageTypeWarning } from './page-input.ts';
 import type { SecretsRedacted } from './write-secrets.ts';
 import { clientRequestIdOf, parseWriteRequestId } from './preconditions.ts';
-import { parseWireWriteWaitMs } from './write-wait.ts';
+import { PAGE_BATCH_DEFAULT_WAIT_MS, parseWireWriteWaitMs } from './write-wait.ts';
 
 export const PAGE_BATCH_MAX_PAGES = 50;
 export const PAGE_BATCH_MAX_BYTES = 8 * 1024 * 1024;
-export const PAGE_BATCH_DEFAULT_WAIT_MS = 25_000;
 /** Page preparation reads run this many pages at a time. */
 const PREPARE_CONCURRENCY = 8;
 /** Batch admission is one transaction over every page; it gets more than a single write's budget. */
@@ -131,14 +131,26 @@ async function readBatch(ctx: OperationContext, batchId: string): Promise<WriteR
   return rows.filter(row => markerOf(row)?.id === batchId).sort((a, b) => markerOf(a)!.index - markerOf(b)!.index);
 }
 
-function pageEntry(result: PageResult): Record<string, unknown> {
+function batchItemError(error: OperationError, ctx: OperationContext): Record<string, unknown> {
+  const render: RenderContext = ctx.remote === false ? cliRenderContext()
+    : { transport: ctx.transport === 'stdio' ? 'stdio' : 'http', isCallable: ctx.isCallable ?? (() => false), preapproved: () => false };
+  const json = error.toJSON() as Record<string, unknown>;
+  const out: Record<string, unknown> = {
+    ...json,
+    ...(error.fix ? { fix: renderAction(error.fix, render) } : {}),
+    ...(error.notices?.length ? { notices: error.notices.map(notice => renderNotice(notice, render)) } : {}),
+  };
+  return redactForTransport(out, render.transport);
+}
+
+function pageEntry(result: PageResult, ctx: OperationContext): Record<string, unknown> {
   const base = { index: result.index, slug: result.slug, ...(result.repeatOf !== undefined ? { repeat_of: result.repeatOf } : {}) };
   if (result.refusal) {
     // GST-4024: a refused entry never echoes a slug holding a secret: not one the screen refused (it may have matched only
     // through the page's own text), nor one that scans as a secret on its own. The index names the entry.
     const { slug: _slug, ...unnamed } = base;
     const hide = result.refusal.canonicalCode === 'secret_in_write' || slugHoldsSecret(result.slug);
-    return { ...(hide ? unnamed : base), state: 'refused', error: result.refusal.toJSON() };
+    return { ...(hide ? unnamed : base), state: 'refused', error: batchItemError(result.refusal, ctx) };
   }
   if (!result.row) return { ...base, state: 'not_admitted' };
   const row = result.row;
@@ -156,7 +168,7 @@ function pageEntry(result: PageResult): Record<string, unknown> {
       ...(outcome.reason_recorded ? { reason_recorded: outcome.reason_recorded } : {}) };
   } catch (error) {
     if (!(error instanceof OperationError)) throw error;
-    return { ...base, request_id: row.request_id, state: row.state, error: error.toJSON(), ...warning };
+    return { ...base, request_id: row.request_id, state: row.state, error: batchItemError(error, ctx), ...warning };
   }
 }
 
@@ -180,7 +192,7 @@ async function batchLinks(ctx: OperationContext, sourceId: string, results: Page
 }
 
 function batchReceipt(ctx: OperationContext, batchId: string, sourceId: string, results: PageResult[], links: Record<string, unknown>, clientRequestId?: string): Record<string, unknown> {
-  const pages = results.map(pageEntry);
+  const pages = results.map(result => pageEntry(result, ctx));
   const committed = pages.filter(page => page.state === 'committed').length;
   const pending = pages.filter(page => ['queued', 'running', 'recovering'].includes(String(page.state))).length;
   const failed = pages.length - committed - pending;
@@ -268,7 +280,7 @@ async function preparePages(own: OperationContext, shared: OperationContext, bat
     if (page.reason !== undefined) params.reason = page.reason;
     try {
       // pages-02: a local batch that named no source refuses, page by page, a page that lives only in another source.
-      prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
+      prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, sentText: {}, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
         batch: { id: batchId, index, size: pages.length, requestId: pageBatchChildRequestId(batchId, index), ...(copies.length ? { repeats: copies } : {}) } });
     } catch (error) {
       if (!(error instanceof OperationError)) throw error;
@@ -323,7 +335,7 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
       `To check the original batch, call put_pages with only request_id ${batchId}. To write a different set of pages, use a new request_id.`);
   }
   const repeats = findRepeats(pages);
-  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedLocalPut(ctx, params));
+  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedPut(ctx, params));
   // A grant that may not write here refuses every page alike: answer the call with that one error.
   const attempted = prepared.filter(entry => entry !== undefined);
   const first = attempted[0];
@@ -353,12 +365,16 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
         throw new OperationError('queue_capacity', `${error.message} No page of batch ${batchId} was admitted (it needs ${admissions.length} new write slots).`,
           `Wait for this connection's pending writes to finish, or send fewer pages per call; then retry the same put_pages call with the same request_id ${batchId}.`);
       }
-      if (error instanceof OperationError && error.code === 'worktree_refreshing' && error.requestId) {
-        const child = error.requestId, own = String(params.request_id);
-        error.message = error.message.replaceAll(child, () => own);
-        error.suggestion = error.suggestion?.replaceAll(child, () => own);
-        if (error.fix) error.fix = { ...error.fix, why: error.fix.why.replaceAll(child, () => own) };
-        error.requestId = own;
+      if (error instanceof OperationError && error.code === 'worktree_refreshing') {
+        const { enrichWorktreeRefreshingError } = await import('./refresh-refusal-diagnosis.ts');
+        await enrichWorktreeRefreshingError(ctx.engine, error);
+        if (error.requestId) {
+          const child = error.requestId, own = String(params.request_id);
+          error.message = error.message.replaceAll(child, () => own);
+          error.suggestion = error.suggestion?.replaceAll(child, () => own);
+          if (error.fix) error.fix = { ...error.fix, why: error.fix.why.replaceAll(child, () => own) };
+          error.requestId = own;
+        }
       }
       throw error;
     }

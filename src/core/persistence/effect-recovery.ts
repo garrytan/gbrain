@@ -1,6 +1,8 @@
 import { chmodSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
+import { readWorktreeOwnerReadOnly } from '../engine-sql/writer-admin.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
@@ -30,17 +32,20 @@ const effectStatusFix = (effect: Pick<PersistenceEffect, 'source_id'>): Action =
   `Shows source ${effect.source_id}'s canonical owner with its blocking, retrying and parked effects, read-only.`,
   { argv: ['gbrain', 'sources', 'writer', 'status', '--source', effect.source_id, '--json'] });
 
-export async function guardEffectSource(tx: BrainEngine, effect: PersistenceEffect, hostId: string): Promise<WorktreeBinding | null> {
-  await declarePersistenceProtocol(tx);
+export async function guardEffectSource(tx: BrainEngine, effect: PersistenceEffect, hostId: string, readOnly = false): Promise<WorktreeBinding | null> {
+  const ro = readOnly || isReadOnlyEngine(tx);
+  if (!ro) await declarePersistenceProtocol(tx);
   // Lock order is brain row, then source row: the effect-row protocol trigger share-locks the brain row,
   // and a worktree claim holds the brain row while it locks the source (#6007 deadlock).
-  const owner = await tx.lockEffectGuard(effect.worktree_id ?? null);
+  const owner = ro
+    ? (effect.worktree_id ? await readWorktreeOwnerReadOnly(tx, effect.worktree_id) : null)
+    : await tx.lockEffectGuard(effect.worktree_id ?? null);
   if (effect.worktree_id) {
     if (!owner || owner.owner_host_id !== hostId || owner.state !== 'active') throw opError('owner_unavailable', 'The effect requires its active canonical owner.',
       `This host is not the active canonical owner of source ${effect.source_id}'s worktree, so its ${effect.kind} effect waits for the owner; the committed write is unaffected. Inspect the owner; the effect runs there.`,
       { fix: effectStatusFix(effect) });
   }
-  const source = await tx.readSourceState(effect.source_id, { lock: 'share' });
+  const source = await tx.readSourceState(effect.source_id, ro ? {} : { lock: 'share' });
   if (!source || source.archived || source.incarnation !== effect.source_incarnation) throw opError('source_changed', 'The effect source was archived or replaced.',
     `Source ${effect.source_id} was archived, removed or re-created after this ${effect.kind} effect was recorded, so it no longer applies and nothing was done for it. Inspect the source before acting on its old effects.`,
     { fix: effectStatusFix(effect) });
@@ -255,11 +260,10 @@ export async function recoverEffectPublication(engine: BrainEngine, effect: Pers
     // A streamed record's verified publication stage holds the bytes a forward publication renames into place.
     const cleanup = () => withFilesystemPublication([record.root], async () => cleanupRecoveryStaging(record));
     if (!streamed || !forward) await cleanup();
-    if (actual !== record.beforeHash && actual !== record.afterHash) {
-      throw opError('unexpected_file_bytes', 'Physical mirror recovery found unexpected bytes; the root remains blocked.',
-        `The file of page ${record.slug} in source ${current.source_id} holds bytes that match neither its pre-withdrawal nor its mirrored version, so recovery did not overwrite it and the root stays blocked. Inspect the owner and ask the user which version to keep; do not delete the file to unblock it.`,
-        { fix: effectStatusFix(current) });
-    }
+    const unexpected = () => opError('unexpected_file_bytes', 'Physical mirror recovery found unexpected bytes; the root remains blocked.',
+      `The file of page ${record.slug} in source ${current.source_id} holds bytes that match neither its pre-withdrawal nor its mirrored version, so recovery did not overwrite it and the root stays blocked. Inspect the owner and ask the user which version to keep; do not delete the file to unblock it.`,
+      { fix: effectStatusFix(current) });
+    if (actual !== record.beforeHash && actual !== record.afterHash) throw unexpected();
     await tx.lockPageKeys([{ sourceId: current.source_id, slug: record.slug }]);
     const snapshot = await tx.readPageSnapshot(record.slug, { sourceId: current.source_id, includeDeleted: true });
     // A newer withdrawal may have committed independently of this root. Do
@@ -274,8 +278,10 @@ export async function recoverEffectPublication(engine: BrainEngine, effect: Pers
     if (forward) {
       await hooks.boundary?.('before_mirror_file');
       await withFilesystemPublication([record.root], async () => {
-        if (streamed) publishStreamedStage(record);
-        else publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(record.after!, 'base64') }, record.staging?.publication?.path);
+        // Again right before the rename: someone may have saved the file since it was compared.
+        const assertUnedited = () => { if (persistenceFileHash(record.path) !== record.beforeHash) throw unexpected(); };
+        if (streamed) publishStreamedStage(record, assertUnedited);
+        else publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(record.after!, 'base64') }, record.staging?.publication?.path, assertUnedited);
         if (record.mode !== null && existsSync(record.path)) chmodSync(record.path, record.mode);
       });
       await hooks.boundary?.('after_mirror_file');

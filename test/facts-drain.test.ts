@@ -18,8 +18,8 @@ import { LATEST_VERSION } from '../src/core/migrate.ts';
 import type { ChatOpts, ChatResult } from '../src/core/ai/gateway.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import {
-  FACTS_DRAIN_STATE_KEY, __resetFactsDrainNoticesForTests, readFactsDrainState, readFactsDrainStatus, runFactsDrain, takeFactsDrainNotice,
-  validateFactsDrainConfigValue,
+  FACTS_DRAIN_STATE_KEY, __resetFactsDrainNoticesForTests, dailySpentUsd, readFactsDrainState, readFactsDrainStatus, runFactsDrain, takeFactsDrainNotice,
+  validateFactsDrainConfigValue, writeFactsDrainState, type FactsDrainRunRecord, type FactsDrainState,
 } from '../src/core/facts/drain.ts';
 
 let engine: PGLiteEngine;
@@ -245,6 +245,157 @@ describe('runFactsDrain', () => {
     } finally { process.stdout.write = write; }
     expect(out.filter(s => s.includes('facts_drain'))).toEqual([]);
     expect((await readFactsDrainState(engine)).runs.length).toBeGreaterThanOrEqual(1);
+  }));
+
+  test('#12326: 20+ zero-spend daily_budget_exhausted ticks do not evict 24h spend or re-trigger paid runs', () => isolated(KEYS, async () => {
+    await seed(35);
+    await engine.setConfig('facts.drain_daily_budget_usd', '0.50');
+    let chatCalls = 0;
+    __setChatTransportForTests(async () => {
+      chatCalls++;
+      return { ...factsReply(`call-${chatCalls}`), usage: { input_tokens: 10_000, output_tokens: 1_000, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+    });
+
+    const first = await run([]);
+    expect(first.outcome).toBe('daily_budget_exhausted');
+    expect(first.completed).toBeGreaterThanOrEqual(1);
+    expect(first.spent_usd).toBeGreaterThan(0);
+    expect(first.spent_usd).toBeLessThanOrEqual(0.50);
+    const initialCalls = chatCalls;
+    const initialSpend = first.spent_usd;
+
+    // 45 subsequent resident-serve ticks while still over daily cap (well beyond RUN_HISTORY=20).
+    for (let i = 0; i < 45; i++) {
+      const r = await run([]);
+      expect(r.outcome).toBe('daily_budget_exhausted');
+      expect(r.completed).toBe(0);
+      expect(r.spent_usd).toBe(0);
+    }
+
+    expect(chatCalls).toBe(initialCalls);
+    const state = await readFactsDrainState(engine);
+    expect(dailySpentUsd(state)).toBeCloseTo(initialSpend, 6);
+    // Consecutive identical zero-spend deferrals coalesce so state stays compact.
+    expect(state.runs.length).toBeLessThanOrEqual(3);
+    const status = await readFactsDrainStatus(engine);
+    expect(status.health).toBe('deferred');
+    expect(status.daily_spent_usd).toBeCloseTo(initialSpend, 6);
+  }));
+
+  test('#12326: reaching the daily cap across more than 20 small spending runs still enforces the cap', () => isolated(KEYS, async () => {
+    await seed(50);
+    await engine.setConfig('facts.drain_daily_budget_usd', '0.25');
+    await engine.setConfig('facts.drain_max_jobs', '1');
+    let chatCalls = 0;
+    __setChatTransportForTests(async () => {
+      chatCalls++;
+      return { ...factsReply(`small-${chatCalls}`), usage: { input_tokens: 1_000, output_tokens: 200, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+    });
+
+    let totalSpent = 0;
+    let exhaustedCount = 0;
+    for (let i = 0; i < 65; i++) {
+      const r = await run([]);
+      totalSpent += r.spent_usd;
+      if (r.outcome === 'daily_budget_exhausted') exhaustedCount++;
+    }
+
+    expect(totalSpent).toBeGreaterThan(0);
+    expect(totalSpent).toBeLessThanOrEqual(0.25);
+    expect(exhaustedCount).toBeGreaterThanOrEqual(25);
+    expect(chatCalls).toBeLessThan(50);
+    const state = await readFactsDrainState(engine);
+    expect(dailySpentUsd(state)).toBeCloseTo(totalSpent, 6);
+    const waiting = (await jobRows()).filter(j => j.status === 'waiting');
+    expect(waiting.length).toBe(50 - chatCalls);
+    for (const j of waiting) expect(j.attempts_made).toBe(0);
+  }));
+
+  test('#12326: alternating zero-spend deferrals and >200 spending runs keep facts.drain_state bounded while preserving exact 24h spend', () => isolated(KEYS, async () => {
+    const now = Date.now();
+    const mkRun = (overrides: Partial<FactsDrainRunRecord>): FactsDrainRunRecord => ({
+      owner: 'serve',
+      started_at: new Date(now - 60_000).toISOString(),
+      finished_at: new Date(now - 59_000).toISOString(),
+      outcome: 'daily_budget_exhausted',
+      completed: 0,
+      failed: 0,
+      deferred: 0,
+      facts_inserted: 0,
+      spent_usd: 0,
+      unpriced_calls: 0,
+      backlog_before: 10,
+      backlog_after: 10,
+      model: MODEL,
+      error: { code: 'facts_drain_deferred', reason: 'daily_budget_exhausted', message: 'daily cap reached' },
+      ...overrides,
+    });
+
+    // 1. Two spending runs followed by 60 alternating zero-spend deferrals across owners/outcomes.
+    const alternating: FactsDrainState = {
+      version: 1,
+      runs: [
+        mkRun({ started_at: new Date(now - 5 * 3600_000).toISOString(), finished_at: new Date(now - 5 * 3600_000 + 1000).toISOString(), outcome: 'max_jobs', completed: 50, spent_usd: 0.30, error: undefined }),
+        mkRun({ started_at: new Date(now - 4 * 3600_000).toISOString(), finished_at: new Date(now - 4 * 3600_000 + 1000).toISOString(), outcome: 'daily_budget_exhausted', completed: 20, spent_usd: 0.13, error: { code: 'facts_drain_deferred', reason: 'daily_budget_exhausted', message: 'cap' } }),
+      ],
+    };
+    for (let i = 0; i < 60; i++) {
+      alternating.runs.push(mkRun({
+        owner: i % 2 === 0 ? 'serve' : 'cycle',
+        outcome: i % 3 === 0 ? 'provider_halted' : 'daily_budget_exhausted',
+        started_at: new Date(now - (60 - i) * 60_000).toISOString(),
+        finished_at: new Date(now - (60 - i) * 60_000 + 500).toISOString(),
+        error: { code: 'facts_drain_deferred', reason: i % 3 === 0 ? 'provider_halted' : 'daily_budget_exhausted', message: 'deferred' },
+      }));
+    }
+    await writeFactsDrainState(engine, alternating);
+    const savedAlt = await readFactsDrainState(engine);
+    expect(dailySpentUsd(savedAlt, now)).toBeCloseTo(0.43, 6);
+    expect(savedAlt.runs.length).toBeLessThanOrEqual(22);
+
+    // 2. 320 small spending runs within 24h: total spend is preserved, runs + serialized state stay strictly bounded.
+    let state: FactsDrainState = { version: 1, runs: [] };
+    for (let i = 0; i < 320; i++) {
+      state.runs.push(mkRun({
+        outcome: 'drained',
+        completed: 1,
+        spent_usd: 0.01,
+        started_at: new Date(now - (320 - i) * 60_000).toISOString(),
+        finished_at: new Date(now - (320 - i) * 60_000 + 500).toISOString(),
+        error: undefined,
+      }));
+      await writeFactsDrainState(engine, state);
+      state = await readFactsDrainState(engine);
+    }
+    expect(dailySpentUsd(state, now)).toBeCloseTo(3.20, 6);
+    expect(state.runs.length).toBeLessThanOrEqual(220);
+    const raw = await engine.getConfig(FACTS_DRAIN_STATE_KEY);
+    expect(raw).not.toBeNull();
+    expect(raw!.length).toBeLessThan(96 * 1024);
+
+    // 3. Repeated saves of the same in-memory state during one run never double-count overflow spend.
+    const beforeMultiSave = dailySpentUsd(state, now);
+    state.runs.push(mkRun({
+      outcome: 'running',
+      finished_at: null,
+      completed: 1,
+      spent_usd: 0.02,
+      started_at: new Date(now).toISOString(),
+      error: undefined,
+    }));
+    await writeFactsDrainState(engine, state, now);
+    state.runs[state.runs.length - 1] = { ...state.runs[state.runs.length - 1], completed: 2, spent_usd: 0.04 };
+    await writeFactsDrainState(engine, state, now);
+    const afterMultiSave = await readFactsDrainState(engine);
+    expect(dailySpentUsd(afterMultiSave, now)).toBeCloseTo(beforeMultiSave + 0.04, 6);
+
+    // 4. After the 24h rolling window passes (+ 1 bucket width), spend expires cleanly and compaction drops old buckets.
+    const afterWindow = now + 24 * 3600_000 + 10 * 60_000;
+    expect(dailySpentUsd(afterMultiSave, afterWindow)).toBe(0);
+    await writeFactsDrainState(engine, afterMultiSave, afterWindow);
+    const expired = await readFactsDrainState(engine);
+    expect(expired.spend_buckets).toBeUndefined();
+    expect(dailySpentUsd(expired, afterWindow)).toBe(0);
   }));
 });
 

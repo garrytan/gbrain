@@ -24,7 +24,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
 import type { CliDispatchContext } from '../command-table.ts';
-import { loadConfig, isThinClient } from '../../core/config.ts';
+import { isThinClient } from '../../core/config.ts';
+import { tryLoadConfig } from '../safe-config.ts';
 import { resolveCallerPath } from '../../core/caller-path.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
 import { currentCliWriteWait, replayWhilePending } from '../../core/persistence/write-wait.ts';
@@ -37,8 +38,9 @@ import { maybeDelegateLocalOperation, residentPersistenceConfig } from '../../co
 import { inspectLockHolder } from '../../core/pglite-lock.ts';
 import { detectBinaryNullByte, detectBinarySignature } from '../../core/capture-content.ts';
 import { readStdinPayload } from '../../core/stdin-read.ts';
-import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
+import { finishCliTeardown, jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
 import { usageError, writeCliError } from '../cli-error.ts';
+import { captureOpNotice, withCommandNotices } from '../op-notices.ts';
 import { callRemoteTool, stringUploadBody, toolCallFrameBytes, unpackToolResult, uploadPageBody, type UploadBody, type UploadToolCall } from '../../core/mcp-client.ts';
 
 /** The smallest inbound cap any transport has (legacy HTTP, 1 MiB) less the 4 KiB envelope reserve: a request this size reaches every brain. */
@@ -51,6 +53,8 @@ export interface PageWriteCaller {
   thin: boolean;
   call: UploadToolCall;
   transient(error: unknown): boolean;
+  /** Puts the last call's notices on the receipt this command prints (withCommandNotices). */
+  withNotices(tool: string, doc: unknown, json: boolean): { result: unknown; stderr?: string };
   close(): Promise<void>;
 }
 
@@ -61,14 +65,16 @@ export interface PageWriteCaller {
  * `--source` flag; locally it resolves through the ambient chain, on a thin
  * client it travels as `source_id` and the host's grant decides. `teardown:
  * false` leaves an engine `connect` shares with the caller to the caller.
+ * `newRequestId` says the first call's `request_id` was never sent before.
  */
-export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: string | null, opts: { teardown?: boolean } = {}): PageWriteCaller {
-  const cfg = loadConfig();
+export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: string | null, opts: { teardown?: boolean; newRequestId?: boolean } = {}): PageWriteCaller {
+  const cfg = tryLoadConfig();
   const cli = getCliOptions();
   const writeWaitMs = currentCliWriteWait().waitMs;
   if (isThinClient(cfg)) {
     return {
       thin: true,
+      withNotices: (tool, doc, json) => withCommandNotices(tool, doc, json),
       call: async (tool, args) => {
         const raw = await callRemoteTool(cfg!, tool, { ...args, ...(source ? { source_id: source } : {}) }, { timeoutMs: cli.timeoutMs ?? 120_000, writeWaitMs });
         return unpackToolResult<Record<string, unknown>>(raw);
@@ -78,20 +84,43 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
     };
   }
   let engine: BrainEngine | undefined;
-  let sourceId: string | undefined;
+  let resolvedSource: { sourceId: string; localSourceImplicit: boolean; localSourceFromCheckout: boolean } | undefined;
+  let canonicalChecked = false;
+  let newRequestId = opts.newRequestId === true;
+  let meta: Record<string, unknown> | undefined;
   return {
     thin: false,
+    withNotices: (tool, doc, json) => withCommandNotices(tool, doc, json, meta),
     call: async (tool, args) => {
       const wire = { ...args };
-      const delegated = await maybeDelegateLocalOperation(tool, wire, cfg, { brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined, writeWaitMs });
-      if (delegated.handled) return delegated.result as Record<string, unknown>;
+      const firstCall = newRequestId;
+      newRequestId = false;
+      const delegated = await maybeDelegateLocalOperation(tool, wire, cfg, { brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined, writeWaitMs, newRequestId: firstCall });
+      if (delegated.handled) { meta = delegated.meta; return delegated.result as Record<string, unknown>; }
       engine ??= await connect();
-      if (sourceId === undefined) {
+      const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
+      if (resolvedSource === undefined) {
         const { resolveSourceWithTier } = await import('../../core/source-resolver.ts');
-        sourceId = (await resolveSourceWithTier(engine, source)).source_id;
+        const resolved = await resolveSourceWithTier(engine, source);
+        const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
+        const localSourceFromCheckout = resolved.tier === 'local_path';
+        resolvedSource = { sourceId: resolved.source_id, localSourceImplicit, localSourceFromCheckout };
+      }
+      if (!canonicalChecked && !enforced && resolvedSource.localSourceImplicit && !resolvedSource.localSourceFromCheckout && wire.source_id === undefined) {
+        const [{ detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError }, { localWriterAllowedSourceIds }] = await Promise.all([
+          import('../../core/source-resolver.ts'), import('../../core/persistence/unsourced-put-fork.ts')]);
+        const conflict = await detectNonCanonicalDuplicateCheckout(engine, undefined, { allowedSourceIds: await localWriterAllowedSourceIds(engine) });
+        if (conflict) throw nonCanonicalCheckoutError(tool, conflict);
+        canonicalChecked = true;
       }
       const { handleToolCall } = await import('../../mcp/server.ts');
-      return await replayWhilePending(() => handleToolCall(engine!, tool, wire, { sourceId, writeWaitMs }) as Promise<Record<string, unknown>>, writeWaitMs);
+      return await replayWhilePending(() => handleToolCall(engine!, tool, wire, {
+        sourceId: resolvedSource!.sourceId,
+        writeWaitMs,
+        emitNotice: captureOpNotice,
+        ...(!enforced && resolvedSource!.localSourceImplicit ? { localSourceImplicit: true } : {}),
+        ...(!enforced && resolvedSource!.localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
+      }) as Promise<Record<string, unknown>>, writeWaitMs);
     },
     transient: () => false,
     close: async () => { if (engine && opts.teardown !== false) await finishCliTeardown({ engine, drainTimeoutMs: 1000 }); },
@@ -154,7 +183,7 @@ export async function fileUploadBody(path: string): Promise<UploadBody> {
 async function reportFailure(error: unknown, command: string, json: boolean, requestId: string | undefined): Promise<void> {
   const { reportPersistenceCliError } = await import('../../commands/persistence-delegate.ts');
   const receipt = !(error instanceof OperationError) || !!error.writeRequest;
-  if (!receipt || !await reportPersistenceCliError(error, json || !!(error as OperationError)?.writeRequest)) setCliExitVerdict(writeCliError(error, command));
+  if (!receipt || !await reportPersistenceCliError(error, json || !!(error as OperationError)?.writeRequest)) setCliExitVerdict(writeCliError(error, command, { json }));
   if (requestId) process.stderr.write(`Retry the same ${command} with --request-id ${requestId}.\n`);
 }
 
@@ -205,7 +234,8 @@ export function parseAppendArgs(args: string[]): AppendArgs {
     const arg = args[i]!;
     if (arg === '--') { if (args[i + 1] !== undefined && out.slug === undefined) out.slug = args[++i]; continue; }
     if (arg === '--help' || arg === '-h') { out.help = true; continue; }
-    if (arg === '--json') { out.json = true; continue; }
+    if (arg === '--json' || arg === '--json=true') { out.json = true; continue; }
+    if (arg.startsWith('--json=')) throw usageError('--json is a switch and takes no value.', 'Write --json on its own, or leave it out.');
     if (arg === '--refuse-lowering') { out.refuse_lowering = true; continue; }
     const m = /^(--[a-z-]+)(?:=(.*))?$/s.exec(arg);
     if (m && APPEND_FLAGS[m[1]!]) {
@@ -233,8 +263,10 @@ const UPLOAD_ONLY_FLAGS = { expected_tail_sha256: '--expect-tail', region: '--re
 function refuseUploadFlags(parsed: AppendArgs, cap: number, size: string): void {
   const flags = (Object.keys(UPLOAD_ONLY_FLAGS) as Array<keyof typeof UPLOAD_ONLY_FLAGS>).filter(key => parsed[key] !== undefined).map(key => UPLOAD_ONLY_FLAGS[key]);
   if (!flags.length) return;
-  throw usageError(`${flags.join(', ')} apply only to an append whose call fits this connection's ${cap}-byte part cap; this one is ${size}.`,
-    'A larger append goes through an upload session, which appends at the end with region and separator auto and cannot check the tail. Drop those flags, or split the text into smaller appends.');
+  const suggestion = parsed.refuse_lowering === true
+    ? "A larger append goes through an upload session, which cannot enforce --refuse-lowering (and appends at the end with region and separator auto). Check the page's trust_tier with `gbrain get <slug> --json`, split the text into smaller appends under the cap, use `gbrain edit --refuse-lowering`, or write automated status to a linked companion page."
+    : 'A larger append goes through an upload session, which appends at the end with region and separator auto and cannot check the tail. Drop those flags, or split the text into smaller appends.';
+  throw usageError(`${flags.join(', ')} apply only to an append whose call fits this connection's ${cap}-byte part cap; this one is ${size}.`, suggestion);
 }
 
 /**
@@ -291,7 +323,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   let caller: PageWriteCaller | undefined;
   try {
     if (!parsed.slug) throw usageError("Missing required parameter 'slug' for 'gbrain append'.", 'Usage: gbrain append <slug> [--file PATH] (see `gbrain append --help`).');
-    caller = pageWriteCaller(() => ctx.connectEngine(), parsed.source ?? null);
+    caller = pageWriteCaller(() => ctx.connectEngine(), parsed.source ?? null, { newRequestId: parsed.request_id === undefined });
     let cap = caller.thin ? DIRECT_FRAME_MAX_BYTES : LOCAL_FRAME_MAX_BYTES;
     const input = await readAppendInput(parsed, cap);
     if ('text' in input ? input.text.length === 0 : input.body.bytes === 0) throw usageError('Nothing to append: the text is empty.', 'Pass non-empty text with --file or on stdin.');
@@ -330,7 +362,9 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
         result = await upload(body, begun);
       }
     }
-    await printAppendReceipt(result, parsed.json);
+    const { result: receipt, stderr } = caller.withNotices('append_page', result, parsed.json);
+    await printAppendReceipt(receipt as Record<string, unknown>, parsed.json);
+    if (stderr) process.stderr.write(stderr);
   } catch (error) {
     await reportFailure(error, 'append', parsed.json, requestId);
   } finally {
@@ -382,7 +416,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     try { size = statSync(resolvedPath).size; } catch (error) {
       throw usageError(`Cannot read ${path}: ${error instanceof Error ? error.message : String(error)}`, 'Pass --file a readable text file.');
     }
-    const thin = isThinClient(loadConfig());
+    const thin = isThinClient(tryLoadConfig());
     if (size <= PAGE_MAX_BYTES) {
       const content = decodeTextInput(readFileSync(resolvedPath), path);
       if (!thin || toolCallFrameBytes('put_page', { ...params, content }) <= DIRECT_FRAME_MAX_BYTES) {
@@ -392,7 +426,10 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     }
     const flags = ONE_REQUEST_ONLY.filter(key => params[key] !== undefined && params[key] !== false);
     if (flags.length) {
-      throw usageError(`${flags.map(key => `--${key.replace(/_/g, '-')}`).join(', ')} apply only to a page that fits one put_page request.`, `${path} is larger than one request. Drop those flags.`);
+      const suggestion = flags.includes('refuse_lowering')
+        ? `${path} is larger than one put_page request, and streamed uploads cannot enforce --refuse-lowering. Check the page's trust_tier with \`gbrain get <slug> --json\`, split the update under the one-request cap, use \`gbrain edit --refuse-lowering\`, or write automated status to a linked companion page.`
+        : `${path} is larger than one request. Drop those flags.`;
+      throw usageError(`${flags.map(key => `--${key.replace(/_/g, '-')}`).join(', ')} apply only to a page that fits one put_page request.`, suggestion);
     }
     if (!thin && params.content_origin !== undefined) {
       const originFlag = `--${'content_origin'.replace(/_/g, '-')}`;
@@ -413,7 +450,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     if (params.force === true && typeof params.expected_revision !== 'string') {
       throw usageError('--force applies only to a page that fits one put_page request or streams locally.', `${path} goes through an upload session, which replaces a page only with --expected-revision. Pass the page's revision (gbrain get --json).`);
     }
-    caller = pageWriteCaller(connect, source, { teardown: false });
+    caller = pageWriteCaller(connect, source, { teardown: false, newRequestId: params.request_id === undefined });
     const result = await uploadPageBody(caller.call, {
       slug: params.slug, mode: typeof params.expected_revision === 'string' ? 'replace' : 'create',
       request_id: typeof params.request_id === 'string' ? params.request_id : (params.request_id = randomUUID()),
@@ -423,10 +460,13 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
       wait_ms: typeof params.wait_ms === 'number' ? params.wait_ms : Math.min(currentCliWriteWait().waitMs, 30_000),
       ...(typeof params.content_origin === 'string' ? { content_origin: params.content_origin } : {}),
     });
-    const output = opts.format('put_page', result, params);
+    const { result: receipt, stderr } = caller.withNotices('put_page', result, params.json === true);
+    const output = opts.format('put_page', receipt, params);
     if (output) await writeStdoutFinal(output);
+    if (stderr) process.stderr.write(stderr);
   } catch (error) {
-    await reportFailure(error, 'put', params.json === true, typeof params.request_id === 'string' ? params.request_id : undefined);
+    const json = params.json === true || (params.json === undefined && (jsonRequested(['put', ...args]) || jsonRequested(process.argv.slice(2))));
+    await reportFailure(error, 'put', json, typeof params.request_id === 'string' ? params.request_id : undefined);
   } finally {
     await caller?.close();
     if (engine) await finishCliTeardown({ engine: await engine, drainTimeoutMs: 1000 });
@@ -446,9 +486,10 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
  */
 async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string, slug: string, source: string | null, params: Record<string, unknown>,
   content: { head?: { skip: number; bytes: Uint8Array }; provenance?: { source_kind: string | null; source_uri: string | null; ingested_via: string | null } } = {}): Promise<ImportResult | null> {
-  const resident = residentPersistenceConfig(loadConfig());
-  if (resident?.engine === 'pglite' && resident.database_path && !resident.database_url) {
-    const holder = inspectLockHolder(resident.database_path);
+  const resident = residentPersistenceConfig(tryLoadConfig());
+  const { inspectPgliteDatabasePath } = await import('../../core/pglite-path-inspect.ts');
+  if (resident?.engine === 'pglite' && typeof resident.database_path === 'string' && !resident.database_url && inspectPgliteDatabasePath(resident.database_path) === null) {
+    const holder = inspectLockHolder(resident.database_path.trim());
     if (holder.held && holder.pid !== process.pid) return null;
   }
   const engine = await connect();
@@ -466,8 +507,25 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
   if (!slug || slugifyPath(relativePath) !== slug) {
     throw usageError(`'${slug}' is not a canonical page slug.`, `A page over the single-string ceiling is written under its canonical slug; use '${slugifyPath(relativePath)}'.`);
   }
-  const { source_id: sourceId } = await resolveSourceWithTier(engine, source);
-  assertPageRevision(await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }), engineMutationPrecondition(parseMutationPrecondition(params)));
+  const resolved = await resolveSourceWithTier(engine, source);
+  const sourceId = resolved.source_id;
+  const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
+  const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
+  const localSourceFromCheckout = resolved.tier === 'local_path';
+  if (!enforced && localSourceImplicit && !localSourceFromCheckout) {
+    const [{ detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError }, { localWriterAllowedSourceIds }] = await Promise.all([
+      import('../../core/source-resolver.ts'), import('../../core/persistence/unsourced-put-fork.ts')]);
+    const conflict = await detectNonCanonicalDuplicateCheckout(engine, undefined, { allowedSourceIds: await localWriterAllowedSourceIds(engine) });
+    if (conflict) throw nonCanonicalCheckoutError('put', conflict);
+  }
+  const { assertUnsourcedPutKeepsSource } = await import('../../core/persistence/unsourced-put-fork.ts');
+  await assertUnsourcedPutKeepsSource(
+    { engine, config: tryLoadConfig(), remote: false, ...(localSourceImplicit && !enforced ? { localSourceImplicit: true } : {}), ...(localSourceFromCheckout && !enforced ? { localSourceFromCheckout: true } : {}) } as import('../../core/ops/contract.ts').OperationContext,
+    sourceId, { ...params, slug }, { operation: 'put_page' },
+  );
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+  assertPageRevision(snapshot, engineMutationPrecondition(parseMutationPrecondition(params)));
+  await (await import('../../core/persistence/secret-placeholders.ts')).assertFileKeepsSecrets(engine, slug, snapshot, () => createReadStream(resolve(path)));
   const result = await importStreamedMarkdownFile(engine, resolve(path), relativePath, { sourceId, inferFrontmatter: false, content }, stat, policy);
   if (result.status === 'skipped' && result.error) {
     if (result.refusal?.code === 'readers_noncanonical') throw (await import('../../core/persistence/readers-request.ts')).readersNoncanonicalRefusal({ slug, source_id: sourceId }, []);

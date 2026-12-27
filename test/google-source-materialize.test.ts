@@ -1101,14 +1101,12 @@ describe('google-source materialize', () => {
         expect(res2.deleted).toBe(1);
         expect(existsSync(join(dir, 'people/dana-example.md'))).toBe(false); // file removed
         expect(await slugsWhere(`slug = 'people/dana-example'`)).toEqual([]); // live row gone
-        // Honest current behavior: deletePageByRelPath routes through
-        // engine.deletePages, which HARD-deletes the row (DELETE FROM pages),
-        // so nothing remains — deleted or otherwise.
-        const gone = await engine.executeRaw<{ n: number | string }>(
-          `SELECT count(*) AS n FROM pages
+        // The row is hidden, not erased, so what the owner added to the page stays for the copy the cleanup keeps.
+        const gone = await engine.executeRaw<{ hidden: boolean }>(
+          `SELECT deleted_at IS NOT NULL AS hidden FROM pages
            WHERE source_id = 'gsrc' AND slug = 'people/dana-example'`,
         );
-        expect(Number(gone[0].n)).toBe(0);
+        expect(gone).toEqual([{ hidden: true }]);
 
         // (b) Rename: same resourceName, new displayName → the new slug
         // imports AND the old page is deleted instead of stranding.

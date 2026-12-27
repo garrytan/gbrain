@@ -10,11 +10,8 @@
  * months/seasons ("May I...", "Spring Boot"), quoted strings, and duration
  * questions ("how many days ago...").
  *
- * Candidate rescue uses ONLY existing BrainEngine methods (`searchKeyword`,
- * `searchTitles`, `searchVector`), preserving full privacy/source/type/date
- * bounds across PGLite, Postgres, Rust, and repo-less brains with zero
- * migrations and zero raw SQL.
  */
+import { isTimezoneLessIso, toEpochMicros } from './date-bounds.ts';
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { addDays, asksForDuration, toDay, type DayRange } from '../temporal-grammar.ts';
 import { warnOncePerProcess } from '../utils.ts';
@@ -23,6 +20,7 @@ import { filterExcludedRows } from './query-operators.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { HybridRequest } from './hybrid/request.ts';
 import type { ModalityMode } from './query-intent.ts';
+import { withoutSearchOutcomeTracking } from './outcome-telemetry.ts';
 
 export type CalendarSpecificity = 'day' | 'submonth' | 'month' | 'subseason' | 'season' | 'quarter';
 
@@ -568,55 +566,53 @@ function intersectWithCallerBounds(
   const winStartIso = `${addDays(window.start, -slackDays)}T00:00:00.000Z`;
   // Exclusive next-day midnight covers the full final 999 microseconds of the end day in Postgres.
   const winEndIso = `${addDays(window.end, slackDays + 1)}T00:00:00.000Z`;
-  const winStartMs = Date.parse(winStartIso);
-  const winEndMs = Date.parse(winEndIso);
+  const winStartUs = toEpochMicros(winStartIso);
+  const winEndUs = toEpochMicros(winEndIso);
+  if (winStartUs === null || winEndUs === null) return null;
 
-  const TZ_LESS_TIME_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?$/i;
-  const MAX_TZ_OFFSET_MS = 15 * 3_600_000;
+  const MAX_TZ_OFFSET_US = 16n * 3_600_000_000n;
 
   let afterDate = winStartIso;
-  let afterMs = winStartMs;
+  let afterUs = winStartUs;
   let afterDateInclusive = true;
   let afterTzUncertain = false;
   if (callerBounds.afterDate) {
-    const ms = Date.parse(callerBounds.afterDate);
+    const us = toEpochMicros(callerBounds.afterDate);
+    // Fail closed if an unparseable caller bound reaches temporal rescue.
+    if (us === null) return null;
     const callerInc = Boolean(callerBounds.afterDateInclusive);
-    const tzLess = TZ_LESS_TIME_RE.test(callerBounds.afterDate.trim());
-    if (Number.isFinite(ms)) {
-      if (ms >= afterMs || (tzLess && ms + MAX_TZ_OFFSET_MS >= afterMs)) {
-        afterDate = callerBounds.afterDate;
-        afterDateInclusive = ms > afterMs ? callerInc : (afterDateInclusive && callerInc);
-        afterMs = ms;
-        afterTzUncertain = tzLess;
-      }
+    const tzLess = isTimezoneLessIso(callerBounds.afterDate);
+    if (us >= afterUs || (tzLess && us + MAX_TZ_OFFSET_US >= afterUs)) {
+      afterDate = callerBounds.afterDate;
+      afterDateInclusive = us > afterUs ? callerInc : (afterDateInclusive && callerInc);
+      afterUs = us;
+      afterTzUncertain = tzLess;
     }
   }
 
   let beforeDate = winEndIso;
-  let beforeMs = winEndMs;
+  let beforeUs = winEndUs;
   let beforeDateInclusive = false;
   let beforeTzUncertain = false;
   if (callerBounds.beforeDate) {
-    const ms = Date.parse(callerBounds.beforeDate);
+    const us = toEpochMicros(callerBounds.beforeDate);
+    // Fail closed if an unparseable caller bound reaches temporal rescue.
+    if (us === null) return null;
     const callerInc = Boolean(callerBounds.beforeDateInclusive);
-    const tzLess = TZ_LESS_TIME_RE.test(callerBounds.beforeDate.trim());
-    if (Number.isFinite(ms)) {
-      if (ms <= beforeMs || (tzLess && ms - MAX_TZ_OFFSET_MS <= beforeMs)) {
-        beforeDate = callerBounds.beforeDate;
-        beforeDateInclusive = ms < beforeMs ? callerInc : (beforeDateInclusive && callerInc);
-        beforeMs = ms;
-        beforeTzUncertain = tzLess;
-      }
+    const tzLess = isTimezoneLessIso(callerBounds.beforeDate);
+    if (us <= beforeUs || (tzLess && us - MAX_TZ_OFFSET_US <= beforeUs)) {
+      beforeDate = callerBounds.beforeDate;
+      beforeDateInclusive = (us < beforeUs || tzLess) ? callerInc : (beforeDateInclusive && callerInc);
+      beforeUs = us;
+      beforeTzUncertain = tzLess;
     }
   }
 
-  const tzMargin = (afterTzUncertain ? MAX_TZ_OFFSET_MS : 0) + (beforeTzUncertain ? MAX_TZ_OFFSET_MS : 0);
-  if (afterMs - beforeMs > tzMargin) {
+  const tzMargin = (afterTzUncertain ? MAX_TZ_OFFSET_US : 0n) + (beforeTzUncertain ? MAX_TZ_OFFSET_US : 0n);
+  if (afterUs - beforeUs > tzMargin) {
     return null;
   }
-  // Only declare an equal-millisecond range empty when both bounds are the identical string
-  // (preserving valid Postgres sub-millisecond ranges like .000100Z..000900Z).
-  if (afterMs === beforeMs && afterDate === beforeDate && (!afterDateInclusive || !beforeDateInclusive)) {
+  if (afterUs === beforeUs && !afterTzUncertain && !beforeTzUncertain && (!afterDateInclusive || !beforeDateInclusive)) {
     return null;
   }
   return { afterDate, afterDateInclusive, beforeDate, beforeDateInclusive };
@@ -655,9 +651,8 @@ export async function fetchTemporalDateRescue(
 
   const callerRequestedDateBound = Boolean(searchOpts.afterDate || searchOpts.beforeDate);
   const tasks: Array<Promise<SearchResult[]>> = [];
-  // Auxiliary date rescue injects afterDate/beforeDate even when the caller asked for none;
-  // fail open on engine_capability_missing for those injected bounds (e.g. Rust searchVector),
-  // while still propagating capability refusals when the caller explicitly requested date bounds.
+  // Auxiliary date rescue injects afterDate/beforeDate even when the caller asked for none; fail
+  // open on engine_capability_missing for those injected bounds, while still propagating capability refusals when the caller explicitly requested date bounds.
   const runSafe = (work: Promise<SearchResult[]>, allowCapabilityFailOpen = false): Promise<SearchResult[]> =>
     work.catch((err: unknown) => {
       if (!allowCapabilityFailOpen || callerRequestedDateBound) {
@@ -702,8 +697,7 @@ export async function fetchTemporalDateRescue(
   }
 
   // 3. Date-bounded vector rescue reusing the already-computed query embedding (0 extra embed calls).
-  // Skip on Rust engine where searchVector rejects afterDate/beforeDate by design.
-  if (opts?.queryEmbedding && engine.kind !== 'rust') {
+  if (opts?.queryEmbedding) {
     for (const bw of boundedWindows) {
       const vecOpts: SearchOpts = {
         ...rescueBaseOpts,
@@ -715,7 +709,7 @@ export async function fetchTemporalDateRescue(
         beforeDate: bw.beforeDate,
         beforeDateInclusive: bw.beforeDateInclusive,
       };
-      tasks.push(runSafe(engine.searchVector(opts.queryEmbedding, vecOpts), true));
+      tasks.push(runSafe(withoutSearchOutcomeTracking(() => engine.searchVector(opts.queryEmbedding!, vecOpts)), true));
     }
   }
 

@@ -41,7 +41,7 @@ import { dispatchFactsBackstopEffect } from '../src/core/persistence/effect-fact
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
-import { UnrecoverableError } from '../src/core/minions/errors.ts';
+import { JobDeferredError, UnrecoverableError } from '../src/core/minions/errors.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { WRITE_DEFERRED_UNADMITTED, WRITE_PENDING_ACCEPTED, writeFactsAbsorbFailure } from '../src/core/facts/absorb-log.ts';
@@ -228,16 +228,20 @@ test('a job deadline bounds the publish wait; the pending write is logged as acc
   });
 }, 90_000);
 
-test('a busy canonical writer before admission is logged as deferred, never as accepted, and the job retries', async () => {
+test('a busy canonical writer before admission is logged as deferred, never as accepted, and defers without burning an attempt', async () => {
   await fixture('contended', async ({ sourceId, job }) => {
     const lock = (await acquireWorktree((await getWorktreeBinding(engine, sourceId))!, 1_000))!;
-    let error: (Error & { code?: string; writeRequest?: unknown }) | null;
+    let error: Error | null;
     try {
       error = await makeFactsAbsorbHandler(engine)(jobContext(job, null)).then(() => null, (e: Error) => e);
     } finally { await lock.release(); }
     expect(error).not.toBeInstanceOf(UnrecoverableError);
-    expect(error?.code).toBe('writer_lock_unavailable');
-    expect(error?.writeRequest).toBeUndefined();
+    expect(error).toBeInstanceOf(JobDeferredError);
+    const deferred = error as JobDeferredError;
+    expect(deferred.reason).toBe('writer_lock_unavailable');
+    expect(deferred.retryInMs).toBeGreaterThanOrEqual(3_750);
+    expect(deferred.retryInMs).toBeLessThanOrEqual(60_000);
+    expect(deferred.cause).toMatchObject({ code: 'writer_lock_unavailable', writeRequest: undefined });
     expect(chatCalls).toBe(0);
     expect(await factRequests(sourceId)).toEqual([]);
     const summaries = (await absorbRows(sourceId)).map(r => r.summary);

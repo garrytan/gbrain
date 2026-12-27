@@ -75,10 +75,14 @@ refusal, which always prints a notice):
 - the serve was started for a different brain or environment. The CLI sends
   its identity and the serve compares it part by part with its own: the brain
   (host or mount), the gbrain version, the config home, the config file (path
-  and content), the database target and the read-behavior environment. The
-  database target is the host, database, user and `options` parameter, never
-  the password or driver-only parameters such as `prepare=`, `sslmode` or
-  `application_name`. The port must match too, except on a Supabase Supavisor
+  and every setting a read could use), the database target and the read-behavior environment. The
+  database target is the host, database, user (from the URL, or from `PGHOST`,
+  `PGPORT`, `PGDATABASE` and `PGUSER` where it leaves them out) and every URL
+  parameter Postgres receives as a session setting (`options`, `search_path`),
+  each spelled as the driver uses it (`/brain` and `/%62rain` differ; a
+  list of several hosts is compared whole, with those variables),
+  never the password or driver-only parameters such as `prepare=`, `sslmode`
+  or `application_name`. The port must match too, except on a Supabase Supavisor
   pooler host (`*.pooler.supabase.com`), where the same host and user name the
   same database, so a serve on the session lane (5432) answers CLI calls made
   on the transaction lane (6543). On any other host another port is another
@@ -86,30 +90,39 @@ refusal, which always prints a notice):
   the `GBRAIN_*` settings that can change an answer or where query text goes
   (`READ_BEHAVIOR_ENV` in `src/core/cli-socket/identity.ts`: models,
   embeddings, search tuning, visibility, timeouts, schema pack, AI call log,
-  contributor capture and the like), which provider API keys are set (never
-  their values, for every provider), and the values of the provider routing
+  contributor capture and the like), the provider API keys (compared as
+  SHA-256, so a rotated key is refused and no key is ever sent or logged), and the values of the provider routing
   settings (base URLs, endpoints, deployments, API versions, org, project and
   group ids) of every provider either side can call. A provider neither side
-  can call (one of its required variables is unset in the environment and the
-  config file, and none of its keys is set) cannot reach an answer, so its
+  can call (one of its required variables is unset in the environment, the
+  config file and the brain's database, and none of its keys is set) cannot reach an answer, so its
   routing settings may differ: an Azure API version exported in a shell that
-  has no Azure endpoint no longer refuses the call. The identity decides which
+  has no Azure endpoint no longer refuses the call. When a model runs through
+  the local `claude` command, `HOME`, `CLAUDE_CONFIG_DIR` and
+  `CLAUDE_CODE_OAUTH_TOKEN` are compared too, because they pick its account. A
+  guardrail module (`GBRAIN_GUARDRAILS_MODULE`) is compared by the text the
+  serve loaded; files that module imports are not compared, so restart the
+  serve after changing one. The identity decides which
   answer a call may reuse, never who may connect (see Security).
   Connection sizing and driver settings (`GBRAIN_POOL_SIZE`,
   `GBRAIN_DIRECT_POOL_SIZE`, `GBRAIN_PREPARE`, ...), the database URL
   variables and `GBRAIN_SOURCE` (which every request carries and the serve
   resolves for that call) may differ. `GBRAIN_HOME` and `GBRAIN_BRAIN_ID`
   count by the config home and brain they resolve to, so a serve that exports
-  `GBRAIN_HOME` matches a CLI that reaches the same home through `HOME`. Editing `config.json`, changing a listed
-  variable or upgrading gbrain while a serve runs sends CLI calls to the normal
-  path until the serve restarts with the same settings. The refusal names the
+  `GBRAIN_HOME` matches a CLI that reaches the same home through `HOME`.
+  A variable that `~/.gbrain/.env` adds while the serve runs refuses too.
+  Changing a listed variable, upgrading gbrain, or [changing a setting a read
+  uses](#settings-changed-while-the-serve-runs) while a serve runs sends CLI
+  calls to the normal path until the serve restarts with the same settings. The refusal names the
   part that differed, never its value: `refused (identity_mismatch): database
   port`, `env GBRAIN_MODEL`, `provider key VOYAGE_API_KEY`, `config
-  contents`, and the serve logs each distinct one once. Every refused call
+  contents`, `model settings`, `search settings`, and the serve logs each distinct one once. Every refused call
   also prints a `socket_identity_mismatch` notice naming the part (an
   `[AGENT]` block on a non-TTY stdout, stderr under `--json` or on a TTY),
   and the serve counts refusals by part for `gbrain doctor --only
-  cli_socket_refusals`, which warns while any happened in the last 24 hours;
+  cli_socket_refusals`, which warns while any happened in the last 24 hours
+  and says what to restart or align. The count belongs to the running serve:
+  it starts at zero when a serve opens the socket;
 - the CLI targets a mount brain (`--brain <mount>` and the other mount tiers).
 
 A warm call that takes longer than 30 seconds, or than its `--timeout` when
@@ -132,6 +145,39 @@ whenever a call falls back, including when no socket exists (`no socket at
 <path>`, with how to start one), and one `[cli-socket] warm: <command>
 answered by the serve socket at <path>` line when the serve answers. `GBRAIN_CLI_SOCKET=0` makes a CLI call skip the
 socket entirely, for comparisons and benchmarks.
+
+<a id="settings-changed-while-the-serve-runs"></a>
+### Settings changed while the serve runs
+
+A serve refuses a CLI call when a setting a read uses is no longer the one it
+runs on, and the call takes its cold path until the serve restarts:
+
+- **`config.json` settings no read uses** change nothing. These are `skills`
+  (the skill resolver), `self_upgrade`, `autopilot`, `minions`, `backup`,
+  `doctor`, `migrate`, `google`, `push`, `hooks`, `secrets` and
+  `protocol_installed_at` (`HARMLESS_CONFIG_KEYS` in
+  `src/core/cli-socket/identity.ts`), and the file's whitespace.
+- **Every other `config.json` setting**, one this release does not know
+  included, refuses (`config contents`). So does an edit made while the serve
+  was still starting. `gbrain config set` writes provider keys to this file.
+- **Models and provider URLs set with `gbrain config set`** live in the brain's
+  database. The serve compares what it runs on with what the brain says now, on
+  every call, and refuses (`model settings`) when they differ, so query text
+  never goes to a model you have replaced. A newer list of OpenAI models that
+  changes an unpinned default refuses the same way.
+- **A provider key saved with `gbrain creds set`** or on the Connections page is used
+  from the next call. If it changes a default model, the serve refuses
+  (`model settings`) until its next MCP call or a restart.
+- **A call the serve has accepted** finishes on the models it was accepted with,
+  even if another client changes them meanwhile.
+- **`search.hnsw_iterative_scan`, `search.vector_legacy_guard` and
+  `search.vector_halfvec_index`** are kept from the first search or CLI read the serve answers, so a
+  change refuses (`search settings`).
+- **Other `gbrain config set` keys**, such as `search.mode`, are read fresh for
+  each call. `search.keyword_statement_timeout_ms`, a time limit, applies after
+  a restart.
+- **Settings that cannot be read** (`settings_unreadable`) send that one call to
+  the cold path.
 
 <a id="caller-timeouts"></a>
 ## Caller timeouts
@@ -178,4 +224,6 @@ A warm call skips the cold path's connect-time work, so one-time startup
 notices (pending-migration warnings, upgrade disclosures) appear only on cold
 calls. Each warm request reads the DB-plane config once, in one statement, and
 answers every later config read in that request from it; nothing carries over
-to the next request, so a `gbrain config set` reaches the next warm call.
+to the next request, so a `gbrain config set` reaches the next warm call (a
+model, provider or vector search change [refuses](#settings-changed-while-the-serve-runs)
+until the serve restarts).

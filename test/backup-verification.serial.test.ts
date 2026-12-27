@@ -257,6 +257,17 @@ test('successive bounded checks prioritize pending roots and retain identity-bou
   } finally { probe.mockRestore(); }
 }, 25_000);
 
+test('checks a day apart reach every repository in turn, though the evidence of the day before has expired', async () => {
+  const roots = await Promise.all(Array.from({ length: BACKUP_REMOTE_PROBE_CAP + 2 }, async (_, i) => (await repository(`days-${i}`)).root));
+  const reached = new Set<string>();
+  for (const day of [0, 1]) {
+    const at = new Date(now.getTime() + day * 86400000);
+    const { assets } = await getBackupStatus(engine(roots), { ...verified, forceRefresh: true, now: at });
+    for (const asset of assets) if (asset.verification?.state === 'verified' && asset.verification.checked_at === at.toISOString()) reached.add(asset.id);
+  }
+  expect(reached.size).toBe(roots.length);
+}, 25_000);
+
 test('retained evidence is invalidated by local identity, source, commit, remote, push and clock changes', async () => {
   for (const change of ['head', 'branch', 'origin', 'replacement', 'dirty', 'push', 'source', 'future', 'stale']) {
     const { root, remote } = await repository(`identity-${change}`);

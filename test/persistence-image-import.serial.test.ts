@@ -16,7 +16,7 @@ mock.module('../src/core/embedding.ts', () => ({ ...realEmbedding, embedMultimod
   await provider?.();
   return inputs.map(() => new Float32Array(1024).fill(0.125));
 } }));
-const { importManagedFile } = await import('../src/core/persistence/import-mutations.ts');
+const { importManagedFile, importManagedFiles } = await import('../src/core/persistence/import-mutations.ts');
 const { disposePersistenceConsumer } = await import('../src/core/persistence/service.ts');
 const { claimWorktree } = await import('../src/core/persistence/ownership.ts');
 const { registerLocalWriter } = await import('../src/core/persistence/identity.ts');
@@ -86,6 +86,31 @@ test('no-embed imports image metadata without any provider or embedding outbox w
     expect(readFileSync(join(f.root, 'photo.png'))).toEqual(bytes);
     expect(await engine.executeRaw("SELECT id FROM persistence_effects WHERE source_id=$1 AND kind='embedding'", [f.sourceId])).toHaveLength(0);
     provider = undefined;
+  }
+}), 120_000);
+
+test('an empty replacement leaves the managed image intact while the next file imports', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const f = await fixture(engine), slug = 'photo.png', opts = { sourceId: f.sourceId };
+    expect((await importManagedFile(engine, f.file, slug, opts)).status).toBe('imported');
+    const page = await engine.getPage(slug, opts);
+    const stored = await engine.getFile(f.sourceId, slug);
+    const chunks = await engine.getChunks(slug, opts);
+    const before = embeddingCalls;
+    const empty = `${f.file}.empty.png`;
+    writeFileSync(empty, Buffer.alloc(0));
+    const [bad, good] = await importManagedFiles(engine, [
+      { filePath: empty, sourcePath: slug },
+      { filePath: f.file, sourcePath: 'next.png' },
+    ], opts);
+    expect(bad).toMatchObject({ status: 'rejected', reason: { code: 'invalid_params', message: expect.stringContaining('empty image') } });
+    expect(good).toMatchObject({ status: 'fulfilled', value: { status: 'imported', slug: 'next.png' } });
+    expect(embeddingCalls).toBe(before + 1);
+    expect(await engine.getPage(slug, opts)).toEqual(page);
+    expect(await engine.getFile(f.sourceId, slug)).toEqual(stored);
+    expect(await engine.getChunks(slug, opts)).toEqual(chunks);
+    expect(readFileSync(join(f.root, slug))).toEqual(bytes);
+    expect(readFileSync(join(f.root, 'next.png'))).toEqual(bytes);
   }
 }), 120_000);
 

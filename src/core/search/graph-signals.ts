@@ -38,6 +38,7 @@
  * rates cross-process.
  */
 
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SearchResult, PageReadPolicy } from '../types.ts';
 import type { AdjacencyRow } from '../types.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -347,6 +348,7 @@ export async function applyGraphSignals(
       ? await opts.adjacencyFn(uniquePageIds)
       : await engine.getAdjacencyBoosts(uniquePageIds, hasReadPolicy(opts) ? opts : undefined);
   } catch (err) {
+    if (opts.beforeDate) rethrowCapabilityRefusal(err);
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({
       error_summary: truncateErrorSummary(msg),

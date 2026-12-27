@@ -13,9 +13,11 @@ import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM } from '../persistence/p
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { fenceTranscriptText, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
 import { opTransport, paramUse } from './op-fix.ts';
 import {
+  localFederatedScope,
   readPolicyOpts,
   readHolders,
   thinkSourceScopeOpts,
@@ -64,7 +66,7 @@ export async function takesHiddenFromResult(ctx: OperationContext, op: string, r
 
 /** GST-687: a remote reader gets a claim below the owner's tier (an agent's take, an ingested one) quoted as its page's, with its free-text sources. */
 function quoteTakes<T extends { claim: string; page_slug: string; trust_tier: string; source?: string | null; resolved_source?: string | null }>(ctx: OperationContext, rows: T[]): Array<T | (T & { quoted: 'transcript' })> {
-  if (ctx.remote === false) return rows;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return rows;
   return rows.map(r => {
     if (!quotesTier(r.trust_tier)) return r;
     const fence = (text: string) => fenceTranscriptText(text, r.page_slug);
@@ -103,8 +105,8 @@ const takes_list: Operation = {
   handler: async (ctx, p) => {
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     const rows = await ctx.engine.listTakes({
-      // #2200-class: honor federated/source scope (via the take's page.source_id).
-      ...await readPolicyOpts(ctx),
+      // #2200-class / #12126: honor federated/source scope (via the take's page.source_id).
+      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
       page_slug: p.page_slug as string | undefined,
       holder: p.holder as string | undefined,
       kind: p.kind as never,
@@ -138,7 +140,7 @@ const takes_search: Operation = {
   handler: async (ctx, p) => {
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     const hits = await ctx.engine.searchTakes(p.query as string, {
-      ...await readPolicyOpts(ctx),
+      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
       limit: p.limit as number | undefined,
       takesHoldersAllowList: readHolders(ctx),
       eligibility,
@@ -314,7 +316,7 @@ export const THINK_REMOTE_MODELS_KEY = 'think.remote_models';
  */
 async function remoteThinkModel(engine: OperationContext['engine'], requested: string | undefined): Promise<{ model?: string; ignored?: 'not_allowed' | 'unusable' }> {
   if (!requested) return {};
-  const [{ resolveModel }, { normalizeModelId }, { probeChatModel, isAvailable }] = await Promise.all([
+  const [{ chatKeyStopped, resolveModel }, { normalizeModelId }, { probeChatModel, isAvailable }] = await Promise.all([
     import('../model-config.ts'), import('../model-id.ts'), import('../ai/gateway.ts'),
   ]);
   const resolve = async (cliFlag?: string) => normalizeModelId(await resolveModel(engine, { cliFlag, configKey: 'models.think', tier: 'deep', fallback: 'opus' }));
@@ -322,7 +324,8 @@ async function remoteThinkModel(engine: OperationContext['engine'], requested: s
   if (wanted === host) return {};
   const allowed = await Promise.all((listed ?? '').split(',').map(m => m.trim()).filter(Boolean).map(m => resolve(m)));
   if (!allowed.includes(wanted)) return { ignored: 'not_allowed' };
-  return probeChatModel(wanted).ok && isAvailable('chat', wanted) ? { model: wanted } : { ignored: 'unusable' };
+  // A model whose saved key the owner stopped stays the one asked for, so its answer isn't bought from the host's other provider.
+  return chatKeyStopped(wanted) || (probeChatModel(wanted).ok && isAvailable('chat', wanted)) ? { model: wanted } : { ignored: 'unusable' };
 }
 
 const think: Operation = {
@@ -336,6 +339,7 @@ const think: Operation = {
     anchor: { type: 'string', description: 'Pull the entity subgraph around this slug' },
     rounds: { type: 'number', description: 'Multi-pass: 1 (default). Round-loop scaffolding is in place; gap-driven retrieval ships in v0.29.' },
     save: { type: 'boolean', description: 'Persist a synthesis page (local-CLI only; ignored for MCP)' },
+    visibility: { type: 'string', enum: ['private'], description: 'With a local save: only the owner reads the page.' },
     take: { type: 'boolean', description: 'Append a take row to the anchor page (requires anchor)' },
     model: { type: 'string', description: 'Model override (alias or full id). Falls through models.think → models.default → GBRAIN_MODEL → opus. Remote callers get the host think model unless the host lists this one in think.remote_models.' },
     since: { type: 'string', description: 'Start of temporal window (YYYY-MM-DD or YYYY-MM). Omit both bounds and a question naming one explicit date (2026-09-15, 2026-09, September 2026) is bounded to it; the result says window_source.' },
@@ -347,9 +351,13 @@ const think: Operation = {
   mutating: true,
   handler: async (ctx, p) => {
     const remote = ctx.remote ?? true;
-    // Codex P1 #7 + privacy: remote callers cannot persist via MCP.
-    const safeSave = remote ? false : Boolean(p.save);
-    const safeTake = remote ? false : Boolean(p.take);
+    const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    // Codex P1 #7 + privacy: remote and --as preview callers cannot persist.
+    const safeSave = remoteRead ? false : Boolean(p.save);
+    const safeTake = remoteRead ? false : Boolean(p.take);
+    const { privateSaveRequested } = await import('../trust/page-write.ts');
+    const privatePage = privateSaveRequested(p.visibility as string | undefined, 'visibility');
+    if (privatePage && !remoteRead && !safeSave) throw opError('invalid_params', 'visibility needs save: true, because only a saved page has a visibility.', 'Add save: true, or leave visibility out.');
     // v0.40.2.0: thread source-scope scalars + remote flag for trajectory
     // injection. `sourceScopeOpts(ctx)` returns the federated array (when
     // present) OR the scalar; we pass both through to runThink which
@@ -364,7 +372,7 @@ const think: Operation = {
       // #3734: MCP think must populate the question vector for takes retrieval.
       embedQuestion: (q) => embedQueryWithPrefix(ctx.engine, q),
       anchor: p.anchor ? String(p.anchor) : undefined,
-      rounds: remote ? 1 : typeof p.rounds === 'number' ? (p.rounds as number) : undefined,
+      rounds: remoteRead ? 1 : typeof p.rounds === 'number' ? (p.rounds as number) : undefined,
       save: safeSave,
       take: safeTake,
       model: thinkModel.model,
@@ -377,7 +385,7 @@ const think: Operation = {
       takesHoldersAllowList: readHolders(ctx),
       ...thinkScope,
       excludePrivate: (await readPolicyOpts(ctx)).excludePrivate,
-      remote: ctx.remote !== false, // fail-closed: anything not strictly false is untrusted (CLAUDE.md invariant)
+      remote: remoteRead, // fail-closed: anything not strictly trusted local is untrusted (CLAUDE.md invariant)
     }).catch((e: unknown) => { throw thinkModelError(ctx, e); });
     result.answer = result.answer.replace(' or pass `client`', ' on the brain host');
     // A6: the fallback cause is a provider error line, host posture an HTTP caller is never told.
@@ -408,6 +416,7 @@ const think: Operation = {
         // '__all__' is a read scope, not a write destination: an unscoped save keeps the default source.
         sourceId: ctx.sourceId === ALL_SOURCES ? undefined : ctx.sourceId,
         ...(thinkScope.allowedSources ? { allowedSources: thinkScope.allowedSources } : {}),
+        ...(privatePage ? { private: true } : {}),
       }).catch(pendingWarning('SAVE_PENDING'));
       savedSlug = persisted?.slug;
       evidenceInserted = persisted?.evidenceInserted ?? 0;
@@ -441,11 +450,11 @@ const think: Operation = {
       result.warnings.push(`MODEL_OVERRIDE_IGNORED:${thinkModel.ignored}`);
       ctx.emitNotice?.(modelOverrideIgnoredNotice(thinkModel.ignored));
     }
-    if (remote && (Boolean(p.save) || Boolean(p.take))) ctx.emitNotice?.(thinkNotSavedNotice());
+    if (remoteRead && (Boolean(p.save) || Boolean(p.take))) ctx.emitNotice?.(thinkNotSavedNotice());
     const { recordThinkAnswer, feedbackMetaFields } = await import('../feedback/record.ts');
     const feedbackMeta = feedbackMetaFields(await recordThinkAnswer(ctx, 'think', result));
     const evidence = result.taint_refs && [...result.taint_refs, ...(result.room_extra ?? [])];
-    delete result.feedback_evidence; delete result.taint_refs; delete result.room_extra;
+    delete result.feedback_evidence; delete result.taint_refs; delete result.room_extra; delete result.quotes_hidden;
     const { persist: _persist, persist_base: _persistBase, ...visible } = result;
     // GBRA-498: a think answer going into a room is marked at the strictest class of everything it was built from.
     return keepRoomEvidence({
@@ -456,7 +465,7 @@ const think: Operation = {
       saved_slug: savedSlug || null,
       evidence_inserted: evidenceInserted,
       take_row: takeRow,
-      remote_persisted_blocked: remote && (Boolean(p.save) || Boolean(p.take)),
+      remote_persisted_blocked: remoteRead && (Boolean(p.save) || Boolean(p.take)),
     }, evidence);
   },
   // hidden: 'think' is in CLI_ONLY (src/cli.ts) — the richer runThinkCli

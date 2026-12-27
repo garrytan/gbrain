@@ -49,3 +49,26 @@ test('consent sessions have independent sixty-request allowances', async () => {
     expect((await fetch(base)).status).toBe(401);
   } finally { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); }
 });
+
+test('continuity limiter allows 600 requests per session, blocks 601 with RFC 9457 429 RATE_LIMITED, and isolates sessions from connections', async () => {
+  const app = express(); const limits = createAdminLimiters(); app.use(cookieParser());
+  app.get('/continuity', limits.continuity, (_req, res) => res.status(200).json({ ok: true }));
+  app.get('/connections', limits.connections, (_req, res) => res.status(200).json({ ok: true }));
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    const address = server.address() as { port: number }; const base = `http://127.0.0.1:${address.port}`;
+    const sessA = { headers: { Cookie: 'gbrain_admin=session-a' } };
+    const sessB = { headers: { Cookie: 'gbrain_admin=session-b' } };
+    for (let i = 0; i < 600; i++) expect((await fetch(`${base}/continuity`, sessA)).status).toBe(200);
+    const blocked = await fetch(`${base}/continuity`, sessA);
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get('retry-after')).toBe('60');
+    expect(blocked.headers.get('cache-control')).toBe('no-store');
+    expect(blocked.headers.get('content-type')).toContain('application/problem+json');
+    const problem = await blocked.json() as { code: string; status: number };
+    expect(problem.code).toBe('RATE_LIMITED');
+    expect(problem.status).toBe(429);
+    expect((await fetch(`${base}/continuity`, sessB)).status).toBe(200);
+    expect((await fetch(`${base}/connections`, sessA)).status).toBe(200);
+  } finally { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); }
+});

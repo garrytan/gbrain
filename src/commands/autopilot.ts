@@ -26,9 +26,11 @@ import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
+import { crontabLines, readUserCrontab } from '../core/user-crontab.ts';
+import { openUserFile } from '../core/user-file.ts';
 import { defaultRelaunchDeps, relaunchAfterSwap, type RelaunchDeps } from './autopilot/relaunch.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { loadConfig, saveConfig, gbrainPath as gbrainHomePath } from '../core/config.ts';
+import { loadConfigFileOnly, saveConfig, gbrainPath as gbrainHomePath } from '../core/config.ts';
 import {
   classifyAutopilotLockHolder,
   type AutopilotLockProbeDeps,
@@ -51,7 +53,6 @@ import {
   SWAPPED_REASON,
 } from '../core/self-upgrade.ts';
 import { prepareSwapReceipt, settleAutopilotSwap } from '../core/self-upgrade-swap.ts';
-import { installAddonWithInstalledBinary } from './rust-addon-upgrade.ts';
 import { logSelfUpgrade } from '../core/audit/self-upgrade-audit.ts';
 import { readHostBun } from '../core/bun-floor.ts';
 import { detectInstallMethod, readInstallTargetFloor } from './upgrade.ts';
@@ -79,6 +80,7 @@ import {
   BOOTSTRAP_MARKER,
   brainCommand,
   cronLineBelongsToBrain,
+  cronLineStartsBrain,
   crontabIndicatesAutopilotInstall,
   autopilotJobStatus,
   detectOpenClaw,
@@ -87,6 +89,7 @@ import {
   plistWrapperPath,
   readIfExists,
   refuseForeignJob,
+  replaceCrontab,
   replaceLegacySharedJob,
   scriptWrapperPath,
   shellQuote,
@@ -351,7 +354,7 @@ export function decideLockAcquisition(
  */
 export function reconcileSelfUpgradeAtBoot(): void {
   try {
-    const cfg = loadConfig();
+    const cfg = loadConfigFileOnly();
     if (!cfg) return;
     const attempted = cfg.self_upgrade?.attempting_version;
     const { state, transition } = reconcileBreadcrumb(cfg.self_upgrade, VERSION);
@@ -437,7 +440,7 @@ export async function attemptAutopilotSelfUpgrade(
   relaunchDeps: RelaunchDeps = defaultRelaunchDeps(resolveGbrainCliPath),
 ): Promise<void> {
   try {
-    const cfg = loadConfig();
+    const cfg = loadConfigFileOnly();
     if (!cfg) return;
     if (resolveSelfUpgradeMode(cfg) !== 'auto') return;
 
@@ -513,14 +516,13 @@ export async function attemptAutopilotSelfUpgrade(
     }
     const swap = settleAutopilotSwap(VERSION, latestVersion, swapError, receiptPath);
     if (!swap.relaunch) return;
-    installAddonWithInstalledBinary({ ...process.env, GBRAIN_SKIP_STARTUP_HOOKS: '1' }); // relaunch runs no post-upgrade; outside the swap's deadline
 
     if (!mayContinue()) return;
     // Swap done + smoke-verified by `upgrade --swap-only`. Exit cleanly so the
     // supervisor (or the relauncher, #8840) starts the NEW binary, which reconciles the breadcrumb.
     const relaunch = await relaunchAfterSwap(relaunchDeps);
     if (relaunch.by === 'stay') {
-      const held = loadConfig();
+      const held = loadConfigFileOnly();
       if (held) { held.self_upgrade = { ...(held.self_upgrade ?? {}), last_check_ts: Date.now() }; saveConfig(held); }
       console.error(`[autopilot] self-upgrade swapped to ${swap.installed}, but nothing would start this daemon again (${relaunch.reason}), so it keeps running v${VERSION}; restart it to load the new build.`);
       return;
@@ -1266,7 +1268,8 @@ echo \$! > ${shellQuote(pidPath)}
   if (shouldInject({ detected, injectBootstrap: opts.injectBootstrap, noInject: opts.noInject })) {
     for (const candidate of bootstrapCandidates) {
       try {
-        const existing = readFileSync(candidate, 'utf-8');
+        const file = openUserFile(candidate);
+        const existing = file.text;
         const marker = BOOTSTRAP_MARKER;
         if (existing.includes(`${marker}\nbash ${scriptPath}`)) {
           console.log(`  [skip] ${candidate} already has the gbrain marker`);
@@ -1275,9 +1278,8 @@ echo \$! > ${shellQuote(pidPath)}
         // Backup before edit
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         const bakPath = `${candidate}.bak.${stamp}`;
-        writeFileSync(bakPath, existing);
         const snippet = `\n${marker}\nbash ${scriptPath}\n`;
-        writeFileSync(candidate, existing.trimEnd() + snippet);
+        file.write(existing.trimEnd() + snippet, bakPath);
         console.log(`  [injected] ${candidate} (.bak at ${bakPath})`);
       } catch (e) {
         console.error(`  [warn] failed to inject ${candidate}: ${e instanceof Error ? e.message : e}`);
@@ -1293,7 +1295,8 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
   // line is unchanged.
   const cronLine = `*/5 * * * * ${shellQuote(wrapperPath)} >> ${shellQuote(job.logPath)} 2>&1${job.cronMarker ? ` ${job.cronMarker}` : ''}`;
   try {
-    let existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
+    const table = readUserCrontab();
+    let existing = table;
     // A line of this brain is stale when it predates the brain's marker (a
     // pre-#5195 shared line) or runs a wrapper that is not this brain's
     // current one (the brain moved): either is replaced, never duplicated.
@@ -1303,7 +1306,7 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
     if (staleLines.length > 0) {
       existing = existing.split('\n').filter(l => !staleLines.includes(l)).join('\n');
       console.log(`Replacing ${staleLines.length} crontab line(s) that ran this brain from an older install with its current line.`);
-    } else if (ownLines.length > 0) {
+    } else if (existing.split('\n').some(l => cronLineStartsBrain(l, job) && [null, wrapperPath].includes(scriptWrapperPath(l)))) {
       console.log('Crontab entry already exists. Remove with: gbrain autopilot --uninstall');
       // The wrapper (and env template) were regenerated above, but cron
       // cannot reload a loop that is already running — it keeps its old
@@ -1314,13 +1317,7 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
       console.log('  The next cron tick relaunches it with the refreshed wrapper and env file.');
       return;
     }
-    // Use a temp file instead of echo pipe to avoid shell escaping issues (#1)
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- homeDir is configDir() of the local operator's own brain
-    const tmpFile = join(job.homeDir, 'crontab.tmp');
-    mkdirSync(job.homeDir, { recursive: true });
-    writeFileSync(tmpFile, existing.trimEnd() + '\n' + cronLine + '\n');
-    execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}'`, { stdio: 'pipe' });
-    try { unlinkSync(tmpFile); } catch { /* best-effort */ }
+    replaceCrontab(job.homeDir, table, [...crontabLines(existing), cronLine, ''].join('\n'));
     console.log('Installed crontab entry for gbrain autopilot (every 5 minutes)');
     console.log('  Uninstall: gbrain autopilot --uninstall');
   } catch (e: unknown) {
@@ -1368,6 +1365,7 @@ export function uninstallDaemon() {
   // Each path is idempotent (missing files = skip silently).
 
   let removed = 0;
+  let incomplete = false, wrapperInUse = false;
 
   // macOS launchd
   const labels: Array<{ label: string; legacy: boolean }> = [];
@@ -1416,6 +1414,15 @@ export function uninstallDaemon() {
     if (!existsSync(path)) continue;
     const wrapper = scriptWrapperPath(readIfExists(path) ?? '');
     if (legacy ? !legacyOnly(wrapper) : !ownsDefinition(path, wrapper)) continue;
+    // Remove marker-lines from any OpenClaw bootstrap we previously injected. The script stays while one still runs it,
+    // so that bootstrap keeps working and the next uninstall finds it again.
+    const bootstrap = stripBootstrapLines(path);
+    removed += bootstrap.removed;
+    if (bootstrap.failed) {
+      incomplete = wrapperInUse = true;
+      console.error(`  Kept ${path}: a bootstrap script still runs it. Fix that script, then run this again.`);
+      continue;
+    }
     try {
       unlinkSync(path);
       console.log(`Removed ephemeral start script: ${path}`);
@@ -1423,37 +1430,38 @@ export function uninstallDaemon() {
     } catch (e) {
       console.error(`  [warn] start script: ${e instanceof Error ? e.message : e}`);
     }
-    // Remove marker-lines from any OpenClaw bootstrap we previously injected.
-    removed += stripBootstrapLines(path);
   }
 
   // Linux crontab (don't gate on platform — the user may have run `--install
   // --target linux-cron` on a different machine that now has the crontab).
   try {
-    const existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
+    const existing = readUserCrontab();
     const lines = existing.split('\n');
     const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job));
+    const left = filtered.flatMap((l, i) => cronLineStartsBrain(l, job) || (!scriptWrapperPath(l) && crontabIndicatesAutopilotInstall(l)) ? [i + 1] : []);
+    if (left.length) {
+      console.log(`Left line ${left.join(', ')} of your crontab: it names gbrain autopilot beside other text. If it starts autopilot, remove it with crontab -e.`);
+    }
     if (filtered.length !== lines.length) {
-      const tmpFile = join(job.homeDir, 'crontab.tmp');
-      mkdirSync(job.homeDir, { recursive: true });
-      writeFileSync(tmpFile, filtered.join('\n'));
-      execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}' 2>/dev/null || true`, { stdio: 'pipe' });
-      try { unlinkSync(tmpFile); } catch { /* best-effort */ }
+      replaceCrontab(job.homeDir, existing, filtered.join('\n'));
       console.log('Removed crontab entry for gbrain autopilot');
       removed++;
     }
   } catch (e) {
+    incomplete = true;
     console.error(`  [warn] crontab: ${e instanceof Error ? e.message : e}`);
+    console.error('  If crontab -l shows a gbrain autopilot line, remove it with crontab -e.');
   }
 
-  // Wrapper script — shared by all targets
-  if (existsSync(wrapperPath)) {
+  // Wrapper script — shared by all targets; a kept start script still runs it
+  if (!wrapperInUse && existsSync(wrapperPath)) {
     try {
       unlinkSync(wrapperPath);
     } catch { /* best-effort */ }
   }
 
-  if (removed === 0) {
+  if (incomplete) setCliExitVerdict(1);
+  else if (removed === 0) {
     console.log('No autopilot install found for this brain. Nothing to uninstall.');
   }
 

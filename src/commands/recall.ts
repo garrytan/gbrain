@@ -38,13 +38,30 @@ import type { DegradedStamp } from '../core/degraded-stamp.ts';
 import { clampSearchLimit, MAX_SEARCH_LIMIT } from '../core/engine.ts';
 import { effectiveConfidence } from '../core/facts/decay.ts';
 import { resolveEntitySlug } from '../core/entities/resolve.ts';
-import { loadConfig, isThinClient } from '../core/config.ts';
+import { isThinClient } from '../core/config.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
+import type { GBrainConfig } from '../core/config.ts';
 import { RemoteMcpError } from '../core/remote-mcp-error.ts';
-import { activeRemoteConnectionKey, readRecallCursor, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
+import { activeRemoteConnectionKey, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveSourceId, resolveSourceIdEngineFree, SourceTargetError } from '../core/source-resolver.ts';
 import { usageError } from '../cli/cli-error.ts';
+import { printHostNotices } from '../cli/op-notices.ts';
+import { helpFlagRequested } from '../cli/subcommands.ts';
 import { parseSinceParam, SINCE_GRAMMAR } from '../core/facts/since-parse.ts';
 import { formatDateBracket } from '../core/search/chunk-header.ts';
+import {
+  AMBIGUOUS_ENTITY_SUGGESTION,
+  countUnconsolidatedFederated,
+  entitySplitLocalFederated,
+  fetchCursorPageFederated,
+  listRowsLocalFederated,
+  readFederatedRecallCursor,
+  recallCursorKey,
+  resolveRecallSourceScope,
+  type RecallLocalHelpers,
+} from './recall-local-federated.ts';
+import type { EntityCandidate } from '../core/facts/question-recall.ts';
 
 // Same kebab-case shape gate the source-resolver applies. v0.32: applied
 // locally on thin-client where the canonical resolver's assertSourceExists
@@ -68,9 +85,13 @@ export interface ParsedFlags {
   /** #4828/#7166: the entity came from --entity (never split or widened), not the bare positional. */
   entityExplicit: boolean;
   since: Date | null;
+  /** `--until`, as typed: the end of the period whose pages `--query` or `--question` puts first. */
+  until?: string;
   sessionId: string | null;
   grep: string | null;
   today: boolean;
+  /** True when --today synthesized `since`, false when an explicit --since was passed. */
+  todayImplicitSince?: boolean;
   supersessions: boolean;
   includeExpired: boolean;
   asContext: boolean;
@@ -123,11 +144,23 @@ export function parseFlags(args: string[]): ParsedFlags {
     rollup: false,
     watchSeconds: null,
   };
-  let positional = '';
+  const extraPositional = (token: string) => {
+    const flat = token.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').replace(/\[(\/?)(AGENT|SHOW USER|gbrain notice)/gi, '($1$2');
+    const safe = flat.length > 60 ? `${flat.slice(0, 59)}…` : flat;
+    return usageError(
+      `Unexpected extra argument '${safe}' for 'gbrain recall' (expected at most 1 positional argument: <entity>).`,
+      'If an entity name or query contains spaces, wrap it in quotes (e.g. gbrain recall "Alice Example"). Run `gbrain recall --help` for usage.',
+      { why: 'Unquoted extra words would be silently ignored and narrow recall to only the first word.' },
+    );
+  };
+  let positional: string | null = null;
   let entityFlag: string | null = null;
   let rawBudget: string | undefined;
+  let endOfOptions = false, postDashPositional = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    if (a === '--' && !endOfOptions) { endOfOptions = true; continue; }
+    if (endOfOptions) { if (positional === null) { positional = a; postDashPositional = true; continue; } if (postDashPositional && (a === '--json' || a === '--json=true' || a === '--json=false')) { out.json = a !== '--json=false'; continue; } throw extraPositional(a); }
     if (a === '--since') {
       const raw = args[i + 1];
       const valueGiven = raw !== undefined && !raw.startsWith('--');
@@ -140,6 +173,13 @@ export function parseFlags(args: string[]): ParsedFlags {
           });
       }
       out.since = since;
+      i++;
+      continue;
+    }
+    if (a === '--until') {
+      const raw = args[i + 1];
+      if (!raw || raw.startsWith('--')) throw usageError('--until requires a date or duration.', 'Pass a date such as 2026-08-31, or a duration such as 7d.');
+      out.until = raw;
       i++;
       continue;
     }
@@ -216,7 +256,8 @@ export function parseFlags(args: string[]): ParsedFlags {
       continue;
     }
     if (a.startsWith('--')) continue; // skip unknown flags silently
-    if (!positional) positional = a;
+    if (positional !== null) throw extraPositional(a);
+    positional = a;
   }
   if (entityFlag !== null && positional && positional !== entityFlag) {
     throw usageError(`--entity "${entityFlag.slice(0, 60)}" and the positional "${positional.slice(0, 60)}" name different entities.`,
@@ -230,10 +271,15 @@ export function parseFlags(args: string[]): ParsedFlags {
   out.budgetTokens = (out.budgetPolicy === 'query_first' && out.query?.trim()
     ? Number(rawBudget)
     : parseInt(rawBudget ?? '', 10)) || null;
-  if (out.today && !out.since) {
-    const start = new Date();
-    start.setHours(0, 0, 0, 0);
-    out.since = start;
+  if (out.today) {
+    if (!out.since) {
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      out.since = start;
+      out.todayImplicitSince = true;
+    } else {
+      out.todayImplicitSince = false;
+    }
   }
   return out;
 }
@@ -315,7 +361,7 @@ positional is an entity name, then a literal piece of fact text.
 
   gbrain recall <entity>                 facts about one entity (person, company, "user"); same as --entity <entity>
   gbrain recall --question "<q>"         facts ranked by relevance to a natural-language question
-  gbrain recall --query "<q>"            facts plus matching pages
+  gbrain recall --query "<q>"            facts plus matching pages; for a period add --since and --until
   gbrain recall --grep <text>            facts whose text contains <text>
   gbrain recall --since "8 hours ago"    facts from a time window (--today: today, rendered by kind)
   gbrain recall --session <id>           facts from one session
@@ -326,7 +372,9 @@ continues after the last one shown (local brains; a thin client warns instead).
 
 --since takes an ISO 8601 date or datetime, a duration ("8 hours ago", "30m",
 "2d") or a relative phrase ("6 weeks ago", "last month"). An unreadable
---since or a --session with no ID is refused (invalid_params, exit 2).
+--since or a --session with no ID is refused (invalid_params, exit 2). --until
+takes a date or "7d". With it, the pages dated from --since to --until
+come first, then the other results, and the facts keep their whole history.
 
 Options: --limit N, --include-expired, --json, --as-context, --source <id>,
 --budget-tokens N, --budget-policy facts_first|query_first, --supersessions,
@@ -335,7 +383,7 @@ Withdraw a fact with gbrain forget <fact-id>.
 `;
 
 export async function runRecall(engine: BrainEngine, args: string[], opts?: { timeoutMs?: number }): Promise<void> {
-  if (args.includes('--help') || args.includes('-h')) { process.stdout.write(RECALL_HELP); return; }
+  if (helpFlagRequested(args)) { process.stdout.write(RECALL_HELP); return; }
   const flags = parseFlags(args);
   const routing = callerRouting(opts?.timeoutMs);
   if (isOneShotRecall(flags)) {
@@ -348,7 +396,7 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
   }
 
   validateAndNormalizeFlags(flags);
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   const thinClient = isThinClient(cfg);
 
   if (flags.watchSeconds !== null && thinClient && flags.watchSeconds < WATCH_THIN_CLIENT_WARN_THRESHOLD) {
@@ -358,11 +406,11 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
     );
   }
 
-  const sourceId = await resolveSourceForRecall(engine, flags.source, thinClient, flags.sourceExplicit);
+  const { sourceId, sourceIds, pinned } = await resolveRecallSourceScope(engine, flags.source, thinClient, flags.sourceExplicit, routing);
 
   // MEMORY_VERBS v1 [c4]: the verb params route through the recall OP so the
   // CLI and MCP exercise the same arm (query/budget packing/superset envelope).
-  if (flags.query !== null || flags.budgetTokens !== null || flags.question !== null) {
+  if (isRecallVerbForm(flags)) {
     try {
       await renderRecallVerbResult(flags, await recallVerbResult(engine, flags, sourceId, routing));
     } catch (error) {
@@ -373,14 +421,15 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
 
   if (flags.watchSeconds !== null) {
     if (!thinClient && process.env.GBRAIN_ENFORCED_MEMBER === undefined) { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
-    await runWatchLoop(engine, flags, sourceId, thinClient, flags.watchSeconds);
+    await runWatchLoop(engine, flags, sourceId, thinClient, flags.watchSeconds, sourceIds, pinned);
     return;
   }
-  await runRecallOnce(engine, flags, sourceId, thinClient, 'briefing');
+  await runRecallOnce(engine, flags, sourceId, thinClient, 'briefing', undefined, sourceIds, pinned);
 }
 
 /** The caller's GBRAIN_SOURCE and cwd for source resolution; the warm CLI socket passes the CLI's, never the serve's. */
-export interface RecallRouting { cwd: string; env: string | undefined; timeoutMs?: number }
+/** `config`: the warm CLI socket's serve passes the config it connected with, so a file edited to point at another brain mid-request never redirects the call. */
+export interface RecallRouting { cwd: string; env: string | undefined; timeoutMs?: number; config?: GBrainConfig }
 
 function callerRouting(timeoutMs?: number): RecallRouting {
   return { cwd: process.cwd(), env: process.env.GBRAIN_SOURCE, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
@@ -393,7 +442,7 @@ export function isOneShotRecall(flags: ParsedFlags): boolean {
 
 /** The recall forms that run the recall op (and only it) before rendering: one-shot, `--query`, `--budget-tokens`. */
 export function isRecallVerbForm(flags: ParsedFlags): boolean {
-  return isOneShotRecall(flags) || flags.query !== null || flags.budgetTokens !== null;
+  return isOneShotRecall(flags) || flags.query !== null || flags.budgetTokens !== null || flags.until !== undefined;
 }
 
 /** One-shot recall: validates the combination, resolves the source and runs the recall op. */
@@ -412,7 +461,7 @@ export async function oneShotRecallResult(engine: BrainEngine, flags: ParsedFlag
     throw verbError('invalid_params', 'recall requires a concrete source id matching [a-z0-9-]{1,32}.',
       'Choose a registered source id, or omit the source selector to use your existing scope.', 'source_id');
   }
-  const thinClient = isThinClient(loadConfig());
+  const thinClient = isThinClient(routing.config ?? tryLoadConfig());
   const sourceId = resolveSourceIdEngineFree(flags.sourceExplicit ? flags.source : null, routing.cwd, { env: routing.env })
     ?? (thinClient ? undefined : await resolveSourceId(engine, null, routing.cwd, { env: routing.env }));
   return recallVerbResult(engine, flags, sourceId, routing);
@@ -451,7 +500,7 @@ export async function recallVerbForCaller(engine: BrainEngine, args: string[], r
 }
 
 export type RecallVerbResult = {
-  facts: Array<{ fact_id: string; source_id?: string; fact: string; kind: string; entity_slug: string | null; provenance: string; relevance?: number; rank_score?: number; contested?: { fact_id?: string } }>;
+  facts: Array<{ fact_id: string; source_id?: string; fact: string; kind: string; entity_slug: string | null; provenance: string; valid_from?: string | null; relevance?: number; rank_score?: number; contested?: { fact_id?: string } }>;
   facts_order?: 'relevance' | 'newest';
   facts_groups?: Array<{ source_id: string; entity_slug: string | null; fact_ids: string[] }>;
   entity_unspecified?: { candidates: Array<{ source_id: string; entity_slug: string }>; suggestion: string };
@@ -471,6 +520,20 @@ export type RecallVerbResult = {
  * prints facts + search results with the budget footer. `--json` prints the
  * raw envelope.
  */
+function recallTodayDate(flags: ParsedFlags, resolvedSince: Date | null): Date | null {
+  if (!flags.today || flags.sinceLastRun || flags.supersessions || !resolvedSince || flags.todayImplicitSince === false) return null;
+  const day = new Date(Date.UTC(resolvedSince.getFullYear(), resolvedSince.getMonth(), resolvedSince.getDate()));
+  return day < resolvedSince ? day : null;
+}
+
+function keepTodayRow(row: { valid_from?: Date | string | null; created_at?: Date | string | null }, todayDate: Date, resolvedSince: Date): boolean {
+  const vf = row.valid_from == null ? null : (row.valid_from instanceof Date ? row.valid_from.getTime() : Date.parse(row.valid_from));
+  if (vf !== null && Number.isFinite(vf) && vf === todayDate.getTime()) return true;
+  const ca = row.created_at == null ? NaN : (row.created_at instanceof Date ? row.created_at.getTime() : Date.parse(row.created_at));
+  const ts = vf !== null && Number.isFinite(vf) ? vf : ca;
+  return Number.isFinite(ts) && ts >= resolvedSince.getTime();
+}
+
 async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceId?: string, routing: RecallRouting = callerRouting()): Promise<RecallVerbResult> {
   const { operationsByName } = await import('../core/operations.ts');
   const { degradedStampFor } = await import('../core/degraded-stamp.ts');
@@ -478,7 +541,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
   // GBRA-200: the stamp reads the op's retrieval stages and degraded notices.
   let retrieval: Record<string, unknown> | null = null;
   const notices: Notice[] = [];
-  const cfg = loadConfig() || { engine: 'pglite' as const };
+  const cfg = routing.config ?? (tryLoadConfig() || { engine: 'pglite' as const });
   const thinClient = isThinClient(cfg);
   if (thinClient && flags.sourceExplicit) {
     const selector = flags.source ?? '';
@@ -517,16 +580,19 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
   };
   const oneShot = flags.budgetPolicy !== null || flags.question !== null;
+  const verbTodayDate = recallTodayDate(flags, flags.since);
+  const verbReadSince = verbTodayDate ?? flags.since;
   const params = {
     ...(flags.entity ? { entity: flags.entity } : {}),
     ...(flags.question !== null ? { question: flags.question } : {}),
     ...(flags.query ? { query: flags.query } : {}),
     ...(flags.budgetTokens ? { budget_tokens: flags.budgetTokens } : {}),
-    ...(flags.since ? { since: flags.since.toISOString() } : {}),
-    ...(flags.since && (flags.today || flags.sinceLastRun) ? { include_undated: true } : {}),
+    ...(verbReadSince ? { since: verbReadSince.toISOString() } : {}),
+    ...(flags.until !== undefined ? { until: flags.until } : {}),
+    ...(verbReadSince && (flags.today || flags.sinceLastRun) ? { include_undated: true } : {}),
     ...(flags.grep ? { grep: flags.grep } : {}),
     include_expired: flags.includeExpired,
-    limit: flags.limit,
+    limit: verbTodayDate ? Math.max(flags.limit, MAX_SEARCH_LIMIT) : flags.limit,
     ...(oneShot || thinClient ? {
       ...(flags.budgetPolicy !== null ? { budget_policy: flags.budgetPolicy } : {}),
       ...(pinnedByCaller && effectiveSourceId !== undefined ? { source_id: effectiveSourceId } : {}),
@@ -535,7 +601,24 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
       ...(flags.pending ? { include_pending: true } : {}),
     } : {}),
   };
-  const stamped = (result: RecallVerbResult, stamp: RecallVerbResult['degraded'] | null): RecallVerbResult => (stamp ? { ...result, degraded: stamp } : result);
+  const stamped = (result: RecallVerbResult, stamp: RecallVerbResult['degraded'] | null): RecallVerbResult => {
+    let out = result;
+    if (verbTodayDate && flags.since && Array.isArray(result.facts)) {
+      const filtered = result.facts.filter(f => keepTodayRow(f as { valid_from?: string | null; created_at?: string | null }, verbTodayDate, flags.since!)).slice(0, flags.limit);
+      const ids = new Set(filtered.map(f => f.fact_id));
+      const factsGroups = result.facts_groups
+        ? result.facts_groups.map(g => ({ ...g, fact_ids: g.fact_ids.filter(id => ids.has(id)) })).filter(g => g.fact_ids.length)
+        : undefined;
+      out = {
+        ...result,
+        facts: filtered,
+        ...(Array.isArray(result.results) ? { results: result.results.slice(0, flags.limit) } : {}),
+        ...(factsGroups ? { facts_groups: factsGroups } : {}),
+        ...(typeof (result as Record<string, unknown>).total === 'number' ? { total: filtered.length } : {}),
+      };
+    }
+    return stamp ? { ...out, degraded: stamp } : out;
+  };
   if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) { // GST-2476 G2: read as the enforced member's stdio server would answer
     const { enforcedRead } = await import('../cli/enforced-member.ts');
     const result = await enforcedRead(engine, 'recall', 'recall', params, {
@@ -592,7 +675,7 @@ export async function renderRecallVerbResult(flags: ParsedFlags, result: RecallV
   if (result.facts.length) {
     lines.push(result.facts_order === 'relevance' ? 'Facts (ranked by relevance to the question):' : 'Facts:');
     const factLine = (f: RecallVerbResult['facts'][number], indent: string) =>
-      `${indent}#${f.fact_id} [${f.kind}]${f.source_id ? ` [${f.source_id}]` : ''}${f.entity_slug ? ` (${f.entity_slug})` : ''} ${f.fact} — ${f.provenance}${typeof f.relevance === 'number' ? ` (relevance ${f.relevance.toFixed(2)})` : ''}${f.contested?.fact_id ? ` (contested by #${f.contested.fact_id})` : ''}`;
+      `${indent}#${f.fact_id} [${f.kind}]${f.valid_from ? ` [${f.valid_from.slice(0, 10)}]` : ''}${f.source_id ? ` [${f.source_id}]` : ''}${f.entity_slug ? ` (${f.entity_slug})` : ''} ${f.fact} — ${f.provenance}${typeof f.relevance === 'number' ? ` (relevance ${f.relevance.toFixed(2)})` : ''}${f.contested?.fact_id ? ` (contested by #${f.contested.fact_id})` : ''}`;
     const byId = new Map(result.facts.map(f => [f.fact_id, f]));
     if (result.facts_groups?.length) {
       for (const g of result.facts_groups) {
@@ -655,7 +738,7 @@ async function keylessQuestionFallback(engine: BrainEngine, flags: ParsedFlags, 
   const question = flags.entity?.trim() ?? '';
   if (!/\s/.test(question) || !entityTextFallbackApplies(flags, 0) || flags.since || flags.sinceLastRun || flags.today || flags.asContext || flags.rollup) return false;
   const { factRecallIsKeywordOnly } = await import('../core/facts/keyword-only.ts');
-  if (!await factRecallIsKeywordOnly(engine, loadConfig())) {
+  if (!await factRecallIsKeywordOnly(engine, tryLoadConfig())) {
     process.stderr.write(`[recall] no entity or fact text matched '${question}'. To rank facts against it as a question: gbrain recall --question ${JSON.stringify(question)}\n`);
     return false;
   }
@@ -712,22 +795,6 @@ function noteEntitySplit(positional: string, name: string, slug: string, topic: 
   );
 }
 
-async function entitySplitLocal(engine: BrainEngine, flags: ParsedFlags, sourceId: string, resolvedSince: Date | null): Promise<FactRow[]> {
-  if (!entitySplitApplies(flags)) return [];
-  const spans = entitySplitSpans(flags.entity!);
-  if (!await splitMayMatch(engine, sourceId, spans.map(s => s.name))) return [];
-  const { resolveEntitySlugWithSource } = await import('../core/entities/resolve.ts');
-  for (const span of spans) {
-    const resolved = await resolveEntitySlugWithSource(engine, sourceId, span.name);
-    if (!resolved || resolved.source === 'fallback_slugify') continue;
-    const rows = await fetchRowsLocal(engine, { ...flags, entity: resolved.slug, entityExplicit: true }, sourceId, resolvedSince);
-    if (!rows.length) continue;
-    noteEntitySplit(flags.entity!, span.name, resolved.slug, span.topic, rows.length);
-    return rankByTopic(rows, span.topic);
-  }
-  return [];
-}
-
 /**
  * One statement before the per-span resolution (four statements a span): a
  * span can only show facts when some fact is keyed under a slug whose last
@@ -755,39 +822,48 @@ async function runRecallOnce(
   thinClient: boolean,
   cursorVariant: 'briefing' | 'watch',
   cursorOverride?: RecallCursor | null,
+  sourceIds: string[] = [sourceId],
+  pinned = false,
 ): Promise<RecallCursor> {
   // Codex round 1 #2: T_start is captured BEFORE the first read SQL fires.
   // Facts inserted during render/write get included by the next run.
   const tStart = new Date();
 
+  const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined; // GST-2476 G2: the remote arm, answered in process as the member
+  const cursorSources = thinClient || enforced ? [sourceId] : sourceIds;
+  const cursorKey = recallCursorKey(sourceId, cursorSources);
+  const pinnedCursorWrite = !thinClient && !enforced && cursorKey === sourceId && pinned;
   const cursor: RecallCursor | null = flags.sinceLastRun
-    ? (cursorOverride !== undefined ? cursorOverride : readRecallCursor(sourceId, cursorVariant)) ?? wallClockCursor(defaultCursorStart())
+    ? (cursorOverride !== undefined ? cursorOverride : readFederatedRecallCursor(sourceId, cursorSources, cursorVariant)) ?? wallClockCursor(defaultCursorStart())
     : null;
   const resolvedSince: Date | null = cursor ? cursor.since : flags.since;
+  const todayDate = cursor ? null : recallTodayDate(flags, resolvedSince);
+  const readSince = todayDate ?? resolvedSince;
+  const todayFilter = todayDate && resolvedSince ? (rs: FactRow[]) => rs.filter(r => keepTodayRow(r, todayDate, resolvedSince)) : undefined;
   // #6945: only the local cursor read can page (oldest first, by keyset);
   // thin-client and --supersessions keep the newest-N window.
-  const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined; // GST-2476 G2: the remote arm, answered in process as the member
   const pageable = cursor !== null && !thinClient && !enforced && !flags.supersessions;
 
   let rows: FactRow[];
   let pendingCount: number | undefined;
+  const ambiguous: { candidates: EntityCandidate[] | null } = { candidates: null };
 
   if (thinClient || enforced) {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     const { callRemoteTool, unpackToolResult } = await import('../core/mcp-client.ts');
     const { enforcedRead } = await import('../cli/enforced-member.ts');
     const fetchRecall = <T>(params: Record<string, unknown>): Promise<T> => askWithoutUndatedOnRefusal(params, async p => (enforced
       ? await enforcedRead(engine, 'recall', 'recall', p, { sourceId }) as T
       : unpackToolResult<T>(await callRemoteTool(cfg!, 'recall', p, { timeoutMs: 30_000 }))));
     const params: Record<string, unknown> = {
-      limit: flags.limit,
+      limit: todayFilter ? Math.max(flags.limit, MAX_SEARCH_LIMIT) : flags.limit,
       include_expired: flags.includeExpired,
     };
     if (flags.supersessions) params.supersessions = true;
     if (flags.entity) params.entity = flags.entity;
     if (flags.sessionId) params.session_id = flags.sessionId;
-    if (resolvedSince) params.since = resolvedSince.toISOString();
-    if (resolvedSince && (flags.today || flags.sinceLastRun)) params.include_undated = true;
+    if (readSince) params.since = readSince.toISOString();
+    if (readSince && (flags.today || flags.sinceLastRun)) params.include_undated = true;
     if (flags.grep) params.grep = flags.grep;
     if (flags.pending) params.include_pending = true;
     // #5535: send source_id whenever the selector was explicit — including
@@ -802,6 +878,7 @@ async function runRecallOnce(
       pending_consolidation_count?: number;
     }>(params);
     rows = unpacked.facts.map(remoteFactToRow);
+    if (todayFilter) rows = todayFilter(rows);
     pendingCount = unpacked.pending_consolidation_count;
 
     // #4720: thin-client mirror of the local entity→text fallback (see
@@ -816,22 +893,36 @@ async function runRecallOnce(
         total: number;
         pending_consolidation_count?: number;
       }>(fbParams);
-      if (fb.facts.length > 0) {
-        noteEntityTextFallback(flags.entity!, fb.facts.length);
-        rows = fb.facts.map(remoteFactToRow);
+      const fbRows = todayFilter ? todayFilter(fb.facts.map(remoteFactToRow)) : fb.facts.map(remoteFactToRow);
+      if (fbRows.length > 0) {
+        noteEntityTextFallback(flags.entity!, fbRows.length);
+        rows = fbRows;
         pendingCount = fb.pending_consolidation_count ?? pendingCount;
       }
     }
+    if (todayFilter) rows = rows.slice(0, flags.limit);
   } else {
+    const localHelpers: RecallLocalHelpers = {
+      entityFactSlugs,
+      entityTextFallbackApplies,
+      noteEntityTextFallback,
+      splitMayMatch,
+      entitySplitApplies,
+      entitySplitSpans,
+      noteEntitySplit,
+      rankByTopic,
+      onAmbiguousEntity: (candidates) => { ambiguous.candidates = candidates; },
+      ...(todayFilter ? { rowFilter: todayFilter } : {}),
+    };
     rows = pageable
       // A page marks ended slot values without dropping them, so the keyset cursor still advances past every row read.
-      ? await withSlotEnds(engine, flags, sourceId, await fetchCursorPage(engine, flags, sourceId, cursor!), false)
-      : await fetchRowsLocal(engine, flags, sourceId, resolvedSince);
-    if (rows.length === 0 && !pageable) rows = await entitySplitLocal(engine, flags, sourceId, resolvedSince);
-    if (rows.length === 0 && cursorVariant === 'briefing' && await keylessQuestionFallback(engine, flags, sourceId)) return wallClockCursor(tStart);
+      ? await withSlotEnds(engine, flags, sourceIds, await fetchCursorPageFederated(engine, flags, sourceIds, cursor!, localHelpers), false)
+      : await fetchRowsLocal(engine, flags, sourceIds, readSince, localHelpers);
+    if (rows.length === 0 && !ambiguous.candidates && !pageable) rows = await entitySplitLocalFederated(engine, flags, sourceIds, readSince, (srcs, splitFlags) => fetchRowsLocal(engine, splitFlags, srcs, readSince, localHelpers), localHelpers);
+    if (rows.length === 0 && !ambiguous.candidates && cursorVariant === 'briefing' && await keylessQuestionFallback(engine, flags, sourceId)) return wallClockCursor(tStart);
     if (cursorVariant === 'briefing') { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
     if (flags.pending) {
-      pendingCount = await engine.countUnconsolidatedFacts(sourceId);
+      pendingCount = await countUnconsolidatedFederated(engine, sourceIds);
     }
   }
 
@@ -845,15 +936,21 @@ async function runRecallOnce(
 
   const rollup = flags.rollup ? computeRollup(rows) : null;
 
+  const ambiguousEntity = ambiguous.candidates;
   if (flags.json) {
     const payload: Record<string, unknown> = {
       facts: rows.map(factRowToJson),
       total: rows.length,
-      ...(recallMissed(flags, rows.length) ? { status: 'no_results' } : {}),
+      ...(ambiguousEntity
+        ? { ambiguous_entity: { candidates: ambiguousEntity, suggestion: AMBIGUOUS_ENTITY_SUGGESTION } }
+        : (recallMissed(flags, rows.length) ? { status: 'no_results' } : {})),
     };
     if (rollup) payload.top_entities = rollup;
     if (pendingCount !== undefined) payload.pending_consolidation_count = pendingCount;
     process.stdout.write(JSON.stringify(payload, null, 2) + '\n');
+  } else if (ambiguousEntity) {
+    const list = ambiguousEntity.map(c => `${c.source_id}:${c.entity_slug}`).join(', ');
+    process.stdout.write(`Ambiguous entity across sources (${list}). ${AMBIGUOUS_ENTITY_SUGGESTION}\n`);
   } else if (flags.asContext) {
     process.stdout.write(renderAsContext(rows) + '\n');
   } else if (flags.supersessions) {
@@ -868,8 +965,9 @@ async function runRecallOnce(
     }
   }
 
+  if (ambiguousEntity) return cursor ?? wallClockCursor(tStart);
   await markRecallMiss(flags, rows.length);
-  return cursor ? advanceCursor(sourceId, cursorVariant, rows, flags.limit, pageable, thinClient, tStart) : wallClockCursor(tStart);
+  return cursor ? advanceCursor(cursorKey, cursorVariant, rows, flags.limit, pageable, thinClient, tStart, pinnedCursorWrite) : wallClockCursor(tStart);
 }
 
 /**
@@ -912,12 +1010,14 @@ function advanceCursor(
   pageable: boolean,
   thinClient: boolean,
   tStart: Date,
+  pinned = false,
 ): RecallCursor {
   const windowFull = rows.length >= clampSearchLimit(limit, 50);
+  const writeOpts = pinned ? { pinned: true } : undefined;
   if (windowFull && pageable) {
     const newest = rows[0];
     const resumeAfter = { createdAt: newest.created_at_iso ?? newest.created_at.toISOString(), id: newest.id };
-    writePagedCursor(sourceId, variant, resumeAfter);
+    writePagedCursor(sourceId, variant, resumeAfter, writeOpts);
     return { since: new Date(Date.parse(resumeAfter.createdAt)), resumeAfter };
   }
   if (windowFull) {
@@ -926,195 +1026,37 @@ function advanceCursor(
       `${thinClient ? ' (thin-client recall cannot page the cursor)' : ''}. Re-run with a larger --limit.\n`,
     );
   }
-  writeCursor(sourceId, tStart, variant);
+  writeCursor(sourceId, tStart, variant, writeOpts);
   return wallClockCursor(tStart);
 }
 
-/**
- * One --since-last-run page from the local engine: the oldest `limit` facts
- * after the cursor (inclusive of `since` when there is no keyset; id 0 sorts
- * before every fact), rendered newest-first. Entity with its text fallback,
- * session, --grep and audit rows narrow in SQL before LIMIT, as in
- * fetchRowsLocal's cursor arms.
- */
-async function fetchCursorPage(engine: BrainEngine, flags: ParsedFlags, sourceId: string, cursor: RecallCursor): Promise<FactRow[]> {
-  const after = cursor.resumeAfter ?? { createdAt: cursor.since.toISOString(), id: 0 };
-  const page = (narrow: { entitySlug?: string; grep?: string }) => engine.listFactsKeyset(sourceId, after, {
-    activeOnly: !flags.includeExpired,
-    limit: flags.limit,
-    excludeAuditRows: true,
-    eligibility: {},
-    grep: flags.grep ?? undefined,
-    sessionId: flags.sessionId || undefined,
-    ...narrow,
-  });
-  if (!flags.entity) return (await page({})).reverse();
-  const slugs = await entityFactSlugs(engine, sourceId, (await resolveEntitySlug(engine, sourceId, flags.entity)) ?? flags.entity);
-  const keyOf = (r: FactRow) => [r.created_at_iso ?? new Date(r.created_at).toISOString(), r.id] as const;
-  const entityRows = (await Promise.all(slugs.map(entitySlug => page({ entitySlug })))).flat()
-    .sort((a, b) => { const [ka, ia] = keyOf(a), [kb, ib] = keyOf(b); return ka < kb ? -1 : ka > kb ? 1 : ia - ib; })
-    .slice(0, flags.limit);
-  if (!entityTextFallbackApplies(flags, entityRows.length)) return entityRows.reverse();
-  const textRows = await page({ grep: flags.entity.toLowerCase() });
-  if (textRows.length === 0) return entityRows.reverse();
-  noteEntityTextFallback(flags.entity, textRows.length);
-  return textRows.reverse();
-}
-
 /** #4828: every entity_slug this entity's facts may be saved under (siblings, title subject, bare basename). */
-async function entityFactSlugs(engine: BrainEngine, sourceId: string, slug: string): Promise<string[]> {
+async function entityFactSlugs(engine: BrainEngine, sourceId: string, slug: string, named: string): Promise<string[]> {
   const { factEntitySlugs } = await import('../core/mentions/siblings.ts');
-  return factEntitySlugs(engine, sourceId, slug, { excludePrivate: false }).catch(() => [slug]);
-}
-
-function mergeNewestFirst(lists: FactRow[][], limit: number, keyOf: (r: FactRow) => Date | string | null | undefined): FactRow[] {
-  if (lists.length === 1) return lists[0]!;
-  const time = (r: FactRow) => { const v = keyOf(r); return (v instanceof Date ? v.getTime() : v ? Date.parse(String(v)) : 0) || 0; };
-  return lists.flat().sort((a, b) => time(b) - time(a)).slice(0, limit);
+  return factEntitySlugs(engine, sourceId, slug, { named, excludePrivate: false }).catch(() => [slug]);
 }
 
 /** GST-3170: the recall op's read-time slot ends (search/slot-ends.ts) on a local read, the entity's fact keys grouped as one entity. */
-async function withSlotEnds(engine: BrainEngine, flags: ParsedFlags, sourceId: string, rows: FactRow[], activeOnly: boolean): Promise<FactRow[]> {
+async function withSlotEnds(engine: BrainEngine, flags: ParsedFlags, sourceIds: string[], rows: FactRow[], activeOnly: boolean): Promise<FactRow[]> {
   const { applySlotEnds } = await import('../core/search/slot-ends.ts');
-  const slugs = flags.entity ? await entityFactSlugs(engine, sourceId, (await resolveEntitySlug(engine, sourceId, flags.entity)) ?? flags.entity) : null;
-  return applySlotEnds(engine, { sourceId, worldOnly: false, excludePrivate: false }, rows, { activeOnly, entities: slugs ? [{ source_id: sourceId, slugs }] : undefined });
+  const entities = flags.entity
+    ? await Promise.all(sourceIds.map(async src => ({ source_id: src, slugs: await entityFactSlugs(engine, src, (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!, flags.entity!) })))
+    : undefined;
+  const scope = sourceIds.length === 1 ? { sourceId: sourceIds[0]!, worldOnly: false, excludePrivate: false } : { sourceIds, worldOnly: false, excludePrivate: false };
+  return applySlotEnds(engine, scope, rows, { activeOnly, entities });
 }
 
 /** The local read with slot ends; an active-only read takes the op's MAX_SEARCH_LIMIT window so ended rows never shorten --limit. Supersessions keep their stored rows. */
-async function fetchRowsLocal(engine: BrainEngine, flags: ParsedFlags, sourceId: string, resolvedSince: Date | null): Promise<FactRow[]> {
-  if (flags.supersessions) return listRowsLocal(engine, flags, sourceId, resolvedSince);
-  const read = flags.includeExpired ? flags : { ...flags, limit: Math.max(flags.limit, MAX_SEARCH_LIMIT) };
-  return (await withSlotEnds(engine, flags, sourceId, await listRowsLocal(engine, read, sourceId, resolvedSince), !flags.includeExpired)).slice(0, flags.limit);
-}
-
-async function listRowsLocal(
-  engine: BrainEngine,
-  flags: ParsedFlags,
-  sourceId: string,
-  resolvedSince: Date | null,
-): Promise<FactRow[]> {
-  if (flags.supersessions) {
-    return engine.listSupersessions(sourceId, {
-      since: resolvedSince ?? undefined,
-      limit: flags.limit,
-      eligibility: {},
-    });
-  }
-  // An explicit `--since DURATION` / `--today` cutoff is a "what happened in
-  // this window" question and keeps event-time ordering; `--since-last-run`
-  // resolves from a creation-time cursor (see the since-only arm below).
-  const windowEventTime = !flags.sinceLastRun;
-  const windowIncludeUndated = flags.today || flags.sinceLastRun;
-  if (flags.entity) {
-    const slug = (await resolveEntitySlug(engine, sourceId, flags.entity)) ?? flags.entity;
-    // With a window, entity ANDs onto since in one query (before LIMIT);
-    // without one, the entity arm keeps its valid_from ordering. #4828: read
-    // every slug the entity's facts may be saved under, as the recall op does.
-    const slugs = await entityFactSlugs(engine, sourceId, slug);
-    const lists = await Promise.all(slugs.map(entitySlug => resolvedSince
-      ? engine.listFactsSince(sourceId, resolvedSince, {
-          eventTime: windowEventTime,
-          includeUndated: windowIncludeUndated,
-          entitySlug,
-          sessionId: flags.sessionId || undefined,
-          activeOnly: !flags.includeExpired,
-          limit: flags.limit,
-          grep: flags.grep ?? undefined,
-          excludeAuditRows: true,
-          eligibility: {},
-        })
-      : engine.listFactsByEntity(sourceId, entitySlug, {
-          sessionId: flags.sessionId || undefined,
-          activeOnly: !flags.includeExpired,
-          limit: flags.limit,
-          grep: flags.grep ?? undefined,
-          excludeAuditRows: true,
-          eligibility: {},
-        })));
-    const rows = mergeNewestFirst(lists, flags.limit, resolvedSince && !windowEventTime ? r => r.created_at : r => r.valid_from ?? r.created_at);
-    // #4720: the bare positional is entity-first, but keyless/casual usage
-    // treats it as a literal word from fact text (`gbrain recall commas`).
-    // resolveEntitySlug never returns null for non-empty input (slugify is
-    // the floor), so an unknown term becomes a phantom slug that matches
-    // nothing and recall reports zero results while `recall --all` and
-    // `--grep` both find the fact. When the entity arm comes up empty, fall
-    // back to the SQL-level fact-text grep (the same pre-limit arm --grep
-    // uses) with a stderr note. Explicit --grep callers keep exact
-    // semantics (their filter already ran; no fallback surprise). Gating +
-    // note are shared with the thin-client mirror in runRecallOnce.
-    if (entityTextFallbackApplies(flags, rows.length)) {
-      const textRows = await engine.listFactsSince(sourceId, resolvedSince ?? new Date(0), {
-        eventTime: resolvedSince ? windowEventTime : true,
-        includeUndated: !resolvedSince || windowIncludeUndated,
-        activeOnly: !flags.includeExpired,
-        limit: flags.limit,
-        grep: flags.entity.toLowerCase(),
-        excludeAuditRows: true,
-        eligibility: {},
-      });
-      if (textRows.length > 0) {
-        noteEntityTextFallback(flags.entity, textRows.length);
-        return textRows;
-      }
-    }
-    return rows;
-  }
-  if (flags.sessionId) {
-    if (resolvedSince) {
-      return engine.listFactsSince(sourceId, resolvedSince, {
-        eventTime: windowEventTime,
-        includeUndated: windowIncludeUndated,
-        sessionId: flags.sessionId,
-        activeOnly: !flags.includeExpired,
-        limit: flags.limit,
-        grep: flags.grep ?? undefined,
-        excludeAuditRows: true,
-        eligibility: {},
-      });
-    }
-    return engine.listFactsBySession(sourceId, flags.sessionId, {
-      activeOnly: !flags.includeExpired,
-      limit: flags.limit,
-      grep: flags.grep ?? undefined,
-      excludeAuditRows: true,
-      eligibility: {},
-    });
-  }
-  if (resolvedSince) {
-    // Post-review fix: `--since-last-run`/`--watch` resolve `resolvedSince`
-    // from a cursor written as the PRIOR RUN's wall-clock start time
-    // (`writeCursor(sourceId, tStart, ...)` in runRecallOnce — creation-time
-    // semantics). Comparing that cursor against event time
-    // (COALESCE(valid_from, created_at)) drops rows created after the cursor
-    // but backdated to an earlier valid_from — a delayed extraction of a
-    // past conversation would never surface on the next tick. An explicit
-    // `--since DURATION`/`--today` cutoff is a genuine "what happened in
-    // this window" question and keeps event-time ordering.
-    return engine.listFactsSince(sourceId, resolvedSince, {
-      eventTime: windowEventTime,
-      includeUndated: windowIncludeUndated,
-      activeOnly: !flags.includeExpired,
-      limit: flags.limit,
-      grep: flags.grep ?? undefined,
-      excludeAuditRows: true,
-      eligibility: {},
-    });
-  }
-  return engine.listFactsSince(sourceId, new Date(0), {
-    eventTime: true,
-    includeUndated: true,
-    activeOnly: !flags.includeExpired,
-    limit: flags.limit,
-    grep: flags.grep ?? undefined,
-    excludeAuditRows: true,
-    eligibility: {},
-  });
+async function fetchRowsLocal(engine: BrainEngine, flags: ParsedFlags, sourceIds: string[], resolvedSince: Date | null, helpers: RecallLocalHelpers): Promise<FactRow[]> {
+  if (flags.supersessions) return listRowsLocalFederated(engine, flags, sourceIds, resolvedSince, helpers);
+  const read = flags.includeExpired && !helpers.rowFilter ? flags : { ...flags, limit: Math.max(flags.limit, MAX_SEARCH_LIMIT) };
+  return (await withSlotEnds(engine, flags, sourceIds, await listRowsLocalFederated(engine, read, sourceIds, resolvedSince, helpers), !flags.includeExpired)).slice(0, flags.limit);
 }
 
 /**
  * Codex round 1 #8: compute top-K mentions from the FULL result set, not a
  * LIMIT-100 slice. JSON shape uses `entity_slug` to match engine.getStats()
- * and test/facts-doctor-shape.test.ts:49 (the existing pinned key).
+ * and getFactsHealth()'s `top_entities`.
  *
  * Exported for test/recall-rollup.test.ts — the rollup is a pure function of
  * the FactRow[] and its correctness is independent of transport. Pinning it
@@ -1149,6 +1091,8 @@ async function runWatchLoop(
   sourceId: string,
   thinClient: boolean,
   intervalSec: number,
+  sourceIds: string[] = [sourceId],
+  pinned = false,
 ): Promise<void> {
   const isTty = process.stdout.isTTY === true;
   let sigintReceived = false;
@@ -1166,8 +1110,9 @@ async function runWatchLoop(
   }
 
   try {
+    const watchCursorSources = thinClient || process.env.GBRAIN_ENFORCED_MEMBER !== undefined ? [sourceId] : sourceIds;
     let activeConnKey = activeRemoteConnectionKey();
-    let priorTickStart: RecallCursor = readRecallCursor(sourceId, 'watch') ?? wallClockCursor(defaultCursorStart());
+    let priorTickStart: RecallCursor = readFederatedRecallCursor(sourceId, watchCursorSources, 'watch') ?? wallClockCursor(defaultCursorStart());
 
     const effectiveFlags: ParsedFlags = { ...flags, sinceLastRun: true };
 
@@ -1175,7 +1120,7 @@ async function runWatchLoop(
       const nextConnKey = activeRemoteConnectionKey();
       if (nextConnKey !== activeConnKey) {
         activeConnKey = nextConnKey;
-        priorTickStart = readRecallCursor(sourceId, 'watch') ?? wallClockCursor(defaultCursorStart());
+        priorTickStart = readFederatedRecallCursor(sourceId, watchCursorSources, 'watch') ?? wallClockCursor(defaultCursorStart());
         process.stderr.write('[recall watch] active remote connection changed; resetting watch cursor to current connection\n');
       }
       if (isTty) {
@@ -1197,6 +1142,8 @@ async function runWatchLoop(
           thinClient,
           'watch',
           priorTickStart,
+          sourceIds,
+          pinned,
         );
         priorTickStart = tStart;
         consecutiveFailures = 0;
@@ -1213,6 +1160,7 @@ async function runWatchLoop(
           break;
         }
       }
+      printHostNotices();
 
       if (sigintReceived) break;
 
@@ -1296,13 +1244,19 @@ function factRowToJson(r: FactRow): Record<string, unknown> {
 }
 
 export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine>), args: string[]): Promise<void> {
+  const next = tryLoadConfig();
+  // The config is the host's. A mounted brain has an engine of its own.
+  if (isRustNext(next) && !args.includes('--help') && !args.includes('-h') && (await import('../core/brain-resolver.ts')).resolveBrainId((await import('../core/cli-options.ts')).getCliOptions().brain) === 'host') {
+    const [{ runRustNextForget }, { exitCliError }] = await Promise.all([import('../cli/rust-next/command.ts'), import('../cli/cli-error.ts')]);
+    return runRustNextForget(next!, args).catch(e => exitCliError(e, 'forget'));
+  }
   const purge = await import('./forget-purge.ts');
   const ids = await purge.forgetFactIds(args);
   if (ids.length > 1) {
     const { opError } = await import('../core/operations.ts');
     const { reportPersistenceCliError } = await import('./persistence-delegate.ts');
     const error = opError('invalid_params', `gbrain forget takes one fact id per run, and ${ids.length} were given (${ids.join(', ')}), so nothing was forgotten.`,
-      `Run gbrain forget once for each fact id, e.g. gbrain forget ${ids[0]}.`);
+      `Run gbrain forget once for each fact id, e.g. ${purge.commandOnThisBrain('forget', ids[0]!)}.`);
     if (await reportPersistenceCliError(error, args.includes('--json'))) return;
     throw error;
   }
@@ -1334,7 +1288,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
   try {
     if (requestIndex >= 0 && (!requestValue || requestValue.startsWith('--'))) {
       throw opError('invalid_params', '--request-id requires a UUID.',
-        `Give --request-id the UUID an earlier attempt of this forget printed, or omit it and gbrain forget ${id} generates one.`);
+        `Give --request-id the UUID an earlier attempt of this forget printed, or omit it and ${purge.commandOnThisBrain('forget', String(id))} generates one.`);
     }
     if (sourceIndex >= 0 && (!sourceValue || sourceValue.startsWith('--'))) {
       throw opError('invalid_params', '--source requires a source ID.', `Give --source the id of the source that holds fact ${id}, e.g. --source default, or omit it to use the default source.`,
@@ -1351,7 +1305,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
   // thin-client install would call the local fence helper against the empty
   // local PGLite and report "No fact" while the real fact lives on the
   // remote brain.
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   if (isThinClient(cfg)) {
     const { callRemoteTool, unpackToolResult } = await import('../core/mcp-client.ts');
     try {
@@ -1360,9 +1314,12 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
         { fix: { argv: ['gbrain', 'forget', String(id), ...(reason !== undefined ? ['--reason', reason] : []), '--request-id', requestId], consent: [], actor: 'agent',
           requires_exclusive: false, why: `The same forget of fact ${id} without --source, under the same request id.` } });
       const raw = await callRemoteTool(cfg!, 'forget', params, { timeoutMs: 30_000 });
-      const result = unpackToolResult<{ id: string; expired: boolean }>(raw);
+      const { withCommandNotices } = await import('../cli/op-notices.ts');
+      const shown = withCommandNotices('forget', unpackToolResult(raw), json);
+      const result = shown.result as { id: string; expired: boolean };
       if (json) console.log(JSON.stringify(result, null, 2));
       else process.stdout.write(result.expired ? `Forgot fact id=${id}\n` : `Fact id=${id} was already withdrawn\n`);
+      if (shown.stderr) process.stderr.write(shown.stderr);
     } catch (error) {
       if (await reportPersistenceCliError(error, json)) return;
       console.error(error instanceof Error ? error.message : String(error));
@@ -1379,7 +1336,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     const cli = getCliOptions();
     const source = sourceValue ?? null;
     const delegated = await maybeDelegateLocalOperation('forget', params, cfg, {
-      brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined,
+      brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: requestIndex < 0,
     });
     let result: {
       id: string;
@@ -1387,17 +1344,22 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
       similar_active?: { candidates?: Array<{ fact_id: string; similarity: number }>; next?: string };
       stale_compiled_views?: Array<{ path: string; command: string; cwd: string }>;
     };
+    const { captureOpNotice, withCommandNotices } = await import('../cli/op-notices.ts');
     if (delegated.handled) result = delegated.result as typeof result;
     else {
       const connected = typeof engine === 'function' ? await engine() : engine;
       const sourceId = await resolveSourceId(connected, source);
       const op = operations.find(operation => operation.name === 'forget')!;
       result = await op.handler({ engine: connected, config: cfg ?? { engine: 'pglite' }, remote: false,
-        dryRun: false, sourceId, logger: { info: console.log, warn: console.warn, error: console.error } }, params) as typeof result;
+        dryRun: false, sourceId, emitNotice: captureOpNotice, logger: { info: console.log, warn: console.warn, error: console.error } }, params) as typeof result;
     }
-    if (json) console.log(JSON.stringify(result, null, 2));
+    const shown = withCommandNotices('forget', result, json, delegated.handled ? delegated.meta : undefined);
+    result = shown.result as typeof result;
+    const brain = (await import('../cli/fix-routing-provider.ts')).chosenBrain();
+    if (json) console.log(JSON.stringify(brain ? { ...result, brain } : result, null, 2));
     else {
-      process.stdout.write(result.expired ? `Forgot fact id=${id}\n` : `Fact id=${id} was already withdrawn\n`);
+      const which = brain ? ` in brain ${brain}` : '';
+      process.stdout.write(result.expired ? `Forgot fact id=${id}${which}\n` : `Fact id=${id} was already withdrawn${which}\n`);
       const similar = result.similar_active;
       if (similar?.candidates?.length) {
         process.stdout.write(`Close matches still active: ${similar.candidates.map(c => `#${c.fact_id} (${c.similarity})`).join(', ')}\n`);
@@ -1411,6 +1373,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
         process.stderr.write(formatStaleCompiledViewsWarning(result.stale_compiled_views));
       }
     }
+    if (shown.stderr) process.stderr.write(shown.stderr);
   } catch (error) {
     if (await reportPersistenceCliError(error, json)) return;
     throw error;
@@ -1466,7 +1429,8 @@ function renderHumanList(rows: FactRow[]): string {
     const tag = r.entity_slug ? `[${r.entity_slug}] ` : '';
     const conf = effectiveConfidence(r).toFixed(2);
     const expired = r.expired_at ? ' (expired)' : '';
-    parts.push(`${icon} id=${r.id} ${src}${tag}${r.fact} (${r.kind}, conf ${conf})${expired}`);
+    const dated = r.valid_from ? r.valid_from.toISOString().slice(0, 10) : `saved ${r.created_at.toISOString().slice(0, 10)}`;
+    parts.push(`${icon} id=${r.id} ${src}${tag}${r.fact} (${r.kind}, ${dated}, conf ${conf})${expired}`);
   }
   return parts.join('\n') + '\n';
 }

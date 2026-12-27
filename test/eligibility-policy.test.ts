@@ -97,6 +97,8 @@ describe('SQL predicates', () => {
     expect(facts).toContain('elig_qp.slug = f.source_markdown_slug');
     expect(facts).toContain("elig_qp.frontmatter ? 'quarantine'");
     expect(facts).not.toContain('COALESCE(elig_qp.frontmatter');
+    expect(facts).toContain('derivation_inputs');
+    expect(facts).toContain('fact_withdrawals');
     expect(facts).toContain('needs_rederive');
     expect(facts).not.toContain('write_gate_receipts');
     expect(projectionEligibleSql('takes', 't', { suppressFlagged: true })).toContain(`elig_r.target_table = 'takes'`);
@@ -131,7 +133,7 @@ describe('labels (A6, CEO-28, DX-8, DX-17)', () => {
 describe("user_said label: the user's own words relayed by their agent (tier stays agent_written)", () => {
   const said = { channel: 'mcp:remember', request_id: 'r1', content_origin: 'user_said' };
   test('structured: origin gains the :user_said marker on agent_written rows only, from an object or JSON text', () => {
-    expect(USER_SAID_TRUST_LABEL).toBe('you told your agent this (not yet confirmed)');
+    expect(USER_SAID_TRUST_LABEL).toBe('you told your agent this');
     expect(trustFields('agent_written', said)).toEqual({ trust_tier: 'agent_written', origin: 'mcp:remember:user_said' });
     expect(trustFields('agent_written', JSON.stringify(said))).toEqual({ trust_tier: 'agent_written', origin: 'mcp:remember:user_said' });
     expect(trustFields('agent_written', { channel: 'mcp:remember', content_origin: 'inferred' })).toEqual({ trust_tier: 'agent_written', origin: 'mcp:remember' });
@@ -142,11 +144,11 @@ describe("user_said label: the user's own words relayed by their agent (tier sta
   });
   test('golden per surface: compact label (search, recall, get_page, hook pointers and fact lines, core memory), think attributes', () => {
     const fields = trustFields('agent_written', said);
-    expect(compactTrustLabel(fields)).toBe('[you told your agent this (not yet confirmed) · mcp:remember:user_said]');
-    expect(renderTrustedInline('Bob prefers aisle seats', fields)).toBe('[you told your agent this (not yet confirmed) · mcp:remember:user_said] Bob prefers aisle seats');
-    expect(renderTrustedText('Bob prefers aisle seats', fields)).toBe('[you told your agent this (not yet confirmed) · mcp:remember:user_said] Bob prefers aisle seats');
+    expect(compactTrustLabel(fields)).toBe('[you told your agent this · mcp:remember:user_said]');
+    expect(renderTrustedInline('Bob prefers aisle seats', fields)).toBe('[you told your agent this · mcp:remember:user_said] Bob prefers aisle seats');
+    expect(renderTrustedText('Bob prefers aisle seats', fields)).toBe('[you told your agent this · mcp:remember:user_said] Bob prefers aisle seats');
     expect(trustAttributes(fields)).toBe('trust="agent_written" origin="mcp:remember:user_said"');
-    expect(compactTrustLabel({ ...fields, contested: { proposal_ref: 'tp7', role: 'challenger' } })).toBe('[you told your agent this (not yet confirmed) · mcp:remember:user_said · contested tp7]');
+    expect(compactTrustLabel({ ...fields, contested: { proposal_ref: 'tp7', role: 'challenger' } })).toBe('[you told your agent this · mcp:remember:user_said · contested tp7]');
     expect(trustLabelWords(fields)).toBe(USER_SAID_TRUST_LABEL);
     // Distinct from the owner labels it must never be confused with.
     expect(USER_SAID_TRUST_LABEL).not.toBe(trustLabel('user_confirmed'));

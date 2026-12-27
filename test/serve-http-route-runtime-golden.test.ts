@@ -155,17 +155,22 @@ const normalizer = defineNormalizer('serve-http-routes-runtime-v1', (capture: Ru
 // objects keep their identity through `#<ordinal>` (checked separately below).
 const AST_TO_RUNTIME: Array<[RegExp, string]> = [
   [/^cookieParser\(\)$/, 'cookieParser'],
+  [/^adminSessions\.readOwnCookie$/, 'readOwnCookie'],
   [/^express\.json\(\)$/, 'jsonParser'],
   [/^express\.urlencoded\(/, 'urlencodedParser'],
   [/^express\.raw\(/, 'rawParser'],
   [/^express\.static\(/, 'serveStatic'],
   [/^cors\(/, 'corsMiddleware'],
   [/^requireAdmin$/, 'requireAdmin'],
+  [/^requireRelayAdmin$/, 'requireRelayAdmin'],
   [/^requireLoopback$/, 'requireLoopback'],
-  [/^(ccRateLimiter|adminLimits\.(total|failures|consent)|ingestRateLimiter|githubWebhookLimiter)$/, 'rateLimit'],
+  [/^guardMutation$/, 'guardMutation'],
+  [/^guardContinuityMutation$/, 'guardContinuityMutation'],
+  [/^(ccRateLimiter|adminLimits\.(total|failures|consent|connections|continuity|oauthCallback)|connectionsLimit|pageLimit|continuityLimit|oauthCallbackLimit|ingestRateLimiter|githubWebhookLimiter)$/, 'rateLimit'],
   [/^authRouter$/, 'router'],
   [/^mcpForegroundMiddleware$/, 'mcpForegroundMiddleware'],
-  [/^(<inline>|ipLimit|tokenLimit|mountOAuthCorsGate\(.*|metricsTrackingMiddleware\(.*|withBearerScopeHint\(.*|requireBearerAuth\(.*)$/, '<anonymous>'],
+  [/^bearerOrScoped$/, 'bearerOrScoped'],
+  [/^(<inline>|ipLimit|tokenLimit|scopedPreAuth|answer\(.*|mountOAuthCorsGate\(.*|metricsTrackingMiddleware\(.*|withBearerScopeHint\(.*|requireBearerAuth\(.*)$/, '<anonymous>'],
 ];
 
 function runtimeBase(astIdentity: string): string {
@@ -223,7 +228,7 @@ describe('serve-http route golden (runtime)', () => {
         runtimeToIdentity.set(rt, astId);
       });
     });
-    for (const shared of ['requireAdmin', 'ccRateLimiter', 'adminLimits.total', 'adminLimits.failures', 'adminLimits.consent']) {
+    for (const shared of ['requireAdmin', 'requireRelayAdmin', 'ccRateLimiter', 'adminLimits.total', 'adminLimits.failures', 'adminLimits.consent']) {
       expect(identityToRuntime.has(shared), `${shared} must be one object shared across its routes`).toBe(true);
     }
   });

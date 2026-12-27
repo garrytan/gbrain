@@ -7,6 +7,7 @@ import { withTrustKeep } from '../persistence/context.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { atomVisibilityCurrent, extractorOwnedAtomSql } from '../persistence/atom-preservation.ts';
 import { bodyBeforeWithdrawals, claimWithdrawalHashes, withdrawnClaimsMatchingHashes } from '../remote-body.ts';
 
 /**
@@ -125,7 +126,7 @@ export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item
     [sourceId, item.slug, item.identity.pageId]);
   const scanned = scan.content_hash.slice(0, 16), current = item.contentHash.slice(0, 16);
   const fits = atoms.every(atom => !atom.managed && atom.source_slug === item.slug && (atom.source_hash === scanned || atom.source_hash === current)
-    && sameInstant(atom.date, page.date) && (page.visibility === 'world') === (atom.visibility === 'world') && !atom.predates_withdrawal);
+    && sameInstant(atom.date, page.date) && atomVisibilityCurrent(page.visibility, atom.visibility) && !atom.predates_withdrawal);
   return fits ? atoms.map(atom => atom.slug) : null;
 }
 
@@ -154,8 +155,23 @@ export async function reuseUnchangedAtoms(engine: BrainEngine, sourceId: string,
       AND knowledge_revision=$5::uuid AND deleted_at IS NULL FOR UPDATE`, [pageId, sourceId, item.slug, item.contentHash, revision]);
     const slugs = origin ? await reusableAtomScan(tx, sourceId, item, inputSha256, page) : null;
     if (!slugs) return null;
-    if (slugs.length) await tx.executeRaw(`UPDATE pages SET frontmatter = frontmatter || jsonb_build_object('source_hash', $1::text)
-      WHERE source_id=$2 AND type='atom' AND slug = ANY($3::text[]) AND deleted_at IS NULL AND frontmatter->>'source_slug' = $4`,
+    if (slugs.length) await tx.executeRaw(`WITH prev AS (
+        SELECT id, knowledge_revision::text AS old_rev FROM pages
+         WHERE source_id=$2 AND type='atom' AND slug = ANY($3::text[]) AND deleted_at IS NULL
+           AND frontmatter->>'source_slug' = $4 AND ${extractorOwnedAtomSql('pages')}
+      ), upd AS (
+        UPDATE pages p SET frontmatter = p.frontmatter || jsonb_build_object('source_hash', $1::text)
+          FROM prev WHERE p.id = prev.id
+        RETURNING p.id, prev.old_rev, p.knowledge_revision::text AS new_rev
+      ), sync_proposals AS (
+        UPDATE trust_proposals tp
+           SET after_state = jsonb_set(tp.after_state, '{revision}', to_jsonb(u.new_rev)), updated_at = now()
+          FROM upd u
+         WHERE tp.source_id = $2 AND tp.target_table = 'pages' AND tp.target_id = u.id
+           AND tp.action = 'lower_page' AND tp.status = 'pending'
+           AND u.old_rev IS DISTINCT FROM u.new_rev AND tp.after_state->>'revision' = u.old_rev
+      )
+      SELECT count(*)::int FROM upd`,
       [item.contentHash.slice(0, 16), sourceId, slugs, item.slug]);
     await writeAtomPageState(tx, sourceId, item, 'complete', inputSha256);
     return slugs;
@@ -182,6 +198,24 @@ export async function renamedOriginSlugs(engine: SqlEngine, sourceId: string, sl
         AND a.frontmatter->>'source_slug' = ANY(ARRAY(${renamedFromSql}))`,
     [sourceId, slug, String(pageId), managed]);
   return rows.map(row => ({ slug: row.slug, generation: Number(row.generation) }));
+}
+
+/**
+ * Looks up the `visibility` stored on the atom a new extraction of this page writes at `slug`: the live atom there, else
+ * the latest one with that title made from the page, also under a slug the page had before a rename (its atoms then get
+ * new slugs). A live atom goes before a deleted one, and among live ones the page's current slug before an earlier one.
+ * The provenance link finds an earlier atom whose old source slug has a new page; a transcript's atoms don't count.
+ */
+export async function storedAtomVisibility(engine: SqlEngine, sourceId: string, item: AtomPageInput): Promise<(slug: string, title: string) => string | null | undefined> {
+  const rows = await engine.executeRaw<{ slug: string; title: string; visibility: string | null; live: boolean }>(
+    `SELECT a.slug, a.title, a.frontmatter->>'visibility' AS visibility, a.deleted_at IS NULL AS live FROM pages a
+      WHERE a.source_id=$1 AND a.type='atom' AND ${extractorOwnedAtomSql('a')} AND a.frontmatter->>'source_path' IS NULL
+        AND (a.frontmatter->>'source_slug' = ANY(ARRAY[$2::text] || ARRAY(${renamedFromSql}))
+          OR a.id IN (SELECT l.to_page_id FROM links l WHERE l.from_page_id=$3 AND l.link_source='atom-provenance'))
+      ORDER BY a.deleted_at IS NOT NULL, a.deleted_at IS NULL AND a.frontmatter->>'source_slug' IS DISTINCT FROM $2::text, a.updated_at DESC, a.id DESC`,
+    [sourceId, item.slug, item.identity?.pageId ?? null]);
+  const key = (title: string) => title.trim().toLowerCase();
+  return (slug, title) => (rows.find(row => row.live && row.slug === slug) ?? rows.find(row => key(row.title) === key(title)))?.visibility;
 }
 
 /**
@@ -393,7 +427,7 @@ export async function transferLegacyAtomPageState(engine: SqlEngine, before: Pag
     return { sourceId: snapshot.page.source_id, slug: snapshot.page.slug, type: snapshot.page.type,
       title: snapshot.page.title, body: snapshot.page.compiled_truth,
       timeline: snapshot.page.timeline, frontmatter, tags: [...snapshot.tags].sort(), withdrawals: snapshot.withdrawals,
-      global_purges: snapshot.globalPurges ?? null };
+      global_purges: snapshot.globalPurges ?? null, global_withdrawals: snapshot.globalWithdrawals ?? null };
   };
   if (stableJson(canonical(before)) !== stableJson(canonical(after))) return false;
   const [existing] = await engine.executeRaw<{ fail_count: number; tombstoned: boolean }>(

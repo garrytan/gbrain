@@ -29,6 +29,7 @@ import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { runMigrateEngine } from '../../src/commands/migrate-engine.ts';
+import { assessPgliteLeftovers, readLegacyMigrationReceipt } from '../../src/core/pglite-leftovers-check.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { hasDatabase } from './helpers.ts';
@@ -298,6 +299,12 @@ describePg('migrate-engine whole-brain PGLite to Postgres (D2)', () => {
 
     // Migration manifest cleared on a clean run.
     expect(existsSync(manifestFile)).toBe(false);
+
+    // #12630: fresh legacy migration receipt written after source disconnect + verifyTarget proves migration.
+    expect(readLegacyMigrationReceipt(pgliteDir)).not.toBeNull();
+    const leftovers = assessPgliteLeftovers('postgres', gbrainDir);
+    expect(leftovers.status).toBe('warn');
+    expect(leftovers.migration_proven).toBe(true);
   }, 150_000);
 
   test('jsonb survives as objects (never double-encoded strings)', async () => {

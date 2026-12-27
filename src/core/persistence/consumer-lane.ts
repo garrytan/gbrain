@@ -29,6 +29,7 @@
  * direct statement.
  */
 import type { BrainEngine } from '../engine.ts';
+import { unwrapReadOnlyEngine } from '../read-only-state.ts';
 import { registerEngineView, viewedEngine } from './switches.ts';
 
 export interface ConsumerConnectionRoute {
@@ -47,7 +48,7 @@ type RoutedEngine = BrainEngine & {
 /** The route this engine gives the consumer right now (the dual pool initializes lazily and can fall back, so this is read per call). */
 export function consumerConnectionRoute(engine: BrainEngine): ConsumerConnectionRoute {
   if (engine.kind !== 'postgres') return { lane: 'pool', pooler_mode: 'not_postgres' };
-  const routed = engine as RoutedEngine;
+  const routed = unwrapReadOnlyEngine(engine) as RoutedEngine;
   let direct = false, directHost: string | undefined, prepare: boolean | undefined;
   try { direct = process.env.GBRAIN_CONSUMER_DIRECT_LANE !== '0' && routed.connectionManager?.isDualPoolActive() === true; directHost = direct ? routed.connectionManager?.describeMode().direct_host : undefined; } catch { direct = false; }
   try { prepare = routed.sql?.options?.prepare; } catch { prepare = undefined; }
@@ -62,7 +63,7 @@ export function consumerConnectionRoute(engine: BrainEngine): ConsumerConnection
 export function consumerStatementEngine(engine: BrainEngine): BrainEngine {
   if (engine.kind !== 'postgres' || typeof engine.executeRawDirect !== 'function') return engine;
   return registerEngineView(new Proxy(engine, { get(target, key) {
-    if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number }) =>
+    if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number; jitOff?: boolean }) =>
       consumerConnectionRoute(target).lane === 'direct' && opts?.timeoutMs === undefined ? target.executeRawDirect(sql, params, opts) : target.executeRaw(sql, params, opts);
     const member = Reflect.get(target, key, target);
     return typeof member === 'function' ? member.bind(target) : member;

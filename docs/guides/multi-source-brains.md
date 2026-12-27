@@ -110,13 +110,142 @@ including with `--force`. Repeat the same put with `--source-id <holder>`
 to target the existing page, or name the intended target explicitly to
 create a separate copy. `gbrain put-pages` applies the same check to each
 page (a refused page is reported in the receipt and the other pages are
-still written), and `begin_page_upload` with mode `create` and
-`commit_page_upload` apply it to a new page. `commit_page_upload` takes no
+still written). Unsourced local `edit_page`, `append_page`, and
+`begin_page_upload` (mode `create`, plus `replace` or `append` when the
+target page is absent live in the implicit source) and `commit_page_upload`
+apply the same check; for `edit_page`, `append_page`, and non-create
+`begin_page_upload`, it also refuses when multiple other readable sources hold
+the slug live so you can name the canonical target (`--source-id` for
+`edit`, `--source` for `append`). `commit_page_upload` takes no
 source of its own, so to commit a deliberate separate copy name the source
 again with the global `--source <id>` flag. A commit writes to the source
 fixed when the upload began, so running it from inside a source's checkout
 does not count as naming a source; only the flag, `GBRAIN_SOURCE` or a
 `.gbrain-source` file does.
+
+Over MCP the check is narrower. A `put_page`, `put_pages`, `capture` or
+`begin_page_upload` (mode `create`) without `source_id` is refused with the
+same `detail` when the write source has no page with that slug and the caller
+can read a private page with it in another source: one marked private, or any
+page in a [private source](#private-sources). Otherwise an agent that reads a
+private page and saves it back would leave an open copy in the shared source.
+To change the page, repeat the call with `source_id` set to the source the
+refusal names, over a connection that may write there. For a separate page,
+pass the write source as `source_id`. An open page in another source stops
+nothing, and a caller who can't read the private page isn't told about it.
+
+In addition, an unsourced local mutating CLI command (`put`, `edit`,
+`append`, `call`, or `sync`) run from a secondary clone (full or sparse) that
+shares a normalized Git `origin` with a registered canonical source—and
+explicit-path `gbrain sync --repo`, `gbrain import`, or `sync_brain` with
+`repo` targeting such a clone or linked worktree—refuses before writing with
+`invalid_params` (`noncanonical_sparse_checkout` or
+`noncanonical_duplicate_checkout`). Ordinary non-sparse linked code-repo Git
+worktrees and read-only, code, or storage-manifest mirror sources stay
+unblocked when resolving from the ambient working directory; `gbrain import
+--allow-noncanonical-root` overrides the check deliberately.
+
+## Private sources
+
+A private source is one whose Git repository belongs to one person. On a
+[git-canonical](git-canonical.md) source gbrain keeps private pages out of
+Git, because others may be able to read the repository. In a private source it
+commits them like any other page:
+
+```bash
+gbrain sources set-private private-notes --to owner --dry-run
+gbrain sources set-private private-notes --to owner
+```
+
+`--to` takes `owner` (the brain's owner) or a member ID, and is stored as
+`config.private_to`. What it changes:
+
+- **Files and commits.** New and changed private pages get a file and a
+  commit, and are pushed when the source pushes. Everyone who can read that
+  repository can read them, so check who has access to it first.
+- **Pages saved earlier** have no file yet.
+  `gbrain sources canonical <id> --to git --dry-run` lists them, and the same
+  command with `--apply` adds them.
+- **One person, two pages.** When a person or project has a page under the same
+  name in the private source and in one other source, `recall` gives the facts
+  of both, each with its `source_id`, as far as the caller may read them.
+  Between other sources the same name still counts as two different people
+  until you link them with `entity_identity_link`.
+- **Not who reads through gbrain.** It grants no access. The private mark on
+  each page still decides who gets it.
+
+`default`, a federated source, a read-only mirror and a second private source
+for the same person are refused. A private source can't be federated, and one
+that was archived comes back unfederated when you restore it.
+`--off` turns it off: files and commits stay, and the next change to a private
+page takes its file out of the repository again. Earlier commits keep the
+text.
+
+## Move a page to another source
+
+`gbrain pages move` takes a page out of one source and puts it into another
+source of the same brain, file and all:
+
+```bash
+gbrain pages move notes/plan --from default --to private-notes
+gbrain pages move notes/plan --from default --to private-notes --apply --expect <hash>
+```
+
+The first command only shows what would move and prints the second. It runs on
+the machine that holds both checkouts, with managed writes on, for up to 200
+pages at a time.
+
+Don't move a page by hand, by saving a copy and deleting the original: its links,
+versions, takes and facts stay behind, and `gbrain delete --purge` can't be undone.
+
+**What goes along.** The page keeps its ID, so its links, tags, timeline,
+takes, versions, chunks and vectors stay attached, and nothing is embedded or
+paid for again. Its facts move, those gbrain read out of its text included, and
+so do the atoms and life events gbrain made from this page alone. A fact you withdrew stays withdrawn in both
+sources. The file goes to the other repository byte for byte, and each
+repository gets its commit.
+
+**What stays.** Facts that other pages hold about it stay with those pages;
+if the page is private, they are marked private, so its move doesn't open them.
+The owner's kept copies of an earlier deletion stay listed under the old source,
+and a purge of the moved page erases them too.
+The old repository's earlier commits still contain the text, and so does
+every copy of that repository: a move tidies up, it doesn't take back what
+somebody already has.
+
+**If it is interrupted.** The page is always whole in one of the two sources.
+Run the same preview again: it shows a move that was started and not finished,
+and `--apply` finishes that one instead of starting another.
+
+**Who can read it.** A move opens nothing. When a page is private only because
+of the page it was made from, and the two get separated, it gets
+`visibility: private` first. A page that leaves a private source gets that mark
+too, unless you pass `--open`. With `--open`, what the private source remembers
+about it besides the page stays there.
+
+**Links.** Pages in a private source link to pages in the default source as
+usual. A link from a page in the default source to a moved page disappears
+from the graph the next time that page is saved, unless
+`link_resolution.cross_source` is on.
+
+**What it refuses,** with the reason and the way out: a name that is taken in
+the other source (also by a page deleted less than 72 hours ago), a file with
+changes that aren't imported yet, a path the other repository ignores, a page
+that only some readers may read (`readable_by` or an access rule), a source
+that is all the owner's (`owner_only`), a text erased there for good with `--purge`, and a page
+over 1 MiB.
+
+**The way back** is the same command with the two sources swapped, plus
+`--open` for a page that everyone could read before. The output of `--apply`
+prints it. Two things don't come back by themselves. Facts about an open page
+that aren't on the page stay in the private source, and the preview counts
+them. Facts on other pages that were marked private stay private.
+
+If the old file was edited while the page moved, it stays where it is and the
+command says so. If gbrain stops halfway, the page is already complete in its
+new source, and the old file is removed when the writer runs again. If that
+fails, the command says so: run it again before the next sync, which would read
+the old file as a new page.
 
 ## Federation flag
 
@@ -140,7 +269,7 @@ The seeded `default` source is `federated=true` so single-source brains
 behave as you'd expect — every page appears in search.
 
 Flip later with `gbrain sources federate <id>` / `unfederate <id>`. Federating
-a source (or restoring it, which re-federates) lets every connection with no
+a source (or restoring it, which re-federates any but a private source) lets every connection with no
 source grant read it (except a key bound to another member when the source is
 someone's personal source; see below), including pages a member-bound credential wrote there
 without `readable_by`. The command still federates, and it lists the pages a
@@ -472,22 +601,27 @@ gbrain sources add <id> --url <git-url> [--pat-file <p>] [--clone-dir <path>] [-
                                Clone + register a remote repo in one step; auto-hardens
                                for durability when a PAT is provided (see "Durability" below).
 gbrain sources list [--json]   List all sources with page counts + federation state.
-gbrain sources archive <id>    Soft-delete: hide from search and from every read
-                               (API tokens included), keep data for a TTL
-                               grace window. Prefer this over `remove`.
-gbrain sources restore <id>    Un-archive. `gbrain sources archived` lists expiries;
-                               `gbrain sources purge` permanently deletes expired archives —
+gbrain sources archive <id> [--dry-run|--preview] [--json]
+                               Soft-delete: hide from search and from every read
+                               (API tokens included); its data stays stored until
+                               you purge it. Prefer this over `remove`.
+gbrain sources restore <id>    Un-archive, at any time. `gbrain sources archived` lists them;
+                               `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--json]`
+                               permanently deletes a specific archived source or all expired archives
+                               (and tears down local durability hooks/cron) —
                                except sources still referenced by a registered OAuth client
                                (reported as `Blocked:`, sweep continues); revoke or rescope
                                the client (`gbrain auth revoke-client <id>`) and re-run.
-gbrain sources remove <id> [--confirm-destructive] [--dry-run]
+gbrain sources remove <id> [--confirm-destructive] [--dry-run|--preview]
                                Permanently cascade-delete a source (pages, chunks,
                                timeline). Shows an impact preview first.
 gbrain sources rename <id> <new-name>
                                Change display name only; id is immutable.
 gbrain sources default <id>    Set the brain-level default.
-gbrain sources attach <id>     Write .gbrain-source in CWD (like kubectl context).
-gbrain sources detach          Remove .gbrain-source from CWD.
+gbrain sources attach <id> [--dry-run|--preview] [--json]
+                               Write .gbrain-source in CWD (like kubectl context).
+gbrain sources detach [--dry-run|--preview] [--json]
+                               Remove .gbrain-source from CWD.
 gbrain sources federate <id>
 gbrain sources unfederate <id>
 gbrain sources mirror-readonly <id>
@@ -513,6 +647,10 @@ gbrain sources set-extract-atoms <id> <on|off> [--dry-run] [--expect <on|off>]
                                --drain and the auto-drain skip it, and doctor counts
                                its pages apart instead of warning. Preview-first like
                                set-sync.
+gbrain sources set-private <id> --to <owner|member> | --off [--dry-run] [--json]
+                               Say whose private repository the source is, so
+                               pages marked private are committed there too
+                               (see Private sources above).
 gbrain sources rebind <id> [--expect <current-push-urls>] [--yes] [--json]
                                iMessage sources: record a changed push destination
                                for the source's .gbrain-owned/ folder. Previews
@@ -637,7 +775,9 @@ frozen manifest was classified under the old strategy. Connector sources
 
 A plain folder that is not inside any git repository registers as is: sync
 imports its files without Git, so there is no git history, and a file you
-remove from the folder keeps its page. A `--path` inside a git repository
+remove from the folder keeps its page.
+[Your files keep every byte](#an-import-keeps-your-files-as-you-wrote-them)
+when they are imported. A `--path` inside a git repository
 (or a subdirectory of one) needs at least one committed, tracked file under
 that path. `gbrain sources add` validates this at registration time and
 refuses a repository that doesn't qualify — a `git init` with no commit yet,
@@ -652,6 +792,66 @@ git -C <path> commit -m "initial import"
 gbrain sources add <id> --path <path>
 ```
 
+## An import keeps your files as you wrote them
+
+`gbrain sync`, `gbrain import` and the queued import job read a note that is
+already in its source folder and leave it alone. Comments, key order, leading
+zeros, dates, line endings, spacing and a missing header all stay. gbrain adds
+to the file only what the page has and the file doesn't say: a tag that was set
+in the database, or the corrected cells of a facts or takes table. If that
+can't be written without rewriting or losing other text, the file stays as it is
+and the import prints `was left as it is`. A remark you wrote between the rows of
+such a table is one example.
+
+If such a file still holds a facts or takes row you withdrew or purged, the page
+drops the row and the file keeps it. gbrain doesn't commit that file for you.
+Remove the row, or commit the file yourself. A git-canonical source refuses the
+import with `git_home_required` until you do.
+
+In a Git checkout, an edit that changes only a comment or the layout leaves the
+page as it was, so the import doesn't commit it. Commit such an edit yourself.
+
+A write to the page itself, such as `put_page` or `add_timeline_entry`, still
+writes the note's file.
+
+### Text an older version changed
+
+Older versions rewrote each note on import (#13398). The brain's database keeps
+the text each import read for 30 days, or for 7 days when its write journal is
+over 8 GiB. After that it is gone. To get it back:
+
+1. Keep it from expiring. This works on older versions too:
+
+   ```bash
+   gbrain config set persistence.receipt_retention_days 365
+   ```
+
+2. Update gbrain before you restore anything. An older version changes a
+   restored note again.
+3. List the notes that differ from what an import read, then write those
+   texts to a new folder outside your notes:
+
+   ```bash
+   gbrain repair import-originals --source <source-id>
+   gbrain repair import-originals --source <source-id> --out <new-folder>
+   ```
+
+   Each note gets a folder of its own name, with one file per text.
+   `exact bytes` means the file is byte for byte what the note was before that
+   import. The command never changes a note and never overwrites a file. It
+   can't tell gbrain's rewrite from your own later edit. It also lists a note
+   you imported from another folder, where your own file never changed. It
+   doesn't list text you had committed to Git, because that is in your Git
+   history.
+4. Compare each text with its note, and copy back what you want. In a Git
+   checkout, commit the notes you copied back: a sync reads committed files.
+5. Run `gbrain sync --source <source-id>`. The restored notes stay as they are.
+6. Run `gbrain config unset persistence.receipt_retention_days`, or keep the
+   longer time. Keeping it makes the database grow more.
+
+Until you are done, don't purge these pages, and don't run
+`gbrain repair receipt-compaction --force`. Both delete the stored text.
+
 Two details that are easy to miss:
 
 - **Files must actually be committed, not just present.** The sync walker
@@ -664,10 +864,11 @@ Two details that are easy to miss:
   `gbrain sync --include-gitignored` — it forces a full filesystem walk so
   periodic syncs see ignored/untracked syncable content the git-object walk
   skips (`gbrain import <dir> --include-gitignored` is the one-shot import
-  equivalent). Doctor's `multi_source_drift` advice names this case:
+  equivalent). A managed brain refuses the flag: commit the file there. Doctor's `multi_source_drift` advice names this case:
   a slug stuck at `default` whose file is untracked won't be recreated by a
-  plain re-sync, so reach for the flag (or commit the file) before any
-  delete step.
+  plain re-sync, so reach for the flag (or commit the file). The page at
+  `default` stays after the re-sync, and doctor doesn't tell you to delete it:
+  its links, timeline, facts and history may exist nowhere else.
 - **`--force` registers the source anyway**, skipping the check. Use this if
   you're registering a path before an automated pipeline gets around to
   `git init`-ing it. GBrain never auto-`git init`s a `--path` source for
@@ -798,7 +999,7 @@ gbrain sources harden wiki --pat-file ~/.secrets/wiki-pat
 # Pull on demand (the cron calls the --path form, which never opens the DB):
 gbrain sources pull wiki
 
-# Remove the durability scaffolding (also runs automatically on `sources remove`):
+# Remove the durability scaffolding (also runs automatically on `sources remove` and `sources purge`):
 gbrain sources unharden wiki
 ```
 
@@ -841,8 +1042,10 @@ What hardening guarantees:
   PGLite single-writer lock.
 
 Flags: `--no-cron` skips the scheduled pull, `--no-verify` skips the push
-probe, `--dry-run` reports what would change, `--json` emits a machine
-report, `--all` hardens every source with a remote (same-account only).
+probe, `--dry-run` (or `--preview`, also supported on `sources pull` and
+`sources unharden`) reports what would change without mutating disk, hooks, or
+cron, `--json` emits a machine report, `--all` hardens every source with a
+remote (same-account only).
 `--no-harden` on `sources add` opts out of auto-harden.
 
 After upgrading GBrain, run `gbrain sources harden <source-id>` on each machine

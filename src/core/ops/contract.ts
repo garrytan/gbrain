@@ -277,6 +277,13 @@ export interface ParamDef {
   actsWhenTrue?: boolean;
   /** GST-927: the param has no effect without this one, so any value of it reads as omitted when that param is absent. Not in tools/list. */
   appliesWith?: string;
+  /**
+   * #13044: opt this optional param out of absent-idiom coercion (`''`, `null`, etc.) in `normalizeOptionalParams`
+   * and reject `null` in `findInvalidParam` instead of skipping it. Only true omission (`undefined`) counts as
+   * omitted; used on destructive/mutating selectors whose omission widens a delete or redirects to an ambient source.
+   * Not in tools/list.
+   */
+  strictOptional?: boolean;
   items?: ParamDef;
   /** Object members (O-DX-3); a member with `required: true` lands in the schema's `required`. */
   properties?: Record<string, ParamDef>;
@@ -335,6 +342,8 @@ export interface AuthInfo {
   /** Operator-approved operation snapshot; NULL/undefined keeps legacy grants. */
   allowedOperations?: string[] | null;
   issuedScopes?: string[];
+  /** The client or the stored token holds a work_* scope, so this credential reaches no memory even when `scopes` is empty. */
+  workOnly?: boolean;
   sourceActive?: boolean;
   boundTools?: string[] | null;
   boundSourceId?: string | null;
@@ -596,9 +605,14 @@ export interface OperationContext {
   /**
    * GST-363: the member this stdio server was started with (`gbrain serve --stdio-member <id>`, written into one
    * harness's own MCP entry). Set only by the stdio server from its process argv, never from a request; it wins over
-   * config mcp.stdio_member, and a named member that is not enabled reads as nobody.
+   * config mcp.stdio_member, and a named member that is not enabled is refused on every call but whoami (requireStdioMember).
    */
   stdioMember?: string;
+  /**
+   * The member a local CLI write was checked for (GBRAIN_ENFORCED_MEMBER). Set only by src/cli/main.ts after
+   * checkEnforcedWrite; trust stays local. add_link and remove_link store it (WriteAuthority.enforcedMember).
+   */
+  enforcedWriteMember?: string;
   /**
    * GBRA-504: the guest attribution channels a remote call carried (the X-Gbrain-Guest header, request-level
    * _meta.guest), set by dispatch from the transport; never from tool arguments. Read only for a write to a guest
@@ -630,6 +644,7 @@ export interface OperationContext {
   jobId?: number;
   subagentId?: number;
   viaSubagent?: boolean;
+  roomDeclared?: boolean;
   /**
    * Trusted-workspace allow-list (v0.23 dream cycle). When the cycle's
    * synthesize/patterns phases dispatch a subagent, they thread an
@@ -678,6 +693,12 @@ export interface OperationContext {
    * tokens from comments.)
    */
   deferEmbeds?: boolean;
+  /**
+   * #13989: refuse a write while a refresh holds the checkout, also with `persistence.refresh_barrier` on, which would accept
+   * it and refuse it for good after its wait limit. Set for a dream synthesis child only, which keeps its paid answer and
+   * sends the write again after the refresh.
+   */
+  refuseDuringRefresh?: boolean;
   /**
    * #5232: how long a coordinated write waits for its commit before returning
    * `write_pending` with its receipt. Unset keeps the agent default (5 s);
@@ -889,6 +910,8 @@ export interface Operation {
    * parameter, so a client that never read the schema gets the whole required shape, not only the nearest name.
    */
   callShape?: string;
+  /** Throws when the call is refused whatever the brain holds. A write runs it before the saved-rule check reads the brain (operation-load.ts). */
+  refuse?: (ctx: OperationContext, params: Record<string, unknown>) => void;
   handler: (ctx: OperationContext, params: Record<string, unknown>) => Promise<unknown>;
   outputRedaction: OutputRedactionPolicy;
   mutating?: boolean;
@@ -948,7 +971,7 @@ export interface Operation {
    * fail-closed call-time backstop; stdio (local pipe) bypasses publish
    * gates entirely. Resolution lives in src/mcp/publish-gates.ts.
    */
-  publishGateKey?: 'mcp.publish_skills' | 'mcp.publish_advisor' | 'mcp.publish_memory_settings' | 'mcp.publish_wakeshift';
+  publishGateKey?: 'mcp.publish_skills' | 'mcp.publish_advisor' | 'mcp.publish_memory_settings' | 'mcp.publish_wakeshift' | 'mcp.publish_episodes';
   /**
    * MEMORY_VERBS v1: marks the seven frozen protocol verbs (recall, remember,
    * entity, synthesize, forget, context_pack, delta). `gbrain serve --surface

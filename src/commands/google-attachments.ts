@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../core/engine.ts';
+import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
@@ -88,7 +89,7 @@ export async function runGoogleAttachments(args: string[], connected?: BrainEngi
   try {
     const parsed = parseGoogleAttachmentsArgs(args);
     const brain = resolveBrainId(parsed.brain ?? getCliOptions().brain);
-    const config = persistenceConfigForBrain(loadConfig(), brain, brain === 'host' ? [] : loadMounts());
+    const config = persistenceConfigForBrain(brain === 'host' ? loadConfig() : null, brain, brain === 'host' ? [] : loadMounts());
     if (!connected && (!config || isThinClient(config))) {
       throw opError('permission_denied', 'Attachment repair requires the configured canonical host, not a remote token.',
         `Brain ${brain} is not a local brain on this machine. Ask the user to run the repair on the machine that hosts it; a remote token cannot repair attachments.`,
@@ -100,6 +101,7 @@ export async function runGoogleAttachments(args: string[], connected?: BrainEngi
       const { createEngine } = await import('../core/engine-factory.ts');
       owned = await createEngine(toEngineConfig(config!));
       await owned.connect(toEngineConfig(config!));
+      await adoptBrainFtsLanguage(owned);
     }
     const engine = connected ?? owned!;
     const registration = await readLocalWriter(engine, 'cli');

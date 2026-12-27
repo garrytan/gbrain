@@ -26,6 +26,8 @@
 
 import { retainToolWriteRequestId, awaitCommittedToolWrite, isPendingToolWrite } from '../tool-write-identity.ts';
 import Anthropic from '@anthropic-ai/sdk';
+import { hasGatewayTurns } from '../../engine-sql/held-synthesis.ts';
+import { subagentRefreshHold, type SubagentJobContext } from './subagent-refresh-hold.ts';
 import type { MinionJobContext, MinionJob } from '../types.ts';
 import { UnrecoverableError } from '../types.ts';
 import type {
@@ -38,7 +40,7 @@ import type {
 import type { BrainEngine } from '../../engine.ts';
 import type { GBrainConfig } from '../../config.ts';
 import { loadConfig, isConfigTruthy } from '../../config.ts';
-import { buildBrainPutPagesTool, buildBrainTools, selectAllowedTools } from '../tools/brain-allowlist.ts';
+import { buildBrainPutPagesTool, buildBrainTools, privateMarkRule, selectAllowedTools } from '../tools/brain-allowlist.ts';
 import {
   acquireLease,
   releaseLease,
@@ -52,6 +54,8 @@ import {
 import { resolveModel, isAnthropicProvider, isOpenRouterSubagentFamily, TIER_DEFAULTS } from '../../model-config.ts';
 import { splitProviderModelId, normalizeModelId } from '../../model-id.ts';
 import { anthropicClientOptions } from '../../ai/anthropic-key.ts';
+import { AIConfigError } from '../../ai/errors.ts';
+import { savedKeyNote, savedKeyStopped } from '../../ai/saved-provider-keys.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { redactProviderKeys } from '../../ai/key-redact.ts';
 import { buildSystemPrompt, DEFAULT_SUBAGENT_SYSTEM } from '../system-prompt.ts';
@@ -72,6 +76,7 @@ import {
   finalizeWriteAccounting,
 } from './subagent-persistence.ts';
 import {
+  buildPersistedExecIndex,
   DoomLoopTracker,
   doomLoopStopToDiagnostic,
   extractFrozenDoomLoopConfig,
@@ -270,11 +275,13 @@ async function runLoopConvertingLeaseLoss<T>(
   }
 }
 
-/** The legacy path's client: #2048 key (env, then config; an embedded engine's own key and endpoint, in its scope) on first use; #5137 scrubbed errors. */
-function legacyMessagesClient(engine: BrainEngine, make?: () => Anthropic): MessagesClient {
-  let messages: MessagesClient | undefined, env: Record<string, string | undefined> = {};
+/** The legacy path's client: #2048 key (env, then config; an embedded engine's own key and endpoint, in its scope), made again when the key changes; #5137 scrubbed errors. */
+export function legacyMessagesClient(engine: BrainEngine, make?: () => Anthropic): MessagesClient {
+  let messages: MessagesClient | undefined, madeWith: string | undefined;
   return { async create(params, opts) {
-    if (!messages) { const options = make ? undefined : withEngineScope(engine, anthropicClientOptions); env = { ANTHROPIC_API_KEY: options?.apiKey }; messages = (make ? make() : new Anthropic(options)).messages; }
+    const options = make ? undefined : withEngineScope(engine, anthropicClientOptions), env = { ANTHROPIC_API_KEY: options?.apiKey };
+    if (!options?.apiKey && !make && savedKeyStopped('ANTHROPIC_API_KEY')) throw new AIConfigError(`Anthropic chat requires ANTHROPIC_API_KEY.${savedKeyNote('ANTHROPIC_API_KEY')}`);
+    if (!messages || JSON.stringify(options) !== madeWith) { madeWith = JSON.stringify(options); messages = (make ? make() : new Anthropic(options)).messages; }
     try { return await messages.create(params, opts); } catch (err) {
       if (err instanceof Error) for (const field of ['message', 'stack'] as const) err[field] = redactProviderKeys(err[field] ?? '', env);
       if (err && typeof err === 'object' && 'error' in err) (err as { error: unknown }).error = JSON.parse(redactProviderKeys(JSON.stringify((err as { error: unknown }).error) ?? 'null', env));
@@ -307,7 +314,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       oneshotTokens?: { in: number; out: number; cache_read: number; cache_create: number };
     } = {};
     const submitted = snapshotFromJob(ctx.data);
-    const inner = await withDelegatedSpend(engine, submitted, ctx.id, () => subagentHandlerInner(ctx, modeState));
+    const inner = await withDelegatedSpend(engine, submitted, ctx.id, () => subagentHandlerInner({ ...ctx, ...subagentRefreshHold(engine, ctx) }, modeState));
     // #4216: stamp which execution path produced the result. Jobs with no
     // `mode` field keep the legacy result shape (REGRESSION pin).
     // Honesty rule: 'agentic_fallback' is stamped ONLY when the oneshot
@@ -349,7 +356,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
   };
 
   async function subagentHandlerInner(
-    ctx: MinionJobContext,
+    ctx: SubagentJobContext,
     modeState: {
     fallbackReason?: OneshotFallbackReason;
     oneshotTokens?: { in: number; out: number; cache_read: number; cache_create: number };
@@ -358,9 +365,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
     const data = { ...(ctx.data ?? {}) } as unknown as SubagentHandlerData;
     const submitted = snapshotFromJob(ctx.data);
     await applyDelegatedData(engine, submitted, ctx.id, data);
-    if (!data.prompt || typeof data.prompt !== 'string') {
-      throw new Error('subagent job data.prompt is required (string)');
-    }
+    if (!data.prompt || typeof data.prompt !== 'string') throw new Error('subagent job data.prompt is required (string)');
     if (!submitted) await (await import('../../cycle/synthesize-source-routing.ts')).refuseChangedSessionSource(engine, data); // #7850
 
     // v0.38 (S1.5 + S1.7) — capability-based gate replaces the v0.31.12
@@ -483,7 +488,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
     // cannot speak OR). Auto-enable the gateway loop for the OR families
     // that have a live abort/retry pin (anthropic/, deepseek/) so the legacy
     // pin does not refuse them when the flag is off.
-    const useGatewayLoop = isConfigTruthy(useGatewayLoopRaw) || isOpenRouterSubagentFamily(model);
+    const useGatewayLoop = isConfigTruthy(useGatewayLoopRaw) || isOpenRouterSubagentFamily(model) || await hasGatewayTurns(engine, ctx.id);
     if (!useGatewayLoop && !isAnthropicProvider(model)) {
       throw new Error(
         `subagent job: resolved model "${model}" is non-Anthropic but agent.use_gateway_loop is not enabled. ` +
@@ -506,7 +511,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       brainId: data.brain_id,
       allowedSlugPrefixes: data.allowed_slug_prefixes,
       // #1586: cycle-resolved source scope for tool-call OperationContexts.
-      sourceId: data.source_id, readBudgetBytes: data.read_budget_bytes, stageWrites: data.stage_writes === true && !submitted, // GBRA-60: trusted local jobs only
+      sourceId: data.source_id, readBudgetBytes: data.read_budget_bytes, stageWrites: data.stage_writes === true && !submitted, ...privateMarkRule(data, submitted), refuseDuringRefresh: ctx.deferForRefresh !== undefined, // GBRA-60: trusted local jobs only
     });
     const selectedTools = selectAllowedTools(registry, data.allowed_tools);
     const guardTools = (tools: ToolDef[], deferEmbeds = false) => guardDelegatedTools(engine, config, submitted, ctx.id, tools, deps.toolRegistry !== undefined, deferEmbeds);
@@ -572,7 +577,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
           brainId: data.brain_id,
           allowedSlugPrefixes: data.allowed_slug_prefixes,
           sourceId: data.source_id,
-          deferEmbeds: true, readBudgetBytes: data.read_budget_bytes,
+          deferEmbeds: true, readBudgetBytes: data.read_budget_bytes, ...privateMarkRule(data, submitted), refuseDuringRefresh: ctx.deferForRefresh !== undefined,
         };
         const oneshotRegistry = deps.toolRegistry ?? buildBrainTools(oneshotToolOpts);
         // Honor allowed_tools EXACTLY like the loop registry — a submitter
@@ -593,10 +598,11 @@ export function makeSubagentHandler(deps: SubagentDeps) {
           leaseKey: gatewayLeaseKey,
           maxConcurrent,
           leaseTtlMs,
-          _chat: deps._chat ? opts => invokeAI(chatInvocation('subagent_oneshot', normalizeModelId(model), maxOutputTokens),
+          _chat: deps._chat ? opts => invokeAI(chatInvocation('subagent_oneshot', normalizeModelId(model), maxOutputTokens, opts),
             () => deps._chat!(opts), sdkInvocationUsage) : undefined,
         });
         if (outcome.kind === 'done') return outcome.result;
+        if ((await loadPriorTools(engine, ctx.id)).some(r => r.tool_use_id.startsWith('oneshot-'))) throw new Error(`concurrent oneshot plan already banked for job ${ctx.id}; reload and retry`);
         modeState.fallbackReason = outcome.reason;
         if (outcome.tokens) modeState.oneshotTokens = outcome.tokens;
         logSubagentHeartbeat({ job_id: ctx.id, event: 'oneshot_fallback', turn_idx: 0, reason: outcome.reason, mode: 'oneshot' });
@@ -625,9 +631,9 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       });
     }
 
-    // ── Load prior state (replay) ───────────────────────────
-    const priorMessages = await loadPriorMessages(engine, ctx.id);
+    // ── Load prior state (replay) — tools BEFORE messages (reverse D11 write order) ──
     const priorTools = await loadPriorTools(engine, ctx.id);
+    const priorMessages = await loadPriorMessages(engine, ctx.id);
 
     // Token rollup.
     const tokenTotals = { in: 0, out: 0, cache_read: 0, cache_create: 0 };
@@ -770,6 +776,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       // ordering is load-bearing: a budget throw must NOT consume a
       // lease slot, because the lease is the rate-limit pacer for the
       // entire fleet.
+      await ctx.deferWhileRefreshing?.();
       const lease = await acquireLease(engine, rateLeaseKey, ctx.id, maxConcurrent, { ttlMs: leaseTtlMs });
       if (!lease.acquired) {
         // No slots — treat as a renewable error so the worker re-claims
@@ -894,7 +901,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         };
 
         const combinedSignal = mergeSignals(mergeSignals(ctx.signal, ctx.shutdownSignal), leaseLost.signal);
-        assistantMsg = await invokeAI({ ...chatInvocation('subagent_legacy', normalizeModelId(model), maxOutputTokens), cacheWriteTtl: '5m' },
+        assistantMsg = await invokeAI({ ...chatInvocation('subagent_legacy', normalizeModelId(model), maxOutputTokens, params), cacheWriteTtl: '5m' },
           () => client.create(params, { signal: combinedSignal, ...(hasAIInvocationGuard() ? { maxRetries: 0 } : {}) }), sdkInvocationUsage);
       } catch (err) {
         // Release lease eagerly on error so we don't starve capacity.
@@ -991,7 +998,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         turnIdx,
         toolUses,
         toolDefs,
-        execIndex: replay.execIndex,
+        execIndex: buildPersistedExecIndex([]),
         tracker: doomTracker,
         emitToolHeartbeats: true,
       });
@@ -1051,7 +1058,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
 
 interface GatewayRunArgs {
   engine: BrainEngine;
-  ctx: MinionJobContext;
+  ctx: SubagentJobContext;
   data: SubagentHandlerData;
   model: string;
   systemPrompt: string;
@@ -1111,7 +1118,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       idempotent: t.idempotent === true,
       async execute(input: unknown, signal: AbortSignal): Promise<unknown> {
         try {
-          return await awaitCommittedToolWrite({ deadlineAtMs: ctx.deadlineAtMs, signal }, t.name,
+          return await awaitCommittedToolWrite({ deadlineAtMs: ctx.deadlineAtMs, signal, deferWhileRefreshing: ctx.deferWhileRefreshing, deferForRefresh: ctx.deferForRefresh }, t.name,
             () => t.execute(input, { engine, jobId: ctx.id, remote: true, signal }));
         } catch (error) {
           if (isPendingToolWrite(error)) pendingToolWrite = error;
@@ -1121,9 +1128,11 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     });
   }
 
-  // Load prior state (replay support via D5 shim for legacy v1 rows).
-  const priorMessages = await loadPriorMessages(engine, ctx.id);
+  // Load prior state (tools BEFORE messages, reversing D11 write order so a
+  // concurrent worker's new tool row cannot land in priorTools without its turn).
   const priorTools = await loadPriorToolsV2(engine, ctx.id);
+  const priorToolsV1 = await loadPriorTools(engine, ctx.id);
+  const priorMessages = await loadPriorMessages(engine, ctx.id);
   const priorToolsByStableKey = new Map<string, { status: 'pending' | 'complete' | 'failed'; output?: unknown; error?: string }>();
   for (const row of priorTools) {
     priorToolsByStableKey.set(row.stableKey, {
@@ -1168,7 +1177,6 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     ?? resolveDoomLoopConfig(await loadDoomLoopDbConfig(engine), data.doom_loop, isRemoteJob);
   const doomTracker = new DoomLoopTracker(doomLoopConfig, new Set(toolDefs.map(t => t.name)));
 
-  const priorToolsV1 = await loadPriorTools(engine, ctx.id);
   const { chatMessages: priorChatMessages, nextMessageIdx: reconciledNextIdx, terminalText, doomLoopStop: reconciledStop, assistantTurns: reconciledAssistantTurns } =
     await reconcileGatewayReplay({
       engine,
@@ -1178,6 +1186,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       toolDefs,
       signal: ctx.signal,
       jobDeadlineAtMs: ctx.deadlineAtMs,
+      refreshHold: { deferWhileRefreshing: ctx.deferWhileRefreshing, deferForRefresh: ctx.deferForRefresh },
       tracker: doomTracker,
     });
 
@@ -1265,6 +1274,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       maxConcurrent,
       leaseTtlMs,
       onLeaseLost: () => { leaseLostDuringTurn = true; },
+      deferWhileRefreshing: ctx.deferWhileRefreshing,
     }),
     // ALWAYS pass replayState (even on fresh runs) so the gateway loop's
     // messageIdx counter starts at `nextMessageIdx` (1 on fresh, after the
@@ -1303,59 +1313,52 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     },
     onToolCallStart: async (turnIdx, messageIdx, ordinal, toolName, input, providerToolCallId) => {
       retainToolWriteRequestId(input, ctx.id, messageIdx, ordinal, providerToolCallId, toolName);
-      // CRITICAL — read back the canonical gbrain_tool_use_id from RETURNING,
-      // NOT the locally-generated UUID. On crash-replay the (job_id,
-      // message_idx, ordinal) row already exists with the ORIGINAL UUID from
-      // the pre-crash run; the ON CONFLICT DO UPDATE keeps it. If we
-      // returned the freshly-generated `candidateId` instead, the gateway
-      // loop's `replayState.priorTools.get(stableKey)` lookup would miss
-      // because priorTools is keyed by the original UUID — the short-
-      // circuit silently breaks and the tool re-executes. Pinned by
-      // test/e2e/subagent-crash-replay-multi-provider.test.ts.
+      // #4155 + #12092: row identity is (job_id, message_idx, ordinal) — raw
+      // provider ids may repeat across turns. ON CONFLICT DO NOTHING exposes
+      // atomic ownership: a pre-crash row known in startup priorToolsByStableKey
+      // returns its canonical gbrain_tool_use_id for replay short-circuit, while
+      // any concurrent claim (e.g. a reclaiming replay worker) stops before dispatch.
       const candidateId = randomUUIDv7();
-      // #4155 — tool_use_id stores the RAW provider id, which is NOT unique
-      // per job: some providers (claude-cli) hand back short, repeating ids
-      // (e.g. "toolu_01" on every turn, since each `claude -p` (print mode)
-      // call is a fresh subprocess replayed from an id-stripped transcript).
-      // NOTE: spell it `-p`, not the long form — scripts/generate-flag-registry.ts
-      // harvests flag-shaped literals out of comments too, and the long form
-      // lands in the generated registry as a flag `jobs` does not accept.
-      // The former job-wide `uniq_subagent_tools_use_id UNIQUE (job_id,
-      // tool_use_id)` constraint encoded the false assumption that provider
-      // ids are job-unique; a reuse collided (it was never this INSERT's
-      // conflict target) and dead-lettered the job. Migration v131 dropped
-      // it — row identity is (job_id, message_idx, ordinal), and every
-      // reader resolves an execution by (message_idx, tool_use_id) or by
-      // gbrain_tool_use_id, never by tool_use_id alone.
       const rows = await engine.executeRaw<{ gbrain_tool_use_id: string }>(
         `INSERT INTO subagent_tool_executions
            (job_id, message_idx, tool_use_id, tool_name, input, status, schema_version, ordinal, gbrain_tool_use_id, provider_id)
          VALUES ($1, $2, $3, $4, $5::text::jsonb, 'pending', 2, $6, $7, $8)
-         ON CONFLICT (job_id, message_idx, ordinal) DO UPDATE
-           SET status = subagent_tool_executions.status
+         ON CONFLICT (job_id, message_idx, ordinal) DO NOTHING
          RETURNING gbrain_tool_use_id::text AS gbrain_tool_use_id`,
         [ctx.id, messageIdx, providerToolCallId, toolName, JSON.stringify(input ?? null), ordinal, candidateId, recipeIdFromModel(model)],
       );
-      const gbrainToolUseId = rows[0]?.gbrain_tool_use_id ?? candidateId;
+      if (rows.length === 0) {
+        const prior = (await loadPriorToolsV2(engine, ctx.id)).find(r => r.message_idx === messageIdx && r.ordinal === ordinal);
+        if (prior && !prior.stableKey.startsWith('legacy:') && prior.tool_name === toolName && priorToolsByStableKey.has(prior.stableKey)) {
+          priorToolsByStableKey.set(prior.stableKey, { status: prior.status, output: prior.output, error: prior.error ?? undefined });
+          return { gbrainToolUseId: prior.stableKey };
+        }
+        throw new Error(`concurrent tool execution conflict for "${toolName}" at message ${messageIdx} ordinal ${ordinal} (status=${prior?.status ?? 'unknown'}); reload and retry`);
+      }
       heartbeat('tool_called', { turn_idx: turnIdx, tool_name: toolName });
-      return { gbrainToolUseId };
+      return { gbrainToolUseId: rows[0]!.gbrain_tool_use_id };
     },
     onToolCallComplete: async (gbrainToolUseId, output) => {
       await engine.executeRaw(
         `UPDATE subagent_tool_executions
            SET status = 'complete', output = $1::text::jsonb, ended_at = now()
-         WHERE gbrain_tool_use_id::text = $2`,
-        [JSON.stringify(output ?? null), gbrainToolUseId],
+         WHERE job_id = $3 AND gbrain_tool_use_id::text = $2 AND status <> 'complete'`,
+        [JSON.stringify(output ?? null), gbrainToolUseId, ctx.id],
       );
     },
     onToolCallFailed: async (gbrainToolUseId, errorMsg) => {
       if (pendingToolWrite) throw pendingToolWrite;
-      await engine.executeRaw(
+      const updated = await engine.executeRaw<{ id: number }>(
         `UPDATE subagent_tool_executions
            SET status = 'failed', error = $1, ended_at = now()
-         WHERE gbrain_tool_use_id::text = $2`,
-        [errorMsg, gbrainToolUseId],
+         WHERE job_id = $3 AND gbrain_tool_use_id::text = $2 AND status <> 'complete'
+         RETURNING id`,
+        [errorMsg, gbrainToolUseId, ctx.id],
       );
+      if (updated.length > 0) return { applied: true };
+      const settled = (await loadPriorToolsV2(engine, ctx.id)).find(r => r.stableKey === gbrainToolUseId);
+      if (settled?.status === 'complete') return { applied: false, status: 'complete', output: settled.output ?? null };
+      return { applied: false, status: settled?.status ?? 'failed', error: settled?.error ?? errorMsg };
     },
     // Persist the tool-result user turn so a resume reloads a balanced
     // transcript. JSON.stringify inside persistMessage ISO-izes any Date in

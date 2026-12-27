@@ -17,7 +17,9 @@
  *   2. a deprecations.d record added here whose remove_after is less than 14 days away, a record whose remove_after
  *      moved earlier or whose surface or name changed, or any record with a bad field;
  *   3. a behavior-changes.d fragment added here with no `kind:`, or with `kind: breaking` and neither
- *      `exception: security|data-loss` nor `deprecation: <id>` naming a record whose remove_after has passed;
+ *      `exception: security|data-loss` nor `deprecation: <id>` naming a record whose remove_after has passed.
+ *      `exception: owner-approved` is refused on every id but those of OWNER_APPROVED_ROWS (build-behavior-changes.ts),
+ *      and it lets no removal of a manifest entry through;
  *   4. a change to the CLI or agent-contract goldens with no new behavior-changes.d fragment and no changelog.d line
  *      `<!-- public-surface: no-behavior-change: <reason> -->`.
  * The manifest's freshness is regen:all's (scripts/build-public-surface.ts --check). Dates are UTC days;
@@ -33,6 +35,7 @@ import { join } from 'node:path';
 import { CHANGELOG_FRAGMENT_DIR, FRAGMENT_DIR, ID, parseNoticeFragment } from './build-behavior-changes.ts';
 import { MANIFEST, SURFACES, type PublicSurface, type Surface } from './build-public-surface.ts';
 import { resolveMergeBase, runGitFetch, withShallowFetchLock } from './lib/git-merge-base.ts';
+import { shownLine } from './lib/check-shown.ts';
 
 export const DEPRECATION_DIR = 'deprecations.d';
 export const GOLDEN_DIRS = ['test/fixtures/goldens/cli/', 'test/fixtures/agent-contract/'];
@@ -161,7 +164,7 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
   const matured = (r: Deprecation | undefined) => !!r && DATE.test(r.remove_after) && r.remove_after <= today;
 
   const newNotices = listDir(FRAGMENT_DIR).filter(f => !onBase(`${FRAGMENT_DIR}/${f}`))
-    .map(f => ({ path: `${FRAGMENT_DIR}/${f}`, ...parseNoticeFragment(readFileSync(join(root, FRAGMENT_DIR, f), 'utf8')) }));
+    .map(f => ({ path: `${FRAGMENT_DIR}/${f}`, ...parseNoticeFragment(readFileSync(join(root, FRAGMENT_DIR, f), 'utf8'), f.replace(/\.md$/, '')) }));
   const exceptions = new Set(newNotices.filter(n => n.front.kind === 'breaking' && n.front.exception).map(n => n.front.exception));
 
   const unreadableBase = (): number | null => {
@@ -197,7 +200,14 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
         return 1;
       }
     }
-    const stableManifest = stableCommit.ok ? git('show', `${stableCommit.out.trim()}:${MANIFEST}`) : null;
+    const stableListed = stableCommit.ok ? git('ls-tree', '--name-only', stableCommit.out.trim(), '--', MANIFEST) : null;
+    const stableManifest = stableListed?.ok && stableListed.out.trim() ? git('show', `${stableCommit.out.trim()}:${MANIFEST}`) : null;
+    if (dropped.length && (stableListed?.ok === false || stableManifest?.ok === false)) {
+      log(`FAIL: check-public-surface: this change drops public entries, and ${MANIFEST} could not be read at ${stableRef}, so it cannot tell which of them reached stable.`);
+      log(`git: ${(stableManifest ?? stableListed)!.err}`);
+      log('Fix:  rerun once origin answers, or fetch the stable ref in full');
+      return 1;
+    }
     const stable: PublicSurface | null = stableManifest?.ok ? JSON.parse(stableManifest.out) : null;
     if (!stableCommit.ok) log(`check-public-surface: stable ref ${stableRef} is unavailable (a shallow clone or a missing tag), so every entry counts as on stable`);
     else if (!stable) log(`check-public-surface: stable (${stableRef}) has no ${MANIFEST} yet, so every entry counts as on stable`);
@@ -216,8 +226,11 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
     log(`check-public-surface: ${ref} has no ${MANIFEST} yet; the removal check starts once it does`);
   }
 
+  // Only a note that is missing outright: a row or golden change with nothing declared. Everything else can hide a broken promise.
+  let missingNotes = 0;
   for (const { path, front, problems: invalid } of newNotices) {
     for (const p of invalid) problems.push(`${path}: ${p}`);
+    if (!front.kind && !invalid.length && !front.exception && !front.deprecation) missingNotes++;
     if (!front.kind) { problems.push(`${path}: a new behaviour-change row needs front matter with kind: breaking, action, default, fix or add (${FRAGMENT_DIR}/README.md)`); continue; }
     if (front.kind !== 'breaking' || front.exception) continue;
     const record = front.deprecation ? records.get(front.deprecation) : undefined;
@@ -231,6 +244,7 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
   const goldens = goldenDiff.out.split('\n').filter(Boolean);
   if (goldens.length && !newNotices.length) {
     const waived = listDir(CHANGELOG_FRAGMENT_DIR).some(f => !onBase(`${CHANGELOG_FRAGMENT_DIR}/${f}`) && NO_BEHAVIOR_CHANGE.test(readFileSync(join(root, CHANGELOG_FRAGMENT_DIR, f), 'utf8')));
+    if (!waived) missingNotes++;
     if (!waived) problems.push(`CLI or agent-contract goldens changed (${goldens.slice(0, 3).join(', ')}${goldens.length > 3 ? `, +${goldens.length - 3} more` : ''}) with no new ${FRAGMENT_DIR} row; add one with its kind, or put <!-- public-surface: no-behavior-change: <reason> --> in your ${CHANGELOG_FRAGMENT_DIR} fragment`);
   }
 
@@ -243,6 +257,7 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
   for (const p of problems) log(`FAIL: ${p}`);
   log('Why:  stable promises that documented commands, flags, tools, config keys and exit codes change only after a 14-day announced deprecation, except for security and data-loss fixes; what never reached stable can go at once.');
   log(SEE);
+  if (missingNotes === problems.length) log(shownLine(`add the missing ${FRAGMENT_DIR} row or its kind, then bun run check:public-surface`));
   return 1;
 }
 

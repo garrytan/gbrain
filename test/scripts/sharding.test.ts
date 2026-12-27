@@ -10,13 +10,16 @@ import {
   computeQuantile,
   formatPredictedWeight,
   imbalanceRatio,
+  isLargePageMemoryUnitFile,
   loadWeights,
   MEMORY_HEAVY_UNIT_FILES,
   partition,
   predictedWeight,
+  UNIT_SHARD_BUDGET_MS,
   UNIT_SHARDS,
   UNIT_SHARDS_PER_JOB,
   unitShards,
+  unitSpreadOpts,
   WeightsLoadError,
   type WeightMap,
 } from "../../scripts/sharding.ts";
@@ -286,6 +289,128 @@ describe("partition — spread", () => {
       const heavyInRunner = pairFiles.filter((f) => heavySet.has(f));
       expect(heavyInRunner.length).toBeLessThanOrEqual(1);
     }
+  });
+
+  it("spreads both MEMORY_HEAVY_UNIT_FILES and all test/large-pages/* files across runner pairs under +1/+5 file perturbations without exceeding shard budget", () => {
+    const heavySet = new Set(MEMORY_HEAVY_UNIT_FILES);
+    for (const required of [
+      "test/concept-rebuild-holds-managed-9653.test.ts",
+      "test/concept-rebuild-holds-unmanaged-9653.test.ts",
+      "test/concept-rebuild-purge-9653.test.ts",
+      "test/concept-rebuild-races-9653.test.ts",
+      "test/folder-holding-page-gst2492.test.ts",
+      "test/large-pages-ingress-matrix.slow.test.ts",
+      "test/large-pages/segmented-retained-blocks.test.ts",
+      "test/large-pages/segmented-withdrawn-fence-delete.test.ts",
+    ]) {
+      expect(heavySet.has(required)).toBe(true);
+    }
+    const runners = Math.ceil(UNIT_SHARDS / UNIT_SHARDS_PER_JOB);
+    expect(heavySet.size).toBeLessThanOrEqual(runners);
+
+    const syntheticLargePages = Array.from({ length: 180 }, (_, i) => "test/large-pages/suite-" + String(i).padStart(3, "0") + ".test.ts");
+    const baseCorpus = Array.from(new Set([
+      "test/openclaw-skill-plugin.test.ts",
+      ...MEMORY_HEAVY_UNIT_FILES,
+      ...syntheticLargePages,
+      ...Array.from({ length: 400 }, (_, i) => "test/unit-" + String(i).padStart(3, "0") + ".test.ts"),
+    ]));
+    const realisticWeights: WeightMap = new Map([
+      ["test/openclaw-skill-plugin.test.ts", 525_000],
+      ["test/export-surface-normalization.test.ts", 160_000],
+      ["test/folder-holding-page-gst2492.test.ts", 86_000],
+      ["test/concept-rebuild-holds-managed-9653.test.ts", 45_000],
+      ["test/concept-rebuild-holds-unmanaged-9653.test.ts", 44_000],
+      ["test/concept-rebuild-races-9653.test.ts", 35_000],
+      ["test/concept-rebuild-purge-9653.test.ts", 18_000],
+      ...syntheticLargePages.map((f, i): [string, number] => [f, 3_000 + ((i * 7919) % 45_000)]),
+      ...Array.from({ length: 400 }, (_, i): [string, number] => ["test/unit-" + String(i).padStart(3, "0") + ".test.ts", 15_000 + ((i * 3571) % 30_000)]),
+    ]);
+
+    for (const extra of [
+      [],
+      ["test/source-resolver-default-tombstone-11856.test.ts"],
+      ["test/large-pages/added-1.test.ts", "test/large-pages/added-2.test.ts", "test/large-pages/added-3.test.ts", "test/large-pages/added-4.test.ts", "test/large-pages/added-5.test.ts"],
+    ]) {
+      const corpus = [...baseCorpus, ...extra].sort();
+      const shards = partition(corpus, realisticWeights, UNIT_SHARDS, { spread: unitSpreadOpts(corpus) });
+      const flat = shards.flat();
+      expect(flat.length).toBe(corpus.length);
+      expect(new Set(flat).size).toBe(corpus.length);
+      expect([...flat].sort()).toEqual(corpus);
+
+      const totalLargePages = corpus.filter(isLargePageMemoryUnitFile).length;
+      const lpShare = Math.ceil(totalLargePages / runners);
+      for (let r = 0; r < runners; r++) {
+        const pair = shards.slice(r * UNIT_SHARDS_PER_JOB, (r + 1) * UNIT_SHARDS_PER_JOB).flat();
+        expect(pair.filter((f) => heavySet.has(f)).length).toBeLessThanOrEqual(1);
+        expect(pair.filter(isLargePageMemoryUnitFile).length).toBeLessThanOrEqual(lpShare);
+      }
+      const maxMs = Math.max(...shards.map((s) => predictedWeight(s, realisticWeights).totalMs));
+      expect(maxMs).toBeLessThanOrEqual(UNIT_SHARD_BUDGET_MS);
+    }
+  });
+
+  it("tie-breaks overlapping primary+secondary files by secondary count when |primary| > groups and handles uneven n % groupSize", () => {
+    const files = ["p2.test.ts", "p1.test.ts", "p3.test.ts", "s1.test.ts", "s2.test.ts"];
+    const weights: WeightMap = new Map([
+      ["p2.test.ts", 100],
+      ["p1.test.ts", 10],
+      ["p3.test.ts", 5],
+      ["s1.test.ts", 4],
+      ["s2.test.ts", 3],
+    ]);
+    const primary = new Set(["p1.test.ts", "p2.test.ts", "p3.test.ts"]);
+    const secondary = new Set(["p1.test.ts", "p3.test.ts", "s1.test.ts", "s2.test.ts"]);
+    const out = partition(files, weights, 4, { spread: { files: primary, secondary, groupSize: 2 } });
+    const g0 = [...out[0]!, ...out[1]!];
+    const g1 = [...out[2]!, ...out[3]!];
+    expect(g0.filter((f) => secondary.has(f)).length).toBe(2);
+    expect(g1.filter((f) => secondary.has(f)).length).toBe(2);
+    expect(g0.filter((f) => f === "p1.test.ts" || f === "p3.test.ts").length).toBe(1);
+    expect(g1.filter((f) => f === "p1.test.ts" || f === "p3.test.ts").length).toBe(1);
+
+    const unevenFiles = ["a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts", "e.test.ts", "f.test.ts", "g.test.ts"];
+    const unevenWeights: WeightMap = new Map(unevenFiles.map((f, i) => [f, (7 - i) * 10]));
+    const unevenPrimary = new Set(["a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts"]);
+    const unevenSecondary = new Set(["a.test.ts", "d.test.ts", "e.test.ts", "f.test.ts"]);
+    const unevenOut = partition(unevenFiles, unevenWeights, 5, {
+      spread: { files: unevenPrimary, secondary: unevenSecondary, groupSize: 2 },
+    });
+    expect(unevenOut.length).toBe(5);
+    expect(unevenOut.flat().sort()).toEqual([...unevenFiles].sort());
+    const unevenGroups = [
+      [...unevenOut[0]!, ...unevenOut[1]!],
+      [...unevenOut[2]!, ...unevenOut[3]!],
+      [...unevenOut[4]!],
+    ];
+    for (const grp of unevenGroups) {
+      expect(grp.filter((f) => unevenPrimary.has(f)).length).toBeLessThanOrEqual(2);
+      expect(grp.filter((f) => unevenSecondary.has(f)).length).toBeLessThanOrEqual(2);
+    }
+
+    const multiOverlap = Array.from({ length: 6 }, (_, i) => `ov${i}.test.ts`);
+    const multiPriOnly = Array.from({ length: 6 }, (_, i) => `po${i}.test.ts`);
+    const multiFiles = [...multiOverlap, ...multiPriOnly];
+    const multiWeights: WeightMap = new Map([
+      ["ov0.test.ts", 100], ["ov1.test.ts", 99], ["po0.test.ts", 50], ["po1.test.ts", 49],
+      ["po2.test.ts", 48], ["po3.test.ts", 47], ["ov2.test.ts", 40], ["ov3.test.ts", 39],
+      ["po4.test.ts", 30], ["po5.test.ts", 29], ["ov4.test.ts", 20], ["ov5.test.ts", 19],
+    ]);
+    const multiPrimary = new Set(multiFiles);
+    const multiSecondary = new Set(multiOverlap);
+    const multiOut = partition(multiFiles, multiWeights, 8, {
+      spread: { files: multiPrimary, secondary: multiSecondary, groupSize: 2 },
+    });
+    expect(multiOut.flat().sort()).toEqual([...multiFiles].sort());
+    const secCounts = [0, 1, 2, 3].map((g) =>
+      [...multiOut[g * 2]!, ...multiOut[g * 2 + 1]!].filter((f) => multiSecondary.has(f)).length,
+    );
+    const priCounts = [0, 1, 2, 3].map((g) =>
+      [...multiOut[g * 2]!, ...multiOut[g * 2 + 1]!].filter((f) => multiPrimary.has(f)).length,
+    );
+    expect(Math.max(...priCounts) - Math.min(...priCounts)).toBeLessThanOrEqual(1);
+    expect(Math.max(...secCounts) - Math.min(...secCounts)).toBeLessThanOrEqual(1);
   });
 });
 

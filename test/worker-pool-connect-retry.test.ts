@@ -156,6 +156,7 @@ describe('both worker-pool call sites retry a starved handshake', () => {
   /** The PGLite engine, presenting itself as Postgres so the parallel worker-pool branch runs. */
   const asPostgres = () => new Proxy(brain, {
     get: (target, key) => {
+      if (key === 'connectedDatabaseUrl') return CFG.database_url;
       const member = key === 'kind' ? 'postgres' : Reflect.get(target, key);
       return typeof member === 'function' ? member.bind(target) : member;
     },

@@ -471,12 +471,18 @@ describe('#3070 — sole_non_default emptiness guard (real engine, both ways)', 
     });
   });
 
-  test('soft-deleted-only default counts as empty (active pages gate the corpus)', async () => {
+  test('#11856: soft-deleted-only default stays non-empty until purged', async () => {
     await engine.softDeletePage('shared/doc', { sourceId: 'default' });
     await resolveBare(async () => {
-      const resolved = await resolveSourceWithTier(engine as any, null, cwd);
-      expect(resolved.source_id).toBe('beta');
-      expect(resolved.tier).toBe('sole_non_default');
+      const whileSoftDeleted = await resolveSourceWithTier(engine as any, null, cwd);
+      expect(whileSoftDeleted.source_id).toBe('default');
+      expect(whileSoftDeleted.tier).toBe('seed_default');
+    });
+    await engine.deletePage('shared/doc', { sourceId: 'default' });
+    await resolveBare(async () => {
+      const afterPurge = await resolveSourceWithTier(engine as any, null, cwd);
+      expect(afterPurge.source_id).toBe('beta');
+      expect(afterPurge.tier).toBe('sole_non_default');
     });
   });
 });

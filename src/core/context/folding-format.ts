@@ -188,10 +188,11 @@ export function formatFoldDigest(id: string, toolName: unknown, isError: boolean
 }
 
 export function isToolResultMessage(m: FoldableMessage): boolean {
-  return m.role === 'toolResult' || m.role === 'tool';
+  return Boolean(m && typeof m === 'object' && (m.role === 'toolResult' || m.role === 'tool'));
 }
 
 export function extractTextOnlyBody(m: FoldableMessage): string | null {
+  if (!m || typeof m !== 'object') return null;
   if (typeof m.content === 'string') return m.content;
   if (!Array.isArray(m.content)) return null;
   const chunks: string[] = [];
@@ -223,7 +224,7 @@ function toolResultCallKeyFast(m: FoldableMessage): string | null {
 }
 
 function assistantToolCallIds(m: FoldableMessage): string[] {
-  if (m.role !== 'assistant') return [];
+  if (!m || typeof m !== 'object' || m.role !== 'assistant') return [];
   const ids: string[] = [];
   if (Array.isArray(m.content)) {
     for (const part of m.content) {
@@ -283,7 +284,17 @@ export function replaceMessageWithDigest<T extends FoldableMessage>(m: T, digest
 }
 
 export function estimateSingleMessageTokens(m: { content?: unknown }): number {
-  const text = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
+  if (!m || typeof m !== 'object') return 0;
+  let text: string | undefined;
+  if (typeof m.content === 'string') {
+    text = m.content;
+  } else if (m.content !== undefined) {
+    try {
+      text = JSON.stringify(m.content);
+    } catch { // silent-read-ok: circular or non-serializable message content counts as 0 tokens
+      text = '';
+    }
+  }
   return typeof text === 'string' ? Math.ceil(text.length / 4) : 0;
 }
 

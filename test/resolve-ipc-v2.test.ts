@@ -609,4 +609,36 @@ describe('onTurnContextDelivered — the hook lane feedback-loop seam (#2095)', 
     expect((resp as TurnContextResponse).ok).toBe(true);
     expect((resp as TurnContextResponse).block?.text).toBe('CONTEXT BLOCK');
   });
+
+  test('#11493: roundTrip attaches listeners before connect and clamps non-positive or NaN timeoutMs fail-soft', async () => {
+    const dir = tmpDir();
+    const sock = resolveSocketPath(dir);
+    const secret = ensureIpcSecret(dir);
+    const server = await startResolveIpcServer(
+      sock,
+      { resolve: async () => null, turn_context: async () => richBlock },
+      { secret, boundSourceId: 'default' },
+    );
+    servers.push(server!);
+    for (let i = 0; i < 20; i++) {
+      const resp = await requestTurnContext(sock, { secret, window: [{ role: 'user', text: `hi ${i}` }] });
+      expect((resp as TurnContextResponse).ok).toBe(true);
+      expect((resp as TurnContextResponse).block?.text).toBe('CONTEXT BLOCK');
+    }
+    const stallDir = tmpDir();
+    const stallSock = resolveSocketPath(stallDir);
+    const stallSecret = ensureIpcSecret(stallDir);
+    const accepted: net.Socket[] = [];
+    const blackHole = net.createServer((c) => { accepted.push(c); });
+    await new Promise<void>((r) => blackHole.listen(stallSock, r));
+    servers.push(blackHole);
+    try {
+      for (const badTimeout of [0, -5, Number.NaN]) {
+        const res = await requestTurnContext(stallSock, { secret: stallSecret, window: [{ role: 'user', text: 'stall' }] }, { timeoutMs: badTimeout });
+        expect(res).toBe(IPC_UNAVAILABLE);
+      }
+    } finally {
+      for (const c of accepted) c.destroy();
+    }
+  });
 });

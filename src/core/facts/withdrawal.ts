@@ -1,19 +1,21 @@
 import type { BrainEngine } from '../engine.ts';
-import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import type { ParsedFact } from '../facts-fence.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
-import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
-import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
+import { strikeFactsFenceRows, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
+import { ambiguousFenceClaims, discoverWithdrawalTargets, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '../belief/ledger.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { validateSlug } from '../utils.ts';
 import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
+import { oldKey } from '../entities/name-key.ts';
 
 export interface WithdrawalCommit {
   withdrawn: boolean;
@@ -75,19 +77,19 @@ function withdrawalAdmitSql(excludePrivate?: boolean): string {
  * visible to the caller. Read-only; forget's preparation (persistence/forget-prepare.ts) and the withdrawal share it.
  * A fact on a member page is withdrawn for that page alone (its subject is the page's slug, GST-359 D).
  */
-export async function planFactWithdrawal(engine: BrainEngine, id: number, sourceId: string, worldOnly: boolean, excludePrivate?: boolean, memberPage?: string | null) {
+export async function planFactWithdrawal(engine: BrainEngine, id: number, sourceId: string, worldOnly: boolean, excludePrivate?: boolean, memberPage?: string | null, loadedSubject?: string) {
   const visible = await engine.executeRaw<{ visibility: 'private' | 'world'; fact: string; fact_hash: string; subject: string; expired: boolean }>(
     `SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,${factWithdrawalSubjectSql('facts')} AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
       AND NOT ${outcomeMarkerSql('facts')} ${withdrawalAdmitSql(excludePrivate)}`, [id, sourceId, worldOnly, memberPage ?? null]);
   if (!visible.length) return null;
-  const { visibility, fact, fact_hash, subject, expired } = visible[0];
+  const { visibility, fact, fact_hash, expired } = visible[0], subject = loadedSubject ?? visible[0].subject;
   // Discovery is keyed on the claim and its subject: a subject-scoped
   // withdrawal changes only that entity's pages and its facts' provenance.
   // Only an existing withdrawal covering this subject makes it a no-op.
   const existing = (await engine.executeRaw(`SELECT 1 FROM fact_withdrawals
     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1`,
   [sourceId, visibility, fact_hash, subject, fact])).length > 0;
-  const affected = existing ? [] : await discoverWithdrawalTargets(engine, sourceId, [{ visibility, fact_hash, subject, claim: fact }]).catch(withdrawalDiscoveryFailure);
+  const affected = existing ? [] : await discoverWithdrawalTargets(engine, sourceId, [{ visibility, fact_hash, subject, claim: fact }]).catch(forgetDiscoveryFailure);
   // The belief ledger's streams of the facts this withdrawal expires (fence pages and database-only subjects), locked with the pages.
   const streams = (await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
     WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')}) OR (${onOwnedMemoryPageSql('facts')} AND source_markdown_slug=$4)) AND expired_at IS NULL
@@ -97,16 +99,32 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   return { visibility, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
 }
 
+/** Whether withdrawing fact `id` would expire another active fact with it, among the rows `expireFactsByWithdrawal` reaches. */
+export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourceId: string): Promise<boolean> {
+  const rows = await engine.executeRaw(
+    `SELECT 1
+       FROM (SELECT visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
+       JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1
+        AND (t.subject = '*' OR o.entity_slug = t.subject OR (${unbackedEntitySql('o')} AND NOT ${ownedMemorySubjectSql('t.subject')}) OR (${onOwnedMemoryPageSql('o')} AND o.source_markdown_slug = t.subject))
+        AND o.expired_at IS NULL AND (o.valid_until IS NULL OR o.valid_until > now()) AND NOT ${outcomeMarkerSql('o')}
+      LIMIT 1`, [id, sourceId]);
+  return rows.length > 0;
+}
+
 export async function recordFactWithdrawal(
   engine: BrainEngine, id: number, sourceId: string, worldOnly = false,
   opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; commitMeta?: { found?: boolean; subject?: string; visibility?: string; expiredIds?: number[] }; memberPage?: string;
+    /** Pushes out no saved version. A segmented page gets no new one: its history may lack revisions (belief/preimages.ts). */
+    keepOldVersions?: boolean;
     /**
      * GBRA-190 G4: the withdrawal is the database half of a coordinated publication (forget-prepare.ts) whose page
      * files the coordinator already published and committed, under page keys and a belief batch the publication holds.
      * Nothing is locked, batched or queued here; the ledger row carries the timestamp the files were struck with, and
      * a discovery that no longer finds exactly `expectedSlugs` refuses `revision_conflict` so the request prepares again.
      */
-    publication?: { withdrawnAt: string; expectedSlugs: readonly string[] } } = {},
+    publication?: { withdrawnAt: string; expectedSlugs: readonly string[] };
+    /** The withdrawal was made elsewhere and read from Git (withdrawal-files.ts): its own subject and time count, never what this fact would give. */
+    loaded?: { subject: string; withdrawnAt: string } } = {},
 ): Promise<WithdrawalCommit> {
   const admit = withdrawalAdmitSql(opts.excludePrivate);
   let expiredCount = 0;
@@ -114,7 +132,7 @@ export async function recordFactWithdrawal(
     // A managed caller takes this EXCLUSIVE source lock before authority,
     // counters and request rows. Repeating an already-held lock is safe.
     if (!opts.publication) await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
-    const plan = await planFactWithdrawal(tx, id, sourceId, worldOnly, opts.excludePrivate, opts.memberPage);
+    const plan = await planFactWithdrawal(tx, id, sourceId, worldOnly, opts.excludePrivate, opts.memberPage, opts.loaded?.subject);
     if (!plan) {
       if (opts.commitMeta) { opts.commitMeta.found = false; opts.commitMeta.expiredIds = []; }
       return { withdrawn: false, pages: [] };
@@ -133,14 +151,14 @@ export async function recordFactWithdrawal(
       if (opts.commitMeta) { opts.commitMeta.found = false; opts.commitMeta.expiredIds = []; }
       return { withdrawn: false, pages: [] };
     }
-    const row = rows[0];
+    const row = opts.loaded ? { ...rows[0], subject: opts.loaded.subject } : rows[0];
     if (opts.commitMeta) opts.commitMeta.found = true;
     const ledger = affected.length ? await readLedgerSource(tx, sourceId) : null;
     // W1 (docs/designs/BELIEF_LEDGER.md section 10): the pre-withdrawal body stays readable at its revision.
     if (ledger && coverageActive(ledger.coverage)) {
       for (const page of affected) {
         const preimage = await tx.readPageSnapshot(page.slug, { sourceId, includeDeleted: true });
-        if (preimage) await createPageVersion(tx, page.slug, sourceId, preimage);
+        if (preimage && !(opts.keepOldVersions && isSegmentedPage(preimage.page))) await createPageVersion(tx, page.slug, sourceId, preimage, { keepOld: opts.keepOldVersions });
       }
     }
     const batch = async (fn: () => Promise<WithdrawalCommit>) => opts.publication ? fn()
@@ -152,7 +170,7 @@ export async function recordFactWithdrawal(
       // source-wide ('*'), and so does one on an unbacked name key (GBRA-574),
       // whose rows every withdrawal of the claim reaches, except one on an owned memory page.
       const inserted = await tx.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
-        VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash`, [sourceId,row.visibility,row.fact,row.subject,opts.publication?.withdrawnAt ?? null]);
+        VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash`, [sourceId,row.visibility,row.fact,row.subject,opts.publication?.withdrawnAt ?? opts.loaded?.withdrawnAt ?? null]);
       const expired = await tx.expireFactsByWithdrawal(sourceId, row.visibility, row.fact, row.subject);
       const expiredIds = expired.map(r => Number(r.id));
       expiredCount = expiredIds.length;
@@ -169,8 +187,12 @@ export async function recordFactWithdrawal(
       }
       // Wave B (spec 11): a segmented page's withdrawn rows are struck in the segment holding the fence, a new
       // generation whose flip retires only the chunks of the occurrences it rewrote.
-      const segmented = affected.length ? await tx.executeRaw<{ id: number; slug: string }>(`SELECT id,slug FROM pages
-        WHERE source_id=$1 AND slug=ANY($2::text[]) AND body_storage='segmented'`, [sourceId, affected.map(page => page.slug)]) : [];
+      const affectedRows = affected.length ? await tx.executeRaw<{ id: number; slug: string; body_storage: string | null; knowledge_revision: string | null; body_generation: number | null }>(
+        'SELECT id,slug,body_storage,knowledge_revision::text AS knowledge_revision,body_generation FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])',
+        [sourceId, affected.map(page => page.slug)],
+      ) : [];
+      const priorById = new Map(affectedRows.map(r => [Number(r.id), { revision: r.knowledge_revision, bodyGeneration: r.body_generation == null ? null : Number(r.body_generation) }]));
+      const segmented = affectedRows.filter(r => r.body_storage === 'segmented');
       if (segmented.length) {
         const { rewriteLiveSegmentedFences } = await import('../page-body/segment-rewrite.ts');
         for (const page of segmented) await rewriteLiveSegmentedFences(tx, Number(page.id), fence => preserveWithdrawnFenceRows(tx, sourceId, fence, page.slug));
@@ -181,8 +203,25 @@ export async function recordFactWithdrawal(
         `UPDATE pages SET knowledge_revision=gen_random_uuid(),text_projection_revision=NULL,embedding_signature=NULL
           WHERE source_id=$1 AND slug=ANY($2::text[]) AND body_storage<>'segmented' RETURNING id,slug,knowledge_revision`, [sourceId, affected.map(page => page.slug)]) : [];
       if (inline.length) await tx.executeRaw('DELETE FROM content_chunks WHERE page_id=ANY($1::integer[])', [inline.map(page => page.id)]);
-      const pages = [...inline, ...segmented.length ? await tx.executeRaw<{ id: number; slug: string; knowledge_revision: string }>(
-        'SELECT id,slug,knowledge_revision FROM pages WHERE id=ANY($1::int[])', [segmented.map(page => page.id)]) : []];
+      const segmentedPages = segmented.length ? await tx.executeRaw<{ id: number; slug: string; knowledge_revision: string; body_generation: number | null }>(
+        'SELECT id,slug,knowledge_revision,body_generation FROM pages WHERE id=ANY($1::int[])', [segmented.map(page => page.id)]) : [];
+      const pages: Array<{ id: number; slug: string; knowledge_revision: string; body_generation?: number | null }> = [...inline, ...segmentedPages];
+      if (pages.length) {
+        const { advanceCoverageOnFactsFenceRewriteSql } = await import('../engine-sql/derived-coverage.ts');
+        const { isMissingDerivedCoverageSchemaError } = await import('./durable-coverage.ts');
+        for (const page of pages) {
+          const prior = priorById.get(Number(page.id));
+          await advanceCoverageOnFactsFenceRewriteSql(tx, {
+            pageId: Number(page.id),
+            readRevision: page.knowledge_revision,
+            bodyGeneration: page.body_generation == null ? null : Number(page.body_generation),
+            previousRevision: prior?.revision ?? null,
+            previousBodyGeneration: prior?.bodyGeneration ?? null,
+            inTransaction: true,
+            lockedPage: { id: Number(page.id), knowledgeRevision: page.knowledge_revision, deletedAt: null },
+          }).catch(err => { if (!isMissingDerivedCoverageSchemaError(err)) throw err; });
+        }
+      }
       if (opts.requestId && !opts.publication) {
         await tx.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
           SELECT $1::uuid,k.kind,$3::text::jsonb,s.id,s.incarnation,b.worktree_id
@@ -205,22 +244,28 @@ export async function recordFactWithdrawal(
   });
 }
 
-// Fingerprint each incoming claim once. Inside the join condition the planner
-// re-evaluates both fingerprint functions for every (claim, withdrawal) pair,
-// so a 28-row fence against 400 withdrawals spent 4 s in this query.
+// Fingerprint each incoming claim once and unpivot (fp, fp_v1) into scalar
+// fact_hash rows so Postgres joins on w.fact_hash = keys.fact_hash (Hash/Merge/
+// Index Cond) rather than an OR Join Filter over every (claim, withdrawal) pair.
 const FINGERPRINTED_CLAIMS = 'SELECT i.visibility, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v1(i.claim) AS fp_v1';
 
 async function ambiguousFenceMatchesWithdrawal(engine: BrainEngine, sourceId: string, bodies: readonly string[], subject: string | null): Promise<boolean> {
+  const subjectClause = subject !== null ? " AND subject = ANY(ARRAY['*', $3::text])" : '';
+  const sql = `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}
+      FROM jsonb_to_recordset($2::text::jsonb) i(claim text,visibility text)),
+    keys AS (
+      SELECT visibility, fp AS fact_hash FROM incoming
+      UNION ALL
+      SELECT visibility, fp_v1 AS fact_hash FROM incoming WHERE fp_v1 IS DISTINCT FROM fp
+    )
+    SELECT 1 FROM keys
+    JOIN (SELECT visibility, fact_hash FROM fact_withdrawals WHERE source_id=$1${subjectClause}
+      UNION ALL SELECT visibility, fact_hash FROM fact_purges WHERE source_id=$1${subjectClause}) w
+      ON w.fact_hash = keys.fact_hash
+      AND (keys.visibility IS NULL OR w.visibility = keys.visibility) LIMIT 1`;
   for (const batch of withdrawalMatchBatches(bodies.flatMap(ambiguousFenceClaims))) {
-    const rows = await engine.executeRaw(`WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}
-      FROM jsonb_to_recordset($2::text::jsonb) i(claim text,visibility text))
-    SELECT 1 FROM incoming
-    JOIN (SELECT source_id,visibility,subject,fact_hash FROM fact_withdrawals WHERE source_id=$1
-      UNION ALL SELECT source_id,visibility,subject,fact_hash FROM fact_purges WHERE source_id=$1) w
-      ON w.source_id=$1 AND w.fact_hash IN (incoming.fp,incoming.fp_v1)
-      AND (incoming.visibility IS NULL OR w.visibility=incoming.visibility)
-      AND ($3::text IS NULL OR w.subject = '*' OR w.subject = $3::text) LIMIT 1`,
-    [sourceId, JSON.stringify(batch), subject]);
+    const params = subject !== null ? [sourceId, JSON.stringify(batch), subject] : [sourceId, JSON.stringify(batch)];
+    const rows = await engine.executeRaw(sql, params);
     if (rows.length) return true;
   }
   return false;
@@ -228,17 +273,21 @@ async function ambiguousFenceMatchesWithdrawal(engine: BrainEngine, sourceId: st
 
 async function withdrawalDates(engine: BrainEngine, sourceId: string, facts: readonly ParsedFact[], subject: string | null): Promise<Map<number,string>> {
   const dates = new Map<number, string>();
+  const subjectClause = subject !== null ? " AND w.subject = ANY(ARRAY['*', $3::text])" : '';
+  const sql = `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}, i.row_num
+      FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer,claim text,visibility text)),
+    keys AS (
+      SELECT row_num, visibility, fp AS fact_hash FROM incoming
+      UNION ALL
+      SELECT row_num, visibility, fp_v1 AS fact_hash FROM incoming WHERE fp_v1 IS DISTINCT FROM fp
+    )
+    SELECT keys.row_num, min(w.withdrawn_at)::text AS withdrawn_at FROM keys
+    JOIN fact_withdrawals w ON w.source_id=$1 AND w.visibility=keys.visibility
+      AND w.fact_hash=keys.fact_hash${subjectClause}
+    GROUP BY keys.row_num`;
   for (const batch of withdrawalMatchBatches(facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility })))) {
-    const rows = await engine.executeRaw<{ row_num: number; withdrawn_at: string }>(
-      `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}, i.row_num
-        FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer,claim text,visibility text))
-      SELECT incoming.row_num, min(w.withdrawn_at)::text AS withdrawn_at FROM incoming
-      JOIN fact_withdrawals w ON w.source_id=$1 AND w.visibility=incoming.visibility
-        AND w.fact_hash IN (incoming.fp,incoming.fp_v1)
-        AND ($3::text IS NULL OR w.subject = '*' OR w.subject = $3::text)
-      GROUP BY incoming.row_num`,
-      [sourceId, JSON.stringify(batch), subject],
-    );
+    const params = subject !== null ? [sourceId, JSON.stringify(batch), subject] : [sourceId, JSON.stringify(batch)];
+    const rows = await engine.executeRaw<{ row_num: number; withdrawn_at: string }>(sql, params);
     for (const row of rows) dates.set(row.row_num, new Date(row.withdrawn_at).toISOString().slice(0,10));
   }
   return dates;
@@ -258,11 +307,12 @@ export async function preserveWithdrawnFenceRows(engine: BrainEngine, sourceId: 
     if (block.parsed.warnings.length) continue;
     const dates = await withdrawalDates(engine, sourceId, block.parsed.facts, subject ?? null);
     if (!dates.size) continue;
-    const facts = block.parsed.facts.map(f => {
+    const strikeRows = new Map<number, ParsedFact>();
+    for (const f of block.parsed.facts) {
       const date = dates.get(f.rowNum);
-      return date ? withdrawnFact(f, date) : f;
-    });
-    body = body.slice(0, block.start) + renderFactsTable(facts) + body.slice(block.end);
+      if (date) strikeRows.set(f.rowNum, withdrawnFact(f, date));
+    }
+    body = body.slice(0, block.start) + strikeFactsFenceRows(body.slice(block.start, block.end), strikeRows) + body.slice(block.end);
   }
   return body;
 }
@@ -301,7 +351,9 @@ export async function isFactWithdrawn(
       AND (subject = '*' OR subject = $4::text OR subject = $5::text)
     UNION ALL SELECT 1 FROM fact_purges WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash=gbrain_fact_fingerprint($3)
       AND (subject = '*' OR subject = $4::text) LIMIT 1`, [sourceId,visibility,claim,entitySlug,memberPage]);
-  return rows.length > 0;
+  // GST-7207: a claim forgotten under the key its name had before stays forgotten.
+  const before = oldKey(entitySlug);
+  return rows.length > 0 || before !== null && isFactWithdrawn(engine, sourceId, visibility, claim, before);
 }
 
 export async function isBoundFactWithdrawn(
@@ -313,12 +365,17 @@ export async function isBoundFactWithdrawn(
 
 /** #5575: the claim matches a purge tombstone (the facts guard raises the same typed code on insert). */
 export async function isFactPurged(engine: BrainEngine, sourceId: string, visibility: string, claim: string, entitySlug: string | null): Promise<boolean> {
-  return engine.isFactPurged(sourceId, visibility, claim, entitySlug);
+  const before = oldKey(entitySlug);
+  return await engine.isFactPurged(sourceId, visibility, claim, entitySlug) || before !== null && engine.isFactPurged(sourceId, visibility, claim, before);
 }
 
-/** Writers check this before isFactWithdrawn so a purged claim refuses with typed purged_content, before any provider work. */
-export async function assertFactNotPurged(engine: BrainEngine, sourceId: string, input: { visibility: string; fact: string; entity_slug: string | null }): Promise<void> {
-  if (!await isFactPurged(engine, sourceId, input.visibility, input.fact, input.entity_slug)) return;
+/**
+ * Writers check this before isFactWithdrawn so a purged claim refuses with typed purged_content, before any provider work.
+ * A purge at either visibility refuses the claim.
+ */
+export async function assertFactNotPurged(engine: BrainEngine, sourceId: string, input: { fact: string; entity_slug: string | null }): Promise<void> {
+  if (!await isFactPurged(engine, sourceId, 'world', input.fact, input.entity_slug)
+    && !await isFactPurged(engine, sourceId, 'private', input.fact, input.entity_slug)) return;
   throw opError('purged_content', 'purged_content: this claim was purged from this source and cannot be saved again.',
     'Purged content stays out of the brain. If it is still true, remember it in new words; only the owner can clear a purge tombstone.');
 }

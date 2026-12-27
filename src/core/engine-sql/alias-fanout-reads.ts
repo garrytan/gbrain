@@ -16,7 +16,6 @@ import { rows } from './search-reads.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
-/** Bytewise order, the order a Rust store sorts strings in. */
 const byteCmp = (a: string | null, b: string | null): number => Buffer.compare(Buffer.from(a ?? ''), Buffer.from(b ?? ''));
 
 /** A live page whose lower-cased title is one of the asked titles: `t` is `lower(title)`. */
@@ -45,7 +44,7 @@ export async function findPagesByTitles(
   const privacy = opts?.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
   const found = await rows<TitleHitRow>(exec, sqlFragment`SELECT slug, source_id, lower(title) AS t FROM pages
     WHERE lower(title) = ANY(${[...titleNorms]}::text[]) AND source_id = ANY(${[...sourceIds]}::text[]) AND type = ANY(${[...types]}::text[]) AND deleted_at IS NULL
-    AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))}${privacy}`);
+    AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))}${privacy}`, opts?.excludePrivate ? { jitOff: true } : undefined);
   return found.sort((a, b) => byteCmp(a.source_id, b.source_id) || byteCmp(a.slug, b.slug));
 }
 

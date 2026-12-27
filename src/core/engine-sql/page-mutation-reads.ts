@@ -1,8 +1,7 @@
 /**
- * The read a page write makes before admission (src/core/persistence/page-mutations.ts `unquotedPutContent`) that ran
- * through `executeRaw`, as a typed member: SQL once for both SQL engines, so the Rust store serves the same member
- * (rust/docs/store/page-mutation-reads.md). The statement keeps the text its caller ran, less the page id: the caller
- * names the page by source and slug where it needs it.
+ * The read a page write makes before admission (src/core/persistence/page-mutations.ts `unquotedPutContent`) that
+ * ran through `executeRaw`, as a typed member. The statement keeps the text its caller ran, less the page id: the
+ * caller names the page by source and slug where it needs it.
  */
 import type { BrainEngine } from '../engine.ts';
 

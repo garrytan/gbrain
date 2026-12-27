@@ -15,6 +15,7 @@ import { postgresArm, postgresLanes } from '../check-postgres-lane-coverage.ts';
 import { defaultWeightsPath } from '../sharding.ts';
 
 export const STRESS_DOCS = 'docs/TESTING.md#stress-gate';
+export const READY_DOCS = 'scripts/stress/README.md#ready-check';
 export const RACE_HUNT_DOCS = 'docs/TESTING.md#race-hunt';
 export const TEST_PATH_RE = /^test\/[\w./-]+\.test\.ts$/;
 export const DEFAULT_ITERATIONS = 10;
@@ -226,6 +227,9 @@ export interface HelperExpansion {
   stressed: string[];
   /** Importers left out by the fan-in rule, listed in the summary. */
   listedOnly: string[];
+  /** The part of `stressed` picked by the sample, and the next importers in the same seeded order. */
+  sample: string[];
+  spares: string[];
   mode: 'all-importers' | 'sampled';
 }
 
@@ -237,71 +241,103 @@ export interface HelperExpansion {
  */
 export function expandHelper(root: string, helper: string, tests: string[], headSha: string): HelperExpansion {
   const importers = directImporters(root, helper, tests);
-  if (importers.length <= HELPER_FAN_IN_LIMIT) return { helper, importers: importers.length, stressed: importers, listedOnly: [], mode: 'all-importers' };
+  if (importers.length <= HELPER_FAN_IN_LIMIT) return { helper, importers: importers.length, stressed: importers, listedOnly: [], sample: [], spares: [], mode: 'all-importers' };
   const stem = helper.split('/').pop()!.replace(/\.(ts|js|mjs)$/, '');
   const own = tests.filter(t => t.split('/').pop()!.replace(/(\.(serial|slow|unit))?\.test\.ts$/, '') === stem);
-  const sample = seededSample(importers.filter(f => !own.includes(f)), HELPER_SAMPLE, `${headSha}\0${helper}`);
+  const order = seededSample(importers.filter(f => !own.includes(f)), HELPER_SAMPLE * 2, `${headSha}\0${helper}`);
+  const sample = order.slice(0, HELPER_SAMPLE);
   const stressed = [...new Set([...own, ...sample])].sort();
-  return { helper, importers: importers.length, stressed, listedOnly: importers.filter(f => !stressed.includes(f)), mode: 'sampled' };
+  return { helper, importers: importers.length, stressed, listedOnly: importers.filter(f => !stressed.includes(f)), sample, spares: order.slice(HELPER_SAMPLE), mode: 'sampled' };
 }
-
-/** Files whose stress coverage requires the compiled addon, not an incidental shard neighbour. */
-export function stressNeedsAddon(file: string): boolean {
-  return /^test\/e2e\/shadow-write-compare(?:-[\w-]+)?\.test\.ts$/.test(file) || new Set([
-    'test/backup-rust-restore-format7-seed.test.ts', 'test/e2e/shadow-en-us-purge-readiness.test.ts',
-    'test/e2e/shadow-owner-only-marks-lock.test.ts', 'test/e2e/shadow-seed-state.test.ts',
-    'test/engine-parity/part7-seeded-embedding-withdrawal.test.ts',
-    'test/rust-engine-shadow-reseed-refusal.test.ts', 'test/rust-engine-store.test.ts',
-    'test/shadow-seed-command.test.ts', 'test/shadow-seed-pieces.test.ts', 'test/shadow-seed-state.test.ts',
-    'test/shadow-seed.test.ts', 'test/shadow-store-admission-format7.test.ts',
-    'test/shadow-store-admission.test.ts', 'test/shadow-write-compare.test.ts',
-  ]).has(file);
-}
-
-/** CI run 48275478930 addon-enabled maxima, rounded up; stale no-addon cache values must not win. */
-const ADDON_ITERATION_FLOORS: Record<string, number> = {
-  'test/shadow-seed-pieces.test.ts': 111_000,
-  'test/shadow-seed.test.ts': 53_000,
-  'test/shadow-seed-command.test.ts': 32_000,
-  'test/e2e/shadow-owner-only-marks-lock.test.ts': 47_000,
-  'test/shadow-write-compare.test.ts': 96_000,
-  'test/shadow-seed-state.test.ts': 10_000,
-};
-
-export interface WorkItem { file: string; first: number; count: number; estimateMs: number }
-export interface Shard { index: number; items: WorkItem[]; estimateMs: number }
 
 /**
- * Split files into work items (a file's iterations are chunked when ten of
- * them exceed the budget) and pack them into the fewest shards whose
- * estimates stay within `budgetMs`. No shard-count cap: runners queue.
+ * For each file that only a sample picked, the importers to stress in its place when nothing in it runs. A changed test
+ * file, a helper's own test and an importer of a narrow helper get none: those have to run. Every replacement needs the
+ * same setup as the file it stands in for, and `fits` can refuse one.
  */
-export function planShards(files: Array<{ file: string; perIterationMs: number; setupMs?: number; addon?: boolean; maxIterations?: number }>, iterations: number, budgetMs: number, firstIteration = 1): Shard[] {
-  // Different addon availability means different coverage and timings. Never mix the two profiles.
-  if (files.some(f => f.addon) && files.some(f => !f.addon)) {
-    return [false, true].flatMap(addon => planShards(files.filter(f => !!f.addon === addon), iterations, budgetMs, firstIteration))
-      .map((shard, index) => ({ ...shard, index: index + 1 }));
+export function replacementsFor(root: string, changedTests: string[], helpers: HelperExpansion[], fits: (file: string) => boolean = () => true): Map<string, string[]> {
+  const stressed = new Set([...changedTests, ...helpers.flatMap(h => h.stressed)]);
+  const required = new Set([...changedTests, ...helpers.flatMap(h => h.stressed.filter(f => !h.sample.includes(f)))]);
+  const setup = (file: string) => profileFor(file, { armed: armMode(root, file).armed, postgres: true });
+  const out = new Map<string, string[]>();
+  for (const h of helpers) {
+    const spares = h.spares.filter(f => !stressed.has(f) && !setup(f).prereq && fits(f));
+    h.sample.forEach((file, i) => {
+      if (required.has(file) || out.has(file)) return;
+      const same = spares.filter(f => setup(f).env === setup(file).env);
+      if (same.length) out.set(file, same.map((_, k) => same[(i + k) % same.length]!));
+    });
   }
+  return out;
+}
+
+export interface WorkItem { file: string; first: number; count: number; estimateMs: number; spares?: string[] }
+export interface Shard { index: number; items: WorkItem[]; estimateMs: number }
+export interface PlanShardsOptions {
+  /** Optional upper bound on iterations of one file placed in a single chunk (and therefore on one shard). */
+  maxIterationsPerChunk?: number;
+  /** Minimum full-file estimate (ms) before `maxIterationsPerChunk` splits a file. */
+  minSplitFileMs?: number;
+}
+
+/**
+ * Split files into work items (a file's iterations are chunked when they exceed
+ * the budget, `f.maxIterations`, or `opts.maxIterationsPerChunk`) and pack them
+ * into the fewest shards whose estimates stay within `budgetMs` while never
+ * placing two chunks of the same file on the same shard. No shard-count cap:
+ * runners queue. `f.runs` overrides `iterations` for one file.
+ */
+export function planShards(
+  files: Array<{ file: string; perIterationMs: number; setupMs?: number; maxIterations?: number; runs?: number }>,
+  iterations: number,
+  budgetMs: number,
+  firstIteration = 1,
+  opts?: PlanShardsOptions,
+): Shard[] {
+  const chunkCap = typeof opts?.maxIterationsPerChunk === 'number' && Number.isFinite(opts.maxIterationsPerChunk) && opts.maxIterationsPerChunk >= 1
+    ? Math.floor(opts.maxIterationsPerChunk)
+    : undefined;
+  const minSplitFileMs = typeof opts?.minSplitFileMs === 'number' && Number.isFinite(opts.minSplitFileMs) && opts.minSplitFileMs > 0
+    ? opts.minSplitFileMs
+    : 0;
   const items: WorkItem[] = [];
   for (const f of files) {
     const per = f.perIterationMs + ITERATION_OVERHEAD_MS;
-    const chunk = Math.max(1, Math.min(iterations, f.maxIterations ?? iterations, Math.floor((budgetMs - (f.setupMs ?? 0)) / per)));
-    for (let first = 0; first < iterations; first += chunk) {
-      const count = Math.min(chunk, iterations - first);
-      items.push({ file: f.file, first: firstIteration + first, count, estimateMs: (f.setupMs ?? 0) + per * count });
+    const setupMs = f.setupMs ?? 0;
+    const runs = f.runs ?? iterations;
+    const fullEstimateMs = setupMs + per * runs;
+    const optCap = chunkCap !== undefined && fullEstimateMs >= minSplitFileMs ? chunkCap : runs;
+    const chunk = Math.max(1, Math.min(runs, f.maxIterations ?? runs, optCap, Math.floor((budgetMs - setupMs) / per)));
+    for (let first = 0; first < runs; first += chunk) {
+      const count = Math.min(chunk, runs - first);
+      items.push({ file: f.file, first: firstIteration + first, count, estimateMs: setupMs + per * count });
     }
   }
   if (!items.length) return [];
   items.sort((a, b) => b.estimateMs - a.estimateMs || (a.file < b.file ? -1 : a.file > b.file ? 1 : a.first - b.first));
+  const chunksByFile = new Map<string, number>();
+  for (const item of items) chunksByFile.set(item.file, (chunksByFile.get(item.file) ?? 0) + 1);
+  const maxChunksPerFile = Math.max(...chunksByFile.values());
+  const splitFiles = new Set([...chunksByFile].filter(([, c]) => c > 1).map(([f]) => f));
   const total = items.reduce((s, i) => s + i.estimateMs, 0);
-  for (let n = Math.max(1, Math.ceil(total / budgetMs)); ; n++) {
+  const startShards = Math.min(items.length, Math.max(1, Math.ceil(total / budgetMs), maxChunksPerFile));
+  for (let n = startShards; ; n++) {
     const shards: Shard[] = Array.from({ length: n }, (_, i) => ({ index: i + 1, items: [], estimateMs: 0 }));
+    const shardFiles = splitFiles.size ? Array.from({ length: n }, () => new Set<string>()) : undefined;
     for (const item of items) {
-      const target = shards.reduce((min, s) => (s.estimateMs < min.estimateMs ? s : min));
-      target.items.push(item);
-      target.estimateMs += item.estimateMs;
+      const checkFile = shardFiles !== undefined && splitFiles.has(item.file);
+      let targetIdx = -1;
+      for (let idx = 0; idx < shards.length; idx++) {
+        if (checkFile && shardFiles[idx]!.has(item.file)) continue;
+        if (targetIdx === -1 || shards[idx]!.estimateMs < shards[targetIdx]!.estimateMs) targetIdx = idx;
+      }
+      shards[targetIdx]!.items.push(item);
+      shards[targetIdx]!.estimateMs += item.estimateMs;
+      if (checkFile) shardFiles[targetIdx]!.add(item.file);
     }
-    if (shards.every(s => s.estimateMs <= budgetMs) || n >= items.length) return shards.filter(s => s.items.length);
+    if (shards.every(s => s.estimateMs <= budgetMs || s.items.length === 1) || n >= items.length) {
+      return shards.filter(s => s.items.length).map((s, index) => ({ ...s, index: index + 1 }));
+    }
   }
 }
 
@@ -360,12 +396,6 @@ export function mineStressIterations(logs: string[]): Map<string, number> {
  * weight, else the lane's `unmeasured` quantile (p75 unless the caller asks for a more conservative one).
  */
 export function iterationEstimateMs(file: string, profile: ProfileName, w: Weights, unmeasured = 0.75): number {
-  if (stressNeedsAddon(file)) {
-    // Split E2E suites retain the 180-second file bound. Reserve that bound until measured separately.
-    const floor = ADDON_ITERATION_FLOORS[file] ?? (file.startsWith('test/e2e/shadow-write-compare') ? 180_000 : 0);
-    const cached = w.stress?.get(file) ?? (profile === 'e2e' ? w.e2e.get(file) : w.unit.get(file)) ?? 30_000;
-    return Math.max(floor, cached);
-  }
   const stressed = w.stress?.get(file);
   if (stressed !== undefined) return stressed;
   switch (profile) {

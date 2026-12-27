@@ -101,6 +101,7 @@ const ON_THIS_DAY_ANCHOR = SAME_MMDD_THIS_YEAR > ANNIVERSARY
 
 // ─── The matrix ────────────────────────────────────────────────────────────
 const MATRIX: Row[] = [
+  { name: 'episode_query', mode: 'skip', reason: 'Separate enrollment and explicit private grant, not page data. test/episodes-scope.test.ts runs real remote dispatch with two dedicated sources and all five views on the shared PostgreSQL/PGLite contract.' },
   // LLM/eval/pipeline-dependent — owned by dedicated suites.
   { name: 'entity', mode: 'skip', reason: 'MEMORY_VERBS conformance suite owns it; LLM-shaped output' },
   { name: 'synthesize', mode: 'skip', reason: 'LLM-dependent; keyless envs cannot run it — verbs conformance owns the error path' },
@@ -134,6 +135,7 @@ const MATRIX: Row[] = [
   { name: 'get_brain_identity', mode: 'brainwide', args: {}, rationale: 'brain-level identity document by design' },
   { name: 'get_brain_health', mode: 'skip', reason: 'returns count bands with no slug or source identity, so the beta-marker scan here would pass vacuously; test/doctor-ops-remote-6696.test.ts seeds per-source write failures and pins the handler to the scalar and federated grant' },
   { name: 'whoami', mode: 'brainwide', args: {}, rationale: 'caller identity/transport echo, no page data' },
+  { name: 'purchase_status', mode: 'brainwide', args: {}, rationale: 'the purchases this connection asked for, from files outside the database; no page data; test/payments.test.ts pins that another connection sees none of them' },
   { name: 'policy_check', mode: 'brainwide', args: { verb: 'send' }, rationale: 'derived decision from the owner-approved agent policy (rule id, revision, state); no page data from any source' },
   { name: 'agent_policy', mode: 'brainwide', args: {}, rationale: 'the owner-approved agent policy rules (brain-wide by design, company-only for member credentials); no page data from any source' },
   { name: 'policy_snapshot', mode: 'brainwide', args: {}, rationale: 'the served policy snapshot (brain-wide by design, company-only for member credentials); no page data from any source' },
@@ -142,6 +144,7 @@ const MATRIX: Row[] = [
   { name: 'ledger_entries', mode: 'brainwide', args: {}, rationale: 'derived fields of the agent_action pages the caller can read (default source; a member reads its own, a guest none); no page body' },
   { name: 'get_action', mode: 'skip', reason: 'reads one agent_action page by id in the default source only; test/ledger-minutes-readback.test.ts pins member, guest and source-scoped refusals' },
   { name: 'get_memory_settings', mode: 'brainwide', args: {}, rationale: 'brain-wide memory writeback config and its rule text; no page data' },
+  { name: 'task_context', mode: 'skip', reason: 'reads owner-scoped continuity tasks and corrections from continuity side tables (not page sources); test/integration/multi-harness/continuity-phase-a.test.ts pins owner isolation and fail-closed NC-7 worker boundaries' },
   { name: 'sources_list', mode: 'brainwide', args: {}, rationale: 'listing sources is its purpose; exposes ids/names only' },
   { name: 'request_tools', mode: 'brainwide', args: { tools: ['get_page'] }, rationale: 'tool registry surface, no page data' },
   { name: 'list_link_sources', mode: 'brainwide', args: {}, rationale: 'distinct link-origin kinds; enumerates kinds not content' },
@@ -207,7 +210,7 @@ const MATRIX: Row[] = [
   { name: 'takes_list', mode: 'isolated', args: { limit: 50 } },
   { name: 'takes_search', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
   { name: 'get_recent_salience', mode: 'isolated', args: { limit: 50 } },
-  { name: 'find_anomalies', mode: 'isolated', args: {} },
+  { name: 'find_anomalies', mode: 'isolated', args: { since: TODAY } },
   { name: 'recall', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
   { name: 'memory_recall', mode: 'isolated', args: { query: 'BETAMARKER works' } },
   { name: 'find_contradictions', mode: 'isolated', args: {} },
@@ -245,6 +248,8 @@ const MATRIX: Row[] = [
   { name: 'sources_resolve_path', mode: 'skip', reason: 'needs a Git checkout of the source; the not_found confinement of an out-of-scope id (assertSourceInCallerScope, as sources_status) is pinned in test/sources-resolve-path.test.ts' },
   { name: 'schema_stats', mode: 'isolated', args: {} },
   { name: 'schema_review_orphans', mode: 'isolated', args: { limit: 50 } },
+  { name: 'library_list', mode: 'skip', reason: 'external reference libraries use per-library grants and live disconnect_epoch rather than page source_id; test/libraries/d3-revocation-isolation.test.ts pins cross-principal isolation and zero-oracle denial' },
+  { name: 'library_cite', mode: 'skip', reason: 'external reference library citations are scoped by live per-library grants and disconnect_epoch rather than page source_id; test/libraries/d3-revocation-isolation.test.ts pins cross-principal revocation and zero-oracle denial' },
 
 ];
 
@@ -338,6 +343,9 @@ beforeAll(async () => {
       }], { sourceId: src });
     }
   }
+  // find_anomalies reads the pages changed on one UTC day, TODAY above; these were saved at the real time.
+  await engine.executeRaw('UPDATE pages SET updated_at = $1::timestamptz', [new Date(CAPTURED_NOW_MS).toISOString()]);
+
   // Contradictions probe report (both-endpoints-beta finding).
   await (engine as any).writeContradictionsRun({
     run_id: 'matrix-run-1', judge_model: 'test', prompt_version: 'v1',

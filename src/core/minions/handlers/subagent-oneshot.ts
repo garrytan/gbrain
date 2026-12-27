@@ -35,7 +35,8 @@ import { retainToolWriteRequestId, awaitCommittedToolWrite, assertToolWriteCommi
 import { pageBatchChildRequestId } from '../../persistence/page-batch-id.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
-import type { MinionJobContext, SubagentHandlerData, SubagentResult, ToolDef, ContentBlock, OneshotFallbackReason } from '../types.ts';
+import type { SubagentJobContext } from './subagent-refresh-hold.ts';
+import type { SubagentHandlerData, SubagentResult, ToolDef, ContentBlock, OneshotFallbackReason } from '../types.ts';
 import { chat as gatewayChat, type ChatMessage, type ChatResult } from '../../ai/gateway.ts';
 import { parseLlmJson } from '../../llm-json.ts';
 import { PAGE_SLUG_SEG } from '../../cjk.ts';
@@ -205,7 +206,7 @@ export function extractWikilinkTargets(body: string): string[] {
 
 export interface OneshotArgs {
   engine: BrainEngine;
-  ctx: MinionJobContext;
+  ctx: SubagentJobContext;
   data: SubagentHandlerData;
   model: string;
   maxOutputTokens: number;
@@ -281,7 +282,7 @@ async function planOneshotWrites(engine: BrainEngine, jobId: number, dreamOutput
  * batch (resent under the same request id while any page is still pending, which admits nothing new); each page then
  * settles from its own entry, so a refused page fails alone and a committed one carries its state and revision.
  */
-function batchPageWriter(ctx: MinionJobContext, engine: BrainEngine, tool: ToolDef, batchId: string, pages: Array<{ slug: string; content: string }>) {
+function batchPageWriter(ctx: SubagentJobContext, engine: BrainEngine, tool: ToolDef, batchId: string, pages: Array<{ slug: string; content: string }>) {
   let sent: Promise<Array<Record<string, unknown>>> | undefined;
   return async (index: number): Promise<unknown> => {
     const all = sent ??= awaitCommittedToolWrite(ctx, 'brain_put_page', async (): Promise<Array<Record<string, unknown>>> => {
@@ -304,7 +305,7 @@ function batchPageWriter(ctx: MinionJobContext, engine: BrainEngine, tool: ToolD
  * GBRA-60: recovery's writer for each batch among a ledger's pending rows: the whole batch replayed under its request
  * id (nothing is written twice), its pages taken from every row of the batch in page order.
  */
-function ledgerBatchWriters(ctx: MinionJobContext, engine: BrainEngine, tool: ToolDef | undefined, ledger: LedgerRow[]) {
+function ledgerBatchWriters(ctx: SubagentJobContext, engine: BrainEngine, tool: ToolDef | undefined, ledger: LedgerRow[]) {
   const writers = new Map<string, ReturnType<typeof batchPageWriter>>();
   return (id: string) => writers.get(id) ?? writers.set(id, batchPageWriter(ctx, engine, tool!, id, ledger.filter(row => row.batch_id === id)
     .sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0)).map(row => ({ slug: row.slug ?? '', content: row.content ?? '' })))).get(id)!;
@@ -319,6 +320,65 @@ async function loadOneshotLedger(engine: BrainEngine, jobId: number): Promise<Le
       ORDER BY id`,
     [jobId, `${ONESHOT_TOOL_USE_ID_PREFIX}%`],
   );
+}
+
+async function applyOneshotFailure(
+  engine: BrainEngine,
+  jobId: number,
+  ordinal: number,
+  toolUseId: string,
+  input: unknown,
+  error: string,
+  phase: 'recovery' | 'write',
+): Promise<'pending' | 'complete' | 'failed'> {
+  const failed = await persistToolExecFailed(engine, jobId, 1, ordinal, toolUseId, 'brain_put_page', input, error);
+  if (!failed.applied && failed.tool_use_id !== toolUseId) {
+    throw new Error(`oneshot ${phase} conflict at ordinal ${ordinal} for job ${jobId}; reload and retry`);
+  }
+  return failed.status;
+}
+
+async function bankOneshotPlan(
+  engine: BrainEngine,
+  jobId: number,
+  plannedWrites: ReadonlyArray<{ toolUseId: string; ledger: Record<string, unknown> }>,
+): Promise<void> {
+  // Bank the WHOLE batch as pending in ONE transaction BEFORE the first write
+  // executes. Roll back the entire plan if any ordinal conflicts (#12092) so
+  // two concurrent plans of different lengths can never commit a mixed ledger.
+  await engine.transaction(async (tx) => {
+    for (let i = 0; i < plannedWrites.length; i++) {
+      const w = plannedWrites[i]!;
+      const inserted = await tx.executeRaw<{ id: number }>(
+        `INSERT INTO subagent_tool_executions (job_id, message_idx, tool_use_id, tool_name, input, status, ordinal)
+         VALUES ($1, 1, $2, 'brain_put_page', $3::text::jsonb, 'pending', $4)
+         ON CONFLICT (job_id, message_idx, ordinal) DO NOTHING
+         RETURNING id`,
+        [jobId, w.toolUseId, JSON.stringify(w.ledger), i],
+      );
+      if (inserted.length === 0) {
+        throw new Error(
+          `oneshot plan bank conflict at ordinal ${i} for job ${jobId}; another attempt already banked the ledger — reload and retry`,
+        );
+      }
+    }
+  });
+}
+
+async function bankOneshotSkip(engine: BrainEngine, jobId: number, skipReason: string | null): Promise<void> {
+  const skipped = await engine.executeRaw<{ id: number }>(
+    `INSERT INTO subagent_tool_executions (job_id, message_idx, tool_use_id, tool_name, input, status, ordinal)
+     VALUES ($1, 1, $2, 'oneshot_skip', $3::text::jsonb, 'complete', 0)
+     ON CONFLICT (job_id, message_idx, ordinal) DO NOTHING
+     RETURNING id`,
+    [jobId, `${ONESHOT_TOOL_USE_ID_PREFIX}${randomUUID().replace(/-/g, '').slice(0, 8)}${ONESHOT_SKIP_SUFFIX}`,
+      JSON.stringify({ skip_reason: skipReason })],
+  );
+  if (skipped.length === 0) {
+    throw new Error(
+      `oneshot skip bank conflict for job ${jobId}; another attempt already banked the ledger — reload and retry`,
+    );
+  }
 }
 
 export async function runSubagentOneshot(args: OneshotArgs): Promise<OneshotOutcome> {
@@ -356,9 +416,8 @@ export async function runSubagentOneshot(args: OneshotArgs): Promise<OneshotOutc
       const input = { slug: row.slug ?? '', content: row.content ?? '', ...(row.request_id ? { request_id: row.request_id } : {}) };
       retainToolWriteRequestId(input, ctx.id, 1, row.ordinal ?? 0, row.tool_use_id, 'brain_put_page');
       if ((row.batch_id ? !args.putPagesTool : !putPageTool) || !input.slug || !input.content) {
-        await persistToolExecFailed(engine, ctx.id, 1, row.ordinal ?? 0, row.tool_use_id, 'brain_put_page', input,
-          'oneshot recovery: pending write could not be re-executed (missing tool or ledger input)');
-        row.status = 'failed';
+        row.status = await applyOneshotFailure(engine, ctx.id, row.ordinal ?? 0, row.tool_use_id, input,
+          'oneshot recovery: pending write could not be re-executed (missing tool or ledger input)', 'recovery');
         continue;
       }
       try {
@@ -372,9 +431,8 @@ export async function runSubagentOneshot(args: OneshotArgs): Promise<OneshotOutc
         // so the next retry re-executes it, instead of freezing a permanent
         // 'failed' that could dead-letter perfectly writable content.
         if (ctx.signal?.aborted || isAbortError(e) || isRetryableConnError(e) || isPendingToolWrite(e)) throw e;
-        await persistToolExecFailed(engine, ctx.id, 1, row.ordinal ?? 0, row.tool_use_id, 'brain_put_page', input,
-          e instanceof Error ? e.message : String(e));
-        row.status = 'failed';
+        row.status = await applyOneshotFailure(engine, ctx.id, row.ordinal ?? 0, row.tool_use_id, input,
+          e instanceof Error ? e.message : String(e), 'recovery');
       }
     }
     const writtenRefs = priorLedger
@@ -425,6 +483,7 @@ export async function runSubagentOneshot(args: OneshotArgs): Promise<OneshotOutc
   const tokens = { in: 0, out: 0, cache_read: 0, cache_create: 0 };
   const t0 = Date.now();
   let chatResult!: ChatResult;
+  await ctx.deferWhileRefreshing?.();
   for (let turn = 0; ; turn++) {
     // Lease TTL must OUTLIVE the call it guards: the sub-budget hard-bounds
     // the call (AbortSignal.timeout below), so ttl = budget + slack. With the
@@ -530,13 +589,7 @@ export async function runSubagentOneshot(args: OneshotArgs): Promise<OneshotOutc
     // job (accounting failure, crash, lost outcome write) takes ledger-first
     // recovery and completes as the same skip instead of replaying a
     // marker-less transcript that require_writes would dead-letter.
-    await engine.executeRaw(
-      `INSERT INTO subagent_tool_executions (job_id, message_idx, tool_use_id, tool_name, input, status, ordinal)
-       VALUES ($1, 1, $2, 'oneshot_skip', $3::text::jsonb, 'complete', 0)
-       ON CONFLICT (job_id, message_idx, ordinal) DO NOTHING`,
-      [ctx.id, `${ONESHOT_TOOL_USE_ID_PREFIX}${randomUUID().replace(/-/g, '').slice(0, 8)}${ONESHOT_SKIP_SUFFIX}`,
-        JSON.stringify({ skip_reason: parsed.skip_reason })],
-    );
+    await bankOneshotSkip(engine, ctx.id, parsed.skip_reason);
     await persistOneshotTranscript(engine, ctx.id, data.prompt, chatResult.text ?? oneshotSkipText(parsed.skip_reason), model, tokens);
     return { kind: 'done', result: oneshotSkipResult(parsed.skip_reason, tokens) };
   }
@@ -613,27 +666,7 @@ export async function runSubagentOneshot(args: OneshotArgs): Promise<OneshotOutc
   const batchId = args.putPagesTool ? randomUUID() : null;
   const plannedWrites = await planOneshotWrites(engine, ctx.id, submitted ? undefined : data.dream_output, writeSourceId, parsed.pages, batchId);
   const writeBatch = batchId ? batchPageWriter(ctx, engine, args.putPagesTool!, batchId, plannedWrites.map(w => w.input)) : null;
-  // Bank the WHOLE batch as pending in ONE transaction BEFORE the first
-  // write executes. Interleaved pending/execute would let a crash mid-batch
-  // leave a truncated ledger, and recovery would then finalize 'completed'
-  // with the tail of the batch silently lost (the idempotency key is
-  // consumed — no future cycle rewrites it). Atomic banking makes recovery's
-  // universe all-or-nothing: either every page is re-executable or none was
-  // started. Same $N::text::jsonb discipline as persistToolExecPending.
-  await engine.transaction(async (tx) => {
-    for (let i = 0; i < plannedWrites.length; i++) {
-      const w = plannedWrites[i];
-      // ordinal = page index: row identity is (job_id, message_idx, ordinal)
-      // post-v131 (the job-wide tool_use_id unique is gone), and oneshot ids
-      // are invocation-unique anyway.
-      await tx.executeRaw(
-        `INSERT INTO subagent_tool_executions (job_id, message_idx, tool_use_id, tool_name, input, status, ordinal)
-         VALUES ($1, 1, $2, 'brain_put_page', $3::text::jsonb, 'pending', $4)
-         ON CONFLICT (job_id, message_idx, ordinal) DO NOTHING`,
-        [ctx.id, w.toolUseId, JSON.stringify(w.ledger), i],
-      );
-    }
-  });
+  await bankOneshotPlan(engine, ctx.id, plannedWrites);
   const writtenRefs: Array<{ slug: string; status: 'complete' | 'failed' }> = [];
   for (let i = 0; i < parsed.pages.length; i++) {
     const page = parsed.pages[i];
@@ -652,8 +685,8 @@ export async function runSubagentOneshot(args: OneshotArgs): Promise<OneshotOutc
       // recovery): rethrow, row stays pending, retry re-executes.
       if (ctx.signal?.aborted || isAbortError(e) || isRetryableConnError(e) || isPendingToolWrite(e)) throw e;
       const msg = e instanceof Error ? e.message : String(e);
-      await persistToolExecFailed(engine, ctx.id, 1, i, toolUseId, 'brain_put_page', input, msg);
-      writtenRefs.push({ slug: page.slug, status: 'failed' });
+      const status = await applyOneshotFailure(engine, ctx.id, i, toolUseId, input, msg, 'write');
+      writtenRefs.push({ slug: page.slug, status: status === 'complete' ? 'complete' : 'failed' });
       continue;
     }
     try {

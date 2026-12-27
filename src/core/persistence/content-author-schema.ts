@@ -33,6 +33,31 @@ export const TRUSTED_IMPORTER_VIAS: readonly string[] = ['cli:transcripts-ingest
 export const CONNECTOR_AUTHOR_KINDS: readonly string[] = ['google', 'imessage', 'meetings'];
 export const CONNECTOR_AUTHOR_PREFIX = 'connector:';
 /**
+ * Author of a page a connector rendered with somebody's notes in their own section (google/own-text.ts): its messages and
+ * header are the connector's, so the speaker marker counts, but the page is not all the connector's text. Not set with a timeline, which no connector renders and
+ * readers take as messages.
+ */
+export const CONNECTOR_NOTES_AUTHOR_PREFIX = 'connector-notes:';
+/**
+ * Author of a note that `gbrain import` converted from a document; only such a note is replaced when its document is
+ * imported again.
+ */
+export const DOCUMENT_IMPORT_AUTHOR = 'import-document';
+/** Drops the importer's name from a page write that is not the import itself: any caller can pass back the `ingested_via` it read (#13341). */
+export function dropDocumentImportClaim(intent: Record<string, unknown>): void {
+  for (const key of ['ingested_via', 'content_author']) if (intent[key] === DOCUMENT_IMPORT_AUTHOR) delete intent[key];
+}
+/**
+ * The author a journaled write declares for its text: its own channel for a remote caller, else the channel it names. An
+ * import is always a `put_page`, so no other operation can name the importer (#13341), also when its request was queued
+ * by an older version or did not pass page admission.
+ */
+export function writeContentAuthor(row: { operation: string; authority: { remote: boolean }; intent: Record<string, unknown> | null }): string | null {
+  if (row.authority.remote) return `mcp:${row.operation}`;
+  const named = [row.intent?.content_author, row.intent?.ingested_via].find((value) => typeof value === 'string') as string | undefined;
+  return named === undefined || (named === DOCUMENT_IMPORT_AUTHOR && row.operation !== 'put_page') ? null : named;
+}
+/**
  * The backfill's author for a page the rule before GST-4056 trusted only through its first-ingest stamp (the live
  * revision carries no importer request): speaker markers honor it as before, fence acceptance does not.
  */

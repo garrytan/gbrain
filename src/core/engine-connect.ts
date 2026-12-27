@@ -10,22 +10,29 @@
  * Host brain only: mounts route through cli.ts's `connectMountEngine`, and
  * status-only serve applies to the host brain alone.
  */
+import { isRustNext } from './rust-next/kind.ts';
+import { rustNextRefusal } from './rust-next/refusal.ts';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import type { BrainEngine } from './engine.ts';
 import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from './config.ts';
+import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 import { buildGatewayConfig } from './ai/build-gateway-config.ts';
 import { claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeConfigDir } from './bootstrap/host-specs.ts';
 import { opError } from './ops/contract.ts';
 import { openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-snapshot.ts';
+import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
+import { assertNotForeignDatabase } from './foreign-database-guard.ts';
+import { adoptBrainFtsLanguage } from './fts-language-stamp.ts';
+import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 
 /** The CLI-owned pieces the connect records into (cli.ts passes its dispatch context). */
 export interface EngineConnectHooks {
   /** The config each connected engine was opened with; read by startup completion and makeContext. */
-  SELECTED_CONFIG_BY_ENGINE: WeakMap<BrainEngine, GBrainConfig>;
+  SELECTED_CONFIG_BY_ENGINE: Pick<WeakMap<BrainEngine, GBrainConfig>, 'get'> & { set(engine: BrainEngine, config: GBrainConfig): unknown };
   /** Migrations, retired-marker cleanup and the DB-plane config merge after the connect. */
   completeStartup(engine: BrainEngine, opts?: EngineConnectOptions): Promise<void>;
 }
@@ -58,6 +65,12 @@ export const MAX_LIVE_SERVE_WAIT_MS = 60_000;
 export interface EngineConnectOptions {
   /** get_health, `upgrade --status`, doctor's migration_wedge check: never start or wait on migrations. */
   probeOnly?: boolean;
+  /** Preview, dry-run, or read-only mode: implies probeOnly and wraps the engine in a fail-closed read-only proxy. */
+  readOnly?: boolean;
+  /** Narrow ENG-O1 boundary for bare repair previews: permits only saveApprovedSet on a read-only engine. */
+  allowPreviewApprovalWrite?: boolean;
+  /** Allow security access_read_log auditing on live `gbrain serve --access read-only`. */
+  allowAuditLog?: boolean;
   /**
    * The process runs one read-scope operation and exits: sizes PGLite's buffer pool (see above), reads the
    * config table once for the whole startup (each key read is a round trip behind a remote pooler, #7147;
@@ -73,6 +86,8 @@ export interface EngineConnectOptions {
    * against a non-closing live serve.
    */
   liveServeWaitMs?: number;
+  /** A waiting server opens the brain on its own: leave a damaged write-ahead log to an open somebody asked for. */
+  unasked?: boolean;
 }
 
 export function resolveLiveServeWaitMs(defaultMs: number, env?: NodeJS.ProcessEnv): number {
@@ -637,6 +652,8 @@ export function detectRemoteGbrainMcp(
 
 /** No config on this machine: the classified error with the keyless-init fix (omitted when remote MCP is configured). */
 export function noBrainError(cwd: string | null = safeCwd(), opts?: RemoteMcpDetectOptions) {
+  const badHome = diagnoseInvalidGbrainHome();
+  if (badHome) return opError('config_error', badHome.message, badHome.suggestion, { reason: badHome.reason });
   const scan = scanRemoteGbrainMcp(cwd, undefined, opts);
   if (scan.detected) {
     const harnessLabel = REMOTE_MCP_HARNESS_LABEL[scan.detected.harness];
@@ -677,14 +694,33 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
     throw opError('requires_local_engine', `This install is a thin client of ${config.remote_mcp!.mcp_url}; it has no local brain to open.`,
       'Run the server on the brain host, or connect this agent to the remote MCP URL.');
   }
+  if (isRustNext(config)) throw rustNextRefusal('this command');
   // The gateway is configured before the connect: initSchema needs the embedding dimensions.
   const { configureGateway } = await import('./ai/gateway.ts');
   configureGateway(buildGatewayConfig(config));
-  const { createEngine } = await import('./engine-factory.ts');
-  const engineConfig = !opts.oneShotRead ? toEngineConfig(config)
-    : config.engine === 'pglite' ? { ...toEngineConfig(config), pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS }
-    : { ...toEngineConfig(config), ...(process.env.GBRAIN_POOL_SIZE ? {} : { pool_max: ONE_SHOT_READ_POOL_MAX }) };
-  const engine = await createEngine(engineConfig);
+  const readOnly = opts.readOnly === true;
+  const probeOnly = opts.probeOnly === true || readOnly;
+  let effectiveConfig = config;
+  switch (config.engine) {
+    case 'pglite':
+      if (config.database_path !== undefined) {
+        effectiveConfig = { ...config, database_path: assertValidPgliteDatabasePath(config.database_path as string) };
+      }
+      break;
+    case 'postgres':
+    case 'rust':
+      break;
+    default: {
+      const unreachable: never = config.engine;
+      void unreachable;
+    }
+  }
+  const engineConfig = !opts.oneShotRead ? { ...toEngineConfig(effectiveConfig), ...(opts.unasked ? { pglite_wal_repair: false } : {}) }
+    : effectiveConfig.engine === 'pglite' ? { ...toEngineConfig(effectiveConfig), pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS }
+    : { ...toEngineConfig(effectiveConfig), ...(process.env.GBRAIN_POOL_SIZE ? {} : { pool_max: ONE_SHOT_READ_POOL_MAX }) };
+  const engine = readOnly
+    ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
+    : await (await import('./engine-factory.ts')).createEngine(engineConfig);
   hooks.SELECTED_CONFIG_BY_ENGINE.set(engine, config);
   const noRetry = process.argv.includes('--no-retry-connect') || process.env.GBRAIN_NO_RETRY_CONNECT === '1';
   const { connectWithRetry } = await import('./db.ts');
@@ -700,20 +736,35 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
   } finally {
     withPgliteClosingWaitCap(engine, undefined);
   }
+  const roOpts = (opts.allowPreviewApprovalWrite || opts.allowAuditLog)
+    ? { ...(opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}), ...(opts.allowAuditLog ? { allowAuditLog: true } : {}) }
+    : undefined;
+  const guarded = readOnly ? (await import('./read-only-engine.ts')).createReadOnlyEngine(engine, 'connect:read_only', roOpts) : null;
+  if (guarded) hooks.SELECTED_CONFIG_BY_ENGINE.set(guarded, config);
   try {
     // Engine graduation: a fenced target or a cut-over source refuses every connect but the run's own.
-    await (await import('./persistence/graduation-custody.ts')).gateGraduationConnect(engine);
-    if (opts.probeOnly !== true && opts.oneShotRead) {
+    await (await import('./persistence/graduation-custody.ts')).gateGraduationConnect(guarded ?? engine);
+    switch (config.engine) {
+      case 'postgres': await assertNotForeignDatabase(guarded ?? engine); break;
+      case 'pglite': case 'rust': break;
+      default: { const unreachable: never = config.engine; void unreachable; }
+    }
+    await adoptBrainFtsLanguage(guarded ?? engine);
+    if (!probeOnly && opts.oneShotRead) {
       const snapshot = openRequestConfigSnapshot(engine);
       startupSnapshots.set(engine, snapshot);
       await snapshot.run(() => hooks.completeStartup(engine, opts));
-    } else if (opts.probeOnly !== true) {
+    } else if (!probeOnly) {
       await hooks.completeStartup(engine, opts);
+    } else {
+      const target = guarded ?? engine;
+      await recordSchemaVersionIfKnown(target);
+      if (readOnly) await hooks.completeStartup(target, { ...opts, probeOnly: true });
     }
   } catch (e) {
     takeStartupConfigSnapshot(engine)?.close();
     await engine.disconnect().catch(() => {});
     throw e;
   }
-  return engine;
+  return guarded ?? engine;
 }

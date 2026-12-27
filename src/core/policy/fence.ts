@@ -1,12 +1,14 @@
 /**
  * The `gbrain:policy v1` fence: one rules table in an agent_policy page body. Parsing is strict:
  * an unknown verb, decision, recipient class, window or a malformed limit makes the whole fence
- * malformed, reported with its line and column, and a malformed fence's own rules are never served.
+ * malformed, reported with its line and column, and a malformed fence's own rules are never served. An unprintable
+ * character in a row makes it malformed too.
  * The canonical form (renderPolicyFence) is what the approval digest covers.
  */
 import { createHash } from 'node:crypto';
 import { isAgentVerb, isRecipientClass, type AgentVerb, type RecipientClass } from '../agent-verbs.ts';
 import { escapeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import { unprintable, visibleText } from './visible-text.ts';
 
 export const POLICY_FENCE_BEGIN = '<!--- gbrain:policy:v1:begin -->';
 export const POLICY_FENCE_END = '<!--- gbrain:policy:v1:end -->';
@@ -84,7 +86,9 @@ export function parsePolicyFence(body: string): PolicyParse & { present: boolean
     const at = lineColumn(body, offset);
     offset += text.length + 1;
     if (!text.trim()) continue;
-    const fail = (message: string, column = 1): PolicyParse & { present: boolean } => ({ ok: false, present: true, error: { line: at.line, column, message } });
+    const fail = (message: string, column = 1): PolicyParse & { present: boolean } => ({ ok: false, present: true, error: { line: at.line, column, message: visibleText(message) } });
+    const odd = unprintable(text.trimEnd());
+    if (odd) return fail(`a rule cannot hold the unprintable character ${odd.name}`, odd.index + 1);
     const cells = parseRowCells(text);
     if (!cells) return fail('expected a table row starting with |');
     if (!header) {

@@ -57,6 +57,9 @@ describe('check-test-isolation.sh R9: a process-global hook must be undone from 
       [`test('serve', () => { runServeStub(); _resetStdoutRedirectForTests(); });\n`, '_resetStdoutRedirectForTests'],
       [`test('redirect', () => { redirectStdoutLoggingToStderr(); });\n`, '_resetStdoutRedirectForTests'],
       [`test('reap', () => { installSigchldHandler(); });\n`, '_uninstallSigchldHandlerForTests'],
+      [`test('drain', async () => { await runFactsDrain(engine, { owner: 'cycle' }); });\n`, '__resetFactsDrainNoticesForTests'],
+      [`test('drain-inline', async () => { try { await runFactsDrain(engine, { owner: 'cycle' }); } finally { __resetFactsDrainNoticesForTests(); } });\n`, '__resetFactsDrainNoticesForTests'],
+      [`test('phase-drain', async () => { await runPhaseFactsDrain(engine, { dryRun: false }); });\n`, '__resetFactsDrainNoticesForTests'],
     ] as const) {
       const r = lintOne(IMPORTS + body);
       expect(r.status).toBe(1);
@@ -78,6 +81,8 @@ describe('check-test-isolation.sh R9: a process-global hook must be undone from 
     }
     expect(lintOne(IMPORTS + `test('reap', () => { installSigchldHandler(); });\nafterAll(() => _uninstallSigchldHandlerForTests());\n`).status).toBe(0);
     expect(lintOne(IMPORTS + `test('serve', () => { redirectStdoutLoggingToStderr(); });\nafterEach(() => _resetStdoutRedirectForTests());\n`).status).toBe(0);
+    expect(lintOne(IMPORTS + `test('drain', async () => { await runFactsDrain(engine, { owner: 'cycle' }); });\nafterAll(() => __resetFactsDrainNoticesForTests());\n`).status).toBe(0);
+    expect(lintOne(IMPORTS + `test('phase-drain', async () => { await runPhaseFactsDrain(engine, { dryRun: false }); });\nafterEach(__resetFactsDrainNoticesForTests);\n`).status).toBe(0);
   });
 
   it('an undo that only appears in a comment does not count', () => {

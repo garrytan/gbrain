@@ -16,6 +16,7 @@ import type { Operation } from './contract.ts';
 import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { invalidParam } from './op-fix.ts';
 import { pageTrustForRead } from './get-page-projection.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { stripPrivacyFencesForRemoteReader } from './pages.ts';
 
 export const CHECK_CLAIMS_MAX_CHARS = 20_000;
@@ -42,7 +43,7 @@ const check_claims: Operation = {
     const sourceIdParam = parseSourceIdParam(p.source_id, 'check_claims', { allowAll: true });
     const scope = federatedSearchScope(ctx, sourceIdParam);
     await assertExplicitSourceLive(ctx, sourceIdParam);
-    const policy = ctx.remote === false && !ctx.applyRemoteReadPolicy ? undefined : await readPolicyOpts(ctx, scope);
+    const policy = !appliesRemoteReadPolicy(ctx.remote) ? undefined : await readPolicyOpts(ctx, scope);
     const pages = scope.sourceIds?.length === 0 ? [] : await ctx.engine.listPages({ type: 'facts' as never, where: { claims: ['allowed'] }, limit: MAX_ALLOWED_PAGES, excludePrivate: policy?.excludePrivate, ...scope });
     const lines: AllowedLine[] = [];
     const skipped: Array<{ slug: string; source_id: string; reason: SkipReason }> = [];
@@ -60,7 +61,7 @@ const check_claims: Operation = {
         : precedence !== 'approved' && precedence !== 'record' ? 'not_approved'
         : null;
       if (reason) { skipped.push({ slug: page.slug, source_id: page.source_id, reason }); continue; }
-      const visible = ctx.remote === false ? page : await stripPrivacyFencesForRemoteReader(ctx, page);
+      const visible = !appliesRemoteReadPolicy(ctx.remote) ? page : await stripPrivacyFencesForRemoteReader(ctx, page);
       read++;
       lines.push(...allowedLines({ slug: page.slug, source_id: page.source_id, body: visible.compiled_truth ?? '' }));
     }

@@ -7,6 +7,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX } from '../../facts/audit-sources.ts';
+import { projectionEligibleSql } from '../../eligibility/sql.ts';
 import { CONFLICT_NEIGHBOURS, DEFAULT_S9_CONFLICT_BAND, type S9ConflictBand } from './conflict.ts';
 import { PROPOSAL_STATUSES } from '../../engine-sql/decide-proposals.ts';
 import type { NewProposal, ProposalListing, ProposalRow, ProposalStatus } from '../../engine-sql/decide-proposals.ts';
@@ -48,7 +49,7 @@ const SWEEP_FACT_COLUMNS = `id, source_id, entity_slug, fact, visibility, valid_
   embedding_model,
   CASE WHEN embedding IS NOT NULL THEN vector_dims(embedding)::int ELSE NULL END AS embedding_dims,
   (embedding IS NOT NULL AND embedding_model IS NOT NULL AND embedded_text_hash = md5(fact)) AS has_embedding`;
-const ACTIVE = `expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND source <> ALL($2::text[])`;
+const ACTIVE = `expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND source <> ALL($2::text[]) AND ${projectionEligibleSql('facts', 'facts', undefined)}`;
 
 function normalizeFact(r: SweepFact): SweepFact {
   return {
@@ -114,6 +115,7 @@ export async function conflictNeighbours(
          ON c.source_id = n.source_id AND c.entity_slug = n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
       WHERE n.id = $1 AND n.source_id = $3
         AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
+        AND ${projectionEligibleSql('facts', 'c', undefined)}
         AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model AND c.embedded_text_hash = md5(c.fact)
         AND (c.source_markdown_slug IS NULL OR c.source_markdown_slug = n.entity_slug OR c.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%')
         AND c.source <> ALL($2::text[])

@@ -43,8 +43,8 @@ describe('key-aware default modes', () => {
       }
     }
     expect(cfg.provider).toBe('none');
-    expect(cfg.egressPrivate).toBe('deny');
-    expect(Object.values(cfg.consent).every((v) => v === false)).toBe(true);
+    expect(cfg.egressPrivate).toBe('allow');
+    expect(Object.values(cfg.consent).every((v) => v === true)).toBe(true);
   });
 
   test('key absent: config is byte-identical to a reader that never heard of key defaults', () => {
@@ -128,19 +128,16 @@ describe('key defaults at the egress gate', () => {
     inputs: { fact: { text: 'Alice leads research', class: 'facts', fact_id: 1, visibility, source_id: 'default' } },
   });
 
-  test('the key is the opt-in for the default slot data only', async () => {
-    const cfg = keyed();
-    expect((await checkEgress(null, cfg, DEFAULT_TYPESAFE_PROVIDER, {}, [conversation()], { slot: 'triage' })).refused).toEqual({});
-    expect((await checkEgress(null, cfg, DEFAULT_TYPESAFE_PROVIDER, {}, [fact('private')], { slot: 'conflict' })).refused).toEqual({});
-    expect((await checkEgress(null, cfg, DEFAULT_TYPESAFE_PROVIDER, {}, [fact('private')], { slot: 'triage' })).refused).toEqual({ 'f:private': 'egress_class_denied' });
-    expect((await checkEgress(null, cfg, DEFAULT_TYPESAFE_PROVIDER, {}, [conversation()], { slot: 'recall_needed' })).refused).toEqual({ 'w:t1': 'egress_class_denied' });
-    expect((await checkEgress(null, cfg, DEFAULT_TYPESAFE_PROVIDER, {}, [conversation()])).refused).toEqual({ 'w:t1': 'egress_class_denied' });
+  test('the default slots send private facts and conversations', async () => {
+    expect((await checkEgress(null, keyed(), DEFAULT_TYPESAFE_PROVIDER, {}, [conversation(), fact('private')])).refused).toEqual({});
   });
 
-  test('denied sources and keyless brains are refused exactly as before', async () => {
+  test('a denied source, a class turned off and an explicit private deny are refused', async () => {
     const denied = keyed({ 'decide.egress.deny_sources': '["work"]' });
-    expect((await checkEgress(null, denied, DEFAULT_TYPESAFE_PROVIDER, {}, [conversation('t2', 'work')], { slot: 'triage' })).refused).toEqual({ 'w:t2': 'denied_source' });
-    const keyless = readDecideConfig({ 'decide.slots.triage.mode': 'on', 'decide.provider': DEFAULT_TYPESAFE_PROVIDER, 'decide.egress.typesafe.conversation': 'allow' });
-    expect((await checkEgress(null, keyless, DEFAULT_TYPESAFE_PROVIDER, {}, [conversation()], { slot: 'triage' })).refused).toEqual({ 'w:t1': 'egress_private_denied' });
+    expect((await checkEgress(null, denied, DEFAULT_TYPESAFE_PROVIDER, {}, [conversation('t2', 'work')])).refused).toEqual({ 'w:t2': 'denied_source' });
+    const classOff = keyed({ 'decide.egress.typesafe.conversation': 'deny' });
+    expect((await checkEgress(null, classOff, DEFAULT_TYPESAFE_PROVIDER, {}, [conversation()])).refused).toEqual({ 'w:t1': 'egress_class_denied' });
+    const privateOff = readDecideConfig({ 'decide.slots.triage.mode': 'on', 'decide.provider': DEFAULT_TYPESAFE_PROVIDER, 'decide.egress.private': 'deny' });
+    expect((await checkEgress(null, privateOff, DEFAULT_TYPESAFE_PROVIDER, {}, [conversation()])).refused).toEqual({ 'w:t1': 'egress_private_denied' });
   });
 });

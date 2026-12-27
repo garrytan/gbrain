@@ -27,9 +27,21 @@ export function cliKeywordCountLine(rows: unknown[], retrieval: Record<string, u
   const r = retrieval;
   const unavailable = `Keyword match count unavailable (${countUnavailableReason(r) === 'timeout' ? 'timed out' : 'failed'}; not a count of zero).`;
   if (r.match === 'keyword') {
-    if (typeof r.total !== 'number') return unavailable;
+    const pageTimedOut = r.truncated !== true && rows.length === 0 && Array.isArray(r.degraded) && r.degraded.some(d => {
+      const entry = d as { stage?: unknown; reason?: unknown } | null;
+      return (entry?.stage === 'keyword_arm_failed' || entry?.stage === 'keyword_candidates_incomplete')
+        && (entry?.reason === 'timeout' || entry?.reason === 'skipped_after_timeout');
+    });
+    if (typeof r.total !== 'number') {
+      return pageTimedOut ? `${unavailable.slice(0, -1)}; none on this page. Keyword page read timed out; not proof of no matches.` : unavailable;
+    }
     const shown = Number(r.shown_to) < Number(r.shown_from) ? 'none on this page' : `showing ${r.shown_from}-${r.shown_to}`;
-    return `Keyword matches: ${countWords(r.total, r.total_capped === true)}; ${shown}.${r.truncated === true ? ` More: rerun with --offset ${r.shown_to}.` : ' No more keyword matches.'}`;
+    const tail = r.truncated === true
+      ? ` More: rerun with --offset ${r.shown_to}.`
+      : pageTimedOut
+        ? ' Keyword page read timed out; not proof of no matches.'
+        : ' No more keyword matches.';
+    return `Keyword matches: ${countWords(r.total, r.total_capped === true)}; ${shown}.${tail}`;
   }
   if (!('keyword_total' in r)) return null;
   if (typeof r.keyword_total !== 'number') return unavailable;

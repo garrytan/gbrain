@@ -40,10 +40,14 @@ export const EXECUTION_PREREQUISITES: Readonly<Record<string, ExecutionPrerequis
     kind: 'explicit_operation_approval',
     fix: 'The brain owner approves reveal_secret by name in the grant\'s operation snapshot (gbrain auth rescope --token <name> --refresh-operations --add reveal_secret); a grant with no snapshot never reaches it.',
   },
+  episode_query: {
+    kind: 'explicit_operation_approval',
+    fix: 'Engineering episodes require explicit positive named operation approval, private-read source grant, mcp.publish_episodes enabled, and per-principal host enrollment.',
+  },
 };
 
 /** GST-2988: operations --all-new never adds; the owner names each one with --add. */
-const NAMED_ADD_ONLY: ReadonlySet<string> = new Set(['reveal_secret']);
+const NAMED_ADD_ONLY: ReadonlySet<string> = new Set(['reveal_secret', 'episode_query']);
 export const addedOnlyByName = (operation: string): boolean => NAMED_ADD_ONLY.has(operation);
 
 /** Operations a grant reaches only when its operation snapshot names them (never through a missing snapshot). */

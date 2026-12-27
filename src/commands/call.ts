@@ -4,10 +4,11 @@ import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { handleToolCall } from '../mcp/server.ts';
 import { resolveSourceWithTier, localFederatedSourceIds } from '../core/source-resolver.ts';
 import { bigintToStringReplacer } from '../core/utils.ts';
-import { loadConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
+import { captureOpNotice, withCommandNotices } from '../cli/op-notices.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { localCallErrorEnvelope } from '../mcp/dispatch.ts';
@@ -86,12 +87,15 @@ export async function runCall(
   const wireParams = { ...params };
   try {
     const cli = getCliOptions();
-    const delegated = await maybeDelegateLocalOperation(tool, wireParams, loadConfig(), {
-      brain: cli.brain, source: explicitSource, timeoutMs: cli.timeoutMs ?? undefined,
+    const delegated = await maybeDelegateLocalOperation(tool, wireParams, tryLoadConfig(), {
+      brain: cli.brain, source: explicitSource, timeoutMs: cli.timeoutMs ?? undefined, refuseEnvMismatch: true,
+      serveProviders: process.env.GBRAIN_CALL_SERVE_PROVIDERS === '1',
     });
     if (wireParams.request_id !== undefined) params.request_id = wireParams.request_id;
+    if (wireParams.force === undefined) delete params.force;
     if (delegated.handled) {
       await out(JSON.stringify(delegated.result, bigintToStringReplacer, 2) + '\n');
+      writeCallNotices(tool, delegated.result, delegated.meta);
       return;
     }
   } catch (error) {
@@ -99,8 +103,10 @@ export async function runCall(
     throw error;
   }
   try {
+  const manifestOp = OPERATION_MANIFEST.find(op => op.name === tool);
+  const isDryRun = params.dry_run === true && manifestOp?.mutating === true;
   const connected = typeof engine === 'function'
-    ? await engine({ oneShotRead: OPERATION_MANIFEST.find(op => op.name === tool)?.scope === 'read' })
+    ? await engine({ oneShotRead: isDryRun || manifestOp?.scope === 'read', ...(isDryRun ? { readOnly: true } : {}) })
     : engine;
   // Resolve through the canonical 6-tier chain. resolveSourceWithTier()
   // throws if an explicit/env/dotfile id refers to a non-registered source.
@@ -111,10 +117,20 @@ export async function runCall(
   // `gbrain query ...`.
   const resolved = await resolveSourceWithTier(connected, explicitSource);
   const sourceId = resolved.source_id;
+  const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
+  const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
+  const localSourceFromCheckout = resolved.tier === 'local_path';
+  if (!enforced && manifestOp?.mutating === true && localSourceImplicit && !localSourceFromCheckout && params.source_id === undefined) {
+    const [{ assertCanonicalCheckoutForWrite }, { localWriterAllowedSourceIds }] = await Promise.all([
+      import('../core/source-resolver.ts'), import('../core/persistence/unsourced-put-fork.ts')]);
+    await assertCanonicalCheckoutForWrite(connected, manifestOp, params, localSourceImplicit, localSourceFromCheckout, false, await localWriterAllowedSourceIds(connected));
+  }
   const localFederated = await localFederatedSourceIds(connected, resolved.source_id, resolved.tier);
   const result = await handleToolCall(connected, tool, params, {
-    sourceId, writeWaitMs: currentCliWriteWait().waitMs,
+    sourceId, writeWaitMs: currentCliWriteWait().waitMs, emitNotice: captureOpNotice,
     ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
+    ...(!enforced && localSourceImplicit ? { localSourceImplicit: true } : {}),
+    ...(!enforced && localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
   });
   // `gbrain call` bypasses cli.ts's op-output normalizer entirely, so this
   // exit needs its own bigint-safe replacer — any op returning an int8 column
@@ -122,10 +138,17 @@ export async function runCall(
   // Awaited delivery (#3423): a >64KiB payload piped to a slow reader loses
   // its tail to the exit grace under queued stdout writes.
   await out(JSON.stringify(result, bigintToStringReplacer, 2) + '\n');
+  writeCallNotices(tool, result);
   } catch (error) {
     if (writePathFailure(error) && await reportPersistenceCliError(error, true, out)) return usageVerdict(error);
     await failCall(tool, error, out);
   }
+}
+
+/** #12387: `gbrain call` prints the tool's own result on stdout, so the call's notices go to stderr, with or without a live serve. */
+function writeCallNotices(tool: string, result: unknown, meta?: Record<string, unknown>): void {
+  const { stderr } = withCommandNotices(tool, result, false, meta);
+  if (stderr) process.stderr.write(stderr);
 }
 
 /**

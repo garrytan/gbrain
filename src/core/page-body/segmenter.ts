@@ -40,7 +40,7 @@ import { isMaterializedMarkerLine, materializedMarkerSpans } from '../timeline-m
 import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
 import { TIMELINE_HEADING_RE } from '../link-extraction.ts';
 import { DAY_HEADER_RE, matchAnchorLine } from '../conversation-parser/parse.ts';
-import { clip, DATE, HEADING, HEADING_MAX_CHARS } from '../page-window/window.ts';
+import { clip, DateRange, HEADING, HEADING_MAX_CHARS } from '../page-window/window.ts';
 import { stepCodeFence } from '../fence-scan.ts';
 import { SEGMENT_MAX_BYTES, SEGMENT_MIN_BYTES, SEGMENT_RANK4_BYTES, SEGMENT_TARGET_BYTES } from './limits.ts';
 import type { BodyRegion, JsonObject, SegmentCutKind } from './types.ts';
@@ -596,13 +596,9 @@ export class Segmenter {
     this.outline.fenceOpener = open;
     this.outline.fence = open !== null;
     if (text.length) this.outline.midLine = !text.endsWith('\n');
-    let dateMin: string | null = null;
-    let dateMax: string | null = null;
-    for (const m of text.matchAll(DATE)) {
-      if (dateMin === null || m[0] < dateMin) dateMin = m[0];
-      if (dateMax === null || m[0] > dateMax) dateMax = m[0];
-    }
-    return { outline, dateMin: dateMin && detached(dateMin), dateMax: dateMax && detached(dateMax) };
+    const range = new DateRange();
+    range.scan(text);
+    return { outline, dateMin: range.min ? detached(range.min) : null, dateMax: range.max ? detached(range.max) : null };
   }
 }
 
@@ -688,6 +684,8 @@ export interface ProjectionPart {
   /** Projected text (text and pem parts), or the raw region text (facts parts). */
   text: string;
   region?: StoredRegion;
+  /** A pem part's stored text without the regions inside it. */
+  key?: string;
 }
 
 /**
@@ -728,15 +726,17 @@ export function segmentProjectionParts(raw: string, regions: readonly StoredRegi
     if (r.kind === 'pem') {
       let newlines = 0;
       let k = from;
+      let key = '';
       for (let j = i + 1; j < sorted.length && sorted[j]!.start < r.end; j++) {
         segmenterWork.entries++;
         const inner = sorted[j]!;
         newlines += countNewlines(raw, k, charAt.get(inner.start)!);
+        key += raw.slice(k, Math.max(k, charAt.get(inner.start)!));
         k = Math.max(k, charAt.get(inner.end)!);
       }
       newlines += countNewlines(raw, k, to);
       const token = !(r.start === 0 && r.open_start !== undefined && r.open_start < byteStart);
-      parts.push({ kind: 'pem', start: r.start, end: r.end, text: (token ? PRIVATE_KEY_PROJECTION_TOKEN : '') + '\n'.repeat(newlines), region: r });
+      parts.push({ kind: 'pem', start: r.start, end: r.end, text: (token ? PRIVATE_KEY_PROJECTION_TOKEN : '') + '\n'.repeat(newlines), region: r, key: key + raw.slice(k, Math.max(k, to)) });
     } else {
       parts.push({ kind: r.kind === 'facts' ? 'facts' : 'removed', start: r.start, end: r.end, text: r.kind === 'facts' ? raw.slice(from, to) : '', region: r });
     }

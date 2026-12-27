@@ -141,7 +141,7 @@ describe('purge eval fixes', () => {
   test('39-5: the fact receipt lists every swept inventory store, files and persistence_effects included', async () => {
     const done = await purgeFact(await seed());
     const listed = new Set([...done.stores, ...done.residuals].map((s: { store: string }) => s.store));
-    const swept = DELETION_INVENTORY.filter(e => e.class === 'swept').map(e => e.table);
+    const swept = DELETION_INVENTORY.filter(e => e.class === 'swept' && !e.postgresOnly).map(e => e.table);
     expect(swept.filter(t => !listed.has(t))).toEqual([]);
     expect(listed.has('files') && listed.has('persistence_effects')).toBe(true);
   }, 60_000);
@@ -155,7 +155,7 @@ describe('purge eval fixes', () => {
     const result = purged.receipt;
     expect(Object.keys(result).indexOf('residuals')).toBeLessThan(Object.keys(result).indexOf('stores'));
     const byStore = new Map(result.stores.map((s: { store: string }) => [s.store, s]));
-    const swept = DELETION_INVENTORY.filter(e => e.class === 'swept').map(e => e.table);
+    const swept = DELETION_INVENTORY.filter(e => e.class === 'swept' && !e.postgresOnly).map(e => e.table);
     expect(swept.filter(t => !byStore.has(t))).toEqual([]);
     expect(byStore.get('facts')).toMatchObject({ status: 'deleted' });
     expect(byStore.get('pages')).toMatchObject({ status: 'out_of_scope', reason: 'source_prose', items: ['meetings/2026-03-12-sync'] });

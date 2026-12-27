@@ -27,7 +27,10 @@ or where Hermes's installer puts it (`~/.local/bin/hermes`,
 setup did not write (a hosted URL, say) is left alone, `--dry-run` previews and `--remove` runs `hermes mcp remove gbrain`.
 A rerun updates gbrain's own entry and keeps its member binding
 (`--stdio-member`), its connect timeout and, when `GBRAIN_HOME` is unset, the
-brain it already points at. An entry of gbrain's that carries other settings, or
+brain it already points at. On Hermes 1.x builds whose `hermes mcp add` rejects
+`--connect-timeout`, setup retries without the flag and applies `connect_timeout`
+with `hermes config set mcp_servers.<name>.connect_timeout <timeout>` (leaving
+Hermes's default when the server name contains `.`). An entry of gbrain's that carries other settings, or
 environment variables beyond `GBRAIN_HOME`, is left alone too (setup says which;
 no stored value goes on a command line). If an update of an enabled entry fails,
 setup puts the previous entry back with `hermes config set`; any failed
@@ -42,6 +45,8 @@ printf 'Y\n' | hermes mcp add gbrain --env GBRAIN_HOME=$HOME --connect-timeout 6
 ```
 
 With a release binary, put `~/.local/bin/gbrain` in place of `$(which gbrain)`.
+On Hermes 1.x builds that reject `--connect-timeout`, omit `--connect-timeout 60`
+and run `hermes config set mcp_servers.gbrain.connect_timeout 60` afterward.
 The tool list shows the seven memory verbs (`recall`, `remember`, `entity`, …)
 plus `request_tools`; every other operation stays callable, and `request_tools`
 lists it and returns its schema. Drop `--advertise verbs` to list every
@@ -92,15 +97,29 @@ hooks:
 
 The command is self-contained: it echoes the rule as Hermes's `{"context": ...}`
 wire shape, starts no gbrain process and needs no path on the Hermes host but
-`/bin/echo`. Hermes appends that context to each user message, so the rule
+`/bin/echo`. The service `hermes gateway install` writes has no `~/.bun/bin` on its
+PATH, and the hook does not need it. The hook carries only the rule, not the active
+task. Hermes appends that context to each user message, so the rule
 reaches the model next to the turn instead of only in the system prompt. Text
 outside the markers is never touched, and a re-run after an upgrade rewrites the
 command and moves its approval. When config.yaml already has a `hooks:` section,
-setup prints the entry to add yourself instead; approve it when Hermes asks (or
-set `HERMES_ACCEPT_HOOKS=1`). `hermes hooks doctor` checks it: setup runs it
-when `hermes` is on PATH and exits non-zero with `turn_hook_not_loaded` when the
-hook is not healthy ([repair](../guides/repair.md#turn-hook-not-loaded)).
+setup prints the entry to add yourself instead (in place of the one that starts with
+`/usr/bin/env bun`, if an earlier gbrain printed that); approve it when Hermes asks (or
+set `HERMES_ACCEPT_HOOKS=1`). Setup and `gbrain doctor` run the command once with
+that service's PATH, and setup also runs `hermes hooks doctor` when `hermes` is on
+PATH; setup exits non-zero with `turn_hook_not_loaded` when the hook is not healthy
+([repair](../guides/repair.md#turn-hook-not-loaded)). `hermes hooks doctor` alone
+is not enough: it uses your shell's PATH and passes a hook that exits 127.
 `--no-instructions` and `--remove` take the hook and its approval out.
+
+**Your own hooks.** config.yaml has room for one `hooks:` key, and gbrain's block
+carries it, so put your own hooks (a `pre_tool_call` guard, say) inside the block
+or right under its end marker. Setup changes only the entries whose command is
+exactly one it writes; a rule you extended or a command you wrapped is yours. When it takes the last of them out, it removes its markers and
+leaves `hooks:` with your hooks; after that the section is yours, so a later
+setup prints its entry for you to add. If gbrain cannot change its own entry
+without changing something of yours, it leaves the file as it is and names the
+entry to add or delete.
 
 Hermes lists gbrain's tools only inside `tool_search`'s description, so with an
 MCP connection the rule also names them (`mcp__gbrain__recall`, `mcp__gbrain__entity`

@@ -36,6 +36,7 @@
  * through the gateway's chat transport seam (`__setChatTransportForTests`).
  */
 import { providerItemRefusal } from '../ai/errors.ts';
+import { extractFailedChatAttempts, type ChatCallUsage } from '../budget/chat-usage.ts';
 import { chat, isThinkingModel, THINKING_MODEL_MAX_OUTPUT_TOKENS, type ChatMessage, type ChatResult } from '../ai/gateway.ts';
 import { thinkingOffControl, thinkingOffMaxOutputTokens } from '../ai/thinking-off.ts';
 import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
@@ -264,12 +265,13 @@ export function spliceTier3<T extends FencePage>(page: T, req: Tier3Request, tab
 
 export type Tier3Answer =
   | { ok: true; table: Tier3Table; text: string; result: ChatResult }
-  | { ok: false; reason: Tier3Failure; text?: string; result?: ChatResult; error?: string }
+  | { ok: false; reason: Tier3Failure; text?: string; result?: ChatResult; error?: string; failedAttempts?: Array<ChatCallUsage | null> }
   /** The answer parsed but has the wrong number of rows: a gate (e) failure, eligible for the corrective re-ask. */
   | { ok: false; reason: 'row_count_changed'; text: string; result: ChatResult; table: Tier3Table };
 
 export interface Tier3CallOptions {
   model: string;
+  maxRetries?: number;
   /** The first attempt's answer and the gate it failed, for the corrective re-ask. */
   correction?: { answer: string; gate: GateLetter; rows: readonly number[] };
   timeoutMs?: number;
@@ -285,9 +287,11 @@ export async function callTier3(req: Tier3Request, opts: Tier3CallOptions): Prom
   let result: ChatResult;
   try {
     result = await chat({ model: opts.model, system: prompt.system, messages, maxTokens: budget.maxOutputTokens, allowFallback: false,
+      ...(opts.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}),
       thinking: 'off', purpose: 'fence_repair', ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...(opts.signal ? { abortSignal: opts.signal } : {}) });
   } catch (error) {
-    return { ok: false, reason: providerItemRefusal(error) ? 'llm_refused' : 'llm_unavailable', error: error instanceof Error ? error.name : 'Error' };
+    return { ok: false, reason: providerItemRefusal(error) ? 'llm_refused' : 'llm_unavailable', error: error instanceof Error ? error.name : 'Error',
+      failedAttempts: extractFailedChatAttempts(error) };
   }
   if (result.stopReason === 'refusal' || result.stopReason === 'content_filter') return { ok: false, reason: 'llm_refused', text: result.text, result };
   if (result.stopReason !== 'end') return { ok: false, reason: result.text.trim() ? 'llm_truncated' : 'llm_empty', text: result.text, result };

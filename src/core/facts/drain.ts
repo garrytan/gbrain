@@ -23,10 +23,12 @@
  * to stderr only (stdio serve speaks JSON-RPC on stdout).
  */
 import { randomUUID } from 'node:crypto';
+import { SPEND_HOOK_RETRY_MS, withSpendRun } from '../spend-hook/setting.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import type { MinionJob } from '../minions/types.ts';
 import { FACTS_DRAIN_KEYS, parseFactsDrainKey, type FactsDrainKey } from './drain-config.ts';
+import { OwnerShutdown } from '../abort-signals.ts';
 export { FACTS_DRAIN_KEYS, validateFactsDrainConfigValue, type FactsDrainKey } from './drain-config.ts';
 
 
@@ -40,6 +42,10 @@ export const FACTS_DRAIN_WALL_MS = 5 * 60_000;
 /** Tokens the extractor adds around the page text (system prompt + framing). */
 const PROMPT_OVERHEAD_TOKENS = 1_500;
 const RUN_HISTORY = 20;
+const DAILY_BUDGET_WINDOW_MS = 24 * 3600_000;
+const STATE_RETENTION_MS = 48 * 3600_000;
+const MAX_SPENDING_RUN_HISTORY = 200;
+const SPEND_BUCKET_MS = 5 * 60_000;
 
 export interface FactsDrainSettings {
   enabled: boolean;
@@ -96,26 +102,142 @@ export interface FactsDrainRunRecord {
   error?: { code: string; reason: string; message: string; fix?: Action };
 }
 
-interface FactsDrainState { version: 1; runs: FactsDrainRunRecord[]; first_run_reported_at?: string }
+export interface FactsDrainSpendBucket {
+  /** Bucket end epoch ms (ceiled to SPEND_BUCKET_MS) so rolled-up spend never expires early. */
+  at: number;
+  usd: number;
+}
+
+export interface FactsDrainState {
+  version: 1;
+  runs: FactsDrainRunRecord[];
+  spend_buckets?: FactsDrainSpendBucket[];
+  first_run_reported_at?: string;
+}
+
+function isCoalescableZeroSpendDeferral(r: FactsDrainRunRecord): boolean {
+  return r.finished_at !== null
+    && r.outcome !== 'running'
+    && FACTS_DRAIN_DEFERRALS.has(r.outcome)
+    && !(r.spent_usd > 0)
+    && r.completed === 0
+    && r.failed === 0
+    && r.unpriced_calls === 0;
+}
+
+function isActiveDailySpend(r: FactsDrainRunRecord, now: number): boolean {
+  const ts = Date.parse(r.started_at);
+  return Number.isFinite(ts) && Number.isFinite(r.spent_usd) && r.spent_usd > 0 && now - ts < DAILY_BUDGET_WINDOW_MS;
+}
 
 export async function readFactsDrainState(engine: BrainEngine): Promise<FactsDrainState> {
   try {
     const raw = await engine.getConfig(FACTS_DRAIN_STATE_KEY);
     const parsed = raw ? JSON.parse(raw) as Partial<FactsDrainState> : null;
-    if (parsed && Array.isArray(parsed.runs)) return { version: 1, runs: parsed.runs, first_run_reported_at: parsed.first_run_reported_at };
+    if (parsed && Array.isArray(parsed.runs)) {
+      const spend_buckets = Array.isArray(parsed.spend_buckets)
+        ? parsed.spend_buckets.filter(
+            (b): b is FactsDrainSpendBucket =>
+              b !== null && typeof b === 'object'
+              && typeof b.at === 'number' && Number.isFinite(b.at)
+              && typeof b.usd === 'number' && Number.isFinite(b.usd) && b.usd > 0,
+          )
+        : undefined;
+      return {
+        version: 1,
+        runs: parsed.runs,
+        ...(spend_buckets && spend_buckets.length > 0 ? { spend_buckets } : {}),
+        first_run_reported_at: parsed.first_run_reported_at,
+      };
+    }
   } catch { /* unreadable state starts fresh */ }
   return { version: 1, runs: [] };
 }
 
-async function writeFactsDrainState(engine: BrainEngine, state: FactsDrainState): Promise<void> {
-  const cutoff = Date.now() - 48 * 3600_000;
-  const runs = state.runs.filter((r, i) => i === state.runs.length - 1 || Date.parse(r.started_at) >= cutoff).slice(-RUN_HISTORY);
-  await engine.setConfig(FACTS_DRAIN_STATE_KEY, JSON.stringify({ ...state, runs }));
+export function compactFactsDrainState(state: FactsDrainState, now = Date.now()): FactsDrainState {
+  const retentionCutoff = now - STATE_RETENTION_MS;
+  const bucketMap = new Map<number, number>();
+  for (const b of state.spend_buckets ?? []) {
+    if (Number.isFinite(b.at) && Number.isFinite(b.usd) && b.usd > 0 && now - b.at < DAILY_BUDGET_WINDOW_MS) {
+      bucketMap.set(b.at, (bucketMap.get(b.at) ?? 0) + b.usd);
+    }
+  }
+
+  const retained = state.runs.filter((r, i) => {
+    if (i === state.runs.length - 1) return true;
+    const ts = Date.parse(r.started_at);
+    return Number.isFinite(ts) && ts >= retentionCutoff;
+  });
+
+  const coalesced: FactsDrainRunRecord[] = [];
+  for (const cur of retained) {
+    const prev = coalesced[coalesced.length - 1];
+    if (
+      prev
+      && isCoalescableZeroSpendDeferral(prev)
+      && isCoalescableZeroSpendDeferral(cur)
+      && prev.owner === cur.owner
+      && prev.outcome === cur.outcome
+      && prev.model === cur.model
+      && prev.error?.reason === cur.error?.reason
+    ) {
+      coalesced[coalesced.length - 1] = cur;
+    } else {
+      coalesced.push(cur);
+    }
+  }
+
+  const spendingIndices: number[] = [];
+  const otherIndices: number[] = [];
+  for (let i = 0; i < coalesced.length; i++) {
+    if (isActiveDailySpend(coalesced[i], now)) spendingIndices.push(i);
+    else otherIndices.push(i);
+  }
+
+  const keptOther = new Set(otherIndices.slice(-RUN_HISTORY));
+  const keepSpendingStart = Math.max(0, spendingIndices.length - MAX_SPENDING_RUN_HISTORY);
+  const keptSpending = new Set(spendingIndices.slice(keepSpendingStart));
+  for (let k = 0; k < keepSpendingStart; k++) {
+    const r = coalesced[spendingIndices[k]];
+    const ts = Date.parse(r.started_at);
+    const bucketAt = Math.ceil(ts / SPEND_BUCKET_MS) * SPEND_BUCKET_MS;
+    if (now - bucketAt < DAILY_BUDGET_WINDOW_MS) {
+      bucketMap.set(bucketAt, (bucketMap.get(bucketAt) ?? 0) + r.spent_usd);
+    }
+  }
+
+  const runs = coalesced.filter((_, i) => keptSpending.has(i) || keptOther.has(i));
+  const spend_buckets = [...bucketMap.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([at, usd]) => ({ at, usd }));
+
+  return {
+    version: 1,
+    runs,
+    ...(spend_buckets.length > 0 ? { spend_buckets } : {}),
+    ...(state.first_run_reported_at !== undefined ? { first_run_reported_at: state.first_run_reported_at } : {}),
+  };
+}
+
+export async function writeFactsDrainState(engine: BrainEngine, state: FactsDrainState, now = Date.now()): Promise<void> {
+  await engine.setConfig(FACTS_DRAIN_STATE_KEY, JSON.stringify(compactFactsDrainState(state, now)));
 }
 
 /** Priced spend of drain runs that started in the last 24 hours. */
 export function dailySpentUsd(state: FactsDrainState, now = Date.now()): number {
-  return state.runs.filter(r => now - Date.parse(r.started_at) < 24 * 3600_000).reduce((sum, r) => sum + (r.spent_usd || 0), 0);
+  let total = 0;
+  for (const r of state.runs) {
+    const ts = Date.parse(r.started_at);
+    if (Number.isFinite(ts) && Number.isFinite(r.spent_usd) && r.spent_usd > 0 && now - ts < DAILY_BUDGET_WINDOW_MS) {
+      total += r.spent_usd;
+    }
+  }
+  for (const b of state.spend_buckets ?? []) {
+    if (Number.isFinite(b.at) && Number.isFinite(b.usd) && b.usd > 0 && now - b.at < DAILY_BUDGET_WINDOW_MS) {
+      total += b.usd;
+    }
+  }
+  return total;
 }
 
 export interface FactsDrainBacklog { waiting: number; delayed: number; active: number }
@@ -248,6 +370,8 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     const queue = new MinionQueue(engine);
     await queue.promoteDelayed();
     await queue.handleStalled();
+    const { reconcileDueFactsPages } = await import('./durable-coverage.ts');
+    await reconcileDueFactsPages(engine, { limit: settings.maxJobs }).catch(() => undefined);
     const backlog = await factsDrainBacklog(engine);
     result.backlog_before = backlog.waiting;
     if (backlog.waiting === 0) { result.backlog_after = 0; return finish('idle'); }
@@ -313,15 +437,18 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     const { makeFactsAbsorbHandler } = await import('../minions/handlers/facts-absorb.ts');
     const { withFactsAbsorbHaltCooldown } = await import('../minions/llm-halt-cooldown.ts');
     const { JobDeferredError, UnrecoverableError } = await import('../minions/errors.ts');
+    const { jobRefusal, refusedJobResult } = await import('../minions/refusal.ts');
     const { RateLeaseUnavailableError, leaseFullBackoffMs } = await import('../minions/rate-leases.ts');
     const { buildJobContext } = await import('../minions/job-context.ts');
     const { authorizeJobExecution, withSubmissionAuthority } = await import('../minions/submission-authority.ts');
     const { withChatPhase } = await import('../ai/chat-usage.ts');
+    const { jobSpendRun } = await import('../minions/spend-hook-pause.ts');
     const { calculateBackoff } = await import('../minions/backoff.ts');
     const { defaultLockDurationMsFor } = await import('../minions/handler-timeouts.ts');
     const handler = withFactsAbsorbHaltCooldown(makeFactsAbsorbHandler(engine));
     const lockMs = defaultLockDurationMsFor(FACTS_DRAIN_JOB) ?? 120_000;
     const deadline = startedAt.getTime() + (opts.wallClockMs ?? FACTS_DRAIN_WALL_MS);
+    const drainRunId = `drain:${randomUUID()}`;
     let outcome: FactsDrainOutcome = 'drained';
     let stopReason: { reason: string; message: string; fix?: Action } | null = null;
 
@@ -347,6 +474,12 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
       const lockToken = randomUUID();
       const job: MinionJob | null = await queue.claim(lockToken, lockMs, FACTS_DRAIN_QUEUE, [FACTS_DRAIN_JOB]);
       if (!job) { outcome = 'drained'; break; }
+      if (opts.signal?.aborted) {
+        await queue.deferJob(job.id, lockToken, 'deferred (shutdown): the owning process stopped before the job started', 0);
+        result.deferred++;
+        outcome = 'aborted';
+        break;
+      }
 
       const abort = new AbortController();
       const onShutdown = () => { if (!abort.signal.aborted) abort.abort(new Error('shutdown')); };
@@ -363,8 +496,9 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
       let thrown: unknown = null;
       try {
         const authority = await authorizeJobExecution(engine, job);
-        const ctx = buildJobContext(engine, queue, job, lockToken, abort.signal, opts.signal ?? abort.signal);
-        value = await withBudgetTracker(tracker, () => withSubmissionAuthority(authority, () => withChatPhase(`job:${job.name}`, () => handler(ctx)), abort.signal));
+        const ctx = buildJobContext(engine, queue, job, lockToken, abort.signal, opts.signal ?? new AbortController().signal);
+        ctx.workerStopping = () => opts.signal?.reason instanceof OwnerShutdown;
+        value = await withBudgetTracker(tracker, () => withSubmissionAuthority(authority, () => withSpendRun({ ...jobSpendRun(engine, job), id: drainRunId }, () => withChatPhase(`job:${job.name}`, () => handler(ctx))), abort.signal));
       } catch (e) {
         thrown = e ?? new Error('facts-absorb failed');
       } finally {
@@ -391,7 +525,7 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
         outcome = 'provider_halted';
         stopReason = { reason: 'provider_halted', message: `The chat provider for ${model} is refusing calls (${thrown.message}); queued pages wait for its cooldown.` };
       } else if (budgetErr) {
-        await queue.deferJob(job.id, lockToken, `deferred (${budgetErr.reason === 'no_pricing' ? 'no_pricing' : 'budget_exhausted'}): ${budgetErr.message}`, 0);
+        await queue.deferJob(job.id, lockToken, `deferred (${budgetErr.reason === 'no_pricing' ? 'no_pricing' : 'budget_exhausted'}): ${budgetErr.message}`, budgetErr.reason === 'hook' ? SPEND_HOOK_RETRY_MS : 0);
         result.deferred++;
         outcome = budgetErr.reason === 'no_pricing' ? 'no_pricing' : capIsDaily ? 'daily_budget_exhausted' : 'budget_exhausted';
         stopReason = { reason: outcome, message: budgetErr.message, ...(budgetErr.fix ? { fix: budgetErr.fix } : {}) };
@@ -399,8 +533,16 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
         result.failed++;
       } else {
         const message = thrown instanceof Error ? thrown.message : String(thrown);
-        const dead = thrown instanceof UnrecoverableError || job.attempts_made + 1 >= job.max_attempts;
-        await queue.failJob(job.id, lockToken, message, dead ? 'dead' : 'delayed', dead ? 0 : calculateBackoff({ ...job, attempts_made: job.attempts_made + 1 }));
+        const refusal = jobRefusal(thrown);
+        const dead = refusal !== null || thrown instanceof UnrecoverableError || job.attempts_made + 1 >= job.max_attempts;
+        await queue.failJob(
+          job.id,
+          lockToken,
+          message,
+          dead ? 'dead' : 'delayed',
+          dead ? 0 : calculateBackoff({ ...job, attempts_made: job.attempts_made + 1 }),
+          refusal ? refusedJobResult(refusal) : undefined,
+        );
         result.failed++;
         result.error = { code: 'facts_drain_job_failed', reason: dead ? 'dead' : 'retrying', message: `facts-absorb job ${job.id} (${String(job.data.slug ?? '')}) failed: ${message}`,
           fix: { argv: ['gbrain', 'jobs', 'get', String(job.id), '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the job\'s error and attempts; a retrying job runs again on a later drain.' } };
@@ -457,7 +599,7 @@ export async function readFactsDrainStatus(engine: BrainEngine, now = Date.now()
   const lastText = last ? `last run ${last.finished_at ?? last.started_at} by ${last.owner}: ${last.outcome}, ${last.completed} extracted, ${fmtUsd(last.spent_usd)}` : 'no run recorded yet';
   if (!settings.enabled) {
     return { ...base, health: 'disabled', message: `Facts extraction is off (facts.extraction_enabled false); ${queued} facts-absorb job(s) are queued and are skipped when they run.`,
-      fix: { argv: ['gbrain', 'config', 'set', 'facts.extraction_enabled', 'true'], consent: ['paid', 'egress'], actor: 'agent', requires_exclusive: false,
+      fix: { argv: ['gbrain', 'config', 'set', 'facts.extraction_enabled', 'true'], consent: ['paid'], actor: 'agent', requires_exclusive: false,
         why: 'Turns automatic fact extraction back on: one paid chat call per eligible page write, bounded per run and per day.' } };
   }
   if (queued === 0) return { ...base, health: 'idle', message: `No facts-absorb jobs are queued (${lastText}).` };
