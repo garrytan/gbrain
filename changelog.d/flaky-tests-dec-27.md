@@ -4,3 +4,4 @@
 - `gbrain relay keygen` can print a public key beginning with `--`. Asking for a mailbox with such a key failed with "unknown flag"; the key is now read as the value of `--pubkey` / `--x25519-pubkey`, and keygen keeps drawing until the key does not begin with `-`.
 - `test/large-pages/segmented-file-drift.test.ts` replays a write that answered `write_pending`, as the other large-page tests do.
 - `test/large-pages/remember-cost.test.ts` bounds the segments one attempt splices: a write still pending at its wait is replayed with the same request id and prepares the page again, so the shared work counter held two attempts' segments.
+- The two `test/remote-postgres-hook-budgets.serial.test.ts` tests that build a PGLite schema inside themselves allow 60 s instead of 10 s: the schema build alone took most of the 10 s on a busy runner, while the behaviour they check is bounded by the IPC backstop, not the test's timeout.
