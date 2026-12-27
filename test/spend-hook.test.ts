@@ -93,6 +93,7 @@ describe('spend.hook', () => {
 
   test.each([
     ['crashes', 'echo boom >&2; exit 3', 'exit code 3: boom'],
+    ['prints source lines before its error', 'for i in 1 2 3 4 5 6 7 8 9; do echo "$i | const error = a line of the program that says nothing about what went wrong"; done >&2; echo "SQLiteError: database is locked" >&2; exit 1', 'exit code 1: SQLiteError: database is locked'],
     ['prints something that is not JSON', 'echo yes', "isn't JSON: yes"],
     ['prints a list', "echo '[]'", "isn't a JSON object"],
     ['answers stop with a word', `echo '{"stop":"yes"}'`, '"stop" must be true or false'],

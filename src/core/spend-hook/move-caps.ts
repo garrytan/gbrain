@@ -9,12 +9,12 @@
  */
 import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import program from '../../../examples/spend-limits/spend-limits.mjs' with { type: 'text' };
 import { configPath, gbrainPath, saveConfig, type GBrainConfig } from '../config.ts';
 import { CAP_OFF_WORDS } from '../budget/cap-flag.ts';
 import { loadAllowUnpriced } from '../cycle/budget-meter.ts';
 import type { BrainEngine } from '../engine.ts';
 import { acquireFileLockSync, type FileLock } from '../skillpack/file-lock.ts';
+import { EXAMPLE_PROGRAM, refreshExampleProgram } from './example.ts';
 import { exampleProgramPath, readSpendHook, SPEND_HOOK_KEY } from './setting.ts';
 
 /** One entry of spend-limits.json; the program's header explains the fields. */
@@ -216,6 +216,7 @@ export const readConfigNow = () => readJson<GBrainConfig>(configPath());
  * is copied by the next other command.
  */
 export async function moveUserCaps(engine: BrainEngine, config: GBrainConfig, oneShotRead = false): Promise<string | null> {
+  refreshExampleProgram();
   if (oneShotRead && config.autopilot?.nightly_quality_probe?.max_usd === undefined) {
     const stored = await engine.getAllConfig();
     if (![...Object.keys(MOVED_CAPS), ...STAY].some(key => stored[key] !== undefined)) return null;
@@ -245,11 +246,11 @@ export async function moveUserCaps(engine: BrainEngine, config: GBrainConfig, on
   let kept: SpendLimit[];
   let installed = usesExample();
   try {
-    if (!installed && existsSync(exampleProgramPath()) && readFileSync(exampleProgramPath(), 'utf8') !== program as unknown as string) {
+    if (!installed && existsSync(exampleProgramPath()) && readFileSync(exampleProgramPath(), 'utf8') !== EXAMPLE_PROGRAM) {
       finish();
       return `You set spending limits in GBrain: ${list}. ${later} They weren't copied to a program of your own, because ${exampleProgramPath()} exists and isn't GBrain's example; GBrain didn't run or change it. If it is your spending program, put the amounts into it and run: ${setIt} ${UNCOPIED}${rest ? ` ${rest}` : ''}`;
     }
-    if (!existsSync(exampleProgramPath())) writeFile(exampleProgramPath(), program as unknown as string);
+    if (!existsSync(exampleProgramPath())) writeFile(exampleProgramPath(), EXAMPLE_PROGRAM);
     kept = addLimits(limits);
     if (!installed) {
       await (await import('./hook.ts')).testSpendHook(argv);

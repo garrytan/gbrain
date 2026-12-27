@@ -1816,7 +1816,7 @@ async function embedSubBatch(
       const returned = embeddings.find(e => Array.isArray(e) && e.length !== expectedDims)?.length;
       return returned === undefined ? undefined : embeddingDimMismatchError(modelId, returned, expectedDims, `gbrain migrate --embedding-model ${getEmbeddingModel()} --embedding-dimensions ${returned}`, { provider: recipe.id, baseUrl: gw().config?.base_urls?.[recipe.id], defaultBaseUrl: recipe.base_url_default });
     };
-    const call = { operation: 'gateway.embed', kind: 'embedding' as const, model: servedModel, maxInputTokens: ceiling, maxOutputTokens: 0, estimatedInputTokens: estimate };
+    const call = { operation: 'gateway.embed', kind: 'embedding' as const, model: servedModel, maxInputTokens: ceiling, maxOutputTokens: 0, estimatedInputTokens: estimate, ...(opts?.inputType === 'query' ? { forSearch: true } : {}) };
     const callTransport = () => invokeAI(call, () => askWidthFirst(gw().widthChecks, `${servedModel}:${expectedDims}`, opts?.inputType, opts?.abortSignal, () => (sent = true, _embedTransport({
       model: preflightRetries(model, call),
       values: texts,

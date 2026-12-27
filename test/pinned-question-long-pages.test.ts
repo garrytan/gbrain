@@ -137,6 +137,18 @@ for (const backend of testBackends()) {
       expect(digest[0]).not.toContain('printed twice');
     }, 60_000);
 
+    test('an answer in the opening is read although every line of a long log shares more words with the question', async () => {
+      const visits = (n: number) => `HQ in Bergen since March 2026, with 40 people and a small shop on the harbour.\n\n## Log\n\n${Array.from({ length: n }, (_, i) => `- Visit ${i + 1}: a call with Umbra example about photos.`).join('\n')}`;
+      const pattern = /HQ in (\w+)/g;
+      const q = await pinned(visits(8), pattern);
+      const bergen = { freshness: 'fresh', answer: ['Umbra example HQ in Bergen.'] };
+      expect(await q.status()).toEqual(bergen);
+      for (const n of [20, 45]) {
+        await q.edit(visits(n));
+        expect(await q.refresh(true)).toEqual(bergen);
+      }
+    }, 60_000);
+
     test('a page within the limit is given whole and in order', async () => {
       const q = await pinned('Umbra example is based in Turin.\n\nIt sells lamps.\n\nThe canteen opens at noon.');
       const items = q.prompts[0]!.split('\n').filter(l => /^E\d+: \[page/.test(l)).map(l => l.slice(l.indexOf(']') + 2));
