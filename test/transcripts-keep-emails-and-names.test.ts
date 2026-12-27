@@ -16,6 +16,8 @@ import { operationsByName } from '../src/core/operations.ts';
 import { DEFAULT_PRIVATE_PATTERNS, loadPatterns } from '../src/core/skillpack/harvest-lint.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
+import { redactSession } from '../src/core/transcripts/render.ts';
+import { keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { conversation, openTranscriptEngine, staticReader, type Turn } from './helpers/transcript-archive.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -223,6 +225,56 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     expect(text).not.toContain('hunter2lettuce78');
     expect(count(text, 'when she asks')).toBe(1);
   }, 120_000);
+
+  test('a long message keeps its hidden password where addresses stand side by side, and stands once', async () => {
+    const long = `hunter2lettuce79\n${Array.from({ length: 900 }, (_, i) => `Line ${i} of the long message about the garden plan.`).join('\n')}\nSend it to alice@acme-example.test. bob@widget-co.example can help, or carol@acme-example.test or dan@acme-example.test.`;
+    const turns: Turn[] = [['user', at(0), 'Here is the staging password:'], ['user', at(1), long], ['assistant', at(2), 'Noted.']];
+    masked();
+    await ingest(turns);
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+    unmasked();
+    await ingest(turns.slice(1));
+    const rows = await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE source_id = 'default' AND deleted_at IS NULL");
+    const text = rows.map(row => row.compiled_truth).join('\n');
+    expect(text).not.toContain('hunter2lettuce79');
+    expect(count(text, 'Line 450 of')).toBe(1);
+    expect(text).toContain('Send it to alice@acme-example.test. bob@widget-co.example can help, or carol@acme-example.test or dan@acme-example.test.');
+  }, 180_000);
+
+  test('a login named in one message is hidden where another repeats it', async () => {
+    await ingest([['user', at(0), 'The password for staging is hunter2lettuce80@tulip.example'], ['assistant', at(1), 'I will use hunter2lettuce80@tulip.example and tell alice@acme-example.test.'], ['user', at(2), 'Thanks.']]);
+    expect(await says('default', ['and tell alice@acme-example.test.'])).not.toContain('hunter2lettuce80');
+  }, 120_000);
+
+  for (const speaker of [undefined, 'dan@acme-example.test']) test(`a note under a message with ${speaker ? 'an address as its speaker' : 'an address in it'} stays when an earlier version saved the day`, async () => {
+    const day = (mode: 'run' | 'backfill', now: string, turns: Turn[]) => {
+      const chat = conversation('codex', 'thread-noted', turns);
+      return local(() => runTranscriptArchive(engine, {
+        mode, now: new Date(`${now}T20:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }), ...(mode === 'backfill' ? { from: '2026-12-08', to: '2026-12-08' } : {}),
+        readers: [staticReader('codex', [{ ...chat, session: { ...chat.session, messages: chat.session.messages.map(m => (speaker && m.role === 'user' ? { ...m, speaker } : m)) } }])],
+      }));
+    };
+    const turn: Turn = ['user', at(0), speaker ? 'Please check the release notes.' : 'Please ping alice@acme-example.test about the release.'];
+    masked();
+    await day('run', '2026-12-08', [turn]);
+    await annotate('conversations');
+    // Earlier versions kept no record of what the import itself had written.
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~own.%'");
+    unmasked();
+    await day('backfill', '2026-12-20', [turn, ['assistant', at(1), 'Done.']]);
+    const text = await says('conversations', [NOTE, turn[2], 'Done.', ...(speaker ? [`**${speaker}** (`] : [])]);
+    expect([count(text, NOTE), count(text, turn[2])]).toEqual([1, 1]);
+  }, 120_000);
+
+  test('a speaker who is gone from the chat is not given the address of another one', async () => {
+    const said = (rows: Array<[speaker: string, text: string]>) => ({ meta: { sessionId: 'thread-two', startedAt: at(0), raw: { timestamp_source: 'session' } } as never, messages: rows.map(([speaker, text]) => ({ role: 'user' as const, speaker, timestamp: '', text })) });
+    const turns = [{ label: '<REDACTED user-pattern>', timestamp: at(0), text: 'Yes, that works.' }, { label: '<REDACTED user-pattern>', timestamp: at(0), text: 'See the plan at alice@acme-example.test today.' }];
+    const chat = said([['bob@widget-co.example', 'Something else first.'], ['eve@widget-co.example', 'Yes, that works.'], ['bob@widget-co.example', 'And something after it.']]);
+    const kept = keepSavedTurns({ turns } as never, chat, redactSession(chat, { patterns: [] }), session => redactSession(session, { patterns: [] }));
+    const eve = (kept?.redacted.session.messages ?? []).filter(m => m.speaker?.startsWith('eve@'));
+    expect(eve).toHaveLength(1);
+    expect((kept?.redacted.session.messages ?? []).filter(m => m.text === 'Yes, that works.')).toHaveLength(2);
+  });
 
   test('a speaker shown by an address gets it back, and has every message once', async () => {
     const chat = conversation('codex', 'thread-speaker', TURNS);

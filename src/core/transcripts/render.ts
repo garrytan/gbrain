@@ -52,7 +52,7 @@ import { join } from 'node:path';
 import { DEFAULT_BYTES_WARN } from '../content-sanity.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, trailingDanglingLabel, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import type { DanglingForm } from '../secret-scan-labeled.ts';
-import { hideLoginAddresses } from '../address-logins.ts';
+import { hideLoginAddresses, sureLogins } from '../address-logins.ts';
 import { loadUserPatterns } from '../skillpack/harvest-lint.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { ensureWellFormed } from '../text-safe.ts';
@@ -247,13 +247,13 @@ export function redactSession(
     const spans: RedactedSpan[] = [];
     let out = applyRedaction(p, spans);
     into?.push(spans);
-    const mark = () => {
-      redactionCount++;
-      return '<REDACTED:user-pattern>';
-    };
     for (const { regex } of patterns) out = out.replace(regex, mark);
-    // The same mark as before addresses stayed readable, so a page saved then is still the same page.
-    return hideLoginAddresses(out, mark);
+    return out;
+  };
+  // The same mark as before addresses stayed readable, so a page saved then is still the same page.
+  const mark = () => {
+    redactionCount++;
+    return '<REDACTED:user-pattern>';
   };
 
   // Phase 1: plan every field.
@@ -310,6 +310,16 @@ export function redactSession(
     for (const e of rawEntries) raw[e.key] = e.plan ? apply(e.plan) : e.scalar;
     meta.raw = raw;
   }
+  // A login that looks like an email address, also where another field says it again.
+  const rawTexts = Object.values(meta.raw ?? {}).filter(value => typeof value === 'string');
+  const logins = sureLogins([...messages.flatMap(m => [m.text, m.speaker ?? '']), meta.title ?? '', ...rawTexts]);
+  const hide = (text: string) => hideLoginAddresses(text, mark, logins);
+  for (const m of messages) {
+    m.text = hide(m.text);
+    if (m.speaker) m.speaker = hide(m.speaker);
+  }
+  if (titlePlan) meta.title = hide(meta.title!);
+  if (meta.raw) for (const [key, value] of Object.entries(meta.raw)) if (typeof value === 'string') meta.raw[key] = hide(value);
 
   return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, ...(echoValues.size ? { echoValues } : {}) };
 }

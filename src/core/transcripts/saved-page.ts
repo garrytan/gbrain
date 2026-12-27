@@ -143,7 +143,6 @@ export const shownBefore = (text: string) => maskedBefore(text).map(piece => pie
 /** A speaker's label as a page of then shows it: `speakerLabel` takes the colon out of the mark. */
 export const LABEL_MARK = USER_MARK.replace(':', ' ');
 export const labelBefore = (label: string) => maskedBefore(label).map(piece => (piece.was ? LABEL_MARK : piece.text)).join('');
-export const wasMasked = (text: string) => maskedBefore(text).every(piece => piece.was || !piece.text);
 
 /** Where a turn stands; a message without a time of its own can stand anywhere. */
 const place = (turn: SavedTurn) => `${turn.label}\u0000${turn.timestamp}`;

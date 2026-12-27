@@ -12846,57 +12846,123 @@ var init_content_sanity = __esm(() => {
 });
 
 // src/core/address-logins.ts
-function isLogin(text, start, end) {
-  const local = text.slice(start, text.indexOf("@", start));
+function gluedToAddress(run) {
+  let at = 0;
+  while (at < run.length) {
+    const next = GLUE_RES.map((re) => {
+      re.lastIndex = at;
+      return re.exec(run)?.[0].length ?? 0;
+    }).find((length) => length > 0);
+    if (!next)
+      return false;
+    at += next;
+  }
+  return true;
+}
+function isGluedLogin(before, local, after) {
   if (/%[0-9a-f]{2}/i.test(local))
     return true;
-  const before = text.slice(Math.max(0, start - BEFORE_CHARS), start);
-  const after = text.slice(end, end + 128);
-  if (PASSWORD_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after))
-    return true;
-  if (/\S[ \t]{1,4}-$/.test(before) && local.startsWith("p"))
-    return true;
   let run = /\S*$/.exec(before)[0].replaceAll("\\/", "/");
-  const quote = [...run.matchAll(OPENING_QUOTE_RE)].pop();
-  if (quote)
-    run = run.slice(quote.index + quote[0].length);
   if (!run)
     return false;
+  if (/[:/]/.test(run) && (/^:\d{2,5}(?!\d)/.test(after) || OPTION_RE.test(before.slice(0, before.length - run.length))))
+    return true;
   const scheme = run.lastIndexOf("://");
   if (scheme >= 0) {
     const rest = run.slice(scheme + 3);
     const authority = rest.split(/[/?#]/, 1)[0];
-    if (authority !== rest) {
+    const ended = ENDED_LINK_RE.exec(rest);
+    if (ended)
+      run = rest.slice(ended[0].length);
+    else if (authority === rest)
+      return !(rest === "" && (/^(?:git|hg)$/.test(local) || /mailto$/i.test(run.slice(0, scheme))));
+    else {
       if (authority && !WHOLE_HOST_RE.test(authority))
         return true;
-    } else if (!ENDED_LINK_RE.test(rest)) {
-      return !(rest === "" && (/^(?:git|hg)$/.test(local) || /mailto$/i.test(run.slice(0, scheme))));
+      const path = rest.slice(authority.length);
+      const quote = /\\?["'`<>|]/.exec(path);
+      run = quote ? path.slice(quote.index) : path.replace(/^.*[/?&#=]/, "");
     }
-    run = rest;
   }
-  if (/^:\d{2,5}(?!\d)/.test(after) && /[:/]/.test(run))
-    return true;
-  const part = run.split(BETWEEN_RE).pop();
-  const colon = part.lastIndexOf(":");
-  if (colon >= 0)
-    return !(ADDRESS_LABEL_RE.test(part.slice(0, colon + 1)) || /[^\x00-\x7f]$/.test(part.slice(0, colon)));
-  return scheme < 0 && /^[^/@]+\/[^/@]*$/.test(part);
+  const folder = /^["'`(<[]{0,3}(?:~|\.{1,2}|[A-Za-z]:)?[\\/](?!\/)(?:[^\s:@/\\]{1,128}[\\/])*(?:[^\s:@/\\]{1,64}-)?$/.test(run);
+  return !folder && !gluedToAddress(run);
+}
+function isSaidPassword(place, before, start, end) {
+  const after = place.line.slice(end, end + AFTER_CHARS);
+  if (NAMED_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after))
+    return 2;
+  if (OPTION_RE.test(before) || WEAK_BEFORE_RE.test(before) || PAIR_BEFORE_RE.test(before))
+    return 1;
+  const column = place.column(place.line.slice(0, start));
+  if (PASSWORD_WORD_RE.test(column) || WEAK_WORD_RE.test(column))
+    return 1;
+  const said = PASSWORD_WORD_RE.test(before) || /^[\s"'`*_(<>\\[-]*$/.test(before) && (PASSWORD_WORD_RE.test(place.above) || WEAK_WORD_RE.test(place.above));
+  return said && (NEW_VALUE_RE.test(before) || !FOR_ADDRESS_RE.test(before)) ? 1 : 0;
 }
 function loginAddresses(text) {
   if (!text.includes("@"))
     return [];
-  return [...text.matchAll(ADDRESS_RE)].map((hit) => ({ start: hit.index, end: hit.index + hit[0].length })).filter(({ start, end }) => isLogin(text, start, end));
+  const out = [];
+  let [from, above, head] = [0, "", ""];
+  for (const line of text.split(`
+`)) {
+    const shown = line.trim();
+    if (!shown)
+      head = "";
+    else
+      head ||= line;
+    const top = head;
+    const column = (before) => {
+      const sign = before.length < 8 * BEFORE_CHARS && [..."|\t;,"].find((s) => top !== line && top.includes(s) && before.includes(s));
+      return sign ? top.split(sign, 64)[before.split(sign, 64).length - 1] ?? "" : "";
+    };
+    if (line.includes("@"))
+      for (const hit of line.matchAll(ADDRESS_RE)) {
+        const [start, end] = [hit.index, hit.index + hit[0].length];
+        const local = hit[0].slice(0, hit[0].indexOf("@"));
+        const escape = line[start - 1] === "\\" ? /^u[0-9a-f]{4}/i.exec(local)?.[0].length ?? 0 : 0;
+        const before = unescaped(line.slice(Math.max(0, start - BEFORE_CHARS), start + escape));
+        const glued = isGluedLogin(before, local.slice(escape), line.slice(end, end + 8));
+        const said = glued ? 2 : isSaidPassword({ line, above, column }, before, start, end);
+        if (said)
+          out.push({ start: from + start, end: from + end, sure: said === 2 });
+      }
+    if (shown && !/^[|:\s-]+$|^```/.test(shown))
+      above = shown.length <= 40 || /[:=：]["'`*_]{0,3}$/.test(shown) ? shown.slice(-BEFORE_CHARS) : "";
+    from += line.length + 1;
+  }
+  return out;
 }
-var ADDRESS_RE, BEFORE_CHARS = 512, PASSWORD_WORD = "(?:pass(?:word|wd|code|phrase|wort)|pwd|kennwort|wachtwoord|contrase(?:ñ|n)a|mot de passe|senha|parola|has(?:ł|l)o|пароль|密码|密碼|パスワード|비밀번호)", SHORT_PASSWORD_WORD = "(?<![a-z])(?:pass|pw|pin)", GAP = "[\\s\"'`*_~(<\\[]{0,8}", PASSWORD_BEFORE_RE, PASSWORD_AFTER_RE, ADDRESS_LABEL_RE, DOTTED_HOST = "[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,8}", WHOLE_HOST_RE, ENDED_LINK_RE, OPENING_QUOTE_RE, BETWEEN_RE;
+var ADDRESS_RE, BEFORE_CHARS, AFTER_CHARS, PASSWORD_WORD = "(?:pass(?:word|wd|code|phrase|wort)|pwd|kennwort|wachtwoord|contrase(?:ñ|n)a|mot de passe|senha|parola|has(?:ł|l)o|пароль|密码|密碼|口令|パスワード|비밀번호)", PASSWORD_WORD_RE, WEAK_WORD = "(?:(?<![a-z])(?:pass|pw|pin|sshpass|creds?|credentials?|secret|token|(?:api|access|secret|private|license|encryption)[ _-]?key|identified)|(?<=[a-z])(?-i:Pass|Pw|Pin|Secret|Token|Key))(?![a-z])", WEAK_WORD_RE, NAMED_BEFORE_RE, WEAK_BEFORE_RE, PAIR_BEFORE_RE, PASSWORD_AFTER_RE, OPTION_RE, FOR_ADDRESS_RE, NEW_VALUE_RE, DOTTED_HOST = "[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,8}(?::\\d{2,5})?", WHOLE_HOST_RE, ENDED_LINK_RE, GLUE_RES, unescaped = (text) => text.replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
 var init_address_logins = __esm(() => {
   ADDRESS_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
-  PASSWORD_BEFORE_RE = new RegExp(`(?:${PASSWORD_WORD}(?:${GAP}(?:[:=：]|[-=]>|→|-|–|—|is|was|ist|war|es|est|é|jest|是)${GAP}|["'\`*_]{0,4}[ \\t]{1,4}["'\`*_(]{0,4})` + `|${SHORT_PASSWORD_WORD}${GAP}(?:[:=：]|[-=]>|→|\\s-|–|—|\\s(?:is|was|ist))${GAP}` + `|(?:set|change|changed|reset|update|updated|make|made)\\s[^\\n@]{0,40}${PASSWORD_WORD}\\sto${GAP}` + `|identified\\s{1,4}(?:with\\s{1,4}\\S{1,40}\\s{1,4})?by${GAP}|\\S[ \\t]{1,4}-p[ \\t]{0,4}["'\`]?)$`, "i");
-  PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{1,4}(?:is|was|ist|es|est)\\s(?:[a-z]{1,12}\\s){0,3}${PASSWORD_WORD}(?![a-z])`, "i");
-  ADDRESS_LABEL_RE = /(?:^|[^A-Za-z0-9-])(?:e-?mails?|mailto|from|to|cc|bcc|reply-to|uid|serviceAccount|google)[*_]{0,2}:$/i;
+  [BEFORE_CHARS, AFTER_CHARS] = [512, 128];
+  PASSWORD_WORD_RE = new RegExp(PASSWORD_WORD, "i");
+  WEAK_WORD_RE = new RegExp(WEAK_WORD, "i");
+  NAMED_BEFORE_RE = new RegExp(`(?:${PASSWORD_WORD}|${WEAK_WORD})(?:\\s(?:for|of|with)\\s[^\\n]{1,60}?)?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|(?:is|was|are|ist)(?:\\snow)?\\s)[\\s"'\`*_(<\\\\]{0,12}$`, "i");
+  WEAK_BEFORE_RE = new RegExp(`${WEAK_WORD}(?:\\s(?:for|of|with)\\s[^\\n]{1,60}?)?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|-|–|—|by|(?:is|was|are|ist)(?:\\snow)?)?[\\s"'\`*_(<\\\\]{0,12}$`, "i");
+  PAIR_BEFORE_RE = /(?<![a-z])(?:log[ -]?in|creds?|credentials?)(?![a-z])[^\n]{1,80}?\s?[/|]\s?["'`*_]{0,4}$/i;
+  PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{0,4}(?:[(<←=-]{1,2}\\s{0,4}|(?:is|was|ist|es|est|as|als)\\s(?:[a-z]{1,12}\\s){0,3})(?:${PASSWORD_WORD}|(?:pw|pin)(?![a-z]))`, "i");
+  OPTION_RE = /\S[ \t]{1,4}-(?:[A-Za-z][ \t]{1,4}["'`]?)?$/;
+  FOR_ADDRESS_RE = new RegExp("(?<![\\p{L}\\p{N}])(?:(?:for|für|pour|para|via|cc|contact|ask|e-?mail(?:ed|ing|s)?(?: address)?(?:\\s(?:is|was))?|mail|mailto|account|user(?:[ _-]?(?:name|id))?|login|log ?in (?:as|with)|sign ?in (?:as|with)|from:|to:)" + "|(?:sen[dt]|sends|sending|(?:e-?)?mailed|forward(?:ed)?|writes?|wrote|goes|went|delivered|invited?|belongs|assigned|granted)\\s(?:[^\\s@]{1,30}\\s){0,5}to)[\"'`*_\\\\]{0,4}\\s{0,4}[:=：]?[\\s\"'`*_(<\\[\\\\]{0,8}$", "iu");
+  NEW_VALUE_RE = /(?<![a-z])(?:chang\w*|set|updat\w*|switch\w*|rotat\w*|turn\w*)\s(?:[^\s@]{1,30}\s){0,8}to[\s"'`*_(<]{0,8}$/i;
   WHOLE_HOST_RE = new RegExp(`^${DOTTED_HOST}$`);
-  ENDED_LINK_RE = new RegExp(`^${DOTTED_HOST}["'\`]?[,;|)\\]>}]`);
-  OPENING_QUOTE_RE = /(?:^|[\s:=,;([{<>\\|])["'`]/g;
-  BETWEEN_RE = /[,;|()<>[\]{}*\\]/;
+  ENDED_LINK_RE = new RegExp(`^${DOTTED_HOST}(?=\\\\?["'\`]|[,;|)\\]>}])`);
+  GLUE_RES = [
+    /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24}(?![\w:/@-])/y,
+    /(?:e-?mails?|e-?mail[_ -]?address|mailto|from|to|cc|bcc|reply-to|uid|serviceAccount|google|acct|contact)(?:[*_]{1,2})?:/iy,
+    /[\p{L}\p{N}]{0,12}(?:邮箱|邮件|信箱|郵箱|郵件|メール|アドレス|이메일|메일|почта):/uy,
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]{1,512}(?!:)/uy,
+    /\\?["'`][^"'`:/@\\]{0,64}\\?["'`]:/y,
+    /[\w.-]{1,64}=(?!(?!mailto)[\w-]{1,30}:)/iy,
+    /[\w-]{1,64}:(?=\\$)/y,
+    /<\/?[a-z][a-z0-9]{0,10}\/?>/iy,
+    /&[a-z]{2,6};/iy,
+    /[\dTZ:.+-]{4,40}(?=[,;|"'\\])/y,
+    /[\p{L}\p{N}_.$#%+-]{1,64}(?=[<>(){}[\]"'`*,;|~!?&\\]|[^\x00-\x7f\p{L}\p{N}])/uy,
+    /[<>(){}[\]"'`*_~|,;.!?&#+=\\-]|[^\x00-\x7f\p{L}\p{N}]/uy,
+    /@$/y
+  ];
 });
 
 // src/core/skillpack/harvest-lint.ts
@@ -14114,22 +14180,22 @@ ${payloadText(payload)}`.matchAll(re))
     return this.marked && turn.role === "assistant" ? withholdReply(turn) : turn;
   }
 }
-var LIBRARY_REPLY_WITHHELD = "[reply omitted: it followed text from a connected reference library]", withheld, withheldText = (turn) => withheld?.get(turn) ?? [], LIBRARY_SERVING_TOOL_RE, LIBRARY_LIST_TOOL_RE, SHELL_TOOL_RE, GAP2, WORD, DASH, gbrainCommand = (verbs) => new RegExp(String.raw`(?:^|[^\w.-])${BINARY_NAME}\\?["']?(?:${GAP2}(?=${DASH})${WORD}(?:${GAP2}(?!${DASH})${WORD})?){0,16}?${GAP2}\\?["']?(?:${verbs})(?=$|[\s"';|&)\\])`), LIBRARY_COMMAND_RE, LIBRARY_SEARCH_RE, LIBRARY_CITE_RE, FILTERED_RE, STDERR_REDIRECT_RE, LIBRARY_EXCERPT_RE, QUESTION_RE, HARNESS_LINE_RE, NOT_FOUND_RE, FILE_TOOL_RE, CALL_TYPE_RE, RESULT_TYPE_RE, SPILLED_OUTPUT_RE, RUNNING_HANDLE_RES, HANDLE_KEY_RE, FILE_PATH_RE, MAX_DEPTH = 6, isRec = (v) => typeof v === "object" && v !== null && !Array.isArray(v), str2 = (v) => typeof v === "string" && v ? v : null;
+var LIBRARY_REPLY_WITHHELD = "[reply omitted: it followed text from a connected reference library]", withheld, withheldText = (turn) => withheld?.get(turn) ?? [], LIBRARY_SERVING_TOOL_RE, LIBRARY_LIST_TOOL_RE, SHELL_TOOL_RE, GAP, WORD, DASH, gbrainCommand = (verbs) => new RegExp(String.raw`(?:^|[^\w.-])${BINARY_NAME}\\?["']?(?:${GAP}(?=${DASH})${WORD}(?:${GAP}(?!${DASH})${WORD})?){0,16}?${GAP}\\?["']?(?:${verbs})(?=$|[\s"';|&)\\])`), LIBRARY_COMMAND_RE, LIBRARY_SEARCH_RE, LIBRARY_CITE_RE, FILTERED_RE, STDERR_REDIRECT_RE, LIBRARY_EXCERPT_RE, QUESTION_RE, HARNESS_LINE_RE, NOT_FOUND_RE, FILE_TOOL_RE, CALL_TYPE_RE, RESULT_TYPE_RE, SPILLED_OUTPUT_RE, RUNNING_HANDLE_RES, HANDLE_KEY_RE, FILE_PATH_RE, MAX_DEPTH = 6, isRec = (v) => typeof v === "object" && v !== null && !Array.isArray(v), str2 = (v) => typeof v === "string" && v ? v : null;
 var init_session_mark = __esm(() => {
   init_envelope_markers();
   LIBRARY_SERVING_TOOL_RE = /(?:^|[_.:/-])(?:query|search|recall|library_cite)$/;
   LIBRARY_LIST_TOOL_RE = /(?:^|[_.:/-])library_list$/;
   SHELL_TOOL_RE = /^(?:bash|shell|exec|exec_command|local_shell|run_shell_command|run_terminal_cmd|terminal|execute)$/i;
-  GAP2 = String.raw`(?:[ \t]|\\\r?\n)+`;
+  GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
   WORD = String.raw`(?:\\?"[^"]*"|\\?'[^']*'|\\(?!["'])[^\r\n]|[^\s;|&"'\\])+`;
   DASH = String.raw`\\?["']?-`;
   LIBRARY_COMMAND_RE = gbrainCommand("query|search|recall|ask|library|call|tools");
   LIBRARY_SEARCH_RE = gbrainCommand("query|search|recall|ask|call");
-  LIBRARY_CITE_RE = new RegExp(`${gbrainCommand("library").source}${GAP2}cite(?=$|[\\s"';|&)\\\\])|${gbrainCommand("call|tools").source}${GAP2}\\\\?["']?library_cite\\b`);
+  LIBRARY_CITE_RE = new RegExp(`${gbrainCommand("library").source}${GAP}cite(?=$|[\\s"';|&)\\\\])|${gbrainCommand("call|tools").source}${GAP}\\\\?["']?library_cite\\b`);
   FILTERED_RE = /[|>`]|\$\(/;
   STDERR_REDIRECT_RE = /2>(?:&1|\s*\S+)/g;
   LIBRARY_EXCERPT_RE = /\blibrary_evidence\b|\blibrary\s+cite\b|\blibrary_cite\b/;
-  QUESTION_RE = new RegExp(String.raw`${LIBRARY_SEARCH_RE.source}(?:${GAP2}(?:\\?"[^"]*"|\\?'[^']*'|[^\s|;&>"'()$\\` + "`" + String.raw`]+))*`, "g");
+  QUESTION_RE = new RegExp(String.raw`${LIBRARY_SEARCH_RE.source}(?:${GAP}(?:\\?"[^"]*"|\\?'[^']*'|[^\s|;&>"'()$\\` + "`" + String.raw`]+))*`, "g");
   HARNESS_LINE_RE = /^(?:Exit code|Wall time|Process exited|Chunk ID|Original token count|Total output lines|Output)\b.*$|^\(.*\bno output\b.*\)$/gim;
   NOT_FOUND_RE = /\b(?:library_not_found|library_citation_not_found)\b|No authorized reference library citation matched|^Library "[^"\n]*" is not (?:attached|found)/m;
   FILE_TOOL_RE = /^(?:read_file|write_file|edit_file|search_files|list_files|patch)$/i;
@@ -24112,7 +24178,7 @@ function scanSensitive(text, config) {
   }
   return out;
 }
-var SensitivityScanConfigError, PATH_SHAPE_RES, LOGIN_WORD, LOGIN_WORD_RE, SAID_PASSWORD_RE;
+var SensitivityScanConfigError, PATH_SHAPE_RES, LOGIN_WORD, LOGIN_WORD_RE, PASSWORD_LINE_RE;
 var init_sensitivity_scan = __esm(() => {
   init_eval_capture_scrub();
   init_secret_scan();
@@ -24132,7 +24198,7 @@ var init_sensitivity_scan = __esm(() => {
   ];
   LOGIN_WORD = `(?:${PASSWORD_WORD}|(?<![a-z])(?:pass|pw|sshpass|log[ -]?in|creds?|credentials?|secret|token|api[ _-]?key)(?![a-z]))`;
   LOGIN_WORD_RE = new RegExp(LOGIN_WORD, "i");
-  SAID_PASSWORD_RE = new RegExp(`(?:(?:with|and|mit|und|con|avec|et|/|,)\\s{1,4}(?:the\\s|a\\s)?${PASSWORD_WORD}\\s{1,4}|(?:${PASSWORD_WORD}|(?<![a-z])(?:pass|pw)(?![a-z]))["'\`*_]{0,4}(?:\\s(?:for|of|für|pour|de)\\s\\S{3,128}?)?\\s{0,4}(?:[:=：]|-|–|—|\\s(?:is|was|ist|es|est))["'\`*_(\\s]{0,8})([^\\s"'\`]{3,128})` + `|([^\\s"'\`]{3,128})["'\`*_)]{0,4}\\s(?:is|was|ist)\\s(?:[a-z]{1,12}\\s){0,3}${PASSWORD_WORD}(?![a-z])(?!\\s(?:manager|policy))`, "gi");
+  PASSWORD_LINE_RE = new RegExp(`(?<!1)${PASSWORD_WORD}(?!\\s(?:resets|manager|policy|policies)(?![a-z]))|(?<![a-z])(?:pass|pw)["'\`*_]{0,4}\\s{0,4}[:=：]`, "i");
 });
 
 // src/core/core-memory.ts
@@ -29112,7 +29178,7 @@ function excerptPassages(messages, slug) {
     if (!hasLibraryQuoteFence(textOf(m)))
       continue;
     for (const s of strings2(m)) {
-      for (const text of [s, unescaped(s)]) {
+      for (const text of [s, unescaped2(s)]) {
         for (const [, , body] of text.matchAll(quote)) {
           const words = wordsOf(body);
           for (let i = 0;i + COPIED_WORDS <= words.length; i++)
@@ -29123,13 +29189,13 @@ function excerptPassages(messages, slug) {
   }
   return passages;
 }
-var unescaped = (s) => s.replace(/\\(["\\/nrt])/g, (_, c) => ({ n: `
+var unescaped2 = (s) => s.replace(/\\(["\\/nrt])/g, (_, c) => ({ n: `
 `, r: "\r", t: "\t" })[c] ?? c);
 function repeatsPassage(v, passages) {
   if (passages.size === 0)
     return false;
   return strings2(v).some((s) => {
-    const words = wordsOf(unescaped(s));
+    const words = wordsOf(unescaped2(s));
     return words.some((_, i) => passages.has(words.slice(i, i + COPIED_WORDS).join(" ")));
   });
 }

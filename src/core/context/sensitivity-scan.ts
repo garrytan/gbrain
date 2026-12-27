@@ -279,23 +279,21 @@ export function scanSensitive(
 const LOGIN_WORD = `(?:${PASSWORD_WORD}|(?<![a-z])(?:pass|pw|sshpass|log[ -]?in|creds?|credentials?|secret|token|api[ _-]?key)(?![a-z]))`;
 // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compile-time literal; bounded quantifiers
 const LOGIN_WORD_RE = new RegExp(LOGIN_WORD, 'i');
-/** A password of plain letters: only where the sentence says that it is one. */
+/** A line about a password; not the program that keeps them, or work on them. */
 // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compile-time literal; bounded quantifiers
-const SAID_PASSWORD_RE = new RegExp(
-  `(?:(?:with|and|mit|und|con|avec|et|/|,)\\s{1,4}(?:the\\s|a\\s)?${PASSWORD_WORD}\\s{1,4}|(?:${PASSWORD_WORD}|(?<![a-z])(?:pass|pw)(?![a-z]))["'\`*_]{0,4}(?:\\s(?:for|of|für|pour|de)\\s\\S{3,128}?)?\\s{0,4}(?:[:=：]|-|–|—|\\s(?:is|was|ist|es|est))["'\`*_(\\s]{0,8})([^\\s"'\`]{3,128})`
-  + `|([^\\s"'\`]{3,128})["'\`*_)]{0,4}\\s(?:is|was|ist)\\s(?:[a-z]{1,12}\\s){0,3}${PASSWORD_WORD}(?![a-z])(?!\\s(?:manager|policy))`, 'gi');
+const PASSWORD_LINE_RE = new RegExp(`(?<!1)${PASSWORD_WORD}(?!\\s(?:resets|manager|policy|policies)(?![a-z]))|(?<![a-z])(?:pass|pw)["'\`*_]{0,4}\\s{0,4}[:=：]`, 'i');
 /** `pin 4711`. */
 const PIN_RE = /(?<![a-z])(?:pin|passcode)["'`*_]{0,4}\s{0,4}(?:[:=：-]|is|was)?\s{0,4}(\d{4,12})(?!\d)/gi;
 /** A date, quarter, version, number with a unit or issue reference; a page's name; the password manager. */
 const NOT_TYPED_RE = /^(?:q[1-4][-/']?\d{2,4}|\d{2,4}[-/]?q[1-4]|v?\d[\d.,:/-]*|\d+[a-z]{1,4}|\d+(?:st|nd|rd|th)-.*|\d{4}-\d{2}-\d{2}t.*|1password.*|[a-z0-9-]+(?:\/[a-z0-9-]+)+|\S+\.[a-z]{2,4})$/i;
-const REFERENCE_RE = /^(?:[A-Z]{1,8}-?\d{1,6}|[@#+].*)$/;
+const REFERENCE_RE = /^(?:[A-Z]{1,8}-\d{1,6}|[A-Z]{1,3}\d{1,6}|[A-Z]{1,8}\d{1,3}|[@#+].*)$/;
 const bare = (word: string) => word.replace(/^["'`(*_[]+|["'`)*_\].,;:?]+$/g, '');
-const looksTyped = (value: string) => value.length >= 6 && /[a-z]/i.test(value) && /[\d!$^*~]/.test(value) && !value.includes('@')
+const looksTyped = (value: string) => value.length >= 6 && /[a-z]/i.test(value) && /[\d!$^*~]|[a-z]#[a-z]/i.test(value) && !value.includes('@')
   && !NOT_TYPED_RE.test(value) && !REFERENCE_RE.test(value) && labeledValueIsCredential(value, 'pair');
 
 /**
  * A password on an entry that has an email address, for compiled context. The address alone used to keep such a page out
- * of the file; it is ordinary content now, a password typed beside it is not. An entry without an address is read as
+ * of the file; it is ordinary content now, a password typed beside it, or a line that talks about one, is not. An entry without an address is read as
  * before, and a page left out for nothing is named with its fingerprint like every other one.
  */
 export function scanLogins(text: string, config: SensitivityScanConfig): SensitivityFinding[] {
@@ -304,13 +302,10 @@ export function scanLogins(text: string, config: SensitivityScanConfig): Sensiti
   const out: SensitivityFinding[] = scanText(text, { allowlist: config.allowlist, ...TRANSCRIPT_LANE_SCAN_OPTS })
     .map(f => ({ family: `secret:${f.pattern}`, fingerprint: f.fingerprint }));
   const found = (value: string) => pushUnlessAllowed(out, 'secret:labeled_credential', value, config.allowlist);
-  for (const [, after, before] of text.matchAll(SAID_PASSWORD_RE)) {
-    const value = bare(after ?? before!);
-    if (value.length >= 4 && !value.includes('@') && !/^1password/i.test(value) && labeledValueIsCredential(value, 'single')) found(value);
-  }
   for (const [, digits] of text.matchAll(PIN_RE)) found(digits!);
   for (const line of text.split('\n')) {
-    if (LOGIN_WORD_RE.test(line)) for (const word of line.split(/\s+/)) if (looksTyped(bare(word))) found(bare(word));
+    if (PASSWORD_LINE_RE.test(line)) found(line.trim());
+    else if (LOGIN_WORD_RE.test(line)) for (const word of line.split(/\s+/)) if (looksTyped(bare(word))) found(bare(word));
   }
   // Right beside the address, whatever stands between them.
   for (const { start, end } of addresses) {
@@ -318,7 +313,7 @@ export function scanLogins(text: string, config: SensitivityScanConfig): Sensiti
     const last = /([^\s"'`|]{4,128})["'`*_)]{0,4}\s{0,4}(?:[/:|,;-]|–|—)?\s{0,4}["'`*_(<[]{0,4}$/.exec(text.slice(Math.max(0, start - 160), start));
     const value = next ? bare(next[2]!) : '';
     // Plain letters count when they are joined to the address (`ADDRESS:WORD`) or are several words in one (`ADDRESS / WORD-WORD`).
-    const joined = next?.[1] === ':' || (/[/:]/.test(next?.[1] ?? '') && /[-_.]/.test(value));
+    const joined = next?.[1] === ':' || (/[/:]/.test(next?.[1] ?? '') && /[-_.]/.test(value)) || /^[a-z]+(?:[-_.][a-z]+){2,}$/.test(value);
     if (value && (looksTyped(value) || (joined && /^[\w.-]{4,}$/.test(value) && !NOT_TYPED_RE.test(value) && labeledValueIsCredential(value, 'single')))) found(value);
     if (last && looksTyped(bare(last[1]!))) found(bare(last[1]!));
   }
