@@ -602,7 +602,6 @@ export async function preparePageAdmission(ctx: OperationContext,
   const screened = input.serverComposed ? { params: input.params, redacted: null } : screenWriteSecrets(ctx, input.operation, input.params);
   input = { ...input, params: screened.params };
   let secretsRedacted = screened.redacted;
-  if (input.operation === 'edit_page') (await import('./page-edit.ts')).parseEditInput(input.params, ctx.remote !== false);
   const unquotePageText = async (slug: string) => {
     const { params, redacted } = await unquotedPageText(ctx, input.operation, sourceId, slug, p, input.serverComposed);
     if (redacted) secretsRedacted = { count: (secretsRedacted?.count ?? 0) + redacted.count, patterns: [...new Set([...secretsRedacted?.patterns ?? [], ...redacted.patterns])].sort() };
@@ -803,13 +802,13 @@ export async function preparePageAdmission(ctx: OperationContext,
     ? suffixedSlugAdmission(ctx, slug, !!snapshot && !snapshot.page.deleted_at, input.operation) : null;
   // #5616: typed edit refusals before admission; publication repeats them on the locked snapshot.
   if (input.operation === 'edit_page') {
-    const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, isUnpinnedSectionAdd, parseEditTarget } = await import('./page-edit.ts');
+    const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, isUnpinnedSectionAdd, parseEditInput } = await import('./page-edit.ts');
     if (!snapshot || snapshot.page.deleted_at) throw new OperationError('page_not_found', `Page not found: ${slug}`, 'edit_page changes an existing page; create it with put_page.');
+    const target = parseEditInput(p, ctx.remote !== false);
     if (isUnpinnedSectionAdd(p)) {
       (await import('./unsourced-put-fork.ts')).assertAddNamesSource(ctx, sourceId, p);
       if (snapshot.revision === REVISION_BACKFILL_PENDING) assertPageRevision(snapshot);
     } else assertEditRevision(snapshot.revision, p.expected_revision);
-    const target = parseEditTarget(p);
     // A segmented page is matched by its preparation, which streams the segments (spec 6.3): never read whole here.
     if (!isSegmentedPage(snapshot.page)) {
       if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within);
