@@ -264,6 +264,9 @@ export function safeFolder(way: string, use: keyof typeof WHERE): string {
 /** Refuses before anything is written when others could read what goes to `path`. */
 export function requireOwnerOnly(path: string, use: keyof typeof WHERE): void {
   const refuse = (reason: string, message: string, next: string = WHERE[use]): never => { throw custodyError('custody_destination_unsafe', `${message} Nothing was written.`, { reason, next, detail: { field: use } }); };
+  const refuseProblem = (problem: Problem): never => refuse('not_owner_only', `Other users could read a file there, whatever its permissions say. ${WHY[problem]}`, problem === 'windows' ? 'Use gbrain custody on Linux or macOS, or inside WSL on the disk of WSL itself. Backups of it can go anywhere.' : undefined);
+  // Windows cannot remove a named probe with unlinkat. We already know the answer.
+  if (process.platform === 'win32') refuseProblem('windows');
   const folder = nearest(dirname(path));
   if (onNetworkDisk(folder)) refuse('network_disk', NETWORK_DISK);
   let fd: number;
@@ -271,7 +274,7 @@ export function requireOwnerOnly(path: string, use: keyof typeof WHERE): void {
   let problem: Problem | null;
   let asks: boolean;
   try { problem = forced ?? problemOf(fd, folder, true); asks = canAsk(fd); } finally { closeSync(fd); }
-  if (problem) refuse('not_owner_only', `Other users could read a file there, whatever its permissions say. ${WHY[problem]}`, problem === 'windows' ? 'Use gbrain custody on Linux or macOS, or inside WSL on the disk of WSL itself. Backups of it can go anywhere.' : undefined);
+  if (problem) refuseProblem(problem);
   if (!asks) refuse('no_leases', NO_LEASES);
 }
 /** The same question for a folder of the store, asked with a file that is there or with an empty one that has no name. What can't be looked at is refused later, with its own reason. */
