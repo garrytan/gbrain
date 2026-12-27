@@ -1,4 +1,4 @@
-/** What the owner and his agent are told. One sentence per code, and never a text from a web page. */
+/** What the owner and his agent are told. One sentence per code. What a shop says is never in here: it stands beside it as a quote. */
 import type { TotalNote } from './shared.ts';
 import type { Purchase } from './store.ts';
 
@@ -48,7 +48,7 @@ export function tell(purchase: Pick<Purchase, 'status' | 'code'>): string {
     case 'opening': return 'GBrain is opening the checkout. Nothing is paid yet.';
     case 'ready': return 'The checkout is open and waits for the owner’s yes. Nothing is paid yet.';
     case 'paying': return 'Being paid now. Don’t start it again.';
-    case 'paid': return 'Paid, going by the shop’s page: the checkout is gone, and the shop says so on a page with this total. The bank statement has the last word.';
+    case 'confirmed': return 'The shop confirmed the order on a page with this total. That is the shop’s word, not proof that the money was taken: only its email or the bank shows that.';
     case 'bank': return 'The shop opened another page after paying. Usually the bank wants a code there, and sometimes it is already the shop’s thank-you page. It is open in Aside on the computer and has to be finished there. Don’t start it again.';
     case 'unknown': return purchase.code === 'shop_refused'
       ? 'Not sure. The shop says that the payment was refused or didn’t go through. Look for an order email or in the bank’s app before trying again.'
