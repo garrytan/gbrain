@@ -1,12 +1,12 @@
 /** The notes on a mail page, cut out of a page stored in any number of rows, leave the same mail as cut out of the whole text. */
 import { expect, test } from 'bun:test';
-import { isMailPage, OWN_TEXT_BEGIN, OWN_TEXT_END, OWN_TEXT_HEADING, ownTextMarks, rowWithoutOwnText, withoutOwnText } from '../src/core/google/own-text-section.ts';
+import { isMailPage, OWN_TEXT_BEGIN, OWN_TEXT_END, OWN_TEXT_HEADING, ownTextSpans, rowWithoutOwnText, withoutOwnText } from '../src/core/google/own-text-section.ts';
 
 const MAIL = '# Alpha planning\n\n## Bob Example, Monday\n\nThe first message.\n\n## Alice Example, Tuesday\n\nThe last message.';
 const page = (notes: string, after = '') => `${MAIL}\n\n${OWN_TEXT_HEADING}\n\n${OWN_TEXT_BEGIN}\n${notes}\n${OWN_TEXT_END}${after}`;
 const cut = (rows: string[]) => {
-  const marks = ownTextMarks(rows.flatMap((text, index) => text.includes(OWN_TEXT_BEGIN) || text.includes(OWN_TEXT_END) ? [{ index, text }] : []));
-  return rows.map((text, index) => rowWithoutOwnText(marks, index, text)).join('').trimEnd();
+  const spans = ownTextSpans(rows.flatMap((text, index) => text.includes(OWN_TEXT_BEGIN) || text.includes(OWN_TEXT_END) ? [{ index, text }] : []));
+  return rows.map((text, index) => rowWithoutOwnText(spans, index, text)).join('').trimEnd();
 };
 
 test('wherever the rows are cut between two lines, the notes are gone and the mail is whole', () => {
@@ -27,4 +27,15 @@ test('a page without a whole section keeps every word', () => {
     expect(cut(text.split(/(?<=\n)/))).toBe(text.trimEnd());
   }
   expect([isMailPage({ type: 'email' }), isMailPage({ type: 'note', frontmatter: { thread_id: 'a1' } }), isMailPage({ type: 'meeting', frontmatter: {} })]).toEqual([true, true, false]);
+});
+
+test('mail between two sections, or after a begin mark somebody quoted, is kept', () => {
+  const section = (note: string) => `${OWN_TEXT_BEGIN}\n${note}\n${OWN_TEXT_END}`;
+  for (const text of [`# Mail\n\n${section('First note.')}\n\n${MAIL}\n\n${OWN_TEXT_HEADING}\n\n${section('Last note.')}`,
+    `# Mail\n\n${OWN_TEXT_BEGIN}\n\n${MAIL}\n\n${OWN_TEXT_HEADING}\r\n\r\n${section('Last note.')}`]) {
+    for (const rows of [[text], text.split(/(?<=\n)/)]) {
+      expect(cut(rows)).toContain(MAIL);
+      expect(cut(rows)).not.toMatch(/ note\.|Notes added/);
+    }
+  }
 });

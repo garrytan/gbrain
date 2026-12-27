@@ -19,7 +19,7 @@ import { stripTakesFence } from '../takes-fence.ts';
 import type { Page } from '../types.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { connectorOriginSql, connectorTextSql, LABELS, pagesLeftFor } from '../connectors/owner-labels.ts';
-import { OWN_TEXT_BEGIN, OWN_TEXT_END, OWN_TEXT_HEADING, OWN_TEXT_RE } from './own-text-section.ts';
+import { OWN_TEXT_BEGIN, OWN_TEXT_END, OWN_TEXT_HEADING, splitOwnText } from './own-text-section.ts';
 
 type Rendered = Pick<ParsedMarkdown, 'compiled_truth' | 'title' | 'frontmatter'>;
 
@@ -29,7 +29,8 @@ const SYSTEM_KEYS = new Set<string>([...HASH_EPHEMERAL_FRONTMATTER_KEYS, ...LABE
 
 /** The provider's part of a page's text, without gbrain's own fences, and what the section holds. */
 function split(body: string): { provider: string; section: string } {
-  return { provider: stripTakesFence(stripFactsFence(body.replace(OWN_TEXT_RE, ''))).replace(/^## (?:Facts|Takes)[ \t]*$/gm, ''), section: OWN_TEXT_RE.exec(body)?.[1]?.trim() ?? '' };
+  const { rest, notes } = splitOwnText(body);
+  return { provider: stripTakesFence(stripFactsFence(rest)).replace(/^## (?:Facts|Takes)[ \t]*$/gm, ''), section: notes };
 }
 
 /** The parts of `text` whose lines are in none of `known`; a line that is there twice counts twice. */

@@ -34,7 +34,8 @@ export const CONNECTOR_AUTHOR_KINDS: readonly string[] = ['google', 'imessage', 
 export const CONNECTOR_AUTHOR_PREFIX = 'connector:';
 /**
  * Author of a page a connector rendered with somebody's notes in their own section (google/own-text.ts): its messages and
- * header are the connector's, so the speaker marker counts, but the page is not all the connector's text.
+ * header are the connector's, so the speaker marker counts, but the page is not all the connector's text. Not set with a timeline, which no connector renders and
+ * readers take as messages.
  */
 export const CONNECTOR_NOTES_AUTHOR_PREFIX = 'connector-notes:';
 /**

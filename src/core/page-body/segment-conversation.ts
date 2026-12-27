@@ -25,7 +25,7 @@ import { regionTrust, segmentProjectionParts, segmentString, type StoredRegion }
 import { sanitizeText } from '../batch-rows.ts';
 import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
 import type { BodyRegion } from './types.ts';
-import { isMailPage, OWN_TEXT_BEGIN, OWN_TEXT_END, ownTextMarks, rowWithoutOwnText } from '../google/own-text-section.ts';
+import { isMailPage, OWN_TEXT_BEGIN, OWN_TEXT_END, ownTextSpans, rowWithoutOwnText } from '../google/own-text-section.ts';
 import type { Page } from '../types.ts';
 
 /** The largest parser input held as one string: Wave A's single-string ceiling. */
@@ -54,8 +54,8 @@ async function ownTextCut(engine: BrainEngine, body: SegmentedBody, rows: readon
         AND (position(convert_to($3, 'UTF8') IN t.body) > 0 OR position(convert_to($4, 'UTF8') IN t.body) > 0)`, [body.pageId, body.generation, OWN_TEXT_BEGIN, OWN_TEXT_END])).map(row => Number(row.seq)));
   const texts: Array<{ index: number; text: string }> = [];
   for (const [index, row] of rows.entries()) if (row.region === 'truth' && named.has(row.seq)) texts.push({ index, text: await readOccurrenceText(engine, body, row) });
-  const marks = ownTextMarks(texts);
-  return marks && ((index, text) => rowWithoutOwnText(marks, index, text));
+  const spans = ownTextSpans(texts);
+  return spans.length ? (index, text) => rowWithoutOwnText(spans, index, text) : null;
 }
 
 type ConversationPage = Pick<Page, 'id'> & Partial<Pick<Page, 'type' | 'frontmatter'>>;
