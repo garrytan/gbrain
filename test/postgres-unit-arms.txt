@@ -193,6 +193,7 @@ test/dry-run-sources-files-12321.test.ts
 test/duplicate-check-nearest-first-14121.test.ts
 test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
+test/edit-page-section-add.test.ts
 test/effect-commit-moved-head.test.ts
 test/egress-withdrawals-deleted-facts-12833.test.ts
 test/embed-all-every-page-13396.serial.test.ts
@@ -614,6 +615,7 @@ test/google-classic-purged-item-8644.test.ts
 test/google-connector-facts-fence-7292.test.ts
 test/google-moved-item-keeps-records.test.ts
 test/google-pages-keep-own-text.test.ts
+test/google-purged-item-stays-gone.test.ts
 test/google-withdrawn-fence-carry-8645.test.ts
 test/grade-takes-window.test.ts
 test/graduation-copy.test.ts

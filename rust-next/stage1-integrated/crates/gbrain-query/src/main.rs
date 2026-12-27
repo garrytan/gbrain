@@ -7,6 +7,7 @@
 
 use gbrain_query::Ask;
 use gbrain_query::brain::{Brain, Embeddings};
+use gbrain_query::embed::{Made, Turn, Which};
 use gbrain_query::gate;
 use gbrain_records::access::Caller;
 use gbrain_records::rows::Change;
@@ -15,7 +16,7 @@ use gbrain_save::commands::Key;
 use gbrain_sources::Place;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, Permissions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -94,6 +95,21 @@ enum Request {
         caller: Who,
     },
     Waiting,
+    /// The next passages without an embedding, for the one connection whose turn it is until nothing is left or it closes.
+    Unembedded {
+        column: String,
+        most: usize,
+        #[serde(default)]
+        skip: HashSet<Which>,
+    },
+    /// How many there are.
+    Left {
+        column: String,
+    },
+    Embedded {
+        column: String,
+        made: Vec<Made>,
+    },
     Finish,
     Stop,
 }
@@ -226,7 +242,7 @@ fn with(dir: &Path, work: impl FnOnce(&dyn Fn(&Value) -> Result<Value>) -> Resul
         return work(&|request| send(&running, request));
     }
     let brain = Brain::open(dir)?;
-    let done = work(&|request| act(&brain, serde_json::from_value(request.clone())?))?;
+    let done = work(&|request| act(&brain, serde_json::from_value(request.clone())?, &mut None))?;
     brain.flush()?;
     Ok(done)
 }
@@ -447,6 +463,7 @@ fn stop(brain: &Brain, socket: &Socket) -> ! {
 fn answer(brain: &Brain, connection: UnixStream, socket: &Socket) -> std::io::Result<()> {
     let mut out = connection.try_clone()?;
     let mut lines = BufReader::new(connection);
+    let mut turn = None;
     loop {
         let mut line = Vec::new();
         if lines
@@ -462,7 +479,7 @@ fn answer(brain: &Brain, connection: UnixStream, socket: &Socket) -> std::io::Re
             .map_err(|e| Error::Refused(format!("bad_request: {e}")));
         let stopping = matches!(request, Ok(Request::Stop));
         let reply = request
-            .and_then(|r| act(brain, r))
+            .and_then(|r| act(brain, r, &mut turn))
             .unwrap_or_else(|e| failure(&e));
         let mut reply = serde_json::to_vec(&reply)?;
         reply.push(b'\n');
@@ -473,7 +490,7 @@ fn answer(brain: &Brain, connection: UnixStream, socket: &Socket) -> std::io::Re
     }
 }
 
-fn act(brain: &Brain, request: Request) -> Result<Value> {
+fn act<'a>(brain: &'a Brain, request: Request, turn: &mut Option<Turn<'a>>) -> Result<Value> {
     Ok(match request {
         Request::Query {
             caller,
@@ -498,6 +515,12 @@ fn act(brain: &Brain, request: Request) -> Result<Value> {
             serde_json::to_value(brain.purge(&source, &slug)?)?
         }
         Request::Waiting => json!({ "waiting": brain.waiting()? }),
+        Request::Unembedded { column, most, skip } => match brain.unembedded(&column, most, &skip, turn)? {
+            Some(passages) => json!({ "passages": passages }),
+            None => json!({ "busy": true }),
+        },
+        Request::Left { column } => json!({ "left": brain.left(&column)? }),
+        Request::Embedded { column, made } => json!({ "taken": brain.embedded(&column, &made)? }),
         Request::Finish => json!({ "finished": brain.finish()? }),
         Request::Status => json!({ "status": brain.status()? }),
         Request::Stop => json!({ "stopping": true }),

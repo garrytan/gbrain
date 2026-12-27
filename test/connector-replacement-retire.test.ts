@@ -44,7 +44,7 @@ const ACCOUNT = 'owner@example.invalid';
 const ctx = (engine: BrainEngine, sourceId: string) => ({ engine, sourceId, config: { engine: engine.kind }, remote: false, dryRun: false,
   logger: { info() {}, warn() {}, error() {} } });
 async function purge(engine: BrainEngine, sourceId: string, slug: string) {
-  const snapshot = await engine.readPageSnapshot(slug, { sourceId });
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   await submitPageMutation(ctx(engine, sourceId) as never, { operation: 'delete_page', params: { slug, purge: true, expected_revision: snapshot!.revision } });
   expect(await engine.getPage(slug, { sourceId })).toBeNull();
 }
@@ -145,11 +145,11 @@ for (const backend of testBackends()) describe(`[${backend}] a moved Google page
     const cfg = parseGoogleSourceConfig(CONTACTS, dir);
     const sync = async () => expect((await runGoogleSync(engine, SOURCE, cfg, { ...options, sourceId: SOURCE }, fetch)).failedFiles ?? 0).toBe(0);
     await sync();
-    await purge(engine, SOURCE, 'people/alice-example');
-    rmSync(join(dir, 'people/alice-example.md'), { force: true });
-
     name = 'Bob Example';
     await sync();
+    // The page the contact left is purged, so its text under the first name is purged content while the contact has a live page.
+    await purge(engine, SOURCE, 'people/alice-example');
+    rmSync(join(dir, 'people/alice-example.md'), { force: true });
     expect(await live(engine, SOURCE)).toEqual(['people/bob-example']);
 
     name = 'Alice Example';
@@ -189,10 +189,10 @@ for (const backend of testBackends()) describe(`[${backend}] a moved Google page
 
     title = 'Purged meeting';
     await sweep();
-    await purge(engine, SOURCE, slugifyPath(pathFor('Purged meeting')));
-    rmSync(join(dir, pathFor('Purged meeting')), { force: true });
     title = 'Original meeting';
     await sweep();
+    await purge(engine, SOURCE, slugifyPath(pathFor('Purged meeting')));
+    rmSync(join(dir, pathFor('Purged meeting')), { force: true });
     await only(pathFor('Original meeting'));
 
     // The replacement matches a purge tombstone: the import is skipped and the original stays.
@@ -261,12 +261,12 @@ describe('apple contacts on a managed brain: a rename into purged content keeps 
         await run();
         const [purged] = await live(engine, f.id);
         expect(purged).toBeDefined();
+        stub.upsert('c1', person('Bob'));
+        await run();
         await purge(engine, f.id, purged!);
         await settleConnectorWrites(engine, f.id).catch(() => {});
         await disposePersistenceConsumer(engine);
 
-        stub.upsert('c1', person('Bob'));
-        await run();
         const [renamed] = await live(engine, f.id);
         expect(renamed).not.toBe(purged);
         expect(await linked(renamed!)).toBe('apple-contacts');
@@ -309,11 +309,11 @@ describe('google contacts on a managed brain: a replacement still pending when t
         await disposePersistenceConsumer(engine);
       };
       await run();
+      name = 'Bob Example';
+      await run();
       await purge(engine, f.id, 'people/alice-example');
       await settleConnectorWrites(engine, f.id).catch(() => {});
       await disposePersistenceConsumer(engine);
-      name = 'Bob Example';
-      await run();
       expect(await live(engine, f.id)).toEqual(['people/bob-example']);
 
       // The session's purge screen misses the render, so the write is admitted, outlives the item's wait and is refused

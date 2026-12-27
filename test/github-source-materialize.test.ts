@@ -8,6 +8,8 @@ import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { runGitHubSync, type GitHubSourceConfig } from '../src/core/github-source.ts';
 import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { unpurgePage } from '../src/core/persistence/page-purge.ts';
 
 let engine: PGLiteEngine;
 
@@ -908,4 +910,43 @@ describe('github-source materialize', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test('an issue whose page its owner purged stays gone when it changes, until the owner lets it back in', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ghsrc-purged-'));
+  const home = mkdtempSync(join(tmpdir(), 'ghsrc-purged-home-'));
+  const fx = makeFixture();
+  const slug = 'gh/acme/app/1';
+  try {
+    await insertSource(engine, dir);
+    await withEnv({ GH_TOKEN: 'test-token', GBRAIN_HOME: home }, async () => {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      // GitHub names the day an item was made; the fixture's items have none.
+      const dated = async (url: string, init?: RequestInit) => {
+        const answer = await buildFetch(fx)(url, init);
+        const date = (item: Record<string, unknown>) => (typeof item?.number === 'number' ? { ...item, created_at: `2026-07-0${item.number}T00:00:00Z` } : item);
+        const body = await answer.json();
+        return new Response(JSON.stringify(Array.isArray(body) ? body.map(date) : date(body)), { status: answer.status, headers: answer.headers });
+      };
+      const sync = () => runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc' }, dated);
+      const change = (body: string, day: string) => Object.assign(fx.items.get(1)!, { body, updated_at: `2026-08-${day}T00:00:00Z` });
+      await sync();
+      const ctx = { engine, sourceId: 'ghsrc', config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
+      const page = (await engine.readPageSnapshot(slug, { sourceId: 'ghsrc' }))!;
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, purge: true, expected_revision: page.revision } });
+      rmSync(join(dir, `${slug}.md`), { force: true });
+      change('zebracorn two', '05');
+      expect((await sync()).failedFiles ?? 0).toBe(0);
+      expect(await pageSlugs(engine)).toEqual(['gh/acme/app/2', 'gh/acme/app/3', 'gh/acme/app/index']);
+      expect(existsSync(join(dir, `${slug}.md`))).toBe(false);
+
+      await unpurgePage(ctx, { slug, source_id: 'ghsrc' });
+      change('zebracorn three', '06');
+      await sync();
+      expect((await engine.getPage(slug, { sourceId: 'ghsrc' }))!.compiled_truth).toContain('zebracorn three');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
 });

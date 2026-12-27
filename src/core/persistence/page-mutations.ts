@@ -68,7 +68,7 @@ import { assertPolicySlugWrite } from '../policy/admission.ts';
 import { assertRuleSlugWrite } from '../rules/admission.ts';
 import { assertActionSlugWrite } from '../ledger/admission.ts';
 import { extractIncrementalF6ForMutation } from '../facts/f6-incremental.ts';
-import type { PageSnapshot } from '../page-state/types.ts';
+import { assertPageRevision, REVISION_BACKFILL_PENDING, type PageSnapshot } from '../page-state/types.ts';
 import type { WorktreeBinding } from './ownership.ts';
 import { precheckUncommittedLocalEdit } from './uncommitted-precheck.ts';
 
@@ -802,10 +802,13 @@ export async function preparePageAdmission(ctx: OperationContext,
     ? suffixedSlugAdmission(ctx, slug, !!snapshot && !snapshot.page.deleted_at, input.operation) : null;
   // #5616: typed edit refusals before admission; publication repeats them on the locked snapshot.
   if (input.operation === 'edit_page') {
-    const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, parseEditTarget } = await import('./page-edit.ts');
+    const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, isUnpinnedSectionAdd, parseEditInput } = await import('./page-edit.ts');
     if (!snapshot || snapshot.page.deleted_at) throw new OperationError('page_not_found', `Page not found: ${slug}`, 'edit_page changes an existing page; create it with put_page.');
-    assertEditRevision(snapshot.revision, p.expected_revision);
-    const target = parseEditTarget(p);
+    const target = parseEditInput(p, ctx.remote !== false);
+    if (isUnpinnedSectionAdd(p)) {
+      (await import('./unsourced-put-fork.ts')).assertAddNamesSource(ctx, sourceId, p);
+      if (snapshot.revision === REVISION_BACKFILL_PENDING) assertPageRevision(snapshot);
+    } else assertEditRevision(snapshot.revision, p.expected_revision);
     // A segmented page is matched by its preparation, which streams the segments (spec 6.3): never read whole here.
     if (!isSegmentedPage(snapshot.page)) {
       if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within);

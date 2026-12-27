@@ -23,6 +23,7 @@ import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { hideGonePages } from '../persistence/sync-delete-tombstones.ts';
+import { purgedItemSkipped, purgedPageOfItem } from '../connectors/purged-item.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { carryOwnText, markRendered } from './own-text.ts';
@@ -36,7 +37,7 @@ import { parsePrivateSenders, type PrivateSenders } from './ingest-tiers.ts';
 import { CredentialError } from '../creds/errors.ts';
 import { jsonbSafeJson, truncateUtf8 } from '../text-safe.ts';
 import { CONNECTOR_AUTHOR_PREFIX, CONNECTOR_NOTES_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
-import { withStoredLabels } from '../connectors/owner-labels.ts';
+import { pagesLeftFor, withStoredLabels } from '../connectors/owner-labels.ts';
 
 export function googleStateFile(dir: string): string {
   return join(dir, '.google-source.json');
@@ -291,7 +292,13 @@ export async function importRendered(
   assertContained(deps.cfg.dir, filePath);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (existing) assertInlineBody(existing, 'Google connector materialization');
-  const leaves = existing ? null : await pageItemLeaves(deps.engine, deps.sourceId, slug, parseMarkdown(markdown, relPath).frontmatter, 'Google connector fence carry');
+  const purged = existing ? null : await purgedPageOfItem(deps.engine, deps.sourceId, markdown, slug);
+  if (purged) {
+    deps.log(`[google] ${purgedItemSkipped(deps.sourceId, slug, purged)}`);
+    return null;
+  }
+  const leftFor = existing ? [] : await pagesLeftFor(deps.engine, deps.sourceId, parseMarkdown(markdown, relPath).frontmatter, slug);
+  const leaves = await pageItemLeaves(deps.engine, deps.sourceId, slug, leftFor, 'Google connector fence carry');
   const left = leaves === 'kept' ? null : leaves;
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing ?? left?.page ?? (leaves === 'kept' ? null : await storedConnectorPage(deps.engine, deps.sourceId, slug, 'Google connector fence carry', true)), markdown, 'Google connector fence carry');
   const parsed = parseMarkdown(markdown, relPath);
@@ -299,7 +306,7 @@ export async function importRendered(
     parsed.tags = [...new Set([...parsed.tags, ...left.tags])].sort();
     markdown = serializePageToMarkdown({ ...left.page, ...parsed, type: parsed.typeExplicit ? parsed.type : left.page.type } as Page, parsed.tags);
   }
-  const text = await carryOwnText(deps.engine, deps.sourceId, slug, existing, parsed, parsed.compiled_truth);
+  const text = await carryOwnText(deps.engine, deps.sourceId, slug, existing, parsed, parsed.compiled_truth, leftFor);
   const ownText = text !== parsed.compiled_truth;
   if (ownText) markdown = serializePageToMarkdown({ ...existing, ...parsed, compiled_truth: text, type: parsed.typeExplicit || !existing ? parsed.type : existing.type } as Page, parsed.tags);
   // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).

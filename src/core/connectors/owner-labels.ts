@@ -24,7 +24,7 @@ export const LABELS = ['visibility', 'readable_by', 'readers', 'private_reason',
 /** These count as soon as the page has them, also without a value: an empty `readable_by:` names nobody. */
 const COUNT_WHEN_EMPTY: readonly string[] = ['readable_by', 'pinned_question'];
 /** What a render calls the provider's item. */
-const ITEM_IDS = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_id', 'meeting_id'] as const;
+export const ITEM_IDS = ['google_contact_id', 'event_id', 'thread_id', 'apple_contact_id', 'meeting_id'] as const;
 
 /** SQL: a connector wrote the text of page or version `alias` last. An attachment-receipt patch changes only the header. */
 export const connectorOriginSql = (alias: string) => `COALESCE(starts_with(${alias}.write_origin->>'channel', '${CONNECTOR_AUTHOR_PREFIX}') AND strpos(${alias}.write_origin->>'channel', 'receipts') = 0, false)`;
@@ -103,15 +103,20 @@ export function strictest(pages: Array<{ labels: Frontmatter; readers: string[][
   return together;
 }
 
+/** What names the item in the header of its page. GitHub's items have no id there: a renamed repository keeps their numbers and dates. */
+export function itemIds(render: Frontmatter): Frontmatter[] {
+  const ids: Frontmatter[] = ITEM_IDS.filter(key => typeof render[key] === 'string').map(key => ({ [key]: render[key] }));
+  if (typeof render.repo === 'string' && typeof render.number === 'number' && typeof render.created_at === 'string') ids.push({ number: render.number, created_at: render.created_at });
+  return ids;
+}
+
 /**
  * What the pages of a render's item say, one JSON object per way to know them. GitHub's items carry no id on their
  * pages, but a renamed repository keeps their numbers and dates, and its own page goes with its items.
  */
 async function itemKeys(engine: BrainEngine, sourceId: string, render: Frontmatter): Promise<string[]> {
-  const keys: Frontmatter[] = ITEM_IDS.filter(key => typeof render[key] === 'string').map(key => ({ [key]: render[key] }));
-  if (typeof render.repo !== 'string') return keys.map(key => JSON.stringify(key));
-  if (typeof render.number === 'number' && typeof render.created_at === 'string') keys.push({ number: render.number, created_at: render.created_at });
-  else if (render.kind === 'repo') {
+  const keys = itemIds(render);
+  if (typeof render.repo === 'string' && render.kind === 'repo' && !(typeof render.number === 'number' && typeof render.created_at === 'string')) {
     const names = await engine.executeRaw<{ repo: string }>(`WITH items AS (SELECT frontmatter FROM pages WHERE source_id=$1 AND frontmatter @> $2::text::jsonb AND frontmatter->'number' IS NOT NULL
         AND frontmatter->'created_at' IS NOT NULL ORDER BY frontmatter->>'created_at', slug LIMIT 5)
       SELECT DISTINCT p.frontmatter->>'repo' AS repo FROM items i JOIN pages p ON p.source_id=$1 AND p.frontmatter @> jsonb_build_object('number', i.frontmatter->'number', 'created_at', i.frontmatter->'created_at')
@@ -126,7 +131,7 @@ type StoredPage = { slug: string; type: string; title: string; frontmatter: unkn
 
 const lastPart = (slug: string) => slug.slice(slug.lastIndexOf('/') + 1);
 /** Connectors end the name of a page with a hash of its item's id where the rest of the name can change. */
-const endsInHashOf = (slug: string, id: unknown) => {
+export const endsInHashOf = (slug: string, id: unknown) => {
   const end = /-([0-9a-f]{8,10})$/.exec(lastPart(slug))?.[1];
   return !!end && typeof id === 'string' && createHash('sha256').update(id).digest('hex').startsWith(end);
 };

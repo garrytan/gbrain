@@ -22,7 +22,7 @@ let requests: any[] = [];
 let silent = 0;
 /** Whether the engine is gone after the next request, and can't be started again. */
 let dies = false;
-let reply: object;
+let reply: object | ((request: any) => object);
 let listener: { stop(force?: boolean): void };
 
 const listen = () => {
@@ -33,7 +33,7 @@ const listen = () => {
       if (!socket.data.text.endsWith('\n')) return;
       requests.push(JSON.parse(socket.data.text));
       socket.data.text = '';
-      if (dies) { listener.stop(); rmSync(join(brain, 'engine.sock'), { force: true }); socket.end(); } else if (silent-- > 0) socket.end(); else socket.write(`${JSON.stringify(reply)}\n`);
+      if (dies) { listener.stop(); rmSync(join(brain, 'engine.sock'), { force: true }); socket.end(); } else if (silent-- > 0) socket.end(); else socket.write(`${JSON.stringify(typeof reply === 'function' ? reply(requests.at(-1)) : reply)}\n`);
     },
   } });
 };
@@ -170,3 +170,55 @@ test('over HTTP they come from the entry of the token, as it is in config.json t
     expect(requests).toHaveLength(2);
   } finally { p.kill(); await p.exited; }
 }, 60_000);
+
+test('a page moves to another source as it was shown, and one that can\'t doesn\'t hold up the others', async () => {
+  let revision = 'r1';
+  const no = (code: string) => ({ refused: { code, message: `${code}.`, suggestion: 'Do this.' } });
+  reply = ({ name, params: p }) => {
+    if (name !== 'move_page') return { answer: {} };
+    if (p.slug === 'taken') return no('page_identity_changed');
+    if (p.slug === 'there') return no('already_moved');
+    if (p.source_id === 'gone') return no('unknown_source');
+    return { answer: { slug: p.slug, path: `${p.slug}.md`, revision: 'r1', facts: 2, was: { revision, visibility: p.slug === 'open' ? 'world' : 'private', marked: false }, marks_private: p.slug === 'leaves', persistence: { git_state: 'queued' } } };
+  };
+  const args = ['pages', 'move', 'open', 'leaves', 'taken', 'there', 'open', '--from', 'mine', '--to', 'team'];
+  const seen = await gbrain(args);
+  expect(seen).toMatchObject({ code: 0, err: '' });
+  expect(seen.out).toStartWith(`Would move 2 pages from mine to team:
+  open (file open.md, 2 facts)
+  leaves (file leaves.md, 2 facts, private)
+    gets visibility: private first, because mine is a private source; --open leaves it without the mark
+Can't move 1 page:
+  taken: page_identity_changed. Do this.
+Already in team: there
+`);
+  expect(requests).toHaveLength(4);
+  expect(requests[0]).toEqual({ op: 'do', caller: { local: true }, key: { program: 'gbrain' }, name: 'move_page', params: { slug: 'open', source_id: 'mine', to: 'team', open: false, preview: true } });
+
+  const { hash } = JSON.parse((await gbrain([...args, '--json'])).out);
+  const apply = [...args, '--json', '--apply', '--expect', hash];
+  revision = 'r2';
+  requests = [];
+  expect(await gbrain(apply)).toMatchObject({ code: 1, out: expect.stringContaining('preview_changed') });
+  expect(requests.every(r => r.params.preview)).toBe(true);
+
+  revision = 'r1';
+  requests = [];
+  const done = await gbrain(apply);
+  expect({ code: done.code, ...JSON.parse(done.out) }).toMatchObject({ code: 0, status: 'moved', undo: ['gbrain', 'pages', 'move', 'open', 'leaves', '--from', 'team', '--to', 'mine', '--open'],
+    pages: [{ slug: 'open', status: 'moved', git_state: 'queued' }, { slug: 'leaves', status: 'moved' }] });
+  expect(requests.filter(r => !r.params.preview).map(r => r.params)).toEqual(['open', 'leaves'].map(slug => ({ slug, source_id: 'mine', to: 'team', open: false, expected_revision: 'r1', request_id: expect.stringMatching(/^[0-9a-f-]{36}$/) })));
+
+  requests = [];
+  expect(await gbrain(['pages', 'move', 'open', '--from', 'gone', '--to', 'team'])).toMatchObject({ code: 1, out: expect.stringContaining('Refused (unknown_source)') });
+  for (const [more, env] of [[['--as', 'alice'], {}], [[], { GBRAIN_ENFORCED_MEMBER: 'alice' }]] as Array<[string[], Record<string, string>]>) expect((await gbrain([...args, ...more], env)).code).not.toBe(0);
+  expect((await gbrain(['pages', 'purge-deleted'])).code).not.toBe(0);
+  expect(requests).toHaveLength(1);
+}, 30_000);
+
+test('moving a page is no tool of a session', async () => {
+  const [tools, call] = await stdio([], [rpc(2, 'tools/list', {}), rpc(3, 'tools/call', { name: 'move_page', arguments: { slug: 'open', source_id: 'mine', to: 'team' } })]);
+  expect(tools.result.tools.map((t: { name: string }) => t.name)).not.toContain('move_page');
+  expect(call.result?.isError ?? call.error !== undefined).toBe(true);
+  expect(requests.filter(r => r.name === 'move_page')).toEqual([]);
+});
