@@ -195,6 +195,7 @@ export async function runSkillOptCommand(engine: BrainEngine | null, args: strin
       } else {
         process.stderr.write(`[skillopt --all] Scanned ${result.skills_scanned} skills, ran ${result.skills_run}\n`);
         process.stderr.write(`[skillopt --all] Accepted: ${result.accepted}, no_improvement: ${result.no_improvement}, errored: ${result.errored}\n`);
+        for (const skill of result.per_skill) if (skill.reason) process.stderr.write(`[skillopt --all] ${skill.skill}: ${skill.outcome} (${skill.reason})\n`);
         process.stderr.write(`[skillopt --all] Total cost: $${result.cumulative_cost_usd.toFixed(2)} (cap $${(parsed.brainWideMaxCostUsd ?? 10).toFixed(2)})\n`);
       }
       // Exit code: 0 if at least one accepted, 1 if scanned but none accepted, 2 if errored.

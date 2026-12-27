@@ -459,7 +459,7 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
 
 /** A row of a read that spans sources and visibilities; `created_at` may arrive as text from a raw read. */
 export type FactReadRow = Omit<CollapsibleFact, 'created_at'> & { source_id: string; visibility: string; created_at: Date | string;
-  expired_at?: Date | string | null; valid_until?: Date | string | null; entity_slugs?: string[]; collapsed_count?: number; collapsed_ids?: number[] };
+  expired_at?: Date | string | null; valid_from?: Date | string | null; valid_until?: Date | string | null; entity_slugs?: string[]; collapsed_count?: number; collapsed_ids?: number[] };
 /** `collapsed_ids`: every row id the representative stands for (internal; callers drop it from responses). */
 export type CollapsedFactRead<R> = R & { entity_slugs?: string[]; collapsed_count?: number; collapsed_ids?: number[] };
 
@@ -468,8 +468,8 @@ export type CollapsedFactRead<R> = R & { entity_slugs?: string[]; collapsed_coun
  * within one (source, visibility), so a remote caller's already-filtered rows
  * never meet a hidden copy; expired or lapsed rows pass through unchanged.
  * Rows without `fact_fingerprint` get it from one read of their text. Order
- * is preserved by representative (the group's newest row, holding its
- * first member's place); a representative standing for several rows carries
+ * is preserved by representative (the group's newest row, or the one that
+ * holds since a later day; one with a day passes one without, in its first member's place); a representative standing for several rows carries
  * `collapsed_count` and `collapsed_ids`, and `entity_slugs` when they name
  * more than one entity. A row that is already a representative counts as the
  * rows it stands for, so collapsing a merged list of two collapsed reads
@@ -517,7 +517,9 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
     if (emitted.has(rep)) continue;
     emitted.add(rep);
     const group = groups.get(rep)!;
-    const kept = byId.get(rep)!;
+    // A restored row is the newest one saved, though the same words can be true again since.
+    const since = (r: R) => { const at = r.valid_from ? new Date(r.valid_from).getTime() : NaN; return at <= refMs ? at : -Infinity; };
+    const kept = group.reduce((best, r) => since(r) > since(best) ? r : best, byId.get(rep)!);
     const slugs = [...new Set([kept.entity_slug, ...group.flatMap(r => r.entity_slugs ?? [r.entity_slug])].filter((s): s is string => !!s))];
     const ids = [...new Set(group.flatMap(r => r.collapsed_ids ?? [r.id]))].sort((a, b) => a - b);
     out.push({ ...kept, ...(slugs.length > 1 ? { entity_slugs: slugs } : {}), ...(ids.length > 1 ? { collapsed_count: ids.length, collapsed_ids: ids } : {}) });

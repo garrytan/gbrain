@@ -12,6 +12,9 @@ import { PAGE_MOVED_ON_OP } from './persistence/moved-on.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
 
+/** How far atom extraction read each saved session (cycle/extract-atoms-input.ts). Kept: a session can go on after any pause. */
+export const ATOMS_TRANSCRIPT_READ_OP = 'atoms-transcript-read';
+
 /** Max paths per append-INSERT round-trip; bounds the param-array size. */
 const APPEND_CHUNK = 1000;
 
@@ -525,6 +528,7 @@ export async function purgeStaleCheckpoints(
            AND op NOT IN ('managed-atoms','managed-atoms-generation','managed-connector','managed-connector-retry','managed-connector-state','managed-connector-migration')
            AND op<>'connector-hold-retry'
            AND op<>'connector-db-cursor'
+           AND op<>'${ATOMS_TRANSCRIPT_READ_OP}'
            AND op<>'stuck-recovery-resolution'
            AND op<>'sync-admission'
            AND op<>'${TRUST_SCAN_CHECKPOINT.op}'

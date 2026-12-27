@@ -294,7 +294,7 @@ export async function importRendered(
   if (existing) assertInlineBody(existing, 'Google connector materialization');
   const purged = existing ? null : await purgedPageOfItem(deps.engine, deps.sourceId, markdown, slug);
   if (purged) {
-    deps.log(`[google] ${purgedItemSkipped(deps.sourceId, slug, purged)}`);
+    deps.log(`[google] ${purgedItemSkipped(deps.sourceId, slug, purged, 'google', false)}`);
     return null;
   }
   const earlier = await pagesLeftFor(deps.engine, deps.sourceId, parseMarkdown(markdown, relPath).frontmatter, slug);

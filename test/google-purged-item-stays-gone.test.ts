@@ -100,14 +100,23 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
     const ctx = { engine, sourceId: id, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
     const live = async () => (await engine.executeRaw<{ slug: string; text: string }>("SELECT slug, title || ' ' || compiled_truth || ' ' || frontmatter::text AS text FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug", [id]));
     /** Changes the item, syncs and answers the live pages. The run itself is clean either way. */
-    const sync = (change: () => void, settled = () => settleConnectorWrites(engine, id)) => quietly(async () => {
+    const sync = (change: () => void, settled = () => settleConnectorWrites(engine, id), flags: { full?: boolean; resetCheckpoint?: boolean } = {}) => quietly(async () => {
       change();
-      const result = await runGoogleSync(engine, id, parseGoogleSourceConfig(config, dir), { ...options, sourceId: id } as never, withGoogleAccount(item.fetch as never, OWNER));
+      const result = await runGoogleSync(engine, id, parseGoogleSourceConfig(config, dir), { ...options, sourceId: id, ...flags } as never, withGoogleAccount(item.fetch as never, OWNER));
       expect(result.failedFiles ?? 0).toBe(0);
       expect(result.status).not.toBe('partial');
       if (managed) await settled();
       return live();
     });
+    /** Runs the commands the last line about a purged item names. */
+    const letIn = async (change = () => {}) => {
+      const flag = managed ? '--reset-checkpoint' : '--full (an email thread comes back with its next message)';
+      const line = lines.filter(text => text.includes('gbrain pages unpurge')).at(-1)!;
+      const [, slug, named] = /: gbrain pages unpurge (\S+) --source \S+, then (.*?)$/m.exec(line)!;
+      expect(named).toBe(`gbrain sync --source ${id} ${flag}`);
+      expect((await unpurge(slug!)).next).toContain(named!);
+      return sync(change, undefined, managed ? { resetCheckpoint: true } : { full: true });
+    };
     const mutate = (operation: 'delete_page' | 'put_page', params: Record<string, unknown>) => quietly(async () => {
       await submitPageMutation(ctx, { operation, params } as never);
       if (managed) await settleConnectorWrites(engine, id);
@@ -118,7 +127,7 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
     /** Leaves the purges as a gbrain from before this change stored them. */
     const asBefore = () => engine.executeRaw("DELETE FROM page_purges WHERE source_id=$1 AND starts_with(content_hash, 'item:')", [id]);
     const files = () => readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith('.md') && !path.startsWith('.git')).map(path => readFileSync(join(dir, path), 'utf8')).join('\n');
-    return { id, dir, lines, sync, live, purge, unpurge, mutate, asBefore, files };
+    return { id, dir, lines, sync, live, purge, unpurge, letIn, mutate, asBefore, files };
   }
 
   for (const [name, make] of Object.entries(items)) for (const managed of [true, false]) describe(`${name}, managed writes ${managed ? 'on' : 'off'}`, () => {
@@ -139,6 +148,18 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       expect(more).toEqual([]);
       expect(back!.text).toContain('zebracorn four');
       expect((await s.sync(() => item.say('zebracorn five')))[0]!.text).toContain('zebracorn five');
+    }, 240_000);
+
+    for (const before of [false, true]) test(`the commands the sync names bring it back without another change${before ? ', after a purge from before this change' : ''}`, async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.purge(first!.slug);
+      if (before) await s.asBefore();
+      expect(await s.sync(() => item.say('zebracorn two'))).toEqual([]);
+      const back = await s.letIn(name === 'gmail' && !managed ? () => item.say('zebracorn three') : undefined);
+      expect(back.map(page => page.slug)).toEqual([first!.slug]);
+      expect(back[0]!.text).toContain('zebracorn two');
     }, 240_000);
 
     test('a purge from before this change holds too', async () => {
@@ -249,6 +270,25 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       expect(after).toHaveLength(1);
       expect(after[0]!.text).toContain('people/c2');
       expect(after[0]!.text).not.toContain('zebracorn');
+    }, 240_000);
+
+    test('after a purge from before this change the sync says that it cannot tell them apart, and how the other one gets in', async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.purge(first!.slug);
+      await s.asBefore();
+      if (!managed) rmSync(join(s.dir, `${first!.slug}.md`));
+      item.add!();
+      expect(await s.sync(() => item.say('zebracorn two'))).toEqual([]);
+      expect(s.lines.join('\n')).toContain('a page of this name was purged by an earlier version, which did not record whose it was');
+      expect(s.lines.join('\n')).toContain('If the purged one is still there, it comes back too: purge its page again');
+      const both = await s.letIn();
+      expect(both).toHaveLength(2);
+      await s.purge(both.find(page => page.text.includes('zebracorn'))!.slug);
+      const after = await s.sync(() => item.say('zebracorn three'));
+      expect(after).toHaveLength(1);
+      expect(after[0]!.text).toContain('people/c2');
     }, 240_000);
 
     test("purging somebody's own page about a person keeps no contact out", async () => {

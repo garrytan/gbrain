@@ -34,12 +34,15 @@ export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId:
   return marks;
 }
 
+/** The purged page that keeps an item out. `byName`: the purge kept no mark, so another item of that name can't be told from its own. */
+export interface PurgedPage { slug: string; byName: boolean }
+
 /**
- * The name of the purged page that keeps the item in `markdown` out of the brain, or null. A purge from before the marks
+ * The purged page that keeps the item in `markdown` out of the brain, or null. A purge from before the marks
  * is known by its page's name: the one this render gets, or one that ends in the hash of the item's id. While the item
  * has a live page nothing keeps it out, so a page that was brought back goes on getting updates.
  */
-export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, markdown: string, slug: string): Promise<string | null> {
+export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, markdown: string, slug: string): Promise<PurgedPage | null> {
   const render = parseMarkdown(markdown, `${slug}.md`).frontmatter;
   const items = itemIds(render);
   if (!items.length) return null;
@@ -53,8 +56,17 @@ export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, ma
   if (!purge) return null;
   if ((await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug])).length) return null;
   for (const item of items) if (await hasLivePage(engine, sourceId, item, 0)) return null;
-  return purge.slug;
+  return { slug: purge.slug, byName: !purge.marked && !ITEM_IDS.some(key => endsInHashOf(purge.slug, render[key])) };
 }
 
-export const purgedItemSkipped = (sourceId: string, slug: string, purged: string) => `skipped ${slug}: ${purged === slug ? 'its page' : `the page of this item, ${purged},`} was purged, so the item stays out of the brain; `
-  + `the rest of the sync continues. To let it back in: gbrain pages unpurge ${purged} --source ${sourceId}`;
+/** The command that reads a connector's items again, also those that did not change. Without managed writes nothing makes Google mail do that. */
+export const readAllAgain = (sourceId: string, connector: string, managed: boolean) => connector === 'google' && managed ? `gbrain sync --source ${sourceId} --reset-checkpoint`
+  : `gbrain sync --source ${sourceId} --full${connector === 'google' ? ' (an email thread comes back with its next message)' : ''}`;
+
+export function purgedItemSkipped(sourceId: string, slug: string, purged: PurgedPage, connector: string, managed: boolean): string {
+  const [what, whose] = purged.byName
+    ? ['a page of this name was purged by an earlier version, which did not record whose it was', 'If the purged one is still there, it comes back too: purge its page again. If this is another one than you purged, let it in']
+    : [`${purged.slug === slug ? 'its page' : `the page of this item, ${purged.slug},`} was purged`, 'To let it back in'];
+  return `skipped ${slug}: ${what}, so the item stays out of the brain; the rest of the sync continues. `
+    + `${whose}: gbrain pages unpurge ${purged.slug} --source ${sourceId}, then ${readAllAgain(sourceId, connector, managed)}`;
+}
