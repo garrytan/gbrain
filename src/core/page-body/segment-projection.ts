@@ -91,16 +91,14 @@ export function projectSegment(segment: ProjectableSegment, input: SegmentProjec
   const recompute = input.stale === true || text !== raw;
   const parts = recompute ? recomputedParts(segment, text) : segmentProjectionParts(raw, segment.protectedRegions, segment.byteStart);
   const map = recompute ? diffMap(raw, text) : null;
-  const stored = input.keysAsStored ? Buffer.from(text, 'utf8') : null;
   const pieces: ProjectedPiece[] = [];
   const factsBytes: number[] = [];
   for (const part of parts) {
     let out = '';
-    if (part.kind === 'pem' && stored) out = stored.subarray(part.start, part.end).toString('utf8');
-    else if (part.kind === 'text' || part.kind === 'pem') out = part.text;
+    if (part.kind === 'text' || part.kind === 'pem') out = (input.keysAsStored && part.key) || part.text;
     else if (part.kind === 'facts') {
       const rows = part.region!.open_start === undefined ? renderFactsRegion(part.text) : '';
-      out = stored ? rows : credentialSafeProjection(rows);
+      out = input.keysAsStored ? rows : credentialSafeProjection(rows);
       factsBytes.push(utf8Len(out));
     }
     if (!out) continue;

@@ -545,18 +545,18 @@ export async function* readBodyRange(engine: BrainEngine, req: BodyRangeRequest)
   }
 }
 
-/** The read projection with its private keys as stored, a segment at a time and the low-tier block last: for comparing a write with the page, never for a reader. */
+/** The read projection with its private keys as stored, a segment at a time: for comparing a write with the page, never for a reader. */
 export async function* projectionWithKeys(engine: BrainEngine, body: SegmentedBody): AsyncIterable<string> {
-  const { overlay } = await projectedLayout(engine, body);
-  const lowTier: FenceLowTierRow[] = [];
-  let region: BodyRegion = 'truth';
-  for await (const seg of loadSegments(engine, body, body.rows)) {
-    if (seg.row.region !== region) { region = seg.row.region; yield TIMELINE_SEPARATOR; }
-    const projection = await projectLoaded(engine, body, seg, overlay, true);
-    for (const piece of projection.pieces) yield piece.text;
-    lowTier.push(...projection.lowTier);
+  const { overlay, lowTier, timelineByte } = await projectedLayout(engine, body);
+  const lowRows = new Map<BodyRegion, FenceLowTierRow[]>([['truth', []], ['timeline', []]]);
+  if (lowTier) for await (const seg of loadSegments(engine, body, body.rows.filter(row => row.hasFacts))) lowRows.get(seg.row.region)!.push(...(await projectLoaded(engine, body, seg, overlay)).lowTier);
+  for (const region of timelineByte >= 0 ? ['truth', 'timeline'] as const : ['truth'] as const) {
+    if (region === 'timeline') yield TIMELINE_SEPARATOR;
+    for await (const seg of loadSegments(engine, body, body.rows.filter(row => row.region === region))) {
+      for (const piece of (await projectLoaded(engine, body, seg, overlay, true)).pieces) yield piece.text;
+    }
+    if (region === 'truth') for (const { tier, unconfirmed, body: text } of [...lowRows.values()].flatMap(renderFenceLowTier)) yield `\n\n${markFenceChunk(tier, sanitizeRemoteBody(text), unconfirmed)}`;
   }
-  for (const { body: text } of renderFenceLowTier(lowTier)) yield `\n\n${sanitizeRemoteBody(text)}`;
 }
 
 /** The part of a piece inside stored range [start, end): linear text byte for byte, anything else whole. */

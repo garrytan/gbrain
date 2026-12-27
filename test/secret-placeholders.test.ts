@@ -6,6 +6,7 @@ import { restoreSecrets, UnclearPlaceholder } from '../src/core/persistence/secr
 const key = (n: number) => `ghp_${createHash('sha256').update(`key-${n}`).digest('hex').slice(0, 36)}`;
 const T = '<REDACTED:github_token>';
 const [A, B, C] = [key(1), key(2), key(3)];
+const SAME = Array.from({ length: 12 }, (_, i) => `setting_${i}: on\n`).join('');
 const outcome = (stored: string, sent: string) => {
   try { const { text, leftover, missing } = restoreSecrets(stored, sent); return leftover.size && missing ? 'refused' : text; } catch (error) {
     if (error instanceof UnclearPlaceholder) return 'refused';
@@ -33,6 +34,12 @@ const CASES: Array<[name: string, stored: string, sent: string, want: string]> =
   ['two labels rewritten and swapped above other text', `# Keys\n\nProd: ${A}\nStaging: ${B}\n\nRotate quarterly.`, `# Keys\n\nStage: ${T}\nProduction: ${T}\n\nRotate quarterly.`, 'refused'],
   ['two labels after their secrets rewritten and swapped', `Intro\n${A} is prod\n${B} is staging`, `Intro\n${T} is stage\n${T} is production`, 'refused'],
   ['two labels on the lines above rewritten and swapped', `Prod\n${A}\nStaging\n${B}\nEnd`, `Stage\n${T}\nProduction\n${T}\nEnd`, 'refused'],
+  ['two headings over the same label rewritten and swapped', `## Prod\ntoken: ${A}\n\n## Staging\ntoken: ${B}`, `## Stage\ntoken: ${T}\n\n## Production\ntoken: ${T}`, 'refused'],
+  ['two headings swapped above a note that stays', `# Keys\n\n## Prod\ntoken: ${A}\n\n## Staging\nRotate monthly.\ntoken: ${B}\n\nEnd`, `# Keys\n\n## Stage\ntoken: ${T}\n\n## Production\nRotate monthly.\ntoken: ${T}\n\nEnd`, 'refused'],
+  ['two headings far above the same lines rewritten and swapped', ['Prod', 'Staging'].map((name, i) => `## ${name}\n${SAME}token: ${[A, B][i]}`).join('\n'), ['Stage', 'Production'].map(name => `## ${name}\n${SAME}token: ${T}`).join('\n'), 'refused'],
+  ['one heading over the same label rewritten', `## Prod\ntoken: ${A}\n\n## Staging\ntoken: ${B}`, `## Prod\ntoken: ${T}\n\n## Stage\ntoken: ${T}`, `## Prod\ntoken: ${A}\n\n## Stage\ntoken: ${B}`],
+  ['labels after their secrets rewritten while the notes change places', `Intro\n\n${A} is prod\nnote a\n\n${B} is staging\nnote b\n\n${C} is dev`, `Intro\n\n${T} is stage\nnote b\n\n${T} is production\nnote a\n\n${T} is development`, 'refused'],
+  ['the text above two labelled secrets rewritten', `old\nProd: ${A}\nolder\nTest: ${B}`, `new\nProd: ${T}\nnewer\nTest: ${T}`, `new\nProd: ${A}\nnewer\nTest: ${B}`],
   ['one label on the line above rewritten', `Prod\n${A}\nStaging\n${B}\nEnd`, `Prod\n${T}\nStage\n${T}\nEnd`, `Prod\n${A}\nStage\n${B}\nEnd`],
   ['the text after two labelled secrets rewritten', `Prod: ${A}\nold note\nTest: ${B}\nolder note`, `Prod: ${T}\nnew note\nTest: ${T}\nnewer note`, `Prod: ${A}\nnew note\nTest: ${B}\nnewer note`],
   ['a secret deleted and an unrelated placeholder added elsewhere', `Prod: ${A}\nStaging: ${B}`, `Staging: ${T}\nNotes: never share ${T}`, 'refused'],

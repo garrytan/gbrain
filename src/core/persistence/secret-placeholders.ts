@@ -12,7 +12,7 @@ import { redactFields, resolveSecretRules } from '../secret-spans.ts';
 import { NAMED_SECRET_RULES } from '../secret-scan.ts';
 import { scanTextStream } from '../secret-scan-stream.ts';
 import { readSegmentedBody } from '../page-body/ingest.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { bodyUnread } from '../page-body/page-shape.ts';
 import type { BodyReplacement } from '../page-body/splice.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { WriteRequest } from './model.ts';
@@ -40,11 +40,13 @@ const RULES = resolveSecretRules([...NAMED_SECRET_RULES, 'high_entropy_assignmen
 const KNOWN_RULES = new Set([...RULES.rules, 'labeled_credential']);
 /** A label such as `token:` makes the scanner claim the placeholder after it; that claim is no secret. */
 const PLACEHOLDER_FINGERPRINTS = new Set([...KNOWN_RULES].map(rule => `sha256:${createHash('sha256').update(`<REDACTED:${rule}>`).digest('hex').slice(0, 16)}`));
-const CONTEXT_LINES = 8;
+const CONTEXT_LINES = 64;
+/** How many lines only one secret has next to it are looked for again next to its placeholder. */
+const OWN_LINES = 8;
 /** The shortest piece of a stored secret an edit's old_text can name it by. */
 const NAMED_PIECE_MIN_CHARS = 12;
 
-interface Mark { rule: string; start: number; end: number; value: string; literal: boolean; before: string[]; after: string[] }
+interface Mark { rule: string; start: number; end: number; value: string; literal: boolean; label: string; before: string[]; after: string[] }
 interface Purpose {
   names: (value: string) => boolean;
   extra: Map<string, number>;
@@ -83,7 +85,11 @@ function marksOf(text: string, spans: Array<{ rule: string; start: number; end: 
     const part = text.slice(from?.end ?? 0, to?.start ?? text.length);
     return { before: from && part.includes('\n') ? part.slice(part.indexOf('\n')) : part, after: to ? part.slice(0, part.lastIndexOf('\n') + 1) : part };
   };
-  return sorted.map((span, i) => ({ ...span, value: text.slice(span.start, span.end),
+  const label = ({ start, end }: { start: number; end: number }) => {
+    const line = `${text.slice(text.lastIndexOf('\n', start - 1) + 1, start)} ${text.slice(end, text.indexOf('\n', end) === -1 ? text.length : text.indexOf('\n', end))}`.trim();
+    return /[\p{L}\p{N}]/u.test(line) ? line : '';
+  };
+  return sorted.map((span, i) => ({ ...span, value: text.slice(span.start, span.end), label: label(span),
     before: nearLines(between(i - 1).before, true), after: nearLines(between(i).after, false) }));
 }
 
@@ -138,14 +144,21 @@ function likelyPairs(sent: Mark[], stored: Mark[]): { pairs: Array<[Mark, Mark]>
 }
 
 /**
- * likelyPairs, refused when two pairs or more have another line than before on the same side and not each of them has, on
- * its other side, a line only that secret has: labels rewritten in place can't be told from labels that changed places.
+ * likelyPairs, refused when labels rewritten in place can't be told from labels that changed places: when on the same side
+ * of two pairs or more a line is gone that only that secret had there. A pair whose own line is still there is known. So is
+ * one whose nearest such line on the other side is, if the secret beyond that line is the same too or the gone lines only moved.
  */
 function pair(sent: Mark[], stored: Mark[]): ReturnType<typeof likelyPairs> {
   const found = likelyPairs(sent, stored);
+  const mates = (one: Mark) => stored.filter(mate => mate.value !== one.value);
+  const own = (one: Mark, side: 'before' | 'after') => { const others = mates(one); return one[side].filter(line => others.every(mate => !mate[side].includes(line))).slice(0, OWN_LINES); };
+  const all = new Set(sent.flatMap(mark => [...mark.before, ...mark.after]));
+  const next = (marks: Mark[], mark: Mark, side: 'before' | 'after') => { const sorted = [...marks].sort((a, b) => a.start - b.start); return sorted[sorted.indexOf(mark) + (side === 'before' ? -1 : 1)]; };
+  const sameNext = (mark: Mark, one: Mark, side: 'before' | 'after') => { const beyond = next(sent, mark, side); return next(stored, one, side) === (beyond && found.pairs.find(([other]) => other === beyond)?.[1]); };
+  const pairs = found.pairs.filter(([mark, one]) => mates(one).length > 0 && !(one.label && mark.label === one.label && mates(one).every(mate => mate.label !== one.label)));
   for (const [side, other] of [['before', 'after'], ['after', 'before']] as const) {
-    const changed = found.pairs.filter(([mark, one]) => mark[side][0] !== one[side][0] && stored.some(mate => mate.value !== one.value));
-    const known = ([mark, one]: [Mark, Mark]) => mark[other].length > 0 && mark[other][0] === one[other][0] && stored.every(mate => mate.value === one.value || mate[other][0] !== one[other][0]);
+    const changed = pairs.filter(([mark, one]) => { const lines = own(one, side); return lines.length ? lines.some(line => !mark[side].includes(line)) : mark[side][0] !== one[side][0]; });
+    const known = ([mark, one]: [Mark, Mark]) => { const [line] = own(one, other); return line !== undefined && mark[other].includes(line) && (sameNext(mark, one, other) || own(one, side).every(gone => all.has(gone))); };
     if (changed.length > 1 && !changed.every(known)) throw new UnclearPlaceholder(sent[0]!.rule);
   }
   return found;
@@ -288,7 +301,7 @@ const refusingUnclear = async <T>(engine: BrainEngine, row: WriteRequest, run: (
 
 /** Whether get_page shows this writer the page's text; the one that can't read it can't have copied a placeholder from it. */
 const readsBody = ({ authority }: WriteRequest, { page }: PageSnapshot) => !authority.remote
-  || (hasScope(authority.scopes, 'read') && (authority.operations?.includes('get_page') ?? true) && !isQuarantined(page.frontmatter));
+  || ((authority.operations?.includes('get_page') ?? hasScope(authority.scopes, 'read')) && !isQuarantined(page.frontmatter));
 
 /** What this writer's reads show of the page. A writer who can't read it is refused with a placeholder, whatever the page holds. */
 async function shownPage(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, rule: string): Promise<AsyncIterable<string>> {
@@ -306,7 +319,7 @@ export async function keepStoredSecrets(engine: BrainEngine, row: WriteRequest, 
   if (!isSentText(row) || snapshot.page.deleted_at || !holdsPlaceholder(text)) return { text, kept: null };
   const sent = row.intent as Record<string, unknown> | null;
   if (edited !== undefined && !(sent?.body_ref ? placeholders(text).length > placeholders(edited).length : holdsPlaceholder(JSON.stringify([sent?.text, sent?.edits, sent?.section])))) return { text, kept: null };
-  if (isSegmentedPage(snapshot.page)) {
+  if (bodyUnread(snapshot.page)) {
     await assertNoPlaceholderForSecret(rule => shownPage(engine, row, snapshot, rule), async function* () { yield text; }, rule => refuse(engine, row, rule));
     return { text, kept: null };
   }

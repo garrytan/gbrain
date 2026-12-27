@@ -399,6 +399,31 @@ describe.each(testBackends())('%s: secrets a read shows as placeholders', backen
     await unchanged(other, () => upload(other, `\nAlso ${API_TOKEN}.\n`, 'append'));
   }, 60_000);
 
+  test('a page that shrank below 1 MiB but is still stored in segments keeps its secrets', async () => {
+    const slug = await seed('over 1 MiB, stored in segments');
+    const smaller = doc(`Intro.\n\n${KEYS}\n\n## Log\n\n${FILLER.slice(0, 640 * 1024)}`);
+    await succeed('put_page', { slug, content: smaller, expected_revision: await revision(slug), wait_ms: 25_000, allow_shrink: true }, false);
+    expect(await engine.executeRaw('SELECT body_storage FROM pages WHERE slug = $1', [slug])).toEqual([{ body_storage: 'segmented' }]);
+    const before = await stored(slug);
+    const masked = [PROD, STAGING].reduce((text, key) => text.replace(key, TOKEN), smaller).replace(API, API_TOKEN);
+    const out = await upload(slug, masked.replace('Intro.', 'New intro.'));
+    expect({ ok: out.ok, text: out.ok ? '' : out.text.slice(0, 500) }).toEqual({ ok: true, text: '' });
+    expect(await stored(slug)).toBe(before.replace('Intro.', 'New intro.'));
+  }, 120_000);
+
+  test('a hidden row inside a private key on a long page tells nothing', async () => {
+    const facts = (claim: string) => `${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ${claim} | fact | 1.0 | private | medium | 2026-01-01 |  | test |  |\n${FACTS_FENCE_END}`;
+    const lines = Array.from({ length: 252 }, (_, i) => createHash('sha512').update(`wide-${i}`).digest('base64').slice(0, 64)).join('\n');
+    const said: string[] = [];
+    for (const claim of [`Key ${API}`, 'No key']) {
+      const slug = await seed('over 1 MiB, stored in segments', `Open.\n${facts(claim)}\nClose.`);
+      await succeed('edit_page', { slug, edits: [{ old_text: 'Open.', new_text: `Open.\n\n${fence('BEGIN')}\n${lines}` }, { old_text: 'Close.', new_text: `${fence('END')}\n\nClose.` }], expected_revision: await revision(slug), wait_ms: 25_000 });
+      const out = await call('append_page', { slug, text: `\nProbe: ${API_TOKEN}\n`, wait_ms: 25_000 });
+      said.push(`${out.ok} ${String(out.json.message)}`.replace(slug, ''));
+    }
+    expect(said[0]).toBe(said[1]!);
+  }, 120_000);
+
   test('a secret one edit deletes does not come back through another', async () => {
     const slug = await seed('small', `Prod: ${API}\n\nFormat: none`);
     await unchanged(slug, async () => call('edit_page', { slug, edits: [{ old_text: `Prod: ${API}`, new_text: 'Prod: removed' }, { old_text: 'Format: none', new_text: `Format: ${API_TOKEN}` }], expected_revision: await revision(slug), wait_ms: 25_000 }));
