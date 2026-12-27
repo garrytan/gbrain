@@ -47,6 +47,7 @@ import type { Notice } from '../agent-output.ts';
 import { readCardIdentity, type CardIdentity } from './entity-card-identity.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
+import { factVisibilityCandidateSql } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -659,9 +660,10 @@ async function assembleCard(
   };
   // Facts saved about this entity may sit under a sibling page or the bare subject slug (siblings.ts).
   const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(orElse([pageSlug]));
+  // Of those, the ones that hold a fact this reader could be shown; listFactsByEntity then applies the whole read rule.
   const heldSlugs = lacksRawSql(engine) ? factSlugs : await engine
     .executeRaw<{ entity_slug: string }>(
-      `SELECT DISTINCT entity_slug FROM facts WHERE source_id = $1 AND entity_slug = ANY($2::text[]) AND expired_at IS NULL${worldOnly ? ` AND visibility = 'world'` : ''}`,
+      `SELECT DISTINCT entity_slug FROM facts WHERE source_id = $1 AND entity_slug = ANY($2::text[]) AND expired_at IS NULL${worldOnly ? ` AND ${factVisibilityCandidateSql('facts', ['world'])}` : ''}`,
       [sourceId, factSlugs])
     .then(rs => factSlugs.filter(slug => rs.some(r => r.entity_slug === slug)))
     .catch(orElse(factSlugs));
