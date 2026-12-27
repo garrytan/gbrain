@@ -5,7 +5,7 @@
  *    A save that got no answer is asked again under the same id, so that it is made once.
  * 2. Fails when: a request can name its caller or its key, a repeated save has another id, a key that only reads is shown more than that, or a
  *    refusal of the engine doesn't reach the caller as it is.
- * 3. What a save does is tested in rust-next/stage1-integrated/crates/gbrain-save, and with the real engine in rust-next-save-engine.test.ts.
+ * 3. What a save does is tested in rust-next/stage1-integrated/crates/gbrain-save.
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
