@@ -9,16 +9,18 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runSources } from '../src/commands/sources.ts';
 import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { connectorFenceRefusal } from '../src/core/persistence/connector-sync.ts';
 import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { hideGonePages } from '../src/core/persistence/sync-delete-tombstones.ts';
-import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { disposePersistenceConsumer, waitForWrites } from '../src/core/persistence/service.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -33,8 +35,8 @@ const HOUR = 3_600_000;
 const NOW = Math.floor(Date.now() / 1000) * 1000;
 const OWNER = 'owner@example.invalid';
 
-/** One item of the provider: `say` changes its text, `move` gives its page another address, and the first one again when called twice. */
-interface Item { services: string; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void }
+/** One item of the provider: `say` changes its text, `gone` deletes it or brings it back, `move` gives its page another address, and the first one again when called twice. */
+interface Item { services: string; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; gone?(gone: boolean): void }
 
 const items: Record<string, () => Item> = {
   gmail: () => {
@@ -55,13 +57,14 @@ const items: Record<string, () => Item> = {
       etag: String(++edits), updated: new Date(NOW + edits * HOUR).toISOString() });
     at();
     return { services: 'calendar', fetch: async () => json({ items: [event], nextSyncToken: `next-${edits}` }),
-      say: text => { event.description = text; at(); }, move: () => { day = 4 - day; at(); } };
+      say: text => { event.description = text; at(); }, move: () => { day = 4 - day; at(); }, gone: gone => { event.status = gone ? 'cancelled' : 'confirmed'; at(); } };
   },
   contacts: () => {
     const contact: Record<string, unknown> = { resourceName: 'people/c1', names: [{ displayName: 'Bob Example' }], emailAddresses: [{ value: 'bob@example.invalid' }] };
     let moved = false;
     return { services: 'contacts', fetch: async url => json(new URL(url).pathname.endsWith('/people/me/connections') ? { connections: [contact], nextSyncToken: 'next' } : { contactGroups: [] }),
-      say: text => { contact.organizations = [{ name: text }]; }, move: () => { moved = !moved; contact.names = [{ displayName: moved ? 'Bob Sample' : 'Bob Example' }]; } };
+      say: text => { contact.organizations = [{ name: text }]; }, move: () => { moved = !moved; contact.names = [{ displayName: moved ? 'Bob Sample' : 'Bob Example' }]; },
+      gone: gone => { contact.metadata = { deleted: gone }; } };
   },
 };
 
@@ -104,10 +107,11 @@ for (const backend of testBackends()) describe(`what the brain holds about a Goo
       expect(rows).toHaveLength(1);
       return rows[0]!;
     };
-    const sync = (change: () => void, live = page) => quietly(async () => {
+    const settle = async () => { await waitForWrites(engine, await engine.executeRaw('SELECT * FROM persistence_requests WHERE source_id=$1', [id]), { engine: engine.kind }); };
+    const sync = (change: () => void, live = page, refusals = false) => quietly(async () => {
       change();
       await runGoogleSync(engine, id, parseGoogleSourceConfig(config, dir), { ...options, sourceId: id } as never, withGoogleAccount(item.fetch as never, OWNER));
-      if (managed) await settleConnectorWrites(engine, id);
+      if (managed) await (refusals ? settle() : settleConnectorWrites(engine, id));
       return live();
     });
     const minted = await mintLegacyToken(engine, { name: `agent-example-${n}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [id] });
@@ -148,6 +152,30 @@ for (const backend of testBackends()) describe(`what the brain holds about a Goo
 <!--- gbrain:takes:end -->`;
 
   for (const [name, make] of Object.entries(items)) for (const managed of [true, false]) describe(`${name}, managed writes ${managed ? 'on' : 'off'}`, () => {
+    if (!managed) test('a sync stopped before the earlier page is hidden leaves one page after the next sync, with everything on it', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      await s.add(false, 'remember', { fact: OPEN, entity: first.slug, provenance: 'a call' });
+      await s.add(false, 'add_tag', { slug: first.slug, tag: 'harbor' });
+      await s.add(false, 'add_timeline_entry', { slug: first.slug, date: '2026-01-20', summary: ENTRY });
+      const { transaction, executeRaw } = engine;
+      const stopped = () => { if (/hideGonePages/.test(new Error().stack!)) throw new Error('stopped'); };
+      engine.transaction = async function (this: BrainEngine, ...args: never[]) { stopped(); return (transaction as Function).apply(this, args); } as never;
+      engine.executeRaw = async function (this: BrainEngine, ...args: never[]) { stopped(); return (executeRaw as Function).apply(this, args); } as never;
+      try { await s.sync(item.move, async () => first).catch(() => {}); } finally { Object.assign(engine, { transaction, executeRaw }); }
+      expect(await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [s.id])).toHaveLength(2);
+
+      for (const text of ['zebracorn two', 'zebracorn three']) {
+        const second = await s.sync(() => item.say(text));
+        expect(second.slug).not.toBe(first.slug);
+        expect(await s.facts(second.slug)).toEqual([OPEN]);
+        expect(await s.tags(second)).toContain('harbor');
+        expect(await s.timeline(second)).toEqual([ENTRY]);
+        expect(s.file(second.slug)).toContain(text);
+      }
+    }, 60_000);
+
     for (const remote of [true, false]) test(`facts, tags and dated entries added ${remote ? 'over a connection' : 'on this machine'} go there and back once, and later changes still arrive`, async () => {
       const item = make();
       const s = await start(item, managed);
@@ -211,6 +239,125 @@ for (const backend of testBackends()) describe(`what the brain holds about a Goo
       expect(await s.call(false, 'recall', { entity: second.slug })).toContain(OPEN);
       for (const { slug } of [first, second]) expect(await s.call(true, 'recall', { entity: slug })).not.toContain(OPEN);
     }, 60_000);
+
+    test('a take added after a dated entry, whose table stands below the timeline, goes along and stops no sync', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      await s.add(false, 'add_timeline_entry', { slug: first.slug, date: '2026-01-20', summary: ENTRY });
+      await s.add(false, 'takes_add', { slug: first.slug, claim: OPEN, kind: 'take', holder: 'world' });
+      expect((await engine.getPage(first.slug, { sourceId: s.id }))!.timeline).toContain(OPEN);
+      const second = await s.sync(item.move);
+      expect(second.slug).not.toBe(first.slug);
+      for (const change of [() => {}, () => item.say('zebracorn two')]) {
+        expect(await s.sync(change)).toEqual(second);
+        expect(await s.timeline(second)).toEqual([ENTRY]);
+        expect((await engine.executeRaw<{ claim: string }>('SELECT claim FROM takes WHERE page_id=$1 AND active', [second.id])).map(row => row.claim)).toEqual([OPEN]);
+        expect(s.file(second.slug).split(OPEN)).toHaveLength(2);
+      }
+      expect((await engine.getPage(second.slug, { sourceId: s.id }))!.compiled_truth).toContain('zebracorn two');
+    }, 60_000);
+
+    if (!managed) test('an item with a tag: every later change arrives, at its first name and at the new one', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      await s.add(false, 'add_tag', { slug: first.slug, tag: 'harbor' });
+      for (const [move, texts] of [[() => {}, ['zebracorn two', 'zebracorn three', 'zebracorn four']], [item.move, ['zebracorn five', 'zebracorn six', 'zebracorn seven']]] as const) {
+        const live = await s.sync(move);
+        for (const text of texts) {
+          expect(await s.sync(() => item.say(text))).toEqual(live);
+          expect(s.file(live.slug)).toContain(text);
+          expect(await s.tags(live)).toEqual(['harbor']);
+        }
+      }
+      const second = await s.sync(() => {});
+      expect(second.slug).not.toBe(first.slug);
+      await s.add(false, 'remove_tag', { slug: second.slug, tag: 'harbor' });
+      await s.sync(() => item.say('zebracorn eight'));
+      expect(await s.tags(second)).toEqual([]);
+      expect(s.file(second.slug)).toContain('zebracorn eight');
+      expect(s.file(second.slug)).not.toContain('harbor');
+    }, 60_000);
+
+    if (make().gone) test('an item that was deleted and comes back brings such a table along', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      await s.add(false, 'add_timeline_entry', { slug: first.slug, date: '2026-01-20', summary: ENTRY });
+      await s.add(false, 'takes_add', { slug: first.slug, claim: OPEN, kind: 'take', holder: 'world' });
+      await s.sync(() => item.gone!(true), async () => first);
+      expect(await engine.getPage(first.slug, { sourceId: s.id })).toBeNull();
+      const back = await s.sync(() => { item.gone!(false); item.say('zebracorn two'); });
+      expect(back.slug).toBe(first.slug);
+      const stored = (await engine.getPage(back.slug, { sourceId: s.id }))!;
+      expect(stored.compiled_truth).toContain('zebracorn two');
+      expect(stored.compiled_truth).toContain(OPEN);
+      expect(stored.timeline).toContain(ENTRY);
+    }, 60_000);
+
+    if (managed && make().gone) test.each(name === 'calendar' ? [false, true] : [false])('an item that comes back to tables nobody can read stays refused on one receipt (page stored in segments: %s)', async long => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say(long ? 'zebracorn one. '.repeat(100_000) : 'zebracorn one'));
+      const read = { revision: (await engine.readPageSnapshot(first.slug, { sourceId: s.id }))!.revision, content: s.file(first.slug) };
+      const takes = TABLES.slice(TABLES.indexOf('## Takes'));
+      await s.add(false, 'put_page', { slug: first.slug, expected_revision: read.revision, content: `${read.content.trimEnd()}\n\n${takes}\n\n<!-- timeline -->\n\n- **2026-01-20** | ${ENTRY}\n\n${takes.replace('harbor plan', 'ferry plan')}\n` });
+      expect(await engine.executeRaw('SELECT body_storage FROM pages WHERE id=$1', [first.id])).toEqual([{ body_storage: long ? 'segmented' : 'inline' }]);
+      await s.sync(() => item.gone!(true), async () => first);
+      const refused = () => engine.executeRaw("SELECT 1 FROM persistence_requests WHERE source_id=$1 AND state='failed'", [s.id]);
+      item.gone!(false);
+      for (let run = 0; run < 3; run++) {
+        await expect(s.sync(() => {}, async () => first, true)).rejects.toMatchObject({ code: 'connector_fence_below_timeline' });
+        expect(await refused()).toHaveLength(1);
+      }
+    }, 60_000);
+
+    test('tables that cannot be read keep their page, and no sync stops', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      const read = JSON.parse(await s.call(false, 'get_page', { slug: first.slug, include_content: true })) as { revision: string; content: string };
+      const takes = TABLES.slice(TABLES.indexOf('## Takes'));
+      await s.add(false, 'put_page', { slug: first.slug, expected_revision: read.revision, content: `${read.content.trimEnd()}\n\n${takes}\n\n<!-- timeline -->\n\n- **2026-01-20** | ${ENTRY}\n\n${takes.replace('harbor plan', 'ferry plan')}\n` });
+      const live = async () => (await engine.executeRaw<{ id: number; slug: string }>('SELECT id, slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2', [s.id, first.id]))[0]!;
+      const second = await s.sync(item.move, live);
+      expect(second.slug).not.toBe(first.slug);
+      const kept = (await engine.getPage(first.slug, { sourceId: s.id }))!;
+      expect([kept.compiled_truth.includes('The harbor plan will hold'), kept.timeline!.includes('The ferry plan will hold')]).toEqual([true, true]);
+      await s.sync(() => item.say('zebracorn two'), live);
+      expect((await engine.getPage(second.slug, { sourceId: s.id }))!.compiled_truth).toContain('zebracorn two');
+    }, 60_000);
+
+    if (managed) test('a sync that earlier runs stopped over such a table goes on by itself, and a held item after retry-held', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const first = await s.sync(() => item.say('zebracorn one'));
+      await s.add(false, 'add_timeline_entry', { slug: first.slug, date: '2026-01-20', summary: ENTRY });
+      await s.add(false, 'takes_add', { slug: first.slug, claim: OPEN, kind: 'take', holder: 'world' });
+      let left = first;
+      const refused = () => engine.executeRaw<{ request_id: string }>("SELECT request_id FROM persistence_requests WHERE source_id=$1 AND state='failed' AND error_code='connector_fence_below_timeline'", [s.id]);
+      const stop = async (change: () => void) => {
+        const read = engine.getPage;
+        engine.getPage = (async (slug, opts) => {
+          if (slug === left.slug && new Error().stack!.includes('pageItemLeaves')) throw connectorFenceRefusal(s.id, slug, 'an earlier version');
+          return read.call(engine, slug, opts);
+        }) as typeof read;
+        try { await s.sync(change, async () => left, true).catch(error => expect(error).toMatchObject({ code: 'connector_fence_below_timeline' })); } finally { engine.getPage = read; }
+      };
+      for (const runs of [1, 3]) {
+        const before = (await refused()).length;
+        await stop(item.move);
+        for (let run = 1; run < runs; run++) await stop(() => {});
+        expect((await refused()).length).toBeGreaterThan(before);
+        if (runs === 3) await s.quietly(() => runSources(engine, ['retry-held', s.id]));
+        const now = await s.sync(() => {}, undefined, true);
+        expect(now.slug).not.toBe(left.slug);
+        expect(await s.timeline(now)).toEqual([ENTRY]);
+        expect((await engine.executeRaw<{ claim: string }>('SELECT claim FROM takes WHERE page_id=$1 AND active', [now.id])).map(row => row.claim)).toEqual([OPEN]);
+        left = now;
+      }
+    }, 90_000);
 
     for (const inText of [true, false]) test(`two pages of one item keep every fact: ${inText ? 'facts in their text stay with each page' : 'other facts come together on the one that stays'}`, async () => {
       const item = make();
