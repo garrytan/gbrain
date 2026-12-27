@@ -297,9 +297,11 @@ export async function importRendered(
     deps.log(`[google] ${purgedItemSkipped(deps.sourceId, slug, purged)}`);
     return null;
   }
-  const leftFor = existing ? [] : await pagesLeftFor(deps.engine, deps.sourceId, parseMarkdown(markdown, relPath).frontmatter, slug);
-  const leaves = await pageItemLeaves(deps.engine, deps.sourceId, slug, leftFor, 'Google connector fence carry');
-  const left = leaves === 'kept' ? null : leaves;
+  const earlier = await pagesLeftFor(deps.engine, deps.sourceId, parseMarkdown(markdown, relPath).frontmatter, slug);
+  const leftFor = existing ? [] : earlier;
+  const leaves = await pageItemLeaves(deps.engine, deps.sourceId, slug, earlier, 'Google connector fence carry');
+  // A sync stopped between writing this page and hiding the earlier one leaves both: the tags go along again, so the earlier page can still be handed over.
+  const left = leaves === 'kept' || existing && leaves && !await canHandOver(deps.engine, deps.sourceId, leaves.page.slug, slug) ? null : leaves;
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing ?? left?.page ?? (leaves === 'kept' ? null : await storedConnectorPage(deps.engine, deps.sourceId, slug, 'Google connector fence carry', true)), markdown, 'Google connector fence carry');
   const parsed = parseMarkdown(markdown, relPath);
   if (left?.tags.some(tag => !parsed.tags.includes(tag))) {
@@ -315,7 +317,8 @@ export async function importRendered(
     return null;
   }
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
-  const guard = databaseOnly ? null : existing ? await replaceableFile(deps.engine, deps.sourceId, slug, filePath, withStoredFactsFence)
+  // Without managed writes a tag added on the brain is not in the file, so a file without it holds no edit.
+  const guard = databaseOnly ? null : existing ? await replaceableFile(deps.engine, deps.sourceId, slug, filePath, withStoredFactsFence, { alsoCompare: [] })
     : await replaceableFileWithoutPage(deps.engine, deps.sourceId, slug, filePath);
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,

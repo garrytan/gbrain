@@ -4,7 +4,7 @@ import type { StoredBody } from '../facts/file-body-guard.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/concept-publication.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
+import { assertInlineBody, bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
 import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 import type { BrainEngine } from '../engine.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
@@ -13,16 +13,18 @@ import type { Page } from '../types.ts';
 /** The stored page a connector renders over, its body whole: one stored in segments is read back as strings, up to 24 MiB (#13252), and marked as such; its `body_bytes` still says it was in segments. `hidden`: also a page a sync hid, whose additions go into the render of an item that comes back. */
 export async function storedConnectorPage(engine: BrainEngine, sourceId: string, slug: string, site: string, hidden = false): Promise<Page | null> {
   const page = await engine.getPage(slug, { sourceId, includeDeleted: hidden });
-  if (!page || !isSegmentedPage(page)) return page;
+  const movable = async (page: Page) => page.deleted_at ? { ...page, ...await withFencesInBody(page) } : page;
+  if (!page || !isSegmentedPage(page)) return page && movable(page);
   const { wholeBodySnapshot } = await import('../persistence/segmented-apply.ts');
   const whole = (await wholeBodySnapshot(engine, await engine.readPageSnapshot(slug, { sourceId, includeDeleted: hidden }), site))?.page;
-  return whole ? { ...whole, body_storage: 'inline', body_bytes: page.body_bytes } : null;
+  return whole ? movable({ ...whole, body_storage: 'inline', body_bytes: page.body_bytes }) : null;
 }
 
 /**
  * The live page an item leaves because `render` gives it another name, body whole, with its tags; null when it leaves none.
  * Its additions go into the render, and its records follow when it is retired (#13087). `'kept'`: it leaves one whose text
- * would show more than readers get there, so that page stays and the render takes no additions, from an older page either.
+ * would show more than readers get there, or whose tables can't be read, so that page stays and the render takes no
+ * additions, from an older page either.
  * `leftFor`: the item's earlier pages (pagesLeftFor), read once for this and carryOwnText.
  */
 export async function pageItemLeaves(engine: BrainEngine, sourceId: string, slug: string, leftFor: readonly string[], site: string): Promise<{ page: Page; tags: string[] } | 'kept' | null> {
@@ -30,10 +32,16 @@ export async function pageItemLeaves(engine: BrainEngine, sourceId: string, slug
   for (const left of leftFor) {
     const page = left === slug ? null : await storedConnectorPage(engine, sourceId, left, site);
     if (!page) continue;
-    if (!await holdsBackRows(engine, sourceId, page)) return { page, tags: await engine.getTags(left, { sourceId }) };
+    Object.assign(page, await withFencesInBody(page));
+    if (!conceptPreservationHold(page) && !await holdsBackRows(engine, sourceId, page)) return { page, tags: await engine.getTags(left, { sourceId }) };
     kept = true;
   }
   return kept ? 'kept' : null;
+}
+
+/** A page's text with its facts and takes tables above the timeline, where a render can carry them: `gbrain takes add` puts a table below a dated entry. Null when it has none there, or none that can be moved whole. No repair reaches a hidden page, so one that comes back needs this too. */
+export async function withFencesInBody(page: Page): Promise<{ compiled_truth: string; timeline: string } | null> {
+  return !bodyUnread(page) && hasFence(page.timeline) ? (await import('../repair/connector-fences.ts')).relocateTimelineFences(page) : null;
 }
 
 /** Whether readers get less of the page's facts table than its text says; a copy of that text would show them the rest. */
@@ -49,7 +57,7 @@ export async function canHandOver(engine: BrainEngine, sourceId: string, from: s
   const old = await storedConnectorPage(engine, sourceId, from, 'Google connector hand-over'), now = await storedConnectorPage(engine, sourceId, to, 'Google connector hand-over');
   if (!now) return false;
   if (!old) return true;
-  if (await holdsBackRows(engine, sourceId, old)) return false;
+  if (conceptPreservationHold({ ...old, ...await withFencesInBody(old) }) || await holdsBackRows(engine, sourceId, old)) return false;
   // Compared as text: on a brain that does not manage its writes, the rows of the new text are read into tables later.
   const rows = (page: Page) => {
     const parts = [page.compiled_truth, page.timeline ?? ''].map(text => ({ facts: parseFactsFence(text), takes: parseTakesFence(text) }));
