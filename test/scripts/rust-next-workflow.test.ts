@@ -20,7 +20,7 @@ const EXPECTED_PATHS = [
   'rust-next/Cargo.toml',
   'src/cli/rust-next/**',
   'src/core/rust-next/**',
-  'test/rust-next-query*.test.ts',
+  'test/rust-next-*.test.ts',
   '.github/workflows/rust-next.yml',
 ];
 

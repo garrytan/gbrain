@@ -25,7 +25,7 @@ import {
   requestTurnContext,
   resolveViaIpc,
 } from '../src/core/context/resolve-ipc.ts';
-import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../src/core/engine-capability-errors.ts';
 import {
   appendCheckpointManifest,
   getSessionContextState,

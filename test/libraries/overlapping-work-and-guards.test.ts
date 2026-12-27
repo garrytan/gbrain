@@ -11,7 +11,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import postgres from '#postgres';
 import { disconnectLibraryRows, selectLibraryGrants, upsertLibraryGrantRow } from '../../src/core/engine-sql/libraries.ts';
-import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../../src/core/engine-capability-errors.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { formatLocatorCanonical } from '../../src/core/libraries/citation-id.ts';

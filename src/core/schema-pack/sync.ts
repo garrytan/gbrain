@@ -21,7 +21,7 @@ import { loadActivePackBestEffort } from './best-effort.ts';
 import type { OperationContext } from '../operations.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
-import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
+import { rethrowCapabilityMissing } from '../engine-capability-errors.ts';
 
 export interface SyncOpts {
   /** Apply UPDATE statements. Default false (dry-run). */

@@ -63,3 +63,12 @@ export class TrustFloorError extends Error {
     this.name = 'TrustFloorError';
   }
 }
+
+/**
+ * True for an engine's refusal of a call on a transaction a panic or a failed undo left rollback-only (`invalid_state`,
+ * message `the transaction is aborted: ...`; rust/docs/store/transactions.md). A member that maps its own
+ * `invalid_state` refusal passes this one through unchanged, and a caller that tolerates a failed read rethrows it.
+ */
+export function isAbortedTransaction(error: unknown): boolean {
+  return error instanceof Error && (error as { code?: unknown }).code === 'invalid_state' && error.message.startsWith('the transaction is aborted:');
+}
