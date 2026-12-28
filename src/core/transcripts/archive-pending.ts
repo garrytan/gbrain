@@ -9,6 +9,8 @@ import type { BrainEngine } from '../engine.ts';
 import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import { isTerminalWriteState, isWriteRequestId, type WriteRequestState } from '../persistence/types.ts';
 
+/** What the archive stamps on the pages it writes. */
+export const ARCHIVE_INGESTED_VIA = 'cli:transcripts-archive';
 const LEDGER_PREFIX = BULK_CONFIG_EXCLUDED_PREFIX;
 
 export interface ArchiveHeld { code: string; message: string }

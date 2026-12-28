@@ -10,6 +10,11 @@ import { constructEngine } from './engine-construct.ts';
 export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
   const engine = await constructEngine(config);
 
+  // A purge also removes the page writes an older release recorded for shadow mode, which hold the page's text.
+  const { deleteRecordings, recordingsOf } = await import('../commands/shadow-home.ts');
+  const recordings = recordingsOf(config);
+  if (recordings) (await import('./belief/purge-record.ts')).onPurgeIntent(() => deleteRecordings(config), recordings);
+
   // #4218: route gateway.chat() usage accounting into this engine's
   // chat_usage_log. Every production engine flows through this factory, so
   // registering here covers CLI, MCP serve, and the minion worker without
