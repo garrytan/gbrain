@@ -36,6 +36,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/embedding-dim-check.ts': 'embedding columns only',
   'src/core/facts/embedding-stale-members.ts': 'embedding columns only (the embed --stale --facts statements moved from src/core/embed-facts.ts, master PR #11356)',
   'src/core/extract/receipt-writer.ts': 'gbrain-generated extraction receipt page (counts, cost, model id); no external text',
+  'src/core/facts/adopt-stated-facts.ts': 'guardFenceRows calls it for a page the page gate already assessed: gives a stored fact the row number of the page row that states the same claim; no new claim text, the fact keeps its trust tier, and one held as suspicious is left out',
   'src/core/facts/derivation-inputs.ts': 'derivation edge ledger; ids only',
   'src/core/facts/derived-page-purge.ts': 'purge scrubs derived fence rows and expires derived facts; no new text',
   'src/core/facts/file-body-guard.ts': 'row-locked compare-and-swap body mirror: fence-write callers gate newly appended rows; forget, proposal-supersede, unfenced-facts and phantom-redirect only strike, adopt or relocate facts already stored; this helper adds no independently sourced text',
