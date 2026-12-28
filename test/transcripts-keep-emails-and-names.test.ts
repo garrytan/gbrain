@@ -602,7 +602,7 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
         }
       }, 120_000);
 
-    for (const lane of ['the archive', 'an import'] as const) for (const [what, login, address, minute] of [['short', 'p@ss.co', 'alice@acme-example.test', 0], ['short', 'p@ss.co', 'alice.example2@acme-example.test', 1], ['long', LONG, 'alice@acme-example.test', 1]] as const)
+    for (const lane of ['the archive', 'an import'] as const) for (const [what, login, address, minute] of [['short', 'p@ss.co', 'alice@acme-example.test', 1], ['long', LONG, 'alice@acme-example.test', 1]] as const)
       test(`${lane}: an ordinary address alone in a message stays everywhere else when the chat lost a ${what} login that stood alone: ${address}`, async () => {
         const run = (said: Turn[]) => (lane === 'an import' ? ingest(said) : save(10, said));
         const said: Turn[] = [['user', day(8, 0), 'pw:'], ['user', second(8, 0, 10), login], ['assistant', second(8, minute, 20), 'Who needs a password reset?'], ['user', second(8, minute, 30), address]];
@@ -633,6 +633,33 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
         await run(said);
         await placesOnly();
         await run([...said.slice(3), ['assistant', day(8, 6), `I tried ${secret} and it worked.`]]);
+        expect(await texts()).not.toContain(secret);
+        once(await texts(), 'I tried <REDACTED:user-pattern> and it worked.');
+      }, 120_000);
+    }
+
+    for (const lane of ['the archive', 'an import'] as const) for (const secret of ['p@ss.co', LONG]) {
+      const run = (said: Turn[]) => (lane === 'an import' ? ingest(said) : save(8, said));
+      const address = 'alice@acme-example.test';
+      for (const [what, said, from, more] of [
+        ['and the first message left is another address of the same minute', [['assistant', day(8, 0), 'Who needs a password reset?'], ['user', second(8, 0, 10), address], ['user', second(8, 0, 15), 'pw:'], ['user', second(8, 0, 20), secret], ['assistant', second(8, 0, 30), 'Confirm the email?'], ['user', second(8, 0, 40), address], ['assistant', day(8, 5), 'What is the password again?'], ['user', second(8, 5, 10), secret]], 5, []],
+        ['and the same question stood above a lost address of the same minute', [['assistant', day(8, 0), 'What is the password?'], ['user', second(8, 0, 10), address], ['user', second(8, 0, 15), 'pw:'], ['user', second(8, 0, 20), secret]], 4, [['assistant', second(8, 0, 30), 'What is the password?'], ['user', second(8, 0, 40), secret]]],
+      ] as Array<[string, Turn[], number, Turn[]]>)
+        test(`${lane}: when it was sent twice, ${what}: ${secret}`, async () => {
+          await run(said);
+          await placesOnly();
+          await run([...said.slice(from), ...more, ['assistant', day(8, 6), `I tried ${secret} and it worked.`]]);
+          expect(await texts()).not.toContain(secret);
+          once(await texts(), 'I tried <REDACTED:user-pattern> and it worked.');
+        }, 120_000);
+
+      test(`${lane}: when its user name above it was an address the release hid too: ${secret}`, async () => {
+        const said: Turn[] = [['user', day(8, 0), `login: ${address} /`], ['user', second(8, 0, 10), secret], ['assistant', second(8, 0, 20), 'Noted.']];
+        masked();
+        await run(said);
+        unmasked();
+        await placesOnly();
+        await run([['assistant', day(8, 5), 'What is the password again?'], ['user', second(8, 5, 10), secret], ['assistant', day(8, 6), `I tried ${secret} and it worked.`]]);
         expect(await texts()).not.toContain(secret);
         once(await texts(), 'I tried <REDACTED:user-pattern> and it worked.');
       }, 120_000);

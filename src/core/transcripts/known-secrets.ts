@@ -14,7 +14,7 @@
  * source id cannot start with `~`.
  */
 import { createHash, randomBytes, scryptSync } from 'node:crypto';
-import { aboveNext, addressShapes, isAddressShape } from '../address-logins.ts';
+import { addressShapes, isAddressShape } from '../address-logins.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -103,36 +103,26 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
     return { said, gone: (row.logins ?? []).filter(login => !said.some(one => one.hash === login.hash)) };
   };
   /**
-   * The logins of `unsure` that a page shows right below what named them. Many messages can look the same there, so a place
-   * belongs to a message of the file when the minute and the words above are the same (the file's first message has none
-   * above). Any other place is one the chat lost: a message it lost altogether, or an earlier copy of one it still has.
+   * The logins of `unsure` that a page shows right below what named them. Many messages can look the same there, and nothing
+   * tells which one the chat lost: each that can have stood in the place is tried, by its minutes when they are known.
    */
   const namedAbove = (days: ReadonlyArray<ReadonlyArray<ShownTurn>>): Set<string> => {
     const dated = fileHasTimes(session);
-    const knownOf = (m: TranscriptMessage) => find(m.role, texts.get(m)!);
-    const words = (text: string | undefined) => stripped(aboveNext(text ?? '')).replaceAll(MARKS_RE, '');
     const named = new Set<string>();
-    for (const hash of new Set(unsure.flatMap(m => knownOf(m)!.shown))) {
-      const places = days.flatMap((turns, day) => turns.flatMap((turn, i) => (hashOf(turn.label, stripped(turn.text)) === hash ? [{ minute: dated ? minuteOf(turn) : null, above: (turns[i - 1] ?? days[day - 1]?.at(-1))?.text ?? '', message: undefined as TranscriptMessage | undefined }] : [])));
-      for (let i = session.messages.length - 1; i >= 0; i--) {
-        const m = session.messages[i]!;
-        if (!knownOf(m)?.shown.includes(hash)) continue;
-        const place = places.findLast(one => !one.message && (!dated || !m.timestamp || one.minute === minuteOf(m)) && (!i || words(one.above) === words(redacted.session.messages[i - 1]!.text)));
-        if (place) place.message = m;
-      }
-      const gone = row.messages.filter(m => !inChat.has(m) && m.shown.includes(hash));
-      const isCopy = (known: KnownMessage, minute: number | null) => {
-        const at = (one: KnownMessage) => one.minutes?.some(other => other === null || other === minute) === true;
-        if (minute !== null && places.filter(one => !one.message && one.minute === minute).length <= gone.filter(at).length) return false;
-        // A long one's row has no times: then nothing tells it from a message the chat lost.
-        if (!known.minutes) return true;
-        return minute !== null ? at(known) : known.minutes.length > places.filter(one => one.message && knownOf(one.message) === known).length;
-      };
-      for (const { minute, above, message } of places) for (const m of message ? [message] : unsure.filter(m => knownOf(m)!.shown.includes(hash) && isCopy(knownOf(m)!, minute))) {
-        const { logins } = redact({ meta: { ...session.meta, title: undefined, raw: undefined }, messages: [{ role: 'user', timestamp: '', text: above }, { ...m }] });
+    const tried = new Set<string>();
+    const open = new Map(unsure.map(m => [find(m.role, texts.get(m)!)!, m]));
+    days.forEach((turns, day) => turns.forEach((turn, i) => {
+      const above = (turns[i - 1] ?? days[day - 1]?.at(-1))?.text;
+      if (!above || !turn.text.includes('<REDACTED:')) return;
+      const shown = hashOf(turn.label, stripped(turn.text));
+      for (const [known, m] of open) {
+        const id = `${known.around}${known.whole}${above}`;
+        if (!known.shown.includes(shown) || tried.has(id) || (dated && known.minutes?.every(at => at !== null && at !== minuteOf(turn)))) continue;
+        tried.add(id);
+        const { logins } = redact({ meta: { ...session.meta, title: undefined, raw: undefined }, messages: [{ role: 'user', timestamp: '', text: above.replaceAll(MARKS_RE, 'x@example.invalid') }, { ...m }] });
         for (const text of addressShapes(texts.get(m)!)) if (logins?.has(text)) named.add(text);
       }
-    }
+    }));
     return named;
   };
   const { gone } = saidNow();
