@@ -106,10 +106,10 @@ rows! {
 // Who is in, and that the brain is still being built. Owned by the store itself. `email` and `groups` are for the host and for models, which know from them who the people are.
 // One who was removed stays, `disabled`. `sources` are those a member may read. Without it, that's every one that isn't `owner_only` and
 // belongs to nobody else. A source without a row is nobody's: only the command line reads it. With `private_to`, a member's id or `owner` for the brain's owner, everything in the
-// source counts as marked private and is for that person alone, whatever `owners` and `owner_only` say. What is read from its files is trusted no more than `trust` says, if it says anything. Pages of an `archived` source are in no list for search, whoever asks. `owners` are the members a source belongs to, in shipped GBrain's `access_member_sources`.
+// source counts as marked private and is for that person alone, whatever `owners` and `owner_only` say. What is read from its files is trusted no more than `trust` says, if it says anything. Pages of an `archived` source are in no list for search, whoever asks. `owners` are the members a source belongs to, and they read what is private in it. `readers` are those it is shared with, in shipped GBrain's `access_member_sources`: nobody else reads it, and what is private in it is for the brain's owner. In one that is `all_private`, whatever is saved gets the private mark.
 rows! {
     30 Member { id: String, email: String, groups: Vec<String>, disabled: bool, sources: Option<BTreeSet<String>>, kept: Value }
-    32 Source { id: String, owner_only: bool, owners: Vec<String>, archived: bool, private_to: String, trust: String, kept: Value }
+    32 Source { id: String, owner_only: bool, owners: Vec<String>, readers: Vec<String>, archived: bool, private_to: String, all_private: bool, trust: String, kept: Value }
     33 Settings { owner: String }
     34 Loading {}
     35 FollowedTo { source: String, commit: String }

@@ -129,8 +129,7 @@ fn numbers(hex: &str) -> Option<Vec<f32>> {
 }
 
 impl CopiedPage {
-    /// `for_one`: the sources that are for one person alone.
-    fn ready(mut self, for_one: &BTreeSet<String>) -> Result<Ready> {
+    fn ready(mut self) -> Result<Ready> {
         let name = format!("{}/{}", self.page.source, self.page.slug);
         let mut marks = fields(&mut self.page.frontmatter, self.private);
         for (_, private, v) in &mut self.versions {
@@ -150,18 +149,17 @@ impl CopiedPage {
             }
             vectors.insert(column, ready);
         }
-        let whole_source = for_one.contains(&self.page.source);
         let filed = self.page.deleted_at.is_none().then(|| {
             if let Some(why) = self.no_file.take() {
                 return Err(why);
             }
-            let (path, said) = file_of(&self.page, &self.body, self.file.as_deref(), whole_source)?;
+            let (path, said) = file_of(&self.page, &self.body, self.file.as_deref())?;
             self.page.path.clone_from(&path);
             let staged = Staged {
                 id: self.id,
                 source: self.page.source.clone(),
                 path,
-                stays_out: self.page.is_private() && !whole_source,
+                stays_out: self.page.is_private(),
                 text: self.file.take().unwrap_or_default(),
             };
             Ok((staged, said))
@@ -229,13 +227,10 @@ pub(crate) fn is_ready(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn note(for_one: &mut BTreeSet<String>, s: &Source) -> Result<()> {
-    // It names a folder.
+/// It names a folder.
+fn has_a_name(s: &Source) -> Result<()> {
     if s.id.contains('/') || !gbrain_git::is_plain(&s.id) {
         return bad(&s.id, "a source can't have this name");
-    }
-    if !s.private_to.is_empty() {
-        for_one.insert(s.id.clone());
     }
     Ok(())
 }
@@ -303,7 +298,6 @@ pub fn copy(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
     target.last = target.store.snapshot()?.numbered_to()?;
     target.forget_unsaved()?;
     filed::forget_after(dir, target.last)?;
-    let mut for_one = BTreeSet::new();
     tell(out, &json!({ "after": target.last }))?;
     for line in lines {
         let line = line?;
@@ -311,7 +305,7 @@ pub fn copy(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
         match read(Ok(line))? {
             Line::Begin(_) => return bad("a line", "there is a first one already"),
             Line::Page(p) => {
-                let ready = p.ready(&for_one)?;
+                let ready = p.ready()?;
                 if ready.id <= target.last {
                     return bad(&ready.name, "it's not in order");
                 }
@@ -329,7 +323,7 @@ pub fn copy(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
                 .batch
                 .push(Item::Change(Box::new(Change::PutMember(m)))),
             Line::Source(s) => {
-                note(&mut for_one, &s)?;
+                has_a_name(&s)?;
                 target
                     .batch
                     .push(Item::Change(Box::new(Change::PutSource(s))));
@@ -562,7 +556,6 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
     };
     let mut files = There::read(dir, &places_of(dir)?, files)?;
     let mut filed = Filed::default();
-    let mut for_one = BTreeSet::new();
     tell(out, &json!({ "from": was.from }))?;
     let now = brain.records.store().snapshot()?;
     let there = now.unchecked();
@@ -606,7 +599,7 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
         match read(line)? {
             Line::Begin(_) => return bad("a line", "there is a first one already"),
             Line::Page(p) => {
-                let p = p.ready(&for_one)?;
+                let p = p.ready()?;
                 let id = p.id;
                 extra(&mut other, last, id)?;
                 last = id;
@@ -736,7 +729,7 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
                 members.insert(m.id);
             }
             Line::Source(s) => {
-                note(&mut for_one, &s)?;
+                has_a_name(&s)?;
                 *compared.entry("sources").or_default() += 1;
                 other.row(
                     "source",

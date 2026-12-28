@@ -1289,6 +1289,8 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Who saves where.** The command line on the brain's machine saves anywhere; `--source`, GBRAIN_SOURCE or `.gbrain-source` names the usual source. A member saves to the source of his key and to those that belong to him.
   `gbrain serve` over stdio saves to the source that `--save-to` names. If it names no member, it can save to every source that belongs to nobody, and nothing private. GBRAIN_SOURCE doesn't do it here, because `serve` answers from every source.
   A source needs a line for `load` before anybody but the command line can use it: `{"change": {"PutSource": {"id": "team"}}}`, with `"owners": ["alice"]` if it's a member's own.
+  With `"readers": ["bob"]` it's shared: they read and save what is open there, nobody else does, and what is private there is for the brain's owner alone. A source that Postgres binds to a member is one in a copy.
+  With `"all_private": true` whatever is saved there gets the private mark, and nothing takes it off.
 - **Private pages.** `visibility: private` between the `---` lines keeps a page to the owner of its source. A person or his agent sets it. A later save without the line keeps it, and only `visibility: world` lifts it.
   Whoever doesn't own the source can't save anything private there, because he couldn't read it himself. A private page stays on this machine and in no commit, unless its source is for private pages (`"private_to": "alice"`,
   or `"owner"` for the brain's owner). Everything in such a source is private and is committed in its own repository. If the page was open before, its older text stays in Git's history, and the notice `still_in_git` says so.

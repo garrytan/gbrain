@@ -474,9 +474,10 @@ impl Brain {
     /// member. The store reads nothing for a caller without a name or a list of sources, and never opens it one that is for the owner only.
     pub fn unnamed(&self) -> Caller {
         let mut sources = self.lookup.sources();
-        for s in &self.records.store().newest().access.sources {
+        let access = self.records.store().newest().access.clone();
+        for s in &access.sources {
             // One that has no page yet is there too, so that something can be saved in it.
-            if s.owners.is_empty() { sources.insert(s.id.clone()) } else { sources.remove(&s.id) };
+            if access.is_everybodys(&s.id) { sources.insert(s.id.clone()) } else { sources.remove(&s.id) };
         }
         Caller { sources: Some(sources), ..Caller::default() }
     }

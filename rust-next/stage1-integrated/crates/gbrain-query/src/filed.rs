@@ -47,12 +47,11 @@ fn has_all(said: &Body, body: &Body, is_whole: bool) -> bool {
     all.all(|w| there.any(|t| t == w))
 }
 
-/// A page's file, or why it has none. `whole_source`: everything in its source is for one person alone, and so is the repository.
+/// A page's file, or why it has none.
 pub(crate) fn file_of(
     page: &Page,
     body: &Body,
     text: Option<&str>,
-    whole_source: bool,
 ) -> std::result::Result<(String, Text), String> {
     let path = format!("{}.md", page.slug);
     let parts: Vec<&str> = path.split('/').collect();
@@ -76,13 +75,13 @@ pub(crate) fn file_of(
     if there.is_private() != page.is_private() {
         return Err("its file doesn't say who may read it".into());
     }
-    if !page.is_private() && !whole_source && !said.private.is_empty() {
+    if !page.is_private() && !said.private.is_empty() {
         return Err("its file would have private facts".into());
     }
     if !page.trust.is_empty() && lower(&page.trust, &there.trust) != there.trust {
         return Err("its file would be trusted more than the page".into());
     }
-    if !has_all(&said.content.body, body, page.is_private() || whole_source) {
+    if !has_all(&said.content.body, body, page.is_private()) {
         return Err("its file wouldn't have all of its text".into());
     }
     if plain(&there.frontmatter) != plain(&page.frontmatter) {

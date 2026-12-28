@@ -227,6 +227,11 @@ impl Ask<'_> {
         self.save(|| {
             let source = self.where_to()?;
             let about = self.about(&source)?;
+            let all_private = self.is_all_private(&source);
+            if all_private && (self.p.share == Some(true) || self.p.visibility.as_deref() == Some("world")) {
+                return self.stays_closed(&source);
+            }
+            let is_private = is_private || all_private;
             if is_private {
                 self.check_private(&self.access(), &source)?;
             }

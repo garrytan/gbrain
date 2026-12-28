@@ -410,7 +410,9 @@ impl Ask<'_> {
         let is_his = if self.is_unnamed() {
             access.is_everybodys(source)
         } else {
-            self.who.source.as_deref() == Some(source) || self.owns(access, source)
+            self.who.source.as_deref() == Some(source)
+                || self.owns(access, source)
+                || self.is_shared_with_him(access, source)
         };
         if !self.who.caller.local && !(is_his && access.reads(&rights, source)) {
             return refuse(
@@ -430,13 +432,18 @@ impl Ask<'_> {
         }
         Ok(())
     }
-    /// Those that belong to him by name.
+    fn is_shared_with_him(&self, access: &Access, source: &str) -> bool {
+        let member = self.who.caller.member.as_ref();
+        member.is_some_and(|m| access.readers_of(source).contains(m))
+    }
+    /// Those that belong to him or are shared with him, by name.
     fn his(&self, access: &Access) -> Vec<String> {
         let member = self.who.caller.member.as_ref();
         let is_his = |s: &Source, m| {
-            access
-                .private_to(&s.id)
-                .map_or_else(|| s.owners.contains(m), |of| of == m)
+            access.private_to(&s.id).map_or_else(
+                || s.owners.contains(m) || s.readers.contains(m),
+                |of| of == m,
+            )
         };
         let named = access
             .sources
@@ -494,10 +501,11 @@ impl Ask<'_> {
     pub fn has_own(&self) -> bool {
         !self.his(&self.access()).is_empty()
     }
-    /// One of his own, for what he hasn't said may be shared.
+    /// One of his own, or one that he shares with a few, for what he hasn't said may be shared.
     pub fn own_target(&self) -> Result<Option<String>> {
         let access = self.access();
-        let usual = self.usual(&access).filter(|s| self.owns(&access, s));
+        let usual = self.usual(&access);
+        let usual = usual.filter(|s| self.owns(&access, s) || self.is_shared_with_him(&access, s));
         let mut his = self.his(&access);
         let own = usual.or_else(|| if his.len() == 1 { his.pop() } else { None });
         own.map(|s| self.may_write(&access, &s).map(|()| s))
@@ -506,6 +514,19 @@ impl Ask<'_> {
     /// Everything in the source is one person's, marked or not, and goes into a repository of its own.
     pub fn is_whole_private(&self, source: &str) -> bool {
         self.access().private_to(source).is_some()
+    }
+    /// Everything that is saved there gets the private mark, and nothing takes it off.
+    pub fn is_all_private(&self, source: &str) -> bool {
+        self.access().is_all_private(source)
+    }
+    pub fn stays_closed<T>(&self, source: &str) -> Result<T> {
+        refuse(
+            "visibility_not_applied",
+            format!(
+                "Everything in the source {source} is only for the brain's owner, so nothing there can be opened to others. Nothing was saved."
+            ),
+            "Leave the visibility out, or save it in another source.",
+        )
     }
     pub fn visibility(&self, source: &str, is_private: bool) -> &'static str {
         if is_private || self.is_whole_private(source) {
@@ -519,7 +540,8 @@ impl Ask<'_> {
         if self.owns(access, source) {
             return Ok(());
         }
-        let his = self.his(access);
+        let mut his = self.his(access);
+        his.retain(|s| self.owns(access, s));
         let own = if self.is_unnamed() {
             "Start gbrain serve with --stdio-member and the name of the member it works for.".into()
         } else if his.is_empty() {

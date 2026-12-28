@@ -91,13 +91,14 @@ impl Ask<'_> {
             "visibility": self.visibility(&page.source, page.is_private()), "frontmatter": fields,
             "tags": fields.get("tags").cloned().unwrap_or_else(|| json!([])), "persistence": self.in_git(&page.source, &page.newest.state),
         });
-        let beside = self.beside(&page)?;
-        if beside > 0 {
-            out["notices"] = vec![notice(
-                "kept_beside",
-                &format!("{beside} facts, takes or timeline entries came with this page into the copy and aren't in its text, because not everybody may read them or it never had them. They are kept beside it.")
-            )]
-            .into();
+        // Whoever reads isn't kept from it by a disk that can't be read any further.
+        let beside = match self.beside(&page) {
+            Ok(0) => None,
+            Ok(n) => Some(format!("{n} facts, takes or timeline entries came with this page into the copy and aren't in its text, because not everybody may read them or it never had them. They are kept beside it.")),
+            Err(_) => Some("There may be facts, takes or timeline entries that are kept beside this page and aren't in its text. That can't be looked up now.".into()),
+        };
+        if let Some(said) = beside {
+            out["notices"] = vec![notice("kept_beside", &said)].into();
         }
         if page.page.slug != name {
             out["resolved_slug"] = page.page.slug.clone().into();
@@ -138,13 +139,13 @@ impl Ask<'_> {
         let now = self.host.store().snapshot()?;
         let all = now.unchecked();
         let id = page.number;
-        let kept = |table: &str| {
-            let rows = all
-                .get::<Page>(id, 0)
-                .map(|p| p.map(|p| p.kept["rows"][table].as_array().map_or(0, Vec::len)));
-            rows.map(Option::unwrap_or_default)
-        };
-        let mut n = kept("takes")? + kept("timeline_entries")?;
+        let kept = all.get::<Page>(id, 0)?.unwrap_or_default().kept;
+        // It didn't come from another brain.
+        if kept.is_null() {
+            return Ok(0);
+        }
+        let rows = |table: &str| kept["rows"][table].as_array().map_or(0, Vec::len);
+        let mut n = rows("takes") + rows("timeline_entries");
         n += (all.children::<Take>(id)?.iter())
             .filter(|t| t.1.stays)
             .count();
@@ -289,6 +290,10 @@ impl Ask<'_> {
     /// The finished save of a page's new text.
     fn changed(&self, source: String, slug: &str, old: Option<&Shown>, new: &str) -> Result<Plan> {
         let was = old.map(|o| o.file.as_str());
+        let all_private = self.is_all_private(&source);
+        if all_private && mark(new) == Mark::World {
+            return self.stays_closed(&source);
+        }
         let was_private = old.is_some_and(Shown::is_private);
         let (new, mut notices) = old.map_or_else(
             || Ok((new.into(), Vec::new())),
@@ -307,7 +312,7 @@ impl Ask<'_> {
                 "Send each table with the rows that everybody may read, or without rows. get_page gives them with include_content: true.",
             );
         }
-        let kept = with_mark(was_private, new)?;
+        let kept = with_mark(was_private || all_private, new)?;
         let is_kept = mark(&kept) != mark(new);
         let file = match was {
             Some(was) if !self.owns(&self.access(), &source) => saved_by_others(was, &kept)?,
