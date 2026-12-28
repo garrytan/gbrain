@@ -28,13 +28,13 @@ import { estimateTokens as cl100kTokens, cl100kAvailable } from '../chunkers/tok
 import { estimateTokens as heuristicTokens } from './token-budget.ts';
 import { atomicRedactionSplit, redactRetrievalOutput } from './output-redaction.ts';
 import { buildSnippetMarker, capDeliveredRowText } from './snippet-cap.ts';
-import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, type OperatorMeetingSet } from './transcript-quote.ts';
-import { stampPageTrust } from '../eligibility/stamp.ts';
+import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, isQuotedPageType, loadOperatorMeetings, neutralizeParts, neutralizeTranscriptRows, type OperatorMeetingSet } from './transcript-quote.ts';
+import { SHOWN_FACT_ROWS, stampPageTrust } from '../eligibility/stamp.ts';
 import { requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from './safe-chunks.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { safeSplitIndex } from '../text-safe.ts';
-import { loadFenceChunkOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { chunkFenceMarker, loadFenceChunkOverlay, ownRowsOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { DEFAULT_INLINE_BODY_BYTES, locateChunksByStoredSpans, projectPageText, TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { readSegmentedWindows } from './segmented-evidence.ts';
 import { longPageSizeStatement } from './long-page-sizes.ts';
@@ -827,12 +827,12 @@ function planBlock(page: ChunkWindowPage, hits: SearchResult[], requested: Exclu
  * hits, never a page text, a whole-page projection or a text search. Each window is a run of the document: emission
  * marks the gap between two runs and a section never crosses one.
  */
-async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean, hideHeld: boolean): Promise<PlannedBlock> {
+async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean, hideHeld: boolean, ownRows = false): Promise<PlannedBlock> {
   const best = hits[0];
   if (!page.sealed) return fallbackBlock(best, hits, 'unsealed_page');
   if (page.chunks.length === 0 && page.row_limited) return fallbackBlock(best, hits, 'row_limit');
   const read = await readSegmentedWindows(engine, page, hits.map(h => ({ chunk_id: h.chunk_id, chunk_index: h.chunk_index, text: hitPageText(h) })),
-    { unit: requested, radius, includeTimeline, hideHeld });
+    { unit: requested, radius, includeTimeline, hideHeld, ownRows });
   const doc: Doc = { text: '', pieces: [], spans: [], runs: [] };
   const placed = new Map<number, { start: number; end: number }>();
   read.runs.forEach((run, k) => {
@@ -1469,6 +1469,32 @@ export async function deliverEvidence(
   return { results: capped ? capEvidenceToBudget(results, delivery) : results, delivery };
 }
 
+/** The facts table row each piece belongs to. `cut`: the runs are windows, and one can start inside the table. */
+function factRowsOf(pieces: readonly Piece[], cut: boolean): Map<number, number> {
+  const out = new Map<number, number>();
+  let at: 'table' | 'lead' | null = null;
+  let row: number | null = null;
+  pieces.forEach((p, i) => {
+    if (i === 0 || pieces[i - 1]!.run !== p.run) { at = cut ? 'lead' : null; row = null; }
+    if (p.lineStart) {
+      if (p.text.includes('gbrain:facts:begin')) at = 'table';
+      else if (p.text.includes('gbrain:facts:end') || (at === 'lead' && !p.text.startsWith('|'))) at = null;
+      const number = at ? /^\|\s*(\d+)\s*\|/.exec(p.text) : null;
+      row = number ? Number(number[1]) : null;
+    }
+    if (row !== null) out.set(i, row);
+  });
+  return out;
+}
+
+/** The pieces' text with the tool calls of each run summarized. */
+function summarizeCalls(pieces: Piece[]): void {
+  for (const run of new Set(pieces.map(p => p.run))) {
+    const own = pieces.filter(p => p.run === run);
+    neutralizeParts(own.map(p => p.text)).forEach((text, i) => { own[i]!.text = text; });
+  }
+}
+
 /**
  * Each page's row shows the passages that match the question best (question-passages.ts) in place of the one chunk it
  * was ranked by. Runs before delivery; `passages` names those pages, which delivery then leaves as they are. It leaves
@@ -1476,13 +1502,17 @@ export async function deliverEvidence(
  * the answer is not fitted to a client (`fitted`), which has room for them; saved facts stay as written. The page text
  * comes from the read delivery uses, under the caller's scope; a page that read does not return, a failed or a late
  * read keeps its chunk.
+ *
+ * What says whose words a line is stands elsewhere on the page, so it is settled before the cut: facts rows less trusted
+ * than the page are never cut from (`ownRowsOverlay`; a hit on them stays the marked row it is), the row numbers of the
+ * others go to the trust stamp, and with `summarizeCalls` the tool calls of third-party pages are summarized.
  */
-export async function showMatchingPassages(engine: BrainEngine, hits: SearchResult[], query: string | undefined, scope: DeliveryScope, sizes: PassageSizes, opts: { maxChars?: number; fitted?: boolean } = {}): Promise<{ results: SearchResult[]; passages: Set<number> }> {
+export async function showMatchingPassages(engine: BrainEngine, hits: SearchResult[], query: string | undefined, scope: DeliveryScope, sizes: PassageSizes, opts: { maxChars?: number; fitted?: boolean; summarizeCalls?: boolean } = {}): Promise<{ results: SearchResult[]; passages: Set<number> }> {
   const passages = new Set<number>();
   if (!query?.trim()) return { results: hits, passages };
   const rows = new Map<number, SearchResult[]>();
   for (const h of hits) {
-    if (h.fact_row || !Number.isFinite(h.page_id) || (!opts.fitted && conversationSignal(h) !== null)) continue;
+    if (h.fact_row || !Number.isFinite(h.page_id) || chunkFenceMarker(h.chunk_text) || (!opts.fitted && conversationSignal(h) !== null)) continue;
     const own = rows.get(h.page_id);
     if (own) own.push(h); else rows.set(h.page_id, [h]);
   }
@@ -1496,21 +1526,25 @@ export async function showMatchingPassages(engine: BrainEngine, hits: SearchResu
       const at = Number.isFinite(h.chunk_index) ? h.chunk_index : 0;
       return { page_id, from_index: at, to_index: at, priority };
     })), scope);
+    const operatorMeetings = opts.summarizeCalls ? await loadOperatorMeetings(engine, hits) : undefined;
     for (const page of pages) {
       const own = rows.get(page.page_id);
       if (!own) continue;
       const block = page.segmented
-        ? await planSegmentedBlock(engine, page, own, 'window', MAX_WINDOW, includeTimeline, worldOnlyFacts(scope.requireSafeChunks))
-        : planBlock(page, own, 'page', 0, includeTimeline);
+        ? await planSegmentedBlock(engine, page, own, 'window', MAX_WINDOW, includeTimeline, worldOnlyFacts(scope.requireSafeChunks), true)
+        : planBlock({ ...page, fenceOverlay: ownRowsOverlay(page.fenceOverlay) }, own, 'page', 0, includeTimeline);
       if (block.unit === 'chunk') continue;
       const rank = ranks.indexOf(page.page_id);
       if (page.page_id === firstChat && !page.segmented && block.doc.text.length <= sizes.chat) continue;
+      const factRows = factRowsOf(block.doc.pieces, page.segmented === true);
+      if (opts.summarizeCalls && isQuotedPageType(page.type) && !operatorMeetings?.ids.has(page.page_id)) summarizeCalls(block.doc.pieces);
       const room = passageRoom(sizes, rank, opts.maxChars);
       const { shown: selected, more } = choosePassages(block.doc.pieces, query, new Set(block.anchors.flatMap(a => a.pieces)), room);
       if (selected.size === 0) continue;
       const { text } = emit({ ...block, selected, title: '', titleTok: 0, header: '', headerTok: 0, rank: 0 }, 'heuristic');
+      const cited = { [SHOWN_FACT_ROWS]: [...new Set([...selected].flatMap(i => factRows.get(i) ?? []))] };
       passages.add(page.page_id);
-      own.forEach((h, i) => shown.set(h, i > 0 ? null : { ...h, chunk_text: text, ...(more > 0 ? { more_matches: more } : {}) }));
+      own.forEach((h, i) => shown.set(h, i > 0 ? null : { ...h, ...cited, chunk_text: text, ...(more > 0 ? { more_matches: more } : {}) }));
     }
   };
   // silent-read-ok: without the page text every row keeps the chunk it was ranked by.

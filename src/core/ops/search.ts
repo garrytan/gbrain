@@ -235,7 +235,7 @@ async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, r
   const q = operators ? operators.cleanQuery : (typeof p.query === 'string' ? p.query : undefined);
   let passages: ReadonlySet<number> | undefined;
   // `snippet_chars: 0` asks for the whole chunk.
-  if (plan?.passages && p.snippet_chars !== 0) ({ results, passages } = await showMatchingPassages(ctx.engine, results, q, deliveryScope, SEARCH_PASSAGES, { maxChars: typeof p.snippet_chars === 'number' ? p.snippet_chars : undefined, fitted: plan.answerTokens !== undefined }));
+  if (plan?.passages && p.snippet_chars !== 0) ({ results, passages } = await showMatchingPassages(ctx.engine, results, q, deliveryScope, SEARCH_PASSAGES, { maxChars: typeof p.snippet_chars === 'number' ? p.snippet_chars : undefined, fitted: plan.answerTokens !== undefined, summarizeCalls: true }));
   if (!applied) return { rows: results };
   const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(passages ? { passages } : {}), ...(q ? { query: q } : {}) });
   // When keepEnumerated is true (match:"keyword"), dropping an excluded expanded row here causes
@@ -888,7 +888,7 @@ const search: Operation = {
       const requireSafeChunks = appliesRemoteReadPolicy(ctx.remote);
       const fanned = offset === 0
         ? await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primary, ops.cleanQuery, { ...scope, excludePrivate, ...cutoff },
-          { excludePrivate, requireSafeChunks, ...(types ? { types } : {}), ...scope, ...dateBounds }, () => declarations.scan(primary, ops.cleanQuery), resolving))
+          { excludePrivate, requireSafeChunks, ...(types ? { types } : {}), ...scope, ...dateBounds }, top => declarations.scan(top, ops.cleanQuery), resolving))
         : { results: primary };
       let results = filterExcludedRows(fanned.results.map(r => ({ ...r })), ops);
       if (first) await emitFanoutNotices(ctx, fanned.fanout, { ...scope, ...cutoff });
@@ -920,7 +920,7 @@ function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryT
     const declarations = new DeclarationMemo();
     const remoteRead = appliesRemoteReadPolicy(ctx.remote);
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate, ...cutoff },
-      { excludePrivate, requireSafeChunks: remoteRead, ...(types ? { types } : {}), ...querySourceScope, ...dateBounds }, () => declarations.scan(primaryRows, queryText), resolving));
+      { excludePrivate, requireSafeChunks: remoteRead, ...(types ? { types } : {}), ...querySourceScope, ...dateBounds }, top => declarations.scan(top, queryText), resolving));
     if (first) await emitFanoutNotices(ctx, fanned.fanout, { ...querySourceScope, ...cutoff });
     const results = await applyQueryArms(ctx.engine, p, queryText, filterExcludedRows(fanned.results, operators), { ...querySourceScope, excludePrivate, requireSafeChunks: remoteRead, filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: remoteRead, queryEmbedding, rowCap: () => resolveEffectiveLimit(ctx, p), timer: timings, operators, matched });
     return { pageCapMeta, declarations, fanned, results, grade: gradeRetrievalConfidence(results, { query: queryText }) };

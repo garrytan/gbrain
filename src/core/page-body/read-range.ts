@@ -100,6 +100,8 @@ export interface SegmentedBody {
   pin?: BodyPin;
   /** GST-2891: a read for a caller whose fact reads are world-only: its fence overlays omit the rows held from it. */
   hideHeld?: boolean;
+  /** The projection holds the page's own rows only: facts rows below its tier are left out, not moved after the truth. */
+  ownRows?: boolean;
 }
 
 /** Where every row of the read projection sits (`projectedLayout`). */
@@ -193,7 +195,7 @@ function manifestRows(engine: BrainEngine, pageId: number, generation: number | 
  * up to LIVE_READ_ATTEMPTS times (GBRA-287).
  */
 export async function openSegmentedBody(engine: BrainEngine, opts: { pageId: number; generation?: number; ledger?: BodyLedger; pin?: BodyPin;
-  expect?: { slug: string; sourceId: string }; hideHeld?: boolean }, attempt = 1): Promise<SegmentedBody> {
+  expect?: { slug: string; sourceId: string }; hideHeld?: boolean; ownRows?: boolean }, attempt = 1): Promise<SegmentedBody> {
   const requested = opts.pin?.generation ?? opts.generation ?? null;
   const [[page], read, expected] = await Promise.all([
     engine.executeRaw<Record<string, unknown>>(`SELECT id, source_id, slug, body_storage, body_generation, body_bytes, body_lines, truth_bytes,
@@ -225,7 +227,7 @@ export async function openSegmentedBody(engine: BrainEngine, opts: { pageId: num
   return {
     pageId: opts.pageId, sourceId, slug, generation, bodyBytes: Number(page.body_bytes ?? 0), bodyLines: Number(page.body_lines ?? 0), truthBytes: Number(page.truth_bytes ?? 0),
     flags: (toJson(page.body_flags) ?? {}) as JsonObject, ledger, stale: Number(page.segmenter_version) !== SEGMENTER_VERSION, ...(opts.pin ? { pin: opts.pin } : {}),
-    ...(opts.hideHeld ? { hideHeld: true } : {}), rows: bodyRows,
+    ...(opts.hideHeld ? { hideHeld: true } : {}), ...(opts.ownRows ? { ownRows: true } : {}), rows: bodyRows,
   };
 }
 
@@ -337,7 +339,7 @@ export async function projectedLayout(engine: BrainEngine, body: SegmentedBody):
     lines += layout.rowNewlines[i]!;
   };
   body.rows.forEach((row, i) => { if (row.region === 'truth') place(i); });
-  const low = (region: BodyRegion) => body.rows.filter(r => r.region === region).flatMap(r => summaries.get(r.seq)?.lowTier ?? []);
+  const low = (region: BodyRegion) => body.ownRows ? [] : body.rows.filter(r => r.region === region).flatMap(r => summaries.get(r.seq)?.lowTier ?? []);
   layout.lowTier = [...renderFenceLowTier(low('truth')), ...renderFenceLowTier(low('timeline'))]
     .map(({ tier, unconfirmed, body: text }) => '\n\n' + markFenceChunk(tier, credentialSafeProjection(sanitizeRemoteBody(text)), unconfirmed)).join('');
   layout.lowTierStart = pos;

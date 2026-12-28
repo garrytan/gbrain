@@ -72,6 +72,9 @@ export const keptOutOfGitSql = (f: string): string => `(${f}.row_num IS NULL AND
     AND COALESCE(kept_s.config->>'canonical', '') = 'git' AND btrim(COALESCE(kept_s.config->>'private_to', '')) = '')
   AND ((${f}.visibility = 'private' AND (${factInputGoneSql(f)})) OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'kept_di', 'kept_p')} AND NOT ${privacyPartSql('kept_p')})))`;
 
+/** The input a private fact records that is kept out of Git because of `ref`, the fact it corrects (which `keptOutOfGitSql` holds for) or the hold it was released from. No page has such a key. */
+export const privateOriginInput = (ref: number | string): { table: 'pages'; id: string } => ({ table: 'pages', id: `~private:${ref}` });
+
 /** The input a fact on a member's own page records for page id `id` (text), when that page went and the member could not read it. No page has such a key. */
 export const closedInputKeySql = (id: string): string => `('~closed:' || ${id})`;
 /** Fact `f` came from a page its member could not read, which is gone now (`closedInputKeySql`). */
