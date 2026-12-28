@@ -17,7 +17,7 @@ const [BEFORE_CHARS, AFTER_CHARS] = [512, 128];
  * A pattern that reads capitals like small letters except in `(?-i:…)`. Node 22, in which the OpenClaw plugin can run,
  * doesn't know that group, so every letter outside of it is written in both ways and the pattern has no `i`.
  */
-function anyCase(source: string, flags = ''): RegExp {
+function anyCase(source: string): string {
   const both = (letters: string) => letters.toLowerCase() + letters.toUpperCase();
   let [exact, out] = [0, ''];
   for (const [part] of source.matchAll(/\\(?:p\{\w+\}|u[0-9a-f]{4}|.)|\[(?:\\p\{\w+\}|\\.|[^\]\\])*\]|\(\?-i:|\(|\)|[^]/giu)) {
@@ -28,7 +28,7 @@ function anyCase(source: string, flags = ''): RegExp {
     else if (part.length > 1 && part.startsWith('[')) out += part.replace(/^\[\^?/, open => open + both((part.replace(/\\(?:p\{\w+\}|.)/giu, '').match(/\p{L}(?:-\p{L})?/gu) ?? []).join('')));
     else out += /^\p{L}$/u.test(part) && both(part) !== part + part ? `[${both(part)}]` : part;
   }
-  return new RegExp(out, flags);
+  return out;
 }
 
 /** The word for a password in a few languages. */
@@ -45,21 +45,21 @@ const WEAK_WORD = inName(`(?:${SOFT_WORD}|pass|pin)`);
 const ANY_WORD = `(?:${PASSWORD_WORD}\\w{0,30}|${WEAK_WORD})`;
 /** `PASSWORD_RESET_EMAIL`, `passwordOwner`, `1Password`: no password follows them. */
 const NO_PASSWORD_RE = new RegExp(`(?<![a-z0-9])(?:1password|lastpass)(?![a-z])|${PASSWORD_WORD}[\\w-]{0,30}?${HOLDER}(?![a-z0-9-])`, 'giu');
-const WEAK_WORD_RE = anyCase(WEAK_WORD);
+const WEAK_WORD_RE = new RegExp(anyCase(WEAK_WORD));
 /** One of them alone in the line above, or a line that ends with it and a colon. */
-const WEAK_ABOVE_RE = anyCase(`^[^\\p{L}]{0,8}${WEAK_WORD}[^\\p{L}]{0,4}$|${WEAK_WORD}[^\\n]{0,40}[:=：]["'\`*_]{0,3}$|(?<![a-z])pw\\s?\\?$`, 'u');
+const WEAK_ABOVE_RE = new RegExp(anyCase(`^[^\\p{L}]{0,8}${WEAK_WORD}[^\\p{L}]{0,4}$|${WEAK_WORD}[^\\n]{0,40}[:=：]["'\`*_]{0,3}$|(?<![a-z])pw\\s?\\?$`), 'u');
 /** The same right before the colon: `pw:` and the password in the next line. */
-const NAMED_ABOVE_RE = anyCase(`${ANY_WORD}["'\`*_]{0,3}\\s?[:=：]["'\`*_]{0,3}$`, 'u');
+const NAMED_ABOVE_RE = new RegExp(anyCase(`${ANY_WORD}["'\`*_]{0,3}\\s?[:=：]["'\`*_]{0,3}$`), 'u');
 /** What may stand between the sign and an address that is the end of a password: `pw=!P@SS.WORD`. Not the next field. */
 const VALUE_START = '[\\s"\'`*_(<\\\\]{0,12}(?:[^\\s,;&@"\'`]|(?<=\\w)\'){0,64}$';
 /** What names a password right before it: `password for staging is P@SS.WORD`, `DB_PASS=P@SS.WORD`. */
-const NAMED_BEFORE_RE = anyCase(`(?:${PASSWORD_WORD}[\\w-]{0,30}|${WEAK_WORD})(?:\\s(?:for|of|with|on|in)\\s[^\\n]{1,60}?|\\s?\\([^()\\n]{1,40}\\))?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|(?:is|was|are|ist)(?:\\snow)?\\s)${VALUE_START}`
+const NAMED_BEFORE_RE = new RegExp(anyCase(`(?:${PASSWORD_WORD}[\\w-]{0,30}|${WEAK_WORD})(?:\\s(?:for|of|with|on|in)\\s[^\\n]{1,60}?|\\s?\\([^()\\n]{1,40}\\))?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|(?:is|was|are|ist)(?:\\snow)?\\s)${VALUE_START}`
   + `|${PASSWORD_WORD}\\s{1,4}["'\`][^\\s"'\`]{0,64}$|(?<![a-z])(?:identified by|bearer|authorization["']?\\s?[:=]\\s?["']?[\\w-]{1,20})\\s${VALUE_START}`
   // Named without a sign: `<token>P@SS.WORD`, `-storepass P@SS.WORD`, `requirepass P@SS.WORD`, `ENV DB_PASS P@SS.WORD`, `login sam password P@SS.WORD`, `user sam on >P@SS.WORD`.
   + `|(?:<[\\w:.-]{0,30}?${ANY_WORD}(?:\\s[^<>\\n]{1,200})?>|\\s--?[\\w-]{0,20}${WEAK_WORD}\\s|(?:^|\\s)(?:requirepass|masterauth|bindpw)\\s|(?-i:(?:^|\\s)(?:ENV|ARG)|config(?:ure)? set)\\s\\S{0,60}?${ANY_WORD}\\s|(?:login|user)\\s\\S{1,64}\\s{1,4}password\\s|(?-i:[A-Z]_(?:AUTH|PAT)|(?:^|[\\s:])_auth|"(?:auth|pat)")["']?\\s?[:=]|[?&](?:key|auth)=)${VALUE_START}|(?:^|\\s)user\\s\\S{1,64}\\son\\s(?:\\S{1,40}\\s){0,6}>[^\\s@]{0,64}$`
   // A name and its value apart: `"name": "DB_PASS", "value": "P@SS.WORD"`, `secret set DB_PASS --body P@SS.WORD`.
-  + `|(?:(?:name|key)["']?\\s?[:=]\\s?["']?[\\w.-]{0,60}?${ANY_WORD}["']?,?\\s{0,4}["']?value["']?\\s?[:=]|${ANY_WORD}["']?\\s(?:[^\\n]{0,60}\\s)?--(?:body|value)[\\s=])${VALUE_START}`);
-const WEAK_BEFORE_RE = anyCase(`(?:${WEAK_WORD}\\s{0,4}(?:-(?!-[a-z])|–|—)|(?:${inName(SOFT_WORD)}|(?-i:_PASS))\\s(?!\\s{0,11}-))${VALUE_START}`);
+  + `|(?:(?:name|key)["']?\\s?[:=]\\s?["']?[\\w.-]{0,60}?${ANY_WORD}["']?,?\\s{0,4}["']?value["']?\\s?[:=]|${ANY_WORD}["']?\\s(?:[^\\n]{0,60}\\s)?--(?:body|value)[\\s=])${VALUE_START}`));
+const WEAK_BEFORE_RE = new RegExp(anyCase(`(?:${WEAK_WORD}\\s{0,4}(?:-(?!-[a-z])|–|—)|(?:${inName(SOFT_WORD)}|(?-i:_PASS))\\s(?!\\s{0,11}-))${VALUE_START}`));
 /** `login: alice / P@SS.WORD`. */
 const PAIR_BEFORE_RE = /(?<![a-z/.])(?:log[ -]?in|creds?|credentials?)(?![a-z])[^\n]{1,80}?\s?[/|]\s?["'`*_]{0,4}$/i;
 /** `P@SS.WORD is the password`, `use P@SS.WORD as password`. */
