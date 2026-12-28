@@ -14,7 +14,7 @@
  * source id cannot start with `~`.
  */
 import { createHash, randomBytes, scryptSync } from 'node:crypto';
-import { addressShapes } from '../address-logins.ts';
+import { aboveNext, addressShapes, isAddressShape, loginAddresses } from '../address-logins.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -48,6 +48,8 @@ interface KnownMessage {
 interface KnownLogin { length: number; hash: string }
 interface KnownSecrets { salt: string; messages: KnownMessage[]; logins?: KnownLogin[] }
 
+interface ShownTurn { label: string; text: string; timestamp: string }
+
 export interface KnownSecretsKey { lane: 'import' | 'archive'; sourceId: string; harness: string; id: string }
 const rowKey = (key: KnownSecretsKey) => `${BULK_CONFIG_EXCLUDED_PREFIX}~redacted.${key.lane}.${key.sourceId}.${key.harness}.${key.id}`;
 const hashOf = (label: string, text: string) => createHash('sha256').update(`${label}\u0000${text}`).digest('hex').slice(0, 32);
@@ -73,7 +75,7 @@ export interface KnownRedaction {
 }
 
 /** `redact(session)`, with every message redacted that gbrain redacted before, and the row brought up to date. */
-export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, session: ParsedSession, redact: (session: ParsedSession) => RedactedSession, opts: { write: boolean; /** The turns of the chat's pages that can have a message it lost. */ pages?: () => Promise<ReadonlyArray<{ label: string; text: string }>> }): Promise<KnownRedaction> {
+export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, session: ParsedSession, redact: (session: ParsedSession) => RedactedSession, opts: { write: boolean; /** The turns of the chat's pages that can have a message it lost. */ pages?: () => Promise<ReadonlyArray<ShownTurn>> }): Promise<KnownRedaction> {
   const stored = await engine.getConfig(rowKey(key));
   const row: KnownSecrets = stored ? JSON.parse(stored) as KnownSecrets : { salt: randomBytes(16).toString('hex'), messages: [] };
   let redacted = redact(session);
@@ -99,25 +101,49 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
     const said = [...redacted.logins ?? []].map(loginOf);
     return { said, gone: (row.logins ?? []).filter(login => !said.some(one => one.hash === login.hash)) };
   };
+  /** The logins of `unsure` that a page shows right below what named them. */
+  const namedAbove = (turns: ReadonlyArray<ShownTurn>): string[] => {
+    const dated = fileHasTimes(session);
+    const shownAs = (m: TranscriptMessage) => find(m.role, texts.get(m)!)?.shown ?? [];
+    return [...new Set(unsure.flatMap(shownAs))].flatMap(hash => {
+      const places = turns.flatMap((turn, i) => (hashOf(turn.label, stripped(turn.text)) === hash ? [{ minute: minuteOf(turn), above: aboveNext(turns[i - 1]?.text ?? '') }] : []));
+      const held = session.messages.filter(m => shownAs(m).includes(hash));
+      const inFile = places.map(() => undefined as TranscriptMessage | undefined);
+      for (let i = places.length - 1; i >= 0; i--) {
+        const at = held.findLastIndex(m => !dated || !m.timestamp || minuteOf(m) === places[i]!.minute);
+        if (at >= 0) [inFile[i]] = held.splice(at, 1);
+      }
+      // A place the chat lost is one of the messages it lost, or an earlier copy of one it still has.
+      const copies = inFile.filter(m => !m).length > row.messages.filter(m => !inChat.has(m) && m.shown.includes(hash)).length;
+      return places.flatMap(({ minute, above }, i) => {
+        const can = inFile[i] ? [inFile[i]] : !copies ? [] : unsure.filter(m => {
+          const { shown, minutes } = find(m.role, texts.get(m)!)!;
+          return shown.includes(hash) && (!dated || !minutes || minutes.some(at => at === null || Math.abs(at - minute) <= 1));
+        });
+        return can.flatMap(m => loginAddresses(texts.get(m)!, above).filter(login => login.sure).map(({ start, end }) => texts.get(m)!.slice(start, end)));
+      });
+    });
+  };
   const { gone } = saidNow();
   const inChat = new Set(session.messages.map(m => find(m.role, texts.get(m)!)));
   const lost = row.messages.filter(m => !m.logins && !inChat.has(m));
-  // A message that was only the login, with nothing left that names it: said again at another time, it is the login all the same.
-  const named = (known: KnownMessage) => {
-    const now = session.messages.filter((m, i) => redacted.spans?.[i]?.length && find(m.role, texts.get(m)!) === known).map(m => (fileHasTimes(session) && m.timestamp ? minuteOf(m) : null));
-    const undated = (list: Array<number | null>) => list.filter(minute => minute === null).length;
-    return undated(known.minutes!) <= undated(now) && known.minutes!.every(at => at === null || now.some(minute => minute !== null && Math.abs(minute - at) <= 1));
-  };
-  const alone = session.messages.flatMap(m => { const known = find(m.role, texts.get(m)!); return known?.minutes && !known.logins && !named(known) ? known.spans.map(([from, to]) => texts.get(m)!.slice(from, to)) : []; });
-  if (gone.length || lost.length || alone.length) {
+  // The chat still has the message, but only the one above it named its login, and that one can be gone: the page has it.
+  const unsure = session.messages.filter(m => {
+    const known = find(m.role, texts.get(m)!);
+    return known && !known.logins && known.spans.some(([from, to]) => { const text = texts.get(m)!.slice(from, to); return isAddressShape(text) && !redacted.logins?.has(text); });
+  });
+  let saved: ReadonlyArray<ShownTurn> | undefined;
+  const pagesOf = async () => saved ??= await opts.pages?.() ?? [];
+  const named = unsure.length ? namedAbove(await pagesOf()) : [];
+  if (gone.length || lost.length || named.length) {
     const everywhere = [...session.messages.flatMap(m => [m.text, m.speaker]), session.meta.title, ...Object.values(session.meta.raw ?? {})];
     const addresses = [...new Set(everywhere.flatMap(text => (typeof text === 'string' ? addressShapes(sanitizeForJsonb(text)) : [])))].filter(text => !redacted.logins?.has(text));
-    const again = new Set(addresses.filter(text => gone.some(login => login.length === text.length && login.hash === loginOf(text).hash) || alone.includes(text)));
+    const again = new Set(addresses.filter(text => gone.some(login => login.length === text.length && login.hash === loginOf(text).hash) || named.includes(text)));
     const fits = (m: KnownMessage, text: string) => (m.weak || !canBeGuessed(text)) && m.spans.some(([from, to]) => to - from === text.length);
     // `-pP@SS.WORD`: the place has the option's letter too.
     const fitsOption = (m: KnownMessage, text: string) => m.spans.some(([from, to, rule]) => rule === LOGIN_RULE && to - from === text.length + 1);
     const open = lost.filter(m => addresses.some(text => fits(m, text) || fitsOption(m, text)));
-    const pages = open.length ? await opts.pages?.() ?? [] : [];
+    const pages = open.length ? await pagesOf() : [];
     for (const m of open) {
       // The message without its one secret, as the page has it: then the whole hash tells whether an address is that secret.
       const turns = pages.filter(turn => m.shown.includes(hashOf(turn.label, stripped(turn.text))));
@@ -148,7 +174,9 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
       const start = known ? undefined : startOf(m.role, text);
       const spans = uncovered(known?.spans ?? spansOf(start, text), found);
       if (!spans.length) return;
-      setKnownSpans(m, spans, (known ?? start)?.logins);
+      // The start of a login the row has, cut off then, is hidden everywhere once it is whole.
+      const isStart = start?.spans.some(([from, to]) => row.logins?.some(login => login.hash === loginOf(text.slice(from, to)).hash));
+      setKnownSpans(m, spans, (known ?? start)?.logins && !isStart);
       missing = true;
     };
     session.messages.forEach((m, i) => again(m, redacted.spans?.[i] ?? []));
@@ -199,4 +227,4 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
   return { redacted, explains: (label, text, login) => (login ? (whole.get(hashOf(label, text)) ?? -1) >= marksIn(text) : shown.has(hashOf(label, text))) };
 }
 
-const minuteOf = (m: TranscriptMessage) => Math.floor(Date.parse(m.timestamp) / 60_000);
+const minuteOf = (m: { timestamp: string }) => Math.floor(Date.parse(m.timestamp) / 60_000);

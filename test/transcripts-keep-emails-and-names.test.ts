@@ -584,6 +584,45 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       once((await pages())[1]!, 'I tried <REDACTED:user-pattern> and it worked.', 'Tell bob@widget-co.example.');
     }, 120_000);
 
+    const LONG = 'hunter2lettuce84@tulip.example';
+    const second = (date: number, minute: number, s: number) => day(date, minute).replace(':00.000Z', `:${s}.000Z`);
+    for (const lane of ['the archive', 'an import'] as const) for (const [what, login, minute] of [['in the same minute', 'p@ss.co', 0], ['a minute later', 'p@ss.co', 1], ['later, a long one', LONG, 5], ['in the same minute, a long one', LONG, 0], ['later, with a word below', 'p@ss.co\nThanks', 5]] as const)
+      test(`${lane}: when the same login was sent twice, ${what}, and what is left only asks for the password`, async () => {
+        const run = (said: Turn[]) => (lane === 'an import' ? ingest(said) : save(10, said));
+        const secret = login.split('\n')[0]!;
+        const said: Turn[] = [['user', day(8, 0), 'pw:'], ['user', second(8, 0, 10), login], ['assistant', second(8, 0, 20), 'Noted.'], ['assistant', second(8, minute, 30), 'What is the password again?'], ['user', second(8, minute, 40), login]];
+        const later: Turn[] = [['assistant', day(lane === 'an import' ? 8 : 10, 7), `I tried ${secret} and it worked.`], ['user', day(lane === 'an import' ? 8 : 10, 8), 'Tell bob@widget-co.example.']];
+        await run(said);
+        await placesOnly();
+        for (let i = 0; i < 2; i++) {
+          await run([...said.slice(3), ...later]);
+          const text = (await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug")).map(row => row.compiled_truth).join('\n');
+          expect(text).not.toContain(secret);
+          once(text, 'I tried <REDACTED:user-pattern> and it worked.', 'Tell bob@widget-co.example.', 'What is the password again?');
+        }
+      }, 120_000);
+
+    for (const lane of ['the archive', 'an import'] as const) for (const [what, login, address] of [['short', 'p@ss.co', 'alice@acme-example.test'], ['long', LONG, 'alice.example2@acme-example.test']] as const)
+      test(`${lane}: an ordinary address alone in a message stays everywhere else when the chat lost a ${what} login that stood alone`, async () => {
+        const run = (said: Turn[]) => (lane === 'an import' ? ingest(said) : save(10, said));
+        const said: Turn[] = [['user', day(8, 0), 'pw:'], ['user', second(8, 0, 10), login], ['assistant', second(8, 0, 20), 'Who needs a password reset?'], ['user', second(8, 0, 30), address]];
+        await run(said);
+        await placesOnly();
+        for (const from of [2, 3]) {
+          await run([...said.slice(from), ['assistant', day(lane === 'an import' ? 8 : 10, 7), `I wrote to ${address}, not ${login}.`]]);
+          const text = (await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug")).map(row => row.compiled_truth).join('\n');
+          once(text, `I wrote to ${address}, not <REDACTED:user-pattern>.`, 'Who needs a password reset?');
+        }
+      }, 120_000);
+
+    test('when the chat grew it to its full length and lost the message that named it', async () => {
+      await ingest([['user', at(0), 'pw:'], ['assistant', at(1), LONG.slice(0, -4)]]);
+      await ingest([['assistant', at(1), LONG], ['assistant', at(2), `I tried ${LONG} and it worked.`]]);
+      const text = (await engine.executeRaw<{ compiled_truth: string }>('SELECT compiled_truth FROM pages WHERE deleted_at IS NULL')).map(row => row.compiled_truth).join('\n');
+      expect(text).not.toContain(LONG);
+      once(text, 'I tried <REDACTED:user-pattern> and it worked.');
+    }, 120_000);
+
     test('an ordinary address alone in a message stays everywhere else when the chat lost the question about a password', async () => {
       const said: Turn[] = [['user', day(8, 0), 'Who needs a password reset?'], ['user', day(8, 0), 'alice@acme-example.test'], ['assistant', day(8, 1), 'I sent a reset email to alice@acme-example.test.']];
       await save(8, said);
