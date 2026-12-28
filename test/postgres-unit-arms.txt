@@ -1135,6 +1135,7 @@ test/policy-hooks-b2.test.ts
 test/policy-rule-replaces.test.ts
 test/policy-rule-text.test.ts
 test/privacy-label-ignored.test.ts
+test/private-page-facts-stay-out-of-git.test.ts
 test/private-page-second-copy.test.ts
 test/private-source-commits.test.ts
 test/projection-rebuild-progress-9192.test.ts
@@ -1230,6 +1231,7 @@ test/remember-holding-trust-marker-10286.test.ts
 test/remember-items-say-what-remember-says.test.ts
 test/remember-old-slug-13121.test.ts
 test/remember-pageless-entity-gst2446.test.ts
+test/remember-private-page-other-source.test.ts
 test/remember-refresh-syncing-diagnosis.test.ts
 test/remember-restated-private-2875.test.ts
 test/remember-segmented-entity-9213.test.ts
@@ -1268,6 +1270,7 @@ test/repair-ghost-database-ahead-gbra133.test.ts
 test/repair-import-originals-13398.test.ts
 test/repair-lost-fence-rows.test.ts
 test/repair-open-facts-8194.test.ts
+test/repair-private-fact-cell.test.ts
 test/repair-private-labels-batch.test.ts
 test/repair-purged-page-facts-8859.test.ts
 test/repair-quoted-markers-8059.test.ts
@@ -1287,6 +1290,7 @@ test/restored-page-survives-sync.test.ts
 test/restored-skills-source.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
+test/revert-keeps-later-rows.test.ts
 test/rules-approve-rerun-13264.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
@@ -1486,6 +1490,7 @@ test/thin-page-filling-removed.test.ts
 test/think-readings-crowded-out-13377.test.ts
 test/think-remote-model.test.ts
 test/think-save-managed.test.ts
+test/think-take-private-input.test.ts
 test/timeline-chunk-reuse.test.ts
 test/timeline-date-parity.test.ts
 test/timeline-long-text-before-dash-13877.test.ts

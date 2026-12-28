@@ -82,7 +82,7 @@ import { withSpendRun } from '../core/spend-hook/setting.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
-import { fitRows, FITTED_TOOLS, nextRowsCall, partOfPageLine, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
+import { fitRows, FITTED_TOOLS, moreMatchesLine, nextRowsCall, partOfPageLine, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
 import { answerBytes, namesSize } from '../core/search/answer-size.ts';
 import { targetInPart, type ExplainTargetDiagnosis } from '../core/search/explain-target.ts';
 import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
@@ -1225,9 +1225,10 @@ async function fitAnswer(name: string, result: unknown, params: Record<string, u
     if (maxBytes === null && !at) return whole;
     let reached: RowsCursor | null = null;
     const body = budgetMcpRecallResult(result, params, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page'),
-      maxBytes: maxBytes === null ? Number.MAX_SAFE_INTEGER : maxBytes - RECALL_BLOCKS_BYTES, wholeRows: namesSize(params), after: at ?? undefined, onLeft: r => { reached = r; } });
+      maxBytes: maxBytes === null ? Number.MAX_SAFE_INTEGER : maxBytes - RECALL_BLOCKS_BYTES, wholeRows: namesSize(params), enough: maxBytes === null || namesSize(params) ? undefined : RECALL_ENOUGH, after: at ?? undefined, onLeft: r => { reached = r; } });
     const line = recallLine(body, params, at, reached, result);
-    return { body, blocks: r => [...(line ? [line] : []), ...retrievalNoticeBlocks(body, r, name, question)] };
+    const more = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? moreMatchesLine(name, (body as { results?: unknown[] }).results ?? []) : null;
+    return { body, blocks: r => [...(line ? [line] : []), ...(more ? [more] : []), ...retrievalNoticeBlocks(body, r, name, question)] };
   }
   if (!Array.isArray(result) || result.length === 0) return whole;
   const beside = [...whole.blocks(retrieval), ...notices.map(n => JSON.stringify(n))].reduce((n, text) => n + Buffer.byteLength(text, 'utf8'), 0);
@@ -1241,9 +1242,12 @@ async function fitAnswer(name: string, result: unknown, params: Record<string, u
   if (target !== seen?.explain_target) meta.retrieval = { ...seen, explain_target: target };
   else if (fitted.retrieval !== retrieval) meta.retrieval = fitted.retrieval;
   const part = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? partOfPageLine(name, fitted.rows) : null;
-  return { body: fitted.rows, blocks: r => [...(fitted.line ? [fitted.line] : []), ...(part ? [part] : []), ...blocks(r)] };
+  const more = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? moreMatchesLine(name, fitted.rows) : null;
+  return { body: fitted.rows, blocks: r => [...(fitted.line ? [fitted.line] : []), ...(part ? [part] : []), ...(more ? [more] : []), ...blocks(r)] };
 }
 
+/** One part of a `recall` that names no size: the answer stands in the first pages, and every row is paid for. Short pages leave room for more of them. */
+const RECALL_ENOUGH = { results: 8, bytes: 9_700 };
 /** Room for recall's notices beside its body. */
 const RECALL_BLOCKS_BYTES = 1_000;
 /** Room for the lines that name the next part and the whole page behind a truncated row. */

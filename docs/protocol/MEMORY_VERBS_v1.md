@@ -204,7 +204,7 @@ Response — an additive SUPERSET of the plain facts envelope on EVERY call
 | `protocol_version` | int | always present (every verb, every call) |
 | `facts[]` | array | the base fact fields, PLUS per fact: `fact_id` (opaque STRING — the value `forget` accepts; the numeric `id` remains alongside it for compatibility) and `provenance` (the stored source attribution) |
 | `total` | int | count of facts returned |
-| `results[]` | array | search arm only: `slug`, `title`, `chunk`, `evidence`, `create_safety`, `provenance` (origin page slug), `source_id` (additive since #4830: the source the hit came from; on a federated read each hit names its own source, and a hit that carries none is labeled only when the read's scope is a single source, never a blind `default`) |
+| `results[]` | array | search arm only: `slug`, `title`, `chunk`, `evidence`, `create_safety`, `provenance` (origin page slug), `source_id` (additive since #4830: the source the hit came from; on a federated read each hit names its own source, and a hit that carries none is labeled only when the read's scope is a single source, never a blind `default`), `more_matches` (additive: how many other passages of the page match about as well as the ones in `chunk`; `get_page` reads them). Over MCP a call that names no size holds 8 pages, more when they are short; a line after the answer names the rest and gives the call that returns them |
 | `search_degraded` | string? | present when keyword-only fallback fired |
 | `facts_order` | string | `relevance` (question passed, or query with no fact selector) or `newest` |
 | `facts[].relevance` | number? | question calls only: the ranking score (about 0 to 2.1); not a probability and not comparable across calls. When two facts about the same entity answer the same question (two jobs, two cities), the newer one is placed directly ahead of the older one even if its score is lower or below the admission rule, and a newer fact that holds the same words of the question comes ahead of an older one it nearly ties with, so the list is not strictly in score order; `valid_from` and `created_at` tell them apart |
@@ -512,7 +512,10 @@ Optional response fields; clients must ignore any they do not know.
   and `recall`, `forget` and `replaces` work as for any fact.
 
 A fact saved for an entity with no page is stored and recalled like any
-other. Where the source's pages are in Git, the reply also carries one
+other. If the call sets no `visibility` and the caller can read a private page
+about the entity in another source, the fact is saved private and a
+`private_page_elsewhere` notice says how to save it on that page (`source_id`)
+or for everyone (`visibility: "world"`). Where the source's pages are in Git, the reply also carries one
 `entity_page_missing` notice per entity per session. While the fact is in the
 database only, the notice's step is `next: ask_user`: its `user_message` says
 the fact is saved in the database only and asks whether to create a page for
@@ -771,6 +774,10 @@ output_tokens, usd_estimate}, protocol_version }`.
 - The `cost` block is a BEST-EFFORT AGGREGATE (retries/multi-call flows sum;
   cache hits may undercount; token fields are `null` when a provider returns
   no accounting). Honest signal, not an invoice.
+- It is a model call of gbrain's own, paid by the key gbrain is configured
+  with, on top of what the calling agent spends: about $0.07 to $0.12 a call in
+  nine questions over long chats (Claude Opus 5.5, December 2026). An agent's own
+  cost total, Claude Code's included, does not contain it; read `cost`.
 - No LLM configured ⇒ the protocol error `unavailable` with a fix — never a
   fake answer.
 

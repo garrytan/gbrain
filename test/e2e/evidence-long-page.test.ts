@@ -70,12 +70,15 @@ run('long-page delivery on Postgres', () => {
     await expectOffPathIsChunk();
   });
 
-  test('unset is the section default: the long hit is widened, with the same bytes as the key set to section', async () => {
+  test('unset shows the long hit by the passages that match, where `off` keeps the ranked chunk and `section` widens it', async () => {
     expect(await engine.getConfig(KEY)).toBeNull();
     for (const [name, params] of [['search', { query: 'renewal fee' }], ['query', { query: 'renewal fee', expand: false }]] as const) {
       const unset = await mcpCall(engine, name, params);
-      expect(long(unset.rows).delivered).toEqual({ unit: 'section', reason: 'long_page' });
-      expect(unset.bytes).toBe((await withConfig(engine, { [KEY]: 'section' }, () => mcpCall(engine, name, params))).bytes);
+      const section = await withConfig(engine, { [KEY]: 'section' }, () => mcpCall(engine, name, params));
+      expect(long(section.rows).delivered).toEqual({ unit: 'section', reason: 'long_page' });
+      expect(long(unset.rows).delivered).toBeUndefined();
+      expect(String(long(unset.rows).chunk_text)).toContain(DECIDING);
+      expect(String(long((await offCall(name, params)).rows).chunk_text)).not.toContain(DECIDING);
     }
   });
 

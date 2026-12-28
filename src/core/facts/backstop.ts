@@ -291,7 +291,7 @@ const _warnedKeys = new Set<string>();
  * identity. A `sourceSlug` that names no page adds no input.
  */
 async function factsDerivation(ctx: FactsBackstopCtx, input: PipelineInput) {
-  const inputs = (await readTaintInputs(ctx.engine, [...new Set([input.pageSlug, ctx.sourceSlug].filter((s): s is string => !!s))]
+  const inputs = (await readTaintInputs(ctx.engine, [...new Set([input.pageSlug, ctx.sourceSlug, normalizeOriginSourceSlug(ctx.sourceSlug)].filter((s): s is string => !!s))]
     .map(slug => ({ table: 'pages' as const, sourceId: ctx.sourceId, slug }))))
     .filter(i => typeof i.id === 'number' || i.id === `${ctx.sourceId}:${input.pageSlug}`);
   const lowered = intentContentOrigin(ctx.requestIntent);
@@ -1247,9 +1247,10 @@ async function runPipelineBodyInner(
     resolvedSlug: string | null;
     // #4108: resolution provenance threaded to the fence writer's stub guard.
     resolutionSource: ResolutionSource | null;
+    visibility: 'private' | 'world';
   };
   const survived: SurvivedFact[] = [];
-
+  const visibilityOn = (await import('./visibility.ts')).visibilityByPage(ctx.engine, ctx.sourceId, visibility);
   for (const f of facts) {
     if (abortSignal?.aborted) break;
 
@@ -1261,6 +1262,7 @@ async function runPipelineBodyInner(
       : null);
     const resolvedSlug = resolved?.source === 'fallback_slugify' ? null : resolved?.slug ?? null;
     const resolutionSource = resolved?.source ?? null;
+    const factVisibility = await visibilityOn(resolvedSlug);
 
     // B-10: a claim withdrawn for this entity (or its pre-binding target), at any visibility, is never re-written.
     const originalSubject = binding.originalSubjects.get(f) ?? null;
@@ -1269,7 +1271,7 @@ async function runPipelineBodyInner(
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
     // at write time). cosineVerdict: the model's calibrated threshold for explicit lanes; capture lanes never drop by cosine (#5888).
-    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility, attributed_to: f.attributed_to ?? null }, null);
+    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility: factVisibility, attributed_to: f.attributed_to ?? null }, null);
     let matchedExistingId: number | null = exact?.candidate?.id ?? null;
     if (matchedExistingId === null && resolvedSlug && f.embedding && !f.entity_inferred) {
       const candidates = await ctx.engine.findCandidateDuplicates(
@@ -1279,12 +1281,12 @@ async function runPipelineBodyInner(
         { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
       );
       const threshold = (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold;
-      const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility, dedupVetoMode }, cosineSimilarity);
+      const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility: factVisibility, dedupVetoMode }, cosineSimilarity);
       if (match.vetoed) dedupVetoedCount++;
       if (match.matchedId !== null) matchedExistingId = match.matchedId;
       else if (match.samePage) { wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, match.samePage.id, match.samePage.score); }
     }
-    if (matchedExistingId === null) matchedExistingId = await findBackstopOriginalDuplicate(ctx.engine, ctx.sourceId, f, resolvedSlug, originalSubject, visibility, ctx.source, originalDedup, () => { dedupVetoedCount++; });
+    if (matchedExistingId === null) matchedExistingId = await findBackstopOriginalDuplicate(ctx.engine, ctx.sourceId, f, resolvedSlug, originalSubject, factVisibility, ctx.source, originalDedup, () => { dedupVetoedCount++; });
 
     if (matchedExistingId !== null) {
       counts.duplicate += 1;
@@ -1292,7 +1294,7 @@ async function runPipelineBodyInner(
       continue;
     }
 
-    survived.push({ f, resolvedSlug, resolutionSource });
+    survived.push({ f, resolvedSlug, resolutionSource, visibility: factVisibility });
   }
 
   const shadow = { ...(wouldDedupSamePageCount ? { would_dedup_same_page: wouldDedupSamePageCount } : {}), ...(dedupVetoedCount ? { dedup_vetoed: dedupVetoedCount } : {}) };
@@ -1348,7 +1350,7 @@ async function runPipelineBodyInner(
     for (const s of unparented) legacyBucket.push(s);
   }
 
-  for (const { f, resolvedSlug, resolutionSource } of legacyBucket) {
+  for (const { f, resolvedSlug, resolutionSource, visibility } of legacyBucket) {
     const newFact: NewFact = {
       fact: f.fact,
       kind: f.kind,
@@ -1381,7 +1383,7 @@ async function runPipelineBodyInner(
   for (const [slug, group] of byEntity) {
     if (abortSignal?.aborted) break;
 
-    const inputFacts = group.map(({ f, resolutionSource }) => ({
+    const inputFacts = group.map(({ f, resolutionSource, visibility }) => ({
       fact: f.fact,
       originalSubject: binding.originalSubjects.get(f),
       kind: f.kind,
@@ -1441,7 +1443,7 @@ async function runPipelineBodyInner(
       // file is created. This also keeps blocked slugs out of
       // fencedSlugs, so fallback-minted slugs never reach the
       // entity_slugs checkpoint/link manifests downstream.
-      for (const { f } of kept) {
+      for (const { f, visibility } of kept) {
         const newFact: NewFact = {
           fact: f.fact,
           kind: f.kind,
@@ -1470,7 +1472,7 @@ async function runPipelineBodyInner(
         'facts:fence-write-unexpected-fallback',
         `[facts] writeFactsToFence returned legacyFallback for slug=${slug} despite localPath being set — routing to DB-only inserts.`,
       );
-      for (const { f } of kept) {
+      for (const { f, visibility } of kept) {
         const newFact: NewFact = {
           fact: f.fact,
           kind: f.kind,

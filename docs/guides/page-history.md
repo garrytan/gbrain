@@ -230,6 +230,25 @@ stores (`persistence_requests`, `persistence_effects`). Commits already in the
 repository keep their messages, as above.
 
 <a id="removing-saved-versions"></a>
+## Going back to an earlier text
+
+`gbrain revert <slug> <version-id>` (`revert_version`) puts back the text of an
+earlier version. What was saved on the page since then stays: its facts, takes,
+links and timeline lines.
+
+- A fact withdrawn, a take removed or resolved, or a link ended since stays so.
+- A row that only the earlier version has comes back. If the undone edit reworded
+  a row, both wordings are there afterwards, each under its own number.
+- `saved_since_kept` in the answer names what the earlier version did not have:
+  row numbers for facts and takes, counts for links and timeline lines. A remote
+  caller is told of no private fact and no take. To drop one, use `forget_fact`,
+  `takes_remove`, `remove_link` or, for a timeline line, `edit_page`.
+- A page marked private since the earlier version stays private
+  (`labels_kept`). To open it, change its `visibility` yourself.
+- If one of these tables cannot be read whole, on the page or in the version, or a
+  page has two of a kind and a row was saved since, the revert is refused and
+  nothing changes. Repair the table with `put_page` and revert again.
+
 ## Removing saved versions
 
 Every write saves the page's prior text as a version, so a page an agent

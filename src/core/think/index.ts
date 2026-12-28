@@ -1188,6 +1188,13 @@ function synthesisSlug(question: string, today: string): string {
   return `synthesis/${slugSafe}-${today}`;
 }
 
+/** True when the prompt of a `think` answer held text that other readers of `sourceId` don't get, so what is saved from it must not be open to them. */
+export async function answerReadsHidden(engine: BrainEngine, answer: Pick<ThinkResult, 'taint_refs' | 'room_extra' | 'quotes_hidden'>, sourceId: string): Promise<boolean> {
+  const extra = answer.room_extra ?? [];
+  return answer.quotes_hidden === true || extra.some(ref => ref.table === 'calibration')
+    || readsHiddenInput(engine, [...answer.taint_refs ?? [], ...extra.flatMap(ref => ref.table === 'pages' ? [ref] : [])], sourceId);
+}
+
 /**
  * Persist a synthesis page + its evidence. Returns the saved slug.
  * Synthesis pages are written under `synthesis/<slugified-question>-<date>.md` as a single-item `think_synthesis`
@@ -1226,9 +1233,7 @@ export async function persistSynthesis(
 
   const derivation = await deriveTrust(engine, result.taint_refs ?? [], { channel: 'derive:think' });
   const sourceId = scope.sourceId ?? 'default';
-  const extra = result.room_extra ?? [];
-  const hidden = result.quotes_hidden === true || extra.some(ref => ref.table === 'calibration')
-    || await readsHiddenInput(engine, [...result.taint_refs ?? [], ...extra.flatMap(ref => ref.table === 'pages' ? [ref] : [])], sourceId);
+  const hidden = await answerReadsHidden(engine, result, sourceId);
   const base = result.persist_base;
   const prior = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   const expectedRevision = base && base.slug === slug && base.sourceId === sourceId ? base.revision : prior?.revision ?? null;

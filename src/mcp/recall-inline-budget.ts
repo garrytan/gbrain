@@ -69,6 +69,8 @@ export interface RecallInlineBudgetOptions {
   maxBytes?: number;
   /** The caller named a size: rows stay whole and only their number is cut. */
   wholeRows?: boolean;
+  /** One part ends after this many results once they hold this many bytes; the rest is named with the call that returns it. */
+  enough?: { results: number; bytes: number };
   /** Continue after this many facts and results (`rows:<facts>.<results>`). */
   after?: { rows: number; results: number };
   /** Told how far this part reaches in each list, when rows are left. */
@@ -765,7 +767,8 @@ export function budgetMcpRecallResult(
   const origFacts = result.facts;
   const origResults = hasResults ? result.results! : [];
 
-  if (utf8JsonBytes(result) <= maxBytes) return result;
+  const maxResults = opts.enough ? enoughResults(origResults, opts.enough) : origResults.length;
+  if (origResults.length <= maxResults && utf8JsonBytes(result) <= maxBytes) return result;
 
   // Reserve worst-case room_access headroom unconditionally when compacting an oversized response so:
   // (1) markForRoom never pushes compacted replies over maxBytes, (2) room.meta/notices/audit match the exact emitted rows,
@@ -795,7 +798,7 @@ export function budgetMcpRecallResult(
   const resultCapFor = opts.wholeRows ? () => WHOLE_ROW_CHARS : excerptCap;
   const factCapFor = () => (opts.wholeRows ? WHOLE_ROW_CHARS : MAX_INLINE_FACT_CHARS);
   const candidateFacts = origFacts.map(f => compactFact(f, factCapFor()));
-  const candidateResults = origResults.map((r, i) => compactRes(r, resultCapFor(i)));
+  const candidateResults = origResults.slice(0, maxResults).map((r, i) => compactRes(r, resultCapFor(i)));
 
   // Proportionally bound library_evidence (at most 25% of maxBytes in exact UTF-8 JSON bytes)
   // so large archive excerpts or coverage notices never starve personal facts/results.
@@ -912,6 +915,13 @@ export function budgetMcpRecallResult(
 }
 
 /** The answer without the rows an earlier part showed. */
+function enoughResults(results: readonly unknown[], enough: { results: number; bytes: number }): number {
+  let n = 0;
+  let bytes = 0;
+  while (n < results.length && (n < enough.results || bytes + utf8JsonBytes(results[n]) <= enough.bytes)) bytes += utf8JsonBytes(results[n++]);
+  return n;
+}
+
 function leftOf(answer: RecallBodyLike, after: { rows: number; results: number }): RecallBodyLike {
   const { facts_groups: _groups, entity_unspecified: _unspecified, ...rest } = answer;
   const facts = answer.facts.slice(after.rows);
