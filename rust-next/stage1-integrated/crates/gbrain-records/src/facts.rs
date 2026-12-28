@@ -36,8 +36,12 @@ pub(crate) fn names_of_subject(subject: &str) -> Vec<String> {
     all
 }
 impl Fact {
+    /// Every name of a page that it would be about.
+    pub fn could_be_about(&self) -> Vec<String> {
+        names_of_subject(self.about_whom())
+    }
     /// The name that says which page it is about.
-    pub(crate) fn about_whom(&self) -> &str {
+    pub fn about_whom(&self) -> &str {
         if self.about_name.is_empty() {
             &self.subject
         } else {

@@ -11,6 +11,7 @@ pub mod fuse;
 pub mod gate;
 pub mod list;
 pub mod lookup;
+pub mod recall;
 pub mod records;
 pub mod rerank;
 pub mod steps;

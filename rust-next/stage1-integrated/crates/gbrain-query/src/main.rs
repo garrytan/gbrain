@@ -9,6 +9,7 @@ use gbrain_query::Ask;
 use gbrain_query::brain::{Brain, Embeddings};
 use gbrain_query::embed::{Made, Turn, Which};
 use gbrain_query::gate;
+use gbrain_query::recall::Recall;
 use gbrain_records::access::Caller;
 use gbrain_records::rows::Change;
 use gbrain_records::store::{Error, Result};
@@ -16,7 +17,7 @@ use gbrain_save::commands::Key;
 use gbrain_sources::Place;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{File, Permissions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -64,10 +65,22 @@ const FLUSH_AFTER: Duration = Duration::from_secs(10);
 struct Who {
     local: bool,
     member: Option<String>,
+    /// He wants to hear of these sources alone.
+    only: Option<BTreeSet<String>>,
 }
 
 impl Who {
     fn caller(&self, brain: &Brain) -> Caller {
+        let he = self.whoever(brain);
+        match &self.only {
+            Some(only) => he.only(only),
+            None => he,
+        }
+    }
+    fn check(&self, brain: &Brain) -> Result<()> {
+        self.only.as_ref().map_or(Ok(()), |only| brain.check_only(&self.whoever(brain), only))
+    }
+    fn whoever(&self, brain: &Brain) -> Caller {
         match self {
             Self { member: Some(member), .. } => Caller::member(member),
             Self { local: true, .. } => Caller::local(),
@@ -83,6 +96,12 @@ enum Request {
         #[serde(default)]
         caller: Who,
         ask: Box<Ask>,
+    },
+    /// What is remembered.
+    Recall {
+        #[serde(default)]
+        caller: Who,
+        ask: Recall,
     },
     /// A command with which somebody reads or saves a page or a fact.
     Do {
@@ -569,11 +588,19 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
             caller,
             ask,
         } => {
+            caller.check(brain)?;
             let (caller, answer) = brain.search().query_as(|| caller.caller(brain), &ask)?;
             let known = gate::knows(brain.records.store(), &caller);
             json!({ "engine": engine(), "caller_known": known, "took_us": answer.took, "answer": answer })
         }
+        Request::Recall { caller, ask } => {
+            caller.check(brain)?;
+            let (caller, recalled) = brain.recall(|| caller.caller(brain), &ask)?;
+            let known = gate::knows(brain.records.store(), &caller);
+            json!({ "engine": engine(), "caller_known": known, "recalled": recalled })
+        }
         Request::Do { caller, key, name, params } => {
+            caller.check(brain)?;
             let mut said = brain.command(caller.caller(brain), key, &name, &params)?;
             said["engine"] = engine();
             said

@@ -2,6 +2,7 @@
 //! embeddings live only in the index, and a crash can lose those of the last saves. Search then says that it isn't complete.
 
 use crate::lookup::{Lookup, never_embedded};
+use crate::recall::Facts;
 use crate::records::{Now, Records};
 use crate::{Search, TITLE};
 use gbrain_records::access::Caller;
@@ -14,7 +15,7 @@ use gbrain_sources::Place;
 use gbrain_steps::name_key;
 use serde_json::{Value, json};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -83,6 +84,7 @@ pub struct Brain {
     pub records: Records,
     pub indexes: Indexes,
     pub(crate) lookup: Lookup,
+    pub(crate) facts: Facts,
     columns: Columns,
     pub(crate) saving: Mutex<()>,
     pub(crate) embedding: Mutex<()>,
@@ -175,6 +177,7 @@ impl Brain {
             records,
             indexes,
             lookup: Lookup::default(),
+            facts: Facts::default(),
             columns,
             saving: Mutex::default(),
             embedding: Mutex::default(),
@@ -194,6 +197,7 @@ impl Brain {
             gone |= column.pages();
             from_before.extend(column.has_old().then_some(name));
         }
+        now.each_fact(|id, fact| self.facts.put(id, fact))?;
         let mut behind = Vec::new();
         now.each_page(|page, row| {
             // Nothing brings it back, and its words came from a page that was purged.
@@ -240,6 +244,7 @@ impl Brain {
         self.index()
     }
     fn index(&self) -> Result<()> {
+        self.index_facts()?;
         let list = || self.records.store().changed.lock().unwrap_or_else(PoisonError::into_inner);
         let changed = std::mem::take(&mut *list());
         if changed.is_empty() {
@@ -260,6 +265,25 @@ impl Brain {
             Ok(self.indexes.purge(&gone)?)
         };
         // Again the next time.
+        done().inspect_err(|_| *list() |= &changed)
+    }
+
+    fn index_facts(&self) -> Result<()> {
+        let list = || self.records.store().changed_facts.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = std::mem::take(&mut *list());
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let done = || {
+            let now = self.records.now()?;
+            for id in &changed {
+                match now.fact(id.into())? {
+                    Some(fact) => self.facts.put(id, &fact),
+                    None => self.facts.forget(id),
+                }
+            }
+            Ok(())
+        };
         done().inspect_err(|_| *list() |= &changed)
     }
 
@@ -468,6 +492,22 @@ impl Brain {
             if s.owners.is_empty() { sources.insert(s.id.clone()) } else { sources.remove(&s.id) };
         }
         Caller { sources: Some(sources), ..Caller::default() }
+    }
+
+    /// Refuses a limit to a source that isn't there, in the same words as one to a source that he may not read.
+    pub fn check_only(&self, caller: &Caller, only: &BTreeSet<String>) -> Result<()> {
+        let access = self.records.store().newest().access.clone();
+        // Somebody who isn't in the brain hears that instead.
+        let Some(rights) = access.rights(caller) else { return Ok(()) };
+        let mut there = self.lookup.sources();
+        there.extend(access.sources.iter().map(|s| s.id.clone()));
+        if let Records::Followed(brain) = &self.records {
+            there.extend(brain.sources());
+        }
+        match only.iter().find(|s| !there.contains(*s) || access.is_archived(s) || !access.reads(&rights, s)) {
+            None => Ok(()),
+            Some(source) => Err(Error::Refused(format!("unknown_source: There is no source {source} that you can read."))),
+        }
     }
 
     /// Answers a command with which somebody reads or saves a page or a fact. What it has saved is found from then on.
