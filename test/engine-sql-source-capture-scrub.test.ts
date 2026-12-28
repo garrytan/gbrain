@@ -5,9 +5,10 @@ import type { SqlExecutor } from '../src/core/engine-sql/executor.ts';
 
 function capturedSourceExecutor() {
   const calls: string[] = [];
-  const exec = {
+  const exec: SqlExecutor = {
     dialect: 'postgres',
     capabilities: {} as SqlExecutor['capabilities'],
+    transaction: (fn: (tx: SqlExecutor) => Promise<unknown>) => fn(exec),
     async run(fragment: { strings: readonly string[] }, _opts?: unknown) {
       const text = fragment.strings.join('?');
       calls.push(text);

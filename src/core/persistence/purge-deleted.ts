@@ -63,6 +63,7 @@ import { scrubPurgedNameStores } from './purge-name-stores.ts';
 import { pageSecretOccurrences, scrubPurgedSlugHolds, scrubPurgedSlugStores } from './purge-slug-stores.ts';
 import { discardAnswersOfPages } from '../ai/batch/ledger.ts';
 import { claimContextFacts, closeFactsOfClosedPages, returnContextFacts, type ClaimedFact } from './context-facts.ts';
+import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
 import { expireGonePageFacts } from '../facts/gone-page-facts.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { maintenanceTransaction } from './attribution.ts';
@@ -326,6 +327,8 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
   const run = new ItemRun('purge.recorded_tombstones');
   const out: RecordedExpiry = { slugs: [], exclude: [], blocked: [], failed: 0, parked: 0, phantomResidueHeld: 0, reparked: [], keptFacts: [] };
   const failures: Array<{ row: RecordedTombstone; failure: ItemFailure }> = [];
+  /** The tombstone's own rollback signal: a restore or a hold beat the delete, so the facts keep the readers they had. */
+  const notDue = Symbol('not due any more');
   for (const row of await recordedTombstones(engine, hours)) {
     if (held.has(row.id)) continue;
     if (only && !only(row)) { out.exclude.push(row.id); continue; }
@@ -410,20 +413,20 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
             await (noteCopy ? noteCopy(withdrawn) : redactKeptClaims(tx, row.source_id, withdrawn));
             const secrets = await pageSecretOccurrences(tx, [row.id]);
             await closeFactsOfClosedPages(tx, [row.id]);
+            await keepFactReadersWithoutPages(tx, { ids: [row.id] });
             const gone = await tx.executeRaw<{ source_id: string; slug: string; deleted_at: string }>(`DELETE FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) RETURNING source_id, slug, deleted_at::text AS deleted_at`,
               [row.id, hours, only ? row.deleted_us : null]);
+            if (!gone.length) throw notDue;
             await expireGonePageFacts(tx, gone);
-            if (gone.length > 0) {
-              await scrubPurgedSlugs(tx, row.source_id, [row.slug]);
-              await scrubPurgedNameStores(tx, row.source_id, [row.slug]);
-              await scrubPurgedSlugHolds(tx, row.source_id, [{ slug: row.slug, id: row.id, deletedAt: gone[0].deleted_at }]); // before the slug stores: their scrub removes the rename record the hold sweep reads
-              await scrubPurgedSlugStores(tx, row.source_id, [row.slug], { secretOccurrences: secrets.map(o => o.id) });
-              await discardAnswersOfPages(tx, row.source_id, [row.id]);
-              await redactExpiredPageJournal(tx, row.source_id, [row.slug]);
-              if (byOrder) await dropKeptPages(tx, row.source_id, { slugs: [row.slug], pageIds: [row.id] });
-            }
-            return gone.length > 0;
+            await scrubPurgedSlugs(tx, row.source_id, [row.slug]);
+            await scrubPurgedNameStores(tx, row.source_id, [row.slug]);
+            await scrubPurgedSlugHolds(tx, row.source_id, [{ slug: row.slug, id: row.id, deletedAt: gone[0].deleted_at }]); // before the slug stores: their scrub removes the rename record the hold sweep reads
+            await scrubPurgedSlugStores(tx, row.source_id, [row.slug], { secretOccurrences: secrets.map(o => o.id) });
+            await discardAnswersOfPages(tx, row.source_id, [row.id]);
+            await redactExpiredPageJournal(tx, row.source_id, [row.slug]);
+            if (byOrder) await dropKeptPages(tx, row.source_id, { slugs: [row.slug], pageIds: [row.id] });
+            return true;
           });
         if (!erased) await returnContextFacts(tx, claimed);
         return erased;
@@ -439,6 +442,11 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
       if (deleted) { out.slugs.push(row.slug); out.keptFacts.push(...keptHere); }
       if (row.park) await clearPurgePark(engine, row.key);
     } catch (error) { // capability-refusal-ok: the page stays, and its failure is reported and retried
+      if (error === notDue) {
+        run.succeed();
+        if (row.park) await clearPurgePark(engine, row.key);
+        continue;
+      }
       const failure = run.fail(`${row.source_id}/${row.slug}`, error);
       failures.push({ row, failure });
       out.failed++;

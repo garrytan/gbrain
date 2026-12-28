@@ -3,6 +3,7 @@ import { opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
 import { dropKeptFromSource } from './persistence/kept-pages.ts';
 import { scrubCapturedSource } from './persistence/capture-scrub.ts';
+import { keepFactReadersWithoutPages } from './facts/gone-page-readers.ts';
 import { rehomeNeedsRederiveSql } from './facts/purge-schema.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { inspectSourceEpisodeEnrollments, partialSchemaError } from './engine-sql/episode-removal.ts';
@@ -57,32 +58,42 @@ const PAGES_CASCADE_SQL = `EXISTS (
  * was deleted.
  */
 export async function deleteSourceRow(
-  engine: Pick<BrainEngine, 'executeRaw'>,
+  engine: Pick<BrainEngine, 'executeRaw' | 'transaction'>,
   id: string,
   opts: { expiredArchiveOnly?: boolean; claim?: ActiveCleanupClaimRef | null } = {},
 ): Promise<boolean> {
-  if (opts.claim) await assertSourceCleanupClaimInTx(engine, id, opts.claim);
   const expired = opts.expiredArchiveOnly
     ? `AND ${EXPIRED_ARCHIVE_SQL}`
     : '';
-  let rows: Array<{ id: string | null; stranded: number; ep_partial: boolean }>;
+  const kept = Symbol('source kept');
   try {
-    rows = await engine.executeRaw<{ id: string | null; stranded: number; ep_partial: boolean }>(
-      `WITH rehomed AS (${rehomeNeedsRederiveSql('$1')}),
-       ep_partial AS (SELECT ((to_regclass('episode_enrollments') IS NOT NULL) <> (to_regclass('episode_source_cleanup_claims') IS NOT NULL)) AS partial),
-       stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND NOT ${PAGES_CASCADE_SQL}),
-       gone AS (DELETE FROM sources WHERE id = $1 ${expired} AND (SELECT n FROM stranded) = 0 AND NOT (SELECT partial FROM ep_partial) RETURNING id, incarnation),
-       unbound AS (DELETE FROM persistence_source_bindings b USING gone
-                    WHERE b.source_id = gone.id AND b.source_incarnation = gone.incarnation),
-       cursors AS (DELETE FROM op_checkpoints c USING gone
-                    WHERE c.op = 'managed-sync' AND c.completed_keys->0->>'sourceId' = gone.id),
-       ${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')}
-     SELECT id, 0 AS stranded, false AS ep_partial FROM gone
-     UNION ALL SELECT NULL, n, false FROM stranded WHERE n > 0 AND NOT (SELECT partial FROM ep_partial) AND EXISTS (SELECT 1 FROM sources WHERE id = $1 ${expired})
-     UNION ALL SELECT NULL, 0, true FROM ep_partial WHERE partial`,
-      [id],
-    );
+    // One transaction: the facts of a source that stays are left as they were.
+    await engine.transaction(async tx => {
+      if (opts.claim) await assertSourceCleanupClaimInTx(tx, id, opts.claim);
+      if ((await tx.executeRaw(`SELECT 1 FROM sources WHERE id = $1 ${expired} FOR UPDATE`, [id])).length) await keepFactReadersWithoutPages(tx, { leaving: id });
+      const rows = await tx.executeRaw<{ id: string | null; stranded: number; ep_partial: boolean }>(
+        `WITH rehomed AS (${rehomeNeedsRederiveSql('$1')}),
+         ep_partial AS (SELECT ((to_regclass('episode_enrollments') IS NOT NULL) <> (to_regclass('episode_source_cleanup_claims') IS NOT NULL)) AS partial),
+         stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND NOT ${PAGES_CASCADE_SQL}),
+         gone AS (DELETE FROM sources WHERE id = $1 ${expired} AND (SELECT n FROM stranded) = 0 AND NOT (SELECT partial FROM ep_partial) RETURNING id, incarnation),
+         unbound AS (DELETE FROM persistence_source_bindings b USING gone
+                      WHERE b.source_id = gone.id AND b.source_incarnation = gone.incarnation),
+         cursors AS (DELETE FROM op_checkpoints c USING gone
+                      WHERE c.op = 'managed-sync' AND c.completed_keys->0->>'sourceId' = gone.id),
+         ${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')}
+       SELECT id, 0 AS stranded, false AS ep_partial FROM gone
+       UNION ALL SELECT NULL, n, false FROM stranded WHERE n > 0 AND NOT (SELECT partial FROM ep_partial) AND EXISTS (SELECT 1 FROM sources WHERE id = $1 ${expired})
+       UNION ALL SELECT NULL, 0, true FROM ep_partial WHERE partial`,
+        [id],
+      );
+      if (rows.some(row => row.ep_partial)) throw partialSchemaError(`source ${id}`);
+      const stranded = rows.find(row => row.id === null);
+      if (stranded) throw sourcePagesRemain(id, Number(stranded.stranded));
+      if (!rows.length) throw kept;
+    });
+  // capability-refusal-ok: `kept` is this function's own signal; every refusal is rethrown on the next line
   } catch (err) {
+    if (err === kept) return false;
     rethrowCapabilityRefusal(err);
     if (isEpisodeEnrollmentFkViolation(err)) {
       const enrollments = await inspectSourceEpisodeEnrollments(engine, id).catch(() => []);
@@ -90,10 +101,6 @@ export async function deleteSourceRow(
     }
     throw err;
   }
-  if (rows.some(row => row.ep_partial)) throw partialSchemaError(`source ${id}`);
-  const stranded = rows.find(row => row.id === null);
-  if (stranded) throw sourcePagesRemain(id, Number(stranded.stranded));
-  if (!rows.length) return false;
   await scrubCapturedSource(engine, id); // the cascade's capture images hold the pages' bodies (shadow write capture)
   await engine.executeRaw(`WITH ${removedSourceScrubCtes('NOT EXISTS (SELECT 1 FROM sources WHERE id = $1)')} SELECT 1`, [id]);
   await dropKeptFromSource(engine, id);

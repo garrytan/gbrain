@@ -6091,432 +6091,10 @@ var init_closed_lineage = __esm(() => {
   };
 });
 
-// src/core/derived-state-maintainers.ts
-function requireMaintainerPoliciesSql(table, commands, pad = "  ", hint) {
-  return [
-    `IF pg_catalog.row_security_active('${table}') THEN`,
-    `  IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${commands.map((c) => `'${POLICY_COMMAND[c]}'`).join(",")}]) AS needed(cmd) WHERE NOT EXISTS (`,
-    `      SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = '${table}'::regclass::oid AND p.polpermissive AND p.polcmd::text IN ('*', needed.cmd)`,
-    `        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END))) THEN`,
-    `    RAISE EXCEPTION USING ERRCODE='P0001', MESSAGE='writer_coordinator_required: writer state is unreadable to this database role',`,
-    `      TABLE=TG_TABLE_NAME, SCHEMA=TG_TABLE_SCHEMA, CONSTRAINT='managed_writer_guard:unreadable_state',`,
-    `      DETAIL=pg_catalog.jsonb_build_object('op',TG_OP,'relationship','unreadable_state','state','${table}')::text${hint ? `,
-${pad}      HINT='${hint}'` : ""};`,
-    "  END IF;",
-    "END IF;"
-  ].join(`
-${pad}`);
-}
-function requireLedgerPoliciesSql(table, commands, pad = "  ") {
-  return requireMaintainerPoliciesSql(table, commands, pad, `Give this database role a policy on ${table} allowing ${commands.join(" and ")}` + " on the rows of the sources it writes (docs/ENGINES.md#purge-and-withdrawal-guards), or connect as the table owner.");
-}
-var POLICY_COMMAND, PAGE_RETRIEVALS_FORGET_FUNCTION_SQL, CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL;
-var init_derived_state_maintainers = __esm(() => {
-  POLICY_COMMAND = { SELECT: "r", INSERT: "a", UPDATE: "w", DELETE: "d" };
-  PAGE_RETRIEVALS_FORGET_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_forget_page_retrievals() RETURNS trigger
-  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM gbrain_deleted_pages) THEN
-    ${requireMaintainerPoliciesSql("page_retrievals", ["SELECT", "DELETE"], "    ")}
-    DELETE FROM page_retrievals r USING gbrain_deleted_pages d WHERE r.page_id = d.id;
-  END IF;
-  RETURN NULL;
-END $$;`;
-  CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_clear_atom_page_state() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
-BEGIN
-  IF NEW.deleted_at IS DISTINCT FROM OLD.deleted_at OR NEW.source_id IS DISTINCT FROM OLD.source_id THEN
-    ${requireMaintainerPoliciesSql("extract_atoms_page_state", ["SELECT", "DELETE"], "    ")}
-    DELETE FROM extract_atoms_page_state WHERE page_id=OLD.id;
-  END IF;
-  RETURN NEW;
-END $fn$`;
-});
-
-// src/core/facts/withdrawal-schema.ts
-function normalizeLoweredClaim(claim) {
-  let out = "";
-  for (const char of claim)
-    out += FINGERPRINT_PUNCTUATION.includes(char) ? " " : char;
-  return out.replace(/ +/g, " ").replace(/\.(?=[. ]|$)/g, " ").replace(/ +/g, " ").replace(/^ | $/g, "");
-}
-function unbackedEntitySql(r, source = `${r}.source_id`) {
-  return `COALESCE(strpos(${r}.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${r}.entity_slug AND unbacked_page.deleted_at IS NULL), false)`;
-}
-function ownedMemorySubjectSql(subject) {
-  return `(starts_with(${subject}, 'memory/members/') OR ${subject} = 'memory/scope')`;
-}
-function ownedMemoryPageRowSql(r) {
-  return `(starts_with(COALESCE(${r}.source_markdown_slug, ''), 'memory/members/') OR COALESCE(${r}.source_markdown_slug, '') = 'memory/scope')`;
-}
-function withdrawalReachedRowSql(w, f, unbacked = unbackedEntitySql(f)) {
-  return `(${w}.subject = '*' OR ${w}.subject = COALESCE(${f}.entity_slug, '*') OR (${unbacked} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)}) OR (${ownedMemoryPageRowSql(f)} AND ${w}.subject = ${f}.source_markdown_slug))`;
-}
-function withdrawalCoversRowSql(w, f, unbacked = unbackedEntitySql(f)) {
-  return `(CASE WHEN starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') THEN ${w}.subject = ${f}.source_markdown_slug
-    ELSE ${withdrawalReachedRowSql(w, f, unbacked)} END)`;
-}
-function withdrawalCoversRowSplitSql(w, f) {
-  const keyedArms = withdrawalCoversRowSql(w, f, "false");
-  return {
-    keyed: `(${w}.subject = ANY(ARRAY['*', COALESCE(${f}.entity_slug, '*'), ${f}.source_markdown_slug]) AND ${keyedArms})`,
-    rowUnbacked: `(NOT starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') AND ${unbackedEntitySql(f)})`,
-    subjectReachesUnbacked: `(NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`
-  };
-}
-var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, claimChunkKeySql = (text) => `(CASE WHEN strpos(${text},'|')>0 AND ${text} ~ '\\|[^\\n]*\\|' THEN '' ELSE ${claimKeySql(`left(pg_catalog.lower(${text}),150)`)} END COLLATE "C")`, claimKeySql = (norm) => `left(regexp_replace(${norm},'[^[:alnum:]]+|·','','g'),32)`, holdsFactsFenceSql = (page) => `(strpos(${page}compiled_truth,'gbrain:facts:')>0 OR strpos(${page}timeline,'gbrain:facts:')>0)`, WITHDRAWAL_DISCOVERY_INDEXES, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
-var init_withdrawal_schema = __esm(() => {
-  init_derived_state_maintainers();
-  NORMALIZE_CLAIM_SQL = `pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '${FINGERPRINT_PUNCTUATION.replace(/'/g, "''")}', '${" ".repeat([...FINGERPRINT_PUNCTUATION].length)}'), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|$)', ' ', 'g'), ' +', ' ', 'g'), ' ')`;
-  FACT_FINGERPRINT_FUNCTION_STATEMENTS = [
-    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint_v1(claim TEXT) RETURNS TEXT
-    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
-      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.regexp_replace(pg_catalog.lower(pg_catalog.btrim(claim)), '[[:space:]]+', ' ', 'g'), 'UTF8')), 'hex')
-    $fn$`,
-    `CREATE OR REPLACE FUNCTION gbrain_fact_normalize(claim TEXT) RETURNS TEXT
-    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT ${NORMALIZE_CLAIM_SQL} $fn$`,
-    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint(claim TEXT) RETURNS TEXT
-    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(${NORMALIZE_CLAIM_SQL}, 'UTF8')), 'hex') $fn$`
-  ];
-  FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_preserve_fact_withdrawal() RETURNS trigger
-    LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
-    DECLARE withdrawn TIMESTAMPTZ;
-    BEGIN
-      IF NEW.expired_at IS NULL THEN
-        ${requireLedgerPoliciesSql("fact_withdrawals", ["SELECT"], "        ")}
-        -- Serializes insertion with source-locked withdrawal, including a
-        -- concurrent reimport. Ordinary row locks work on both engines.
-        PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
-        SELECT min(w.withdrawn_at) INTO withdrawn FROM fact_withdrawals w
-          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND ${withdrawalCoversRowSql("w", "NEW")}
-            AND w.fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
-        IF withdrawn IS NOT NULL THEN
-          NEW.expired_at := withdrawn;
-          NEW.valid_until := LEAST(COALESCE(NEW.valid_until, withdrawn), withdrawn);
-        END IF;
-      END IF;
-      RETURN NEW;
-    END
-    $fn$`;
-  FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
-    `CREATE TABLE IF NOT EXISTS fact_withdrawals (
-    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-    visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
-    subject TEXT NOT NULL DEFAULT '*',
-    fact_hash TEXT NOT NULL,
-    withdrawn_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (source_id, visibility, subject, fact_hash)
-  )`,
-    ...FACT_FINGERPRINT_FUNCTION_STATEMENTS,
-    FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL,
-    `DROP TRIGGER IF EXISTS facts_preserve_withdrawal ON facts`,
-    `CREATE TRIGGER facts_preserve_withdrawal BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON facts
-    FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`
-  ];
-  WITHDRAWAL_DISCOVERY_INDEXES = [
-    { name: "idx_content_chunks_claim_key", table: "content_chunks", sql: `CREATE INDEX IF NOT EXISTS idx_content_chunks_claim_key ON content_chunks ((${claimChunkKeySql("chunk_text")}), id)` },
-    { name: "idx_pages_facts_fence", table: "pages", sql: `CREATE INDEX IF NOT EXISTS idx_pages_facts_fence ON pages (source_id, id) WHERE ${holdsFactsFenceSql("")}` }
-  ];
-  FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(`;
-`) + `;
-`;
-  FACT_WITHDRAWAL_SUBJECT_SQL = `ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT '*';
-ALTER TABLE fact_withdrawals DROP CONSTRAINT IF EXISTS fact_withdrawals_pkey;
-ALTER TABLE fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash);
-` + FACT_WITHDRAWAL_SCHEMA_SQL;
-  FACT_WITHDRAWAL_NORMALIZED_SQL = FACT_WITHDRAWAL_SCHEMA_SQL + `
-INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
-  SELECT DISTINCT w.source_id, w.visibility, w.subject, gbrain_fact_fingerprint(f.fact), w.withdrawn_at
-  FROM fact_withdrawals w JOIN facts f ON f.source_id = w.source_id AND f.visibility = w.visibility
-    AND gbrain_fact_fingerprint_v1(f.fact) = w.fact_hash
-  ON CONFLICT DO NOTHING;
-DROP INDEX IF EXISTS idx_facts_withdrawal_fingerprint;
-CREATE INDEX idx_facts_withdrawal_fingerprint ON facts (source_id, visibility, gbrain_fact_fingerprint(fact));
-UPDATE facts f SET expired_at = w.withdrawn_at, valid_until = LEAST(COALESCE(f.valid_until, w.withdrawn_at), w.withdrawn_at)
-  FROM (SELECT source_id, visibility, subject, fact_hash, min(withdrawn_at) AS withdrawn_at FROM fact_withdrawals
-    GROUP BY source_id, visibility, subject, fact_hash) w
-  WHERE f.expired_at IS NULL AND f.source_id = w.source_id AND f.visibility = w.visibility
-    AND (w.subject = '*' OR w.subject = f.entity_slug) AND gbrain_fact_fingerprint(f.fact) = w.fact_hash;
-`;
-});
-
-// src/core/facts/purge-schema.ts
-var RLS = (table) => `DO $rls$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('${table}') AND NOT c.relrowsecurity) THEN
-    ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;
-  END IF;
-END $rls$;`, MEMORY_PURGE_SCHEMA_SQL, rederiveRowIdSql = (alias) => `CASE WHEN ${alias}.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (${alias}.derived_id ~ '^[1-9][0-9]{18}$' AND ${alias}.derived_id <= '9223372036854775807') THEN ${alias}.derived_id::bigint END`, FACT_PURGES_SUBJECT_INDEX, FACT_PURGES_ALL_SUBJECTS_INDEX, FACT_PURGE_LOOKUP_INDEX_SQL, REFUSE_PURGED_FACT_FUNCTION_SQL, REFUSE_PURGED_TAKE_FUNCTION_SQL, REFUSE_PURGED_PAGE_FUNCTION_SQL, MEMORY_PURGE_GUARD_SQL;
-var init_purge_schema = __esm(() => {
-  init_derived_state_maintainers();
-  init_withdrawal_schema();
-  MEMORY_PURGE_SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS fact_purges (
-  source_id   TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-  visibility  TEXT NOT NULL CHECK (visibility IN ('private','world')),
-  subject     TEXT NOT NULL DEFAULT '*',
-  fact_hash   TEXT NOT NULL,
-  request_id  UUID,
-  actor       TEXT,
-  reason      TEXT,
-  purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, visibility, subject, fact_hash)
-);
-${RLS("fact_purges")}
-CREATE TABLE IF NOT EXISTS take_purges (
-  source_id   TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-  subject     TEXT NOT NULL DEFAULT '*',
-  claim_hash  TEXT NOT NULL,
-  request_id  UUID,
-  purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, subject, claim_hash)
-);
-${RLS("take_purges")}
-CREATE TABLE IF NOT EXISTS page_purges (
-  source_id    TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-  content_hash TEXT NOT NULL,
-  slug         TEXT NOT NULL,
-  request_id   UUID,
-  purged_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (source_id, content_hash)
-);
-${RLS("page_purges")}
-CREATE TABLE IF NOT EXISTS derivation_inputs (
-  derived_table TEXT NOT NULL,
-  derived_id    TEXT NOT NULL,
-  input_table   TEXT NOT NULL,
-  input_id      TEXT NOT NULL,
-  source_id     TEXT REFERENCES sources(id) ON DELETE CASCADE,
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (derived_table, derived_id, input_table, input_id)
-);
-CREATE INDEX IF NOT EXISTS idx_derivation_inputs_input ON derivation_inputs (input_table, input_id);
-${RLS("derivation_inputs")}
-CREATE TABLE IF NOT EXISTS needs_rederive (
-  derived_table TEXT NOT NULL,
-  derived_id    TEXT NOT NULL,
-  source_id     TEXT REFERENCES sources(id) ON DELETE CASCADE,
-  request_id    UUID,
-  reason        TEXT NOT NULL,
-  marked_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (derived_table, derived_id)
-);
-${RLS("needs_rederive")}
-`;
-  FACT_PURGES_SUBJECT_INDEX = {
-    name: "fact_purges_subject_idx",
-    table: "fact_purges",
-    sql: "CREATE INDEX IF NOT EXISTS fact_purges_subject_idx ON fact_purges (source_id, subject, fact_hash) INCLUDE (visibility, purged_at)"
-  };
-  FACT_PURGES_ALL_SUBJECTS_INDEX = {
-    name: "fact_purges_all_subjects_idx",
-    table: "fact_purges",
-    sql: "CREATE INDEX IF NOT EXISTS fact_purges_all_subjects_idx ON fact_purges (source_id, purged_at) WHERE subject = '*'"
-  };
-  FACT_PURGE_LOOKUP_INDEX_SQL = `
-${FACT_PURGES_SUBJECT_INDEX.sql};
-${FACT_PURGES_ALL_SUBJECTS_INDEX.sql};
-`;
-  REFUSE_PURGED_FACT_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_refuse_purged_fact() RETURNS trigger
-  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
-  BEGIN
-    ${requireLedgerPoliciesSql("fact_purges", ["SELECT"], "    ")}
-    PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
-    IF EXISTS (SELECT 1 FROM fact_purges
-      WHERE source_id = NEW.source_id AND visibility = NEW.visibility
-        AND (subject = '*' OR subject = NEW.entity_slug OR ${unbackedEntitySql("NEW")})
-        AND fact_hash = gbrain_fact_fingerprint(NEW.fact)) THEN
-      RAISE EXCEPTION USING ERRCODE = 'P0001',
-        MESSAGE = 'purged_content: this claim was purged from this source and cannot be saved again',
-        DETAIL = json_build_object('table', 'facts', 'hash8', left(gbrain_fact_fingerprint(NEW.fact), 8))::text;
-    END IF;
-    RETURN NEW;
-  END
-  $fn$`;
-  REFUSE_PURGED_TAKE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_refuse_purged_take() RETURNS trigger
-  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
-  DECLARE src TEXT; subj TEXT;
-  BEGIN
-    ${requireLedgerPoliciesSql("pages", ["SELECT"], "    ")}
-    ${requireLedgerPoliciesSql("take_purges", ["SELECT"], "    ")}
-    SELECT p.source_id, p.slug INTO src, subj FROM pages p WHERE p.id = NEW.page_id;
-    IF src IS NOT NULL AND EXISTS (SELECT 1 FROM take_purges
-      WHERE source_id = src AND (subject = '*' OR subject = subj)
-        AND claim_hash = gbrain_fact_fingerprint(NEW.claim)) THEN
-      RAISE EXCEPTION USING ERRCODE = 'P0001',
-        MESSAGE = 'purged_content: this take claim was purged from this source and cannot be saved again',
-        DETAIL = json_build_object('table', 'takes', 'hash8', left(gbrain_fact_fingerprint(NEW.claim), 8))::text;
-    END IF;
-    RETURN NEW;
-  END
-  $fn$`;
-  REFUSE_PURGED_PAGE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_refuse_purged_page() RETURNS trigger
-  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
-  BEGIN
-    -- No column list on the trigger: a column-scoped trigger would pin pages.source_id and content_hash.
-    IF NEW.content_hash IS NOT NULL
-      AND (TG_OP = 'INSERT' OR NEW.content_hash IS DISTINCT FROM OLD.content_hash OR NEW.source_id IS DISTINCT FROM OLD.source_id) THEN
-      ${requireLedgerPoliciesSql("page_purges", ["SELECT"], "      ")}
-      IF EXISTS (SELECT 1 FROM page_purges WHERE source_id = NEW.source_id AND content_hash = NEW.content_hash) THEN
-        RAISE EXCEPTION USING ERRCODE = 'P0001',
-          MESSAGE = 'purged_content: this page content was purged from this source and cannot be saved again',
-          DETAIL = json_build_object('table', 'pages', 'hash8', left(NEW.content_hash, 8))::text;
-      END IF;
-    END IF;
-    RETURN NEW;
-  END
-  $fn$`;
-  MEMORY_PURGE_GUARD_SQL = `
-${REFUSE_PURGED_FACT_FUNCTION_SQL};
-DROP TRIGGER IF EXISTS facts_refuse_purged ON facts;
-CREATE TRIGGER facts_refuse_purged BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug ON facts
-  FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purged_fact();
-${REFUSE_PURGED_TAKE_FUNCTION_SQL};
-DROP TRIGGER IF EXISTS takes_refuse_purged ON takes;
-CREATE TRIGGER takes_refuse_purged BEFORE INSERT OR UPDATE OF claim, page_id ON takes
-  FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purged_take();
-${REFUSE_PURGED_PAGE_FUNCTION_SQL};
-DROP TRIGGER IF EXISTS pages_refuse_purged ON pages;
-CREATE TRIGGER pages_refuse_purged BEFORE INSERT OR UPDATE ON pages
-  FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purged_page();
-`;
-});
-
-// src/core/source-config-sql.ts
-var SOURCE_CONFIG_OBJECT_SQL = `(
-  WITH RECURSIVE
-  root_layers(value, depth) AS (
-    SELECT COALESCE(config, '{}'::jsonb), 0
-    UNION ALL
-    SELECT gbrain_try_jsonb(value #>> '{}'), depth + 1
-      FROM root_layers
-     WHERE depth < 10
-       AND jsonb_typeof(value) = 'string'
-       AND gbrain_try_jsonb(value #>> '{}') IS NOT NULL
-  ),
-  root(value) AS (
-    SELECT value FROM root_layers ORDER BY depth DESC LIMIT 1
-  ),
-  fragment_seeds(ordinality, value) AS (
-    SELECT 0::bigint, value FROM root WHERE jsonb_typeof(value) = 'object'
-    UNION ALL
-    SELECT item.ordinality, item.value
-      FROM root,
-           LATERAL jsonb_array_elements(
-             CASE WHEN jsonb_typeof(root.value) = 'array' THEN root.value ELSE '[]'::jsonb END
-           ) WITH ORDINALITY AS item(value, ordinality)
-  ),
-  fragment_layers(ordinality, value, depth) AS (
-    SELECT ordinality, value, 0 FROM fragment_seeds
-    UNION ALL
-    SELECT ordinality, gbrain_try_jsonb(value #>> '{}'), depth + 1
-      FROM fragment_layers
-     WHERE depth < 10
-       AND jsonb_typeof(value) = 'string'
-       AND gbrain_try_jsonb(value #>> '{}') IS NOT NULL
-  ),
-  fragments AS (
-    SELECT DISTINCT ON (ordinality) ordinality, value
-      FROM fragment_layers
-     ORDER BY ordinality, depth DESC
-  )
-  SELECT COALESCE(
-    jsonb_object_agg(entry.key, entry.value ORDER BY fragments.ordinality),
-    '{}'::jsonb
-  )
-    FROM fragments
-    CROSS JOIN LATERAL jsonb_each(
-      CASE WHEN jsonb_typeof(fragments.value) = 'object'
-           THEN fragments.value
-           ELSE '{}'::jsonb
-      END
-    ) AS entry(key, value)
-)`, REPAIR_SOURCE_CONFIG_SQL;
-var init_source_config_sql = __esm(() => {
-  REPAIR_SOURCE_CONFIG_SQL = `UPDATE sources SET config = ${SOURCE_CONFIG_OBJECT_SQL} ` + `WHERE jsonb_typeof(config) <> 'object';`;
-});
-
-// src/core/engine-sql/executor.ts
-function throwIfAborted(opts) {
-  if (opts?.signal?.aborted)
-    throw new DOMException("aborted", "AbortError");
-}
-var JSONB_PARAM;
-var init_executor = __esm(() => {
-  JSONB_PARAM = Symbol("gbrain.engine-sql.jsonb");
-});
-// src/core/quarantine.ts
-function quarantineFilterFragment(pageAlias) {
-  return `NOT (COALESCE(${pageAlias}.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')`;
-}
-var QUARANTINE_KEY = "quarantine", QUARANTINE_FILTER_FRAGMENT, CONTENT_FLAG_KEY = "content_flag";
-var init_quarantine = __esm(() => {
-  init_provenance_slug_sql();
-  QUARANTINE_FILTER_FRAGMENT = quarantineFilterFragment("p");
-});
-// src/core/engine-sql/sources.ts
-async function listActiveSourceConfigs(exec) {
-  return exec.executeRaw(`SELECT id, config, archived FROM sources WHERE archived = false ORDER BY id`);
-}
-async function readSourceRow(exec, sourceId) {
-  const [row] = await exec.executeRaw("SELECT id, local_path, config, archived FROM sources WHERE id=$1", [sourceId]);
-  return row ?? null;
-}
-async function getSource(exec, sourceId) {
-  const rows = await exec.executeRaw(`SELECT id, name, local_path, last_commit, last_sync_at, config, created_at,
-            contextual_retrieval_mode, trust_frontmatter_overrides
-     FROM sources WHERE id = $1`, [sourceId]);
-  return rows[0] ?? null;
-}
-async function listLocalPathSources(exec) {
-  return exec.executeRaw(`SELECT id, local_path, archived FROM sources WHERE local_path IS NOT NULL`);
-}
-async function listSourceRoutingRows(exec) {
-  return exec.executeRaw(`SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default') AS default_has_pages FROM sources ORDER BY id`);
-}
-async function countDefaultSourceSplit(exec) {
-  const rows = await exec.executeRaw(`SELECT
-       COALESCE(SUM(CASE WHEN source_id = 'default' THEN 1 ELSE 0 END), 0) AS default_pages,
-       COALESCE(SUM(CASE WHEN source_id <> 'default' THEN 1 ELSE 0 END), 0) AS non_default_pages,
-       COUNT(DISTINCT source_id) FILTER (WHERE source_id <> 'default') AS non_default_sources
-     FROM pages
-     WHERE deleted_at IS NULL`);
-  const r = rows[0];
-  return {
-    defaultPages: Number(r?.default_pages) || 0,
-    nonDefaultPages: Number(r?.non_default_pages) || 0,
-    nonDefaultSources: Number(r?.non_default_sources) || 0
-  };
-}
-function advanceSyncCheckpointFragment(input) {
-  return sqlFragment`
-    UPDATE sources SET last_commit = ${input.commit}, last_sync_at = now(),
-      config = jsonb_set(${trustedSql(SOURCE_CONFIG_OBJECT_SQL)}, '{slug_root_mode}',
-        to_jsonb(CASE WHEN ${input.keepPinnedSlugMode}::boolean THEN COALESCE(config->>'slug_root_mode', ${input.slugMode}::text) ELSE ${input.slugMode}::text END)),
-      newest_content_at = (SELECT MAX(updated_at) FROM pages WHERE source_id = ${input.sourceId} AND deleted_at IS NULL)
-    WHERE id = ${input.sourceId} AND incarnation = ${input.incarnation}::uuid
-      AND (last_commit IS NOT DISTINCT FROM ${input.from}::text OR (${input.acceptAtCommit}::boolean AND last_commit = ${input.commit}))
-      AND (${input.keepPinnedSlugMode}::boolean OR config->>'slug_root_mode' IS NULL OR config->>'slug_root_mode' = ${input.slugMode})
-    RETURNING id`;
-}
-async function countSourcePages(exec, sourceId, opts) {
-  const sql = opts?.includeDeleted === true ? "SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1" : "SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL";
-  const [row] = await exec.executeRaw(sql, [sourceId]);
-  return Number(row?.n ?? 0);
-}
-var PINNED_SLUG_MODE_SQL = "SELECT config->>'slug_root_mode' AS mode FROM sources WHERE id = $1 AND incarnation = $2::uuid", ADVANCE_SYNC_CHECKPOINT_SQL;
-var init_sources = __esm(() => {
-  init_purge_schema();
-  init_source_config_sql();
-  init_executor();
-  init_fragment();
-  init_fragment();
+// src/core/engine-sql/owner-only-sources.ts
+var init_owner_only_sources = __esm(() => {
   init_owner_only();
-  init_quarantine();
-  ADVANCE_SYNC_CHECKPOINT_SQL = [
-    renderFragment(advanceSyncCheckpointFragment({ sourceId: "", incarnation: "", commit: null, from: null, acceptAtCommit: false, slugMode: "", keepPinnedSlugMode: false })).text,
-    PINNED_SLUG_MODE_SQL
-  ];
+  init_fragment();
 });
 
 // src/core/access/owner-only.ts
@@ -6533,7 +6111,7 @@ function ownerOnlyForm(schemaVersion) {
 }
 function ownerOnlyRowSql(table, alias, form) {
   if (form === "closed")
-    return CLOSED_SQL;
+    return OWNER_ONLY_PRESENT_OR_HELD_SQL;
   const mode = form === "mode" ? `, (SELECT ${OWNER_ONLY_READ_MODE_FN}())` : "";
   return `((SELECT ${OWNER_ONLY_LINEAGE_FN}()) AND ${OWNER_ONLY_LINEAGE_FN}('${table}', ${alias}.id${mode}))`;
 }
@@ -6543,15 +6121,15 @@ function ownerOnlyPageSql(alias, form) {
 function ownerOnlyFactSql(alias, form) {
   return ownerOnlyRowSql("facts", alias, form);
 }
-var OWNER_ONLY_FLAG = "owner_only", OWNER_ONLY_KINDS, ANY_OWNER_ONLY_SQL, READ_SOURCE_OWNER_ONLY_SQL, OWNER_ONLY_LINEAGE_FN = "gbrain_owner_only_lineage", OWNER_ONLY_LINEAGE_PRESENT_SQL, OWNER_ONLY_LINEAGE_SINCE = 320, OWNER_ONLY_READ_MODE_FN = "gbrain_owner_only_read_mode", OWNER_ONLY_READ_MODE_SINCE = 328, OWNER_ONLY_HELD = "gbrain:owner_only_held (GST-3032): this brain has held owner-only data, so owner-only lineage stays guarded", CLOSED_SQL;
+var OWNER_ONLY_FLAG = "owner_only", OWNER_ONLY_KINDS, ANY_OWNER_ONLY_SQL, READ_SOURCE_OWNER_ONLY_SQL, OWNER_ONLY_LINEAGE_FN = "gbrain_owner_only_lineage", OWNER_ONLY_LINEAGE_PRESENT_SQL, OWNER_ONLY_LINEAGE_SINCE = 320, OWNER_ONLY_READ_MODE_FN = "gbrain_owner_only_read_mode", OWNER_ONLY_READ_MODE_SINCE = 328, OWNER_ONLY_HELD = "gbrain:owner_only_held (GST-3032): this brain has held owner-only data, so owner-only lineage stays guarded", OWNER_ONLY_PRESENT_OR_HELD_SQL;
 var init_owner_only = __esm(() => {
   init_migrate_pending();
-  init_sources();
+  init_owner_only_sources();
   OWNER_ONLY_KINDS = ["imessage"];
   ANY_OWNER_ONLY_SQL = `EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id >= '' AND ${ownerOnlySourceRowSql("read_source")})`;
   READ_SOURCE_OWNER_ONLY_SQL = ownerOnlySourceRowSql("read_source");
   OWNER_ONLY_LINEAGE_PRESENT_SQL = `${OWNER_ONLY_LINEAGE_FN}()`;
-  CLOSED_SQL = `(${ANY_OWNER_ONLY_SQL} OR EXISTS (SELECT 1 FROM pg_catalog.pg_description held
+  OWNER_ONLY_PRESENT_OR_HELD_SQL = `(${ANY_OWNER_ONLY_SQL} OR EXISTS (SELECT 1 FROM pg_catalog.pg_description held
   WHERE held.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND held.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass
     AND held.objsubid = 0 AND held.description = '${OWNER_ONLY_HELD}'))`;
 });
@@ -8512,6 +8090,16 @@ var init_registry = __esm(() => {
   init_policy();
 });
 
+// src/core/quarantine.ts
+function quarantineFilterFragment(pageAlias) {
+  return `NOT (COALESCE(${pageAlias}.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')`;
+}
+var QUARANTINE_KEY = "quarantine", QUARANTINE_FILTER_FRAGMENT, CONTENT_FLAG_KEY = "content_flag";
+var init_quarantine = __esm(() => {
+  init_provenance_slug_sql();
+  QUARANTINE_FILTER_FRAGMENT = quarantineFilterFragment("p");
+});
+
 // src/core/embed-skip.ts
 var EMBED_SKIP_KEY = "embed_skip", EMBED_SKIP_FILTER_FRAGMENT;
 var init_embed_skip = __esm(() => {
@@ -9246,6 +8834,298 @@ var init_engine_scope = __esm(() => {
   init_engine_scope_store();
   init_read_only_state();
   init_engine_scope_store();
+});
+
+// src/core/derived-state-maintainers.ts
+function requireMaintainerPoliciesSql(table, commands, pad = "  ", hint) {
+  return [
+    `IF pg_catalog.row_security_active('${table}') THEN`,
+    `  IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${commands.map((c) => `'${POLICY_COMMAND[c]}'`).join(",")}]) AS needed(cmd) WHERE NOT EXISTS (`,
+    `      SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = '${table}'::regclass::oid AND p.polpermissive AND p.polcmd::text IN ('*', needed.cmd)`,
+    `        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END))) THEN`,
+    `    RAISE EXCEPTION USING ERRCODE='P0001', MESSAGE='writer_coordinator_required: writer state is unreadable to this database role',`,
+    `      TABLE=TG_TABLE_NAME, SCHEMA=TG_TABLE_SCHEMA, CONSTRAINT='managed_writer_guard:unreadable_state',`,
+    `      DETAIL=pg_catalog.jsonb_build_object('op',TG_OP,'relationship','unreadable_state','state','${table}')::text${hint ? `,
+${pad}      HINT='${hint}'` : ""};`,
+    "  END IF;",
+    "END IF;"
+  ].join(`
+${pad}`);
+}
+function requireLedgerPoliciesSql(table, commands, pad = "  ") {
+  return requireMaintainerPoliciesSql(table, commands, pad, `Give this database role a policy on ${table} allowing ${commands.join(" and ")}` + " on the rows of the sources it writes (docs/ENGINES.md#purge-and-withdrawal-guards), or connect as the table owner.");
+}
+var POLICY_COMMAND, PAGE_RETRIEVALS_FORGET_FUNCTION_SQL, CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL;
+var init_derived_state_maintainers = __esm(() => {
+  POLICY_COMMAND = { SELECT: "r", INSERT: "a", UPDATE: "w", DELETE: "d" };
+  PAGE_RETRIEVALS_FORGET_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_forget_page_retrievals() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM gbrain_deleted_pages) THEN
+    ${requireMaintainerPoliciesSql("page_retrievals", ["SELECT", "DELETE"], "    ")}
+    DELETE FROM page_retrievals r USING gbrain_deleted_pages d WHERE r.page_id = d.id;
+  END IF;
+  RETURN NULL;
+END $$;`;
+  CLEAR_ATOM_PAGE_STATE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_clear_atom_page_state() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+BEGIN
+  IF NEW.deleted_at IS DISTINCT FROM OLD.deleted_at OR NEW.source_id IS DISTINCT FROM OLD.source_id THEN
+    ${requireMaintainerPoliciesSql("extract_atoms_page_state", ["SELECT", "DELETE"], "    ")}
+    DELETE FROM extract_atoms_page_state WHERE page_id=OLD.id;
+  END IF;
+  RETURN NEW;
+END $fn$`;
+});
+
+// src/core/facts/withdrawal-schema.ts
+function normalizeLoweredClaim(claim) {
+  let out = "";
+  for (const char of claim)
+    out += FINGERPRINT_PUNCTUATION.includes(char) ? " " : char;
+  return out.replace(/ +/g, " ").replace(/\.(?=[. ]|$)/g, " ").replace(/ +/g, " ").replace(/^ | $/g, "");
+}
+function unbackedEntitySql(r, source = `${r}.source_id`) {
+  return `COALESCE(strpos(${r}.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${r}.entity_slug AND unbacked_page.deleted_at IS NULL), false)`;
+}
+function ownedMemorySubjectSql(subject) {
+  return `(starts_with(${subject}, 'memory/members/') OR ${subject} = 'memory/scope')`;
+}
+function ownedMemoryPageRowSql(r) {
+  return `(starts_with(COALESCE(${r}.source_markdown_slug, ''), 'memory/members/') OR COALESCE(${r}.source_markdown_slug, '') = 'memory/scope')`;
+}
+function withdrawalReachedRowSql(w, f, unbacked = unbackedEntitySql(f)) {
+  return `(${w}.subject = '*' OR ${w}.subject = COALESCE(${f}.entity_slug, '*') OR (${unbacked} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)}) OR (${ownedMemoryPageRowSql(f)} AND ${w}.subject = ${f}.source_markdown_slug))`;
+}
+function withdrawalCoversRowSql(w, f, unbacked = unbackedEntitySql(f)) {
+  return `(CASE WHEN starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') THEN ${w}.subject = ${f}.source_markdown_slug
+    ELSE ${withdrawalReachedRowSql(w, f, unbacked)} END)`;
+}
+function withdrawalCoversRowSplitSql(w, f) {
+  const keyedArms = withdrawalCoversRowSql(w, f, "false");
+  return {
+    keyed: `(${w}.subject = ANY(ARRAY['*', COALESCE(${f}.entity_slug, '*'), ${f}.source_markdown_slug]) AND ${keyedArms})`,
+    rowUnbacked: `(NOT starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') AND ${unbackedEntitySql(f)})`,
+    subjectReachesUnbacked: `(NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`
+  };
+}
+var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", NORMALIZE_CLAIM_SQL, FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, FACT_WITHDRAWAL_SCHEMA_STATEMENTS, claimChunkKeySql = (text) => `(CASE WHEN strpos(${text},'|')>0 AND ${text} ~ '\\|[^\\n]*\\|' THEN '' ELSE ${claimKeySql(`left(pg_catalog.lower(${text}),150)`)} END COLLATE "C")`, claimKeySql = (norm) => `left(regexp_replace(${norm},'[^[:alnum:]]+|·','','g'),32)`, holdsFactsFenceSql = (page) => `(strpos(${page}compiled_truth,'gbrain:facts:')>0 OR strpos(${page}timeline,'gbrain:facts:')>0)`, WITHDRAWAL_DISCOVERY_INDEXES, FACT_WITHDRAWAL_SCHEMA_SQL, FACT_WITHDRAWAL_SUBJECT_SQL, FACT_WITHDRAWAL_NORMALIZED_SQL;
+var init_withdrawal_schema = __esm(() => {
+  init_derived_state_maintainers();
+  init_facts_fence();
+  NORMALIZE_CLAIM_SQL = `pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '${FINGERPRINT_PUNCTUATION.replace(/'/g, "''")}', '${" ".repeat([...FINGERPRINT_PUNCTUATION].length)}'), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|$)', ' ', 'g'), ' +', ' ', 'g'), ' ')`;
+  FACT_FINGERPRINT_FUNCTION_STATEMENTS = [
+    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint_v1(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$
+      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.regexp_replace(pg_catalog.lower(pg_catalog.btrim(claim)), '[[:space:]]+', ' ', 'g'), 'UTF8')), 'hex')
+    $fn$`,
+    `CREATE OR REPLACE FUNCTION gbrain_fact_normalize(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT ${NORMALIZE_CLAIM_SQL} $fn$`,
+    `CREATE OR REPLACE FUNCTION gbrain_fact_fingerprint(claim TEXT) RETURNS TEXT
+    LANGUAGE SQL IMMUTABLE STRICT AS $fn$ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(${NORMALIZE_CLAIM_SQL}, 'UTF8')), 'hex') $fn$`
+  ];
+  FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_preserve_fact_withdrawal() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+    DECLARE withdrawn TIMESTAMPTZ;
+    BEGIN
+      IF NEW.expired_at IS NULL THEN
+        ${requireLedgerPoliciesSql("fact_withdrawals", ["SELECT"], "        ")}
+        -- Serializes insertion with source-locked withdrawal, including a
+        -- concurrent reimport. Ordinary row locks work on both engines.
+        PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
+        SELECT min(w.withdrawn_at) INTO withdrawn FROM fact_withdrawals w
+          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND ${withdrawalCoversRowSql("w", "NEW")}
+            AND w.fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
+        IF withdrawn IS NOT NULL THEN
+          NEW.expired_at := withdrawn;
+          NEW.valid_until := LEAST(COALESCE(NEW.valid_until, withdrawn), withdrawn);
+        END IF;
+      END IF;
+      RETURN NEW;
+    END
+    $fn$`;
+  FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
+    `CREATE TABLE IF NOT EXISTS fact_withdrawals (
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    visibility TEXT NOT NULL CHECK (visibility IN ('private','world')),
+    subject TEXT NOT NULL DEFAULT '*',
+    fact_hash TEXT NOT NULL,
+    withdrawn_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (source_id, visibility, subject, fact_hash)
+  )`,
+    ...FACT_FINGERPRINT_FUNCTION_STATEMENTS,
+    FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL,
+    `DROP TRIGGER IF EXISTS facts_preserve_withdrawal ON facts`,
+    `CREATE TRIGGER facts_preserve_withdrawal BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON facts
+    FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`
+  ];
+  WITHDRAWAL_DISCOVERY_INDEXES = [
+    { name: "idx_content_chunks_claim_key", table: "content_chunks", sql: `CREATE INDEX IF NOT EXISTS idx_content_chunks_claim_key ON content_chunks ((${claimChunkKeySql("chunk_text")}), id)` },
+    { name: "idx_pages_facts_fence", table: "pages", sql: `CREATE INDEX IF NOT EXISTS idx_pages_facts_fence ON pages (source_id, id) WHERE ${holdsFactsFenceSql("")}` }
+  ];
+  FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(`;
+`) + `;
+`;
+  FACT_WITHDRAWAL_SUBJECT_SQL = `ALTER TABLE fact_withdrawals ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT '*';
+ALTER TABLE fact_withdrawals DROP CONSTRAINT IF EXISTS fact_withdrawals_pkey;
+ALTER TABLE fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash);
+` + FACT_WITHDRAWAL_SCHEMA_SQL;
+  FACT_WITHDRAWAL_NORMALIZED_SQL = FACT_WITHDRAWAL_SCHEMA_SQL + `
+INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
+  SELECT DISTINCT w.source_id, w.visibility, w.subject, gbrain_fact_fingerprint(f.fact), w.withdrawn_at
+  FROM fact_withdrawals w JOIN facts f ON f.source_id = w.source_id AND f.visibility = w.visibility
+    AND gbrain_fact_fingerprint_v1(f.fact) = w.fact_hash
+  ON CONFLICT DO NOTHING;
+DROP INDEX IF EXISTS idx_facts_withdrawal_fingerprint;
+CREATE INDEX idx_facts_withdrawal_fingerprint ON facts (source_id, visibility, gbrain_fact_fingerprint(fact));
+UPDATE facts f SET expired_at = w.withdrawn_at, valid_until = LEAST(COALESCE(f.valid_until, w.withdrawn_at), w.withdrawn_at)
+  FROM (SELECT source_id, visibility, subject, fact_hash, min(withdrawn_at) AS withdrawn_at FROM fact_withdrawals
+    GROUP BY source_id, visibility, subject, fact_hash) w
+  WHERE f.expired_at IS NULL AND f.source_id = w.source_id AND f.visibility = w.visibility
+    AND (w.subject = '*' OR w.subject = f.entity_slug) AND gbrain_fact_fingerprint(f.fact) = w.fact_hash;
+`;
+});
+
+// src/core/facts/purge-schema.ts
+var RLS = (table) => `DO $rls$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('${table}') AND NOT c.relrowsecurity) THEN
+    ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;
+  END IF;
+END $rls$;`, MEMORY_PURGE_SCHEMA_SQL, rederiveRowIdSql = (alias) => `CASE WHEN ${alias}.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (${alias}.derived_id ~ '^[1-9][0-9]{18}$' AND ${alias}.derived_id <= '9223372036854775807') THEN ${alias}.derived_id::bigint END`, FACT_PURGES_SUBJECT_INDEX, FACT_PURGES_ALL_SUBJECTS_INDEX, FACT_PURGE_LOOKUP_INDEX_SQL, REFUSE_PURGED_FACT_FUNCTION_SQL, REFUSE_PURGED_TAKE_FUNCTION_SQL, REFUSE_PURGED_PAGE_FUNCTION_SQL, MEMORY_PURGE_GUARD_SQL;
+var init_purge_schema = __esm(() => {
+  init_derived_state_maintainers();
+  init_withdrawal_schema();
+  MEMORY_PURGE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS fact_purges (
+  source_id   TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  visibility  TEXT NOT NULL CHECK (visibility IN ('private','world')),
+  subject     TEXT NOT NULL DEFAULT '*',
+  fact_hash   TEXT NOT NULL,
+  request_id  UUID,
+  actor       TEXT,
+  reason      TEXT,
+  purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (source_id, visibility, subject, fact_hash)
+);
+${RLS("fact_purges")}
+CREATE TABLE IF NOT EXISTS take_purges (
+  source_id   TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  subject     TEXT NOT NULL DEFAULT '*',
+  claim_hash  TEXT NOT NULL,
+  request_id  UUID,
+  purged_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (source_id, subject, claim_hash)
+);
+${RLS("take_purges")}
+CREATE TABLE IF NOT EXISTS page_purges (
+  source_id    TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  content_hash TEXT NOT NULL,
+  slug         TEXT NOT NULL,
+  request_id   UUID,
+  purged_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (source_id, content_hash)
+);
+${RLS("page_purges")}
+CREATE TABLE IF NOT EXISTS derivation_inputs (
+  derived_table TEXT NOT NULL,
+  derived_id    TEXT NOT NULL,
+  input_table   TEXT NOT NULL,
+  input_id      TEXT NOT NULL,
+  source_id     TEXT REFERENCES sources(id) ON DELETE CASCADE,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (derived_table, derived_id, input_table, input_id)
+);
+CREATE INDEX IF NOT EXISTS idx_derivation_inputs_input ON derivation_inputs (input_table, input_id);
+${RLS("derivation_inputs")}
+CREATE TABLE IF NOT EXISTS needs_rederive (
+  derived_table TEXT NOT NULL,
+  derived_id    TEXT NOT NULL,
+  source_id     TEXT REFERENCES sources(id) ON DELETE CASCADE,
+  request_id    UUID,
+  reason        TEXT NOT NULL,
+  marked_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (derived_table, derived_id)
+);
+${RLS("needs_rederive")}
+`;
+  FACT_PURGES_SUBJECT_INDEX = {
+    name: "fact_purges_subject_idx",
+    table: "fact_purges",
+    sql: "CREATE INDEX IF NOT EXISTS fact_purges_subject_idx ON fact_purges (source_id, subject, fact_hash) INCLUDE (visibility, purged_at)"
+  };
+  FACT_PURGES_ALL_SUBJECTS_INDEX = {
+    name: "fact_purges_all_subjects_idx",
+    table: "fact_purges",
+    sql: "CREATE INDEX IF NOT EXISTS fact_purges_all_subjects_idx ON fact_purges (source_id, purged_at) WHERE subject = '*'"
+  };
+  FACT_PURGE_LOOKUP_INDEX_SQL = `
+${FACT_PURGES_SUBJECT_INDEX.sql};
+${FACT_PURGES_ALL_SUBJECTS_INDEX.sql};
+`;
+  REFUSE_PURGED_FACT_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_refuse_purged_fact() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+  BEGIN
+    ${requireLedgerPoliciesSql("fact_purges", ["SELECT"], "    ")}
+    PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
+    IF EXISTS (SELECT 1 FROM fact_purges
+      WHERE source_id = NEW.source_id AND visibility = NEW.visibility
+        AND (subject = '*' OR subject = NEW.entity_slug OR ${unbackedEntitySql("NEW")})
+        AND fact_hash = gbrain_fact_fingerprint(NEW.fact)) THEN
+      RAISE EXCEPTION USING ERRCODE = 'P0001',
+        MESSAGE = 'purged_content: this claim was purged from this source and cannot be saved again',
+        DETAIL = json_build_object('table', 'facts', 'hash8', left(gbrain_fact_fingerprint(NEW.fact), 8))::text;
+    END IF;
+    RETURN NEW;
+  END
+  $fn$`;
+  REFUSE_PURGED_TAKE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_refuse_purged_take() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+  DECLARE src TEXT; subj TEXT;
+  BEGIN
+    ${requireLedgerPoliciesSql("pages", ["SELECT"], "    ")}
+    ${requireLedgerPoliciesSql("take_purges", ["SELECT"], "    ")}
+    SELECT p.source_id, p.slug INTO src, subj FROM pages p WHERE p.id = NEW.page_id;
+    IF src IS NOT NULL AND EXISTS (SELECT 1 FROM take_purges
+      WHERE source_id = src AND (subject = '*' OR subject = subj)
+        AND claim_hash = gbrain_fact_fingerprint(NEW.claim)) THEN
+      RAISE EXCEPTION USING ERRCODE = 'P0001',
+        MESSAGE = 'purged_content: this take claim was purged from this source and cannot be saved again',
+        DETAIL = json_build_object('table', 'takes', 'hash8', left(gbrain_fact_fingerprint(NEW.claim), 8))::text;
+    END IF;
+    RETURN NEW;
+  END
+  $fn$`;
+  REFUSE_PURGED_PAGE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_refuse_purged_page() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+  BEGIN
+    -- No column list on the trigger: a column-scoped trigger would pin pages.source_id and content_hash.
+    IF NEW.content_hash IS NOT NULL
+      AND (TG_OP = 'INSERT' OR NEW.content_hash IS DISTINCT FROM OLD.content_hash OR NEW.source_id IS DISTINCT FROM OLD.source_id) THEN
+      ${requireLedgerPoliciesSql("page_purges", ["SELECT"], "      ")}
+      IF EXISTS (SELECT 1 FROM page_purges WHERE source_id = NEW.source_id AND content_hash = NEW.content_hash) THEN
+        RAISE EXCEPTION USING ERRCODE = 'P0001',
+          MESSAGE = 'purged_content: this page content was purged from this source and cannot be saved again',
+          DETAIL = json_build_object('table', 'pages', 'hash8', left(NEW.content_hash, 8))::text;
+      END IF;
+    END IF;
+    RETURN NEW;
+  END
+  $fn$`;
+  MEMORY_PURGE_GUARD_SQL = `
+${REFUSE_PURGED_FACT_FUNCTION_SQL};
+DROP TRIGGER IF EXISTS facts_refuse_purged ON facts;
+CREATE TRIGGER facts_refuse_purged BEFORE INSERT OR UPDATE OF fact, source_id, visibility, entity_slug ON facts
+  FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purged_fact();
+${REFUSE_PURGED_TAKE_FUNCTION_SQL};
+DROP TRIGGER IF EXISTS takes_refuse_purged ON takes;
+CREATE TRIGGER takes_refuse_purged BEFORE INSERT OR UPDATE OF claim, page_id ON takes
+  FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purged_take();
+${REFUSE_PURGED_PAGE_FUNCTION_SQL};
+DROP TRIGGER IF EXISTS pages_refuse_purged ON pages;
+CREATE TRIGGER pages_refuse_purged BEFORE INSERT OR UPDATE ON pages
+  FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purged_page();
+`;
 });
 
 // src/core/engine-errors.ts
@@ -14639,10 +14519,27 @@ var init_write_gate_store = __esm(() => {
   FROM write_gate_holds`;
 });
 
+// src/core/access/reads-complete-sql.ts
+var ownerOnlyReadsCompleteExpr = (rel, cmd) => `pg_catalog.has_table_privilege(${rel}, CASE ${cmd} WHEN 'a' THEN 'INSERT' ELSE 'SELECT' END)
+    AND (NOT pg_catalog.row_security_active(${rel}) OR (
+      EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = ${rel} AND p.polpermissive AND p.polcmd::text IN ('*', ${cmd})
+        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE'))
+        AND pg_catalog.pg_get_expr(CASE ${cmd} WHEN 'a' THEN coalesce(p.polwithcheck, p.polqual) ELSE p.polqual END, p.polrelid) = 'true')
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = ${rel} AND NOT p.polpermissive AND p.polcmd::text IN ('*', ${cmd})
+        AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')))))`;
+
 // src/core/facts/private-fact-pages.ts
 function factOnMemberPageSql(f) {
   const member = (expr) => `left(${expr}, ${MEMBER_PAGE_PREFIX.length}) = '${MEMBER_PAGE_PREFIX}'`;
   return `(${member(`${f}.source_markdown_slug`)} OR ${member(`${f}.entity_slug`)} OR ${member(`(${factProvenanceSlugSql(f)})`)})`;
+}
+function factOriginGoneSql(f) {
+  const prov = `(${factProvenanceSlugSql(f)})`;
+  return `(${prov} IS NOT NULL AND NOT ${livePage(f, prov, "op")}) OR ${factInputGoneSql(f)}`;
+}
+function factInputGoneSql(f) {
+  return `(NOT ${INPUTS_READ_COMPLETE_SQL} OR (${factDerivationInputPagesExistSql("odm_any")}
+    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, "odm", "odmp", { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id))))`;
 }
 function factPageReasons(f) {
   const prov = `(${factProvenanceSlugSql(f)})`;
@@ -14655,7 +14552,7 @@ function factPageReasons(f) {
     ["holding_page_missing", `${holding} IS NOT NULL AND NOT ${livePage(f, holding, "oh")}`],
     ["holding_page_quarantined", `${holding} IS NOT NULL AND ${livePage(f, holding, "oh", `NOT ${quarantineFilterFragment("oh")}`)}`],
     ["provenance_private", `(${prov} IS NOT NULL AND ${anyPrivatePage(f, prov, "op")}) OR ${diPrivate} OR ${rnPrivate}`],
-    ["provenance_unresolved", `${prov} IS NOT NULL AND NOT ${livePage(f, prov, "op")}`],
+    ["provenance_unresolved", factOriginGoneSql(f)],
     ["provenance_quarantined", `${prov} IS NOT NULL AND ${livePage(f, prov, "op", `NOT ${quarantineFilterFragment("op")}`)}`],
     ["entity_page_private", `${f}.entity_slug IS NOT NULL AND ${anyPrivatePage(f, `${f}.entity_slug`, "oe")}`]
   ];
@@ -14664,12 +14561,14 @@ function factPagesOpenSql(f) {
   return `NOT COALESCE(${factOnMemberPageSql(f)} OR ${factPageReasons(f).map(([, condition]) => `(${condition})`).join(" OR ")}, false)`;
 }
 var transcriptLanesSql = (f) => `(${f}.source LIKE 'cli:extract-conversation-facts%' OR ${f}.source IN ('hook:writeback', 'hook:compact', 'sweep:corpus')
-  OR ${f}.source LIKE 'transcript:%' OR ${f}.source LIKE 'connector:%')`, unpagedFactSql = (f) => `(${f}.source_markdown_slug IS NULL OR ${transcriptLanesSql(f)})`, anyPrivatePage = (f, slug, alias) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${derivationPrivateSql(alias)})`, livePage = (f, slug, alias, extra = "true") => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`;
+  OR ${f}.source LIKE 'transcript:%' OR ${f}.source LIKE 'connector:%')`, unpagedFactSql = (f) => `(${f}.source_markdown_slug IS NULL OR ${transcriptLanesSql(f)})`, anyPrivatePage = (f, slug, alias) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${derivationPrivateSql(alias)})`, livePage = (f, slug, alias, extra = "true") => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`, INPUTS_READ_COMPLETE_SQL, endedWithoutInputSql = (f, states) => `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`, cameFromClosedPageSql = (f) => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
+    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`;
 var init_private_fact_pages = __esm(() => {
   init_principals();
   init_quarantine();
   init_private_visibility();
   init_provenance_slug_sql();
+  INPUTS_READ_COMPLETE_SQL = `(SELECT ${ownerOnlyReadsCompleteExpr("'public.derivation_inputs'::pg_catalog.regclass", "'r'")})`;
 });
 
 // src/core/access/member-facts.ts
@@ -14690,7 +14589,7 @@ function memberFactAdmitSql(alias) {
     SELECT 1 FROM pages member_page WHERE member_page.source_id = ${alias}.source_id AND member_page.slug = ${alias}.source_markdown_slug
       AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY['member:${member}']::text[]
       AND ${privatePagesFilterForCaller("member_page")}
-      AND ${factOriginAllowedOnTargetSql(alias, "member_page")}))`;
+      AND ${factOriginReadsToMemberSql(alias, "member_page")}))`;
 }
 function grantedPrivateFactSql(alias) {
   const sources = privateFactSources();
@@ -14736,7 +14635,7 @@ function factOriginAllowedOnTargetSql(f, t, opts) {
 function factOriginAllowedInSourceSql(f, opts) {
   return `EXISTS (SELECT 1 FROM (SELECT -1::integer AS id, ${f}.source_id, ''::text AS slug, 'note'::text AS type, NULL::text[] AS page_readers, '{}'::jsonb AS frontmatter, NULL::text[] AS folder_rule_ids) fo_src WHERE ${factOriginAllowedOnTargetSql(f, "fo_src", { prospective: true, requireEntityWithinTarget: opts?.requireUnrestrictedEntity })})`;
 }
-var memberPageSlug = (member) => `${MEMBER_PAGE_PREFIX}${member}`;
+var memberPageSlug = (member) => `${MEMBER_PAGE_PREFIX}${member}`, factOriginReadsToMemberSql = (f, t) => `(${factOriginAllowedOnTargetSql(f, t)} AND NOT ${cameFromClosedPageSql(f)})`;
 var init_member_facts = __esm(() => {
   init_private_visibility();
   init_facts_fence();
@@ -14794,7 +14693,8 @@ function heldNarrowerByRowSql(sourceId, slug, rowNum) {
   return `EXISTS (SELECT 1 FROM facts hr WHERE ${heldNarrowerSql("hr", sourceId, slug)} AND hr.row_num = ${rowNum})`;
 }
 function heldNarrowerByClaimSql(sourceId, slug, claim, partial = "false") {
-  return `EXISTS (SELECT 1 FROM facts hc WHERE ${heldNarrowerSql("hc", sourceId, slug)} AND ${heldStatesSql("hc", claim, partial)})`;
+  return `EXISTS (SELECT 1 FROM facts hc WHERE hc.source_id = ${sourceId} AND hc.source_markdown_slug = ${slug} AND (hc.expired_at IS NULL OR ${endedWithoutInputSql("hc", heldStatesSql("hc", claim, partial))})
+    AND ${heldNarrowerAdmitExclusionSql("hc")} AND ${heldStatesSql("hc", claim, partial)})`;
 }
 function heldWorldEligibleClaimSql(sourceId, slug, claim, partial = "false") {
   return `EXISTS (SELECT 1 FROM facts hw WHERE ${heldPageSql("hw", sourceId, slug)} AND hw.visibility = 'world' AND (hw.valid_until IS NULL OR hw.valid_until > now()) AND ${projectionEligibleSql("facts", "hw", undefined)} AND ${factOriginAllowedInSourceSql("hw", { requireUnrestrictedEntity: true })} AND ${heldStatesSql("hw", claim, partial)})`;
@@ -14871,6 +14771,7 @@ var init_fence_overlay = __esm(() => {
   init_private_visibility();
   init_remote_body();
   init_links_fence();
+  init_private_fact_pages();
   MARKERS = new Map(TRUST_TIERS.flatMap((tier) => [false, true].map((unconfirmed) => [fenceTrustMarker(tier, unconfirmed), { tier, unconfirmed }])));
   pendingRows = new AsyncLocalStorage11;
   factHoldFingerprint = gateHoldFingerprint;
@@ -16784,6 +16685,199 @@ var init_door = __esm(() => {
   init_contract();
   init_op_fix();
   STORAGE_DOOR = Symbol("gbrain.storage_door");
+});
+
+// src/core/source-config-sql.ts
+var SOURCE_CONFIG_OBJECT_SQL = `(
+  WITH RECURSIVE
+  root_layers(value, depth) AS (
+    SELECT COALESCE(config, '{}'::jsonb), 0
+    UNION ALL
+    SELECT gbrain_try_jsonb(value #>> '{}'), depth + 1
+      FROM root_layers
+     WHERE depth < 10
+       AND jsonb_typeof(value) = 'string'
+       AND gbrain_try_jsonb(value #>> '{}') IS NOT NULL
+  ),
+  root(value) AS (
+    SELECT value FROM root_layers ORDER BY depth DESC LIMIT 1
+  ),
+  fragment_seeds(ordinality, value) AS (
+    SELECT 0::bigint, value FROM root WHERE jsonb_typeof(value) = 'object'
+    UNION ALL
+    SELECT item.ordinality, item.value
+      FROM root,
+           LATERAL jsonb_array_elements(
+             CASE WHEN jsonb_typeof(root.value) = 'array' THEN root.value ELSE '[]'::jsonb END
+           ) WITH ORDINALITY AS item(value, ordinality)
+  ),
+  fragment_layers(ordinality, value, depth) AS (
+    SELECT ordinality, value, 0 FROM fragment_seeds
+    UNION ALL
+    SELECT ordinality, gbrain_try_jsonb(value #>> '{}'), depth + 1
+      FROM fragment_layers
+     WHERE depth < 10
+       AND jsonb_typeof(value) = 'string'
+       AND gbrain_try_jsonb(value #>> '{}') IS NOT NULL
+  ),
+  fragments AS (
+    SELECT DISTINCT ON (ordinality) ordinality, value
+      FROM fragment_layers
+     ORDER BY ordinality, depth DESC
+  )
+  SELECT COALESCE(
+    jsonb_object_agg(entry.key, entry.value ORDER BY fragments.ordinality),
+    '{}'::jsonb
+  )
+    FROM fragments
+    CROSS JOIN LATERAL jsonb_each(
+      CASE WHEN jsonb_typeof(fragments.value) = 'object'
+           THEN fragments.value
+           ELSE '{}'::jsonb
+      END
+    ) AS entry(key, value)
+)`, REPAIR_SOURCE_CONFIG_SQL;
+var init_source_config_sql = __esm(() => {
+  REPAIR_SOURCE_CONFIG_SQL = `UPDATE sources SET config = ${SOURCE_CONFIG_OBJECT_SQL} ` + `WHERE jsonb_typeof(config) <> 'object';`;
+});
+
+// src/core/engine-sql/executor.ts
+function throwIfAborted(opts) {
+  if (opts?.signal?.aborted)
+    throw new DOMException("aborted", "AbortError");
+}
+var JSONB_PARAM;
+var init_executor = __esm(() => {
+  JSONB_PARAM = Symbol("gbrain.engine-sql.jsonb");
+});
+
+// src/core/facts/rename-records-sql.ts
+var RENAMES = `(SELECT source_id, old_slug, new_slug, created_at AS at FROM slug_rename_history
+  UNION ALL SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases a WHERE a.notes = 'rename'
+    AND NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = a.source_id AND h.old_slug = a.alias_slug AND h.new_slug = a.canonical_slug AND h.created_at >= a.created_at))`, record = (which) => `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND ${which})`, heldByEarlier = (old, led, left, after = ">=") => record(`e.old_slug = ${old} AND e.new_slug NOT IN (${old}, ${led}) AND e.at ${after} f.created_at AND e.at < ${left}`), HELD_BY_LATER, writtenUnderAnotherPageSql = (name) => `EXISTS (SELECT 1 FROM (SELECT d.source_id, d.old_slug, d.new_slug, min(d.at) AS at FROM ${RENAMES} d
+    WHERE d.source_id = f.source_id AND d.old_slug = ${name} AND d.new_slug = p.slug GROUP BY d.source_id, d.old_slug, d.new_slug) r
+  WHERE ${heldByEarlier("r.old_slug", "r.new_slug", "r.at", ">")} OR (r.at < f.created_at AND NOT ${record("e.old_slug = p.slug AND e.new_slug = p.slug")} AND ${HELD_BY_LATER}))`;
+var init_rename_records_sql = __esm(() => {
+  HELD_BY_LATER = `r.at <= f.created_at AND EXISTS (SELECT 1 FROM pages q CROSS JOIN LATERAL (SELECT 'infinity'::timestamptz AS at WHERE q.slug = r.old_slug
+    UNION ALL SELECT e.at FROM ${RENAMES} e WHERE e.source_id = q.source_id AND e.old_slug = r.old_slug AND e.new_slug = q.slug AND e.at >= f.created_at) gone
+  WHERE q.source_id = f.source_id AND q.id <> p.id AND q.deleted_at IS NULL
+    AND (q.created_at BETWEEN r.at AND f.created_at OR ${record("e.new_slug = q.slug AND e.old_slug <> r.old_slug AND e.at BETWEEN r.at AND f.created_at")})
+    AND NOT ${record("e.new_slug = q.slug AND e.old_slug NOT IN (r.old_slug, q.slug) AND e.at > f.created_at AND e.at < gone.at")}
+    AND NOT EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = q.id AND v.is_deleted AND v.snapshot_at >= f.created_at))`;
+});
+
+// src/core/facts/gone-page-readers.ts
+var PAGE_READER_TABLES, GUARD_TABLES, readsCompleteSql = (tables) => `NOT EXISTS (
+  SELECT 1 FROM pg_catalog.unnest(ARRAY[${tables.map((t) => `'public.${t}'`).join(",")}]::text[]) AS guard(rel)
+   WHERE pg_catalog.to_regclass(guard.rel) IS NULL
+      OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL, nameKeySql = (slug) => `(CASE WHEN split_part(${slug}, '/', 1) IN (${NAME_KEY_PAGE_DIRS.map((dir) => `'${dir}'`).join(", ")}) AND split_part(${slug}, '/', 3) = '' THEN split_part(${slug}, '/', 2) END)`, FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL, FACTS_DERIVED_FROM_GONE_SQL = `SELECT d.derived_id AS id, g.id AS page FROM gone g CROSS JOIN LATERAL (VALUES (g.id::text), (g.source_id || ':' || g.slug)) k(key)
+      JOIN derivation_inputs d ON d.input_table = 'pages' AND d.input_id = k.key AND d.derived_table = 'facts'`, FACTS_JUDGED_BY_GONE_SQL;
+var init_gone_page_readers = __esm(() => {
+  init_owner_only();
+  init_principals();
+  init_sql();
+  init_basename_dirs();
+  init_contract();
+  init_private_visibility();
+  init_private_fact_pages();
+  init_provenance_slug_sql();
+  init_rename_records_sql();
+  init_withdrawal_schema();
+  PAGE_READER_TABLES = [
+    "pages",
+    "page_versions",
+    "sources",
+    "facts",
+    "links",
+    "derivation_inputs",
+    "needs_rederive",
+    "slug_aliases",
+    "slug_rename_history",
+    "access_rules",
+    "access_pending_coverage",
+    "access_policy_state",
+    "access_group_members"
+  ];
+  GUARD_TABLES = [...PAGE_READER_TABLES, "takes", "timeline_entries"];
+  FACTS_NARROWABLE_SQL = `(${readsCompleteSql(["facts", "sources", "derivation_inputs", "needs_rederive", "fact_withdrawals", "fact_purges"])}
+  AND COALESCE(${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass('public.facts')", "'w'")}, false))`;
+  FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL = `SELECT e.id::text AS id, g.id AS page FROM (SELECT DISTINCT n.source_id, n.entity_slug FROM facts n WHERE n.source_id IN (SELECT source_id FROM gone) AND ${isRenamedKeySql("n.entity_slug")}) name
+      CROSS JOIN LATERAL unnest(${nameKeyPagesSql("name.entity_slug")}) AS about(slug)
+      JOIN gone g ON g.source_id = name.source_id AND g.slug = about.slug
+      JOIN facts e ON e.source_id = name.source_id AND e.entity_slug = name.entity_slug`;
+  FACTS_JUDGED_BY_GONE_SQL = `${FACTS_DERIVED_FROM_GONE_SQL}
+    UNION SELECT h.id::text, g.id FROM gone g JOIN facts h ON h.source_id = g.source_id AND h.source_markdown_slug = g.slug
+    UNION SELECT e.id::text, g.id FROM gone g CROSS JOIN LATERAL (VALUES (g.slug), (${nameKeySql("g.slug")})) n(name) JOIN facts e ON e.source_id = g.source_id AND e.entity_slug = n.name
+    UNION ${FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL}
+    UNION SELECT f.id::text, p.id FROM gone p JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql("f")} = p.slug
+    UNION SELECT f.id::text, p.id FROM gone p CROSS JOIN LATERAL (SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = p.source_id AND a.canonical_slug = p.slug
+        UNION SELECT r.old_slug FROM slug_rename_history r WHERE r.source_id = p.source_id AND r.new_slug = p.slug) earlier(name)
+      JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql("f")} = earlier.name WHERE NOT ${writtenUnderAnotherPageSql("earlier.name")}`;
+});
+// src/core/engine-sql/sources.ts
+async function listActiveSourceConfigs(exec) {
+  return exec.executeRaw(`SELECT id, config, archived FROM sources WHERE archived = false ORDER BY id`);
+}
+async function readSourceRow(exec, sourceId) {
+  const [row] = await exec.executeRaw("SELECT id, local_path, config, archived FROM sources WHERE id=$1", [sourceId]);
+  return row ?? null;
+}
+async function getSource(exec, sourceId) {
+  const rows = await exec.executeRaw(`SELECT id, name, local_path, last_commit, last_sync_at, config, created_at,
+            contextual_retrieval_mode, trust_frontmatter_overrides
+     FROM sources WHERE id = $1`, [sourceId]);
+  return rows[0] ?? null;
+}
+async function listLocalPathSources(exec) {
+  return exec.executeRaw(`SELECT id, local_path, archived FROM sources WHERE local_path IS NOT NULL`);
+}
+async function listSourceRoutingRows(exec) {
+  return exec.executeRaw(`SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default') AS default_has_pages FROM sources ORDER BY id`);
+}
+async function countDefaultSourceSplit(exec) {
+  const rows = await exec.executeRaw(`SELECT
+       COALESCE(SUM(CASE WHEN source_id = 'default' THEN 1 ELSE 0 END), 0) AS default_pages,
+       COALESCE(SUM(CASE WHEN source_id <> 'default' THEN 1 ELSE 0 END), 0) AS non_default_pages,
+       COUNT(DISTINCT source_id) FILTER (WHERE source_id <> 'default') AS non_default_sources
+     FROM pages
+     WHERE deleted_at IS NULL`);
+  const r = rows[0];
+  return {
+    defaultPages: Number(r?.default_pages) || 0,
+    nonDefaultPages: Number(r?.non_default_pages) || 0,
+    nonDefaultSources: Number(r?.non_default_sources) || 0
+  };
+}
+function advanceSyncCheckpointFragment(input) {
+  return sqlFragment`
+    UPDATE sources SET last_commit = ${input.commit}, last_sync_at = now(),
+      config = jsonb_set(${trustedSql(SOURCE_CONFIG_OBJECT_SQL)}, '{slug_root_mode}',
+        to_jsonb(CASE WHEN ${input.keepPinnedSlugMode}::boolean THEN COALESCE(config->>'slug_root_mode', ${input.slugMode}::text) ELSE ${input.slugMode}::text END)),
+      newest_content_at = (SELECT MAX(updated_at) FROM pages WHERE source_id = ${input.sourceId} AND deleted_at IS NULL)
+    WHERE id = ${input.sourceId} AND incarnation = ${input.incarnation}::uuid
+      AND (last_commit IS NOT DISTINCT FROM ${input.from}::text OR (${input.acceptAtCommit}::boolean AND last_commit = ${input.commit}))
+      AND (${input.keepPinnedSlugMode}::boolean OR config->>'slug_root_mode' IS NULL OR config->>'slug_root_mode' = ${input.slugMode})
+    RETURNING id`;
+}
+async function countSourcePages(exec, sourceId, opts) {
+  const sql = opts?.includeDeleted === true ? "SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1" : "SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL";
+  const [row] = await exec.executeRaw(sql, [sourceId]);
+  return Number(row?.n ?? 0);
+}
+var PINNED_SLUG_MODE_SQL = "SELECT config->>'slug_root_mode' AS mode FROM sources WHERE id = $1 AND incarnation = $2::uuid", ADVANCE_SYNC_CHECKPOINT_SQL;
+var init_sources = __esm(() => {
+  init_purge_schema();
+  init_source_config_sql();
+  init_executor();
+  init_fragment();
+  init_fragment();
+  init_gone_page_readers();
+  init_quarantine();
+  init_owner_only_sources();
+  ADVANCE_SYNC_CHECKPOINT_SQL = [
+    renderFragment(advanceSyncCheckpointFragment({ sourceId: "", incarnation: "", commit: null, from: null, acceptAtCommit: false, slugMode: "", keepPinnedSlugMode: false })).text,
+    PINNED_SLUG_MODE_SQL
+  ];
 });
 
 // src/core/levenshtein.ts
@@ -21574,8 +21668,8 @@ async function listHeldFenceCells(raw, keys) {
     return [];
   const pre = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim, k.partial
       FROM unnest(${keys.map((k) => k.sourceId)}::text[], ${keys.map((k) => k.slug)}::text[], ${keys.map((k) => k.rowNum)}::int[], ${keys.map((k) => k.claim)}::text[], ${keys.map((k) => k.partial ? "t" : "f")}::text[]) AS k(source_id, slug, row_num, claim, partial)
-      WHERE EXISTS (SELECT 1 FROM facts hn WHERE hn.source_id = k.source_id AND hn.source_markdown_slug = k.slug AND hn.expired_at IS NULL AND hn.visibility <> 'world'
-        AND (hn.row_num = k.row_num OR (CASE WHEN k.partial = 't' THEN strpos(hn.fact, k.claim) > 0 ELSE hn.fact = k.claim END)))`);
+      WHERE EXISTS (SELECT 1 FROM facts hn WHERE hn.source_id = k.source_id AND hn.source_markdown_slug = k.slug AND hn.visibility <> 'world'
+        AND CASE WHEN hn.expired_at IS NULL THEN hn.row_num = k.row_num OR ${trustedSql(CELL_STATES_SQL("hn", "k"))} ELSE ${trustedSql(endedWithoutInputSql("hn", CELL_STATES_SQL("hn", "k")))} END)`);
   const cands = await raw(pre.text, pre.params);
   if (!cands.length)
     return [];
@@ -21584,10 +21678,11 @@ async function listHeldFenceCells(raw, keys) {
         FROM unnest(${cands.map((k) => k.source_id)}::text[], ${cands.map((k) => k.slug)}::text[], ${cands.map((k) => Number(k.row_num))}::int[], ${cands.map((k) => k.claim)}::text[], ${cands.map((k) => k.partial)}::text[]) AS k(source_id, slug, row_num, claim, partial)
       ),
       narrower_facts AS MATERIALIZED (
-        SELECT f.source_id, f.source_markdown_slug AS slug, f.row_num, f.fact
+        SELECT f.source_id, f.source_markdown_slug AS slug, CASE WHEN f.expired_at IS NULL THEN f.row_num END AS row_num, f.fact
         FROM facts f
         WHERE (f.source_id, f.source_markdown_slug) IN (SELECT DISTINCT source_id, slug FROM cands)
-          AND f.expired_at IS NULL AND ${trustedSql(heldNarrowerAdmitExclusionSql("f"))}
+          AND (f.expired_at IS NULL OR ${trustedSql(endedWithoutInputSql("f", `EXISTS (SELECT 1 FROM cands c WHERE c.source_id = f.source_id AND c.slug = f.source_markdown_slug AND ${CELL_STATES_SQL("f", "c")})`))})
+          AND ${trustedSql(heldNarrowerAdmitExclusionSql("f"))}
       )
       SELECT c.source_id, c.slug, c.row_num, c.claim, c.partial,
         EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.source_id = c.source_id AND nf.slug = c.slug AND nf.row_num = c.row_num) AS by_row,
@@ -21624,8 +21719,9 @@ async function listHeldFenceCells(raw, keys) {
 async function readFenceOverlayRows(raw, page, incoming, opts) {
   if (!incoming.length)
     return [];
-  const narrowerFacts = trustedSql(opts.hideHeld ? `, n AS MATERIALIZED (SELECT hn.row_num, hn.fact FROM facts hn, v WHERE hn.source_id = v.source_id AND hn.source_markdown_slug = v.slug
-      AND hn.expired_at IS NULL AND hn.visibility <> 'world')` : "");
+  const narrowerFacts = opts.hideHeld ? sqlFragment`, claims AS MATERIALIZED (SELECT DISTINCT claim FROM unnest(${incoming.map((row) => row.claim)}::text[]) AS w(claim)),
+    n AS MATERIALIZED (SELECT CASE WHEN hn.expired_at IS NULL THEN hn.row_num END AS row_num, hn.fact FROM facts hn, v WHERE hn.source_id = v.source_id AND hn.source_markdown_slug = v.slug
+      AND (hn.expired_at IS NULL OR ${trustedSql(endedWithoutInputSql("hn", "hn.fact IN (SELECT c.claim FROM claims c)"))}) AND hn.visibility <> 'world')` : trustedSql("");
   const narrowerCand = trustedSql(opts.hideHeld ? "(i.row_num IN (SELECT n.row_num FROM n WHERE n.row_num IS NOT NULL) OR i.claim IN (SELECT n.fact FROM n)) IS TRUE" : "false");
   const flagged = trustedSql(activationSuppressedSql("facts", "f"));
   const { text, params } = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)${narrowerFacts}
@@ -21649,10 +21745,11 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
   const narrowerByRow = new Set;
   const narrowerByClaim = new Set;
   if (candIdxs.length) {
-    const narrowed = renderFragment(sqlFragment`WITH narrower_facts AS MATERIALIZED (
-        SELECT f.row_num, f.fact FROM facts f
+    const narrowed = renderFragment(sqlFragment`WITH claims AS MATERIALIZED (SELECT DISTINCT claim FROM unnest(${candIdxs.map((idx) => incoming[idx].claim)}::text[]) AS w(claim)),
+      narrower_facts AS MATERIALIZED (
+        SELECT CASE WHEN f.expired_at IS NULL THEN f.row_num END AS row_num, f.fact FROM facts f
         WHERE f.source_id = ${page.sourceId}::text AND f.source_markdown_slug = ${page.slug}::text
-          AND f.expired_at IS NULL AND ${trustedSql(heldNarrowerAdmitExclusionSql("f"))}
+          AND (f.expired_at IS NULL OR ${trustedSql(endedWithoutInputSql("f", "f.fact IN (SELECT w.claim FROM claims w)"))}) AND ${trustedSql(heldNarrowerAdmitExclusionSql("f"))}
       )
       SELECT c.idx,
         EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.row_num = c.row_num) AS by_row,
@@ -21687,12 +21784,14 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
     narrower: narrowerByRow.has(idx) || narrowerByClaim.has(idx) && !worldClaims.has(incoming[idx].claim)
   }));
 }
+var CELL_STATES_SQL = (f, k) => `(CASE WHEN ${k}.partial = 't' THEN strpos(${f}.fact, ${k}.claim) > 0 ELSE ${f}.fact = ${k}.claim END)`;
 var init_cli_reads_ops = __esm(() => {
   init_exact_scan();
   init_private_visibility();
   init_sql();
   init_sql();
   init_fence_overlay();
+  init_private_fact_pages();
   init_safe_chunks();
   init_private_visibility();
   init_fragment();
