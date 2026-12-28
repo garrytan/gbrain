@@ -6,7 +6,8 @@ import { FAST_IMPORT_OPERATION, prepareFastImportHeadMutation, withFastImportedH
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { OperationError } from '../ops/contract.ts';
-import { isPhysicalRootDirectoryChangedMessage, relocatedRootTransferFix } from './physical-root-record.ts';
+import { followedMovedCheckout } from './checkout-copy.ts';
+import { isPhysicalRootDirectoryChangedMessage, physicalRootDirectoryChangedError } from './physical-root-record.ts';
 import { LANE_BUSY, PersistenceConsumer, type PersistenceConsumerLike, type PrepareMutation } from './consumer.ts';
 import { WaiterOnlyConsumer, type ElectedOwner } from './consumer-election.ts';
 import { RESIDENT_CONSUMER_KINDS, startConsumerHeartbeat, type ConsumerHeartbeat } from './consumer-heartbeat.ts';
@@ -93,7 +94,13 @@ export function registerMutationPreparer(operation: string, prepare: PrepareMuta
 export async function preparePersistedMutation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
   // GST-1601 / GST-5715: a write prepared again after local-edit adoption or inline fast-import names it on its receipt.
   // A client whose paid model calls are off (paid-calls-off.ts) gets a preparation that makes none, whoever runs it.
-  const prepared = await withPaidCallsOff(row.authority?.paidCallsOff ? { touched: false } : null, () => prepareByOperation(e, row, cfg, signal, clock));
+  const prepared = await withPaidCallsOff(row.authority?.paidCallsOff ? { touched: false } : null, async () => {
+    try { return await prepareByOperation(e, row, cfg, signal, clock); }
+    catch (error) {
+      if (!row.worktree_id || !(error instanceof OperationError) || error.code !== 'recovery_required' || !await followedMovedCheckout(e, row.source_id)) throw error;
+      return prepareByOperation(e, row, cfg, signal, clock);
+    }
+  });
   return await withFastImportedHead(e, row, withAdoptedLocalEdit(row, prepared));
 }
 async function prepareByOperation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
@@ -456,7 +463,8 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   if (delivered?.detail ?? held?.reason) error.detail = delivered?.detail ?? held?.reason;
   // #7671: a copied or restored checkout; the receipt kept only the message, so name the relocated-root self-transfer here.
   if (isTerminal(row) && reason === 'recovery_required' && isPhysicalRootDirectoryChangedMessage(row.error_message)) {
-    Object.assign(error, { detail: 'physical_root_directory_changed', fix: relocatedRootTransferFix(row.source_id) });
+    const copied = physicalRootDirectoryChangedError(row.source_id);
+    Object.assign(error, { detail: copied.detail, suggestion: copied.suggestion, fix: copied.fix, docs: copied.docs });
   }
   // #6693: a write refused while its page's file awaited import says so, with the wait (remember) or the sync to run first.
   if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === PENDING_IMPORT) {

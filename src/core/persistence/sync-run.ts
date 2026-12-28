@@ -75,6 +75,7 @@ import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { assertPassAdmission, isPassBatchKey, passBatchStep, passedOverBefore, passRequestId, readPassBatch, setPassBatch, type PassEntry } from './sync-pass-batch.ts';
 import { runSyncPass } from './sync-pass-run.ts';
+import { followedMovedCheckout } from './checkout-copy.ts';
 import { maybeRebindLocalCheckout } from './checkout-rebind.ts';
 import { serr } from '../console-prefix.ts';
 import { noteIdentityDowngrades } from '../sync-identity-downgrades.ts';
@@ -1428,7 +1429,10 @@ async function runManagedSync(engine: BrainEngine, opts: SyncOpts, slice: { maxP
   if (profile.status === 'fulfilled' && profile.value) return (await import('../company-brain/runtime.ts')).performCompanyBrainSync(engine, opts);
   assertPersistenceAccepting(engine);
   validateManagedSyncOptions(opts);
-  const context = await resolveManagedSyncContext(engine, opts, rows);
+  const context = await resolveManagedSyncContext(engine, opts, rows).catch(async error => {
+    if (opts.dryRun || !await followedMovedCheckout(engine, opts.sourceId ?? 'default')) throw error;
+    return resolveManagedSyncContext(engine, opts, readManagedSyncRows(engine, opts.sourceId ?? 'default'));
+  });
   // Independent reads, one round trip; a refusal still wins over the authority's own error, as when they ran in turn.
   const reads = await Promise.allSettled([opts.dryRun ? null : assertManagedSyncAllowed(engine, context.binding.worktree_id, context.sourceId),
     managedSyncAuthority(engine, context.sourceId, context.incarnation, opts.repoPath ?? context.root, (active as PromiseFulfilledResult<string>).value)] as const);

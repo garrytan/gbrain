@@ -27,6 +27,7 @@ import { principalAttribution } from './attribution.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
 import { flushTopologyDirectory } from './topology-filesystem.ts';
+import { confirmCopiedCheckout } from './checkout-copy.ts';
 import { claimPhysicalRoot, foreignPhysicalRootRefusalFor, hasForeignPhysicalRoot, movedPhysicalRootRefusal } from './physical-root.ts';
 import { foreignPhysicalRootError, inspectRelocatedPhysicalRoot, physicalRootMovedError, relocatePhysicalRoot } from './physical-root-record.ts';
 import { sourceCheckoutMissingRefusal } from './verb-errors.ts';
@@ -129,7 +130,7 @@ function missingCheckoutError(sourceId:string,path:string,state?:{pages:number;m
   return catalogueError('source_checkout_missing',
     `The canonical checkout ${path} of source '${sourceId}' is missing; restore its verified manifest first.`+(state
       ?` Only a source with no pages that is its checkout's sole member can be retired without it (pages: ${state.pages}, other sources on the checkout: ${state.members}).`:''),
-    `Restore the checkout at ${path} and retry, or switch the brain to classic mode with gbrain sources writer deactivate --dry-run (then the printed apply_command) and retire the source there with gbrain sources archive ${sourceId}.`);
+    `If the folder moved, run gbrain sources set-path ${sourceId} <folder> with its new place. Otherwise restore the checkout at ${path} and retry, or switch the brain to classic mode with gbrain sources writer deactivate --dry-run (then the printed apply_command) and retire the source there with gbrain sources archive ${sourceId}.`);
 }
 async function assertRetirableWithoutCheckout(tx:BrainEngine,sourceId:string,path:string):Promise<void>{
   const [state]=await tx.executeRaw<{pages:number;members:number}>(`SELECT (SELECT count(*)::int FROM pages WHERE source_id=$1) AS pages,
@@ -256,10 +257,16 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     const {runManagedSourceClone}=await import('./topology-clone.ts');
     return runManagedSourceClone(engine,input,principal,requestId,intent);
   }
+  if(input.operation==='rebind'&&!input.path){
+    const own=await getWorktreeBinding(engine,input.sourceId);
+    if(own?.local_path&&!existsSync(own.local_path)) throw missingCheckoutError(input.sourceId,own.local_path);
+    if(own?.local_path) input={...input,path:join(own.local_path,own.relative_path)};
+  }
   const root=input.path?localRoot(input.path,input.operation==='add'&&input.createDirectory):undefined;
   if(['rebind','claim'].includes(input.operation)&&!root) throw opError('invalid_params','The source operation requires its canonical path.',
     `Pass the canonical directory for '${input.sourceId}' (the one the command in fix reports, or its verified successor), then rerun the ${input.operation}.`,
     {fix:ownerStatusFix(input.sourceId)});
+  const copied=input.operation==='rebind'?await confirmCopiedCheckout(engine,input.sourceId,root!.worktree,input.dryRun===true):null;
   const [before]=await engine.executeRaw<SourceState>('SELECT id,incarnation,archived,local_path,config,name,last_commit FROM sources WHERE id=$1',[input.sourceId]);
   let duplicateImport: { entries: import('../duplicate-import-check.ts').PriorDirectoryImport[]; truncated_sources: number } | null = null;
   if(input.operation==='add'&&root&&!input.createDirectory&&(!before||before.local_path===null)){
@@ -301,6 +308,16 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       throw await movedPhysicalRootRefusal(engine,root.worktree,exit,hostIdFor(engine),own.local_path)??missingCheckoutError(input.sourceId,own.local_path);
   }
   const rootOptions = { relocation: input.operation === 'rebind', operation: input.operation, requestedPath: root?.source, automaticClaim: input.automaticClaim };
+  if(copied){
+    const confirmed={operation:input.operation,source_id:input.sourceId,source_incarnation:before?.incarnation??null,local_path:root!.source,previous_worktree_path:copied.from,
+      folder_check:copied.disagreement?{agrees:false,first_difference:copied.disagreement}:{agrees:true}};
+    if(input.dryRun) return {dry_run:true,...confirmed};
+    return topologyTransaction(engine,async tx=>{
+      await lockTopologyPrincipal(tx,principal);
+      const bound=await tx.executeRaw<{worktree_id:string}>('SELECT worktree_id FROM persistence_source_bindings WHERE source_id=$1',[input.sourceId]);
+      return topologyReceipt(await recordTopologyChange(tx,{principal,requestId,intent,operation:input.operation,sourceId:input.sourceId,incarnation:before!.incarnation,worktrees:bound.map(row=>row.worktree_id)},confirmed));
+    });
+  }
   if(input.dryRun) return runManagedSourceDryRun(engine,input,root,before,manifestRequired,duplicateImport);
   const cleanupClaim = await acquireManagedEpisodeCleanupClaim(engine, input, requestId, before);
   try {

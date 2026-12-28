@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
-import { isAbsolute, join } from 'path';
+import { basename, dirname, isAbsolute, join } from 'path';
 import { homedir } from 'os';
 import { GBrainError, type EngineConfig, type EmbeddingColumnConfig } from './types.ts';
 import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db-merge.ts';
@@ -735,6 +735,14 @@ export function envShadowDetected(dir: string = process.cwd()): boolean {
   return url !== '' && effectiveEnvDatabaseUrl(dir) === undefined;
 }
 
+/** The database beside the config file when the recorded absolute `database_path` is gone and one of its name lies here; undefined otherwise. */
+function databaseBesideConfig(config: GBrainConfig): string | undefined {
+  const recorded = config.database_path;
+  if (typeof recorded !== 'string' || !isAbsolute(recorded) || basename(dirname(recorded)) !== basename(getConfigDir()) || existsSync(recorded)) return undefined;
+  const beside = join(getConfigDir(), basename(recorded));
+  return existsSync(beside) ? beside : undefined;
+}
+
 export function loadConfig(): GBrainConfig | null {
   // #3893 (reimplemented from @y2688): fill process.env from the
   // operator-owned ~/.gbrain/.env BEFORE the env-over-file merge below, so
@@ -764,10 +772,15 @@ export function loadConfig(): GBrainConfig | null {
     ? 'postgres'
     : fileConfig?.engine || (fileConfig?.database_path ? 'pglite' : 'postgres');
 
+  // A brain whose whole directory was copied to another path (a new computer, another user name) still names its old database
+  // path; opening that would create an empty brain there and save into it. The database beside this config is the one it means.
+  const movedDatabase = fileConfig ? databaseBesideConfig(fileConfig) : undefined;
+
   // Merge: env vars override config file. READ only — never mutate process.env.
   const merged = {
     ...fileConfig,
     engine: inferredEngine,
+    ...(movedDatabase ? { database_path: movedDatabase } : {}),
     ...(dbUrl ? { database_url: dbUrl } : {}),
     ...(dbUrl ? { database_path: undefined } : {}),
     ...(process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {}),
