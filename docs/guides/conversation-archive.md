@@ -419,8 +419,9 @@ prints `kept: N saved turn(s) that the chat files no longer hold`.
   chat's pages already show. The tool's own chat file still has them. A lost message that only speaks of a password
   ("Can somebody reset the password of alice@acme-example.test?") or names an address does not count: all other
   addresses come back.
-- If a chat began before the first day gbrain saved, or a saved day of it is gone, gbrain can't know what was said there.
-  A message that already shows a redacted address keeps it then, and new messages stay readable.
+- If a chat began before the first day gbrain saved, a saved day of it is gone, or more than two days in a row between
+  saved ones were never archived, gbrain can't know what was said there. A message that already shows a redacted address
+  keeps it then, and new messages stay readable.
 - Version 0.60.892.0 could redact every address of a shortened chat. `gbrain transcripts archive backfill --from <day>`
   brings them back where the chat file still has the text.
 - Turns that an earlier version already removed come back only if the tool still has them. gbrain cannot rebuild them

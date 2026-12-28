@@ -43,6 +43,8 @@ interface KnownMessage {
   last?: true;
   /** Its logins are in the row's `logins`: an earlier version recorded where they stood, not which they were. */
   logins?: true;
+  /** When it was recorded, the pages had one more turn that reads the same, of a message the chat had lost: the row doesn't know that one's login. */
+  twin?: true;
   /** For a message that is only a word any message can be (`onlyAWord`): the minute of each one that was redacted. */
   minutes?: Array<number | null>;
 }
@@ -237,6 +239,12 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
     if (i === session.messages.length - 1) entry.last = true;
     if (onlyAWord(text, entry.spans)) minutes.set(entry, [...(minutes.get(entry) ?? []), fileHasTimes(session) && m.timestamp ? minuteOf(m) : null]);
   });
+  const fresh = added.filter(entry => entry.spans.some(span => span[2] === LOGIN_RULE));
+  if (fresh.length) {
+    const onPages = Map.groupBy((await pagesOf()).flat(), turn => hashOf(turn.label, stripped(turn.text)));
+    const inFile = Map.groupBy(redacted.session.messages, m => hashOf(speakerLabel(m), stripped(m.text)));
+    for (const entry of fresh) if (entry.shown.some(shown => (onPages.get(shown)?.length ?? 0) > (inFile.get(shown)?.length ?? 0) + row.messages.filter(m => !inChat.has(m) && m.shown.includes(shown)).length)) entry.twin = true;
+  }
   for (const [entry, now] of minutes) {
     const undated = (list: Array<number | null>) => list.filter(minute => minute === null).length;
     const before = entry.minutes ?? [];
@@ -250,7 +258,7 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
   const shown = new Set(next.messages.flatMap(m => m.shown));
   // An address that an earlier version masked is in no span.
   const whole = new Map<string, number>();
-  for (const m of next.messages) for (const hash of m.shown) whole.set(hash, Math.min(whole.get(hash) ?? Infinity, m.logins ? Infinity : m.spans.length));
+  for (const m of next.messages) for (const hash of m.shown) whole.set(hash, Math.min(whole.get(hash) ?? Infinity, m.twin ? -1 : m.logins ? Infinity : m.spans.length));
   return { redacted, explains: (label, text, login) => (login ? (whole.get(hashOf(label, text)) ?? -1) >= marksIn(text) : shown.has(hashOf(label, text))) };
 }
 
