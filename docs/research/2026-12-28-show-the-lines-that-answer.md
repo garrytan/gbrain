@@ -36,17 +36,19 @@ A group of questions where the answer is in the delivered text less often than w
 | | `search` | 88 | 90 |
 | 5,000 pages, page named (60) | `recall` | 50 | 50 |
 | | `search` | 49 | 54 |
-| Conflicting sources, governing page of 20,000 characters or more (38) | `recall` | 0 | 3 |
+| Conflicting sources, governing page of 20,000 characters or more (38) | `recall` | 0 | 3, then 24 |
 | | `search` | 1 | 26 |
-| Conflicting sources, short governing page (103) | `recall` | 32 | **23** |
+| Conflicting sources, short governing page (103) | `recall` | 32 | 23, then 67 |
 | | `search` | 70 | 74 |
+
+"Then" is the follow-up of the same day: `recall` also reads the pages that use another name of the subject asked about. Every other row stayed as it was.
 
 Median characters of a `recall` over the long chats: 21,587 before, 10,606 after. `search` stays near 19,500 and holds about ten pages instead of five. Time per call did not change.
 
 ## Limitations
 
 - "In the text" is not "answered": no agent was run on these questions, and the paid conflicting-source benchmark has not been repeated.
-- **One group got worse.** On short pages about conflicting sources, `recall`'s first part holds 15 pages instead of 29, and in 9 of 103 questions the governing page ranked behind them. The answer names further pages and gives the call that returns them. `search` found more of these than before.
+- **One group got worse at first, and a follow-up fixed it.** On short pages about conflicting sources `recall` fell from 32 to 23 of 103. The pages were shown whole; they ranked 16th to 30th, behind the first part's 15 pages. `search` found them near the top because it also searches the customer's other names (its code or nickname), which `recall` did not do. With the same step in `recall` it is 67 of 103, at a median of 10,800 characters. In 36 of 103 the governing page is still missing from the first part.
 - Matching is by words. A question that shares no word with the line that answers gets the ranked chunk, as before.
 
 ## Resulting product decision
