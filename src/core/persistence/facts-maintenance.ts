@@ -948,26 +948,19 @@ const settleBatch = (engine: BrainEngine, session: ManagedFactsSession) => async
  */
 async function followRepairedFences(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<WriteRequest[]> {
   const settle = settleBatch(engine, session);
-  const own = ownRefusalToFollow(session);
+  const unread = (row: WriteRequest) => ownPageRefusal(row) && refusedFence(row.slug, row).length > 0;
+  const own = (row: WriteRequest) => unread(row) || sweepPart(session) && ownPageRefusal(row) && !isEntityMovedRefusal(row);
   const settled = await settle(rows);
   if (!settled.some(own)) return settled;
   let tried = false;
   return followRefusals(engine, session, settled, 'fence-repaired-retry', row => own(row) || isEntityMovedRefusal(row), async (db, followUp, refused) => {
     if (refused.some(own)) {
-      if (tried || !await refusedTablesReadable(db, session, refused)) return null;
+      if (tried) return null;
+      for (const { slug } of refused.filter(unread)) if (!await factsTableReadable(db, session.authority.sourceId, slug)) return null;
       tried = true;
     }
     return readmitMovedFacts(db, followUp, refused);
   }, settle);
-}
-
-const unreadTable = (row: WriteRequest): boolean => ownPageRefusal(row) && refusedFence(row.slug, row).length > 0;
-const ownRefusalToFollow = (session: ManagedFactsSession) => (row: WriteRequest): boolean =>
-  unreadTable(row) || sweepPart(session) && ownPageRefusal(row) && !isEntityMovedRefusal(row);
-
-async function refusedTablesReadable(engine: BrainEngine, session: ManagedFactsSession, refused: WriteRequest[]): Promise<boolean> {
-  for (const { slug } of refused.filter(unreadTable)) if (!await factsTableReadable(engine, session.authority.sourceId, slug)) return false;
-  return true;
 }
 
 /** #14013: a save its storage or the load stopped (a full disk, a lost connection, statement timeouts past the retries), not its facts. */
@@ -978,21 +971,19 @@ export const isFailedFactSave = (row: { state: string; error_code: string | null
  * #14013: the same walk for a save that failed for a cause outside its facts. The cause can be gone by a later run, but the
  * request ids are made from the note, so the failed receipt would answer every run and the paid extraction would be lost.
  * The retained facts are re-admitted as #7602's are, one try a run and no sooner than FAILED_SAVE_WAIT_HOURS. A page whose
- * file cannot be written now spends no try. It runs last, because a follow-up of the walks before it can fail too, and
- * follows what #13339's walk does, because a save made again can meet such a refusal.
+ * file cannot be written now spends no try. It runs last, because a follow-up of the walks before it can fail too.
  */
 async function followFailedSaves(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<WriteRequest[]> {
   const settle = settleBatch(engine, session);
   const failed = (row: WriteRequest) => isEntityRequest(row) && !row.recovery && isFailedFactSave(row);
   const settled = await settle(rows);
   if (!settled.some(failed)) return settled;
-  const own = ownRefusalToFollow(session);
   let tried = false;
-  return followRefusals(engine, session, settled, 'failed-save-retry', row => failed(row) || own(row) || isEntityMovedRefusal(row), async (db, followUp, refused, retry) => {
+  return followRefusals(engine, session, settled, 'failed-save-retry', row => failed(row) || isEntityMovedRefusal(row), async (db, followUp, refused, retry) => {
     const stopped = refused.filter(failed);
-    if (stopped.length || refused.some(own)) {
-      const last = Math.max(0, ...stopped.map(row => new Date(row.completed_at ?? row.updated_at).getTime()));
-      if (tried || Date.now() - last < FAILED_SAVE_WAIT_HOURS[retry - 1]! * 3_600_000 || !await refusedTablesReadable(db, session, refused)) return null;
+    if (stopped.length) {
+      const last = Math.max(...stopped.map(row => new Date(row.completed_at ?? row.updated_at).getTime()));
+      if (tried || Date.now() - last < FAILED_SAVE_WAIT_HOURS[retry - 1]! * 3_600_000) return null;
       for (const { slug } of stopped) {
         const page = await db.readPageSnapshot(slug, { sourceId: session.authority.sourceId });
         if (page && await fileRefusal(db, followUp, page)) return null;

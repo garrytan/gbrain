@@ -9,7 +9,6 @@
  * - it does so when another page of the same note took its fact, when that page refused it for a reason of its own, when the
  *   failed save was already a second try, and for a part of a session file, whose later parts are read too;
  * - nothing is written over an edit of the page's file that no sync has read: the facts wait for it;
- * - a save made again that meets a facts table nobody can read is saved once the table is mended, with no second reading;
  * - a save that keeps failing is tried three times at once and then after longer waits, not on every run;
  * - notes read at the same moment all keep their facts, on one person's page and on the page for facts about nobody;
  * - a claim forgotten in between stays forgotten, and a call with its own request_id keeps its recorded outcome.
@@ -29,7 +28,6 @@ import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { operationsByName } from '../src/core/operations.ts';
-import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { prepareManagedFactsSession, publishManagedFacts } from '../src/core/persistence/facts-maintenance.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { PERSISTENCE_PROTOCOL_PREDICATE } from '../src/core/persistence/protocol.ts';
@@ -40,7 +38,6 @@ import { durableGitRepo } from './helpers/git-publication.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { waitFor } from './helpers/wait-for.ts';
-import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const ALICE = 'people/alice-example', ACME = 'companies/acme-example', NOTE = 'chats/planning', NOBODY = 'memory/unattributed';
 const CLAIM_ALICE = 'Alice-example owns the synthetic onboarding checklist.';
@@ -235,33 +232,6 @@ for (const backend of testBackends()) describe(`[${backend}] facts whose save fa
     await sweep();
     expect(await saved(engine)).toEqual([claim('T00'), claim('T01')]);
     expect(asked.map(part)).toEqual(['T00', 'T01']);
-  }), 180_000);
-
-  test('a session file whose save, made again, meets a facts table nobody can read: saved once the table is mended, with no second reading', () => brain(async world => {
-    const { engine, ctx, root } = world;
-    await put(ctx, ALICE, 'person');
-    const asked = await model(engine, () => [{ fact: CLAIM_ALICE, entity: ALICE }]);
-    const corpus = join(root, '..', 'sessions'), file = join(root, `${ALICE}.md`);
-    mkdirSync(corpus);
-    await engine.setConfig('dream.synthesize.session_corpus_dir', corpus);
-    writeFileSync(spoolPath(corpus, 'planning.txt'), toCorpusText([{ role: 'user', text: TEXT }]));
-    const sweep = () => runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, budgetMs: 120_000, log: () => {} });
-    const table = `${TEXT}\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim |\n|---|---|\n| x | broken |\n<!--- gbrain:facts:end -->\n`;
-    const swap = async (from: string, to: string) => {
-      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw('UPDATE pages SET compiled_truth=replace(compiled_truth, $1, $2) WHERE slug=$3', [from, to, ALICE]), TEST_WRITE_ATTRIBUTION));
-      writeFileSync(file, readFileSync(file, 'utf8').replace(from, to));
-    };
-    await whileFailing(engine, ALICE, sweep);
-    await swap(TEXT, table);
-    await sweep();
-    expect(await receipts(engine, ALICE)).toEqual(['storage_error', 'invalid_params']);
-    await sweep();
-    expect(await receipts(engine, ALICE)).toHaveLength(2);
-    await swap(table, TEXT);
-    await sweep();
-    expect(await receipts(engine, ALICE)).toEqual(['storage_error', 'invalid_params', 'committed']);
-    expect(await saved(engine)).toEqual([CLAIM_ALICE]);
-    expect(asked).toHaveLength(1);
   }), 180_000);
 
   test('a save that keeps failing: three tries at once, one a run, then after longer waits, eight in all', () => brain(async world => {
