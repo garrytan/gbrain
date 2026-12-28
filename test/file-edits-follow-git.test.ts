@@ -424,3 +424,145 @@ for (const gone of [1, 3]) onEach(`of two rows with the same claim, the one the 
   await b.sync();
   expect((await b.rows()).facts.sort()).toEqual(ALL.facts);
 }, { commits: true });
+
+/** Merges a branch that only adds another file, and drops the lines of the note that match `drop` in the merge itself. */
+const mergeDropping = (root: string, drop: RegExp, path = PATH) => {
+  git(root, 'checkout', '-q', '-b', 'side', 'HEAD~1');
+  writeFileSync(join(root, 'other.md'), 'Another note.\n'); git(root, 'add', 'other.md'); git(root, 'commit', '-qm', 'another note');
+  git(root, 'checkout', '-q', 'main'); git(root, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+  writeFileSync(join(root, path), without(drop)(readFileSync(join(root, path), 'utf8')));
+  git(root, 'commit', '-qam', 'merge');
+};
+const TEA_AGAIN = '| 3 | She likes tea | fact | 1.0 | world | high | 2026-02-01 |  | me |  |\n<!--- gbrain:facts:end -->';
+const teaAgain = (text: string) => text.replace('<!--- gbrain:facts:end -->', TEA_AGAIN);
+const teas = async (b: Brain) => (await b.rows()).facts.filter(fact => fact === 'She likes tea').length;
+
+onEach('a line the owner took out and put back stays when only a merge drops it', async b => {
+  await b.save();
+  await b.sync();
+  const whole = b.read();
+  b.edit(without(/zebra/i));
+  b.edit(() => whole);
+  mergeDropping(b.root, /zebra/i);
+  await b.sync();
+  expect(await b.rows()).toEqual(SAVED);
+}, { commits: true });
+
+onEach('lines the owner deletes on another computer go when a merge brings his commit', async b => {
+  await b.save();
+  await b.sync();
+  git(b.root, 'checkout', '-q', '-b', 'laptop');
+  b.edit(text => withoutBeta(without(/zebra/i)(text)));
+  git(b.root, 'checkout', '-q', 'main');
+  b.edit(aboutAlice);
+  git(b.root, 'merge', '-q', '--no-edit', 'laptop');
+  await b.sync();
+  expect(await b.rows()).toEqual({ facts: [...LEFT.facts, 'Agent saved a giraffe'], takes: LEFT.takes, timeline: [...LEFT.timeline, 'Giraffe event'], tags: ['alpha', 'giraffe'] });
+}, { commits: true });
+
+for (const working of [false, true]) onEach(`a take an agent replaced isn't replaced by the owner's edit of another line (${working ? 'uncommitted' : 'committed'})`, async b => {
+  await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE takes SET trust_tier='user_confirmed'")), TEST_WRITE_ATTRIBUTION));
+  const page = await dispatchToolCall(b.engine, 'get_page', { slug: SLUG }, { remote: false, sourceId: 'default' } as never);
+  const { revision } = JSON.parse(page.content[0]!.text as string);
+  const put = await dispatchToolCall(b.engine, 'put_page', { slug: SLUG, content: b.read().replace('prefers zebra mail', 'prefers horse mail'), expected_revision: revision, request_id: randomUUID() }, { remote: false, sourceId: 'default' } as never);
+  expect(put.isError ? put.content : null).toBeNull();
+  await settleManagedGitEffects(b.engine);
+  expect(b.read()).toContain('prefers horse mail');
+  expect((await b.rows()).takes).toEqual(ALL.takes);
+  if (working) writeFileSync(join(b.root, PATH), aboutAlice(b.read())); else b.edit(aboutAlice);
+  await b.sync({ workingTree: working });
+  expect((await b.rows()).takes).toEqual(ALL.takes);
+});
+
+onEach('a line saved again after the version last read stays, though an older commit had taken it out', async b => {
+  const start = git(b.root, 'rev-parse', 'HEAD').trim();
+  b.edit(without(/zebra/i));
+  await b.sync();
+  expect((await b.rows()).facts).toEqual(LEFT.facts);
+  // A pass that read the note and stopped before it moved the source's bookmark.
+  await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("UPDATE sources SET last_commit=$1 WHERE id='default'", [start]), TEST_WRITE_ATTRIBUTION));
+  await b.agent('remember', { fact: 'She likes zebras', entity: SLUG, provenance: 'chat', visibility: 'world' });
+  await b.agent('add_timeline_entry', { slug: SLUG, date: '2026-02-01', summary: 'Zebra visit', source: 'me' });
+  git(b.root, 'checkout', '-q', '--', PATH);
+  b.edit(aboutAlice);
+  await b.sync();
+  const { facts, timeline } = await b.rows();
+  expect({ facts, timeline }).toEqual({ facts: ALL.facts, timeline: ALL.timeline });
+});
+
+onEach('a history rewritten to before a save keeps it, though an older commit had taken the same line out', async b => {
+  await b.save();
+  b.edit(without(/giraffe/i));
+  await b.sync();
+  const before = git(b.root, 'rev-parse', 'HEAD').trim();
+  await b.save();
+  await b.sync();
+  const saved = await b.rows();
+  expect(saved.facts).toContain('Agent saved a giraffe');
+  git(b.root, 'reset', '-q', '--hard', before);
+  writeFileSync(join(b.root, PATH), aboutAlice(b.read()));
+  git(b.root, 'commit', '-qa', '--amend', '-m', 'my edit');
+  await b.sync();
+  expect(await b.rows()).toEqual(saved);
+}, { commits: true });
+
+onEach('a second row with the same claim stays when the file is only behind it', async b => {
+  const before = git(b.root, 'rev-parse', 'HEAD').trim();
+  b.edit(teaAgain);
+  await b.sync();
+  expect(await teas(b)).toBe(2);
+  git(b.root, 'reset', '-q', '--hard', before);
+  b.edit(aboutAlice);
+  await b.sync();
+  expect(await teas(b)).toBe(2);
+  expect(await b.kept()).toEqual(['facts']);
+});
+
+onEach('the owner deletes one of the rows with the same claim, and the one his file never had stays', async b => {
+  b.edit(teaAgain);
+  await b.sync();
+  const page = await dispatchToolCall(b.engine, 'get_page', { slug: SLUG }, { remote: false, sourceId: 'default' } as never);
+  const { revision } = JSON.parse(page.content[0]!.text as string);
+  await b.agent('put_page', { slug: SLUG, content: b.read().replace('<!--- gbrain:facts:end -->', '| 4 | She likes tea | fact | 1.0 | world | high | 2026-03-01 |  | chat |  |\n<!--- gbrain:facts:end -->'), expected_revision: revision });
+  expect(await teas(b)).toBe(3);
+  git(b.root, 'checkout', '-q', '--', PATH);
+  b.edit(without(/^\| 3 \| She/));
+  await b.sync();
+  expect(await teas(b)).toBe(2);
+});
+
+onEach('of two rows with the same claim, only the one gbrain took out follows the trust rules', async b => {
+  b.edit(teaAgain);
+  await b.sync();
+  b.edit(without(/^\| 3 \| She/), 'gbrain: persist canonical memory update');
+  mergeDropping(b.root, /^\| 1 \| She/);
+  await b.sync();
+  expect(await teas(b)).toBe(1);
+});
+
+for (const segmented of [false, true]) onEach(`an edited file that is only half written keeps its lines (${segmented ? 'segmented' : 'ordinary'} note)`, async b => {
+  if (segmented) {
+    await b.engine.setConfig('pages.segmented_storage', 'on');
+    const filler = Array.from({ length: 20_000 }, (_, i) => `Note line ${i} about the acme-example offsite and its agenda.`).join('\n');
+    b.edit(text => text.replace('About Alice.', `About Alice.\n\n${filler}\n`));
+    await b.sync();
+  }
+  const saved = await b.rows(), whole = aboutAlice(b.read());
+  for (const cut of ['- **2026-02-01**', '— Zebra visit', '| 2 | Alice prefers']) {
+    writeFileSync(join(b.root, PATH), whole.slice(0, whole.indexOf(cut)));
+    await b.sync({ workingTree: true });
+    expect({ cut, ...await b.rows() }).toEqual({ cut, ...saved });
+  }
+});
+
+onEach('a note moved over a new file of another kind keeps its lines', async b => {
+  await b.save();
+  await b.sync();
+  git(b.root, 'mv', PATH, 'people/alice-between.md');
+  writeFileSync(join(b.root, 'people/alice-moved.md'), 'A draft.\n'); git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'a draft');
+  git(b.root, 'mv', '-f', 'people/alice-between.md', 'people/alice-moved.md');
+  git(b.root, 'commit', '-qm', 'move');
+  mergeDropping(b.root, /zebra/i, 'people/alice-moved.md');
+  await b.sync();
+  expect(await b.rows()).toEqual(SAVED);
+}, { commits: true });

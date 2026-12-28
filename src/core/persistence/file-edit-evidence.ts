@@ -4,11 +4,12 @@
  * Git is the record: a line the owner deletes or rewrites in the file goes from the database too, whoever saved it and
  * whoever wrote the page last. But a file can also lack a line because it is behind the database: a save that never
  * reached it, a checkout moved back to before a save, a half-written file. The file's history since the version the page
- * was last imported from tells them apart, line by line. `removed`: the newest commit that took the line out is a
- * person's (on a working-tree import, the uncommitted edit). `own`: it is one of gbrain's (an agent's write on another
- * computer), and the trust rules decide as they do for any agent write. A line in neither stays, and a proposal tells the
- * owner: no commit took it out, only a merge did, or Git can't answer (null: no import record, a history or a file too
- * large to read, a failed read).
+ * was last imported from tells them apart, line by line, and the newest commit that changed the line decides. `removed`:
+ * a person's commit took it out (on a working-tree import, the uncommitted edit) and the page still had it. `own`: one of
+ * gbrain's did (an agent's write on another computer), and the trust rules decide as they do for any agent write.
+ * `unclear`, and a line in none of them, stays, and a proposal tells the owner: a commit put it in and none took it out
+ * after that, only a merge did, or Git can't answer (null: no import record, a history or a file too large to read, a
+ * failed read).
  */
 import { createHash } from 'node:crypto';
 import { relative, sep } from 'node:path';
@@ -27,7 +28,8 @@ import { readTreeBlobs, SYNC_READ_BOUND } from './sync-blobs.ts';
 import { readBlobs } from './sync-git-stream.ts';
 import { readSyncImportProvenance } from './sync-holds.ts';
 
-export interface FileEdit { removed: FileLines; own: FileLines }
+export interface FileEdit { removed: FileLines; own: FileLines; unclear: FileLines }
+const noEdit = (): FileEdit => ({ removed: emptyLines(), own: emptyLines(), unclear: emptyLines() });
 
 /** Commits to the path read since the last import, and versions of the file compared, before the read gives up. */
 const COMMITS_MAX = 200;
@@ -39,8 +41,9 @@ const LOG_TIMEOUT_MS = 60_000;
 const OWN_SUBJECT = /^gbrain: /;
 
 interface Change { commit: string; path: string; old: string | null; new: string | null }
-/** Changes per path, newest first, and the commits that made them; `own`: the message of one gbrain made. */
-interface History { changes: Map<string, Change[]>; commits: Map<string, { merge: boolean; own: string | null }>; blocks: Map<number, Promise<Map<string, Buffer>>> }
+/** Changes per path, newest first, and the commits that made them; `own`: the message of one gbrain made. `start`: files at the commit the range starts from. `left`: what only the start's side has, after a rewritten history. */
+interface History { changes: Map<string, Change[]>; commits: Map<string, { merge: boolean; own: string | null }>; blocks: Map<number, Promise<Map<string, Buffer>>>; start: Map<string, string | null>; left?: Promise<History | null> }
+const noHistory = (): History => ({ changes: new Map(), commits: new Map(), blocks: new Map(), start: new Map() });
 
 export interface FileEditInput {
   sourceId: string; incarnation: string; root: string; gitRoot: string; slug: string;
@@ -54,21 +57,22 @@ export interface FileEditInput {
   activePack?: ParseOpts['activePack'];
 }
 
-export async function readFileEdit(engine: BrainEngine, input: FileEditInput): Promise<FileEdit | null> {
+/** `ends_early`: the uncommitted file stops before the end of its committed version, as one that is still being written does. */
+export async function readFileEdit(engine: BrainEngine, input: FileEditInput): Promise<FileEdit | 'ends_early' | null> {
+  if (bodyUnread(input.base.page)) return null;
   const record = await readSyncImportProvenance(engine, input.sourceId, input.incarnation, Number(input.base.page.id));
   const imported = new Set([record?.disk_blob_oid, record?.blob_oid].filter((oid): oid is string => !!oid));
   const prefix = relative(realpathSync(input.gitRoot), realpathSync(input.root)).split(sep).join('/');
   const gitPath = (path: string) => prefix ? `${prefix}/${path}` : path;
-  const paths = [...new Set([input.path, ...(input.renamedFrom ? [input.renamedFrom] : [])].map(gitPath))];
+  const path = gitPath(input.path), old = input.renamedFrom ? gitPath(input.renamedFrom) : null, paths = old && old !== path ? [path, old] : [path];
   try {
+    const at = input.working ? readTreeBlobs(input.gitRoot, input.target, paths) : new Map<string, never>();
+    const committed = at.get(path)?.oid ?? (old && at.get(old)?.oid) ?? null;
     const since = await changesSinceImport(input, paths, imported);
-    if (!since) return null;
-    const { history, changes } = since;
-    // A merge is left out: the commits it brings speak for themselves. A commit that leaves none of the paths moved the file away or deleted it: it says nothing about single lines.
-    const commits = [...Map.groupBy(changes, change => change.commit)].filter(([commit, of]) => !history.commits.get(commit)!.merge && of.some(change => change.new));
-    const committed = input.working ? readTreeBlobs(input.gitRoot, input.target, paths).get(gitPath(input.path))?.oid ?? null : null;
-    const texts = await blobTexts(input.gitRoot, history, paths, [committed, ...commits.flatMap(([, of]) => of.flatMap(change => [change.old, change.new]))]);
-    if (!texts) return null;
+    const steps = since ? fileSteps(since.history, since.changes, committed && !at.has(path) ? old! : path, old) : [];
+    const texts = await blobTexts(input.gitRoot, since?.history ?? noHistory(), paths, [committed, ...steps.flatMap(step => [step.before, step.after])]);
+    if (committed && texts?.has(committed) && endsEarly(input.content, texts.get(committed)!)) return 'ends_early';
+    if (!since || !texts) return null;
     const parsed = new Map<string, FileLines>();
     const linesOf = (oid: string | null) => {
       if (!oid) return emptyLines();
@@ -76,10 +80,12 @@ export async function readFileEdit(engine: BrainEngine, input: FileEditInput): P
       parsed.set(oid, known);
       return known;
     };
-    const edit: FileEdit = { removed: emptyLines(), own: emptyLines() };
-    // A segmented page is not read whole (`halfWritten`): of its uncommitted file, a mere beginning of the committed one is taken as still being written.
-    if (committed && !(bodyUnread(input.base.page) && beginningOf(input.content, texts.get(committed)!))) addRemoved(edit, 'removed', [linesOf(committed)], [readLines(input.content, input)]);
-    for (const [commit, of] of commits) addRemoved(edit, byPerson(history, commit, paths) ? 'removed' : 'own', of.map(change => linesOf(change.old)), of.map(change => linesOf(change.new)));
+    const edit = noEdit();
+    if (committed) addChange(edit, 'removed', linesOf(committed), readLines(input.content, input));
+    for (const { commit, before, after } of steps) addChange(edit, byPerson(since.history, commit, paths) ? 'removed' : 'own', linesOf(before), linesOf(after));
+    // A line the page no longer had went with an agent's write before the file was committed: that commit is no one's answer about it.
+    const had = pageLines(input.base, input.sourceId);
+    for (const kind of KINDS) for (const line of edit.removed[kind]) if (!had[kind].has(line)) edit.removed[kind].delete(line);
     return edit;
   } catch (error) { // silent-read-ok: null is the typed "Git can't answer", and every line the file lacks then stays
     rethrowCapabilityRefusal(error);
@@ -87,38 +93,63 @@ export async function readFileEdit(engine: BrainEngine, input: FileEditInput): P
   }
 }
 
-const beginningOf = (text: string, whole: string) => {
-  const [part, all] = [text, whole].map(side => side.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trimEnd()) as [string, string];
-  return part.length < all.length && all.startsWith(part);
-};
+/**
+ * The versions of the page's file each commit replaced, newest first. A merge is left out: the commits it brings speak for
+ * themselves. The file's older path counts from the commit that moved it on; what `path` held before that was another file.
+ */
+function fileSteps(history: History, changes: readonly Change[], path: string, old: string | null): Array<{ commit: string; before: string | null; after: string }> {
+  const steps: Array<{ commit: string; before: string | null; after: string }> = [];
+  for (const [commit, of] of Map.groupBy(changes, change => change.commit)) {
+    const change = of.find(one => one.path === path);
+    if (!change?.new || history.commits.get(commit)!.merge) continue;
+    const moved = change.old === null && path !== old ? of.find(one => one.path === old && one.old && !one.new) : undefined;
+    steps.push({ commit, before: change.old ?? moved?.old ?? null, after: change.new });
+    if (change.old !== null || !old || path === old) continue;
+    if (!moved) break;
+    path = old;
+  }
+  return steps;
+}
+
+const KINDS = ['facts', 'takes', 'timeline', 'tags'] as const;
+const textLines = (text: string) => text.split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean);
+
+/** Whether `text` lacks the last line of `whole` and stops at, or inside, an earlier one. */
+function endsEarly(text: string, whole: string): boolean {
+  const part = textLines(text.replace(/^\uFEFF/, '')), all = textLines(whole.replace(/^\uFEFF/, '')), end = all.at(-1), last = part.at(-1) ?? '';
+  const count = (lines: string[]) => lines.filter(line => line === end).length;
+  return end !== undefined && count(part) < count(all) && all.some(line => line.startsWith(last));
+}
 
 function readLines(text: string, input: Pick<FileEditInput, 'slug' | 'sourceId' | 'activePack'>): FileLines {
   return fileLines(parseMarkdown(text, `${input.slug}.md`, { activePack: input.activePack }), input.slug, input.sourceId);
 }
 
-/** Files under `by` what `after` no longer has of `before`; the newest removal of a line is added first and stands. */
-function addRemoved(edit: FileEdit, by: keyof FileEdit, before: FileLines[], after: FileLines[]): void {
-  for (const kind of ['facts', 'takes', 'timeline', 'tags'] as const) {
-    for (const lines of before) for (const line of lines[kind]) {
-      if (!after.some(next => next[kind].has(line)) && !edit.removed[kind].has(line) && !edit.own[kind].has(line)) edit[by][kind].add(line);
-    }
+/** Files under `by` what the change took out, and as unclear what it put in; called newest change first, so the newest that touched a line stands. */
+function addChange(edit: FileEdit, by: 'removed' | 'own', before: FileLines, after: FileLines): void {
+  for (const kind of KINDS) {
+    const known = (line: string) => edit.removed[kind].has(line) || edit.own[kind].has(line) || edit.unclear[kind].has(line);
+    for (const line of before[kind]) if (!after[kind].has(line) && !known(line)) edit[by][kind].add(line);
+    for (const line of after[kind]) if (!before[kind].has(line) && !known(line)) edit.unclear[kind].add(line);
   }
 }
+
+const pageLines = ({ page, tags }: PageSnapshot, sourceId: string) => fileLines({ ...page, timeline: page.timeline ?? '', tags } as ParsedPage, page.slug, sourceId);
 
 const bodyLines = (body: { compiled_truth: string; timeline?: string | null }) => `${body.compiled_truth}\n${body.timeline ?? ''}`.split('\n').map(line => line.trim()).filter(Boolean);
 
 /** The lines a person changed in a file whose committed version is the page itself: what the page had and the edited file has not. */
 export function editOverPage(base: PageSnapshot, edited: ParsedPage, sourceId: string): FileEdit | null {
-  if (bodyUnread(base.page)) return null;
-  const edit: FileEdit = { removed: emptyLines(), own: emptyLines() }, { page } = base;
-  addRemoved(edit, 'removed', [fileLines({ ...page, timeline: page.timeline ?? '', tags: base.tags } as ParsedPage, page.slug, sourceId)], [fileLines(edited, page.slug, sourceId)]);
+  if (bodyUnread(base.page) || halfWritten(base.page, edited)) return null;
+  const edit = noEdit();
+  addChange(edit, 'removed', pageLines(base, sourceId), fileLines(edited, base.page.slug, sourceId));
   return edit;
 }
 
 /**
  * Whether an uncommitted file holds only the beginning of its page, as one that is still being written does. The owner may
  * also have deleted the end of his note, which the file alone can't tell: a commit does. A page whose body is not read
- * answers no here, and `readFileEdit` compares the file with its committed version.
+ * answers no; its rows stay (`readFileEdit`).
  */
 export function halfWritten(page: PageSnapshot['page'], body: { compiled_truth: string; timeline?: string | null }): boolean {
   if (bodyUnread(page)) return false;
@@ -150,8 +181,8 @@ export async function revertedByHand(gitRoot: string, from: string, target: stri
 }
 
 /**
- * The commits that changed `paths` since the page was imported, newest first. The range the pass covers holds them when its
- * start has the imported version (or none is known); otherwise the path's history is read back to that version.
+ * The commits that changed `paths` since the page was imported, newest first: the range the pass covers when it starts at
+ * the imported version (or none is known), otherwise what follows that version in the range or in the path's own history.
  */
 async function changesSinceImport(input: FileEditInput, paths: string[], imported: ReadonlySet<string>): Promise<{ history: History; changes: Change[] } | null> {
   const { gitRoot, from, target } = input;
@@ -161,17 +192,30 @@ async function changesSinceImport(input: FileEditInput, paths: string[], importe
     const at = new Map([...history.commits.keys()].map((commit, index) => [commit, index]));
     return [...first, ...rest.flat()].sort((a, b) => at.get(a.commit)! - at.get(b.commit)!);
   };
+  const upTo = (history: History, changes: Change[], end: number) => end <= COMMITS_MAX ? { history, changes: changes.slice(0, end) } : null;
+  const importedIn = (changes: Change[]) => changes.findIndex(change => change.new !== null && imported.has(change.new));
   if (from) {
     const history = await rangeHistory(gitRoot, from, target) ?? await readHistory(gitRoot, `${from}..${target}`, paths);
-    const changes = history && of(history);
-    if (!changes) return null;
-    if (!imported.size || changes.some(change => change.old && imported.has(change.old)) || [...readTreeBlobs(gitRoot, from, paths).values()].some(blob => imported.has(blob.oid))) {
-      return changes.length <= COMMITS_MAX ? { history, changes } : null;
-    }
+    if (!history) return null;
+    const changes = of(history);
+    // After a rewritten history the range tells what happened to the file only when the side that was left had not changed it.
+    const left = from === target ? history : await (history.left ??= readHistory(gitRoot, `${target}..${from}`));
+    if (!left || from !== target && paths.some(path => left.changes.has(path))) return null;
+    if (!imported.size || startsImported(gitRoot, from, history, paths, imported)) return upTo(history, changes, changes.length);
+    const at = importedIn(changes);
+    if (at >= 0) return upTo(history, changes, at);
   }
-  const history = await readHistory(gitRoot, target, paths), changes = history ? of(history) : [];
-  const at = changes.findIndex(change => change.new !== null && imported.has(change.new));
-  return history && at >= 0 && at <= COMMITS_MAX ? { history, changes: changes.slice(0, at) } : null;
+  const history = await readHistory(gitRoot, target, paths), changes = history ? of(history) : [], at = importedIn(changes);
+  return history && at >= 0 ? upTo(history, changes, at) : null;
+}
+
+/** Whether one of `paths` held an imported version at `from`; the neighbouring changed files are listed along with it. */
+function startsImported(gitRoot: string, from: string, history: History, paths: string[], imported: ReadonlySet<string>): boolean {
+  if (paths.some(path => !history.start.has(path))) {
+    const asked = [...new Set([...paths, ...blockOf(history, paths).files])], found = readTreeBlobs(gitRoot, from, asked);
+    for (const path of asked) history.start.set(path, found.get(path)?.oid ?? null);
+  }
+  return paths.some(path => imported.has(history.start.get(path) ?? ''));
 }
 
 /** Every page of a pass asks about the same range, so its history is read once: two full commit ids name the same commits for good. */
@@ -180,7 +224,7 @@ let ranged: { key: string; history: Promise<History | null> } | null = null;
 function rangeHistory(gitRoot: string, from: string, target: string): Promise<History | null> {
   const key = JSON.stringify([gitRoot, from, target]);
   if (ranged?.key === key) return ranged.history;
-  const history = from === target ? Promise.resolve<History>({ changes: new Map(), commits: new Map(), blocks: new Map() }) : readHistory(gitRoot, `${from}..${target}`);
+  const history = from === target ? Promise.resolve(noHistory()) : readHistory(gitRoot, `${from}..${target}`);
   const mine = ranged = { key, history };
   // A failed read isn't kept: the next page asks again.
   history.catch(() => { if (ranged === mine) ranged = null; });
@@ -190,7 +234,7 @@ function rangeHistory(gitRoot: string, from: string, target: string): Promise<Hi
 /** The changes `revisions` made (to `paths`, or to every file); null when there are too many. */
 async function readHistory(gitRoot: string, revisions: string, paths?: readonly string[]): Promise<History | null> {
   if (paths?.some(path => /[\r\n\0]/.test(path))) return null;
-  const history: History = { changes: new Map(), commits: new Map(), blocks: new Map() }, splitter = new NulRecordSplitter(), stop = new AbortController();
+  const history = noHistory(), splitter = new NulRecordSplitter(), stop = new AbortController();
   let commit = '', made = { merge: false, own: null as string | null }, raw: string | null = null, kept = 0;
   const result = await hardenedGitStream(gitRoot, ['log', ...HISTORY_LOG_MESSAGE_OPTIONS, '--end-of-options', revisions, ...(paths ? ['--', ...paths.map(path => `:(literal)${path}`)] : [])], {
     timeoutMs: LOG_TIMEOUT_MS, signal: stop.signal, onChunk: chunk => {
@@ -224,12 +268,18 @@ function byPerson(history: History, commit: string, paths: readonly string[]): b
   return own === null || paths.some(path => own.includes(`${ADOPTED_TRAILER_KEY}: ${path}: `));
 }
 
-/** The texts of `asked` by blob id. The versions of neighbouring changed files are read along, so a pass over many edited notes needs few Git processes. */
+/** The Markdown files changed next to `paths` in the range: a pass over many edited notes reads them together, in few Git processes. */
+function blockOf(history: History, paths: string[]): { block: number; files: string[] } {
+  const files = [...history.changes.keys()], block = Math.floor(Math.max(0, ...paths.map(path => files.indexOf(path))) / BLOCK_FILES);
+  return { block, files: files.slice(block * BLOCK_FILES, (block + 1) * BLOCK_FILES).filter(path => path.endsWith('.md')) };
+}
+
+/** The texts of `asked` by blob id, read along with the versions of the block's other files. */
 async function blobTexts(gitRoot: string, history: History, paths: string[], asked: Array<string | null>): Promise<Map<string, string> | null> {
-  const oids = [...new Set(asked.filter((oid): oid is string => !!oid))], files = [...history.changes.keys()];
+  const oids = [...new Set(asked.filter((oid): oid is string => !!oid))];
   if (!oids.length) return new Map();
-  const block = Math.floor(Math.max(0, ...paths.map(path => files.indexOf(path))) / BLOCK_FILES);
-  const near = () => files.slice(block * BLOCK_FILES, (block + 1) * BLOCK_FILES).filter(path => path.endsWith('.md')).flatMap(path => history.changes.get(path)!.slice(0, 4).flatMap(change => [change.old, change.new])).filter((oid): oid is string => !!oid);
+  const { block, files } = blockOf(history, paths);
+  const near = () => files.flatMap(path => history.changes.get(path)!.slice(0, 4).flatMap(change => [change.old, change.new])).filter((oid): oid is string => !!oid);
   if (!history.blocks.has(block)) {
     const read = readBlobs(gitRoot, [...new Set([...oids, ...near()])], SYNC_READ_BOUND, BLOCK_BYTES);
     history.blocks.clear();

@@ -5,7 +5,7 @@ import type { ParsedPage } from '../import-file.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
-import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence } from '../takes-fence.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, TAKE_KIND_VALUES } from '../takes-fence.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
 import { takesPreparation } from '../takes-write.ts';
 import { LINK_EXTRACTOR_VERSION_TS, parseTimelineEntries } from '../link-extraction.ts';
@@ -726,6 +726,16 @@ export function fileLines(page: ParsedPage, slug: string, sourceId: string): Fil
     tags: new Set(page.tags) };
 }
 
+/** How many of the fact lines in `lines` each claim has beyond the rows the file still states. */
+function beyondFile(lines: ReadonlySet<string>, factRows: ReadonlyArray<{ fact: string }>): Map<string, number> {
+  const stated = Map.groupBy(factRows, row => row.fact), beyond = new Map<string, number>();
+  for (const line of lines) {
+    const [fact, nth] = JSON.parse(line) as [string, number];
+    if (nth > (stated.get(fact)?.length ?? 0)) beyond.set(fact, (beyond.get(fact) ?? 0) + 1);
+  }
+  return beyond;
+}
+
 /** Whether any row the page's fences gave it is missing from `page`, so that the file's history has something to answer; null: the page had no such fence rows. */
 async function rowsMissing(engine: BrainEngine, pageId: number, slug: string, sourceId: string, factRows: ReadonlyArray<{ fact: string }> | null, takes: readonly TakeLine[] | null): Promise<boolean> {
   if (factRows) {
@@ -810,6 +820,8 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   const emptied = { facts: fenceReads.facts.state === 'absent' && !!removed?.facts.size, takes: fenceReads.takes.state === 'absent' && !!removed?.takes.size };
   const EMPTY_FENCE: FenceRead = { state: 'parsed', blocks: { body: null, timeline: null } };
   const takeRuling = removed && own && ((row: TakeLine, change: HeldChange): FileRuling => {
+    // A kind no fence can state: the file's line for the same claim is that row, with its kind put right.
+    if (change === 'replaced' && !TAKE_KIND_VALUES.has(row.kind) && takeLines.some(take => take.row_num === Number(row.row_num) && take.claim === row.claim && take.holder === row.holder)) return 'by_trust';
     const line = takeLine(row, change === 'deactivated');
     return priorTakes.has(Number(row.row_num)) && removed.takes.has(line) ? 'goes' : own.takes.has(line) ? 'by_trust' : 'stays';
   });
@@ -947,7 +959,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       // The timeline rows are independent of the fact and take rows, so they ride in the first pipeline. The expire uses the
       // generation's retire predicate under the page lock, so it runs only when that generation found rows to retire.
       const guard = factsHeld ? { rows: [] as typeof factRows, finish: async () => [] as string[] } : await step('timeline', () => guardFenceRows(tx, { sourceId, slug, pageId: id, incoming, rows: factRows, cfg: loadWriteGateConfig, kept,
-        ...(removed && own ? { file: { goes: (fact: string, left: number) => removed.facts.has(factLine(fact, left + 1)), byTrust: [...own.facts].map(line => JSON.parse(line)[0] as string) } } : {}) },
+        ...(removed && own ? { file: { taken: beyondFile(removed.facts, factRows), own: beyondFile(own.facts, factRows) } } : {}) },
         () => pipelined(tx, factGeneration.retiring ? [expireFacts(factGeneration.retireIds), ...timelineRows] : timelineRows)));
       if (factsHeld) await step('timeline', () => pipelined(tx, timelineRows));
       if (guard.rows.length) await step('facts', () => tx.insertFacts(guard.rows, { source_id: sourceId })); // gbrain-allow-direct-insert: canonical fence projection shares the journal publication transaction

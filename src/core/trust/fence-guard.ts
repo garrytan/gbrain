@@ -66,7 +66,7 @@ export interface FenceGuard<T extends FenceFact> {
  */
 export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input: { sourceId: string; slug: string; /** The page's permanent id, when the caller read it (a held row is bound to it). */ pageId?: number; incoming: string; rows: T[]; cfg: (db: BrainEngine) => Promise<WriteGateConfig>;
   /** #8819: rows the fence never held, which this write keeps as they are. */ kept?: readonly number[];
-  /** A sync of a file in Git (file-edit-evidence.ts): whether a person took out a row with this claim, given how many the file still has, and the claims a commit of gbrain took out. */ file?: { goes: (fact: string, left: number) => boolean; byTrust: readonly string[] } },
+  /** A sync of a file in Git (file-edit-evidence.ts): how many rows of a claim, beyond those the file still has, a person took out and how many a commit of gbrain did. */ file?: { taken: ReadonlyMap<string, number>; own: ReadonlyMap<string, number> } },
   expire: () => Promise<unknown>): Promise<FenceGuard<T>> {
   const { sourceId, slug, incoming } = input;
   // GST-2511: a contested row a widening proposal stored narrower (pending, rejected or undone) is held at its visibility
@@ -80,18 +80,20 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // any tier, so it is detached before the expiry and moves back in place as world, keeping its id and tier.
   const opened = openedFactRowSql('f', '$3');
   // A more trusted row, or one a guess may not end (guessKeepsFact).
-  const above = `(${trustRankSql('f.trust_tier')} > ${WRITER_RANK} OR ${guessKeepsFactSql('f')}${input.file ? ' OR NOT f.fact = ANY($4::text[])' : ''})`;
-  const left = (fact: string) => input.rows.filter(r => r.fact === fact).length;
-  const follows = (row: { fact: string }) => left(row.fact) === 0 && input.file?.goes(row.fact, 0) === true;
-  const guarded = (await tx.executeRaw<{ id: number; row_num: number; fact: string; visibility: string; trust_tier: string; above: boolean; opened: boolean }>(
-    `SELECT f.id, f.row_num, f.fact, f.visibility, f.trust_tier, ${above} AS above, ${opened} AS opened FROM facts f
+  const above = `(${trustRankSql('f.trust_tier')} > ${WRITER_RANK} OR ${guessKeepsFactSql('f')})`;
+  // Of a claim with more rows than the file has and gbrain took out, each row is ruled on below, at any tier.
+  const more = input.file ? `f.fact IN (SELECT s.fact FROM facts s
+      LEFT JOIN (SELECT fact, count(*) AS n FROM (SELECT fact FROM jsonb_to_recordset($3::text::jsonb) AS w(fact text) UNION ALL SELECT unnest($4::text[])) e GROUP BY fact) a ON a.fact = s.fact
+      WHERE s.source_id = $1 AND s.source_markdown_slug = $2 AND s.row_num IS NOT NULL AND s.expired_at IS NULL GROUP BY s.fact, a.n HAVING count(*) > COALESCE(a.n, 0))` : '';
+  const guarded = (await tx.executeRaw<{ id: number; row_num: number; fact: string; visibility: string; trust_tier: string; above: boolean; opened: boolean; more?: boolean; held?: boolean }>(
+    `SELECT f.id, f.row_num, f.fact, f.visibility, f.trust_tier, ${above} AS above, ${opened} AS opened${input.file ? `, ${more} AS more, (${held}) AS held` : ''} FROM facts f
       WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
         AND (COALESCE(f.source, '') NOT LIKE 'cli:extract-conversation-facts%'
           OR EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS c(row_num integer) WHERE c.row_num = f.row_num))
         AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS n(row_num integer, fact text, visibility text)
           WHERE n.row_num = f.row_num AND n.fact = f.fact AND n.visibility = f.visibility)
-        AND (${above} OR (${held}) OR ${opened})
-      ORDER BY f.row_num FOR UPDATE`, [sourceId, slug, incoming, ...(input.file ? [[...input.file.byTrust, ...input.rows.map(r => r.fact)]] : [])])).filter(row => !input.kept?.includes(Number(row.id)) && !follows(row));
+        AND (${above} OR (${held}) OR ${opened}${input.file ? ` OR ${more}` : ''})
+      ORDER BY f.row_num FOR UPDATE`, [sourceId, slug, incoming, ...(input.file ? [[...input.file.own].flatMap(([fact, n]) => Array<string>(n).fill(fact))] : [])])).filter(row => !input.kept?.includes(Number(row.id)));
   if (guarded.length) await tx.executeRaw('UPDATE facts SET row_num = NULL WHERE id = ANY($1::bigint[])', [guarded.map(g => Number(g.id))]);
   await expire();
   // A fence with no rows and nothing guarded has nothing to place or gate (#6007: no reads on a fence-free publish).
@@ -101,9 +103,11 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
     .map(r => Number(r.row_num)));
   let rows = input.rows;
   const contested: typeof guarded = [];
-  // Rows of a claim the file states fewer times than before, because a person took one of them out.
-  const repeats: typeof guarded = [];
-  const moves: Array<{ id: number; row_num: number; visibility: string }> = [];
+  // Rows the file's history ends, whatever the page's tier: as many of a claim as a person took out of it, lowest number first.
+  const ended: typeof guarded = [];
+  const taken = new Map(input.file?.taken), own = new Map(input.file?.own);
+  const spend = (counts: Map<string, number>, fact: string) => { const n = counts.get(fact) ?? 0; if (n > 0) counts.set(fact, n - 1); return n > 0; };
+  const moves: Array<{ id: number; row_num: number; visibility: string }> = [], replacing = new Set<number>();
   for (const g of guarded) {
     const free = rows.filter(r => r.fact === g.fact && !occupied.has(r.row_num));
     const reopened = g.opened ? free.find(r => r.row_num === Number(g.row_num) && r.visibility === 'world') : undefined;
@@ -113,7 +117,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
       rows = rows.filter(r => r !== reopened);
       continue;
     }
-    if (!g.above) {
+    if (!g.above && (g.held || g.opened || !g.more)) {
       const target = free.find(r => r.row_num === Number(g.row_num));
       if (!target) continue;
       moves.push({ id: Number(g.id), row_num: target.row_num, visibility: g.visibility });
@@ -122,7 +126,13 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
       continue;
     }
     const target = free.find(r => r.visibility === g.visibility) ?? (g.visibility === 'world' ? free.find(r => r.visibility === 'private') : undefined);
-    if (!target) { (input.file?.goes(g.fact, left(g.fact)) ? repeats : contested).push(g); continue; }
+    if (!target) {
+      // A less trusted row the file states with another visibility is replaced by that line, as on any write.
+      const restated = g.above ? undefined : free.find(r => !replacing.has(r.row_num));
+      if (restated) replacing.add(restated.row_num);
+      (restated || spend(taken, g.fact) || (!g.above && spend(own, g.fact)) ? ended : contested).push(g);
+      continue;
+    }
     moves.push({ id: Number(g.id), row_num: target.row_num, visibility: target.visibility ?? g.visibility });
     occupied.add(target.row_num);
     rows = rows.filter(r => r !== target);
@@ -130,7 +140,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // #6574: every guarded row moves in one statement; each starts detached (row_num NULL), so no move collides with another.
   if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
     WHERE f.id = m.id`, [JSON.stringify(moves)]);
-  if (repeats.length) await tx.executeRaw('UPDATE facts SET expired_at = COALESCE(expired_at, now()) WHERE id = ANY($1::bigint[])', [repeats.map(g => Number(g.id))]);
+  if (ended.length) await tx.executeRaw('UPDATE facts SET expired_at = COALESCE(expired_at, now()) WHERE id = ANY($1::bigint[])', [ended.map(g => Number(g.id))]);
   const gated: Array<{ row: T; decision: GatedRowDecision }> = [];
   const inserted: T[] = [];
   // Only new rows are gated; owner-tier writers (tool_observed and above) never are, so they read no gate config.
