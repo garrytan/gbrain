@@ -12,6 +12,8 @@ import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { compactWriteReceipts } from '../src/core/persistence/journal.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
+import { restoreKeptPage } from '../src/core/persistence/kept-restore.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { managedBrain, settleManagedGitEffects, type ManagedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -28,16 +30,19 @@ function folder({ engine, ctx, root }: ManagedBrain) {
   const page = async (slug = PAGE) => (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
   const text = async (slug = PAGE) => { const { page: p } = await page(slug); return `${p.compiled_truth}\n${p.timeline ?? ''}`; };
   const receipts = (set: string) => engine.transaction(async tx => { await declarePersistenceProtocol(tx); await tx.executeRaw(`UPDATE persistence_requests SET ${set}`); });
-  return { engine, root, dir, agent, call, save, page, text,
+  const compact = async () => {
+    await settleManagedGitEffects(engine);
+    await receipts("completed_at=now()-interval '90 days'");
+    await compactWriteReceipts(engine, 30);
+    expect(await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE intent->>'kind'='managed_file_import'")).toHaveLength(0);
+  };
+  return { engine, ctx, root, dir, agent, call, save, page, text,
     /** The receipts as an older gbrain wrote them, whole or with their intent compacted away. */
     asOlder: async (compacted: boolean) => {
       await receipts("outcome=outcome-'import_base'-'own_file'");
-      if (!compacted) return;
-      await settleManagedGitEffects(engine);
-      await receipts("completed_at=now()-interval '90 days'");
-      await compactWriteReceipts(engine, 30);
-      expect(await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE intent->>'kind'='managed_file_import'")).toHaveLength(0);
+      if (compacted) await compact();
     },
+    compact,
     canonical: (slug = PAGE) => readFileSync(join(root, `${slug}.md`), 'utf8'),
     timeline: async () => (await engine.getTimeline(PAGE, { sourceId: 'default' })).map(entry => entry.summary).sort(),
     tier: async (slug = PAGE) => (await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE slug=$1', [slug]))[0]!.trust_tier,
@@ -383,6 +388,50 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
     f.save(FILE, note('Alice runs marketing.'));
     expect((await f.importFolder(f.dir, '--fresh')).counts).toEqual(counts(1, 1));
     expect(await f.text()).toContain('Alice runs marketing.');
+  });
+
+  for (const receipts of ['whole', 'compacted', 'of an older gbrain']) inFolder(`a deleted page stays deleted after the nightly cleanup erased it, until someone brings it back (receipts ${receipts})`, async f => {
+    const gone = async () => expect(await f.engine.readPageSnapshot(PAGE, { sourceId: 'default', includeDeleted: true })).toBeNull();
+    const remove = async () => {
+      await f.call('delete_page', { slug: PAGE, expected_revision: (await f.page()).revision });
+      await purgeDeletedPagesCoordinated(f.engine, 0, { automatic: true });
+      await gone();
+    };
+    if (receipts === 'of an older gbrain') await f.asOlder(false);
+    await remove();
+    // A fact saved under the page's name writes no page, so the page is still the deleted one.
+    await f.call('remember', { fact: 'Alice moved to the harbour', entity: PAGE, provenance: 'chat' });
+    await gone();
+    if (receipts === 'compacted') await f.compact();
+    // Without a record of the file it read, nothing says the file is the one that was imported, so it is refused by name.
+    const known = receipts !== 'of an older gbrain';
+    for (const flags of [[], ['--fresh']]) {
+      expect((await f.importFolder(f.dir, ...flags)).counts).toEqual(counts(0, 2, known ? 0 : 1));
+      await gone();
+    }
+    f.save(FILE, note('Alice runs marketing.'));
+    f.save('new.md', '# New\n\nA new note.\n');
+    const changed = await f.importFolder();
+    expect(changed.counts).toEqual(counts(1, 2, 1));
+    expect(changed.refused[0]).toContain(`Import left page ${PAGE} deleted`);
+    expect(changed.refused[0]).toContain(`gbrain pages kept ${PAGE}`);
+    await gone();
+
+    // A page saved again on purpose is followed like any other. So is one whose kept copy was brought back.
+    await f.call('put_page', { slug: PAGE, content: note('Alice runs marketing.') });
+    expect((await f.importFolder()).refused).toEqual([]);
+    f.save(FILE, note('Alice runs finance.'));
+    expect((await f.importFolder()).refused).toEqual([]);
+    expect(await f.text()).toContain('Alice runs finance.');
+    await remove();
+    expect((await f.importFolder()).counts).toEqual(counts(0, 3));
+    await gone();
+    const [kept] = await f.engine.executeRaw<{ id: number }>('SELECT id FROM kept_pages WHERE slug = $1 ORDER BY id DESC LIMIT 1', [PAGE]);
+    await restoreKeptPage(f.ctx, Number(kept!.id));
+    expect(await f.text()).toContain('Alice runs finance.');
+    f.save(FILE, note('Alice runs support.'));
+    expect((await f.importFolder()).refused).toEqual([]);
+    expect(await f.text()).toContain('Alice runs support.');
   });
 
   inFolder('a table kept on a database-only page is the brain\'s, never the file\'s', async f => {

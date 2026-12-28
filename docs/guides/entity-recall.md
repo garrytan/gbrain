@@ -168,8 +168,9 @@ rejected. The full list is the [alias conventions spec](../../internal/docs/desi
 **Identity siblings.** `Account sheet: Acme Example` and `CRM record: Acme
 Example` are shown together (`identity_siblings`, never merged); a document
 naming only "Acme Example" links to both. People are never siblings; frontmatter
-`identity: separate` keeps a page out. **Search** also searches up to 4 other
-names of the entity a query names; those rows carry `matched_alias`.
+`identity: separate` keeps a page out. `search`, `query` and
+`recall` also search up to 4 other names of the entity a question names; those
+rows carry `matched_alias`.
 
 ## When a name does not link
 
@@ -223,7 +224,7 @@ default.
 | `mentions.alias_deny` | none | Names never derived as an alias (comma list or JSON array); frontmatter `alias_deny:` does the same for one page. |
 | `mentions.multiword_aliases` | `true` | `false` derives one-word declared aliases only. |
 | `mentions.sibling_merge` | `true` | `false` stops showing identity siblings and linking a shared name to each sibling; frontmatter `identity: separate` does it for one page. |
-| `search.alias_fanout_max` | `4` | Other names search and query also search per call; `0` turns the fan-out off. |
+| `search.alias_fanout_max` | `4` | Other names `search`, `query` and `recall` also search per call; `0` turns the fan-out off. |
 
 Single-word common English words, stopwords, punctuated words (such as `this.`), pure numbers, and built-in `DEFAULT_IGNORE_LIST` names are suppressed from the shared mention gazetteer (plain-text auto-mentions, typed NER extraction, and meeting-timeline entity mentions) even when capitalized in headings or sentences or when a page with that title exists. Opt individual single-word names back in with `mentions.allow`. Explicit `[[wikilinks]]`, `[markdown](links)`, manual `add_link`, and multi-word aliases are unaffected. Existing plain-text auto-mentions pointing to suppressed single-word targets can be previewed and pruned in bounded batches with `gbrain repair prune-noisy-mentions` (dry-run by default or with `--dry-run`; pass `--apply` to prune).
 

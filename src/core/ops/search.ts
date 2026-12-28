@@ -373,7 +373,7 @@ export class DeclarationMemo {
  * notice when the resolved entity's source is not fully indexed yet (its
  * aliases may be incomplete until the catch-up sweep finishes).
  */
-async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | undefined, scope: SourceScope & { beforeDate?: string }): Promise<void> {
+export async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | undefined, scope: SourceScope & { beforeDate?: string }): Promise<void> {
   if (!fanout) return;
   if (fanout.truncated) {
     const notice: Notice = { code: 'alias_fanout', kind: 'info',
@@ -391,7 +391,7 @@ async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | und
  * handlers start it before the search; withAliasFanOut awaits it with its own
  * error handling (the catch here only covers a search that throws first).
  */
-function startEntityResolution(ctx: OperationContext, queryText: string, scope: SourceScope & { excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<ResolvedEntity | null> {
+export function startEntityResolution(ctx: OperationContext, queryText: string, scope: SourceScope & { excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<ResolvedEntity | null> {
   const resolving = resolveQueryEntity(ctx.engine, queryText, scope);
   resolving.catch(() => {});
   return resolving;
