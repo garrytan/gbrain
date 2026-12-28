@@ -376,8 +376,11 @@ it, and the day index leaves it out.
 - `gbrain transcripts archive allow <slug>` lets the archive save the day again from the chat file, at the next upkeep or backfill.
 - A page removed with `--purge` needs `gbrain pages unpurge <slug> --source <archive source>` instead. The next upkeep saves the day again.
 - An earlier version could save a purged day again. That page stays as it is until you decide, since somebody may have
-  written on it: `run`, `gbrain doctor` and `status` say it is still there, and `status` prints how to remove it for good.
-  `gbrain pages unpurge` keeps it and lets the archive write the whole day again, what you purged included.
+  written on it: `run`, `gbrain doctor` and `status` say it is still there. `status` tells you to read it first, how to
+  remove it for good, and that you can leave it: the archive doesn't change it. `gbrain pages unpurge` lets the archive
+  write the whole day again in its place, what you purged included.
+- In a Git checkout gbrain can't tell a page the archive saved again from a copy you put there yourself, say one you
+  cleaned, so it names yours too. Leave it if it's yours.
 - In a source kept in a Git checkout, a file you removed counts as deleted once that source has synced.
 
 ## When a tool shortens its chat file

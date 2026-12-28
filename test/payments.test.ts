@@ -8,7 +8,7 @@ import { tell } from '../src/core/payments/messages.ts';
 import { verifyApproval, type Assertion } from '../src/core/payments/passkey.ts';
 import { CardPayments, checkoutUrl, currencyForm, readTotal } from '../src/core/payments/payments.ts';
 import { amountsIn, canonicalSnapshot, brandWords, cardFlaw, codeLength, findTotal, type CurrencyForm } from '../src/core/payments/shared.ts';
-import { forOwner, isAnswer, isOrder, isRefusal, isTrouble, confirmation, lineKey, owes, verdict } from '../src/core/payments/shop-says.ts';
+import { forOwner, isAnswer, isOrder, isRefusal, isTrouble, confirmation, lineKey, owes, quoted, verdict } from '../src/core/payments/shop-says.ts';
 import { PaymentFiles, type Purchase } from '../src/core/payments/store.ts';
 import { paymentsOperations } from '../src/core/ops/payments.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -425,6 +425,28 @@ describe('what a shop says after the button', () => {
     expect(forOwner(['Declined: \u0661\u0662\u0663'], number, '123')).toBe('Declined: •••');
     expect(forOwner([], number, '123')).toBeNull();
     expect(forOwner(['word '.repeat(500)], number, '123')!.length).toBeLessThanOrEqual(600);
+  });
+
+  test('no sentence and no order number is quoted with digits of the card in it, however they are written', () => {
+    const number = '5312987654321098', cvc = '473', said = (line: string): string => `Thank you for your order, paid with ${line}`;
+    const ways = ['5312987654321098', '5312 9876 5432 1098', '5312.9876.5432.1098', '5312/9876/5432/1098', '5312 - 9876 - 5432 - 1098', '5 3 1 2 9 8 7 6 5 4 3 2 1 0 9 8', '531298••••••1098', '531298XXXXXX1098', '53129876 **** 1098', '5312 **** **** 1098',
+      '\uff15\uff13\uff11\uff12\uff19\uff18', '\u0665\u0663\u0661\u0662\u0669\u0668', '\u096b\u0969\u0967\u0968\u096f\u096e', '5312\u200b9876\u200b5432\u200b1098'];
+    for (const way of ways) {
+      const page = confirmation([said(way), 'Order number LAMP-1042']);
+      expect(quoted(page, number, cvc), way).toEqual({ order_number: 'LAMP-1042' });
+      const later = quoted(page, null, null);
+      expect(later.order_number, way).toBe('LAMP-1042');
+      expect(later.shop_says, way).toStartWith('Thank you for your order, paid with');
+      expect(later.shop_says, way).not.toMatch(/\p{N}/u);
+    }
+    // The shop can also put them where the order's number belongs.
+    for (const way of ['5312-9876-5432-1098', '531298xxxxxx1098', '53129876-xxxx-1098', '531298******1098', '53129876 5432 1098', '5312 9876 5432 1098', '5312 **** **** 1098']) for (const known of [true, false]) expect(quoted(confirmation(['Thank you for your order', `Order number: ${way}`]), known ? number : null, known ? cvc : null), way).toEqual({ shop_says: 'Thank you for your order' });
+  });
+
+  test('without the card, the sentence is quoted without its digits and the order number as it is', () => {
+    expect(quoted(confirmation(['Thank you! Order #1047 was paid with the card ending 1098, code 473']), null, null)).toEqual({ shop_says: 'Thank you! Order #•••• was paid with the card ending ••••, code •••', order_number: '1047' });
+    expect(quoted(confirmation(['Thank you! Order #1047 was paid with the card ending 1098, code 473']), '5312987654321098', '473')).toEqual({ shop_says: 'Thank you! Order #1047 was paid with the card ending 1098, code •••', order_number: '1047' });
+    expect(quoted({ says: null, order_number: null }, null, null)).toEqual({});
   });
 
   test('once it refused the payment, nothing seen later confirms the order', async () => {
