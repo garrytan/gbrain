@@ -682,6 +682,7 @@ const recall: Operation = {
                 ...(contentDate ? { effective_date: contentDate, effective_date_source: r.effective_date_source } : {}),
                 ...((r.source_id ?? scalarSource) ? { source_id: r.source_id ?? scalarSource } : {}), // #4830: scalar source or absent on federated
                 ...(delivered ? { delivered } : {}), ...(r.quoted ? { quoted: r.quoted } : {}),
+                ...(r.matched_alias ? { matched_alias: r.matched_alias } : {}),
                 ...(r.more_matches ? { more_matches: r.more_matches } : {}),
                 ...(r.relational ? { relational: r.relational } : {}),
                 ...(r.superseded ? { superseded: true, ...(r.superseded_by ? { superseded_by: r.superseded_by } : {}) } : {}), ...(r.superseded_claim ? { superseded_claim: r.superseded_claim } : {}),
@@ -1496,7 +1497,7 @@ async function recallKeywordOnlyReason(ctx: OperationContext): Promise<string | 
 
 /**
  * recall's page arm: keyword-only when the brain opted out of embedding or has no provider (`keywordOnly` names
- * why), otherwise hybrid. GBRA-200: its degraded stages (an embed timeout, a failed arm, the keyword rank bound)
+ * why), otherwise hybrid, plus the pages that use another name of the subject asked about, like search. GBRA-200: its degraded stages (an embed timeout, a failed arm, the keyword rank bound)
  * ride _meta.retrieval.degraded like search's, so a partial recall is stamped instead of silent.
  */
 async function recallPageRows(
@@ -1516,10 +1517,15 @@ async function recallPageRows(
       onMeta: m => { stages.push(...(m.degraded ?? [])); if (m.cache?.status === 'hit') markSearchOutcomeCacheHit(); },
     })
     : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, { ...searchScope, ...bounds }, stages, operators, takesHoldersAllowList);
+  const cleanQuery = operators?.cleanQuery ?? queryText;
+  const { recallRowsUnderOtherNames } = await import('./recall-collapse.ts');
+  const { startEntityResolution } = await import('./search.ts');
+  const resolving = startEntityResolution(ctx, cleanQuery, { ...searchScope, excludePrivate });
   let rows = await search({});
   if (searched && rows.some(r => r.superseded && r.superseded_by)) {
     rows = await (await import('./recall-collapse.ts')).promoteRecallSuperseders(ctx, rows, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
   }
+  rows = await recallRowsUnderOtherNames(ctx, rows, cleanQuery, limit, excludePrivate, searchScope, resolving, operators);
   if (dates.beforeDate) rows = (await import('./recall-collapse.ts')).periodFirst(await search(dates), rows, limit);
   const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
   if (stages.length) recordSearchOutcomeRetrievalMeta({ degraded: stages }); if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
