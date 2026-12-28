@@ -10,6 +10,7 @@
  *   failed save was already a second try, and for a part of a session file, whose later parts are read too;
  * - nothing is written over an edit of the page's file that no sync has read: the facts wait for it;
  * - a save that keeps failing is tried three times at once and then after longer waits, not on every run;
+ * - a job waits in the queue for those later tries and uses up no attempt, so the facts arrive by themselves;
  * - notes read at the same moment all keep their facts, on one person's page and on the page for facts about nobody;
  * - a claim forgotten in between stays forgotten, and a call with its own request_id keeps its recorded outcome.
  * Seams: the failure is raised by a trigger on one page's write; the model is a stub. Synthetic data only.
@@ -25,6 +26,7 @@ import { runFactsPipeline, type FactsBackstopCtx } from '../src/core/facts/backs
 import { resetHeldDerivedCoverageForJobRetry } from '../src/core/facts/durable-coverage.ts';
 import { FACT_WITHDRAWN_MESSAGE } from '../src/core/facts/withdrawal.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
+import { JobDeferredError } from '../src/core/minions/errors.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -278,6 +280,40 @@ for (const backend of testBackends()) describe(`[${backend}] facts whose save fa
     });
     expect(asked).toHaveLength(1);
   }), 240_000);
+
+  test('a job whose save still fails after the quick tries waits for the later ones without using an attempt', () => brain(async world => {
+    const { engine, ctx } = world;
+    await put(ctx, ALICE, 'person');
+    const asked = await model(engine, () => [{ fact: CLAIM_ALICE, entity: ALICE }]);
+    const run = await noteJob(world);
+    const end = async () => {
+      const error = await run().then(() => null, (e: Error) => e);
+      return error instanceof JobDeferredError ? `waits ${Math.round(error.retryInMs / 3_600_000)}h (${error.reason})` : error ? 'failed' : 'saved';
+    };
+    const later = (hours: number) => engine.executeRaw(
+      `UPDATE persistence_requests SET completed_at=completed_at-($1::double precision*interval '1 hour') WHERE state='failed' AND ${PERSISTENCE_PROTOCOL_PREDICATE}`, [hours]);
+    const ends: string[] = [];
+    await whileFailing(engine, ALICE, async () => {
+      for (const hours of [0, 0, 0, 0, 1.1, 6.1, 36.1, 168.1, 168.1]) { await later(hours); ends.push(await end()); }
+    });
+    expect(ends).toEqual(['failed', 'failed', 'failed', 'waits 1h (save_failed)', 'waits 6h (save_failed)', 'waits 36h (save_failed)', 'waits 168h (save_failed)', 'waits 168h (save_failed)', 'failed']);
+    expect(await receipts(engine, ALICE)).toHaveLength(9);
+    expect(asked).toHaveLength(1);
+  }), 240_000);
+
+  test('a job that waited for its next save saves the fact once storage works again', () => brain(async world => {
+    const { engine, ctx } = world;
+    await put(ctx, ALICE, 'person');
+    const asked = await model(engine, () => [{ fact: CLAIM_ALICE, entity: ALICE }]);
+    const run = await noteJob(world);
+    await whileFailing(engine, ALICE, async () => { for (let i = 0; i < 4; i++) await outcome(run()); });
+    expect(await run().then(() => null, (e: Error) => e)).toBeInstanceOf(JobDeferredError);
+    expect(await saved(engine)).toEqual([]);
+    await engine.executeRaw(`UPDATE persistence_requests SET completed_at=completed_at-interval '61 minutes' WHERE state='failed' AND ${PERSISTENCE_PROTOCOL_PREDICATE}`);
+    await run();
+    expect(await saved(engine)).toEqual([CLAIM_ALICE]);
+    expect(asked).toHaveLength(1);
+  }), 180_000);
 
   test('a claim forgotten before the save is made again stays forgotten', () => brain(async world => {
     const { engine, ctx } = world;

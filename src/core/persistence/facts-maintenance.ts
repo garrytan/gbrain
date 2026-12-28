@@ -85,6 +85,9 @@ export interface ManagedFactsRefusalAttribution {
 }
 const FACTS_REFUSAL_ATTRIBUTION = Symbol.for('gbrain.factsRefusalAttribution');
 const STORED_FACT_REFUSALS = Symbol('gbrain.storedFactRefusals');
+const SAVE_AGAIN_AT = Symbol('gbrain.saveAgainAt');
+/** #14013: when a failed save behind `err` may be made again (ms), or null when it waits for no time. */
+export const factSaveAgainAt = (err: unknown): number | null => (err as Record<symbol, number> | null)?.[SAVE_AGAIN_AT] ?? null;
 const PRE_EXTRACTION_WRITER_BUSY = Symbol('gbrain.preExtractionWriterBusy');
 export function isPreExtractionWriterBusy(err: unknown): err is OperationError {
   return err instanceof OperationError
@@ -145,6 +148,8 @@ export interface ManagedFactsSession {
   fileRefusalRetry?: boolean;
   /** #6506: the batch is keyed by its input alone (no request id), so a stored withdrawal refusal would replay on every run. */
   inputKeyed?: boolean;
+  /** #14013: when a failed save may be made again (ms), set while that time is ahead. */
+  saveAgainAt?: number;
   /** #13277: this run admitted a follow-up batch, so a refusal that is left was tried against the pages as they are now. */
   readmitted?: boolean;
   /**
@@ -488,6 +493,7 @@ function throwAttributedWriteResponse(
   } catch (error) {
     if (error instanceof OperationError) {
       if (markNonRetryable) error.retryable = false;
+      if (session.saveAgainAt !== undefined) Object.defineProperty(error, SAVE_AGAIN_AT, { value: session.saveAgainAt, enumerable: false });
       const primary = isEntityRequest(row) ? row : uncommittedEntities[0];
       if (primary) {
         const originSlug = session.origin?.slug ?? null;
@@ -970,7 +976,7 @@ export const isFailedFactSave = (row: { state: string; error_code: string | null
 /**
  * #14013: the same walk for a save that failed for a cause outside its facts. The cause can be gone by a later run, but the
  * request ids are made from the note, so the failed receipt would answer every run and the paid extraction would be lost.
- * The retained facts are re-admitted as #7602's are, one try a run and no sooner than FAILED_SAVE_WAIT_HOURS. A page whose
+ * The retained facts are re-admitted as #7602's are, one try a run and no sooner than FAILED_SAVE_WAIT_HOURS; a facts-absorb job waits in the queue until then. A page whose
  * file cannot be written now spends no try. It runs last, because a follow-up of the walks before it can fail too.
  */
 async function followFailedSaves(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<WriteRequest[]> {
@@ -983,7 +989,9 @@ async function followFailedSaves(engine: BrainEngine, session: ManagedFactsSessi
     const stopped = refused.filter(failed);
     if (stopped.length) {
       const last = Math.max(...stopped.map(row => new Date(row.completed_at ?? row.updated_at).getTime()));
-      if (tried || Date.now() - last < FAILED_SAVE_WAIT_HOURS[retry - 1]! * 3_600_000) return null;
+      const due = last + FAILED_SAVE_WAIT_HOURS[retry - 1]! * 3_600_000;
+      if (Date.now() < due) { session.saveAgainAt = due; return null; }
+      if (tried) return null;
       for (const { slug } of stopped) {
         const page = await db.readPageSnapshot(slug, { sourceId: session.authority.sourceId });
         if (page && await fileRefusal(db, followUp, page)) return null;
