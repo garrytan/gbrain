@@ -177,6 +177,8 @@ const MONEYS = '<money>(?!.back)|<funds>(?! to return)|<geld>(?!.(zurück|terug)
 const KNOWN = Object.values(LANGUAGES).map(words => ({ ...Object.fromEntries(Object.entries(words).map(([name, value]) => [name, compile(value)])) as Record<keyof Words, RegExp>,
   /** "Your payment has failed, look in your email" is about the payment. */
   direct: compile(`(${words.pay}|${MONEYS})( \\p{L}+)? ?(${words.failed})`),
+  /** "Order failed, we sent you an email" */
+  broke: compile(`(${words.order}) ?(${words.failed})`),
   /** For example "Not approved" and nothing else. */
   alone: compile(`^(${words.status})$`), undone: compile(`(${words.not})\\p{L}{0,6}( [\\p{L}']+){0,3} ?(${words.happen})`), later: compile(`(${words.doubt}).{0,30}(${words.done})`),
   noun: compile(`${words.pay}|${words.order}`), wrong: compile(`(${words.order}).{0,20}(${words.failed})|(${MONEYS}).{0,30}(${words.failed})|(${words.failed}).{0,30}(${MONEYS})`), confirmed: compile(`(${words.pay}|${words.order}).{0,40}(${words.done})|(?!<complete>)(${words.done}) .{0,20}(${words.pay}|${words.order})`) }));
@@ -188,7 +190,7 @@ const STATUS = /^([^:]{0,20}?)(?:status|statut|état|estado|stato|状[态態況]
 /** Something went wrong, and only the rest of the page tells whether that was the payment or a map beside the order. */
 const ERROR = /went wrong|err(?:or|eur|o)|fehler|fout|エラー|[错錯][误誤]|오류/;
 /** What can fail on the page of an order that is paid. */
-const SOMETHING_ELSE = /e-?mail|newsletter|coupon|voucher|gutschein|rabatt|discount|promo|gift|cadeau|remise|cup[óo][nm]|descuento|desconto|correo|buono|sconto|korting|クーポン|メール|[优優]惠|[邮郵]件|쿠폰|이메일|할인/;
+const SOMETHING_ELSE = /\breturns\b|e-?mail|newsletter|coupon|voucher|gutschein|rabatt|discount|promo|gift|cadeau|remise|cup[óo][nm]|descuento|desconto|correo|buono|sconto|korting|クーポン|メール|[优優]惠|[邮郵]件|쿠폰|이메일|할인/;
 /** An order that is being packed, not a payment that isn't over. */
 const HANDLED = /process(ing|ed)|bearbeit|verarbeit|en cours|en proceso|procesando|processamento|processando|in corso|elaborazione|lavorazione|behandeling|verwerkt|処理|处理|處理|처리/g;
 const HANDLED_ALONE = /^((being )?processing|being processed|in bearbeitung|wird bearbeitet|en cours( de traitement)?|en proceso|procesando|em processamento|processando|in corso|in (e?laborazione|lavorazione)|in behandeling|wordt verwerkt|処理中|处理中|處理中|처리 ?중)$/;
@@ -200,11 +202,11 @@ const OPEN = compile("problem|issue|stopped|blocked|<held>|on hold|check(ed|ing)
   + '|controll?|bloccat|rimborsat|parzial|purtroppo|<tentativo|<ancora>|probleem|geblokkeerd|gestopt|terugbetaald|gedeeltelijk|deels|helaas|<(moet|nog|poging)>'
   + '|審査|確認中|問題|停止|返金され|残念|申し訳|まだ|必要|审核|審核|问题|冻结|凍結|已退款|抱歉|[遗遺]憾|尚|正在|검토|문제|차단|환불되|죄송|유감|아직|필요');
 /** What the shop still wants, and what it got so far, each with an amount after it or on the next line. */
-const OWED = "(?<!((gift ?card|points?|rewards?|wallet|loyalty)\\s|(card|credit|account) ))<balance( due)?>|<(amount|total|payment) (due|owed|outstanding|remaining|open)>|<remaining>|<outstanding>|<(left |still )?to pay>|<you (still )?owe>"
+const OWED = "<due>(?= ?:)|(?<!((gift ?card|points?|rewards?|wallet|loyalty)\\s|(card|credit|account) ))<balance( due)?>|<(amount|total|payment) (due|owed|outstanding|remaining|open)>|<remaining>|<outstanding>|<(left |still )?to pay>|<you (still )?owe>"
   + '|<(offener|offen|ausstehender|ausstehend)( betrag)?>|<restbetrag|<(noch )?zu zahlen>|<saldo>|<sie schulden( uns)?>|<solde>|<reste( à payer)?>|<(restant )?dû>|<à payer>|<vous( nous)? devez>'
   + '|<pendiente( de pago)?>|<(por|a) pagar>|<adeudad[oa]>|<usted debe>|<(valor )?em aberto>|<você deve>|<da pagare>|<residuo>|<(importo )?dovuto>|<openstaand( bedrag)?>|<(nog )?te betalen>|<restbedrag|<verschuldigd>'
   + '|残高|残額|未払い?(額|金額)?|[余餘][额額]|欠款|[未待]付(款|金[额額])?|잔액|미납(금|액)?|미결제 ?(금액|액)?';
-const GOT = "<paid>|<payments?( (received|made))?>|<(money|amount) received>|(?<!<(tax|vat|fees?|shipping) )<charged>|<(bereits |davon )?(be|ge|ange)zahlt>|<zahlung(en)?>|<(déjà )?(payée?|réglée?|versée?)>|<paiements?( reçus?)?>|<(pagad|abonad)[oa]>|<pagos?>|<pag[oa]>|<pagamentos?>|<pagat[oa]>|<pagament[oi]>|<betaald>|<betaling(en)?>|<voldaan>"
+const GOT = "<paid>|<received>(?= ?:)|<payments?( (received|made))?>|<(money|amount) received>|(?<!<(tax|vat|fees?|shipping) )<charged>|<(bereits |davon )?(be|ge|ange)zahlt>|<zahlung(en)?>|<(déjà )?(payée?|réglée?|versée?)>|<paiements?( reçus?)?>|<(pagad|abonad)[oa]>|<pagos?>|<pag[oa]>|<pagamentos?>|<pagat[oa]>|<pagament[oi]>|<betaald>|<betaling(en)?>|<voldaan>"
   + '|支払い?済み?(額|金額)?|(支払い?|入)金額|[实實已]付(款|金[额額])?|支付金[额額]|결제 ?(금액|액)|입금 ?액';
 const CODE = '(?:eur|usd|gbp|chf|cad|aud|nzd|sek|nok|dkk|isk|kr|pln|zł|czk|huf|ron|bgn|try|uah|rub|jpy|cny|rmb|krw|hkd|twd|sgd|myr|thb|idr|php|vnd|inr|pkr|aed|sar|qar|kwd|ils|egp|zar|ngn|kes|brl|mxn|ars|clp|cop|pen)';
 const AMOUNT = `[\\s:=–—-]*(?:<(?:of|is|now|today|so far|to date|von|heute|de|di|van)>[\\s:]*)*(?<money>(?:\\p{L}{0,2}\\p{Sc}|<${CODE})? ?(?<figure>\\p{Nd}[\\p{Nd}.,]{0,14})(?!\\p{Nd}|[:/%])(?: ?\\p{Sc}| ?${CODE}>|[円元원])?)`;
@@ -222,7 +224,7 @@ const BILL = /invoice|rechnung|factu|fattur|unpaid|unbezahlt|impay|impagad|onbet
 /** What a form says about a card that isn't in it any more. */
 const AGAIN = compile('<(try|retry) again>|<versuch(en|e) (sie )?es (\\p{L}+ )?(erneut|noch|später|wieder)( einmal)?|<réessay\\p{L}*|<(vuelv[ae]|vuelvas?) a intentar\\p{L}*|<int[eé]nt\\p{L}* (de nuevo|otra vez|nuevamente|más tarde)>|<tent(e|ar|a) (novamente|de novo|mais tarde)>|<riprov\\p{L}*|<probeer (het )?(later |dan )?(opnieuw|nogmaals|nog)( eens)?>|<opnieuw (te )?prober\\p{L}*|(もう一度|再度)お?(試し|やり直し?て?)(ください)?|[重再][试試]|다시 시도(해 ?(주세요|주십시오|보세요)|하세요)?', 'gu');
 /** Every other footer has it. */
-const OFFER = /\bbuy now,? (and )?pay later\b|\bpay in (\d+|three|four|installments|instalments)\b|^payment method:? pay (by|with) (credit |debit )?card$/g;
+const OFFER = /\bbuy now,? (and )?pay later\b|\bpay in (\d+|three|four|installments|instalments)\b|^payment method:? pay (by|with) (credit |debit )?card$|^(secure payments?|sichere zahlung|paiement sécurisé|pago seguro|pagamento (seguro|sicuro)|veilig betalen)$/g;
 const CARTS = '<(cart|basket|bag)>|warenkorb|<panier>|<carrito>|<cesta>|<carrinho>|<carrello>|winkelwagen|winkelmand|カート|购物车|購物車|장바구니', CART = compile(CARTS);
 /** "Cart (0)" can't be a cart with this total in it. */
 const EMPTY = compile(`^\\P{Nd}{0,20}(${CARTS})[ (:]{0,3}0\\)?$`);
@@ -230,6 +232,8 @@ const EMPTY = compile(`^\\P{Nd}{0,20}(${CARTS})[ (:]{0,3}0\\)?$`);
 const EARLIER = compile('<((my|your|past|previous|recent|earlier|all) (orders|purchases)|(order|purchase|payment|transaction) history|orders|purchases|transactions)>|<bestellungen>|bestell(verlauf|übersicht|historie)|<commandes>|<historique|<pedidos>|<historial|<hist[oó]rico|<compras>|<ordini>|<storico|<acquisti>|<bestellingen>|bestel(geschiedenis|overzicht)|(注文|購入)(履歴|一覧)|(我的|历史|歷史|全部|所有)[订訂][单單]|[订訂][单單]列表|주문 ?(내역|목록|조회)');
 /** What a form says about what stands in its fields. */
 const FIELDS = compile('number|nummer|num[ée]ro|número|code|código|codice|<dat[ea]>|datum|fecha|cvv|cvc|expir(y|ation|es)|incomplet|invalid|ungültig|unvollständig|inválid|non valid|ongeldig|onvolledig|番号|コード|期限|[无無]效|号码|號碼|번호|유효');
+/** That there wasn't enough money, which no other sentence says. */
+const NO_MONEY = compile('nicht (ausreichend |genügend )?gedeckt|(unzureichend|mangelnd|fehlend)e[ns]? (konto)?(deckung|guthaben)|(kein|nicht) (ausreichend|genügend)\\p{L}* (guthaben|geld|deckung)|(fonds|solde|provision) insuffisant|(fondos|fundos|saldo) insuficiente|(fondi|saldo|credito) insufficient[ei]|onvoldoende (saldo|tegoed)|(saldo|tegoed) (is )?(ontoereikend|onvoldoende)|残高[がは]?(不足|足り)|[余餘][额額]不足|[资資]金不足|잔액[이은]? ?부족');
 const DECLINED = /declined|refused|rejected|denied|abgelehnt|verweigert|zurückgewiesen|refusé|décliné|rejeté|rechazad|denegad|declinad|recusad|negad|rejeitad|rifiutat|negat[oa]|respint|geweigerd|afgewezen|afgekeurd|拒否|拒绝|拒絕|거절|거부/;
 const aboutFields = (line: string): boolean => FIELDS.test(plain(line)) && !DECLINED.test(plain(line));
 
@@ -238,26 +242,29 @@ const plain = (text: string): string => text.normalize('NFKC').toLowerCase().rep
 export const lineKey = (line: string): string => { const words = plain(line).replace(/\p{Nd}+/gu, '').trim(); return /\p{L}/u.test(words) ? words : line; };
 
 type Verdict = 'refused' | 'waiting' | 'thanks';
-/** `order` thanks for the order or the payment, `placed` says plainly that it is there, and `confirmed` may also be a line in a list of earlier orders. `unclear` is about the payment and `vague` about the order, or a payment with a number beside it. A `label` is "Payment method", and `broken` an error that doesn't say of what. */
-type Said = Verdict | 'order' | 'placed' | 'confirmed' | 'doubtful' | 'handled' | 'unclear' | 'vague' | 'label' | 'broken' | null;
+/** `order` thanks for the order or the payment, `placed` says plainly that it is there, and `confirmed` may also be a line in a list of earlier orders. `unclear` is about the payment and `vague` about the order, or a payment with a number beside it. A `label` is "Payment method", and `broken` an error that doesn't say that it was the payment. `later` is an order that isn't on its way yet. */
+type Said = Verdict | 'order' | 'placed' | 'confirmed' | 'doubtful' | 'handled' | 'unclear' | 'vague' | 'label' | 'broken' | 'later' | null;
 /** What one sentence says to someone who knows this language. */
-function judge(sentence: string, is: typeof KNOWN[number]): Said {
+function judge(whole: string, is: typeof KNOWN[number]): Said {
+  const sentence = whole.replace(OFFER, '').trim();
   if (sentence.endsWith('?')) return null; // "Payment complete?"
   if (SPAM.test(sentence) && !is.noun.test(sentence) && !DECLINED.test(sentence) && !BILL.test(sentence) && !is.wrong.test(sentence) && !is.refused.test(sentence.replace(AGAIN, ''))) return null; // "Check your spam folder or try again"
   if (/^(bestellung|kauf|buchung) widerrufen$/.test(sentence)) return 'waiting'; // a link to withdraw, or an order that was withdrawn
   const certain = sentence.replace(is.maybe, ''), happened = is.needless.test(certain) || SOMETHING_ELSE.test(certain) ? '' : certain;
-  if (is.direct.test(certain) || is.wrong.test(happened)) return 'refused';
-  const money = MONEY.test(certain) || /\bfunds\b/.test(certain);
+  const money = MONEY.test(certain) || /\bfunds\b/.test(certain), payment = is.pay.test(certain) || money || DECLINED.test(certain) || /\b(authori[sz]|autoris)ation\b/.test(certain);
+  if (is.direct.test(certain) || is.wrong.test(happened) || NO_MONEY.test(certain)) return payment || NO_MONEY.test(certain) ? 'refused' : 'broken';
   if (is.refused.test(certain) && ERROR.test(certain) && !is.pay.test(certain) && !money && !DECLINED.test(certain) && !is.refused.test(certain.replace(AGAIN, '').split(ERROR).join(' ')) && (SOMETHING_ELSE.test(certain) || !is.order.test(certain))) return 'broken';
-  if (is.refused.test(certain) || is.alone.test(sentence) || (is.noun.test(happened) || MONEY.test(happened)) && is.undone.test(happened) || is.pay.test(happened) && is.failed.test(happened)) return 'refused';
+  if (is.alone.test(sentence)) return 'refused';
+  if (is.broke.test(certain)) return payment ? 'refused' : 'broken';
+  if (is.refused.test(certain) || (is.noun.test(happened) || MONEY.test(happened)) && is.undone.test(happened) || is.pay.test(happened) && is.failed.test(happened)) return payment ? 'refused' : 'broken'; // "Returns are not accepted on this order" is no refusal
   if (SPAM.test(sentence) && BILL.test(sentence)) return 'waiting'; // "Invoice unpaid, look in your spam folder"
   // Chinese, Japanese and Korean don't put spaces between all words, so there three letters count as one.
   const words = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]/.test(sentence) ? Math.ceil(sentence.length / 3) : sentence.match(/[\p{L}']+/gu)?.length ?? 0;
   const pays = is.pay.test(sentence), orders = is.order.test(sentence), not = is.not.test(sentence), doubt = not || [is.doubt, is.failed, is.refused].some(sign => sign.test(sentence));
-  const own = sentence.replace(OFFER, '');
-  if (is.waiting.test(own)) return orders && !pays && !is.waiting.test(own.replace(HANDLED, '')) ? 'handled' : 'waiting';
+  if (is.waiting.test(sentence)) return orders && !pays && !is.waiting.test(sentence.replace(HANDLED, '')) ? 'handled' : 'waiting';
   if (money && SOMETHING_ELSE.test(certain) && is.undone.test(certain)) return 'waiting';
-  if (doubt && (pays || words === 1) || orders && is.later.test(sentence)) return pays && (OPEN.test(sentence) || SOMETHING_ELSE.test(certain) && (is.undone.test(certain) || is.failed.test(certain))) ? 'waiting' : 'doubtful';
+  if (doubt && (pays || words === 1) || orders && is.later.test(sentence)) return pays && (OPEN.test(sentence) || SOMETHING_ELSE.test(certain) && (is.undone.test(certain) || is.failed.test(certain))) ? 'waiting' : pays || !orders ? 'doubtful' : 'later';
+  if (words <= 6 && is.undone.test(happened) && !orders) return 'broken'; // "It didn't go through"
   // "Order placed" and "Order #1000 completed" stand in every list of earlier orders.
   if (is.confirmed.test(sentence) && !doubt && !is.around.test(sentence)) return !/\p{Nd}|:/u.test(sentence) && (pays || words > 3) ? 'placed' : 'confirmed';
   if (is.thanks.test(sentence) && !not && !is.failed.test(sentence)) return pays || orders ? 'order' : SPAM.test(sentence) ? null : 'thanks';
@@ -268,10 +275,10 @@ function judge(sentence: string, is: typeof KNOWN[number]): Said {
 }
 
 /** "Amount due: $0.00" and nothing else on that line is nothing open. */
-const zeroGone = (all: string, ...found: unknown[]): string => { const [at, whole, { figure }] = found.slice(-3) as [number, string, { figure: string }]; return isZero(figure) && /^ *(\n|$)/.test(whole.slice(at + all.length)) ? '' : all; };
+const zeroGone = (all: string, ...found: unknown[]): string => { const [at, whole, { figure, earlier }] = found.slice(-3) as [number, string, { figure?: string; earlier?: string }]; return isZero((figure ?? earlier)!) && /^ *(\n|$)/.test(whole.slice(at + all.length)) ? '' : all; };
 /** What the lines say, each sentence for itself. */
 function sayings(lines: string[]): Set<Said> {
-  const sentences = plain(lines.join('\n')).replace(owedOrNot, zeroGone).split(/\n|\u3002|[.!;](?=\s|$)|(?<=\?)/).map(sentence => sentence.replace(HARMLESS, '').trim()).filter(Boolean)
+  const sentences = plain(lines.join('\n')).replace(owedOrNot, zeroGone).replace(owedAfter, zeroGone).split(/\n|\u3002|[.!;](?=\s|$)|(?<=\?)/).map(sentence => sentence.replace(HARMLESS, '').trim()).filter(Boolean)
     .flatMap(sentence => { const [, of, value] = STATUS.exec(sentence) ?? []; return value && !SOMETHING_ELSE.test(of!) && !(HANDLED_ALONE.test(value) && KNOWN.some(is => is.order.test(of!) && !/\p{L}/u.test(of!.replace(is.order, '').replace(/^your /, '')))) ? [sentence, value] : [sentence]; });
   return new Set(sentences.flatMap((sentence): Said[] => {
     const each = KNOWN.map(is => judge(sentence, is));
@@ -288,19 +295,19 @@ function sayings(lines: string[]): Set<Said> {
 export function verdict(lines: string[]): Verdict | null {
   const said = sayings(lines), has = (...kinds: Said[]): boolean => kinds.some(kind => said.has(kind));
   if (has('refused') || has('broken') && !has('order', 'placed', 'confirmed', 'thanks')) return 'refused';
-  if (has('waiting', 'handled', 'doubtful', 'unclear', 'broken')) return 'waiting';
+  if (has('waiting', 'handled', 'later', 'doubtful', 'unclear', 'broken')) return 'waiting';
   return has('placed', 'confirmed') ? 'thanks' : has('order', 'thanks') ? has('vague') ? 'waiting' : 'thanks' : null;
 }
 /**
  * Whether the lines of a page at another address than the checkout's are the shop's word for this order. The cart, an
- * account with earlier orders and a product can all show the total, so without such a word it is none. An order's own page
- * says much more about payments than a checkout does, so there a plain word for the order outweighs an unclear sentence.
+ * account with earlier orders and a product can all show the total, so without such a word it is none. A sentence about the
+ * payment that isn't understood here is enough for "not certain". One about the order alone, such as when it ships, isn't.
  */
 export function isOrder(lines: string[]): boolean {
   const said = sayings(lines), has = (...kinds: Said[]): boolean => kinds.some(kind => said.has(kind)), names = (what: RegExp): boolean => lines.some(line => what.test(plain(line)) && !(what === CART && EMPTY.test(plain(line))));
-  if (has('refused', 'waiting')) return false;
+  if (has('refused', 'waiting', 'broken', 'doubtful', 'unclear')) return false;
   if (has('order') || has('placed') && (has('thanks') || !names(CART) && !names(EARLIER))) return true;
-  return has('thanks') && !has('handled', 'doubtful', 'unclear', 'vague', 'broken') && !names(CART) && !names(EARLIER);
+  return has('thanks') && !has('handled', 'later', 'vague') && !names(CART) && !names(EARLIER);
 }
 /** Whether the page shows money that is still open, or that nothing was paid so far. It takes all lines, because an amount may have stood there before. */
 export function owes(lines: string[]): boolean {
@@ -311,6 +318,8 @@ export function owes(lines: string[]): boolean {
 }
 /** Whether one of the lines says that the payment was refused, and not only that something in a field is wrong or to try again. */
 export const isRefusal = (lines: string[]): boolean => lines.some(line => sayings([plain(line).replace(AGAIN, '')]).has('refused') && !aboutFields(line));
+/** Whether one of the lines tells of any other error, or that something didn't go through. */
+export const isTrouble = (lines: string[]): boolean => lines.some(line => { const said = sayings([line]); return (said.has('broken') || said.has('refused')) && !aboutFields(line); });
 /** Whether a line answers the payment, and isn't only about what stands in the card fields. */
 export const isAnswer = (line: string): boolean => verdict([line]) === 'thanks' || isRefusal([line]);
 
@@ -325,4 +334,12 @@ export function forOwner(lines: string[], number: string, cvc: string): string |
   for (let at = 0; at + 5 <= number.length; at++) if (digits.includes(number.slice(at, at + 5))) return null;
   const from = Math.max(0, lines.findIndex(line => verdict([line]) !== null) - 1);
   return readable(lines.slice(from).join('\n')).replace(/\d+/g, digits => digits === cvc ? '•'.repeat(cvc.length) : digits).slice(0, 600).trim() || null;
+}
+
+/** The shop's own word for the order, to be quoted: its sentence and the number it gave the order. */
+export interface Confirmation { says: string | null; order_number: string | null }
+const NUMBER = compile(`(?:${Object.values(LANGUAGES).map(({ order }) => order).join('|')}|bestell|auftrags?)\\p{L}{0,8}[ .-]{0,2}(?:number|no|nr|id|ref(?:erence)?|nummer|num[ée]ro|número|n[°º]|番号|[编編]?[号號]码?|번호)?(?: (?:is|lautet|est|es|è|é))?[ .:：#№\\n-]{0,4}(?<number>(?=[a-z\\d-]*\\d{3})(?!\\d{4}-\\d\\d-\\d\\d)[a-z\\d][a-z\\d-]{2,29})(?![\\p{L}\\d]|[.,/:]\\d|\\s?\\p{Sc})`, 'iu');
+export function confirmation(lines: string[]): Confirmation {
+  const tidy = (text: string): string => text.normalize('NFKC').replace(/[\p{C}\s]+/gu, ' ').trim();
+  return { says: tidy(lines.find(line => verdict([line]) === 'thanks') ?? '') || null, order_number: NUMBER.exec(lines.map(tidy).join('\n'))?.groups!.number ?? null };
 }
