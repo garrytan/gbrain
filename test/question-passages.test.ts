@@ -156,8 +156,7 @@ describe('the line that answers, from a page ranked by another chunk', () => {
     const next = await ask('recall', JSON.parse(/Next part: recall (\{.*\})/.exec(line)![1]!));
     expect(next.rows.length).toBeGreaterThan(0);
     expect(next.rows.some(r => first.rows.some(f => f.slug === r.slug))).toBe(false);
-    const named = (await ask('recall', { query: 'gathering walkers', limit: 25 })).rows;
-    expect(named.length).toBeGreaterThanOrEqual(first.rows.length + next.rows.length);
+    expect((await ask('recall', { query: QUESTION, limit: 12 })).rows).toHaveLength(12);
   });
 });
 
