@@ -513,6 +513,9 @@ impl Inner {
         if self.beside.is_none() {
             return refuse("no_files_here: this brain doesn't follow Git");
         }
+        if to.exists() && Beside::read(to).is_err() {
+            return refuse(format!("not_a_backup: {} is another file, and stays as it is", to.display()));
+        }
         let _one = self.checkpointing.lock().unwrap();
         self.write_beside(to)
     }

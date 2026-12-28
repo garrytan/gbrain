@@ -240,7 +240,7 @@ fn is_file(mode: &str) -> bool {
 impl Repo {
     /// The repository that `root` is in, or is a folder of. `branch` is the one saves go to, such as `main`.
     pub fn open(root: &Path, branch: &str, step: Step) -> Result<Self> {
-        let root = root.canonicalize()?;
+        let root = root.canonicalize().map_err(|e| Error::Git(format!("{}: {e}", root.display())))?;
         crate::run::check(&root)?;
         let ask = |what: &str| {
             line(git(&root).args(["rev-parse", "--path-format=absolute", what])).map(PathBuf::from)
