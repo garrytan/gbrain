@@ -884,15 +884,16 @@ export async function claimNextWrite(engine: BrainEngine, hostId: string, leaseM
     const [, [row]] = await pipelined(tx, [
       () => declarePersistenceProtocol(tx),
       () => tx.executeRaw<Head>(`WITH waiting AS MATERIALIZED (SELECT f.worktree_id, max(f.sequence) AS last
-        FROM (${FOREGROUND_WAITING_ON('$5::text', "($6::text::jsonb->>f.worktree_id::text)::bigint")}) f GROUP BY f.worktree_id)
-      SELECT r.*,(SELECT local_path FROM persistence_host_bindings WHERE worktree_id=r.worktree_id AND host_id=$1::uuid) AS root,w.owner_epoch::text AS root_epoch,${ADOPTION('r.worktree_id')} AS root_adoption,${HOST_ADOPTED('$1')} AS root_shared
-      FROM persistence_requests r
+        FROM (${FOREGROUND_WAITING_ON('$5::text', "($6::text::jsonb->>f.worktree_id::text)::bigint")}) f GROUP BY f.worktree_id), head AS MATERIALIZED (
+      SELECT r.* FROM persistence_requests r
       LEFT JOIN persistence_worktrees w ON w.id=r.worktree_id
       WHERE ${claimableWriteSql(`(${first})`, '$4::text[]')}
         -- On a root whose lane groups run in this process only a foreground write is claimed (beside them).
         AND NOT (r.worktree_id::text=ANY($4::text[]) AND (${SYNC_KIND('r')} OR NOT (${first})))
         AND NOT (${SYNC_KIND('r')} AND ${first} AND EXISTS (SELECT 1 FROM waiting g WHERE g.worktree_id=r.worktree_id AND g.last>r.sequence))
-      ORDER BY ${holderOnly ? `${LEASE_HELD}, ` : ''}${CLAIM_ORDER(`(${first})`)} LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,
+      ORDER BY ${holderOnly ? `${LEASE_HELD}, ` : ''}${CLAIM_ORDER(`(${first})`)} LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
+      SELECT h.*,(SELECT local_path FROM persistence_host_bindings WHERE worktree_id=h.worktree_id AND host_id=$1::uuid) AS root,
+        (SELECT owner_epoch::text FROM persistence_worktrees WHERE id=h.worktree_id) AS root_epoch,${ADOPTION('h.worktree_id')} AS root_adoption,${HOST_ADOPTED('$1')} AS root_shared FROM head h`,
       [hostId, excludeRoots, fifoRoots, laneRoots, consumerIdentity().nonce, JSON.stringify(syncSeen), ...(holderOnly ? [syncLockId(''), process.pid, hostname()] : [])]),
     ]) as [unknown, Head[]];
     if (!row) return null;
