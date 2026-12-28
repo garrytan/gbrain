@@ -440,7 +440,22 @@ describe('what a shop says after the button', () => {
       expect(later.shop_says, way).not.toMatch(/\p{N}/u);
     }
     // The shop can also put them where the order's number belongs.
-    for (const way of ['5312-9876-5432-1098', '531298xxxxxx1098', '53129876-xxxx-1098', '531298******1098', '53129876 5432 1098', '5312 9876 5432 1098', '5312 **** **** 1098']) for (const known of [true, false]) expect(quoted(confirmation(['Thank you for your order', `Order number: ${way}`]), known ? number : null, known ? cvc : null), way).toEqual({ shop_says: 'Thank you for your order' });
+    for (const way of ['5312-9876-5432-1098', '531298xxxxxx1098', '53129876-xxxx-1098', '531298******1098', '53129876 5432 1098', '5312 9876 5432 1098', '5312 **** **** 1098', '5312-9876-****-1098', '531298-******-1098', '531298●●●●●●1098', '531298-xx-xx-1098', '53129876 54321098', '5312…1098', '5312 – 9876 – 5432 – 1098']) for (const known of [true, false]) expect(quoted(confirmation(['Thank you for your order', `Order number: ${way}`]), known ? number : null, known ? cvc : null), way).toEqual({ shop_says: 'Thank you for your order' });
+  });
+
+  test('its first and last four are not quoted together, and its code not in pieces', () => {
+    const number = '5312987654321098', cvc = '473', page = (line: string) => quoted(confirmation([`Thank you for your order! ${line}`]), number, cvc).shop_says;
+    for (const line of ['Card 5312 (exp 08/29) ending 1098', 'Card 5312-0000-0000-1098', 'Card ending 1098, starting 5312', 'Card ❺❸❶❷❾❽❼❻', 'Card \u{116df}\u{116dd}\u{116db}\u{116dc}\u{116e3}\u{116e2}']) expect(page(line) ?? '', line).not.toMatch(/\d|\p{N}/u);
+    for (const code of ['473', '4 7 3', '4-7-3', '4\u200b7\u200b3', '4\ufe0f7\ufe0f3']) expect(page(`Code ${code}`), code).toBe('Thank you for your order! Code •••');
+    expect(page('Total $4.73, card ending 1098')).toBe('Thank you for your order! Total $4.73, card ending 1098');
+    expect(forOwner(['Payment failed for card 5312', 'Total: $20.00', 'Card ending 1098'], number, cvc)).toBeNull();
+  });
+
+  test('an honest order number is quoted whole, whatever stands after it', () => {
+    const number = '5312987654321098', after = (line: string, known: boolean) => quoted(confirmation(['Thank you!', ...`Order number: ${line}`.split('\n')]), known ? number : null, known ? '473' : null).order_number;
+    for (const [line, order] of [['LAMP-1042\nXXL T-shirt', 'LAMP-1042'], ['2026-1042\nXXL hoodie', '2026-1042'], ['1042 **', '1042'], ['1042 12/28/2026', '1042'], ['1042 2026-12-28 14:00', '1042'], ['1042 • 2 items', '1042'], ['TX-1042-A', 'TX-1042-A']] as const) for (const known of [true, false]) expect(after(line, known), line).toBe(order);
+    // One as long as a card number is only quoted when the card is there to compare it with.
+    for (const long of ['114-3941689-8772232', '20261228143055']) expect([after(long, true), after(long, false)]).toEqual([long, undefined]);
   });
 
   test('without the card, the sentence is quoted without its digits and the order number as it is', () => {

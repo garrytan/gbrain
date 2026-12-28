@@ -320,6 +320,16 @@ test('the one list of places that are asked', () => {
   for (const z of ['America/Los_Angeles', 'America/Argentina/Buenos_Aires', 'Asia/Tokyo', 'Australia/Sydney', 'Africa/Lagos', 'US/Pacific']) expect([z, asksLikeEurope(z)]).toEqual([z, false]);
 });
 
+test("the account's own home is found whatever HOME says", async () => {
+  const lookup = Bun.spawn({
+    cmd: [process.execPath, '--no-env-file', '-e', `import { accountHome } from ${JSON.stringify(join(import.meta.dir, '../src/core/telemetry/new-install.ts'))}; process.stdout.write(String(accountHome()));`],
+    env: { PATH: process.env.PATH ?? '', HOME: freshHome('another') }, stdout: 'pipe', stderr: 'inherit',
+  });
+  const own = Bun.spawnSync(['python3', '-c', 'import os,pwd,sys; sys.stdout.write(pwd.getpwuid(os.getuid()).pw_dir)'], { env: { PATH: process.env.PATH ?? '' } }).stdout.toString();
+  expect(own).toStartWith('/');
+  expect(await new Response(lookup.stdout).text()).toBe(own);
+}, 60_000);
+
 test('only a machine that shows it is a personal computer counts as one', () => {
   const files: Record<string, string> = { '/proc/1/comm': 'systemd\n', '/proc/cpuinfo': 'flags\t\t: fpu sse\n', '/sys/class/dmi/id/chassis_type': '10\n' };
   const probe = (over: Partial<MachineProbe> = {}, f: Record<string, string> = {}): MachineProbe => ({ platform: 'linux', env: {}, read: p => ({ ...files, ...f })[p] ?? null, exists: () => false, macInVm: () => null, ...over });

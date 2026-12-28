@@ -22,7 +22,7 @@
  * one outside ~/.gbrain gets the question at most.
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, userInfo } from 'node:os';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { configDir, configPath } from '../config.ts';
 import { spawnSync } from '../spawn.ts';
@@ -116,14 +116,24 @@ function hasBrainInAnotherFolder(env: Env, home: string): boolean {
     || entries(home).filter(f => process.platform !== 'darwin' || !MAC_ASKS_FIRST.has(f))
       .map(f => join(home, f, '.gbrain')).some(path => path !== configDir() && mayExist(path));
 }
+/** The home folder in this account's own record, whatever HOME says: Bun's `userInfo()` gives back HOME. Undefined when there is no record. */
+export function accountHome(): string | undefined {
+  const uid = String(process.getuid?.() ?? '');
+  const record = (text: string | null | undefined) => text?.split('\n').map(line => line.trim().split(':')).find(fields => fields[2] === uid)?.at(-2) || undefined;
+  const asked = (file: string, args: string[]) => record(spawnSync(file, args, { encoding: 'utf8', timeout: 2_000 }).stdout);
+  return process.platform === 'darwin' ? asked('/usr/bin/id', ['-P']) : record(textOf('/etc/passwd')) ?? asked('getent', ['passwd', uid]);
+}
 /**
  * With HOME set to another folder, the home folder this account really has; and with sudo, a person whose answer lies in
- * a home folder this account may not even read. A test names its own, so that it never looks at the one it runs in.
+ * a home folder this account may not even read. An account without a record counts as one with a brain. A test names its
+ * own home, so that it never looks at the one it runs in.
  */
 function hasBrainOfTheSamePerson(env: Env, home: string): boolean {
+  if (process.platform === 'win32') return false;
   if (env.SUDO_USER?.trim() && env.SUDO_USER.trim() !== 'root') return true;
-  const own = env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' ? env.GBRAIN_TEST_ACCOUNT_HOME : userInfo().homedir;
-  return !!own && own !== home && (mayExist(join(own, '.gbrain')) || mayExist(seenPath({}, own)) || hasBrainInAnotherFolder({}, own));
+  const own = env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' ? env.GBRAIN_TEST_ACCOUNT_HOME ?? home : accountHome();
+  if (!own) return true;
+  return own !== home && (mayExist(join(own, '.gbrain')) || mayExist(seenPath({}, own)) || hasBrainInAnotherFolder({}, own));
 }
 const SERVICE_DIRS = (home: string) => [join(home, 'Library', 'LaunchAgents'), join(home, '.config', 'systemd', 'user')];
 

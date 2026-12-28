@@ -323,41 +323,54 @@ export const isTrouble = (lines: string[]): boolean => lines.some(line => { cons
 /** Whether a line answers the payment, and isn't only about what stands in the card fields. */
 export const isAnswer = (line: string): boolean => verdict([line]) === 'thanks' || isRefusal([line]);
 
-/** Wide, Arabic and every other kind of digit as the plain one, so that no way to write a number is missed. */
+/** Every kind of digit as the plain one, so that no way to write a number is missed. A digit in a circle that has no plain form is a dot. */
 const readable = (text: string): string => text.normalize('NFKC').replace(/\p{Nd}/gu, digit => {
-  let value = 0;
-  for (let at = digit.codePointAt(0)! - 1; value < 9 && /\p{Nd}/u.test(String.fromCodePoint(at)); at--) value++;
-  return String(value);
-});
+  let before = 0;
+  while (/\p{Nd}/u.test(String.fromCodePoint(digit.codePointAt(0)! - 1 - before))) before++;
+  return String(before % 10);
+}).replace(/(?![\d〇])\p{N}/gu, '•');
 
 /**
  * Every word of the shop's page goes through here before it leaves the browser: the part of these lines that matters most.
- * With the card at hand it is null when more than four digits in a row of its number stand in it, or its first and last
+ * With the card at hand it is null when more than four digits in a row of its number stand in it, or its first and its last
  * four, whatever is between them. Without the card, as in a later look, there is nothing to compare with, so no digit is left.
  */
 export function forOwner(lines: string[], number: string | null, cvc: string | null): string | null {
   if (number) {
-    const digits = readable(lines.join('\n')).replace(/\D/g, '');
+    const digits = readable(lines.join('\n')).replace(/\D/g, ''), [first, last] = [number.slice(0, 4), number.slice(-4)];
     for (let at = 0; at + 5 <= number.length; at++) if (digits.includes(number.slice(at, at + 5))) return null;
-    if (digits.includes(number.slice(0, 4) + number.slice(-4))) return null;
+    if (digits.includes(last, digits.indexOf(first) + 4) && digits.includes(first) || digits.includes(first, digits.indexOf(last) + 4) && digits.includes(last)) return null;
   }
   const from = Math.max(0, lines.findIndex(line => verdict([line]) !== null) - 1), text = readable(lines.slice(from).join('\n'));
-  return (number ? text.replace(/\d+/g, digits => digits === cvc ? '•'.repeat(digits.length) : digits) : text.replace(/\p{N}/gu, '•')).slice(0, 600).trim() || null;
+  const code = cvc && new RegExp(`(?<!\\d)${[...cvc].join('[\\s\\p{Cf}\\p{M}-]{0,3}')}(?!\\d)`, 'gu');
+  return [...(number ? code ? text.replace(code, '•'.repeat(cvc.length)) : text : text.replace(/\p{N}/gu, '•'))].slice(0, 600).join('').trim() || null;
 }
 
 /** The shop's own word for the order, to be quoted: its sentence and the number it gave the order. */
-export interface Confirmation { says: string | null; order_number: string | null }
-const NUMBER = compile(`(?:${Object.values(LANGUAGES).map(({ order }) => order).join('|')}|bestell|auftrags?)\\p{L}{0,8}[ .-]{0,2}(?:number|no|nr|id|ref(?:erence)?|nummer|num[ée]ro|número|n[°º]|番号|[编編]?[号號]码?|번호)?(?: (?:is|lautet|est|es|è|é))?[ .:：#№\\n-]{0,4}(?<number>(?=[a-z\\d-]*\\d{3})(?!\\d{4}-\\d\\d-\\d\\d)[a-z\\d][a-z\\d-]{2,29})(?![\\p{L}\\d]|[.,/:]\\d|\\s?\\p{Sc}|\\s?[*•·x]{2}|(?:[ -]\\d{4}){2})`, 'iu');
+export interface Confirmation {
+  says: string | null;
+  order_number: string | null;
+  /** The order number with what goes on after it in its line, if anything does: it can be the start of a card number. */
+  with_rest?: string;
+}
+const NUMBER = compile(`(?:${Object.values(LANGUAGES).map(({ order }) => order).join('|')}|bestell|auftrags?)\\p{L}{0,8}[ .-]{0,2}(?:number|no|nr|id|ref(?:erence)?|nummer|num[ée]ro|número|n[°º]|番号|[编編]?[号號]码?|번호)?(?: (?:is|lautet|est|es|è|é))?[ .:：#№\\n-]{0,4}(?<number>(?=[a-z\\d-]*\\d{3})(?!\\d{4}-\\d\\d-\\d\\d)[a-z\\d][a-z\\d-]{2,29})(?![\\p{L}\\d]|[.,/:]\\d|\\s?\\p{Sc}|-+[\\p{L}\\d])`, 'iu');
+/** What can go on after an order number in its line if it is a card number: more digits, or signs in place of some. */
+const GOES_ON = /^(?:[ ./–—-]|\d|[*•·●○#×∗?_]|x(?![a-wyz]))*/i;
+/** Signs that stand for hidden digits, with digits on both sides. */
+const MASKED = /\d[ -]*(?:[*•·●○#×∗?_]{2}|\.{2})[^\p{L}\d]*\d/u;
 export function confirmation(lines: string[]): Confirmation {
-  const tidy = (text: string): string => text.normalize('NFKC').replace(/[\p{C}\s]+/gu, ' ').trim();
-  return { says: tidy(lines.find(line => verdict([line]) === 'thanks') ?? '') || null, order_number: NUMBER.exec(lines.map(tidy).join('\n'))?.groups!.number ?? null };
+  const tidy = (text: string): string => text.normalize('NFKC').replace(/[\p{C}\s]+/gu, ' ').trim(), text = lines.map(tidy).join('\n'), found = NUMBER.exec(text), order_number = found?.groups!.number ?? null;
+  const rest = found && GOES_ON.exec(text.slice(found.index + found[0].length))![0].trim();
+  return { says: tidy(lines.find(line => verdict([line]) === 'thanks') ?? '') || null, order_number, ...(rest ? { with_rest: `${order_number} ${rest}` } : {}) };
 }
 /**
  * Both of them as they may leave the browser. The number and the code are null when the card isn't known any more. An order
- * number is none when it could be a whole card number, or one with signs in place of some digits.
+ * number is none when it is the start of a number with hidden digits, or, without the card to compare with, when it and what
+ * goes on after it are as long as a card number. A date after it doesn't count.
  */
-export function quoted({ says, order_number }: Confirmation, number: string | null, cvc: string | null): { shop_says?: string; order_number?: string } {
-  const sentence = says && forOwner([says], number, cvc), order = order_number && readable(order_number);
-  const kept = order && order.replace(/\D/g, '').length < 12 && !/([x*•·])\1{2}/i.test(order) ? number ? forOwner([order], number, cvc) : order : null;
-  return { ...(sentence ? { shop_says: sentence.slice(0, 200) } : {}), ...(kept ? { order_number: kept } : {}) };
+export function quoted({ says, order_number: order, with_rest: rest = order ?? '' }: Confirmation, number: string | null, cvc: string | null): { shop_says?: string; order_number?: string } {
+  const sentence = says && forOwner([says], number, cvc);
+  const line = rest.replace(/x(?:[ -]*x)+/gi, signs => '•'.repeat(signs.length)).replace(/ (?:\d{4}([./-])\d\d?\1\d\d?|\d\d?([./-])\d\d?\2\d{2,4})(?![\d./-])/g, '');
+  const kept = !order || MASKED.test(line) ? null : number ? forOwner([rest], number, cvc) && forOwner([order], number, cvc) : (line.match(/[\d*•·●○#×∗?_]/g) ?? []).length < 12 ? order : null;
+  return { ...(sentence ? { shop_says: [...sentence].slice(0, 200).join('') } : {}), ...(kept ? { order_number: kept } : {}) };
 }
