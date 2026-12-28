@@ -36,10 +36,9 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { stripGapsSection, type ThinkResult } from './index.ts';
+import { answerReadsHidden, stripGapsSection, type ThinkResult } from './index.ts';
 import { resolveOwnerHolder } from '../owner-holder.ts';
 import { resolveTakesRepoDir, addTakeToPage, TakesWriteError } from '../takes-write.ts';
-import { answerReadsHidden } from '../trust/hidden-inputs.ts';
 import { declareDerivation, deriveTrust, derivedMaintenanceTransaction, type TaintRef } from '../trust/taint.ts';
 import { maintenancePreflight, submitMaintenanceIntent, THINK_TAKE_INTENT } from '../persistence/prepared-maintenance.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';

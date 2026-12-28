@@ -9,7 +9,6 @@
  * `test/model-input-privacy.test.ts` lists every caller of a chat model with the rule it follows and fails for one it doesn't know.
  */
 import type { BrainEngine } from '../engine.ts';
-import type { ThinkResult } from '../think/index.ts';
 import { derivationPrivateSql, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privatePagesFilterFragment, readHonorAliases, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import { meetingEntryReadableSql } from '../search/meeting-timeline-access.ts';
 import { remoteEntityFloorSql } from '../access/member-facts.ts';
@@ -166,11 +165,4 @@ export async function readsHiddenInput(engine: BrainEngine, refs: readonly Taint
     [JSON.stringify(inputs), sourceId], { jitOff: true }));
   if (row?.hidden !== false) return true;
   return opts.rawPages === true && quotesHiddenRows(engine, inputs.filter(input => input.input_table === 'pages').map(input => Number(input.input_id)), true);
-}
-
-/** True when the prompt of a `think` answer held text that other readers of `sourceId` don't get, so what is saved from it must not be open to them. */
-export async function answerReadsHidden(engine: BrainEngine, answer: Pick<ThinkResult, 'taint_refs' | 'room_extra' | 'quotes_hidden'>, sourceId: string): Promise<boolean> {
-  const extra = answer.room_extra ?? [];
-  return answer.quotes_hidden === true || extra.some(ref => ref.table === 'calibration')
-    || readsHiddenInput(engine, [...answer.taint_refs ?? [], ...extra.flatMap(ref => ref.table === 'pages' ? [ref] : [])], sourceId);
 }
