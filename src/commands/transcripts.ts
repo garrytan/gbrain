@@ -496,26 +496,33 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
   const { fingerprint, loadOpCheckpoint, recordCompleted } = await import('../core/op-checkpoint.ts');
   const { TRANSCRIPT_IMPORT_VERSION } = await import('../core/transcripts/render.ts');
   const checkpointFormat = parsed.format ?? 'auto';
-  const checkpointKey = {
-    op: 'transcripts-ingest',
-    // gbrain#4149 / #12830: effective cap and (for codex/auto scans) guardian
-    // opt-in are part of scan coverage — a checkpoint written under a different
-    // cap or guardian setting must not be silently reused, while toggling
-    // transcripts.codex.include_guardian leaves other formats' watermarks intact.
-    fingerprint: fingerprint(ingestCheckpointFingerprintInput({
-      sourceId,
-      pathspec: checkpointSpec,
-      format: checkpointFormat,
-      provider: parsed.provider,
-      version: TRANSCRIPT_IMPORT_VERSION,
-      maxBytes: parsed.maxBytes,
-      includeGuardian: includeGuardian && (checkpointFormat === 'codex' || checkpointFormat === 'auto'),
-    })),
-  };
+  // gbrain#4149 / #12830: effective cap and (for codex/auto scans) guardian
+  // opt-in are part of scan coverage — a checkpoint written under a different
+  // cap or guardian setting must not be silently reused, while toggling
+  // transcripts.codex.include_guardian leaves other formats' watermarks intact.
+  const scope = ingestCheckpointFingerprintInput({
+    sourceId,
+    pathspec: checkpointSpec,
+    format: checkpointFormat,
+    provider: parsed.provider,
+    version: TRANSCRIPT_IMPORT_VERSION,
+    maxBytes: parsed.maxBytes,
+    includeGuardian: includeGuardian && (checkpointFormat === 'codex' || checkpointFormat === 'auto'),
+  });
+  const checkpointKey = { op: 'transcripts-ingest', fingerprint: fingerprint(scope) };
+  // Existing checkpoints attest only to import. An enabled facts run keeps its
+  // own watermark, written once no page is left without facts.
+  let factsKey: typeof checkpointKey | undefined;
+  if (parsed.facts) {
+    const { isFactsExtractionEnabled } = await import('../core/facts/extract.ts');
+    if (await isFactsExtractionEnabled(engine)) {
+      factsKey = { ...checkpointKey, fingerprint: fingerprint({ ...scope, facts: true }) };
+    }
+  }
   let sinceIso = parsed.since;
   if (parsed.since === 'last') {
     sinceIso = undefined;
-    const keys = await loadOpCheckpoint(engine, checkpointKey);
+    const keys = await loadOpCheckpoint(engine, factsKey ?? checkpointKey);
     for (const k of keys) {
       if (k.startsWith('since:')) {
         const v = k.slice('since:'.length);
@@ -578,22 +585,26 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
   // file read last holds a turn written during the run, or a clock is ahead),
   // so the watermark stops at the moment the run started reading.
   const attestsCoverage = parsed.since === undefined || parsed.since === 'last';
-  if (result.cleanScan && result.maxSessionTs && attestsCoverage) {
-    await recordCompleted(engine, checkpointKey, [`since:${result.maxSessionTs < readFrom ? result.maxSessionTs : readFrom}`]);
-  }
+  const watermark = result.cleanScan && result.maxSessionTs && attestsCoverage
+    ? [`since:${result.maxSessionTs < readFrom ? result.maxSessionTs : readFrom}`] : undefined;
+  if (watermark) await recordCompleted(engine, checkpointKey, watermark);
 
   // --facts: ONE extractor invocation over every touched slug (including
   // hash-skipped pages — the extractor's version-token gate dedupes work).
   let factsSummary: import('../core/transcripts/ingest-facts.ts').IngestFactsResult | undefined;
+  let factsComplete = result.slugsTouched.length === 0;
   if (parsed.facts && !parsed.dryRun && result.slugsTouched.length > 0) {
     const { runIngestFacts } = await import('../core/transcripts/ingest-facts.ts');
-    factsSummary = await runIngestFacts(engine, {
+    const { complete, ...summary } = await runIngestFacts(engine, {
       sourceId,
       slugs: [...new Set(result.slugsTouched)],
       maxCostUsd: parsed.maxCostUsd,
       quiet: parsed.quiet,
     });
+    factsSummary = summary;
+    factsComplete = complete;
   }
+  if (watermark && factsKey && factsComplete) await recordCompleted(engine, factsKey, watermark);
 
   if (parsed.json) {
     console.log(JSON.stringify({ ...result, facts: factsSummary ?? null, source_id: sourceId }, null, 2));
