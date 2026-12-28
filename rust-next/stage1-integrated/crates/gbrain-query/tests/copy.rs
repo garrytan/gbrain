@@ -2,6 +2,7 @@
 
 use gbrain_query::brain::Brain;
 use gbrain_records::access::Caller;
+use gbrain_records::rows::Take;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -510,4 +511,134 @@ fn a_copy_killed_while_its_files_are_made_ends_whole() {
         panic!("it opened")
     };
     assert!(why.to_string().contains("copy_damaged"), "{why}");
+}
+
+const HEAD: &str = "## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n";
+const FOOT: &str = "<!--- gbrain:facts:end -->";
+fn row(n: u64, text: &str, visibility: &str) -> String {
+    format!("| {n} | {text} | fact | 1.0 | {visibility} | medium |  |  | chat |  |\n")
+}
+fn takes(rows: &str) -> String {
+    format!(
+        "\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|\n{rows}<!--- gbrain:takes:end -->"
+    )
+}
+/// One page with this text, of which everybody gets `open`, and these facts and takes.
+fn with_tables(text: &str, open: &str, facts: Vec<Value>, more: Value) -> Vec<Value> {
+    let mut one = page(3, "notes/plan", false, text);
+    let p = one["page"].as_object_mut().unwrap();
+    p.insert("file".into(), file("notes/plan", false, open, "").into());
+    p["body"]["open"] = json!([open, ""]);
+    p.extend(more.as_object().unwrap().clone());
+    let mut all = vec![
+        begin(),
+        json!({ "settings": { "owner": "alice" } }),
+        json!({ "source": { "id": "s" } }),
+        json!({ "member": { "id": "alice", "email": "alice@example.com" } }),
+        json!({ "member": { "id": "bob" } }),
+        one,
+    ];
+    all.extend(facts);
+    all.push(json!({ "end": {} }));
+    all
+}
+fn on_plan(id: u64, n: u64, text: &str, visibility: &str) -> Value {
+    json!({ "fact": { "id": id, "open": visibility == "world", "fact": { "source": "s", "page": 3, "about": 3, "subject": "notes/plan", "on": "notes/plan", "text": text, "kind": "fact",
+        "visibility": visibility, "confidence": 1.0, "in_file": true, "kept": { "postgres": format!("{{\"id\": {id}, \"row_num\": {n}}}") } } } })
+}
+/// The owner changes the page's text.
+fn changes(b: &Brain, change: impl Fn(&str) -> String) {
+    let ask = |name: &str, more: Value| {
+        let mut ask = json!({ "slug": "notes/plan", "source_id": "s" });
+        ask.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let key = serde_json::from_value(json!({})).unwrap();
+        b.command(Caller::local(), key, name, &ask).unwrap()["answer"].take()
+    };
+    let page = ask("get_page", json!({ "include_content": true }));
+    let (was, now) = (page["content"].as_str().unwrap(), &page["revision"]);
+    assert_ne!(change(was), was);
+    let done = ask(
+        "put_page",
+        json!({ "content": change(was), "expected_revision": now, "request_id": "change" }),
+    );
+    assert_eq!(done["state"], "committed", "{done}");
+}
+
+#[test]
+fn a_change_shows_nobody_what_an_older_text_kept_from_him() {
+    let his = takes(
+        "| 1 | The bridge will fall | bet | people/charlie-example | 0.9 | 2026-01 | chat |\n",
+    );
+    let open = format!("The plan.\n\n{HEAD}{}{FOOT}", row(1, "It rains", "world"));
+    let text = format!("{open}{his}");
+    let older = json!([[9, false, { "title": "Plan", "frontmatter": "{}", "truth": format!("Older. {text}"), "open": [format!("Older. {open}"), ""] }]]);
+    // It was forgotten there, so nobody else gets it from the store. The file has its row.
+    let all = with_tables(
+        &text,
+        &open,
+        vec![on_plan(12, 1, "It rains", "private")],
+        json!({ "versions": older }),
+    );
+    let dir = folder("takes");
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    changes(&b, |t| t.replace("The plan.", "The new plan."));
+    let bob = Caller {
+        member: Some("bob".into()),
+        ..Caller::default()
+    };
+    let now = b.records.store().snapshot().unwrap();
+    let versions = now.read_versions(&bob, 3).unwrap();
+    assert_eq!(versions.len(), 2);
+    let body = now.read_body(&bob, 3).unwrap().unwrap();
+    for text in versions.iter().map(|v| &v.1.truth).chain([&body.truth]) {
+        assert!(
+            text.contains("plan.") && !text.contains("bridge") && !text.contains("It rains"),
+            "{text}"
+        );
+    }
+    assert!(
+        now.read_versions(&Caller::local(), 3)
+            .unwrap()
+            .iter()
+            .all(|v| v.1.truth.contains("bridge"))
+    );
+}
+
+#[test]
+fn of_two_rows_with_the_same_words_the_file_has_the_one_it_says() {
+    let (hers, open) = (row(1, "It rains", "private"), row(2, "It rains", "world"));
+    let file = format!(
+        "The plan.\n\n{HEAD}{open}{FOOT}{}",
+        takes("| 2 | Good | bet | world | 0.9 | 2026-01 | chat |\n")
+    );
+    let text = file.replace(&open, &format!("{hers}{open}"));
+    let take = |active: bool| json!({ "claim": "Good", "kind": "bet", "holder": "world", "weight": 0.9, "since": "2026-01", "active": active });
+    let both = json!([[6, take(false)], [7, take(true)]]);
+    let facts = vec![
+        on_plan(12, 1, "It rains", "private"),
+        on_plan(13, 2, "It rains", "world"),
+    ];
+    let all = with_tables(&text, &file, facts, json!({ "takes": both }));
+    let dir = folder("twice");
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let same = compared(&dir.0, &all);
+    assert_eq!(
+        (differ(&same), &same["files"]["none"]),
+        ((0, 0), &json!([])),
+        "{same}"
+    );
+    let b = Brain::open(&dir.0).unwrap();
+    changes(&b, |t| {
+        t.replace(&open, "")
+            .replace("| 2 | Good | bet | world | 0.9 | 2026-01 | chat |\n", "")
+    });
+    let now = b.records.store().snapshot().unwrap();
+    assert_eq!(now.unchecked().facts_of(3).unwrap(), [12]);
+    let left = now.unchecked().children::<Take>(3).unwrap();
+    assert_eq!(left.iter().map(|t| t.0).collect::<Vec<_>>(), [6]);
 }
