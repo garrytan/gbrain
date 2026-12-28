@@ -34,4 +34,17 @@
 - A connection that accepts only entries from a certain trust level can still see a less trusted entry in a page's text. No change is planned.
 - A background import can pay for one file's embeddings twice. This happens if the database is away after they were paid for and also when the job records that it stopped, or when a later `gbrain sync` picks the file up.
 - A page that is edited while the model reads it is judged again, and paid for again, if the edit changed the part the model reads.
-- The other known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version. Fixed since then: #13161, #13330, #13401, #13452, #13468, #13501, #13568, #13736, the purge preview that could show less than a purge removes, and the part of #13603 about `sync.exclude`. The nightly cleanup now keeps a copy of each page it erases (`gbrain pages kept`). The fixes planned there for December 26 and December 30 aren't in this version.
+- **If an agent may read only a small part of your brain,** a search can return far-off pages in place of the right one. The same question can give either answer.
+- **In a context pack with a small `budget_tokens`,** the line saying newer mentions weren't loaded can appear although nothing was left out, and a saved fact is dropped to make room for it.
+- Going back to a version of a Google page that was saved before this update can still put old connector text into its notes.
+- After a deleted contact's page is purged, another contact of the same name can take the name and get what `gbrain remember` had saved about the first.
+- `gbrain repair generations --mode restore` refuses a page whose facts table holds a line of your own, though `gbrain doctor` calls it restorable, and a lost fact whose write also renumbered the rows isn't reported.
+- `gbrain learned` names the same thin pages every night until they are filled, and without a known owner it gives no reason.
+- Without managed writes, a page you save while a Google sync is bringing in that same contact can lose your text. `gbrain history` still has it.
+- A search filtered by a type and a date can leave out some of the nearest pages without saying so.
+- When more than 50,000 characters of a saved session wait, atom extraction reads the newest 50,000. Synthesis still reads a long session whole.
+- After `gbrain pages unpurge` without managed writes, unchanged Google mail comes back only with its next message.
+- **`sync.exclude` works reliably as a plain comma-separated list.** Written another way, it can let excluded folders in, so check it with a test file.
+- The opt-in Rust engine (`rust-next`) isn't meant for private pages yet.
+- Calls and finished archive days that a build of `master` already saved with a login in clear stay as they are, also when they are imported again. Chats saved by a release aren't affected by this.
+- The other known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version. Fixed since then: #13161, #13330, #13401, #13452, #13468, #13501, #13568, #13736, the purge preview that could show less than a purge removes, and a `sync.exclude` entry that starts with a slash (part of #13603). The nightly cleanup now keeps a copy of each page it erases (`gbrain pages kept`). The fixes planned there for December 26 and December 30 aren't in this version.

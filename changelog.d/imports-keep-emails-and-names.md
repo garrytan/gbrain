@@ -7,5 +7,5 @@
 - Pages you already have get the words back from the original, if you still have it. Nothing is re-read just because you upgraded:
   - `gbrain transcripts ingest <export>`: run it again on the same export.
   - Conversation archive: `gbrain transcripts archive backfill --from YYYY-MM-DD`.
-  - Calls: a file is imported once, so delete its page (`gbrain delete <slug>`) and import the folder again. What you added to that page is lost.
+  - Calls: a file is imported once, so delete its page (`gbrain delete <slug>`) and import the folder again. What you added to that page stays only in its saved versions.
 - Notes you added to a conversation page stay, and words your own patterns masked stay masked. Without the original, the masked words can't be brought back.
