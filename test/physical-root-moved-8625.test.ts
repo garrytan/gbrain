@@ -2,8 +2,9 @@
  * #8625: a managed checkout moved to a new path. Before, the `add` and `set-path` dry runs said OK while the real
  * runs refused with a generic identity error (`add`) or `source_checkout_missing` (`set-path`), and neither named the
  * exit that already works. Now both refuse with detail `physical_root_moved`, naming the recorded path, the worktree
- * and the exact commands (symlink then `set-path` for a bound worktree; move back then `add` for one whose source was
- * removed; restore or deactivate when the folder is not the same directory any more). Nothing changes ownership:
+ * and the exact commands (one `set-path` with the new place for a bound worktree; move back then `add` for one whose source was
+ * removed; restore or deactivate when the folder is not the same directory any more). A `set-path` that names the new
+ * place itself moves the records of the whole worktree. Nothing changes the owner:
  * the existing verbs still verify everything, and a remote caller sees no path.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -264,9 +265,9 @@ for (const kind of testBackends()) describe(`#8625 a moved managed checkout name
     await runFix(real!.fix);
     expect((await getWorktreeBinding(engine, next))!.worktree_id).toBe(f.worktreeId);
     await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: next, path: f.root, dryRun: true });
-    // Moving it to the new place again names the bound (symlink) exit, which keeps it too.
+    // Moving it to the new place again names the one command for a bound worktree, which keeps it too.
     renameSync(f.root, moved);
-    const bound = await refusal(setPath(next, moved, true));
+    const bound = await refusal(add(`${next}-b`, moved, true));
     expectMoved(bound, f.root, f.worktreeId);
     await runFix(bound!.fix);
     expect(existsSync(f.root)).toBe(false);
@@ -275,15 +276,15 @@ for (const kind of testBackends()) describe(`#8625 a moved managed checkout name
     if (head) expect(git(moved, 'rev-parse', 'HEAD')).toBe(head);
   }), 120_000);
 
-  test('bound source, folder moved: set-path and its dry run refuse physical_root_moved; the symlink exit keeps the worktree', () => fixture({}, async f => {
+  test('bound source, folder moved: an add of the new place names set-path, its dry run writes nothing, and the one command keeps the worktree', () => fixture({}, async f => {
     const moved = join(f.base, 'renamed');
     renameSync(f.root, moved);
     const reservationBytes = readFileSync(physicalRootReservationPath(f.root), 'utf8'), before = await state();
-    const preview = await refusal(setPath(f.source, moved, true));
-    expectMoved(preview, f.root, f.worktreeId);
-    expect(preview!.suggestion).toContain(`ln -s '${moved}' '${f.root}'`);
-    const real = await refusal(setPath(f.source, moved));
+    const real = await refusal(add(`${f.source}-b`, moved, true));
     expectMoved(real, f.root, f.worktreeId);
+    expect(real!.fix!.argv).toEqual(['gbrain', 'sources', 'set-path', f.source, moved]);
+    expect(real!.fix!.then).toBeUndefined();
+    expect(await setPath(f.source, moved, true)).toMatchObject({ dry_run: true, local_path: moved, previous_worktree_path: f.root });
     expect(readFileSync(physicalRootReservationPath(f.root), 'utf8')).toBe(reservationBytes);
     expect(await state()).toEqual(before);
     await runFix(real!.fix);
@@ -308,10 +309,10 @@ for (const kind of testBackends()) describe(`#8625 a moved managed checkout name
     if (!bound) await remove(f.source);
     const from = join(f.base, 'parent-old'), to = join(f.base, 'parent-new'), moved = join(to, 'root'), sourceId = bound ? f.source : `${f.source}-b`;
     renameSync(from, to);
-    const error = await refusal(bound ? setPath(sourceId, moved, true) : add(sourceId, moved, true));
+    const error = await refusal(add(bound ? `${f.source}-b` : sourceId, moved, true));
     expectMoved(error, f.root, f.worktreeId);
     expect(error!.message).toContain(`'${from}'`);
-    expect(error!.fix!.argv).toEqual(bound ? ['ln', '-s', to, from] : ['mv', to, from]);
+    expect(error!.fix!.argv).toEqual(bound ? ['gbrain', 'sources', 'set-path', sourceId, moved] : ['mv', to, from]);
     await runFix(error!.fix);
     expect(await getWorktreeBinding(engine, sourceId)).toMatchObject({ worktree_id: f.worktreeId, local_path: bound ? moved : f.root });
     expect(existsSync(from)).toBe(!bound);
@@ -322,10 +323,10 @@ for (const kind of testBackends()) describe(`#8625 a moved managed checkout name
     const from = join(f.base, 'left', 'group'), to = join(f.base, 'right', 'group'), moved = join(to, 'root'), sourceId = bound ? f.source : `${f.source}-b`;
     mkdirSync(join(f.base, 'right'));
     renameSync(from, to);
-    const error = await refusal(bound ? setPath(sourceId, moved, true) : add(sourceId, moved, true));
+    const error = await refusal(add(bound ? `${f.source}-b` : sourceId, moved, true));
     expectMoved(error, f.root, f.worktreeId);
     expect(error!.message).toContain(`'${from}'`);
-    expect(error!.fix!.argv).toEqual(bound ? ['ln', '-s', to, from] : ['mv', to, from]);
+    expect(error!.fix!.argv).toEqual(bound ? ['gbrain', 'sources', 'set-path', sourceId, moved] : ['mv', to, from]);
     await runFix(error!.fix);
     expect(await getWorktreeBinding(engine, sourceId)).toMatchObject({ worktree_id: f.worktreeId, local_path: bound ? moved : f.root });
     expect(existsSync(join(f.base, 'right'))).toBe(true);
@@ -346,11 +347,12 @@ for (const kind of testBackends()) describe(`#8625 a moved managed checkout name
     }
   }), 120_000);
 
-  test('a worktree with two sources names a set-path for each, and both land at the new path', () => fixture({ members: ['notes', 'people'] }, async f => {
+  test('a worktree with two sources names one set-path, and both land at the new path', () => fixture({ members: ['notes', 'people'] }, async f => {
     const moved = join(f.base, 'renamed');
     renameSync(f.root, moved);
-    const error = await refusal(setPath(f.source, join(moved, 'notes')));
+    const error = await refusal(setPath(f.source, moved));
     expectMoved(error, f.root, f.worktreeId);
+    expect(error!.fix!.argv).toEqual(['gbrain', 'sources', 'set-path', f.source, join(moved, 'notes')]);
     for (const id of f.members) expect(error!.message).toContain(id);
     await runFix(error!.fix);
     const paths = await engine.executeRaw<{ id: string; local_path: string }>('SELECT id,local_path FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [f.members]);

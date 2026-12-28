@@ -32,7 +32,7 @@ for (const kind of testBackends()) describe(`#6849 lifecycle dry runs check the 
     rmSync(directory, { recursive: true, force: true });
   });
 
-  test('a recreated checkout refuses the remove and set-path dry runs like the real run, and the dry runs write nothing', async () => {
+  test('a recreated checkout refuses the remove dry run like the real run, the set-path dry run previews the confirmation, and both write nothing', async () => {
     const home = join(directory, randomUUID()), root = join(home, 'root'); mkdirSync(root, { recursive: true });
     const source = `dry-${randomUUID().slice(0, 8)}`;
     await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined }, async () => {
@@ -54,11 +54,10 @@ for (const kind of testBackends()) describe(`#6849 lifecycle dry runs check the 
       const rows = async () => engine.executeRaw('SELECT b.*, w.state, w.owner_epoch FROM persistence_source_bindings b JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1', [source]);
       const before = await rows();
 
-      for (const run of [remove, setPath]) {
-        const error = await run().then(() => null, (e: { code?: string; detail?: string; suggestion?: string }) => e);
-        expect(error).toMatchObject({ code: 'recovery_required', detail: 'physical_root_directory_changed' });
-        expect(error!.suggestion).toContain('--self-transfer --confirm-relocated-root');
-      }
+      const error = await remove().then(() => null, (e: { code?: string; detail?: string; suggestion?: string }) => e);
+      expect(error).toMatchObject({ code: 'recovery_required', detail: 'physical_root_directory_changed' });
+      expect(error!.suggestion).toContain(`gbrain sources set-path ${source} ${root}`);
+      expect(await setPath()).toMatchObject({ dry_run: true, operation: 'rebind', source_id: source, local_path: root, folder_check: { agrees: true } });
       expect(readFileSync(marker, 'utf8')).toBe(markerBytes);
       expect(readFileSync(physicalRootReservationPath(root), 'utf8')).toBe(reservationBytes);
       expect(await rows()).toEqual(before);

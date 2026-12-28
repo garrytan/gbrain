@@ -71,7 +71,7 @@ import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-gu
 import { isStreamedContent } from './large-file.ts';
 import { sharedReadFailure } from './bounded-reads.ts';
 import { chargedInterruption, decoratePublicationOutcome, finishPreparationStalled, finishUnpublishedFailure, pageRecoveryRecord, persistenceFileHash, preparationAbortReason,
-  publicationPostimage, publishMutation, publishPersistenceFile, recoverPublication, releaseChargedInterruption, settlePublishedSlug, type PreparedMutation, type PublicationHooks } from './coordinator.ts';
+  publicationPostimage, publishMutation, publishPersistenceFile, preparedElsewhere, recoverPublication, releaseChargedInterruption, settlePublishedSlug, type PreparedMutation, type PublicationHooks } from './coordinator.ts';
 import { withAttempt } from './publication-failure.ts';
 import { chargedInterruptionDetail, transientInterruption, type TransientInterruption } from './transient-retry.ts';
 import { pipelined } from '../page-state/transactions.ts';
@@ -323,7 +323,8 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
     for (let i = 0; i < rows.length; i++) {
       const file = prepared[i]!.file;
       if (!file || prepared[i]!.noop) continue;
-      if (!isWriteTargetContained(file.path, file.root)) return none;
+      // A checkout that moved since preparation takes the single path too, which prepares the write again.
+      if (!isWriteTargetContained(file.path, file.root) || preparedElsewhere([file], binding)) return none;
       const member = { row: rows[i]!, ...pageRecoveryRecord(rows[i]!, file, binding) };
       // A large prior file is copied to its before stage ahead of the transaction: the single path does that.
       if (member.record.staging?.before) return none;
