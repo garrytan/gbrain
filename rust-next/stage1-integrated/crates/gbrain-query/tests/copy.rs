@@ -9,6 +9,8 @@ use std::process::{Command, Stdio};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_gbrain-engine");
 
+const UNSAYABLE: &str = "its fields can't be written as they are";
+
 struct Folder(PathBuf);
 impl Drop for Folder {
     fn drop(&mut self) {
@@ -27,11 +29,21 @@ fn begin() -> Value {
 fn hex(v: [f32; 4]) -> String {
     v.iter().map(|x| format!("{:08x}", x.to_bits())).collect()
 }
+/// A page's file, with `more` lines among its fields.
+fn file(slug: &str, private: bool, text: &str, more: &str) -> String {
+    let mark = if private { "visibility: private\n" } else { "" };
+    format!("---\ntype: note\ntitle: {slug}\nrating: 7\n{mark}{more}---\n\n{text}\n")
+}
 fn page(id: u64, slug: &str, private: bool, text: &str) -> Value {
-    json!({ "page": {
+    let mark = if private {
+        ", \"visibility\": \"private\""
+    } else {
+        ""
+    };
+    json!({ "page": { "file": file(slug, private, text, ""),
         "id": id, "open": !private, "private": private,
         "page": { "source": "s", "slug": slug, "kind": "note", "title": slug, "revision": format!("r{id}"),
-                  "frontmatter": "{\"rating\": 12345678901234567890}", "kept": { "postgres": format!("{{\"id\": {id}}}") } },
+                  "frontmatter": format!("{{\"rating\": 7{mark}}}"), "kept": { "postgres": format!("{{\"id\": {id}}}") } },
         "body": { "truth": text, "timeline": "" },
         "chunks": [{ "text": text, "source": "compiled_truth", "kept": { "postgres": "{\"id\": 5}" } }],
         "vectors": { "model_4": [[0, hex([0.6, 0.8, 0.0, 0.0])]] },
@@ -42,12 +54,16 @@ fn brain() -> Vec<Value> {
     let mut first = page(3, "people/alice-example", false, "Alice works at Acme.");
     let p = &mut first["page"];
     p["body"]["open"] = json!(["Alice works.", ""]);
+    p["file"] = file("people/alice-example", false, "Alice works.", "").into();
     p["versions"] = json!([[7, true, { "title": "Alice", "frontmatter": "{}", "truth": "A secret.", "kept": { "postgres": "{}" } }],
                            [9, false, { "title": "Alice", "frontmatter": "{}", "truth": "Alice.", "kept": { "postgres": "{}" } }]]);
     p["links"] = json!([[4, { "to": 8, "to_slug": "companies/acme-example", "kind": "works_at", "context": "at Acme" }],
                         [5, { "to_slug": "nobody/yet", "kind": "mentions" }]]);
     p["entries"] = json!([[2, { "date": "2026-01-02", "summary": "Met.", "event_page": 11 }]]);
     p["takes"] = json!([[6, { "claim": "Good.", "kind": "opinion", "holder": "world", "weight": 0.7, "active": true }]]);
+    // No file can say a number like that.
+    let mut second = page(8, "companies/acme-example", false, "Acme makes widgets.");
+    second["page"]["page"]["frontmatter"] = "{\"rating\": 12345678901234567890}".into();
     let fact = |id: u64, text: &str, visibility: &str, open: bool| {
         json!({ "fact": { "id": id, "open": open, "fact": { "source": "s", "page": 3, "about": 3, "subject": "people/alice-example", "on": "people/alice-example",
             "text": text, "kind": "fact", "visibility": visibility, "confidence": 0.9, "kept": { "postgres": "{}" } } } })
@@ -60,7 +76,7 @@ fn brain() -> Vec<Value> {
         json!({ "member": { "id": "alice", "email": "alice@example.com" } }),
         json!({ "member": { "id": "bob" } }),
         first,
-        page(8, "companies/acme-example", false, "Acme makes widgets."),
+        second,
         page(11, "meetings/secret", true, "Nobody knows this."),
         fact(12, "She works at Acme.", "world", true),
         fact(13, "She wants to leave.", "private", false),
@@ -145,6 +161,10 @@ fn all_of_it_is_there_and_a_member_gets_no_private_word() {
     assert_eq!(
         now.read_body(&bob, 3).unwrap().unwrap().truth,
         "Alice works."
+    );
+    assert_eq!(
+        same["files"],
+        json!({ "in_git": 1, "kept_out": 1, "deleted": 0, "none": [{ "name": "s/companies/acme-example", "why": UNSAYABLE }] })
     );
     let versions = |c: &Caller| now.read_versions(c, 3).unwrap();
     assert_eq!(versions(&bob).iter().map(|v| v.0).collect::<Vec<_>>(), [9]);
@@ -314,4 +334,180 @@ fn a_folder_with_something_else_is_left_alone() {
     assert!(run("copy", &dir.0, &brain()).1.contains("folder_not_empty"));
     assert!(run("compare", &dir.0, &brain()).1.contains("not_a_copy"));
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+/// Everything in a repository: what is in its commits, and what none has any more.
+fn in_git(dir: &Path, source: &str) -> String {
+    let mut git = Command::new("git");
+    git.current_dir(dir.join("files").join(source));
+    let out = git
+        .args(["cat-file", "--batch-all-objects", "--batch"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn a_page_whose_file_would_say_less_or_more_has_none_and_is_named() {
+    let dir = folder("files");
+    let mut all = brain();
+    let odd: [(&str, &str, Tamper1); 9] = [
+        (
+            "notes/what?",
+            "its name can't be the name of a file",
+            |_| (),
+        ),
+        ("notes/came", "it came without a file", |p| {
+            drop(p.as_object_mut().unwrap().remove("file"))
+        }),
+        (
+            "notes/short",
+            "its file wouldn't have all of its text",
+            |p| p["file"] = file("notes/short", false, "It is", "").into(),
+        ),
+        (
+            "notes/other",
+            "its fields can't be written as they are",
+            |p| p["file"] = file("notes/other", false, "It is short.", "more: 1\n").into(),
+        ),
+        ("notes/open", "its file doesn't say who may read it", |p| {
+            p["private"] = true.into()
+        }),
+        ("notes/shut", "its file doesn't say who may read it", |p| {
+            p["file"] = file("notes/shut", true, "It is short.", "").into()
+        }),
+        (
+            "notes/low",
+            "its file would be trusted more than the page",
+            |p| p["page"]["trust"] = "agent_written".into(),
+        ),
+        ("notes/rows", "its file would have private facts", |p| {
+            let table = "It is short.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | A walrus | fact | 1.0 | private | medium |  |  | chat |  |\n<!--- gbrain:facts:end -->";
+            p["file"] = file("notes/rows", false, table, "").into();
+        }),
+        ("notes/given", "it came with a reason", |p| {
+            let p = p.as_object_mut().unwrap();
+            p.remove("file");
+            p.insert("no_file".into(), "it came with a reason".into());
+        }),
+    ];
+    for (id, (slug, _, change)) in (20..).zip(&odd) {
+        let mut one = page(id, slug, false, "It is short.");
+        change(&mut one["page"]);
+        if *slug == "notes/open" {
+            one["page"]["open"] = false.into();
+            one["page"]["page"]["frontmatter"] =
+                page(id, slug, true, "")["page"]["page"]["frontmatter"].clone();
+        }
+        all.insert(9 + usize::try_from(id).unwrap() - 20, one);
+    }
+    for l in &mut all {
+        if let Some(id) = l["fact"]["id"].as_u64() {
+            l["fact"]["id"] = (id + 100).into();
+        }
+    }
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let same = compared(&dir.0, &all);
+    assert_eq!(differ(&same), (0, 0), "{same}");
+    let mut want: Vec<Value> = odd
+        .iter()
+        .map(|(slug, why, _)| json!({ "name": format!("s/{slug}"), "why": why }))
+        .collect();
+    let mut none = same["files"]["none"].as_array().unwrap().clone();
+    let by = |v: &Value| v["name"].to_string();
+    want.push(json!({ "name": "s/companies/acme-example", "why": UNSAYABLE }));
+    want.sort_by_key(by);
+    none.sort_by_key(by);
+    assert_eq!(none, want);
+    let there = in_git(&dir.0, "s");
+    assert!(there.contains("Alice works."));
+    for word in [
+        "walrus",
+        "Nobody knows",
+        "It is short",
+        "Alice works at Acme",
+    ] {
+        assert!(!there.contains(word), "{word}");
+    }
+}
+type Tamper1 = fn(&mut Value);
+
+#[test]
+fn a_copy_killed_while_its_files_are_made_ends_whole() {
+    let dir = folder("finish");
+    let mut all = brain();
+    let end = all.split_off(9);
+    all.extend(
+        (20..3020).map(|n| page(n, &format!("notes/{n}"), n % 7 == 0, &format!("Note {n}."))),
+    );
+    all.extend(end.into_iter().map(|mut l| {
+        if let Some(id) = l["fact"]["id"].as_u64() {
+            l["fact"]["id"] = (id + 5000).into();
+        }
+        l
+    }));
+    let text: String = all.iter().map(|l| format!("{l}\n")).collect();
+    let only_facts = |l: &&Value| l["page"].is_null();
+    let rest: String = all
+        .iter()
+        .filter(only_facts)
+        .filter(|l| l["fact"].is_null())
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let mut stopped = 0;
+    for wait in 0.. {
+        let mut child = Command::new(PROGRAM)
+            .arg("copy")
+            .arg(&dir.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
+        // All rows are in from the second time on, and only the files are left to make.
+        let lines = if wait == 0 {
+            text.clone()
+        } else {
+            rest.clone()
+        };
+        let sent = std::thread::spawn(move || drop(input.write_all(lines.as_bytes())));
+        if wait == 0 {
+            while !dir.0.join("files").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(wait * 7));
+        }
+        let ended = child.try_wait().unwrap().is_some();
+        let _ = child.kill();
+        child.wait().unwrap();
+        sent.join().unwrap();
+        if ended {
+            assert_eq!(said.by_ref().last().unwrap().unwrap(), "{\"whole\":true}");
+            break;
+        }
+        if !dir.0.join("sources.json").exists() {
+            stopped += 1;
+            assert!(Brain::open(&dir.0).is_err(), "after {wait}");
+            assert!(run("compare", &dir.0, &all).1.contains("copy_not_finished"));
+        }
+    }
+    assert!(stopped > 3, "{stopped}");
+    assert!(!dir.0.join("copying").exists());
+    let same = compared(&dir.0, &all);
+    assert_eq!(differ(&same), (0, 0), "{same}");
+    assert_eq!(
+        same["files"],
+        json!({ "in_git": 2572, "kept_out": 430, "deleted": 0, "none": [{ "name": "s/companies/acme-example", "why": UNSAYABLE }] })
+    );
+    assert!(!in_git(&dir.0, "s").contains("visibility: private"));
+    // Without its records it isn't made again from its files, which don't have everything.
+    std::fs::remove_file(dir.0.join("records.redb")).unwrap();
+    let Err(why) = Brain::open(&dir.0) else {
+        panic!("it opened")
+    };
+    assert!(why.to_string().contains("copy_damaged"), "{why}");
 }

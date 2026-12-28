@@ -569,6 +569,17 @@ impl Ask<'_> {
             let Some((number, page)) = self.number_of(name, source, also)? else {
                 return Ok(None);
             };
+            // Only a copy of another brain has such pages.
+            if page.path.is_empty() {
+                return refuse(
+                    "engine_capability_missing",
+                    format!(
+                        "{} in the source {source} came into this copy without a file, so it can be found, but not opened or changed. Nothing was changed.",
+                        page.slug
+                    ),
+                    "gbrain engine compare says why. Open it in the brain that this is a copy of.",
+                );
+            }
             let path = self.host.path(source, &page.slug)?;
             let newest = self.host.file(source, &path)?;
             // He may read the page now, and this is what it says now.

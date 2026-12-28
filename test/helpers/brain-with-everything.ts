@@ -13,6 +13,17 @@ export const FENCED = `Alice works at Acme.
 | 2 | Alice wants to leave quietly | fact | 0.9 | private | medium | 2026-01-01 |  | test |  |
 <!--- gbrain:facts:end -->
 `;
+const TAKES = `He builds bridges.
+
+## Takes
+
+<!--- gbrain:takes:begin -->
+| # | claim | kind | who | weight | since | source |
+|---|-------|------|-----|--------|-------|--------|
+| 1 | The bridge will hold | bet | world | 0.6 | 2026-02 | test |
+| 2 | The bridge will fall quietly | bet | people/bob | 0.4 | 2026-02 | test |
+<!--- gbrain:takes:end -->
+`;
 const PIECES = ['# Long\n\nThe first half.\n', 'The second half, with an ü.\n', '- 2026-02-01 | It was long.\n'];
 const vector = (dims: number, at: number) => `[${Array.from({ length: dims }, (_, i) => (i === at ? 0.6 : i === at + 1 ? 0.8 : 0)).join(',')}]`;
 
@@ -38,9 +49,12 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
     return Number(row!.id);
   };
   const ids: Record<string, number> = {};
-  const alice = await page('default', 'people/alice-example', FENCED, '{"rating": 12345678901234567890, "tags": ["x"]}', '- 2026-01-02 | Met Alice.\n', 'person');
+  const alice = await page('default', 'people/alice-example', FENCED, '{"rating": 7, "tags": ["x"]}', '- 2026-01-02 | Met Alice.\n', 'person');
   const acme = await page('default', 'companies/acme-example', 'Acme makes harbour cranes.', '{}', '', 'company');
   const secret = await page('default', 'meetings/secret', 'Nobody may know about the lighthouse.', '{"visibility": "private"}', '', 'meeting');
+  // Names and fields that no file can have as they are.
+  await page('default', 'notes/exact', 'It was counted.', '{"rating": 12345678901234567890}');
+  await page('default', 'notes/what?', 'A question.');
   const labelled = await page('default', 'notes/labelled', 'Marked with another word: submarine.', '{"confidentiality": "Secret"}');
   const gone = await page('default', 'notes/deleted', 'Was here.');
   await run('UPDATE pages SET deleted_at = now() WHERE id = $1', [gone]);
@@ -113,6 +127,13 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   await fact('nobody/yet', 'Somebody sails', 'world', 'people/alice-example');
   const taken = await fact('nobody/yet', 'Somebody owns a zeppelin', 'world', 'people/alice-example');
   await run('UPDATE facts SET superseded_by = $1, expired_at = now() WHERE id = $2', [next, taken]);
+  // A table of takes with somebody's own in it, a table that nothing ends, links that Postgres made from the text and by hand, and a page that an agent wrote.
+  const taker = await page('default', 'people/taker', TAKES);
+  await run(`INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, since_date) VALUES ($1, 1, 'The bridge will hold', 'bet', 'world', 0.6, '2026-02'), ($1, 2, 'The bridge will fall quietly', 'bet', 'people/bob', 0.4, '2026-02')`, [taker]);
+  await page('default', 'notes/broken', `${FENCED.slice(0, FENCED.indexOf('<!--- gbrain:facts:end'))}\nAll of this comes after it.\n`);
+  const linked = await page('default', 'notes/linked', 'She works at [[companies/acme-example]].');
+  await run(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, link_kind) VALUES ($1, $2, 'works_at', 'She works at Acme.', 'markdown', 'plain'), ($1, $2, 'invested_in', 'by hand', 'manual', NULL)`, [linked, acme]);
+  await run("UPDATE pages SET trust_tier = 'agent_written' FROM (SELECT set_config('gbrain.write_trust_backfill', 'on', true)) s WHERE id = $1", [linked]);
   await run("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', 'nobody/yet', gbrain_fact_fingerprint('Somebody owns a zeppelin'))");
   const ended = await fact('nobody/yet', 'Somebody owned a kite', 'world', 'people/alice-example');
   await run('UPDATE facts SET expired_at = now() WHERE id = $1', [ended]);

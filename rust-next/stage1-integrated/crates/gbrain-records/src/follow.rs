@@ -5,6 +5,7 @@
 
 use crate::change::stay_private;
 use crate::facts::exactly;
+use crate::load::{is_copied, keep_copied, print_of, still_says};
 use crate::rows::{
     Body, Chunk, Fact, FollowedTo, Link, OtherName, Page, Source, Take, TimelineEntry, Version,
 };
@@ -535,6 +536,7 @@ impl Writer<'_> {
         let mut closed = false;
         for (fact, about) in facts {
             let by = fact.superseded_by;
+            let print = print_of(fact)?;
             let fact = Fact {
                 source: row.source.clone(),
                 in_file: true,
@@ -552,13 +554,19 @@ impl Writer<'_> {
                 self.only_here()?;
                 hides = true;
             }
-            let mut same = None;
+            // A copied row that this one was, then any but a copied one that the file never had.
+            let mut same: Option<(u8, u64)> = None;
             for (id, (said, f)) in &had {
                 if *said == words && self.r.subject_of(f)?.is(&subject) {
-                    same = Some(*id);
-                    break;
+                    let order = if still_says(&f.kept, &print) {
+                        0
+                    } else {
+                        1 + u8::from(is_copied(&f.kept) && !f.in_file)
+                    };
+                    same = Some(same.map_or((order, *id), |s| s.min((order, *id))));
                 }
             }
+            let same = same.map(|s| s.1);
             let found = same.and_then(|id| Some((id, had.remove(&id)?.1)));
             closed |= new.is_private() && found.as_ref().is_none_or(|(_, f)| !f.is_private());
             let id = match &found {
@@ -571,6 +579,20 @@ impl Writer<'_> {
             };
             if let Some(n) = new.kept["row_num"].as_u64() {
                 rows.insert(n, id);
+            }
+            // The file says of it what it said when it was copied.
+            if let Some((id, old)) = &found
+                && still_says(&old.kept, &print)
+            {
+                if new.is_private() && !old.is_private() {
+                    let new = Fact {
+                        visibility: new.visibility,
+                        updated_lsn: lsn,
+                        ..old.clone()
+                    };
+                    self.put(*id, 0, &new)?;
+                }
+                continue;
             }
             if by != 0 {
                 replaced.push((id, by));
@@ -593,6 +615,9 @@ impl Writer<'_> {
             };
             if new.kept.is_null() {
                 new.kept.clone_from(&old.kept);
+            } else if is_copied(&old.kept) {
+                keep_copied(&mut new.kept, &old.kept);
+                new.created_at.clone_from(&old.created_at);
             }
             if new != old {
                 new.updated_lsn = lsn;

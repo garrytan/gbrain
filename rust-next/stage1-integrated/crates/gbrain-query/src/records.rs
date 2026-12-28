@@ -18,6 +18,15 @@ pub enum Records {
     Followed(gbrain_sources::Brain),
 }
 
+pub(crate) fn in_use(e: Error) -> Error {
+    match e {
+        Error::Refused(why) if why == "another process has this brain open" => {
+            Error::Refused(format!("brain_in_use: {why}"))
+        }
+        e => e,
+    }
+}
+
 impl Records {
     pub fn open(dir: &Path, places: Option<&[Place]>) -> Result<Self> {
         let engine = Options { cache_bytes: CACHE_BYTES, ..Options::default() };
@@ -28,12 +37,7 @@ impl Records {
                 gbrain_sources::Brain::open(dir, places, &gbrain_sources::Options { engine, ..Default::default() }).map(Self::Followed)
             }
         };
-        open.map_err(|e| match e {
-            Error::Refused(why) if why == "another process has this brain open" => {
-                Error::Refused(format!("brain_in_use: {why}"))
-            }
-            e => e,
-        })
+        open.map_err(in_use)
     }
 
     pub fn engine(&self) -> &Engine {

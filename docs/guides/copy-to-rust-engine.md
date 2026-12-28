@@ -1,10 +1,10 @@
 # Copy a Postgres brain into the new Rust engine
 
-> **This copy can only be searched.** Its pages can't be opened by name or changed. It is not a moved brain: keep the Postgres brain, and keep
-> saving there.
+> **This is a copy, not a moved brain.** You can search it, open and change its pages and save facts in it, and nothing you change there
+> reaches the Postgres brain. Keep that one, and keep saving there.
 
 `gbrain engine copy` reads a whole Postgres brain, writes it into a new folder of the [opt-in Rust engine](../reference/engines-internals.md#the-rust-next-engine-a-preview),
-and then compares both sides, row by row. It is for trying the new engine's search on what you really have. Postgres stays your engine, and the
+and then compares both sides, row by row. It is for trying the new engine on what you really have. Postgres stays your engine, and the
 command changes nothing in it: it reads in one read-only transaction.
 
 ## Do it
@@ -26,8 +26,25 @@ command changes nothing in it: it reads in one read-only transaction.
 3. Read the end. `Everything is there.` and exit code 0 mean that every row is the same on both sides. Exit code 1 means that something
    differs or that the command failed. The rows that differ are named, private marks first.
 
-To search the copy, give it a home of its own (`GBRAIN_HOME=/somewhere/else`) with a `config.json` as in
+To use the copy, give it a home of its own (`GBRAIN_HOME=/somewhere/else`) with a `config.json` as in
 [the preview's reference](../reference/engines-internals.md#the-rust-next-engine-a-preview), and `database_path` set to the folder. Leave the config of your real brain alone.
+
+## Use it
+
+With that home, `gbrain query`, `get`, `put`, `edit`, `delete`, `restore`, `remember` and `forget` work on the copy, and `gbrain serve` gives an agent the same.
+[What this engine has and what it doesn't](../reference/engines-internals.md#the-rust-next-engine-a-preview) is the same for every brain on it, with these differences in a copy:
+
+- **Every page is a Markdown file** in the copy's own Git repositories, one for each source, in the folder's `files`. They push nowhere, and their history begins with the copy: the older versions
+  that Postgres had are kept in the copy, for the owner to see that nothing is missing, and not in Git.
+- **A private page stays out of Git,** as on every brain of this engine: its file is in the folder, and no commit has it. A source that belongs to one person is the exception. It has a repository of its own, with all its pages.
+- **An open page's file has only what everybody who reads the page may see.** A private fact, or a take that somebody holds, is kept beside the page. `get` tells the owner when there is something.
+  Such a fact can't be forgotten in the copy, and an open page's text never shows it.
+- **Changing a page keeps its facts, takes, links and timeline entries** as they came from Postgres, unless the change is to one of them. A link in a line you change is read again, and this
+  engine may then call it a plain mention where Postgres knew more, such as `works_at`. The changed page gets new passages, which need new embeddings from the model in the
+  config. Until it has them, words alone find it.
+- **A page that has no file can be found, but not opened or changed.** The end of the copy counts them and says why: a name that can't be a file's name, fields that can't be written as they are, or a broken facts or takes table in an open page.
+- **A page that was deleted in Postgres** can't be restored in the copy. Its name is free there.
+- **`gbrain pages move` is refused** in a copy.
 
 ## What it can't bring over
 
@@ -59,6 +76,6 @@ Run the same command again. It goes on after the last saved row and compares eve
 wants an empty folder.
 
 `gbrain engine compare --to ~/brain-copy` does the comparison again later. A Postgres brain that has changed since the copy shows as different: there is no
-sync between the two. `--json` answers in JSON, for both commands.
+sync between the two. So does a copy in which you have changed something: the pages you changed are the ones it names. `--json` answers in JSON, for both commands.
 
 To undo it, delete the folder. Nothing else was changed.

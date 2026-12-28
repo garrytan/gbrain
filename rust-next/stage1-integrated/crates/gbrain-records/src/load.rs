@@ -1,11 +1,19 @@
 //! Pages and facts as another database has them, with their numbers there. Nothing here asks whether they may be saved: they were. It only works in a
 //! store that `Store::rebuild` began, and `Writer::copied` ends it.
 
+use crate::beside::{self, AllWaiting, Beside};
+use crate::facts::exactly;
+use crate::follow::Content;
 use crate::rows::{
-    Body, Chunk, Fact, Link, Loading, Page, Row, Settings, Take, TimelineEntry, Version,
+    Body, Chunk, Fact, FollowedTo, Link, Loading, Page, Row, Saving, Settings, Take, TimelineEntry,
+    Version,
 };
-use crate::store::{Reader, Result, STORE, Snapshot, Tables, Writer, refuse};
+use crate::store::{Reader, Result, STORE, Snapshot, Store, Tables, Writer, refuse};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 /// A page and all that it owns. The numbers are those of the other database.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -21,6 +29,227 @@ pub struct Whole {
 
 /// What a copied row says about the change it came with. There is only one.
 pub const COPIED_AT: u64 = 1;
+
+/// Whether the row came from another database, which has written it into `kept` as it was.
+pub(crate) fn is_copied(kept: &Value) -> bool {
+    kept.get("postgres").is_some()
+}
+/// What the other database said about it stays with it, also if the file has it in other words.
+pub(crate) fn keep_copied(new: &mut Value, old: &Value) {
+    let (Some(old), Some(new)) = (old.as_object(), new.as_object_mut()) else {
+        return;
+    };
+    for (k, v) in old.iter().filter(|(k, _)| *k != SAID) {
+        new.entry(k).or_insert_with(|| v.clone());
+    }
+}
+/// The words alone, however they are spaced.
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// In `kept` of a copied row: a print of what the file said of it when it was copied. As long as the file says that, the row stays as the other database had it.
+const SAID: &str = "said";
+fn print(row: &impl Serialize) -> Result<Value> {
+    let all = Sha256::digest(serde_json::to_vec(row)?);
+    Ok(all[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+        .into())
+}
+/// Whether the file still says of this row what it said when it was copied.
+pub(crate) fn still_says(kept: &Value, print: &Value) -> bool {
+    is_copied(kept) && kept.get(SAID) == Some(print)
+}
+fn note(kept: &mut Value, print: Value) {
+    if let Some(kept) = kept.as_object_mut() {
+        kept.insert(SAID.into(), print);
+    }
+}
+fn unnote(kept: &mut Value) {
+    if let Some(kept) = kept.as_object_mut() {
+        kept.remove(SAID);
+    }
+}
+/// What a file says of a fact, but for where that is and how far the whole file is trusted.
+pub(crate) fn print_of(fact: &Fact) -> Result<Value> {
+    print(&Fact {
+        source: String::new(),
+        page: 0,
+        on: String::new(),
+        trust: String::new(),
+        kept: Value::Null,
+        ..fact.clone()
+    })
+}
+
+/// A row that the page's file says, too.
+pub(crate) trait OnPage: Row {
+    /// Whether both say the same, although each program reads a file in its own way.
+    fn is(&self, other: &Self) -> bool;
+    /// Whether the other database can have made this row from that in the file.
+    fn is_from(&self, said: &Self) -> bool;
+    /// Several rows can come from one place in the file.
+    const SHARE: bool;
+    fn stays(&mut self) -> &mut bool;
+    fn kept_of(&mut self) -> &mut Value;
+    /// Without what only the store knows.
+    fn bare(&self) -> Self;
+    /// This one is from the file, and `had` is what was copied.
+    fn goes_on(&mut self, had: &Self);
+}
+macro_rules! on_page {
+    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, |$c:ident| $bare:expr) => {
+        impl OnPage for $name {
+            const SHARE: bool = $share;
+            fn is(&self, other: &Self) -> bool {
+                let ($a, $b) = (self, other);
+                $same
+            }
+            fn is_from(&self, said: &Self) -> bool {
+                let ($a, $b) = (self, said);
+                $from
+            }
+            fn stays(&mut self) -> &mut bool {
+                &mut self.stays
+            }
+            fn kept_of(&mut self) -> &mut Value {
+                &mut self.kept
+            }
+            fn bare(&self) -> Self {
+                let mut $c = self.clone();
+                $c.kept = Value::Null;
+                $bare;
+                $c
+            }
+            fn goes_on(&mut self, had: &Self) {
+                self.created_at.clone_from(&had.created_at);
+                if self.kept.is_null() {
+                    self.kept.clone_from(&had.kept);
+                } else {
+                    keep_copied(&mut self.kept, &had.kept);
+                }
+                unnote(&mut self.kept);
+            }
+        }
+    };
+}
+on_page!(
+    Link,
+    true,
+    |a, b| (a.to, &a.to_slug, &a.kind) == (b.to, &b.to_slug, &b.kind),
+    // The two don't call each kind the same.
+    FOUND.contains(&&*a.source) && (a.to, &a.to_slug) == (b.to, &b.to_slug),
+    |c| (c.to, c.to_slug, c.origin) = (0, String::new(), 0)
+);
+on_page!(
+    TimelineEntry,
+    false,
+    |a, b| a.date == b.date && words(&a.summary) == words(&b.summary),
+    a.is(b),
+    |c| c.event_page = 0
+);
+on_page!(
+    Take,
+    false,
+    |a, b| a.holder == b.holder && words(&a.claim) == words(&b.claim),
+    a.is(b),
+    |c| c.replaced_by = 0
+);
+
+type Numbered<T> = Vec<(u64, T)>;
+/// Those that a new text can take away, and what it says besides those that stay.
+pub(crate) fn with_copied<T: OnPage + Clone>(
+    mut had: Vec<(u64, T)>,
+    wanted: Vec<T>,
+) -> Result<(Numbered<T>, Vec<T>)> {
+    let mut stay = Vec::new();
+    let mut copied = Vec::new();
+    for (n, h) in &mut had {
+        if *h.stays() {
+            stay.push(h.clone());
+        } else if is_copied(h.kept_of()) {
+            copied.push((*n, h.clone()));
+        }
+    }
+    had.retain_mut(|h| !*h.1.stays());
+    let mut out = Vec::new();
+    for mut w in wanted {
+        if copied.is_empty() && stay.is_empty() {
+            out.push(w);
+            continue;
+        }
+        let said = print(&w.bare())?;
+        let mut same: Vec<(u64, T)> = Vec::new();
+        copied.retain_mut(|h| {
+            let is = still_says(h.1.kept_of(), &said)
+                && h.1.is_from(&w)
+                && (T::SHARE || same.is_empty());
+            if is {
+                same.push(h.clone());
+            }
+            !is
+        });
+        if !same.is_empty() {
+            out.extend(same.into_iter().map(|h| h.1));
+        } else if let Some(i) = copied.iter().position(|h| h.1.is(&w)) {
+            w.goes_on(&copied.remove(i).1);
+            out.push(w);
+        } else if !stay.iter().any(|s| s.is(&w)) {
+            out.push(w);
+        }
+    }
+    Ok((had, out))
+}
+
+/// Links that a program finds in a text. The two don't call each kind the same.
+const FOUND: [&str; 5] = [
+    "frontmatter",
+    "markdown",
+    "mentions",
+    "mcp-remote-mention",
+    "wikilink-resolved",
+];
+
+type Print = Option<Value>;
+/// The rows of a page by their numbers, each with the print of what its file says of it. Facts have numbers of their own.
+#[derive(Debug, Default)]
+pub struct Said {
+    links: Vec<(u64, Print)>,
+    entries: Vec<(u64, Print)>,
+    takes: Vec<(u64, Print)>,
+    facts: Vec<(u64, Print)>,
+}
+impl Said {
+    /// How many the file doesn't say at all.
+    pub fn unsaid(&self) -> usize {
+        let all = [&self.links, &self.entries, &self.takes, &self.facts];
+        all.iter()
+            .flat_map(|a| *a)
+            .filter(|r| r.1.is_none())
+            .count()
+    }
+}
+/// Each place in the file stands for one row, or for all that can have been made from it.
+fn found<T: OnPage>(rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>> {
+    let mut left: Vec<Option<&T>> = said.iter().map(Some).collect();
+    let mut out = Vec::new();
+    for (n, mut r) in rows {
+        if *r.stays() {
+            continue;
+        }
+        let at = |by: fn(&T, &T) -> bool| left.iter().position(|s| s.is_some_and(|s| by(&r, s)));
+        let at = if T::SHARE {
+            at(|r, s| r.is_from(s) && r.is(s)).or_else(|| at(T::is_from))
+        } else {
+            at(T::is_from)
+        };
+        let from = at.and_then(|i| if T::SHARE { left[i] } else { left[i].take() });
+        out.push((n, from.map(|s| print(&s.bare())).transpose()?));
+    }
+    Ok(out)
+}
 
 impl Writer<'_> {
     fn is_loading(&self) -> Result<()> {
@@ -79,6 +308,53 @@ impl Writer<'_> {
             },
         )
     }
+    /// The page has this file, and `waits` is the number of the save that keeps it out of Git, or 0. What the file doesn't say stays when the file changes.
+    pub fn load_file(&mut self, page: u64, said: &Content, waits: u64) -> Result<()> {
+        self.is_loading()?;
+        let row = self.loaded(page)?;
+        let all = self.r.said(page, &row.source, said)?;
+        for (id, print) in all.facts {
+            if let Some(mut f) = self.r.get::<Fact>(id, 0)? {
+                f.in_file = print.is_some();
+                if let Some(print) = print {
+                    note(&mut f.kept, print);
+                }
+                self.put(id, 0, &f)?;
+            }
+        }
+        self.mark::<Link>(page, all.links)?;
+        self.mark::<TimelineEntry>(page, all.entries)?;
+        self.mark::<Take>(page, all.takes)?;
+        let new = Page {
+            waits,
+            ..row.clone()
+        };
+        self.save_page(page, Some(&row), &new)
+    }
+    fn mark<R: OnPage>(&mut self, page: u64, all: Vec<(u64, Print)>) -> Result<()> {
+        for (id, print) in all {
+            if let Some(mut r) = self.r.get::<R>(page, id)? {
+                match print {
+                    Some(print) => note(r.kept_of(), print),
+                    None => *r.stays() = true,
+                }
+                self.put(page, id, &r)?;
+            }
+        }
+        Ok(())
+    }
+    /// The files are in these commits, one for each source.
+    pub fn load_commits(&mut self, commits: &[(String, String)]) -> Result<()> {
+        self.is_loading()?;
+        for (source, commit) in commits {
+            let row = FollowedTo {
+                source: source.clone(),
+                commit: commit.clone(),
+            };
+            self.put(STORE, self.r.id_of(&["followed", source]), &row)?;
+        }
+        Ok(())
+    }
     /// Everything is in. Unlike `whole`, it changes no fact and no mark: the other database has settled those.
     pub fn copied(&mut self) -> Result<()> {
         self.is_loading()?;
@@ -86,7 +362,76 @@ impl Writer<'_> {
     }
 }
 
+/// Notes the saves that keep private pages out of Git, and writes all that Git doesn't have beside the store. Their numbers are those that `load_file` was
+/// given: from `COPIED_AT + 1` on, in the order they come in.
+pub fn write_beside(store: &Store, dir: &Path, at: u64, all: Vec<Saving>) -> Result<()> {
+    let mut waiting = AllWaiting::new();
+    store.write(redb::Durability::Immediate, |w| {
+        w.is_loading()?;
+        let mut lsn = COPIED_AT;
+        for saving in all {
+            lsn += 1;
+            w.waits_for_git_as(&saving.save.id)?;
+            let (held, saving) = (None, saving.into());
+            waiting.insert(lsn, beside::Waiting { at, held, saving });
+        }
+        w.count("applied", lsn)
+    })?;
+    Beside::of(store, || waiting)?.write(&dir.join(beside::NAME), &store.io)
+}
+
 impl<T: Tables> Reader<T> {
+    /// What a page's file says of what is on the page, but for rows that are marked as not in it.
+    pub fn said(&self, page: u64, source: &str, said: &Content) -> Result<Said> {
+        let mut links = Vec::new();
+        for (slug, link) in &said.links {
+            let to = self.page_meant(source, slug, false)?;
+            links.push(Link {
+                to: to.unwrap_or(0),
+                to_slug: to.map_or(slug.clone(), |_| String::new()),
+                ..link.clone()
+            });
+        }
+        let mut had = Vec::new();
+        for id in self.facts_of(page)? {
+            let f = self.get::<Fact>(id, 0)?;
+            if let Some(f) = f.filter(|f| f.page == page && f.in_file) {
+                had.push((id, exactly(&f.text), f));
+            }
+        }
+        let mut facts = Vec::new();
+        for (fact, about) in &said.facts {
+            let (words, print) = (exactly(&fact.text), print_of(fact)?);
+            let fact = Fact {
+                source: source.into(),
+                ..fact.clone()
+            };
+            let subject = self.subject_said(&fact, about.as_deref())?;
+            for (i, (id, said, f)) in had.iter().enumerate() {
+                if *said == words && self.subject_of(f)?.is(&subject) {
+                    facts.push((*id, Some(print)));
+                    had.remove(i);
+                    break;
+                }
+            }
+        }
+        facts.extend(had.into_iter().map(|(id, _, _)| (id, None)));
+        Ok(Said {
+            links: found(self.children(page)?, &links)?,
+            entries: found(self.children(page)?, &said.entries)?,
+            takes: found(self.children(page)?, said.takes.as_deref().unwrap_or(&[]))?,
+            facts,
+        })
+    }
+    /// A fact as it was given to `load_fact`, if the file says it or not.
+    pub fn whole_fact(&self, id: u64) -> Result<Option<Fact>> {
+        let mut fact = self.get::<Fact>(id, 0)?;
+        if let Some(f) = &mut fact {
+            f.updated_lsn = 0;
+            unnote(&mut f.kept);
+        }
+        Ok(fact)
+    }
     /// As it was given to `load_page`, but for what the store writes itself.
     pub fn whole_page(&self, id: u64) -> Result<Option<Whole>> {
         let Some(page) = self.get::<Page>(id, 0)? else {
@@ -104,10 +449,18 @@ impl<T: Tables> Reader<T> {
             body: self.get(id, 0)?.unwrap_or_default(),
             chunks,
             versions: self.children(id)?,
-            links: self.children(id)?,
-            entries: self.children(id)?,
-            takes: self.children(id)?,
+            links: self.without_mark::<Link>(id)?,
+            entries: self.without_mark::<TimelineEntry>(id)?,
+            takes: self.without_mark::<Take>(id)?,
         }))
+    }
+    fn without_mark<R: OnPage>(&self, page: u64) -> Result<Vec<(u64, R)>> {
+        let mut all = self.children::<R>(page)?;
+        for (_, r) in &mut all {
+            *r.stays() = false;
+            unnote(r.kept_of());
+        }
+        Ok(all)
     }
     /// How many rows of each kind are there, whoever owns them.
     pub fn counted(&self) -> Result<BTreeMap<&'static str, u64>> {

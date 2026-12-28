@@ -49,7 +49,7 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(JSON.stringify(lines.filter(l => l.source))).toContain('notes/purged');
     expect(sent.zero_embeddings).toBe(1);
     // No number is rounded on the way.
-    expect(lines.find(l => l.page?.id === ids['people/alice-example'])!.page.page.frontmatter).toContain('12345678901234567890');
+    expect(lines.find(l => l.page?.id === ids['notes/exact'])!.page.page.frontmatter).toContain('12345678901234567890');
     expect(JSON.stringify(lines)).toContain('\\"big\\": 12345678901234567890');
   });
 
@@ -102,7 +102,7 @@ export function brainCopyCases(get: () => BrainEngine): void {
     const alice = page('people/alice-example');
     expect(alice.takes.map((t: [number, Line]) => t[1].holder)).toEqual(['world']);
     expect(alice.page.kept.rows.takes[0]).toContain('Alice will go');
-    expect(sent.hidden_takes).toBe(1);
+    expect(sent.hidden_takes).toBe(2);
   });
 
   test('what Postgres shows nobody, not even the owner, is kept where no search in the copy finds it', async () => {

@@ -16,7 +16,11 @@ import { opError } from '../ops/contract.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { pageEligibleSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { isSourceFederated } from '../sources-load.ts';
-import { sanitizeRemoteBody } from '../remote-body.ts';
+import { serializePageToMarkdown } from '../markdown.ts';
+import { remoteReadCuts, sanitizeRemoteBody } from '../remote-body.ts';
+import { stampTrustMarker } from '../trust/channel.ts';
+import { isTrustTier } from '../trust/tier.ts';
+import type { Page } from '../types.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
 import {
   namesReadersSql, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateFactFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment,
@@ -156,7 +160,7 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
     (SELECT max(id) FROM page_versions)::text AS versions, (SELECT max(id) FROM links)::text AS links, (SELECT max(id) FROM timeline_entries)::text AS entries, (SELECT max(id) FROM content_chunks)::text AS chunks`);
   const copied = Object.fromEntries([...rows].filter(([t]) => FATES.get(t) === 'copied' || FATES.get(t) === 'kept'));
   return {
-    from: { ...brain, rows: copied, leave_out: [...leaveOut].sort(), format: 1 },
+    from: { ...brain, rows: copied, leave_out: [...leaveOut].sort(), format: 2 },
     columns: model ? { [columnName(model, dims)]: dims } : {},
     rows, leftOut: [...left].map(([kind, there]) => ({ kind, what: what(kind), rows: there })), notNeeded, settings: [...said.keys()],
     notes: {
@@ -185,9 +189,11 @@ export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: 
   const [owner] = await tx.executeRaw<{ value: string }>("SELECT value FROM config WHERE key = 'access.owner_member'");
   if (owner?.value) yield line({ settings: { owner: owner.value } });
   const closed = new Set<string>();
+  const forOne = new Set<string>();
   const policy = await resolveReadEligibility({ engine: tx });
   for await (const source of sources(tx, seen, s(owner?.value), policy, sent)) {
     if (source.private_to || source.owner_only) closed.add(s(source.id));
+    if (source.private_to) forOne.add(s(source.id));
     yield line({ source });
   }
   for (const m of await tx.executeRaw<Raw>(`SELECT m.id, COALESCE(m.email, '') AS email, m.disabled_at IS NOT NULL OR m.tombstoned_at IS NOT NULL AS disabled, to_jsonb(m)::text AS row,
@@ -198,7 +204,7 @@ export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: 
     const ids = await nextPages(tx, last);
     if (ids.length === 0) break;
     last = ids.at(-1)!;
-    for (const page of await pages(tx, seen, ids, closed, policy, sent)) yield line({ page });
+    for (const page of await pages(tx, seen, ids, closed, forOne, policy, sent)) yield line({ page });
   }
   yield* facts(tx, seen, Math.max(0, after - seen.factsAfter), closed, policy, sent);
   for (const p of await tx.executeRaw<Raw>('SELECT DISTINCT source_id AS source, content_hash FROM page_purges WHERE content_hash IS NOT NULL ORDER BY 1, 2')) yield line({ purged: p });
@@ -282,15 +288,26 @@ async function pieces(tx: Reader, of: Array<{ page: number; generation: number; 
 }
 
 /** What everybody who may read the page gets of its text, as get_page answers it. Null if that is all of it. */
-async function openText(tx: Reader, page: Raw, truth: string, timeline: string): Promise<[string, string] | null> {
+async function openText(tx: Reader, page: Raw, truth: string, timeline: string, openTakes?: ReadonlySet<number>): Promise<[string, string] | null> {
   if (!`${truth}${timeline}`.includes('gbrain:')) return null;
   const omitRows = await heldRowsForCaller(tx, true, { sourceId: s(page.source_id), slug: s(page.slug), compiled_truth: truth, timeline });
-  const clean = (text: string) => sanitizeRemoteBody(text, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows });
+  const clean = (text: string) => sanitizeRemoteBody(text, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, openTakes });
   const open: [string, string] = [clean(truth), clean(timeline)];
   return open[0] === truth && open[1] === timeline ? null : open;
 }
 
-async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): Promise<Raw[]> {
+/** The page as a file in its source's repository, which everybody who may read the source can get. So an open page has only what everybody reads there, and a private one stays out of Git and has all. */
+async function fileOf(tx: Reader, p: Raw, tags: string[], forOne: boolean, openTakes: ReadonlySet<number>): Promise<{ file: string } | { no_file: string }> {
+  const [truth, timeline] = [s(p.compiled_truth), s(p.timeline)];
+  if (!p.private && !forOne && [truth, timeline].some(remoteReadCuts)) return { no_file: 'a facts or takes table in its text is broken, so others get only a part of the page' };
+  const [compiled_truth, dated] = (p.private || forOne ? null : await openText(tx, p, truth, timeline, openTakes)) ?? [truth, timeline];
+  const said: unknown = JSON.parse(s(p.frontmatter) || '{}');
+  const fields = isPlainObject(said) ? said : {};
+  return { file: serializePageToMarkdown({ slug: p.slug, type: p.type, title: p.title, compiled_truth, timeline: dated, frontmatter: isTrustTier(p.trust_tier) ? stampTrustMarker(fields, p.trust_tier) : fields } as Page, tags, p.private ? { frontmatterOverrides: { visibility: 'private' } } : {}) };
+}
+const isPlainObject = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySet<string>, forOne: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): Promise<Raw[]> {
   const read = (sql: string) => tx.executeRaw<Raw>(sql, [ids]);
   // The other side has one word for a page nobody finds: deleted. When it really was, if it was, is in `kept`.
   const rows = await read(`SELECT p.id, p.source_id, p.slug, p.type, p.title, p.compiled_truth, p.timeline, p.frontmatter::text AS frontmatter, p.content_hash, p.knowledge_revision::text AS revision,
@@ -304,6 +321,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     if (!text) throw opError('internal_error', `The text of ${s(p.source_id)}/${s(p.slug)} is stored in pieces and one is missing, so nothing after it was copied.`, 'Run gbrain doctor on the Postgres brain, then the copy again.');
     p.compiled_truth = text.truth; p.timeline = text.timeline;
   }
+  const tags = group(await read(`SELECT page_id, tag FROM tags WHERE page_id = ANY($1::int[]) ORDER BY page_id, tag`), 'page_id');
   const names = group(await read(`WITH RECURSIVE was AS (
       SELECT p.id, p.source_id, h.old_slug AS slug FROM pages p JOIN slug_rename_history h ON (h.source_id, h.new_slug) = (p.source_id, p.slug) WHERE p.id = ANY($1::int[])
       UNION SELECT w.id, w.source_id, h.old_slug FROM was w JOIN slug_rename_history h ON (h.source_id, h.new_slug) = (w.source_id, w.slug)
@@ -323,7 +341,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     FROM links l JOIN pages p ON p.id = l.from_page_id JOIN pages o ON o.id = l.to_page_id WHERE l.from_page_id = ANY($1::int[]) ORDER BY l.from_page_id, l.id`), 'from_page_id');
   const entries = group(await read(`SELECT t.id, t.page_id, t.date::text AS date, t.source, t.summary, t.detail, t.event_page_id, ${time('t.created_at')} AS created_at, to_jsonb(t)::text AS row,
       (${privateTimelineEventFilterFragment('t')}${ownerOnlyTimelineAllowedSql('t')} AND ${projectionEligibleSql('timeline_entries', 't', policy)}) AS open, (${projectionEligibleSql('timeline_entries', 't', policy)}) AS shown FROM timeline_entries t WHERE t.page_id = ANY($1::int[]) ORDER BY t.page_id, t.id`), 'page_id');
-  const takes = group(await read(`SELECT t.id, t.page_id, t.claim, t.kind, t.holder, t.weight, t.active, ${time('t.created_at')} AS created_at, t.since_date, t.until_date, (to_jsonb(t) - 'embedding')::text AS row,
+  const takes = group(await read(`SELECT t.id, t.page_id, t.row_num, t.claim, t.kind, t.holder, t.weight, t.active, ${time('t.created_at')} AS created_at, t.since_date, t.until_date, (to_jsonb(t) - 'embedding')::text AS row,
       (SELECT r.id FROM takes r WHERE (r.page_id, r.row_num) = (t.page_id, t.superseded_by)) AS replaced_by, (t.holder = 'world'${ownerOnlyTakeAllowedSql('t')} AND ${projectionEligibleSql('takes', 't', policy)}) AS open, (${projectionEligibleSql('takes', 't', policy)}) AS shown FROM takes t WHERE t.page_id = ANY($1::int[]) ORDER BY t.page_id, t.id`), 'page_id');
   const beside = new Map(ids.map(id => [id, {} as Record<string, string[]>]));
   const keep = (page: unknown, table: string, row: unknown) => { const its = beside.get(n(page)); if (its) (its[table] ??= []).push(s(row)); };
@@ -398,6 +416,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       id, open: everybody && !p.deleted_at, private: p.private === true,
       page: { ...filled({ source: p.source_id, slug: p.slug, kind: p.type, title: p.title, content_hash: p.content_hash, revision: p.revision, trust: p.trust_tier, deleted_at: p.deleted_at }),
         other_names: (names.get(id) ?? []).map(o => ({ slug: s(o.slug), moved: o.moved === true })), frontmatter: s(p.frontmatter) || '{}', kept: kept(p.row, beside.get(id)) },
+      ...(p.deleted_at ? {} : await fileOf(tx, p, (tags.get(id) ?? []).map(t => s(t.tag)), forOne.has(s(p.source_id)), new Set(claims.filter(t => t.open === true).map(t => n(t.row_num))))),
       body: filled({ truth, timeline, open: await openText(tx, p, truth, timeline) }),
       chunks: passages.map(c => ({ ...filled({ text: c.shown, source: c.chunk_source }), kept: kept(c.row, c.shown === s(c.chunk_text) ? undefined : { chunk_text: [s(c.chunk_text)] }) })),
       vectors: vectors.length ? Object.fromEntries(Object.keys(seen.columns).map(name => [name, vectors])) : {},

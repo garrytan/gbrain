@@ -23,7 +23,7 @@ use std::sync::{Mutex, PoisonError};
 
 pub(crate) const COLUMNS: &str = "search-columns.json";
 /// Where the files of its pages are. Only a brain that follows Git has it.
-const SOURCES: &str = "sources.json";
+pub(crate) const SOURCES: &str = "sources.json";
 pub(crate) const RECORDS: &str = "records.redb";
 
 /// An embedding column's name and its number of dimensions.
@@ -86,6 +86,8 @@ pub struct Brain {
     columns: Columns,
     pub(crate) saving: Mutex<()>,
     pub(crate) embedding: Mutex<()>,
+    /// It's a copy of another brain.
+    is_copy: bool,
     /// Saves since the last flush.
     pub unflushed: AtomicU64,
 }
@@ -143,6 +145,7 @@ impl Brain {
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
+        crate::copy::is_ready(dir)?;
         let columns: Columns = match std::fs::read(dir.join(COLUMNS)) {
             Ok(kept) => listed(COLUMNS, &kept)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir.join(RECORDS).exists() => {
@@ -157,11 +160,18 @@ impl Brain {
             }
             Err(e) => return Err(e.into()),
         };
-        let places: Option<Vec<Place>> = match std::fs::read(dir.join(SOURCES)) {
+        let mut places: Option<Vec<Place>> = match std::fs::read(dir.join(SOURCES)) {
             Ok(kept) => Some(listed(SOURCES, &kept)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
+        // A copy's files are in its own folder, wherever somebody moves that.
+        let is_copy = dir.join(crate::copy::COPY_OF).exists();
+        if is_copy {
+            for p in places.iter_mut().flatten() {
+                p.root = dir.join(&p.root);
+            }
+        }
         let records = Records::open(dir, places.as_deref())?;
         let named: Vec<(&str, usize)> = columns
             .iter()
@@ -178,6 +188,7 @@ impl Brain {
             columns,
             saving: Mutex::default(),
             embedding: Mutex::default(),
+            is_copy,
             unflushed: AtomicU64::new(0),
         };
         brain.compare()?;
@@ -475,6 +486,13 @@ impl Brain {
         let Records::Followed(brain) = &self.records else {
             return Err(Error::Refused("no_sources: this brain has no repositories, so its pages can't be read or saved by name".into()));
         };
+        if self.is_copy && name == "move_page" {
+            return Ok(json!({ "refused": {
+                "code": "engine_capability_missing",
+                "message": "In a copy of another brain, pages can't move to another source yet. Nothing was moved.",
+                "suggestion": "Move them in the brain that this is a copy of, then make a new copy.",
+            } }));
+        }
         let named = |name: &str, caller: &Caller| {
             let readable = brain.engine().store.newest().readable(caller);
             self.lookup.named(&name_key(name), &readable).iter().map(u64::from).collect()

@@ -58,6 +58,8 @@ fn blank<T: Default + PartialEq>(v: &T) -> bool {
 //
 // `kept` is what the store has no field for. Nobody but the brain's owner gets it, because the store doesn't know what it is. A save that leaves it out keeps what was there.
 //
+// `stays`: the row came with a copy from another database, and the page's file doesn't say it. So no save of the file takes it away.
+//
 // Owned by a page: the owner number is the page's number, and purging the page removes all of them.
 rows! {
     1 Page { source: String, slug: String, kind: String, title: String, frontmatter: Value, content_hash: String, revision: String,
@@ -68,11 +70,11 @@ rows! {
     4 Version { revision: String, title: String, kind: String, frontmatter: Value, content_hash: String, at: String, reason: String,
                 truth: String, timeline: String, open: Option<(String, String)>, kept: Value }
     5 Link { to: u64, kind: String, context: String, source: String, form: String, created_at: String, past: bool, start: String, end: String,
-             stated_on: String, origin: u64, to_slug: String, kept: Value }
+             stated_on: String, origin: u64, to_slug: String, stays: bool, kept: Value }
     6 TimelineEntry { date: String, source: String, summary: String, detail: String, created_at: String,
-                      event: String, taken_from: Vec<Origin>, event_page: u64, kept: Value }
+                      event: String, taken_from: Vec<Origin>, event_page: u64, stays: bool, kept: Value }
     7 Take { claim: String, kind: String, holder: String, #[serde(serialize_with = "finite")] weight: f32, active: bool, created_at: String,
-             since: String, until: String, replaced_by: u64, taken_from: Vec<Origin>, kept: Value }
+             since: String, until: String, replaced_by: u64, taken_from: Vec<Origin>, stays: bool, kept: Value }
 }
 
 // Each owns itself, so it can be removed alone. `on` is the name of the page a fact is written on, and `page` its number. `subject` is what it is about,

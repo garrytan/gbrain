@@ -9440,6 +9440,251 @@ var init_sync = __esm(() => {
 });
 
 // src/core/takes-fence.ts
+function reservationRow(rowNum) {
+  return { rowNum, claim: TAKE_RESERVATION_CLAIM, kind: "take", holder: "world", weight: 0, source: TAKE_RESERVATION_SOURCE, active: false };
+}
+function isValidHolder(holder) {
+  return HOLDER_REGEX.test(holder);
+}
+function takesHeaderRewriteWarnings(headerCells) {
+  const out = [];
+  const lower = headerCells.map((c) => c.trim().toLowerCase());
+  if (lower.length < TAKES_REQUIRED_BASE_COUNT) {
+    out.push(`TAKES_HEADER_NON_CANONICAL: takes header has ${lower.length} columns ` + `(expected at least ${TAKES_REQUIRED_BASE_COUNT}: ${TAKES_BASE_COLUMNS.slice(0, TAKES_REQUIRED_BASE_COUNT).join(" | ")})`);
+  }
+  const baseCount = Math.min(lower.length, TAKES_BASE_COLUMNS.length);
+  for (let pos = 0;pos < baseCount; pos++) {
+    const canonical = TAKES_BASE_COLUMNS[pos];
+    const ok = lower[pos] === canonical || pos === 3 && lower[pos] === "holder";
+    if (!ok) {
+      out.push(`TAKES_HEADER_NON_CANONICAL: takes header column ${pos + 1} does not match canonical "${canonical}"`);
+    }
+  }
+  const seenExtra = new Set;
+  for (let pos = TAKES_BASE_COLUMNS.length;pos < lower.length; pos++) {
+    const col = lower[pos];
+    if (!RESOLUTION_HEADER_SET.has(col)) {
+      out.push(`TAKES_HEADER_NON_CANONICAL: takes header has unsupported column at position ${pos + 1}`);
+    } else if (seenExtra.has(col)) {
+      out.push(`TAKES_HEADER_NON_CANONICAL: takes header repeats resolution column "${col}" at position ${pos + 1}`);
+    } else {
+      seenExtra.add(col);
+    }
+  }
+  return out;
+}
+function parseQualityCell(raw) {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed)
+    return;
+  if (QUALITY_VALUES.has(trimmed))
+    return trimmed;
+  return;
+}
+function parseFloatCell(raw) {
+  return parsePlainNumberCell(raw);
+}
+function parseStringCell2(raw) {
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : undefined;
+}
+function parseWeightCell(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed.endsWith("%"))
+    return parsePlainNumberCell(trimmed);
+  const percent = parsePlainNumberCell(trimmed.slice(0, -1));
+  return percent === undefined ? undefined : percent / 100;
+}
+function parseSinceCell(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed)
+    return {};
+  const rangeMatch = trimmed.match(/^(.+?)\s*(?:→|->)\s*(.+)$/);
+  if (rangeMatch) {
+    return { since: rangeMatch[1].trim(), until: rangeMatch[2].trim() };
+  }
+  return { since: trimmed };
+}
+function parseTakesFence(body) {
+  const { beginIdx, endIdx } = locateOutsideCode(body, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
+  const warnings = [];
+  if (beginIdx === -1 && endIdx === -1) {
+    if (indexOfOutsideCode(body, "gbrain:takes:begin") !== -1) {
+      warnings.push('TAKES_FENCE_NEAR_MISS: found "gbrain:takes:begin" but not the exact ' + `marker "${TAKES_FENCE_BEGIN}" — use the three-dash comment form`);
+    }
+    return { takes: [], warnings, reservedRowNums: [] };
+  }
+  if (beginIdx === -1 || endIdx === -1) {
+    warnings.push("TAKES_FENCE_UNBALANCED: missing begin or end marker");
+    return { takes: [], warnings, reservedRowNums: [] };
+  }
+  if (endIdx < beginIdx) {
+    warnings.push("TAKES_FENCE_UNBALANCED: end marker before begin");
+    return { takes: [], warnings, reservedRowNums: [] };
+  }
+  const inner = body.slice(beginIdx + TAKES_FENCE_BEGIN.length, endIdx);
+  const lines = inner.split(`
+`);
+  const takes = [];
+  const reservedRowNums = [];
+  const rewriteWarnings = [];
+  let sawHeader = false;
+  let headerWidth = 0;
+  const resolutionColIdx = {};
+  const seenRowNums = new Set;
+  for (let i = 0;i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim())
+      continue;
+    const cells = parseRowCells(line);
+    if (!cells) {
+      rewriteWarnings.push(`TAKES_FENCE_NON_TABLE_LINE: non-table line inside takes fence (line ${i + 1})`);
+      continue;
+    }
+    if (!sawHeader) {
+      const lower = cells.map((c) => c.toLowerCase());
+      if (lower.includes("claim") && lower.includes("kind")) {
+        sawHeader = true;
+        headerWidth = cells.length;
+        rewriteWarnings.push(...takesHeaderRewriteWarnings(cells));
+        for (const tok of RESOLUTION_HEADER_TOKENS) {
+          const idx = lower.indexOf(tok, TAKES_BASE_COLUMNS.length);
+          if (idx !== -1)
+            resolutionColIdx[tok] = idx;
+        }
+        continue;
+      }
+      warnings.push(`TAKES_TABLE_MALFORMED: row before header: "${line.trim()}"`);
+      continue;
+    }
+    if (isSeparatorRow(cells))
+      continue;
+    if (cells.length < 6) {
+      warnings.push(`TAKES_TABLE_MALFORMED: only ${cells.length} cells in row "${line.trim()}"`);
+      continue;
+    }
+    const [rowNumStr, claimRaw, kindRaw, holderRaw, weightRaw, sinceRaw, sourceRaw = ""] = cells;
+    const rowNum = parseInt(rowNumStr, 10);
+    if (!Number.isFinite(rowNum) || rowNum <= 0) {
+      warnings.push(`TAKES_TABLE_MALFORMED: invalid row_num "${rowNumStr}"`);
+      continue;
+    }
+    if (seenRowNums.has(rowNum)) {
+      warnings.push(`TAKES_ROW_NUM_COLLISION: duplicate row_num ${rowNum}`);
+      continue;
+    }
+    seenRowNums.add(rowNum);
+    const kind = kindRaw.trim().toLowerCase();
+    if (!TAKE_KIND_VALUES.has(kind)) {
+      warnings.push(`TAKES_TABLE_MALFORMED: unknown kind "${kindRaw}" (expected fact|take|bet|hunch)`);
+      continue;
+    }
+    const holderTrimmed = holderRaw.trim();
+    if (!isValidHolder(holderTrimmed)) {
+      warnings.push(`TAKES_HOLDER_INVALID: "${holderTrimmed}" in row ${rowNumStr} (expected: world | brain | people/<slug> | companies/<slug>)`);
+    }
+    const weight = parseWeightCell(weightRaw);
+    if (weight === undefined) {
+      warnings.push(`TAKES_TABLE_MALFORMED: non-numeric weight "${weightRaw}"`);
+      continue;
+    }
+    const { text: claimText, struck } = stripStrikethrough(claimRaw);
+    if (struck && claimText === TAKE_RESERVATION_CLAIM && sourceRaw.trim() === TAKE_RESERVATION_SOURCE) {
+      reservedRowNums.push(rowNum);
+      const reset = kindRaw.trim() === "take" && holderRaw.trim() === "world" && weight === 0;
+      if (!reset || [sinceRaw, ...cells.slice(TAKES_BASE_COLUMNS.length)].some((c) => c.trim())) {
+        rewriteWarnings.push(`TAKES_RESERVATION_TEXT: row ${rowNum} keeps a removed take's number and also holds other values`);
+      }
+      continue;
+    }
+    if (cells.length > headerWidth && cells.slice(headerWidth).some((c) => c.trim())) {
+      rewriteWarnings.push(`TAKES_TABLE_EXTRA_CELLS: row ${rowNum} has ${cells.length} cells, more than its ${headerWidth} columns`);
+    }
+    const { since, until } = parseSinceCell(sinceRaw);
+    const cellAt = (col) => {
+      const idx = resolutionColIdx[col];
+      if (idx === undefined)
+        return;
+      return idx < cells.length ? cells[idx] : undefined;
+    };
+    const resolvedAt = cellAt("resolved");
+    const qualityRaw = cellAt("quality");
+    const evidenceRaw = cellAt("evidence");
+    const valueRaw = cellAt("value");
+    const unitRaw = cellAt("unit");
+    const byRaw = cellAt("by");
+    const resolvedQuality = qualityRaw !== undefined ? parseQualityCell(qualityRaw) : undefined;
+    if (qualityRaw !== undefined && qualityRaw.trim() !== "" && resolvedQuality === undefined) {
+      rewriteWarnings.push(`TAKES_QUALITY_UNRECOGNIZED: row ${rowNum} has an unrecognized quality value (expected correct|incorrect|partial|unresolvable)`);
+    }
+    const resolvedValue = valueRaw !== undefined ? parseFloatCell(valueRaw) : undefined;
+    if (valueRaw !== undefined && valueRaw.trim() !== "" && resolvedValue === undefined) {
+      rewriteWarnings.push(`TAKES_VALUE_NON_CANONICAL: row ${rowNum} has a non-numeric value cell (expected a plain number)`);
+    }
+    const resolvedOutcome = resolvedQuality === "correct" ? true : resolvedQuality === "incorrect" ? false : undefined;
+    takes.push({
+      rowNum,
+      claim: claimText,
+      kind,
+      holder: holderRaw.trim(),
+      weight,
+      sinceDate: since,
+      untilDate: until,
+      source: sourceRaw.trim() || undefined,
+      active: !struck,
+      resolvedAt: resolvedAt ? parseStringCell2(resolvedAt) : undefined,
+      resolvedQuality,
+      resolvedOutcome,
+      resolvedEvidence: evidenceRaw ? parseStringCell2(evidenceRaw) : undefined,
+      resolvedValue,
+      resolvedUnit: unitRaw ? parseStringCell2(unitRaw) : undefined,
+      resolvedBy: byRaw ? parseStringCell2(byRaw) : undefined
+    });
+  }
+  if (!sawHeader && takes.length === 0 && lines.some((l) => l.trim().startsWith("|"))) {
+    warnings.push("TAKES_TABLE_MALFORMED: pipe-rows present but no recognizable header");
+  }
+  return { takes, warnings, reservedRowNums, ...rewriteWarnings.length ? { rewriteWarnings } : {} };
+}
+function renderTakesFence(takes, reservedRowNums = []) {
+  const hasAnyResolution = takes.some((t) => t.resolvedQuality !== undefined || t.resolvedAt !== undefined || t.resolvedEvidence !== undefined || t.resolvedValue !== undefined || t.resolvedUnit !== undefined || t.resolvedBy !== undefined);
+  const header = hasAnyResolution ? `| # | claim | kind | who | weight | since | source | resolved | quality | evidence | value | unit | by |` : `| # | claim | kind | who | weight | since | source |`;
+  const separator = hasAnyResolution ? `|---|-------|------|-----|--------|-------|--------|----------|---------|----------|-------|------|----|` : `|---|-------|------|-----|--------|-------|--------|`;
+  const live = new Set(takes.map((t) => t.rowNum));
+  const reserved = [...new Set(reservedRowNums)].filter((n) => !live.has(n)).sort((a, b) => a - b);
+  const ordered = [];
+  for (const t of takes) {
+    while (reserved.length && reserved[0] < t.rowNum)
+      ordered.push(reservationRow(reserved.shift()));
+    ordered.push(t);
+  }
+  ordered.push(...reserved.map(reservationRow));
+  const rows = ordered.map((t) => {
+    const claimCell = t.active ? t.claim : `~~${t.claim}~~`;
+    const sinceCell = t.untilDate ? `${t.sinceDate ?? ""} → ${t.untilDate}` : t.sinceDate ?? "";
+    const w = formatWeight(t.weight);
+    const source = t.source ?? "";
+    const safe = escapeFenceCell;
+    const baseCells = `| ${t.rowNum} | ${safe(claimCell)} | ${t.kind} | ${safe(t.holder)} | ${w} | ${safe(sinceCell)} | ${safe(source)} |`;
+    if (!hasAnyResolution)
+      return baseCells;
+    const resolved = t.resolvedAt ? safe(t.resolvedAt) : "";
+    const quality = t.resolvedQuality ?? "";
+    const evidence = t.resolvedEvidence ? safe(t.resolvedEvidence) : "";
+    const value = t.resolvedValue !== undefined ? String(t.resolvedValue) : "";
+    const unit = t.resolvedUnit ? safe(t.resolvedUnit) : "";
+    const by = t.resolvedBy ? safe(t.resolvedBy) : "";
+    return `${baseCells} ${resolved} | ${quality} | ${evidence} | ${value} | ${unit} | ${by} |`;
+  });
+  const inner = ["", "", header, separator, ...rows, ""].join(`
+`);
+  return `${TAKES_FENCE_BEGIN}${inner}${TAKES_FENCE_END}`;
+}
+function formatWeight(w) {
+  if (Number.isInteger(w))
+    return w.toFixed(1);
+  return String(parseFloat(w.toFixed(2)));
+}
 function stripTakesFence(body) {
   if (typeof body !== "string")
     return body;
@@ -9454,7 +9699,7 @@ function stripTakesFence(body) {
   }
   return out + (truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt));
 }
-var TAKES_FENCE_BEGIN = "<!--- gbrain:takes:begin -->", TAKES_FENCE_END = "<!--- gbrain:takes:end -->", HOLDER_REGEX, TAKE_KIND_VALUES, QUALITY_VALUES, RESOLUTION_HEADER_TOKENS, RESOLUTION_HEADER_SET, TAKES_PAIR;
+var TAKE_RESERVATION_CLAIM = "(removed)", TAKE_RESERVATION_SOURCE = "removed", TAKES_FENCE_BEGIN = "<!--- gbrain:takes:begin -->", TAKES_FENCE_END = "<!--- gbrain:takes:end -->", HOLDER_REGEX, TAKE_KIND_VALUES, QUALITY_VALUES, TAKES_BASE_COLUMNS, RESOLUTION_HEADER_TOKENS, RESOLUTION_HEADER_SET, TAKES_REQUIRED_BASE_COUNT = 6, TAKES_PAIR;
 var init_takes_fence = __esm(() => {
   init_sync();
   init_fence_shared();
@@ -9462,6 +9707,7 @@ var init_takes_fence = __esm(() => {
   HOLDER_REGEX = new RegExp(`^(?:world|brain|(?:people|companies)/${SLUG_SEGMENT_PATTERN.source}|${SLUG_SEGMENT_PATTERN.source})$`, "u");
   TAKE_KIND_VALUES = new Set(["fact", "take", "bet", "hunch"]);
   QUALITY_VALUES = new Set(["correct", "incorrect", "partial", "unresolvable"]);
+  TAKES_BASE_COLUMNS = ["#", "claim", "kind", "who", "weight", "since", "source"];
   RESOLUTION_HEADER_TOKENS = ["resolved", "quality", "evidence", "value", "unit", "by"];
   RESOLUTION_HEADER_SET = new Set(RESOLUTION_HEADER_TOKENS);
   TAKES_PAIR = [{ begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END }];
@@ -11763,6 +12009,8 @@ function sanitizeRemoteBody(body, opts = {}) {
         output.push(text);
     } else if (region.pair === 0)
       output.push(renderFactsRegion(text, opts.includeWithdrawn, opts.omitRows));
+    else if (opts.openTakes?.size)
+      output.push(renderOpenTakes(text, opts.openTakes));
   }
   output.push(truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt));
   return output.join("");
@@ -11774,6 +12022,11 @@ function renderFactsRegion(region, includeWithdrawn = false, omitRows) {
       return renderFactsTable(parsed.facts.filter((row) => row.visibility === "world" && (includeWithdrawn || !row.forgotten) && !omitRows?.has(row.rowNum)));
   } catch {}
   return "";
+}
+function renderOpenTakes(region, open) {
+  const { takes, warnings } = parseTakesFence(region);
+  const shown = warnings.length ? [] : takes.filter((t) => t.holder === "world" && open.has(t.rowNum));
+  return shown.length ? renderTakesFence(shown) : "";
 }
 var PROTECTED_PAIRS;
 var init_remote_body = __esm(() => {
