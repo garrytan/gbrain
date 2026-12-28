@@ -242,7 +242,8 @@ async function lastPublished(engine: BrainEngine, { sourceId, incarnation, path,
  * commit of the range left it, as one of gbrain's, or a later one, can have left the version it `published`. Null: nothing tells them.
  */
 async function changesSinceImport(input: FileEditInput, paths: string[], read: string | null, imported: ReadonlySet<string>, published: Published | null): Promise<{ history: History; changes: Change[] } | null> {
-  const { gitRoot, from, target } = input;
+  // A source whose first sync stopped before its bookmark has no range yet: the page's own import starts it.
+  const { gitRoot, target } = input, from = input.from ?? read;
   if (!from) return null;
   const whole = await rangeHistory(gitRoot, from, target), history = whole ?? await readHistory(gitRoot, `${from}..${target}`, paths);
   if (!history) return null;

@@ -916,3 +916,11 @@ for (const confirmed of [false, true]) onEach(`a file cut off before its tables 
     expect(await tiers()).toEqual(before);
   }
 });
+
+for (const saved of [false, true]) onEach(`lines the owner deletes go when the first sync stopped before it moved its bookmark${saved ? ', and what an agent saved outside the file stays' : ''}`, async b => {
+  if (saved) { await b.save(); git(b.root, 'checkout', '--', PATH); }
+  await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("UPDATE sources SET last_commit=NULL WHERE id='default'"), TEST_WRITE_ATTRIBUTION));
+  b.edit(text => withoutBeta(without(/zebra/i)(text)));
+  await b.sync();
+  expect(await b.rows()).toEqual(saved ? { ...LEFT, facts: [...LEFT.facts, 'Agent saved a giraffe'], timeline: [...LEFT.timeline, 'Giraffe event'], tags: ['alpha', 'giraffe'] } : LEFT);
+});
