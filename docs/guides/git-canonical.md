@@ -256,7 +256,7 @@ file is refused with [`git_home_required`](write-refusals.md#git_home_required).
 | Detached pages and origin twins | Kept database-only. |
 | Derived data: chunks, embeddings, links and rows parsed from pages | Rebuilt from Git, never content of record. |
 | Write receipts and other operational records | Kept in the database as metadata; Git commits don't carry them. |
-| Facts taken from a private page | Saved in the database only and private, whichever page they are about: neither the subject's page nor `memory/unattributed` gets a row. `recall` finds them for the owner. A database backup keeps them; a rebuild from Git alone does not. A [private source](multi-source-brains.md#private-sources) keeps them in its files like other facts. |
+| Facts taken from a private page | Saved in the database only and private, whichever page they are about: neither the subject's page nor `memory/unattributed` gets a row. The same holds for a private fact that corrects one of these, and for one that was held and that you let in later. When the page they are about is renamed and gets a new title in the same commit, they follow its text to the new page. `recall` finds them for the owner. A database backup keeps them; a rebuild from Git alone does not. A [private source](multi-source-brains.md#private-sources) keeps them in its files like other facts. |
 | Facts held for an entity under a folder that is database-only | Held on that folder's holding page, which is database-only like the entity's own page would be. |
 
 A file under a Git LFS rule is refused with `git_lfs_not_enabled` unless

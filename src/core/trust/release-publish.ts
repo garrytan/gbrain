@@ -39,6 +39,9 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { prepareFenceFactAppend } from '../facts/fence-fact-append.ts';
 import { CONNECTOR_PAGE_FACT_NOTE } from '../facts/connector-pages.ts';
 import { assertFactNotWithdrawn } from '../facts/single-prepare.ts';
+import { recordDerivationInputs } from '../facts/derivation-inputs.ts';
+import { privateOriginInput } from '../facts/private-fact-pages.ts';
+import { PRIVATE_ORIGIN_NOTE } from '../persistence/database-only-note.ts';
 import { FENCE_SOURCE_DEFAULT } from '../facts/extract-from-fence.ts';
 import { isHoldingSlug, parseFactsFenceFor, UNATTRIBUTED_MEMORY_SLUG, type ParsedFact } from '../facts-fence.ts';
 import { sourceCanonicalGit } from '../persistence/git-door.ts';
@@ -248,7 +251,7 @@ export async function prepareTrustReleaseMutation(engine: BrainEngine, row: Writ
   await assertFactNotWithdrawn(engine, row.source_id, claim);
   const append = await prepareFenceFactAppend(engine, row, config, snapshot, indexed
     ? { mode: 'index-existing', rowNum: intent.row_num!, fact, pendingTier: 'user_confirmed' }
-    : { fact, pendingTier: 'user_confirmed' });
+    : { fact, pendingTier: 'user_confirmed', databaseOnly: p.private_origin === true });
   if (indexed) {
     const cell = await cellAt(engine, snapshot!.page, intent.row_num!);
     if (cell && ((cell.context ?? null) !== (str(p.context) ?? null) || (cell.source ?? FENCE_SOURCE_DEFAULT) !== (str(p.source) ?? FENCE_SOURCE_DEFAULT))) {
@@ -270,15 +273,16 @@ export async function prepareTrustReleaseMutation(engine: BrainEngine, row: Writ
   };
   const page = append.prepared;
   return {
-    ...(page ?? {}), observedRevision: snapshot?.revision ?? null, ...(append.rowNum === null ? { databaseOnlyReason: 'connector_page' as const } : {}),
+    ...(page ?? {}), observedRevision: snapshot?.revision ?? null, ...(append.rowNum === null ? { databaseOnlyReason: p.private_origin === true ? 'private_origin' as const : 'connector_page' as const } : {}),
     trust: { tier: 'user_confirmed', origin: { channel: 'trust_release', ...(hold.request_id ? { request_id: hold.request_id } : {}),
       ...(indexed ? { fields_previewed: true as const } : {}) } },
     validate: async tx => { await lockHold(tx); await assertFactNotWithdrawn(tx, row.source_id, claim); await page?.validate?.(tx); },
     apply: tx => withTrustPromotion(tx, 'user_confirmed', async () => {
       if (!(await releaseWriteGateHold(tx, intent.hold_id, intent.by))) throw decidedMeanwhile(intent.hold_id);
       const { id, pageReceipt } = await append.apply(tx);
+      if (p.private_origin === true) await recordDerivationInputs(tx, { table: 'facts', id, sourceId: row.source_id }, [privateOriginInput(`h${intent.hold_id}`)]);
       return { ...pageReceipt, ...append.fencesNormalized, status: 'released', hold_ref: `h${intent.hold_id}`, fact_id: id, row_num: append.rowNum, slug: row.slug,
-        ...(append.rowNum === null ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : {}) };
+        ...(append.rowNum === null ? { database_only: true, note: p.private_origin === true ? PRIVATE_ORIGIN_NOTE : CONNECTOR_PAGE_FACT_NOTE } : {}) };
     }),
   } as PreparedMutation;
 }

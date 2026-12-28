@@ -870,7 +870,7 @@ export async function recallRowsUnderOtherNames(
 ): Promise<SearchResult[]> {
   const scope = { ...searchScope, excludePrivate };
   const requireSafeChunks = appliesRemoteReadPolicy(ctx.remote);
-  const fanned = await withAliasFanOut(ctx.engine, rows, queryText, scope, { ...scope, requireSafeChunks }, () => aliasDeclarations(rows.slice(0, 10), queryText), resolving);
+  const fanned = await withAliasFanOut(ctx.engine, rows, queryText, scope, { ...scope, requireSafeChunks }, top => aliasDeclarations(top.slice(0, 10), queryText), resolving);
   await emitFanoutNotices(ctx, fanned.fanout, searchScope);
   let room = Math.floor(limit / 2);
   let out = fanned.results.filter(r => !r.matched_alias || room-- > 0);
