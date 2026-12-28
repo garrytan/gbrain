@@ -1,22 +1,18 @@
 /**
- * The decide egress gate: one consent contract for every path.
+ * The decide egress gate: the owner's own exclusions, on every path.
  *
- * A third-party provider receives a data class (query, candidates, facts,
- * conversation) only with consent for that provider (decide.egress.typesafe.
- * <class>, written by `gbrain decide enable`; for S1 `on`, the reranker
- * selection is the consent for query and candidate text). Denied sources are
- * refused on every provider. Private content never leaves without
- * decide.egress.private=allow: page candidates are checked by ONE batched
- * query per decision on (source_id, slug) with privatePagesFilterFragment
- * (which carries the #5525 derived-origin rule); facts use their own
- * visibility (default private); conversation text is private by nature.
- * Items with missing provenance are refused. The llm: provider follows
- * today's chat egress rules (only denied sources apply).
- *
- * A slot on by the key-aware default (DecideSlotConfig.keyDefault) treats the
- * TypeSafe key as consent for its own data classes and as the private opt-in
- * for its conversation and fact items only; page candidates keep the batched
- * visibility check and denied sources are refused as always.
+ * Configuring the provider is the permission: brain text, private pages, facts
+ * and conversations included, goes to it like to any chat model. Only what the
+ * owner turned off is refused: a denied source (decide.egress.deny_sources, on
+ * every provider), a data class (decide.egress.typesafe.<class>=deny; for S1
+ * `on`, the reranker selection decides for query and candidate text), and
+ * private content under decide.egress.private=deny. That last one checks page
+ * candidates with ONE batched query per decision on (source_id, slug) through
+ * privatePagesFilterFragment (which carries the #5525 derived-origin rule);
+ * facts use their own visibility and conversation text counts as private.
+ * Items with missing provenance are refused, because no exclusion can be
+ * checked on them. The llm: provider follows the chat rules (only denied
+ * sources apply).
  */
 import type { BrainEngine } from '../../engine.ts';
 import { withEngineScope } from '../../engine-scope.ts';
@@ -25,8 +21,7 @@ import { remoteEntityFloorSql } from '../../access/member-facts.ts';
 import { deletedPageProjectionHiddenSql, quarantinedProjectionHiddenSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../../eligibility/sql.ts';
 import { privatePagesFilterFragment, remoteProvenanceFloorSql, withoutCallerAccess } from '../../search/private-visibility.ts';
 import type { DecideConfig } from './config.ts';
-import { SLOT_SPECS } from './slots.ts';
-import type { DecideQuestion, DecideSlot, EvidenceItem } from './types.ts';
+import type { DecideQuestion, EvidenceItem } from './types.ts';
 
 export type EgressRefusal = 'egress_private_denied' | 'egress_class_denied' | 'missing_provenance' | 'denied_source';
 
@@ -114,14 +109,13 @@ export async function checkEgress(
   provider: string,
   state: Record<string, EvidenceItem>,
   questions: readonly DecideQuestion[],
-  opts: { consent?: 'decide' | 'reranker'; slot?: DecideSlot } = {},
+  opts: { consent?: 'decide' | 'reranker' } = {},
 ): Promise<EgressVerdict> {
   const thirdParty = provider.startsWith('typesafe:');
-  const keyDefaultClasses: readonly string[] = opts.slot && cfg.slots[opts.slot]?.keyDefault ? SLOT_SPECS[opts.slot].egressClasses : [];
   const denied = new Set(cfg.denySources);
   const all = [...Object.values(state), ...questions.flatMap((q) => Object.values(q.inputs ?? {}))];
   const needsPageCheck = thirdParty && opts.consent !== 'reranker' && cfg.egressPrivate === 'deny' && all.some((i) => i.class === 'candidates');
-  const needsFactCheck = thirdParty && cfg.egressPrivate === 'deny' && !keyDefaultClasses.includes('facts')
+  const needsFactCheck = thirdParty && cfg.egressPrivate === 'deny'
     && all.some((i) => i.class === 'facts' && i.visibility === 'world' && i.fact_id !== undefined && !(i.synthetic === true && i.source_id === 'dataset'));
   let visible = new Set<string>();
   let visibleFactSet = new Set<string>();
@@ -148,9 +142,8 @@ export async function checkEgress(
     if (provenanceMissing(item)) return 'missing_provenance';
     // S1 `on`: the reranker selection is the consent for query and candidate text (as with Voyage).
     if (opts.consent === 'reranker' && (item.class === 'query' || item.class === 'candidates')) return undefined;
-    if (!cfg.consent[item.class] && !keyDefaultClasses.includes(item.class)) return 'egress_class_denied';
+    if (!cfg.consent[item.class]) return 'egress_class_denied';
     if (cfg.egressPrivate === 'allow') return undefined;
-    if (keyDefaultClasses.includes(item.class) && (item.class === 'conversation' || item.class === 'facts')) return undefined;
     if (item.class === 'conversation') return 'egress_private_denied';
     if (item.class === 'facts') {
       if (item.visibility !== 'world') return 'egress_private_denied';

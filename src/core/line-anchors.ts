@@ -208,7 +208,12 @@ export function deliveredBlockLineRange(
   let primary: { anchor: EvidenceLineBlockInput['anchors'][number]; sel: number[] } | undefined;
   for (const a of block.anchors) {
     if (!a.mapped) continue;
-    const sel = a.pieces.filter(i => block.selected.has(i));
+    const sel = a.pieces.filter(i => {
+      if (!block.selected.has(i)) return false;
+      const piece = block.doc.pieces[i]!;
+      const end = i === order[order.length - 1] ? piece.end - trailingTrimmed : piece.end;
+      return Math.max(piece.start, a.start) < Math.min(end, a.end);
+    });
     if (sel.length > 0) {
       primary = { anchor: a, sel };
       break;

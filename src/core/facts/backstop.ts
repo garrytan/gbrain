@@ -40,6 +40,7 @@
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { factEventTime } from './event-time.ts';
 import type { BrainEngine, FactAttribution, FactInsertStatus, NewFact } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { withSpeakerNote } from './speaker-context.ts';
 import type { ResolutionSource } from '../entities/resolve.ts';
 import { isFactsBackstopEligible } from './eligibility.ts';
@@ -47,10 +48,11 @@ import type { PageType } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
 import type { ManagedFactsRefusal, ManagedFactsSession } from '../persistence/facts-maintenance.ts';
+import { refusedFence, type RefusedFence } from '../fence-repair/refusal.ts';
 import type { ExtractedFact } from './extract.ts';
 import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
-import { withAIInvocationPreflight } from '../ai/invocation-guard.ts';
+import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
 import { decideSingleFact } from './single-prepare.ts';
 import { cosineVerdict, dedupCapturedFacts, isCaptureLane, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
 import { warnSamePageShadow } from './same-page-shadow.ts';
@@ -137,6 +139,12 @@ export interface FactsBackstopCtx {
   source: FactsBackstopSource;
   /** Execution mode — D8. Default 'queue' (fire-and-forget). */
   mode?: 'queue' | 'inline';
+  /**
+   * #13122: queue mode submits a durable facts-absorb job in every process, not only a one-shot CLI. For work its caller
+   * has already acknowledged (a sync whose bookmark advanced, a connector whose cursor moved): nothing else owes it
+   * again, and the in-process queue loses it when a long-lived process (serve, autopilot) stops mid-call.
+   */
+  durable?: boolean;
   /** Notability filter — D4. Default 'all'; sync uses 'high-only'; the
    * ambient-writeback lane uses 'medium-and-up' in salient mode; page-write
    * jobs carry `facts.page_write_notability_filter` (notability-filter.ts). */
@@ -188,6 +196,16 @@ export interface FactsBackstopCtx {
    * their pages pass it again (persistence/facts-maintenance.ts).
    */
   reAdmitFileRefusals?: boolean;
+  /** Invoked immediately before calling the external LLM extractor (Cut C dispatch stamp). */
+  onBeforeLlmDispatch?: (managed: boolean) => Promise<void>;
+  /** Snapshot revision read by the caller (used for CAS-fenced empty-tail no-op advancement). */
+  readRevision?: string;
+  /** Durable coverage attempt lease id held by the caller, if any. */
+  attemptId?: string | null;
+  /** Policy hash bound to the active durable coverage attempt, if any. */
+  policyHash?: string | null;
+  /** When true, fail closed on extraction watermark/coverage DB write errors instead of swallowing. */
+  strictCoverage?: boolean;
 }
 
 /** Discriminated return shape based on FactsBackstopCtx.mode. */
@@ -196,7 +214,7 @@ export type FactsBackstopResult =
       mode: 'queue';
       enqueued: boolean;
       queueDepth: number;
-      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | `eligibility_failed:${string}`;
+      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | 'superseded' | `eligibility_failed:${string}`;
     }
   | {
       mode: 'inline';
@@ -204,6 +222,7 @@ export type FactsBackstopResult =
       duplicate: number;
       superseded: number;
       fact_ids: number[];
+      entity_slugs?: string[];
       write_requests?: WriteReceipt[];
       skipped?: 'extraction_disabled' | 'extraction_unavailable' | `eligibility_failed:${string}`;
       /** Set when the LLM extraction step failed non-transport-fatally (see runPipelineWithBody). */
@@ -222,6 +241,10 @@ export type FactsBackstopResult =
       refused?: ManagedFactsRefusal[];
       /** Large pages A7: the extractor read only part of the page (also stored in page_extraction_state). */
       input_truncated?: InputTruncated;
+      /** Segmented extraction stopped partway (e.g. cap_reached, purge_sweep_pending). */
+      segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped';
+      /** True when empty-tail watermark fast path already settled durable coverage. */
+      noop_settled?: boolean;
     };
 
 /** One pipeline run's input: the turn text plus its page provenance and observation date. */
@@ -239,7 +262,7 @@ interface PipelineInput {
 }
 
 /** One page or turn pipeline run's counts (runPipelineWithBody). */
-interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[] }
+interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[]; refused_fences?: RefusedFence[]; refused_gone?: string[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
 
 interface ParsedPageInput {
   slug: string;
@@ -454,35 +477,79 @@ export async function runFactsBackstop(
     // the in-process queue if durable submission fails (old schema, no
     // minions infra), preserving prior behavior + absorb-log visibility.
     const { isShortLivedCliProcess } = await import('./cli-process-mode.ts');
-    if (isShortLivedCliProcess()) {
+    const shortLived = isShortLivedCliProcess();
+    const { factsJobWillRun, signalFactsJobQueued } = await import('./drain-signal.ts');
+    if (shortLived || (ctx.durable && factsJobWillRun(ctx.engine))) {
       try {
         const { MinionQueue } = await import('../minions/queue.ts');
         const { createHash } = await import('node:crypto');
-        const contentHash = createHash('sha256')
-          .update(parsedPage.compiled_truth)
-          .digest('hex')
-          .slice(0, 16);
         const minions = new MinionQueue(ctx.engine);
         // [ENG-8] Caller-unset visibility resolves the brain default HERE
         // (not in the long-lived worker) so the durable payload carries the
         // visibility that was in force at write time.
         const { resolveDefaultVisibility } = await import('./visibility.ts');
+        const resolvedVis = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
+        const pageRow = await ctx.engine.readPageSnapshot(parsedPage.slug, { sourceId: ctx.sourceId });
+        let liveBodyForHash = parsedPage.compiled_truth;
+        const { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
+        const { offeredText } = await import('../engine-sql/derived-coverage-state.ts');
+        // Without a snapshot (the page was deleted meanwhile) the job still names its text, so it never extracts what replaces it.
+        let offered = offeredText({ extractableHash: computeExtractableContentHash(parsedPage.compiled_truth) });
+        if (pageRow && !pageRow.page.deleted_at) {
+          const { isSegmentedPage } = await import('../page-body/page-shape.ts');
+          const seg = isSegmentedPage(pageRow.page);
+          const liveCompiledTruth = seg ? null : pageRow.page.compiled_truth;
+          // #13122: a sync read this text from the stored page. Whoever stored another since decides whether that one is read.
+          if (ctx.durable && liveCompiledTruth !== null && computeExtractableContentHash(liveCompiledTruth) !== computeExtractableContentHash(parsedPage.compiled_truth)) return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'superseded' };
+          if (liveCompiledTruth !== null) liveBodyForHash = liveCompiledTruth;
+          offered = offeredText(liveCompiledTruth === null ? { bodyGeneration: pageRow.bodyGeneration } : { extractableHash: computeExtractableContentHash(liveCompiledTruth) });
+          const marked = await markFactsPending(ctx.engine, {
+            pageId: Number(pageRow.page.id),
+            revision: pageRow.revision,
+            compiledTruth: liveCompiledTruth,
+            segmented: seg,
+            bodyGeneration: seg ? (pageRow.bodyGeneration ?? null) : null,
+            policyHash: computeFactsPolicyHash({ notabilityFilter: ctx.notabilityFilter ?? 'all', visibility: resolvedVis, originKind: ctx.source }),
+            authorityRequestId: null,
+            writePolicy: {
+              origin_kind: ctx.source,
+              notability_filter: ctx.notabilityFilter ?? 'all',
+              visibility: resolvedVis,
+              remote_write: ctx.remote === true,
+              session_key: ctx.sessionId ?? `put_page:${parsedPage.slug}`,
+            },
+          }).catch(err => {
+            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+            return { noopAdvanced: false, held: false };
+          });
+          if (marked.noopAdvanced || marked.held) {
+            return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: marked.noopAdvanced ? 'body_unchanged' : 'held' };
+          }
+        }
+        const contentHash = createHash('sha256')
+          .update(liveBodyForHash)
+          .digest('hex')
+          .slice(0, 16);
         await minions.add(
           'facts-absorb',
           {
+            ...(pageRow ? { page_id: Number(pageRow.page.id), revision: pageRow.revision } : {}),
             slug: parsedPage.slug,
             sourceId: ctx.sourceId,
             source: ctx.source,
             sessionId: ctx.sessionId,
             notabilityFilter: ctx.notabilityFilter ?? 'all',
-            visibility: ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine)),
+            visibility: resolvedVis,
+            ...(offered ? { offered_text: offered } : {}),
             ...(ctx.model ? { model: ctx.model } : {}),
+            ...(ctx.remote === true ? { remote_write: true } : {}),
           },
           {
             queue: 'default',
             // Content-hash key: re-submits after edits, dedups rapid
             // identical writes (idempotent ON CONFLICT returns existing row).
-            idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${contentHash}`,
+            // #13122: the policy is part of it, so an offer under a new policy is not answered with the old job.
+            idempotency_key: ['facts-absorb', ctx.sourceId, parsedPage.slug, contentHash, resolvedVis, ctx.notabilityFilter ?? 'all', ...(ctx.remote === true ? ['remote'] : [])].join(':'),
             // 5 attempts at a 60s exponential base (not the 3×1s default):
             // execution-time chat_unavailable is config drift the operator
             // fixes on a human timescale — 3 attempts in ~seconds would
@@ -493,6 +560,7 @@ export async function runFactsBackstop(
             backoff_delay: 60_000,
           },
         );
+        if (!shortLived) signalFactsJobQueued(ctx.engine);
         return { mode: 'queue', enqueued: true, queueDepth: 0 };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -502,26 +570,80 @@ export async function runFactsBackstop(
         );
       }
     }
+    const { resolveDefaultVisibility } = await import('./visibility.ts');
+    const { isSegmentedPage } = await import('../page-body/page-shape.ts');
+    const {
+      computeExtractableContentHash,
+      computeExtractableWatermarkSha256,
+      computeExtractableWatermarkSha256Variants,
+      computeFactsPolicyHash,
+      markUnmanagedInProcessFactsPending,
+      runInProcessQueuedExtractionWithCoverage,
+    } = await import('./durable-coverage.ts');
+    const resolvedVisibility = ctx.visibility ?? await resolveDefaultVisibility(ctx.engine);
+    const queuePolicyHash = computeFactsPolicyHash({
+      notabilityFilter: ctx.notabilityFilter ?? 'all',
+      visibility: resolvedVisibility,
+      originKind: ctx.source ?? 'sync:import',
+    });
+    const queuedExtractableHash = parsedPage.segmentedPageId !== undefined
+      ? null
+      : computeExtractableContentHash(parsedPage.compiled_truth);
+    const queuedBodySha256 = parsedPage.segmentedPageId !== undefined
+      ? null
+      : computeExtractableWatermarkSha256(parsedPage.compiled_truth);
+    const queuedBodySha256Candidates = parsedPage.segmentedPageId !== undefined
+      ? null
+      : computeExtractableWatermarkSha256Variants(parsedPage.compiled_truth);
+    const pendingRes = await markUnmanagedInProcessFactsPending(ctx.engine, {
+      slug: parsedPage.slug,
+      sourceId: ctx.sourceId ?? 'default',
+      compiledTruth: parsedPage.compiled_truth,
+      source: ctx.source ?? 'sync:import',
+      notabilityFilter: ctx.notabilityFilter ?? 'all',
+      visibility: resolvedVisibility,
+      remote: ctx.remote === true,
+      sessionId: ctx.sessionId ?? null,
+      policyHash: queuePolicyHash,
+      storedText: ctx.durable ? queuedExtractableHash : null,
+    });
+    if (pendingRes.skipReason) {
+      return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: pendingRes.skipReason };
+    }
     // In-process queue lane: THIS process executes the extraction — gate here.
     const queueModel = await availabilityGate();
     if (!queueModel) {
       return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'extraction_unavailable' };
     }
-    ctx = { ...ctx, model: queueModel };
+    ctx = { ...ctx, model: queueModel, visibility: resolvedVisibility, policyHash: queuePolicyHash };
     const { getFactsQueue } = await import('./queue.ts');
     const queue = getFactsQueue();
-    const enqueued = queue.enqueue(async (signal) => {
-      // v0.31.2 (PR1 commit 13): facts:absorb writer wired here. Errors
-      // inside the queue worker were previously invisible (queue counter
-      // increments only). Now they land in ingest_log so doctor +
-      // dashboard surface failure modes per source.
+    const { outsideSourceFilesystem } = await import('../minions/source-filesystem.ts');
+    // The extraction outlives the sync that queued it, so it must not inherit that sync's checkout lock.
+    const enqueued = outsideSourceFilesystem(() => queue.enqueue(async (signal) => {
       try {
-        await runPipeline(parsedPage, ctx, signal);
+        // It can wait behind other work: the switch, and who may read the page, are read again when it starts.
+        if (!await isFactsExtractionEnabled(ctx.engine)) return;
+        await runInProcessQueuedExtractionWithCoverage(ctx.engine, {
+          unmanaged: pendingRes.unmanaged,
+          slug: parsedPage.slug,
+          sourceId: ctx.sourceId ?? 'default',
+          queuedExtractableHash,
+          queuedBodySha256,
+        queuedBodySha256Candidates,
+          policyHash: queuePolicyHash,
+          signal,
+          matchesSnapshot: (snap) => queuedExtractableHash === null
+            ? isSegmentedPage(snap.page)
+            : (!isSegmentedPage(snap.page) && computeExtractableContentHash(snap.page.compiled_truth) === queuedExtractableHash),
+          execute: async (hooks, live) => runPipeline(live ? { ...parsedPage, frontmatter: live.frontmatter ?? {} } : parsedPage, { ...ctx, ...hooks,
+            ...(live && await tightenToStoredPage(ctx.engine, ctx.sourceId, 'world', live) === 'private' ? { visibility: 'private' as const } : {}) }, signal),
+        });
       } catch (err) {
         const { writeFactsAbsorbFailure } = await import('./absorb-log.ts');
         await writeFactsAbsorbFailure(ctx.engine, parsedPage.slug, err, ctx.sourceId);
       }
-    }, ctx.sessionId ?? parsedPage.slug);
+    }, ctx.sessionId ?? parsedPage.slug));
 
     if (enqueued < 0) {
       // -1 means the queue is shutting down OR cap-overflow drop fired.
@@ -606,6 +728,10 @@ export async function runFactsPipeline(
   withdrawn_skipped?: number;
   /** GBRA-130 A-36 (managed): entity requests refused for their own page; the other entities' facts committed. */
   refused?: ManagedFactsRefusal[];
+  /** #13277: the pages whose facts fence refused their facts, and the row or line at fault. */
+  refused_fences?: RefusedFence[];
+  /** #13277 (managed): the refused pages that were deleted since. */
+  refused_gone?: string[];
 }> {
   return runPipelineWithBody({
     turnText,
@@ -632,13 +758,33 @@ async function runPipeline(
   // Large pages A7: past the watermark the extractor reads only the appended
   // tail; without a usable one it reads the head and the receipt says so.
   const { MAX_TURN_TEXT_CHARS } = await import('./extract.ts');
-  const { pageId, stored } = await readPageWatermark(ctx.engine, ctx.sourceId, parsedPage.slug, 'facts_backstop');
-  const plan = planExtraction(parsedPage.compiled_truth, stored, { cap: MAX_TURN_TEXT_CHARS, pipeline: 'facts_backstop', emptyTail: 'skip' });
-  if (!plan.text) return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] };
+  const { stripProtectedFencesForLlmExtraction } = await import('./durable-coverage.ts');
+  const extractableBody = stripProtectedFencesForLlmExtraction(parsedPage.compiled_truth);
+  const { pageId, stored, inputTruncated } = await readPageWatermark(ctx.engine, ctx.sourceId, parsedPage.slug, 'facts_backstop');
+  const plan = planExtraction(extractableBody, stored, { cap: MAX_TURN_TEXT_CHARS, pipeline: 'facts_backstop', emptyTail: 'skip' });
+  if (!plan.text) {
+    let noopSettled = false;
+    if (pageId !== null && ctx.readRevision) {
+      const { advanceFactsRevisionNoop, computeExtractableContentHash, isMissingDerivedCoverageSchemaError } = await import('./durable-coverage.ts');
+      noopSettled = await advanceFactsRevisionNoop(ctx.engine, {
+        pageId,
+        readRevision: ctx.readRevision,
+        extractableHash: computeExtractableContentHash(parsedPage.compiled_truth),
+        policyHash: ctx.policyHash ?? null,
+        attemptId: ctx.attemptId ?? null,
+        forceBodyUnchanged: stored !== null,
+        wasTruncated: Boolean(inputTruncated),
+      }).catch(err => {
+        if (ctx.strictCoverage || !isMissingDerivedCoverageSchemaError(err)) throw err;
+        return false;
+      });
+    }
+    return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], ...(noopSettled ? { noop_settled: true } : {}) };
+  }
   const result = await runPipelineWithBody(
     {
       turnText: parsedPage.compiled_truth,
-      ...(plan.mode === 'full' ? {} : { extractText: plan.text }),
+      ...(plan.text !== parsedPage.compiled_truth ? { extractText: plan.text } : {}),
       isDreamGenerated: false,  // eligibility check already rejected dream pages
       ref: parsedPage.slug,
       // #4819: page provenance for DB-only rows. The turn-path entry
@@ -650,7 +796,14 @@ async function runPipeline(
     ctx,
     abortSignal,
   );
-  if (pageId !== null && !result.skipped_reason && !abortSignal?.aborted) await commitExtractionPlan(ctx.engine, pageId, plan);
+  if (pageId !== null && !result.skipped_reason && !abortSignal?.aborted && !(result.refused?.length) && !(result.fence_refused)) {
+    await commitExtractionPlan(ctx.engine, pageId, plan, {
+      strict: ctx.strictCoverage,
+      attemptId: ctx.attemptId ?? null,
+      readRevision: ctx.readRevision ?? null,
+      allowSelfFenceRevisionDrift: result.entity_slugs.includes(parsedPage.slug),
+    });
+  }
   return plan.truncated ? { ...result, input_truncated: plan.truncated } : result;
 }
 
@@ -662,17 +815,20 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
   const observationDate = resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter });
   const { getFactsExtractionModel } = await import('./extract.ts');
   const { runSegmentedBackstop } = await import('./backstop-segments.ts');
-  const { results } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },
+  const { results, stop } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },
     model: ctx.model ?? await getFactsExtractionModel(ctx.engine), observation: observationDate ? JSON.stringify(observationDate) : null, signal: abortSignal,
     extract: text => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, ctx, abortSignal) });
   const sum = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
-  return results.reduce<PipelineResult>((a, b) => ({
+  const reduced = results.reduce<PipelineResult>((a, b) => ({
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,
     fact_ids: [...a.fact_ids, ...b.fact_ids], entity_slugs: [...new Set([...a.entity_slugs, ...b.entity_slugs])],
     skipped_reason: a.skipped_reason ?? b.skipped_reason, write_gate: mergeGateTally(a.write_gate, b.write_gate),
     fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page), dedup_vetoed: sum(a.dedup_vetoed, b.dedup_vetoed),
     withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
+    refused_fences: a.refused_fences || b.refused_fences ? [...a.refused_fences ?? [], ...b.refused_fences ?? []] : undefined,
+    refused_gone: a.refused_gone || b.refused_gone ? [...a.refused_gone ?? [], ...b.refused_gone ?? []] : undefined,
   }), { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] });
+  return stop ? { ...reduced, segmented_stop: stop } : reduced;
 }
 
 /**
@@ -749,7 +905,7 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
   const gateInput = derivedGateInput(derivation.trust, ctx.persistenceRequestId);
   const write_gate = emptyGateTally();
   const decideFact = (row: { fact: string; context?: string | null; source?: string | null }, slug: string | null, payload: Record<string, unknown>) =>
-    decideFactWrite({ ...row, source_text: row.fact.includes('[redacted]') ? input.turnText : null },
+    decideFactWrite({ ...row, source_text: row.fact.includes('[redacted]') ? (input.extractText ?? input.turnText) : null },
       { sourceId: ctx.sourceId, slug, payload: { ...payload, embedding: null }, input: gateInput, cfg: gateCfg });
   /** A DB-only insert: one attributed transaction at the derived tier, gated, with input edges for a new row. */
   const insertDerivedFact = (newFact: NewFact, originalSubject?: string | null) => maintenanceTransaction(ctx.engine, tx =>
@@ -976,13 +1132,23 @@ async function prepareOriginBinding(
   return { binding: { visibility, fenceable, originalSubjects }, facts, dropped, resolveForRun };
 }
 
+function resolveNotabilityAdmission(filter: FactsBackstopCtx['notabilityFilter']) {
+  const f = filter ?? 'all';
+  if (f === 'high-only') return { allowed: ['high'] as const, invalid: 'drop' as const };
+  if (f === 'medium-and-up') return { allowed: ['high', 'medium'] as const, invalid: 'drop' as const };
+  return undefined;
+}
+
+/** The page exists and only its text was left alone, so a fact saved in the database only keeps naming it. */
+const keepsPageName = ({ databaseOnlyReason }: { databaseOnlyReason?: string }) => databaseOnlyReason === 'file_database_drift' || databaseOnlyReason === 'connector_page';
+
 async function runPipelineBodyInner(
   input: PipelineInput,
   ctx: FactsBackstopCtx,
   abortSignal?: AbortSignal,
 ): Promise<PipelineResult> {
   const { extractFactsFromTurnWithOutcome, FactsExtractionError } = await import('./extract.ts');
-  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  const { resolveEntityForSave } = await import('../entities/name-key.ts');
   const { cosineSimilarity } = await import('./classify.ts');
   const { writeFactsToFence, lookupSourceLocalPath } = await import('./fence-write.ts');
   const { isBoundFactWithdrawn } = await import('./withdrawal.ts');
@@ -1002,21 +1168,13 @@ async function runPipelineBodyInner(
     managed.embedding = embedding && isAvailable('embedding', embedding.model) ? embedding : null;
   }
 
-  const filter = ctx.notabilityFilter ?? 'all';
-  // `all` means ALL TIERS — a pinned contract (test/facts-backstop.test.ts
-  // "notabilityFilter=all embeds and persists every tier"), so no admission
-  // is passed and the extractor labels low honestly instead of withholding
-  // it. Behavior note for the eval fix wave: pre-wave the extractor prompt
-  // told the model to skip low rows entirely, so `all` under-delivered on
-  // its own promise; it now really does capture them. Callers that want
-  // suppression pass 'high-only' (sync does).
-  const notabilityAdmission = filter === 'high-only'
-    ? { allowed: ['high'] as const, invalid: 'drop' as const }
-    : filter === 'medium-and-up'
-      ? { allowed: ['high', 'medium'] as const, invalid: 'drop' as const }
-      : undefined;
+  const notabilityAdmission = resolveNotabilityAdmission(ctx.notabilityFilter);
+  const rawLlmTurnText = input.extractText !== undefined ? input.extractText : input.turnText;
+  const llmTurnText = input.pageSlug
+    ? (await import('./durable-coverage.ts')).stripProtectedFencesForLlmExtraction(rawLlmTurnText)
+    : rawLlmTurnText;
   const extract = () => extractFactsFromTurnWithOutcome({
-    turnText: input.extractText ?? input.turnText,
+    turnText: llmTurnText,
     sessionId: ctx.sessionId,
     entityHints: ctx.entityHints,
     source: ctx.source,
@@ -1027,12 +1185,19 @@ async function runPipelineBodyInner(
     notabilityAdmission, observationDate: input.observationDate ?? observationDateFrom(ctx.validFrom ?? ctx.turnAt ?? null),
     ...(managed ? { embedding: managed.embedding ?? null } : {}),
   });
-  const outcome = managed ? await withAIInvocationPreflight(async call => {
-    if (call.kind !== 'embedding') return;
-    abortSignal?.throwIfAborted();
-    await assertManagedFactsEmbedding(ctx.engine, managed.config, managed.embedding);
-    if (call.model !== managed.embedding!.model) throw new Error('Fact embedding provider does not match the selected brain.');
-  }, extract) : await extract();
+  let dispatchSignaled = false;
+  const outcome = (managed || ctx.onBeforeLlmDispatch) ? await withAIInvocationGuard(async call => {
+    if (call.kind === 'chat' && ctx.onBeforeLlmDispatch && !dispatchSignaled) {
+      await ctx.onBeforeLlmDispatch(managed !== null);
+      dispatchSignaled = true;
+    }
+    if (managed && call.kind === 'embedding') {
+      abortSignal?.throwIfAborted();
+      await assertManagedFactsEmbedding(ctx.engine, managed.config, managed.embedding);
+      if (call.model !== managed.embedding!.model) throw new Error('Fact embedding provider does not match the selected brain.');
+    }
+    return { settle: async () => {} };
+  }, extract, { inherit: true }) : await extract();
 
   if (!outcome.ok) {
     // Transport-class failures PROPAGATE as a typed error: the queue-mode
@@ -1057,7 +1222,7 @@ async function runPipelineBodyInner(
   }
 
   // [ENG-8] + #5888 + GST-6589: resolve visibility, bind restricted-origin facts, and dedup capture lanes before either writer.
-  const { binding, facts, dropped, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntitySlugWithSource);
+  const { binding, facts, dropped, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntityForSave);
   const visibility = binding.visibility;
   if (!managed) await assertAmbientCaptureAdmissible(ctx.engine, ctx.source);
   if (managed) {
@@ -1073,6 +1238,7 @@ async function runPipelineBodyInner(
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.
   const fencedSlugs = new Set<string>();
   let fenceRefused = 0;
+  const refusedFences: RefusedFence[] = [];
 
   // Phase 1: per-fact filter + dedup. Surviving facts (no dedup hit)
   // get grouped by entity_slug for the fence-write phase below.
@@ -1088,7 +1254,7 @@ async function runPipelineBodyInner(
     if (abortSignal?.aborted) break;
 
     // D4: notability filter applied post-extraction, pre-insert.
-    if (filter === 'high-only' && f.notability !== 'high') continue;
+    if ((ctx.notabilityFilter ?? 'all') === 'high-only' && f.notability !== 'high') continue;
 
     const resolved = offRulePage(f.entity_slug
       ? await resolveForRun(ctx.engine, ctx.sourceId, f.entity_slug)
@@ -1260,7 +1426,8 @@ async function runPipelineBodyInner(
       // every fact in this entity group as not-inserted (no fact_id
       // returned). Do NOT fall through to legacy DB-only — that
       // would write rows to a DB index whose fence is broken.
-      if (result.fenceRefusal) fenceRefused++;
+      fenceRefused++;
+      if (result.fenceRefusal) refusedFences.push(...refusedFence(slug, { error_code: result.fenceRefusal.canonicalCode, error_message: result.fenceRefusal.message }));
       continue;
     }
     if (result.stubGuardBlocked || result.targetUnresolvable) {
@@ -1307,7 +1474,7 @@ async function runPipelineBodyInner(
         const newFact: NewFact = {
           fact: f.fact,
           kind: f.kind,
-          entity_slug: f.entity_inferred && result.databaseOnlyReason !== 'file_database_drift' ? null : slug,
+          entity_slug: f.entity_inferred && !keepsPageName(result) ? null : slug,
           visibility,
           notability: f.notability,
           source: f.source,
@@ -1317,7 +1484,7 @@ async function runPipelineBodyInner(
           embedding_model: f.embedding_model ?? null, attributed_to: f.attributed_to ?? null,
           // #4206: caller event-time fallback + provenance context.
           valid_from: factEventTime(f, ctx),
-          context: withSpeakerNote(ctx.speaker, result.databaseOnlyReason === 'file_database_drift' ? annotateUnverifiedResolution(ctx.sourceSlug ?? input.pageSlug ?? null, groupResolutionSource, f.entity_inferred) : ctx.sourceSlug ?? input.pageSlug ?? null),
+          context: withSpeakerNote(ctx.speaker, keepsPageName(result) ? annotateUnverifiedResolution(ctx.sourceSlug ?? input.pageSlug ?? null, groupResolutionSource, f.entity_inferred) : ctx.sourceSlug ?? input.pageSlug ?? null),
         };
         await insertDerivedFact(newFact, binding.originalSubjects.get(f)); // DB-only fallback when the fence lane declined the write (write_through opt-out race / localPath echo)
       }
@@ -1331,5 +1498,5 @@ async function runPipelineBodyInner(
     if (result.inserted > 0) fencedSlugs.add(slug);
   }
 
-  return { ...counts, entity_slugs: [...fencedSlugs], write_gate, ...(fenceRefused ? { fence_refused: fenceRefused } : {}), ...shadow };
+  return { ...counts, entity_slugs: [...fencedSlugs], write_gate, ...(fenceRefused ? { fence_refused: fenceRefused, refused_fences: refusedFences } : {}), ...shadow };
 }

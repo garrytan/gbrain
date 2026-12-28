@@ -1,16 +1,14 @@
 /**
- * Config reads that ran their own `SELECT ... FROM config` through executeRaw, switched to the engine's typed keyed read
- * (`getConfigValues`), so an engine without raw SQL (Rust, D18) serves them too (docs/research/rust-cli-contract-map.md
- * group 29).
+ * Config reads that ran their own `SELECT ... FROM config` through executeRaw, switched to the engine's typed keyed
+ * read (`getConfigValues`), so an engine without raw SQL serves them too.
  *
  * `getConfigValues` reads the config table itself, as the SQL it replaces did. `getConfig` would answer from the
  * request's config snapshot instead (#6721), so these reads do not use it.
  *
  * Two bounds the replaced executeRaw carried are kept:
  *  - A statement deadline (statement-deadline.ts) bounds executeRaw calls only. The typed read runs under the same
- *    deadline as a read deadline (read-deadline.ts), which the Postgres engine applies to its typed reads; PGLite and
- *    Rust have no statement deadline either way. A read the deadline ends marks the scope expired, as executeRaw's
- *    deadline wrapper does.
+ *    deadline as a read deadline (read-deadline.ts), which the Postgres engine applies to its typed reads. A read
+ *    the deadline ends marks the scope expired, as executeRaw's deadline wrapper does.
  *  - An abort signal: a read whose signal already fired is not started, and the caller stops waiting when the signal
  *    fires during the read. The typed read takes no signal, so the read itself is not cancelled; a stalled round trip
  *    no longer holds the caller past its phase deadline (#6278), as the replaced executeRaw did not.
@@ -20,6 +18,9 @@
 import type { BrainEngine } from './engine.ts';
 import { ReadDeadlineError, withReadDeadline } from './read-deadline.ts';
 import { currentStatementDeadline, deadlineFailure, StatementDeadlineError } from './statement-deadline.ts';
+
+/** The paid-calls switch (`paid-calls-off.ts`), here so the request's read policy can read it without an import cycle. */
+export const PAID_CALLS_OFF_KEY = 'mcp.paid_calls_off';
 
 /** The statement `getConfigValues` runs on PGLite and Postgres (engine-sql/config.ts), for a handle without it. */
 const CONFIG_VALUES_SQL = 'SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C"';

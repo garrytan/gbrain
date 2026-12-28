@@ -36,6 +36,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
 import { isStripped } from '../test/helpers/operator-env-policy';
+import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..');
 const ANCHOR = 'docs/TESTING.md#test-isolation-lint-and-helpers';
@@ -85,6 +86,15 @@ const isAssignmentTarget = (node: ts.Node): boolean => {
     && parent.left === node
     && parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
     && parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+};
+
+/** An assignment that can set the value a gate reads: not a delete, and not cleanup in afterAll/afterEach. */
+const setsValue = (node: ts.Node): boolean => {
+  if (ts.isDeleteExpression(node.parent)) return false;
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (ts.isCallExpression(cur) && ts.isIdentifier(cur.expression) && /^after(All|Each)$/.test(cur.expression.text)) return false;
+  }
+  return true;
 };
 
 /** Whether `node` sits outside every function body: evaluated once, at module load. */
@@ -203,7 +213,7 @@ function scanFile(path: string): Finding[] {
     const name = envName(node);
     if (name && name.startsWith('GBRAIN_')) {
       if (isAssignmentTarget(node)) {
-        assigned.add(name);
+        if (setsValue(node)) assigned.add(name);
         if (matrixFile && name === SNAPSHOT_ENV && atModuleScope(node)) {
           const verb = ts.isDeleteExpression(node.parent) ? 'deletes' : 'assigns';
           findings.push({ kind: 'snapshot_module_scope', file, line: lineOf(node), name, verb });
@@ -254,4 +264,5 @@ if (leaks.length > 0) {
   console.error('Fix: move the change into hooks: beforeAll saves process.env.GBRAIN_PGLITE_SNAPSHOT and deletes it, afterAll restores the saved value (delete it when the saved value was undefined), or scope it per test with withColdPglite / withSnapshotValue from test/helpers/with-snapshot.ts.');
 }
 console.error(`Docs: ${ANCHOR}`);
+if (stripped.length === 0) console.error(shownLine('move the change into beforeAll/afterAll hooks, then bun run check:test-env-opt-ins'));
 process.exit(1);

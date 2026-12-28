@@ -12,7 +12,7 @@
  *
  * Postgres parity is asserted structurally (same SQL shape) and via the
  * shared logic test — running this against real PG is a TODO once the
- * E2E lifecycle (test/e2e/auth-takes-holders-pglite.test.ts pattern)
+ * E2E lifecycle (one in-memory PGLite brain per file)
  * gets a Postgres-mirror sibling. Source-grep guard in T3 keeps the
  * two engine impls in lockstep.
  */

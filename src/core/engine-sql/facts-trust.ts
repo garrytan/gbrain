@@ -514,7 +514,7 @@ export interface CaptureDuplicateCandidateRow {
 const CAPTURE_DUP_HEAD = `SELECT id,entity_slug,source,source_session,created_at FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
       AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())
       AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)
-      AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
+      AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%' OR COALESCE(facts.trust_tier, '') = 'user_confirmed')
       AND NOT `;
 const CAPTURE_DUP_ORDER = `
       ORDER BY created_at DESC, id DESC LIMIT `;
@@ -913,8 +913,7 @@ export async function expireFactSuperseded(raw: EngineRawRead, factId: number, v
 }
 
 /**
- * Ends an active fact on `today` (a YYYY-MM-DD date, stored as midnight UTC regardless of session TimeZone) and
- * expires it, matching the Rust store. Runs in the caller's transaction.
+ * Runs in the caller's transaction.
  */
 export async function expireFactAtDate(raw: EngineRawRead, factId: number, today: string): Promise<void> {
   await raw(`UPDATE facts SET valid_until = ($1::date::timestamp AT TIME ZONE 'UTC'), expired_at = now()

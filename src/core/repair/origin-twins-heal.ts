@@ -8,7 +8,8 @@
  * applies (`resolveOriginTwin`). Each resolved file is scheduled for re-screen, so the next sync imports it.
  *
  * Guards, as #6865's slug heal (slug-autoheal.ts): skipped on dry runs and non-ok results, under remote submission
- * authority, while the source has an unfinished sync cursor, and when `sync.origin_twins.auto_resolve` is false;
+ * authority, while the source has an unfinished sync cursor, while `sync.admission` admits no deletes (a merge deletes the
+ * twin), and when `sync.origin_twins.auto_resolve` is false;
  * bounded (`ORIGIN_HEAL_MAX_FILES`, `ORIGIN_HEAL_BUDGET_MS` or the caller's deadline). Mass valve: when the planned
  * twin deletions are over half of the source's file-backed pages, nothing is merged and the repair preview is named.
  * The heal never builds the index. Nothing here runs at upgrade; a failure never fails the sync.
@@ -21,6 +22,7 @@ import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { readGitSourceHolds } from '../persistence/sync-holds.ts';
 import { ORIGIN_TWINS_AUTO_RESOLVE_KEY, originTwinsPreviewArgv, readOriginClaimants } from '../persistence/origin-twins.ts';
 import { syncOriginPath } from '../persistence/sync-origin.ts';
+import { admissionAllows, readSyncAdmission, SYNC_ADMISSION_KEY } from '../persistence/sync-admission.ts';
 import { groupPairs, massTwins, originGroupVerdict, originOwnerContext, resolveOriginTwin, type OriginTwinGroup } from './origin-twins.ts';
 import { repairRequestId } from './core.ts';
 
@@ -49,7 +51,7 @@ export interface OriginHealReport {
   resolved_paths: string[];
   /** One receipt per merged twin (slugs, moved counts, dropped frontmatter, restore argv), up to 20. */
   receipts: Array<Record<string, unknown>>;
-  skipped?: 'disabled' | 'remote_authority' | 'sync_unfinished' | 'not_owner_host' | 'mass_valve' | 'daily_cap';
+  skipped?: 'disabled' | 'remote_authority' | 'sync_unfinished' | 'deletes_paused' | 'not_owner_host' | 'mass_valve' | 'daily_cap';
   notice: string;
   preview_argv: string[];
   opt_out_argv: string[];
@@ -61,10 +63,13 @@ async function unfinishedCursor(engine: BrainEngine, sourceId: string): Promise<
   return rows.length > 0;
 }
 
+const deletesPaused = async (engine: BrainEngine) => !admissionAllows(await readSyncAdmission(engine), 'destructive');
+
 function skipReason(skipped: NonNullable<OriginHealReport['skipped']>): string {
   if (skipped === 'disabled') return `${ORIGIN_TWINS_AUTO_RESOLVE_KEY} is false`;
   if (skipped === 'remote_authority') return 'this sync runs under a remote job or agent';
   if (skipped === 'sync_unfinished') return 'the source still has an unfinished sync cursor';
+  if (skipped === 'deletes_paused') return `${SYNC_ADMISSION_KEY} admits no deletes`;
   if (skipped === 'mass_valve') return "the twins are over half of the source's file-backed pages";
   if (skipped === 'daily_cap') return `the heal already merged ${ORIGIN_HEAL_DAILY_MAX} twin page(s) of this source in the last 24 h`;
   return 'this host does not own the source checkout';
@@ -91,7 +96,8 @@ export async function healOriginTwinsAfterManagedSync(engine: BrainEngine, outer
     const base = { resolved: 0, twins_merged: 0, pending: holds.length, failed: 0, left_by_reason: {} as Record<string, number>, resolved_paths: [] as string[], receipts: [] as Array<Record<string, unknown>> };
     const authority = currentSubmissionAuthority();
     const skip: OriginHealReport['skipped'] = FALSE.test(String(await engine.getConfig(ORIGIN_TWINS_AUTO_RESOLVE_KEY) ?? '').trim()) ? 'disabled'
-      : authority && authority.kind !== 'application' ? 'remote_authority' : await unfinishedCursor(engine, sourceId) ? 'sync_unfinished' : undefined;
+      : authority && authority.kind !== 'application' ? 'remote_authority' : await unfinishedCursor(engine, sourceId) ? 'sync_unfinished'
+      : await deletesPaused(engine) ? 'deletes_paused' : undefined;
     const context = skip ? null : await originOwnerContext(engine, sourceId);
     if (skip || !context?.ok) return withReport(result, sourceId, { ...base, skipped: skip ?? 'not_owner_host' });
     const groups: Array<{ path: string; group: OriginTwinGroup }> = [];
@@ -123,14 +129,14 @@ export async function healOriginTwinsAfterManagedSync(engine: BrainEngine, outer
     const deadline = Math.min(now() + ORIGIN_HEAL_BUDGET_MS, outer.deadlineAtMs ?? Infinity);
     const healed: string[] = [];
     for (const { path, group } of groups) {
-      if (now() >= deadline || outer.signal?.aborted || budget < group.claimants.length - 1) break;
+      if (now() >= deadline || outer.signal?.aborted || budget < group.claimants.length - 1 || await deletesPaused(engine)) break;
       base.pending--;
       budget -= group.claimants.length - 1;
       let all = true;
       for (const pair of groupPairs(group)) {
         try {
           const outcome = await resolveOriginTwin(ctx, pair, context.owner,
-            () => repairRequestId(ctx, 'origin-twins', { source_id: sourceId, slug: pair.twin.slug }, `merge:${pair.survivor.revision}:${pair.twin.revision}`));
+            () => repairRequestId(ctx, 'origin-twins', { source_id: sourceId, slug: pair.twin.slug }, `sync-merge:${pair.survivor.revision}:${pair.twin.revision}`), true);
           if (!outcome.applied) { all = false; base.left_by_reason[outcome.outcome] = (base.left_by_reason[outcome.outcome] ?? 0) + 1; break; }
           base.twins_merged++;
           if (base.receipts.length < 20 && outcome.detail) base.receipts.push(outcome.detail);

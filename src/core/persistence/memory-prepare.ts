@@ -3,7 +3,7 @@ import type { GBrainConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
 import { pageIdentityError, rememberAcceptsPageCreatedSince } from './page-identity.ts';
 import { assertPageRevision } from '../page-state/types.ts';
-import { assertFactNotWithdrawn, decideReplacement, decideSingleFact, factDedupProvenanceSql, prepareFactEmbedding, type SingleFactIntent } from '../facts/single-prepare.ts';
+import { assertFactNotWithdrawn, decideReplacement, decideSingleFact, factDedupProvenanceSql, prepareFactEmbedding, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { storedMemberCallerAccess } from './page-visibility.ts';
@@ -20,9 +20,11 @@ import { gateField, gateInput, heldOutcome, loadAgentActivationMode, loadWriteGa
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold } from '../write-gate-store.ts';
 import { writeGateRejectedError } from '../write-gate.ts';
 import { lexicalContestCandidate, recordContestedFact, recordHeldShare, restatedPrivateCopy, supersessionGuarded } from '../trust/supersede-handlers.ts';
-import { storedTrustTier } from '../trust/tier.ts';
+import { isGuessOrigin, saveKeepsFact, storedContentOrigin, storedTrustTier } from '../trust/tier.ts';
+import { closeDisagreements, disagreeingFacts } from '../facts/disagreeing.ts';
 import { fenceAppendPendingTier } from '../eligibility/fence-overlay.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { CONNECTOR_PAGE_FACT_NOTE, isConnectorPage } from '../facts/connector-pages.ts';
 import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetirement, requestReceiptFix, type FenceFactAppend } from '../facts/fence-fact-append.ts';
 import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { tightenToPage } from '../facts/visibility.ts';
@@ -32,6 +34,7 @@ import { attestedShareRefused, MEMBER_PAGE_PREFIX, memberPageFrontmatter, member
 import { claimColumns, storedClaim } from '../facts/typed-claim.ts';
 import { parseStoredActor } from '../access/actor-model.ts';
 import { withoutBody } from '../page-body/page-shape.ts';
+import { readFromPageText } from '../facts/owned-facts.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { pageFactDate } from '../facts/extract-from-fence.ts';
 
@@ -122,8 +125,10 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const dedupEmbedding = p.entity_inferred ? null : embedding;
   // `replaces`: the caller names the fact this one replaces (checked; the cosine rule does not apply).
   const replaces = p.replaces !== undefined && p.replaces !== null ? Number(p.replaces) : null;
+  const userSaid = p.content_origin === 'user_said';
+  const writerTier = requestChannelTrust(row)?.tier ?? 'unknown';
   const replace = (e: BrainEngine, target: number, lock: boolean) =>
-    decideReplacement(e, row.source_id, input, target, { pageSlug: row.slug, remote: row.authority.remote === true, lock, excludePrivate, slugPrefixes: row.authority.slugPrefixes });
+    decideReplacement(e, row.source_id, input, target, { pageSlug: row.slug, remote: row.authority.remote === true, lock, excludePrivate, slugPrefixes: row.authority.slugPrefixes, userSaid });
   const decideClaim = async (e: BrainEngine, lock = false) => {
     const run = async () => {
       if (replaces !== null) return replace(e, replaces, lock);
@@ -142,17 +147,27 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     }
     return run();
   };
-  // A typed claim on a saved copy of the same claim that has none supersedes that copy, so the claim is kept (never dropped as a duplicate).
-  const keepsUserSaid = (d: { candidate: { write_origin?: unknown } | null }) => p.content_origin === 'inferred'
-    && (d.candidate?.write_origin as { content_origin?: unknown } | null | undefined)?.content_origin === 'user_said';
+  // The words must be the same: "-5ms" and "5ms" have one fingerprint.
+  const words = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '');
+  const sameWords = (c: FactCandidate) => words(c.fact) === words(input.fact);
+  // #13276: a page takes back a fact read from it when it changes or goes, so what is saved with remember replaces that fact. Only the user's own word replaces one that names its origin.
+  const takenOver = (c: FactCandidate) => readFromPageText(c) && sameWords(c) && (userSaid || storedContentOrigin(c.write_origin) === null) && !supersessionGuarded(writerTier, c.trust_tier);
+  const guessKeeps = ({ candidate: c }: { candidate: FactCandidate | null }) => c !== null && !takenOver(c)
+    && saveKeepsFact({ origin: p.content_origin, named: replaces !== null, sameClaim: sameWords(c) }, c.write_origin);
+  const disagreeing = (e: BrainEngine, id: number, lock: boolean) => disagreeingFacts(e, { sourceId: row.source_id, id, slug: row.slug, entity: input.entity_slug, visibility: input.visibility, writerTier, lock });
   const decide = async (e: BrainEngine, lock = false) => {
     const d = await decideClaim(e, lock);
-    return claim && d.status === 'duplicate' && !storedClaim(d.candidate) && !keepsUserSaid(d) ? { ...d, status: 'superseded' as const } : d;
+    // The user now says what an agent had only guessed, or what still stood beside another value: the claim is saved again as theirs.
+    if (userSaid && d.status === 'duplicate' && !supersessionGuarded(writerTier, d.candidate!.trust_tier) && storedContentOrigin(d.candidate!.write_origin) !== 'user_said'
+      && (d.candidate!.source_markdown_slug ?? row.slug) === row.slug
+      && (isGuessOrigin(storedContentOrigin(d.candidate!.write_origin)) || (await disagreeing(e, d.candidate!.id, lock)).length)) return { ...d, status: 'superseded' as const };
+    // A typed claim on a saved copy of the same claim that has none supersedes that copy, so the claim is kept (never dropped as a duplicate).
+    return d.status === 'duplicate' && (takenOver(d.candidate!) || claim && !storedClaim(d.candidate) && !guessKeeps(d)) ? { ...d, status: 'superseded' as const } : d;
   };
   const decision = await decide(engine);
   // #5575 I3: a lower-tier write never supersedes; it is inserted contested and the owner decides (re-checked under lock by validate).
-  const writerTier = requestChannelTrust(row)?.tier ?? 'unknown';
-  const contested = decision.status === 'superseded' && (supersessionGuarded(writerTier, decision.candidate!.trust_tier) || keepsUserSaid(decision));
+  // Nor does a guess end what the user said (saveKeepsFact): both stay, and the reply says that they disagree.
+  const contested = decision.status === 'superseded' && (supersessionGuarded(writerTier, decision.candidate!.trust_tier) || guessKeeps(decision));
   // GST-2897 B: a member's share about another member (submitRememberMutation records the member) is stored private and
   // supersedes nothing until the brain owner confirms it.
   const heldFor = p.share === true && typeof p.share_held === 'string' && input.visibility === 'world' ? p.share_held : null;
@@ -160,7 +175,13 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   // Without a fact vector the slot has no cosine; a lexical same-subject match still contests a more trusted fact (never supersedes).
   const lexical = (tx: BrainEngine) => decision.status === 'inserted' && !dedupEmbedding && replaces === null ? lexicalContestCandidate(tx, row.source_id, input, writerTier) : Promise.resolve(null);
   const lexicalOld = await lexical(engine);
-  const contestedOld = contested ? decision.candidate! : lexicalOld;
+  // What the user says settles a disagreement: the facts that stood beside the replaced one end with it.
+  const settled = (e: BrainEngine, d: Awaited<ReturnType<typeof decide>>, lock: boolean) => userSaid && status === 'superseded' ? disagreeing(e, d.candidate!.id, lock) : Promise.resolve([]);
+  const settles = await settled(engine, decision, false);
+  // A guess that only repeats the kept claim, now with its entity, disagrees with nothing.
+  const guessKept = contested && guessKeeps(decision) && !supersessionGuarded(writerTier, decision.candidate!.trust_tier);
+  const agrees = guessKept && sameWords(decision.candidate!);
+  const contestedOld = contested ? agrees ? null : decision.candidate! : lexicalOld;
   // GST-2875: a world write restating a more trusted private claim is stored private; its proposal carries the widening.
   const restated = (tx: BrainEngine) => decision.status !== 'duplicate' && input.visibility === 'world' ? restatedPrivateCopy(tx, row.source_id, input.fact, input.entity_slug, writerTier) : Promise.resolve(null);
   const restatedOld = await restated(engine);
@@ -170,24 +191,29 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     if (embedding && JSON.stringify(await tx.executeRaw(`${embeddingConfigSql} FOR SHARE`)) !== observedEmbeddingConfig) conflict(row);
     const current = await decide(tx, true);
     if (candidateState(current) !== candidateState(decision)) conflict(row);
+    if ((await settled(tx, current, true)).map(f => f.id).join() !== settles.map(f => f.id).join()) conflict(row);
     if ((await lexical(tx))?.id !== lexicalOld?.id) conflict(row);
     if ((await restated(tx))?.id !== restatedOld?.id) conflict(row);
   };
   if (decision.status === 'duplicate') {
     const duplicate = decision.candidate!;
-    return { observedRevision, noop: true, validate, apply: async () => ({ ...outcome(duplicate.id, 'duplicate', input.entity_slug, duplicate.valid_until, degraded, p), ...claimColumns(duplicate),
-      ...(claim && JSON.stringify(storedClaim(duplicate)) !== JSON.stringify(claim) ? { claim_ignored: 'existing_claim' } : {}) }) };
+    const inDatabase = duplicate.row_num == null && duplicate.entity_slug === row.slug && await isConnectorPage(engine, row.source_id, row.slug);
+    return { observedRevision, noop: true, ...(inDatabase ? { databaseOnlyReason: 'connector_page' as const } : {}), validate, apply: async () => ({ ...outcome(duplicate.id, 'duplicate', input.entity_slug, duplicate.valid_until, degraded, p), ...claimColumns(duplicate),
+      ...(claim && JSON.stringify(storedClaim(duplicate)) !== JSON.stringify(claim) ? { claim_ignored: 'existing_claim' } : {}),
+      ...(inDatabase ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : {}) }) };
   }
   const validUntil = p.valid_until ? new Date(String(p.valid_until)) : null;
   const validFrom = statedFrom == null ? null : new Date(statedFrom);
+  // A replaced fact that says the same keeps its typed claim when the call sets none.
+  const claims = claimColumns(!claim && status === 'superseded' && decision.candidate!.fact === input.fact ? decision.candidate : p);
   const context = p.entity_inferred ? appendContextNote(null, inferenceNote(p.entity_inferred as InferredVia)) : undefined;
   const fact: NewFact & { valid_from: Date | null } = { ...input, source: String(p.provenance).trim(), valid_from: validFrom, valid_until: validUntil,
     confidence: 1, embedding, embedding_model, source_session: typeof p.session_id === 'string' ? p.session_id : null,
-    ...(context ? { context } : {}), ...claimColumns(p) };
+    ...(context ? { context } : {}), ...claims };
   // #5575 B3: the row-level write gate at the request's declared tier (ENG-18); a held fact inserts nothing.
   const gate = decideFactWrite({ fact: input.fact, context: context ?? null, source: fact.source }, { sourceId: row.source_id, slug: row.slug, pageId: snapshot?.page.id ?? row.page_id,
     payload: { fact: input.fact, kind: input.kind, visibility: input.visibility, entity_slug: input.entity_slug, source: fact.source, context: context ?? null,
-      valid_from: validFrom?.toISOString() ?? null, valid_until: validUntil?.toISOString() ?? null, source_session: fact.source_session, ...claimColumns(p) },
+      valid_from: validFrom?.toISOString() ?? null, valid_until: validUntil?.toISOString() ?? null, source_session: fact.source_session, ...claims },
     input: gateInput(requestChannelTrust(row) ?? { tier: 'unknown', origin: null }, row.id), cfg: await loadWriteGateConfig(engine) });
   if (gate.action === 'reject') throw writeGateRejectedError(gate.assessment);
   if (gate.action === 'hold') return { observedRevision, noop: true, validate, apply: async tx => heldOutcome(gate.assessment, (await recordWriteGateHold(tx, gate.hold!)).holdId) };
@@ -196,6 +222,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   // #10288: the fence cell holds only a stated date; an empty one is indexed at the page's fact date there.
   const cellFact = p.valid_from == null ? { ...fact, valid_from: null } : fact;
   // GST-5715 (Loop 3 #5): derive multiPageTargets BEFORE the first prepareFileTarget so remember-with-companion never triggers single-page fast-import.
+  const settledRows = settles.map(f => ({ id: f.id, rowNum: f.row_num, until: supersededValidUntil(f, validFrom) }));
   const supersededCandidate = status === 'superseded' ? decision.candidate! : null;
   const willRetireCompanion = Boolean(supersededCandidate && isHoldingSlug(supersededCandidate.source_markdown_slug) && row.slug !== supersededCandidate.source_markdown_slug && supersededCandidate.row_num != null);
   let fence: FenceFactAppend | undefined;
@@ -203,7 +230,8 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     const old = decision.candidate;
     fence = await prepareFenceFactAppend(engine, row, config, snapshot, { fact: cellFact, pendingTier: fenceAppendPendingTier(writerTier), ...(widening ? { storedVisibility: widening.from } : {}),
       ...(willRetireCompanion ? { multiPageTargets: true } : {}),
-      supersede: status === 'superseded' && old?.source_markdown_slug === row.slug && old.row_num != null ? { rowNum: Number(old.row_num), validUntil: retiredUntil } : undefined }, signal);
+      supersede: status !== 'superseded' ? [] : [...(old?.source_markdown_slug === row.slug && old.row_num != null ? [{ rowNum: Number(old.row_num), validUntil: retiredUntil }] : []),
+        ...settledRows.flatMap(f => f.rowNum != null ? [{ rowNum: f.rowNum, validUntil: f.until }] : [])] }, signal);
   } else if (p.fence === true && p.member_page === true) {
     fence = await prepareFenceFactCreate(engine, row, config, { fact: cellFact, pendingTier: fenceAppendPendingTier(writerTier), ...(widening ? { storedVisibility: widening.from } : {}),
       ...(willRetireCompanion ? { multiPageTargets: true } : {}),
@@ -220,7 +248,10 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const supersededStream = status === 'superseded' ? decision.candidate!.source_markdown_slug ?? decision.candidate!.entity_slug ?? null : null;
   const additionalPageKeys = supersededStream && supersededStream !== row.slug && !linkedRow ? [{ sourceId: row.source_id, slug: supersededStream }] : undefined;
   const page = fence?.prepared ?? undefined;
-  return { observedRevision, file: page?.file, ...(page?.databaseOnlyReason ? { databaseOnlyReason: page.databaseOnlyReason } : {}), ...(page?.exclusiveSources ? { exclusiveSources: page.exclusiveSources } : {}), ...(additionalPageKeys ? { additionalPageKeys } : {}),
+  // A fact about a page a connector writes: no row in the page's table, so nothing on the page follows a later decision about it.
+  const databaseOnly = fence?.rowNum === null;
+  const databaseOnlyReason = databaseOnly ? 'connector_page' as const : page?.databaseOnlyReason;
+  return { observedRevision, file: page?.file, ...(databaseOnlyReason ? { databaseOnlyReason } : {}), ...(page?.exclusiveSources ? { exclusiveSources: page.exclusiveSources } : {}), ...(additionalPageKeys ? { additionalPageKeys } : {}),
     ...(linkedRow ? { companions: [linkedRow] } : {}), validate: async tx => { await validate(tx); await page?.validate?.(tx); }, apply: async tx => {
     let id: number;
     let pageReceipt: { size_state?: unknown } | undefined;
@@ -231,21 +262,26 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
       id = inserted.id;
     }
     if (status === 'superseded') {
-      await tx.executeRaw(`UPDATE facts SET expired_at=now(),superseded_by=$3,valid_until=COALESCE($4::timestamptz,valid_until)
-      WHERE id=$1 AND source_id=$2 AND expired_at IS NULL`, [decision.candidate!.id, row.source_id, id, retiredUntil]);
-      noteBelief({ kind: 'superseded', oldId: Number(decision.candidate!.id), newId: id });
+      for (const ended of [{ id: decision.candidate!.id, until: retiredUntil }, ...settledRows]) {
+        await tx.executeRaw(`UPDATE facts SET expired_at=now(),superseded_by=$3,valid_until=COALESCE($4::timestamptz,valid_until)
+        WHERE id=$1 AND source_id=$2 AND expired_at IS NULL`, [ended.id, row.source_id, id, ended.until]);
+        noteBelief({ kind: 'superseded', oldId: Number(ended.id), newId: id });
+        await closeDisagreements(tx, Number(ended.id));
+      }
     }
     const contestedBy = contestedOld ? await recordContestedFact(tx, { sourceId: row.source_id, oldId: contestedOld.id,
       oldTier: storedTrustTier(contestedOld.trust_tier), newId: id, newTier: writerTier,
       guard: replaces !== null ? 'remember.replaces' : contested ? 'conflict_slot' : 'conflict_slot_lexical',
-      ...(widening && restatedOld?.id === contestedOld.id ? { visibility: widening, pageless: !fence } : {}) }) : null;
+      ...(widening && restatedOld?.id === contestedOld.id ? { visibility: widening, pageless: !fence || databaseOnly } : {}) }) : null;
     const widenedBy = restatedOld && restatedOld.id !== contestedOld?.id ? await recordContestedFact(tx, { sourceId: row.source_id, oldId: restatedOld.id,
-      oldTier: restatedOld.trust_tier, newId: id, newTier: writerTier, guard: 'remember.restated_private', visibility: widening!, pageless: !fence }) : null;
-    const held = heldFor && !restatedOld ? await recordHeldShare(tx, { sourceId: row.source_id, factId: id, tier: writerTier, member: heldFor, pageless: !fence }) : null;
+      oldTier: restatedOld.trust_tier, newId: id, newTier: writerTier, guard: 'remember.restated_private', visibility: widening!, pageless: !fence || databaseOnly }) : null;
+    const held = heldFor && !restatedOld ? await recordHeldShare(tx, { sourceId: row.source_id, factId: id, tier: writerTier, member: heldFor, pageless: !fence || databaseOnly }) : null;
     const flagged = gate.assessment.verdict === 'allow' ? undefined : gateField(gate.assessment, `f${id}`, await recordFlaggedRow(tx, gate, { table: 'facts', id, sourceId: row.source_id }), await loadAgentActivationMode(tx));
     const superseded = status === 'superseded' ? decision.candidate! : undefined;
     return { ...outcome(id, status, input.entity_slug, validUntil, degraded, p, superseded?.id,
-      superseded !== undefined && superseded.entity_slug == null && input.entity_slug !== null), ...claimColumns(p), ...fence?.fencesNormalized,
+      superseded !== undefined && superseded.entity_slug == null && input.entity_slug !== null), ...claims, ...fence?.fencesNormalized,
+      ...(guessKept && !agrees ? { status_text: `remembered as fact #${id}; fact #${contestedOld!.id} says otherwise and stays current too. If the user said this one, save it again with content_origin user_said; otherwise tell the user that they disagree` } : {}),
+      ...(databaseOnly ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : {}),
       ...(contestedBy ?? widenedBy ? { contested: contestedBy ?? widenedBy } : {}), ...(flagged ? { gate: flagged } : {}),
       ...(held ? { status_text: `held as fact #${id}: it is about member ${held.member}, so it stays private until the brain owner shares it (gbrain trust confirm ${held.proposal_ref})`, held } : {}),
       ...(pageReceipt?.size_state ? { size_state: pageReceipt.size_state } : {}) };

@@ -94,6 +94,7 @@ export function pinRouting(argv: readonly string[], routing: FixRouting | undefi
 
 let cliProvider: (() => FixRouting | undefined) | null = null;
 let resolvedSource: string | undefined;
+let resolvedBrain: string | undefined;
 let recording = false;
 
 /**
@@ -128,6 +129,18 @@ export function recordedSource(): string | undefined {
   return resolvedSource;
 }
 
+/**
+ * Called where this process picks the brain it opens or the resident owner it asks: that brain, not one resolved again
+ * later, is what its commands and results name.
+ */
+export function noteResolvedBrain(brainId: string): void {
+  resolvedBrain = brainId;
+}
+
+export function recordedBrain(): string | undefined {
+  return resolvedBrain;
+}
+
 export function cliRouting(): FixRouting | undefined {
   try { return cliProvider?.(); } catch { return undefined; }
 }
@@ -136,5 +149,6 @@ export function cliRouting(): FixRouting | undefined {
 export function __resetCliRoutingForTests(): void {
   cliProvider = null;
   resolvedSource = undefined;
+  resolvedBrain = undefined;
   recording = false;
 }

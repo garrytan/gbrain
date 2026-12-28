@@ -53,7 +53,7 @@ export function findInvalidParam(op: Operation, params: Record<string, unknown>)
     if (def.required && (params[key] === undefined || params[key] === null)) {
       return fail(`Missing required parameter: ${key}`);
     }
-    if (params[key] !== undefined && params[key] !== null) {
+    if (params[key] !== undefined && (params[key] !== null || def.strictOptional === true)) {
       const val = params[key];
       if (def.anyOf?.length) {
         if (!matchesParamBranch(def, val)) return fail(`Parameter "${key}" must be ${describeAnyOf(def.anyOf)}`);
@@ -64,7 +64,7 @@ export function findInvalidParam(op: Operation, params: Record<string, unknown>)
       if (expected === 'number' && typeof val !== 'number') return fail(`Parameter "${key}" must be a number`);
       if (expected === 'integer' && !Number.isInteger(val)) return fail(`Parameter "${key}" must be a whole number`);
       if (expected === 'boolean' && typeof val !== 'boolean') return fail(`Parameter "${key}" must be a boolean`);
-      if (expected === 'object' && (typeof val !== 'object' || Array.isArray(val))) return fail(`Parameter "${key}" must be an object`);
+      if (expected === 'object' && (typeof val !== 'object' || val === null || Array.isArray(val))) return fail(`Parameter "${key}" must be an object`);
       if (expected === 'array') {
         if (!Array.isArray(val)) return fail(`Parameter "${key}" must be an array`);
         if (def.items?.type === 'string') {
@@ -184,19 +184,22 @@ export function normalizeOptionalParams(op: Operation, params: Record<string, un
   }
   for (const [key, def] of Object.entries(op.params)) {
     const current = out ?? params;
-    if (!def.required && def.appliesWith && current[key] !== undefined && current[def.appliesWith] === undefined) drop(key);
+    if (!def.required && !def.strictOptional && def.appliesWith && current[key] !== undefined && current[def.appliesWith] === undefined) drop(key);
   }
   return out ?? params;
 }
 
 /**
  * GST-927: a value that can only mean "not provided" for this param's schema. `null` anywhere and `''` on a string
- * (GST-923; kept on cliOnly mutating ops so explicit empty flags fail closed instead of falling through to defaults),
- * plus the empty values GPT-style callers fill in that the schema rules out: 0 below a numeric range that
- * excludes it, `[]` where the list must be non-empty, `{}` where a read op's object requires a member, and `false` on a
- * flag that acts only when true. Every other value, including any value inside the valid range, is kept.
+ * (GST-923; kept on cliOnly mutating ops so explicit empty flags fail closed instead of falling through to defaults,
+ * and skipped entirely when the param declares `strictOptional: true` (#13044) so explicit `''`/`null` selectors on
+ * destructive ops fail closed instead of widening or falling back to ambient defaults), plus the empty values
+ * GPT-style callers fill in that the schema rules out: 0 below a numeric range that excludes it, `[]` where the list
+ * must be non-empty, `{}` where a read op's object requires a member, and `false` on a flag that acts only when true.
+ * Every other value, including any value inside the valid range, is kept.
  */
 function isAbsentValue(op: Operation, def: Operation['params'][string], val: unknown): boolean {
+  if (def.strictOptional === true) return false;
   if (val === null) return true;
   if (val === '') return !(op.cliOnly && op.mutating === true) && (def.type === 'string' || (def.anyOf?.some(b => b.type === 'string') ?? false));
   if (val === 0) return (def.minimum ?? 0) > 0 || (def.exclusiveMinimum ?? -1) >= 0;

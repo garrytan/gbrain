@@ -35,6 +35,7 @@ import { pageReadFilter } from './read-policy-sql.ts';
 import { factRecency, matchUnbackedKey, queryTerms, readEntityDatedFacts, readMentionedEntityDatedFacts, readSlotRows, readUnslottedTransitionRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
 import { extractTemporalWindows, hasHistoryCue, isCurrentValueQuery } from './facts-arm.ts';
 import type { DayRange } from '../temporal-grammar.ts';
+import { FACT_WORD_RE, NAME_BREAK_RE } from '../word-pattern.ts';
 
 export { extractTemporalWindows } from './facts-arm.ts';
 export { matchUnbackedKey } from './fact-relevance.ts';
@@ -221,7 +222,6 @@ const HISTORY_FRAME_WORDS = new Set([
 
 const SLUG_DIR_WORDS = new Set(['people', 'person', 'companies', 'company', 'orgs', 'org', 'projects', 'project', 'teams', 'team', 'concepts', 'notes', 'memory']);
 const DATE_OR_NUMBER_RE = /^\d{4}(-\d{2}(-\d{2})?)?$|^\d+$/;
-const FACT_WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'-]+/gu;
 
 function hasExplicitHistoryCue(query: string, asOf?: string): boolean {
   return ORDER_LIST_CUE.test(query)
@@ -229,6 +229,11 @@ function hasExplicitHistoryCue(query: string, asOf?: string): boolean {
     || EVERY_STINT_CUE.test(query)
     || PLURAL_PAST_CUE.test(query)
     || hasHistoryCue(query, asOf);
+}
+
+/** Every dimension a question names ("Where does Alice live?" names `location`), single-valued or not; empty when it names none. */
+export function askedDimensions(query: string): string[] {
+  return DIMENSION_CUES.filter(([, cue]) => cue.test(query)).map(([dimension]) => dimension);
 }
 
 function matchedHistoryDimensions(query: string, asOf?: string): string[] {
@@ -349,7 +354,7 @@ function stemToken(raw: string): string {
 function entityTokens(keys: EntityKeys, entityTitle: string | null): Set<string> {
   const out = new Set<string>();
   const addText = (s: string) => {
-    for (const part of s.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+    for (const part of s.toLowerCase().split(NAME_BREAK_RE)) {
       if (part.length >= 2 && !SLUG_DIR_WORDS.has(part)) {
         out.add(part);
         out.add(stemToken(part));

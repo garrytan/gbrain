@@ -5,6 +5,7 @@ import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pendin
 import { privatePagesFilterFragment, readHonorAliases, withoutCallerAccess } from '../search/private-visibility.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { derivedMaintenanceTransaction } from '../trust/taint.ts';
+import { markPagesPrivate } from './dream-visibility.ts';
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
 
 /**
@@ -21,17 +22,20 @@ import type { TaintInput, WriteTrust } from '../trust/tier.ts';
  * #5575 I2: a ref carrying `derivation` (the tier of everything in the
  * child's prompt) is stamped at that tier, and the page the child wrote is
  * lowered to it and gets its input edges even when it is not dream-owned:
- * the child wrote it from that prompt either way.
+ * the child wrote it from that prompt either way. A `private` ref takes the
+ * private mark on the same grounds, before any stamp and with its failure
+ * thrown: a page must not stay open because a stamp could not be written.
  */
 export async function stampDreamProvenance(
   engine: BrainEngine,
-  refs: Array<{ slug: string; source_id: string; raw_source?: string; seat?: string | null; raw_trace_exempt_reason?: string; first_write_at?: Date;
+  refs: Array<{ slug: string; source_id: string; raw_source?: string; seat?: string | null; raw_trace_exempt_reason?: string; first_write_at?: Date; private?: boolean;
     derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] } }>,
   cycleDate: string,
   signal?: AbortSignal,
 ): Promise<void> {
   if (refs.length === 0) return;
   const { executeRawJsonb } = await import('../sql-query.ts');
+  await markPagesPrivate(engine, refs.filter(ref => ref.private), signal);
   for (const { slug, source_id, raw_source, seat, raw_trace_exempt_reason, first_write_at, derivation } of refs) {
     // #4077: per-row abort check — the per-row try below is only for stamp
     // failures and must not swallow the cancellation unwind.

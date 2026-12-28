@@ -98,3 +98,10 @@ export function buildTitlePrefixMatchSql(
     exactSql: exactArms.length === 1 ? exactArms[0]! : `(${exactArms.join(' OR ')})`,
   };
 }
+
+/** #7338: whether any page title starts with one of `prefixes`, by the arm's own predicate and no other page filter. */
+export function buildTitlePrefixProbe(prefixes: readonly string[]): { sql: string; params: unknown[] } {
+  const params: unknown[] = [];
+  const { where } = buildTitlePrefixMatchSql('p', prefixes, params);
+  return { sql: `SELECT EXISTS (SELECT 1 FROM pages p WHERE ${where}) AS hit`, params };
+}

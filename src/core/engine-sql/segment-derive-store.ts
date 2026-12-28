@@ -1,9 +1,8 @@
 /**
  * Two statements of the segmented page path, each with the text and parameters its caller ran through `executeRaw`;
  * only their home moved: whether a segmented page's text projection is sealed (persistence/searchable.ts
- * segmentedPageSearchable, after a segmented import or write) and the derive pass's conditional store of run outputs
- * (page-body/segment-derive.ts storeRuns, the mention pass's segmented scan). The Rust engine answers them from its
- * page body store (rust/crates/gbrain-store/src/page_body.rs, rust/docs/store/mention-state.md).
+ * segmentedPageSearchable, after a segmented import or write) and the derive pass's conditional store of run
+ * outputs (page-body/segment-derive.ts storeRuns, the mention pass's segmented scan).
  */
 import type { MentionRaw } from './mention-pass.ts';
 

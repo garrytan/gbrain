@@ -23,7 +23,7 @@
  *    rows as absent): the run reports a named unknown instead, and each transaction sets `row_security = off`, so a
  *    read row security would filter fails instead. A failed read aborts the run with no change.
  *  - Hold ids stay text end to end (a bigint past 2^53 is never rounded).
- *  - An engine without raw SQL (the optional Rust engine) reports skipped with `engine_capability_missing`.
+ *  - An engine without raw SQL reports skipped with `engine_capability_missing`.
  */
 import type { BrainEngine } from './engine.ts';
 import { isEngineCapabilityRefusal } from './engine-capability-refusal.ts';

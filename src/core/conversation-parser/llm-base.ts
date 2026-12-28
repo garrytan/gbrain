@@ -158,6 +158,11 @@ export interface RunLlmCallOpts<TOutput> {
    * budget stop. Ordinary provider and parsing failures still return null.
    */
   propagateError?: (error: unknown) => boolean;
+  /**
+   * An answer cut at `maxTokens` returns null and is remembered for this content, model and limit, so the same request
+   * is never paid for again. Called when the answer is cut, now or in an earlier run.
+   */
+  onCut?: () => void;
 }
 
 export async function runLlmCall<TOutput>(
@@ -180,6 +185,7 @@ export async function runLlmCall<TOutput>(
     return llmCache.get(key) as TOutput;
   }
 
+  const cutKey = opts.onCut ? cacheKey(opts.shape, modelStr, `cut at ${opts.maxTokens ?? 4000}\n${opts.content}`) : null;
   // Layer 2: DB cache.
   if (opts.engine) {
     try {
@@ -189,10 +195,16 @@ export async function runLlmCall<TOutput>(
         llmCache.set(key, dbHit);
         return dbHit;
       }
+      if (cutKey && await readDbCache<true>(opts.engine, cutKey)) llmCache.set(cutKey, true);
     } catch {
       // DB cache failures are silently fall-through; in-process work
       // still happens.
     }
+  }
+
+  if (cutKey && llmCache.has(cutKey)) {
+    opts.onCut?.();
+    return null;
   }
 
   cacheMisses++;
@@ -219,6 +231,11 @@ export async function runLlmCall<TOutput>(
   // be cached as a complete result. Refusals, content filters, tool calls, and
   // unknown provider stops are likewise not parseable successes for these
   // tool-free calls.
+  if (result.stopReason === 'length' && cutKey) {
+    llmCache.set(cutKey, true);
+    if (opts.engine) await writeDbCache(opts.engine, cutKey, opts.shape, modelStr, true).catch(() => undefined);
+    opts.onCut?.();
+  }
   if (result.stopReason !== 'end') return null;
 
   // Parse output.

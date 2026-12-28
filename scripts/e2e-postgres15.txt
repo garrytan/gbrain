@@ -1,9 +1,10 @@
-# Postgres 15 compatibility lane (#7112; e2e.yml job postgres15-compat).
+# Postgres 15 and 17 compatibility lane (#7112; e2e.yml job postgres15-compat).
 #
 # gbrain supports Postgres 15 (migration v011 refuses older servers), while
 # PGLite runs Postgres 17 and every other Postgres lane runs 16, so SQL that
 # only 16+ parses ships green everywhere else. This lane runs a targeted set of
-# the write, sync, jobs and migration files against pgvector/pgvector:pg15.
+# the write, sync, jobs and migration files against pgvector/pgvector:pg15, and
+# the same set against pg17, the only native Postgres 17 server in CI.
 # Every file applies the whole migration chain to a fresh database first.
 #
 # Left out on purpose: the catalog goldens (schema-catalog-golden,

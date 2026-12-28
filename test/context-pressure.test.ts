@@ -113,6 +113,8 @@ describe('context window for a bare Claude model id (#9784)', () => {
   test('a model the Anthropic recipe declares at 1M resolves to 1M before the fill passes 200k', () => {
     expect(resolveContextWindow({ configured: null, model: 'claude-opus-5-5', maxSeen: 190_000 })).toBe(1_000_000);
     expect(resolveContextWindow({ configured: null, model: null, configuredModel: 'claude-sonnet-5-5', maxSeen: 0 })).toBe(1_000_000);
+    expect(resolveContextWindow({ configured: null, model: 'claude-opus-5-6', maxSeen: 190_000 })).toBe(1_000_000);
+    expect(resolveContextWindow({ configured: null, model: 'claude-sonnet-5-6', maxSeen: 190_000 })).toBe(1_000_000);
   });
 
   test('a model with no declared window keeps the 200k default', () => {

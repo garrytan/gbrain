@@ -19,12 +19,12 @@ export const DERIVED_ORIGIN_PARKED_CODE = 'derived_origin_parked';
  */
 export interface DerivedOriginPark { source_id: string; slug: string; page_id: number; blocking_slug: string | null; code: string | null; reason: string; parked_at: string; held_request_id?: string; held_deleted_us?: string }
 
-/** The command that finishes an owner purge a park held: `gbrain delete` makes a new request_id, and an explicit purge writes the purge tombstones. */
-export const finishPurgeArgv = (sourceId: string, slug: string): string[] => ['gbrain', 'delete', slug, '--purge', '--source-id', sourceId];
+/** The command that starts finishing an owner purge a park held: it shows the page and prints the purge, which makes a new request_id and writes the purge tombstones. */
+export const finishPurgeArgv = (sourceId: string, slug: string): string[] => ['gbrain', 'delete', slug, '--purge', '--source-id', sourceId, '--dry-run'];
 
 /** The receipt clause of a held owner purge, after its condition ("Once ..., "): the command that finishes it, as a new request. */
 export function finishPurgeNote(sourceId: string, slug: string, requestId: string): string {
-  return `finish this purge with ${finishPurgeArgv(sourceId, slug).join(' ')} as a new request (not a replay of request_id ${requestId}): it writes the purge tombstones, which the automatic purge that otherwise removes the page does not.`;
+  return `finish this purge with the command that ${finishPurgeArgv(sourceId, slug).join(' ')} prints, as a new request (not a replay of request_id ${requestId}): it writes the purge tombstones, which the automatic purge that otherwise removes the page does not.`;
 }
 
 /** SQL predicate for a purge scan over `pages` aliased `alias`: the page is not a parked origin. */

@@ -89,6 +89,12 @@ function groupKey(p: TrajectoryPoint): string | null {
   return null;
 }
 
+/** Several reads of one entity as one series, oldest first. A fact in more than one read is kept once. */
+export function mergeTrajectoryPoints(...reads: TrajectoryPoint[][]): TrajectoryPoint[] {
+  const byId = new Map(reads.flat().map(point => [point.fact_id, point]));
+  return [...byId.values()].sort((a, b) => a.valid_from.getTime() - b.valid_from.getTime() || a.fact_id - b.fact_id);
+}
+
 /**
  * Format ISO date as YYYY-MM-DD for prompt economy. The engine already
  * sets `valid_from` to a Date instance.

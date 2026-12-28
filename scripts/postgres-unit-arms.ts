@@ -6,7 +6,7 @@
  *   bun scripts/postgres-unit-arms.ts list                     every listed path
  *   bun scripts/postgres-unit-arms.ts shard <n> <m> [--postgres-only]
  *                                                              shard n of m, balanced by measured runtime
- *   bun scripts/postgres-unit-arms.ts run <n> <m> [--postgres-only]
+ *   bun scripts/postgres-unit-arms.ts run <n> <m> [--postgres-only | --skip-repeated-pglite]
  *                                                              run shard n of m, one file per worker at a time
  *   bun scripts/postgres-unit-arms.ts mine [--postgres-only] <job.log>…
  *                                                              rewrite the cell's weights from unit-postgres-arms job logs
@@ -14,19 +14,23 @@
  * `run` starts one worker per URL in GBRAIN_ARM_DATABASE_URLS (space-separated,
  * one PostgreSQL server each; the job runs ARM_WORKERS). Workers take files
  * heaviest first from one queue, one Bun process per file with DATABASE_URL set
- * to the worker's server; each file's output is buffered and printed in queue
+ * to the worker's server. With GBRAIN_ARM_OWN_DATABASES=1 (CI) each file gets its
+ * own copy of that server's migrated database, dropped afterwards, so no file sees
+ * what another left (scripts/postgres-arm-databases.ts). Each file's output is buffered and printed in queue
  * order inside a `::group::` block that ends with an `ARM_FILE` line carrying
  * its measured duration. With GBRAIN_TEST_RECEIPT_DIR set, each file writes its
  * own executed-test receipt (scripts/lib/test-env.sh describes the format).
  * `--postgres-only` sets GBRAIN_TEST_BACKEND=postgres, so
  * testBackends() suites run only their PostgreSQL side; their PGLite side runs
  * in the unit and serial lanes, and files that read DATABASE_URL directly keep
- * both arms.
+ * both arms. `--skip-repeated-pglite` (CI) does that only for the files where no
+ * test can compare the two engines (scripts/postgres-side-files.ts); every other
+ * file runs both sides.
  *
  * Weights are milliseconds per file mined from the `ARM_FILE` lines, so they
  * time each file beside another one, as the job runs it (a file ran 1.2-1.5x
  * its solo time on a 4-vCPU runner); older logs time each `::group::<file>`
- * timestamp to the next group or endgroup. The both-arms run (CI) reads
+ * timestamp to the next group or endgroup. The CI run and a both-arms run read
  * ARM_WEIGHTS, a --postgres-only run ARM_WEIGHTS_POSTGRES_ONLY. A file
  * without a weight gets the p75 (scripts/sharding.ts).
  * test/scripts/postgres-unit-arms.test.ts fails when a shard's two-worker
@@ -162,7 +166,7 @@ function beginReceipt(dir: string, lane: string, shard: number, of: number, file
   return id;
 }
 
-async function run(root: string, shard: number, of: number, postgresOnly: boolean): Promise<number> {
+async function run(root: string, shard: number, of: number, postgresOnly: boolean, skipRepeatedPglite: boolean): Promise<number> {
   const urls = (process.env.GBRAIN_ARM_DATABASE_URLS ?? '').split(/\s+/).filter(Boolean);
   if (!urls.length) {
     console.error(`::error::GBRAIN_ARM_DATABASE_URLS is empty. Why: each worker runs its files against its own PostgreSQL server. Fix: list one URL per worker (the job runs ${ARM_WORKERS}). Docs: ${DOCS}`);
@@ -179,10 +183,14 @@ async function run(root: string, shard: number, of: number, postgresOnly: boolea
   if (receiptDir) mkdirSync(receiptDir, { recursive: true });
   const timingsOut = process.env.GBRAIN_ARM_TIMINGS_OUT ?? '';
   const lane = process.env.GBRAIN_TEST_RECEIPT_LANE || 'pg-arms';
-  const env: Record<string, string | undefined> = { ...process.env, ...(postgresOnly ? { GBRAIN_TEST_BACKEND: 'postgres' } : {}) };
-  for (const name of ['GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_ARM_DATABASE_URLS', 'GBRAIN_ARM_TIMINGS_OUT', 'GBRAIN_SHARD_WEIGHTS_DIR']) delete env[name];
+  const env: Record<string, string | undefined> = { ...process.env };
+  const { keepsBothSides } = skipRepeatedPglite ? await import('./postgres-side-files.ts') : { keepsBothSides: null };
+  const postgresSide = new Set(files.filter(f => postgresOnly || keepsBothSides?.(readFileSync(join(root, f), 'utf8'), f) === null));
+  for (const name of ['GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_ARM_DATABASE_URLS', 'GBRAIN_ARM_TIMINGS_OUT', 'GBRAIN_ARM_OWN_DATABASES', 'GBRAIN_SHARD_WEIGHTS_DIR']) delete env[name];
   const workers = Math.min(urls.length, files.length);
-  console.log(`postgres-unit-arms: shard ${shard}/${of}, ${files.length} files, ${workers} workers${postgresOnly ? ', PostgreSQL side only (GBRAIN_TEST_BACKEND=postgres)' : ''}`);
+  const { fileDatabases } = process.env.GBRAIN_ARM_OWN_DATABASES === '1' ? await import('./postgres-arm-databases.ts') : { fileDatabases: null };
+  const databases = fileDatabases ? await Promise.all(urls.slice(0, workers).map(url => fileDatabases(url))) : null;
+  console.log(`postgres-unit-arms: shard ${shard}/${of}, ${files.length} files, ${workers} workers${postgresSide.size ? `, ${postgresSide.size} on the PostgreSQL side only (GBRAIN_TEST_BACKEND=postgres)` : ''}`);
 
   const results: Array<FileRun | undefined> = new Array(files.length);
   const running = new Map<number, { file: string; worker: number; chunks: Buffer[] }>();
@@ -196,14 +204,14 @@ async function run(root: string, shard: number, of: number, postgresOnly: boolea
       process.stdout.write(`::group::${r.file}\n${r.out}${r.out.endsWith('\n') || !r.out ? '' : '\n'}ARM_FILE file=${r.file} worker=${r.worker} ms=${r.ms} rc=${r.rc}\n::endgroup::\n`);
     }
   };
-  const runFile = (i: number, worker: number) => new Promise<FileRun>(resolve => {
+  const runFile = (i: number, worker: number, url: string) => new Promise<FileRun>(resolve => {
     const file = files[i]!;
     const id = receiptDir ? beginReceipt(receiptDir, lane, shard, of, file) : '';
     const args = [...ARM_TEST_COMMAND.slice(1), ...(id ? ['--reporter=junit', `--reporter-outfile=${join(receiptDir, `${id}.junit.xml`)}`] : []), file];
     const chunks: Buffer[] = [];
     running.set(i, { file, worker, chunks });
     const t0 = Date.now();
-    const child = spawn(process.execPath, args, { env: { ...env, DATABASE_URL: urls[worker] }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, args, { env: { ...env, ...(postgresSide.has(file) ? { GBRAIN_TEST_BACKEND: 'postgres' } : {}), DATABASE_URL: url }, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', c => chunks.push(c));
     child.stderr.on('data', c => chunks.push(c));
     const done = (rc: number, note = '') => {
@@ -225,12 +233,15 @@ async function run(root: string, shard: number, of: number, postgresOnly: boolea
   await Promise.all(Array.from({ length: workers }, async (_, worker) => {
     while (next < files.length) {
       const i = next++;
-      const r = await runFile(i, worker);
+      const own = await databases?.[worker]!.create(`${shard}_${i}`);
+      const r = await runFile(i, worker, own?.url ?? urls[worker]!);
+      await own?.drop().catch(error => console.log(`::warning::postgres-unit-arms: could not drop the database of ${r.file}: ${error.message}`));
       busy[worker] += r.ms;
       results[i] = r;
       flush();
     }
   }));
+  await Promise.all((databases ?? []).map(d => d.close()));
   const failed = results.filter(r => r!.rc !== 0).map(r => r!.file);
   if (timingsOut && !failed.length) {
     const timings = Object.fromEntries(
@@ -242,8 +253,7 @@ async function run(root: string, shard: number, of: number, postgresOnly: boolea
     mkdirSync(dirname(timingsOut), { recursive: true });
     writeFileSync(timingsOut, `${JSON.stringify(timings, null, 2)}\n`);
   }
-  const backend = postgresOnly ? 'GBRAIN_TEST_BACKEND=postgres ' : '';
-  for (const file of failed) console.log(`::error file=${file}::PostgreSQL arm failed. Reproduce: DATABASE_URL=<pgvector test database> GBRAIN_TEST_ALLOW_DATABASE_URL=1 ${backend}${ARM_TEST_COMMAND.join(' ')} ${file}`);
+  for (const file of failed) console.log(`::error file=${file}::PostgreSQL arm failed. Reproduce: DATABASE_URL=<pgvector test database> GBRAIN_TEST_ALLOW_DATABASE_URL=1 ${postgresSide.has(file) ? 'GBRAIN_TEST_BACKEND=postgres ' : ''}${ARM_TEST_COMMAND.join(' ')} ${file}`);
   console.log(`ARM_SHARD shard=${shard}/${of} workers=${workers} files=${files.length} wall_ms=${Date.now() - started} busy_ms=${busy.join(',')} failed=${failed.length}`);
   return failed.length ? 1 : 0;
 }
@@ -251,7 +261,8 @@ async function run(root: string, shard: number, of: number, postgresOnly: boolea
 async function main(argv: string[]): Promise<number> {
   const root = join(import.meta.dir, '..');
   const postgresOnly = argv.includes('--postgres-only');
-  const [command, ...rest] = argv.filter(a => a !== '--postgres-only');
+  const skipRepeatedPglite = argv.includes('--skip-repeated-pglite');
+  const [command, ...rest] = argv.filter(a => a !== '--postgres-only' && a !== '--skip-repeated-pglite');
   const list = readArmsList(root);
   if (command !== 'mine' && list.errors.length) {
     console.error(`${list.errors.join('\n')}\n  Why: the Postgres-arm lanes read this list; a bad row would drop or duplicate an arm.\n  Fix: correct the named line in ${ARMS_LIST}\n  Docs: ${DOCS}`);
@@ -267,7 +278,7 @@ async function main(argv: string[]): Promise<number> {
       console.error(`usage: bun scripts/postgres-unit-arms.ts ${command} <n> <m> [--postgres-only]   (1 <= n <= m)`);
       return 2;
     }
-    if (command === 'run') return run(root, n!, m!, postgresOnly);
+    if (command === 'run') return run(root, n!, m!, postgresOnly, skipRepeatedPglite);
     console.log(armShards(root, list.files, m!, postgresOnly)[n! - 1]!.join('\n'));
     return 0;
   }
@@ -281,7 +292,7 @@ async function main(argv: string[]): Promise<number> {
     console.log(`postgres-arm weights: ${mined.size} files mined into ${targetPath}${missing.length ? `; no timing for ${missing.join(', ')}` : ''}`);
     return 0;
   }
-  console.error('usage: bun scripts/postgres-unit-arms.ts list | shard <n> <m> [--postgres-only] | run <n> <m> [--postgres-only] | mine [--postgres-only] <job.log>…');
+  console.error('usage: bun scripts/postgres-unit-arms.ts list | shard <n> <m> [--postgres-only] | run <n> <m> [--postgres-only | --skip-repeated-pglite] | mine [--postgres-only] <job.log>…');
   return 2;
 }
 

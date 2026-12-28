@@ -36,6 +36,7 @@ const KIND: Record<AIInvocationEvent['call']['kind'], { line: SearchCostKind; bu
   chat: { line: 'chat', budget: 'chat' },
   decide: { line: 'decide', budget: 'decide' },
   transcription: undefined,
+  web_search: undefined,
 };
 
 type Tally = SearchCostLine & { usd: number; unpriced: boolean };

@@ -445,7 +445,7 @@ describe('another install on the host (GBRA-175 production finding: serve ran fr
     const plan = planRestart([fromCopy(10, 'serve', CLONE, OLD)], ctx({ ownInstallRoot: OWN }));
     expect(plan.steps).toEqual([]);
     expect(plan.manual[0]!.argv).toEqual(['git', '-C', CLONE, 'fetch', '--tags', 'origin']);
-    expect(plan.manual[0]!.instruction).toContain(`git -C ${CLONE} checkout v${NEW}`);
+    expect(plan.manual[0]!.instruction).toContain(`git -C ${CLONE} checkout --no-overwrite-ignore v${NEW}`);
     expect(restartRefusal(plan, ['gbrain', 'upgrade'], false)?.code).toBe('restart_refused');
     expect(planRestart([fromCopy(10, 'serve', OWN, OLD)], ctx({ ownInstallRoot: OWN })).manual).toEqual([]);
   });

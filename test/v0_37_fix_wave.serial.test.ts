@@ -298,7 +298,7 @@ describe('v0.37 deferred TODO shipped — gbrain reinit-pglite', () => {
     expect(CLI_ONLY_SELF_HELP.has('reinit-pglite')).toBe(true);
   });
 
-  test('embeddingMismatchMessage PGLite branch keeps `gbrain reinit-pglite` as the labelled last resort', async () => {
+  test('embeddingMismatchMessage PGLite branch names the data-preserving migration and no wipe', async () => {
     const { embeddingMismatchMessage } = await import('../src/core/embedding-dim-check.ts');
     const msg = embeddingMismatchMessage({
       currentDims: 1536,
@@ -308,13 +308,9 @@ describe('v0.37 deferred TODO shipped — gbrain reinit-pglite', () => {
       engineKind: 'pglite',
       databasePath: '/tmp/test.pglite',
     });
-    // reinit-pglite stays available, labelled as the last resort AFTER the
-    // data-preserving migration (A7: no hand-run wipe recipe).
-    expect(msg).toContain('gbrain reinit-pglite --embedding-model voyage:voyage-4 --embedding-dimensions 1024');
+    // #13323: reinit-pglite refuses a brain that can be read, and a width mismatch is one.
+    expect(msg).toContain('gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --dry-run');
+    expect(msg).not.toContain('reinit-pglite');
     expect(msg).not.toMatch(/\bmv /);
-    const migrateIdx = msg.indexOf('gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --dry-run');
-    const lastResortIdx = msg.indexOf('Last resort');
-    expect(migrateIdx).toBeGreaterThan(0);
-    expect(lastResortIdx).toBeGreaterThan(migrateIdx);
   });
 });

@@ -1,10 +1,9 @@
 /**
- * `recordRenameAlias` as a typed member (page-state/rename-alias.ts is its caller-facing wrapper): the seven statements
- * that record `old -> new` in `slug_rename_history` and `slug_aliases` when a page is renamed or merged into another.
- * Both SQL engines delegate here; the Rust store serves the same member from its alias family
- * (`record_rename_alias`, rust/crates/gbrain-store/src/aliases.rs). Each half runs in its own savepoint, so a brain
- * whose schema predates a table skips only that half: a missing `slug_rename_history` or `slug_aliases` table skips the
- * history half, a missing `slug_aliases` table the alias half, and any other error is rethrown.
+ * `recordRenameAlias` as a typed member (page-state/rename-alias.ts is its caller-facing wrapper): the seven
+ * statements that record `old -> new` in `slug_rename_history` and `slug_aliases` when a page is renamed or merged
+ * into another. Both SQL engines delegate here. Each half runs in its own savepoint, so a brain whose schema predates
+ * a table skips only that half: a missing `slug_rename_history` or `slug_aliases` table skips the history half, a
+ * missing `slug_aliases` table the alias half, and any other error is rethrown.
  */
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
@@ -19,8 +18,8 @@ export async function recordRenameAliasRows(
   if (oldSlug === newSlug) return;
   try {
     await tx.transaction(async savepoint => {
-      await savepoint.executeRaw(`INSERT INTO slug_rename_history (source_id, old_slug, new_slug)
-        SELECT source_id, alias_slug, canonical_slug FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2
+      await savepoint.executeRaw(`INSERT INTO slug_rename_history (source_id, old_slug, new_slug, created_at)
+        SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2
         ON CONFLICT DO NOTHING`, [sourceId, newSlug]);
       await savepoint.executeRaw(`DELETE FROM slug_rename_history h WHERE h.source_id = $1 AND h.new_slug = $2
         AND EXISTS (SELECT 1 FROM slug_rename_history o WHERE o.source_id = $1 AND o.old_slug = h.old_slug AND o.new_slug = $3)`, [sourceId, oldSlug, newSlug]);

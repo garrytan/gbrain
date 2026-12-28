@@ -72,8 +72,10 @@ PATH and the Bun the running process uses:
 
 - **bun-link clone:** `git fetch`, then `package.json` at the fetched upstream
   commit; the swap fast-forwards to exactly that commit
-  (`git merge --ff-only <sha>`), so a floor raised upstream after the check is
-  not installed unchecked.
+  (`git merge --ff-only --no-overwrite-ignore <sha>`), so a floor raised
+  upstream after the check is not installed unchecked. A file of yours that
+  Git does not track and the new version also holds stops the upgrade; it is
+  named and kept.
 - **global package (`bun`):** `package.json` at the ref the
   install's `github:` spec names (the default branch when unpinned) on
   raw.githubusercontent.com.
@@ -109,6 +111,20 @@ start, the upgrade exits non-zero and prints recovery: `bun upgrade`, then
 `git ls-remote --exit-code --tags https://github.com/garrytan/gbrain refs/tags/v<previous> && bun remove -g gbrain && bun add -g --backend=copyfile github:garrytan/gbrain#v<previous>` (package; every global reinstall copies files, because OpenClaw refuses a hardlinked plugin manifest; an in-place tag swap fails or silently corrupts the global lock on current Bun, #5034). Nothing is
 rolled back automatically, and the autopilot channel records that version as
 failed.
+
+On a bun-link clone, Git moves the source first and `bun install` then fetches
+the release's packages. If `bun install` fails, the upgrade exits 1, doesn't run
+the migrations, and prints the command that finishes it:
+`cd <clone> && bun install && gbrain upgrade`. Until an upgrade of that clone gets
+to its end, every `gbrain upgrade` takes the whole way again with its own options
+(`--stop-mcp`, `--swap-only`), also when the clone already is at the stable
+release, and `gbrain doctor` keeps naming the unfinished upgrade. An invalid or
+unusable channel still changes nothing.
+
+If the migrations fail, the summary says `Migrations: failed` with the command to
+run, and `gbrain upgrade` and `gbrain post-upgrade` exit non-zero. The new version
+stays installed. Migrations another gbrain process is already running aren't a
+failure.
 
 Tag- or commit-pinned package installs (`github:garrytan/gbrain#v<x>`, `#<sha>`)
 stay pinned through `bun update`, so `gbrain upgrade` replaces them itself when a
@@ -338,7 +354,9 @@ process this brain runs on the host, or refuses before it installs anything:
    harness started refuses the upgrade with `restart_refused` (exit 3), naming
    the exact step for each process; nothing is installed. For MCP servers the
    fix asks the user, then reruns with `--stop-mcp`: the upgrade stops them
-   (each pid only while `ps` still shows the same MCP server) and
+   (each pid only while `ps` still shows the same MCP server; on a local PGLite
+   brain, a server that is known to serve it stops before the migrations, which
+   cannot run while a server holds the brain) and
    each harness starts the new build when gbrain is reconnected (Claude Code:
    `/mcp`, then reconnect; other harnesses: a new session).
 2. **After the swap and migrations** the new build runs

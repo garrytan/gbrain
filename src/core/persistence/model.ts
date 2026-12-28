@@ -6,6 +6,8 @@ export type Principal = { kind: 'oauth_client' | 'legacy_token' | 'local_cli' | 
 /** `deferred` (PR B, docs/designs/REFRESH_WRITE_BARRIER.md): admitted during a worktree refresh, unclaimable until it is released. */
 export type RequestState = 'queued' | 'deferred' | 'running' | 'recovering' | 'committed' | 'conflict' | 'failed' | 'cancelled';
 export interface WriteAuthority {
+  /** The writer's paid model calls were off when the write was accepted (paid-calls-off.ts): its publication queues none. */
+  paidCallsOff?: true;
   /** The caller's self-declared agent label (X-Gbrain-Agent-Label). Unverified text: nothing authorizes on it. */
   agentLabel?: string;
   version: 1;
@@ -25,9 +27,15 @@ export interface WriteAuthority {
   actingFor?: string[] | { system: string; external_id: string; member: string };
   /**
    * GST-363: the member a local_stdio writer's serve was started with (`gbrain serve --stdio-member`). Preparation and
-   * publication re-resolve it live (a disabled member reads as nobody); absent, they read config mcp.stdio_member.
+   * publication re-resolve it live (a member that is not enabled is refused); absent, they read config mcp.stdio_member.
    */
   stdioMember?: string;
+  /**
+   * The member a local add_link or remove_link sent under GBRAIN_ENFORCED_MEMBER was checked for, null for a local one
+   * sent without it. Both operations follow a renamed page's old name, so preparation and publication check again that
+   * the member reads both ends. A local one queued by an older version has neither, and follows no old name.
+   */
+  enforcedMember?: string | null;
   /** GST-359 D: the attested operation this write serves when it differs from the stored one (memory_write as remember). */
   attestedOp?: string;
   /** GST-1113: the scope source an attested memory_write named instead of the principal's own; publication re-checks attest_sources. */
@@ -40,11 +48,17 @@ export interface WriteAuthority {
   heldFor?: string;
   /**
    * GST-2091: the brain owner (`member:<id>`) whose own credential, with write scope and speaking for itself, made this
-   * page write (put_page, edit_page or append_page; put_pages and page uploads store those). Preparation and publication
+   * page write (put_page, capture, edit_page or append_page; put_pages and page uploads store those). Preparation and publication
    * lift the privacy part of the writer's read policy only while storedOwnerWrite still holds; member access always applies.
    */
   ownerWrite?: string;
-  databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'entity_page_missing' | 'foreign_checkout';
+  /** GST-3058 / #13031: direct widened owner raw-fence read access at admission ('all' when unrestricted, 'inline_only' when takesHolders-scoped). */
+  ownerRawFenceReads?: 'all' | 'inline_only';
+  /** GST-3058: true when the brain owner's direct non-stdio remote read widening (ownerWidened) was active at admission. */
+  ownerWidened?: boolean;
+  /** GST-3058: true when ownerWidened held and the caller had no takesHoldersAllowList restriction at admission. */
+  ownerTakesKept?: boolean;
+  databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'connector_page' | 'entity_page_missing' | 'foreign_checkout';
   autoLinkTrusted?: boolean;
   restrictedNamespace?: boolean;
   sourceId: string;
@@ -209,8 +223,6 @@ export const DEFAULT_JOURNAL_LIMITS: Readonly<JournalLimits> = Object.freeze({
   brainRecoveryBytes: 1024 ** 3, worktreeRecoveryBytes: 256 * 1024 ** 2,
 });
 /**
- * The engine view persistence statements run over: its executeRaw, plus the two typed access reads a write's caller
- * record needs (access/caller.ts memberIdentityFor and folderAccessFor), which a Rust brain serves without raw SQL.
  */
 export type SqlEngine = Pick<BrainEngine, 'executeRaw' | 'readLiveMember' | 'readFolderAccess'>;
 /** A bare statement runner, for the helpers that only run their own SQL and are handed executeRaw-only views. */

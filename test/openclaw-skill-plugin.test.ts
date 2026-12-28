@@ -31,9 +31,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { BOOK_MIRROR_REQUESTS, seedBookMirrorSkills } from './helpers/book-mirror-skills.ts';
 import { OPENCLAW_LOG_READ_CAP, openclawAgentPolicy, openclawCatalogName, readOpenclawLogTail } from '../src/core/setup/openclaw-skill-plugin.ts';
 import { runOpenclawCli } from '../src/core/setup/openclaw-turn-plugin.ts';
-import { OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION, OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION, OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+import { OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION, OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION, OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION, OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
 import { SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST } from '../src/core/setup/openclaw-send-guard.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../src/core/skills/resolver/limits.ts';
 
@@ -178,7 +179,8 @@ const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
 const history = new Map();
 let assertActiveCalls = 0;
 const h = {};
-m.register({ on: (e, f) => { h[e] = f; } });
+let hostCfg = {};
+m.register({ on: (e, f) => { h[e] = f; }, runtime: { config: { current: () => hostCfg } } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 await sleep(500); // pregate-literal: LARGE_CATALOG_SKILLS=500 worker startup wait in ms, unrelated to catalog threshold
 const out = [];
@@ -200,11 +202,14 @@ for (const [kind, a] of JSON.parse(stepsJson)) {
   else if (kind === 'read') { h.after_tool_call({ ...real.after_tool_call.event, params: { name: a.name } }, { ...real.after_tool_call.ctx, sessionKey }); out.push('read'); }
   else if (kind === 'asserts') out.push(assertActiveCalls);
   else if (kind === 'compact') { h.after_compaction({}, ctx); out.push('compact'); }
+  else if (kind === 'spawn') { if (h.subagent_spawned) h.subagent_spawned({ childSessionKey: a.child, runId: a.childRun }, { requesterSessionKey: sessionKey, childSessionKey: a.child, runId: a.childRun }); out.push('spawn'); }
   else if (kind === 'reset') { h.before_reset({ reason: 'new' }, ctx); out.push('reset'); }
   else if (kind === 'changed') { h.skill_changed({}, ctx); out.push('changed'); }
   else if (kind === 'state') { const s = JSON.parse(readFileSync(statePath, 'utf8')); Object.assign(s.agents.main, a); writeFileSync(statePath, JSON.stringify(s)); await sleep(20); out.push('state'); }
+  else if (kind === 'config') { hostCfg = a; out.push('config'); }
   else if (kind === 'sleep') { await sleep(a.ms); out.push('slept'); }
   else if (kind === 'rm') { const { rmSync } = await import('node:fs'); for (const f of a.files) rmSync(f, { force: true }); out.push('rm'); }
+  else if (kind === 'exists') { const { existsSync } = await import('node:fs'); const end = Date.now() + 30_000; while (!existsSync(a.file) && Date.now() < end) await sleep(20); await sleep(100); out.push('exists'); }
   else if (kind === 'logs') { await waitForLogLines(a.lines); out.push('logs'); }
 }
 await waitForLogLines(Number(process.env.DRIVE_LOG_LINES || 0));
@@ -472,6 +477,82 @@ describe.skipIf(!NODE)('the OpenClaw eligibility filter', () => {
   });
 });
 
+describe.skipIf(!NODE)('OpenClaw' + "'" + 's current skill list for the agent', () => {
+  const ALL = ['deploy-service', 'email-triage', 'calendar-sync'];
+  const TEXT = 'deploy the service to production, triage the email inbox and sync the calendar';
+  const named = (out: unknown) => ALL.filter((n) => JSON.stringify(out ?? {}).includes(n));
+  const turn = (text: string, session: string, ctx: object) => ['turn', { text, session: 'agent:main:' + session, ctx }];
+  const both = (text: string, tag: string | number) => [turn(text, 'o' + tag, OWNER), turn(text, 'g' + tag, CONVERSATION('agent:main:g' + tag))];
+  const config = (agents: object) => ['config', { agents }];
+
+  test('each turn follows the config OpenClaw runs on, for the owner and for anyone else: the agent' + "'" + 's own list, else agents.defaults.skills, else no limit', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    expect(readState(b).agents.main.exclude_ids).toEqual([]);
+    const cases: Array<[object, string[]]> = [
+      [{}, ALL],
+      [{ entries: { main: {} } }, ALL],
+      [{ defaults: { skills: [] }, entries: { main: {} } }, []],
+      [{ defaults: { skills: [' deploy-service '] }, entries: { main: {} } }, ['deploy-service']],
+      [{ defaults: { skills: ['deploy-service'] } }, ['deploy-service']],
+      [{ defaults: { skills: ['deploy-service'] }, entries: { other: { skills: ALL } } }, ['deploy-service']],
+      [{ defaults: { skills: ['deploy-service'] }, entries: { main: { skills: [] } } }, []],
+      [{ defaults: { skills: ['deploy-service'] }, entries: { Main: { skills: ['email-triage'] } } }, ['email-triage']],
+      [{ defaults: { skills: [] }, entries: { main: { skills: ['email-triage'] } } }, ['email-triage']],
+      [{ defaults: { skills: ['deploy-service'] }, list: [{ id: 'main' }] }, ['deploy-service']],
+      [{ defaults: { skills: ['deploy-service'] }, list: [{ id: 'main', skills: [] }] }, []],
+      [{ list: [{ id: 'main', skills: ['email-triage'] }] }, ['email-triage']],
+      [{ entries: { main: { skills: ['deploy-service'] } }, list: [{ id: 'main', skills: ['email-triage'] }] }, ['deploy-service']],
+      [{ defaults: { skills: ['deploy-service'] }, entries: {}, list: [{ id: 'main', skills: ['email-triage'] }] }, ['deploy-service']],
+    ];
+    const out = drive(b, cases.flatMap(([agents], i) => [config(agents), ...both(TEXT, i)]));
+    cases.forEach(([agents, want], i) => {
+      expect([JSON.stringify(agents), named(out[i * 3 + 1]), named(out[i * 3 + 2])]).toEqual([JSON.stringify(agents), want, want]);
+    });
+  });
+
+  test('a pin outside the list is left out of the owner' + "'" + 's block, the conversation block and the brief, the other pins stay, and with no list every block is unchanged', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const add = async (...args: string[]) => expect((await runCli(['skills', 'pin', 'add', ...args, '--catalog', 'openclaw-main'], { env: b.env })).exitCode).toBe(0);
+    await add('deploy-service', '--class', 'owner,conversation');
+    await add('email-triage', '--class', 'owner,conversation');
+    await add('calendar-sync', '--brief');
+    const a = readState(b).agents.main;
+    const out = drive(b, [
+      ...both('hello there', 1),
+      config({ defaults: { skills: ['deploy-service'] } }), ...both('hello there', 2),
+      config({ defaults: { skills: [] } }), ...both('hello there', 3),
+    ]);
+    expect(out[0].appendSystemContext).toBe(a.pinned_block);
+    expect(out[0].appendContext).toBe(a.brief_block);
+    expect(out[1].appendSystemContext).toContain(a.conversation_pinned_block);
+    expect(named(out[3])).toEqual(['deploy-service']);
+    expect(named(out[4])).toEqual(['deploy-service']);
+    expect(out[6]).toBeNull();
+    expect(JSON.stringify(out[7] ?? {})).not.toContain('Always-available skills');
+    expect(named(out[7])).toEqual([]);
+  });
+
+  test('OpenClaw never applies the list to workshop skills, so neither does the plugin; a skill indexed after the last refresh is checked too, and the allowed ones still come through', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const a = readState(b).agents.main;
+    const { 'email-triage': _late, ...known } = a.skill_files;
+    const ask = (session: string) => turn('triage the email inbox', session, OWNER);
+    const out = drive(b, [
+      ['state', { skill_files: known }], ask('n1'), config({ defaults: { skills: [] } }), ask('n2'),
+      config({ defaults: { skills: ['deploy-service'] } }), turn(TEXT, 'n4', OWNER), ['sleep', { ms: 500 }], config({}), turn(TEXT + ' now', 'n4', OWNER), config({ defaults: { skills: [] } }),
+      ['state', { skill_files: a.skill_files, skill_roots: a.skill_roots.map((r: any) => ({ ...r, source: 'openclaw-workshop' })) }], ask('n3'),
+    ]);
+    expect(named(out[1])).toEqual(['email-triage']);
+    expect(named(out[3])).toEqual([]);
+    expect(named(out[5])).toEqual(['deploy-service']);
+    expect(named(out[8])).toEqual(['email-triage', 'calendar-sync']);
+    expect(named(out[11])).toEqual(['email-triage']);
+  });
+});
+
 describe.skipIf(!NODE)('every skill source OpenClaw loads', () => {
   const ws = (b: Box) => join(b.state, 'workspace', 'skills');
   /** An extra dir (skills.load.extraDirs) holding a new skill and an older copy of a workspace skill, and a bundled root outside both. */
@@ -593,7 +674,7 @@ describe.skipIf(!NODE)('every skill source OpenClaw loads', () => {
     expect(out[0].appendContext).toContain('invoice-maker');
     expect(out[0].appendContext).toContain('Load: skills_read({name})');
     expect(out[1].appendContext).toContain('email-triage');
-    expect(out[1].appendContext).toContain('Load: read(path); else skills_read({name})');
+    expect(out[1].appendContext).toContain('To use: read(path)/skills_read({name})/dispatch_action');
     expect((await runCli(['skills', 'pin', 'add', 'invoice-maker', '--catalog', 'openclaw-main'], { env: b.env })).exitCode).toBe(0);
     const pinned = readState(b).agents.main.pinned_block;
     expect(pinned).toContain('Load: skills_read({name})');
@@ -1614,6 +1695,14 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expect(at[3]! - at[0]!).toBeGreaterThanOrEqual(cooldownMs);
   });
 
+  test('a request for a book mirror suggests book-mirror ahead of its follow-up skill', async () => {
+    const b = box();
+    seedBookMirrorSkills(join(b.state, 'workspace', 'skills'));
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const out = drive(b, BOOK_MIRROR_REQUESTS.map((text, i) => ['turn', { text, session: `agent:main:book-${i}` }]));
+    expect(out.map((o: any) => /- id: "([^"]*)"/.exec(o.appendContext)?.[1])).toEqual(BOOK_MIRROR_REQUESTS.map(() => 'book-mirror'));
+  });
+
   test('a shared main session: after an owner turn, another person\'s turn sends a replacing system context that withdraws the owner\'s rule, pins and brief and carries none of them; the owner\'s next turn gets them back (GST-4030)', async () => {
     const b = box();
     ownerSkill(b);
@@ -1636,7 +1725,7 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expect(out[2].appendSystemContext).not.toContain('owner_context_withdrawn');
     expect(out[2].appendContext).toContain('<session_brief>');
     expect(out[2].appendContext).toContain('email-triage');
-    expect(logLines(b).map((l) => [l.session_class, l.outcome, !!l.withdrawn, !!l.brief])).toEqual([['owner', 'suggested', false, true], ['direct', 'skipped_sender', true, false], ['owner', 'suggested', false, true]]);
+    expect(logLines(b).map((l) => [l.session_class, l.outcome, !!l.withdrawn, !!l.brief])).toEqual([['owner', 'suggested', false, true], ['direct', 'skipped_sender', true, false], ['owner', 'no_match', false, true]]);
   });
 
   test('the withdrawal goes ahead of a conversation\'s own rule and pins, only while live, and never on the owner\'s own silent turns (heartbeat, cron, relay)', async () => {
@@ -1655,6 +1744,212 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expect(out[2]).toBeNull();
     expectExit(await setup(b, ['--skill-loading', 'shadow']), 0);
     expect(drive(b, [['turn', { text: 'sync the calendar', session: 'agent:main:main' }]], undefined, { DRIVE_LOG_LINES: '4' })[0]).toBeNull();
+  });
+
+  // The ctx OpenClaw 2026.12.18 sends on its own turns: the run that started a finished command is named, a subagent's result names the child session and carries its run in the run id.
+  const EXEC_DONE = (run: string, chat?: string) => ({ trigger: 'event', inputProvenance: { kind: 'internal_system', sourceTool: 'exec', runId: run }, execRequestOwners: [{ runId: run }], ...(chat ? { channel: 'telegram', messageProvider: 'telegram', channelId: chat, chatId: chat } : {}) });
+  const CHILD = (n: string) => ({ child: 'agent:main:subagent:' + n, childRun: 'run-' + n });
+  const SUBAGENT_DONE = (n: string, chat?: string) => ({ trigger: 'user', runId: 'announce:v1:' + CHILD(n).child + ':' + CHILD(n).childRun, inputProvenance: { kind: 'inter_session', sourceTool: 'subagent_announce', sourceSessionKey: CHILD(n).child }, ...(chat ? { channel: 'telegram', messageProvider: 'telegram', channelId: chat, chatId: chat } : {}) });
+  const FROM = (id: string) => ({ channel: 'telegram', messageProvider: 'telegram', channelId: id, chatId: id });
+
+  test('OpenClaw\'s own follow-up turns keep the system text of the last user turn, so Claude keeps its earlier thinking; a chat with no user turn gets nothing', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--operator-rule', 'Ask first.']), 0);
+    await pin(b, 'deploy-service');
+    const main = 'agent:main:main', text = 'triage the email inbox';
+    const out = drive(b, [
+      ['turn', { text, session: main, run: 'u1' }],
+      ['turn', { text, session: main, run: 'f1', ctx: EXEC_DONE('u1') }],
+      ['turn', { text, session: main, run: 'f2', ctx: EXEC_DONE('f1') }],
+      ['spawn', { session: main, ...CHILD('one') }],
+      ['turn', { text, session: main, ctx: SUBAGENT_DONE('one') }],
+      ['turn', { text, session: main, ctx: { ...SUBAGENT_DONE('one'), runId: 'announce:v1:settle', inputProvenance: { kind: 'inter_session', sourceTool: 'subagent_settle', sourceSessionKey: CHILD('one').child } } }],
+      ['turn', { text, session: main, ctx: { trigger: 'heartbeat' } }],
+      ['turn', { text, session: main, provenance: 'internal_system', ctx: { trigger: 'cron' } }],
+      ['turn', { text, session: main, ctx: { trigger: 'user', inputProvenance: { kind: 'internal_system', sourceTool: 'session_goal_continue' } } }],
+      ['turn', { text: 'sync the calendar', session: main, run: 'u2' }],
+      ['turn', { text, session: 'agent:main:s-silent', ctx: { trigger: 'heartbeat' } }],
+      ['turn', { text, session: 'agent:main:cron:nightly', provenance: 'internal_system', ctx: { trigger: 'cron' } }],
+      ['turn', { text, session: 'agent:main:subagent:1' }],
+    ], undefined, { DRIVE_LOG_LINES: '12' }).filter((o: unknown) => o !== 'spawn');
+    const owner = out[0].appendSystemContext;
+    expect(owner).toContain('Ask first.');
+    expect(owner).toContain('"deploy-service"');
+    for (const i of [1, 2, 3, 4, 5, 6, 7]) expect([i, out[i]]).toEqual([i, { appendSystemContext: owner }]);
+    expect(out[8].appendSystemContext).toBe(owner);
+    expect(out.slice(9)).toEqual([null, null, null]);
+    expect(logLines(b).map((l) => l.kept ?? null)).toEqual([null, ...Array(7).fill('owner'), null, null, null, null]);
+  });
+
+  test('on a session the owner shares, a follow-up of somebody else\'s work never gets the owner\'s rule or pins, even right after the owner\'s turn', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', 'owner-1', '--operator-rule', 'Ask first.', '--conversation-operator-rule', 'Be brief.']), 0);
+    await pin(b, 'deploy-service');
+    const main = 'agent:main:main', text = 'triage the email inbox';
+    const owner = (run: string, session = main) => ['turn', { text, session, run, sender: 'owner-1', ctx: FROM('owner-1') }];
+    const guest = (run: string, session = main) => ['turn', { text, session, run, sender: 'guest-1', ctx: FROM('guest-1') }];
+    const own = (ctx: Record<string, unknown>, session = main) => ['turn', { text, session, ctx }];
+    const solo = 'agent:beta:main', direct = 'agent:main:telegram:direct:guest-1';
+    const s = JSON.parse(readFileSync(statePath(b), 'utf8'));
+    s.agents.beta = s.agents.main;
+    writeFileSync(statePath(b), JSON.stringify(s));
+    const beta = (step: unknown[]) => [step[0], { ...(step[1] as any), ctx: { ...(step[1] as any).ctx, agentId: 'beta' } }];
+    const out = drive(b, [
+      guest('g1'),
+      own(EXEC_DONE('g1', 'guest-1')),
+      own({ ...FROM('guest-1'), senderId: 'guest-1', trigger: 'user', inputProvenance: { kind: 'internal_system', sourceTool: 'session_goal_continue' } }),
+      owner('o1'),
+      own(EXEC_DONE('g1', 'guest-1')),
+      own(EXEC_DONE('g1')),
+      own(EXEC_DONE('unknown-run', 'owner-1')),
+      own({ ...EXEC_DONE('o1', 'owner-1'), execRequestOwners: [{ runId: 'o1' }, { runId: 'g1' }] }),
+      own(SUBAGENT_DONE('guest', 'guest-1')),
+      own(SUBAGENT_DONE('guest')),
+      own({ ...EXEC_DONE('o1', 'owner-1'), memoryAudience: { kind: 'conversation' } }),
+      own({ ...EXEC_DONE('o1', 'owner-1'), senderIsOwner: false }),
+      own(EXEC_DONE('o1', 'owner-1')),
+      beta(owner('b1', solo)),
+      beta(own(EXEC_DONE('b1', 'owner-1'), solo)),
+      beta(own(SUBAGENT_DONE('unseen', 'owner-1'), solo)),
+      beta(own({ trigger: 'user', inputProvenance: { kind: 'inter_session', sourceTool: 'sessions_send', sourceSessionKey: 'agent:main:telegram:group:-7' } }, solo)),
+      beta(own({ trigger: 'user', inputProvenance: { kind: 'inter_session' } }, solo)),
+      beta(own({ trigger: 'event' }, solo)),
+      guest('g2'),
+      own(EXEC_DONE('o1', 'owner-1')),
+      own(EXEC_DONE('g2', 'guest-1')),
+      own(EXEC_DONE('g1', 'guest-1')),
+      own({ trigger: 'heartbeat' }),
+      own({ trigger: 'cron', inputProvenance: { kind: 'internal_system', sourceTool: 'cron_execution', runId: 'g2' } }),
+      own({ trigger: 'event', inputProvenance: { kind: 'internal_system', sourceTool: 'hook' } }),
+      own({ trigger: 'user', inputProvenance: { kind: 'inter_session', sourceTool: 'sessions_send' } }),
+      own({ ...EXEC_DONE('g2', 'guest-1'), memoryAudience: { kind: 'owner-private' } }),
+      guest('d1', direct),
+      own({ trigger: 'heartbeat', ...FROM('guest-1') }, direct),
+      own(EXEC_DONE('d1', 'guest-1'), direct),
+    ], undefined, { DRIVE_LOG_LINES: '31' });
+    const guestText = out[0].appendSystemContext, ownerText = out[3].appendSystemContext;
+    expect(guestText).toBe(WITHDRAWN + '\n\n<operator_rule>\nBe brief.\n</operator_rule>');
+    expect(ownerText).toContain('Ask first.');
+    expect(ownerText).toContain('"deploy-service"');
+    expect(out.slice(1, 3)).toEqual([{ appendSystemContext: guestText }, { appendSystemContext: guestText }]);
+    for (const i of [4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18]) expect([i, out[i]]).toEqual([i, null]);
+    expect(out[12]).toEqual({ appendSystemContext: ownerText });
+    expect(out[13].appendSystemContext).toBe(ownerText);
+    expect(out[14]).toEqual({ appendSystemContext: ownerText });
+    expect(out[19].appendSystemContext).toBe(guestText);
+    for (const i of [21, 22]) expect([i, out[i]]).toEqual([i, { appendSystemContext: guestText }]);
+    for (const i of [20, 23, 24, 25, 26, 27, 29]) expect([i, out[i]]).toEqual([i, null]);
+    expect(out[30]).toEqual({ appendSystemContext: out[28].appendSystemContext });
+    for (const i of [0, 1, 2, 19, 21, 22, 28, 30]) for (const leak of ['Ask first.', 'deploy-service']) expect(JSON.stringify(out[i]), 'turn ' + i).not.toContain(leak);
+  });
+
+  test('the owner\'s rule and pins never go to a button click, a form, or an answer that OpenClaw sends to somebody else\'s chat, and a subagent\'s result goes by who started it', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', 'owner-1', '--operator-rule', 'Ask first.']), 0);
+    await pin(b, 'deploy-service');
+    const s = JSON.parse(readFileSync(statePath(b), 'utf8'));
+    for (const id of ['room', 'route', 'fresh', 'cli', 'kids']) s.agents[id] = s.agents.main;
+    writeFileSync(statePath(b), JSON.stringify(s));
+    const text = 'triage the email inbox';
+    const at = (agent: string, extra: Record<string, unknown>, ctx: Record<string, unknown>) => ['turn', { text, session: 'agent:' + agent + ':main', ...extra, ctx: { ...ctx, agentId: agent } }];
+    const user = (agent: string, sender: string, run: string, chat = sender) => at(agent, { sender, run }, FROM(chat));
+    const CLICK = { trigger: 'event', inputProvenance: { kind: 'internal_system', sourceTool: 'plugin', internalPluginId: 'slack' } };
+    const HOST_OWNER = { memoryAudience: { kind: 'owner-private', agentId: 'main' } };
+    const CRON = { trigger: 'cron', inputProvenance: { kind: 'internal_system', sourceTool: 'cron_execution', runId: 'cron:1' } };
+    const GOAL = { trigger: 'user', inputProvenance: { kind: 'internal_system', sourceTool: 'session_goal_continue' } };
+    const steps: [string, 'owner' | 'none' | 'any', unknown[]][] = [
+      ['the owner writes in a room', 'owner', user('room', 'owner-1', 'r1', 'team-room')],
+      ['a click in that room', 'none', at('room', {}, { ...CLICK, ...FROM('team-room') })],
+      ['a guest\'s click in that room', 'none', at('room', { sender: 'guest-1' }, { ...CLICK, ...FROM('team-room') })],
+      ['a form with no chat', 'none', at('room', {}, CLICK)],
+      ['a follow-up that carries a guest\'s sender id', 'none', at('room', { sender: 'guest-1' }, EXEC_DONE('r1', 'team-room'))],
+      ['an event from an unknown source', 'none', at('room', {}, { trigger: 'event', inputProvenance: { kind: 'internal_system', sourceTool: 'something_new' }, ...FROM('team-room') })],
+      ['a result of a subagent started before the restart', 'none', at('room', {}, SUBAGENT_DONE('before-restart', 'team-room'))],
+      ['the owner writes again', 'owner', user('room', 'owner-1', 'r2', 'team-room')],
+      ['a goal step after a guest\'s turn', 'none', at('room', { sender: 'guest-1' }, { ...GOAL, ...FROM('team-room') })],
+      ['the owner writes once more', 'owner', user('room', 'owner-1', 'r3', 'team-room')],
+      ['a goal step after the owner\'s turn, when a guest may have set the goal before a restart', 'none', at('room', { sender: 'owner-1' }, { ...GOAL, ...FROM('team-room') })],
+      ['the owner writes in a session of their own', 'owner', ['turn', { text, session: 'agent:main:telegram:direct:owner-1', sender: 'owner-1', run: 'd1', ctx: FROM('owner-1') }]],
+      ['the owner\'s goal there', 'owner', ['turn', { text, session: 'agent:main:telegram:direct:owner-1', sender: 'owner-1', ctx: { ...GOAL, ...FROM('owner-1') } }]],
+
+      ['a guest writes', 'any', at('route', { sender: 'guest-1', run: 'g1' }, { ...FROM('guest-1'), memoryAudience: { kind: 'conversation' } })],
+      ['the owner goes on from the command line, and OpenClaw names the guest\'s chat', 'owner', at('route', { run: 'o1' }, { ...FROM('guest-1'), ...HOST_OWNER })],
+      ['the owner\'s command ends, answered to the guest', 'none', at('route', {}, { ...EXEC_DONE('o1', 'guest-1'), ...HOST_OWNER })],
+      ['the same command, answered to no outside chat', 'owner', at('route', {}, { ...EXEC_DONE('o1'), ...HOST_OWNER })],
+
+      ['after a restart the owner writes from the command line', 'owner', at('fresh', { run: 'o2' }, { ...FROM('guest-1'), ...HOST_OWNER })],
+      ['a scheduled job, answered to the guest', 'none', at('fresh', {}, { ...CRON, ...FROM('guest-1'), ...HOST_OWNER })],
+      ['the owner\'s subagent is started', 'any', ['spawn', { session: 'agent:fresh:main', ...CHILD('mine') }]],
+      ['its result, answered to the guest', 'none', at('fresh', {}, { ...SUBAGENT_DONE('mine', 'guest-1'), ...HOST_OWNER })],
+
+      ['the owner writes on Telegram', 'owner', user('cli', 'owner-1', 'c1')],
+      ['then from the command line', 'owner', at('cli', { run: 'c2' }, HOST_OWNER)],
+      ['a command answered to the owner\'s own Telegram chat', 'owner', at('cli', {}, EXEC_DONE('c2', 'owner-1'))],
+      ['a command answered to a guest', 'none', at('cli', {}, EXEC_DONE('c2', 'guest-1'))],
+
+      ['a guest writes', 'any', user('kids', 'guest-1', 'k1', 'team-room')],
+      ['the guest\'s subagent is started', 'any', ['spawn', { session: 'agent:kids:main', ...CHILD('theirs') }]],
+      ['the owner writes', 'owner', user('kids', 'owner-1', 'k2', 'team-room')],
+      ['the owner\'s subagent is started', 'any', ['spawn', { session: 'agent:kids:main', ...CHILD('ours') }]],
+      ['the guest\'s goal goes on after the owner\'s turn', 'none', at('kids', { sender: 'owner-1' }, { ...GOAL, ...FROM('team-room') })],
+      ['the guest\'s result', 'none', at('kids', {}, SUBAGENT_DONE('theirs', 'team-room'))],
+      ['the owner\'s result', 'owner', at('kids', {}, SUBAGENT_DONE('ours', 'team-room'))],
+      ['a later run of the owner\'s subagent', 'none', at('kids', {}, { ...SUBAGENT_DONE('ours', 'team-room'), runId: 'announce:sessions-send:x:completion' })],
+      ['one wake for several subagents', 'none', at('kids', {}, { ...SUBAGENT_DONE('ours', 'team-room'), runId: 'announce:v1:settle', inputProvenance: { kind: 'inter_session', sourceTool: 'subagent_settle', sourceSessionKey: CHILD('ours').child } })],
+    ];
+    const out = drive(b, steps.map((x) => x[2]), undefined, { DRIVE_LOG_LINES: String(steps.filter((x) => x[2][0] === 'turn').length) });
+    const got = steps.map(([name, want], i) => [name, want === 'any' ? want : String(out[i]?.appendSystemContext).includes('Ask first.') && out[i].appendSystemContext.includes('"deploy-service"') ? 'owner' : out[i] === null ? 'none' : JSON.stringify(out[i])]);
+    expect(got).toEqual(steps.map(([name, want]) => [name, want]));
+  });
+
+  test('a follow-up turn renders from the current settings: a changed rule applies at once, and new owner checks, a turn seen while the resolver was off, or shadow mode send no owner text', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--operator-rule', 'Ask first.']), 0);
+    await pin(b, 'deploy-service');
+    const main = 'agent:main:main', text = 'triage the email inbox';
+    const user = (run: string, sender = 'owner-1') => ['turn', { text, session: main, run, sender, ctx: FROM(sender) }];
+    const done = (run: string) => ['turn', { text, session: main, ctx: EXEC_DONE(run, 'owner-1') }];
+    const out = drive(b, [
+      user('u1'),
+      ['state', { operator_rule: 'Ask twice.' }],
+      done('u1'),
+      user('u2'),
+      ['state', { mode: 'shadow' }],
+      done('u2'),
+      ['state', { mode: 'live', owner_sender_ids: ['owner-1'], require_owner_sender: true }],
+      done('u2'),
+      user('u3'),
+      done('u2'),
+      ['turn', { text, session: main, ctx: { trigger: 'heartbeat' } }],
+      done('u3'),
+      ['state', { mode: 'off' }],
+      user('g1', 'guest-1'),
+      ['state', { mode: 'live' }],
+      done('u3'),
+      ['state', { pins_route: 'first_turn' }],
+      user('u4'),
+      done('u4'),
+    ], undefined, { DRIVE_LOG_LINES: '11' });
+    expect(out[0].appendSystemContext).toContain('Ask first.');
+    expect(out[2].appendSystemContext).toContain('Ask twice.');
+    expect(out[3].appendSystemContext).toBe(out[2].appendSystemContext);
+    expect([out[5], out[7], out[9], out[10]]).toEqual([null, null, null, null]);
+    expect(out[11]).toEqual({ appendSystemContext: out[8].appendSystemContext });
+    expect(out[15]?.appendSystemContext ?? '').not.toContain('Ask twice.');
+    expect(out[17].appendContext).toContain('"deploy-service"');
+    expect(out[18]).toEqual({ appendSystemContext: '<operator_rule>\nAsk twice.\n</operator_rule>' });
+  });
+
+  test('a follow-up after a conversation turn withholds conversation pins rendered from an older catalog build, like a user turn does', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    await pin(b, 'calendar-sync', '--class', 'conversation');
+    const group = 'agent:main:telegram:group:-7';
+    const step = (ctx = {}) => ['turn', { text: 'sync the calendar', session: group, run: 'g1', ctx: { ...CONVERSATION(group), ...ctx } }];
+    const out = drive(b, [step(), step(EXEC_DONE('g1')), ['state', { pins_built_at: '2020-01-01T00:00:00.000Z' }], step(EXEC_DONE('g1'))], undefined, { DRIVE_LOG_LINES: '3' });
+    expect(out[0].appendSystemContext).toContain('"calendar-sync"');
+    expect(out[1]).toEqual({ appendSystemContext: out[0].appendSystemContext });
+    expect(out[3]).toBeNull();
   });
 
   test('--owner-skill keeps a host-local copy with no audience: owner front matter out of conversations by name, adds across runs, shows in the output and the state, and --no-owner-skill removes it (GST-4030)', async () => {
@@ -1929,19 +2224,49 @@ describe.skipIf(!NODE)('the gbrain-skill-resolver plugin under Node', () => {
   test('a stuck worker: every turn returns within the deadline, misses are logged, the worker is restarted', async () => {
     const b = box();
     await setup(b, ['--skill-loading', 'resolve']);
-    const slow = 'export const GBRAIN_VERSION = "test"; export async function resolveSkills() { const end = Date.now() + 400; while (Date.now() < end) {} return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; } export async function commitSessionAsync() {} export async function buildSkillIndex() {}\n';
+    const loaded = join(b.root, 'slow-library-loaded');
+    const slow = "import { writeFileSync } from 'node:fs'; writeFileSync(" + JSON.stringify(loaded) + ", '');" + 'export const GBRAIN_VERSION = "test"; export async function resolveSkills() { const end = Date.now() + 400; while (Date.now() < end) {} return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; } export async function commitSessionAsync() {} export async function buildSkillIndex() {}\n';
     const sha = createHash('sha256').update(slow).digest('hex');
     writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), slow, { mode: 0o644 });
     const st = readState(b);
     st.library_sha256 = sha;
     writeFileSync(statePath(b), JSON.stringify(st));
     const t0 = Date.now();
-    drive(b, [1, 2, 3].map((i) => ['turn', { text: 'triage the email inbox ' + i }]), undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '' });
+    drive(b, [['exists', { file: loaded }], ...[1, 2, 3].map((i) => ['turn', { text: 'triage the email inbox ' + i }])], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '' });
     const outcomes = logLines(b).map((l) => l.code ?? l.outcome);
     expect(outcomes.filter((c) => c === 'skill_resolve_timeout').length).toBe(3);
     expect(outcomes).toContain('skill_resolver_worker_stuck');
     expect(logLines(b).filter((l) => l.outcome === 'timeout').every((l) => l.ms < 200)).toBe(true);
     expect(Date.now() - t0).toBeLessThan(30_000);
+  });
+
+  test('a worker still loading its library is not restarted for missed turns, and one that never finishes loading is (#11260)', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const loading = join(b.root, 'loading');
+    const boots = join(b.root, 'boots');
+    const lib = 'import { appendFileSync, existsSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\nappendFileSync(' + JSON.stringify(boots) + ', "boot\\n");\n'
+      + 'while (existsSync(' + JSON.stringify(loading) + ')) await new Promise((r) => setTimeout(r, 5));\n'
+      + 'export async function resolveSkills() { return { output: { block: "<skills>loaded</skills>", suggestions: [{ name: "loaded", path: null, match_strength: "name" }], deduped: [], meta: {} } }; }\n'
+      + 'export async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const sha = createHash('sha256').update(lib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), lib, { mode: 0o644 });
+    const st = readState(b);
+    st.library_sha256 = sha;
+    writeFileSync(statePath(b), JSON.stringify(st));
+    const missed = [1, 2, 3, 4].map((i) => ['turn', { text: 'triage the email inbox ' + i }]);
+    const bootCount = () => readFileSync(boots, 'utf8').trim().split('\n').length;
+
+    writeFileSync(loading, '');
+    const out = drive(b, [...missed, ['rm', { files: [loading] }], ['turn', { text: 'triage the email inbox again' }]], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '400', DRIVE_LOG_LINES: '5' });
+    expect(out.slice(0, 4)).toEqual([null, null, null, null]);
+    expect(out[5]?.appendContext).toContain('loaded');
+    expect(logLines(b).map((l) => l.code ?? l.outcome)).toEqual([...Array(4).fill('skill_resolve_timeout'), 'suggested']);
+    expect(bootCount()).toBe(1);
+
+    writeFileSync(loading, '');
+    drive(b, missed, undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '100', GBRAIN_TEST_OPENCLAW_STAGING_TIMEOUT_MS: '100', DRIVE_LOG_LINES: '10' });
+    expect(logLines(b).slice(5).map((l) => l.code ?? l.outcome)).toContain('skill_resolver_worker_stuck');
   });
 
   test('a catalog over 200 skills gets the 100 ms warm deadline: a 65 ms resolve is suggested and committed there, times out on a smaller catalog, and a wedged worker still times out and commits nothing', async () => {
@@ -3107,7 +3432,8 @@ const deadline = Date.now() + 10_000;
 const readReady = () => {
   if (!existsSync(markerPath)) return null;
   const raw = readFileSync(markerPath, 'utf8');
-  return raw.endsWith('\n') ? raw.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : null;
+  const lines = raw.trim().split('\n').filter(Boolean);
+  return raw.endsWith('\n') && lines.length >= 2 ? lines.map((l) => JSON.parse(l)) : null;
 };
 let events = null;
 while ((events = readReady()) === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
@@ -3118,7 +3444,7 @@ process.exit(0);
     expect(r.exitCode, r.stderr.toString()).toBe(0);
     const out = JSON.parse(r.stdout.toString().trim().split('\n').at(-1)!);
     expect(out.doneSync).toBe(false);
-    expect(out.events).toEqual([{ catalogs: ['openclaw-main'], offline: true, msg: 'ok' }]);
+    expect(out.events).toEqual([{ catalogs: ['openclaw-main'], offline: true, msg: 'deploy the web service to production' }, { catalogs: ['openclaw-main'], offline: true, msg: 'write a short report about the meeting notes' }]);
 
     // Bounded failure handling: if openCatalog throws during boot warm-up, register() does not throw and turns still run via fallback.
     const crashWarmLib = 'export const GBRAIN_VERSION = "test";\nlet calls = 0;\n'
@@ -3491,15 +3817,16 @@ process.exit(0);
     const libDir = join(gbrainHome(b), 'lib');
     const marker = join(b.root, 'reload-hardening.jsonl');
     const gateV2 = join(b.root, 'v2-warm.gate');
+    const gateV1Commit = join(b.root, 'v1-commit.gate');
 
-    const writeFakeLib = (tag: string, skill: string, opts: { commitDelayMs?: number; staleIndex?: boolean; waitGate?: string; hangWarm?: boolean } = {}) => {
+    const writeFakeLib = (tag: string, skill: string, opts: { commitGate?: string; staleIndex?: boolean; waitGate?: string; hangWarm?: boolean } = {}) => {
       const src = [
         "import { appendFileSync, existsSync } from 'node:fs';",
         "import { threadId } from 'node:worker_threads';",
         'const TAG = ' + JSON.stringify(tag) + ';',
         'const SKILL = ' + JSON.stringify(skill) + ';',
         'const MARKER = ' + JSON.stringify(marker) + ';',
-        'const COMMIT_DELAY = ' + (opts.commitDelayMs ?? 0) + ';',
+        'const COMMIT_GATE = ' + JSON.stringify(opts.commitGate ?? '') + ';',
         'const STALE_INDEX = ' + (opts.staleIndex ? 'true' : 'false') + ';',
         'const WAIT_GATE = ' + JSON.stringify(opts.waitGate ?? '') + ';',
         'const HANG_WARM = ' + (opts.hangWarm ? 'true' : 'false') + ';',
@@ -3510,7 +3837,7 @@ process.exit(0);
         'export function openCatalog() {',
         '  return {',
         '    async resolve(input) {',
-        "      if (input.message === 'ok' && input.shadow) {",
+        "      if (input.shadow) {",
         "        if (HANG_WARM) { mark('warm_hang'); await new Promise(() => {}); }",
         '        if (WAIT_GATE) { const end = Date.now() + 4000; while (Date.now() < end && !existsSync(WAIT_GATE)) await sleep(10); }',
         "        mark('warm');",
@@ -3526,7 +3853,7 @@ process.exit(0);
         'export async function resolveSkills(input) { return openCatalog().resolve(input); }',
         'export async function commitSessionAsync(_h, key, delta) {',
         "  mark('commit_start', { key, msg: delta?.msg });",
-        '  if (COMMIT_DELAY > 0) await sleep(COMMIT_DELAY);',
+        '  if (COMMIT_GATE) { const end = Date.now() + 4000; while (Date.now() < end && !existsSync(COMMIT_GATE)) await sleep(10); }',
         "  mark('commit_done', { key, msg: delta?.msg });",
         '}',
         "export async function buildSkillIndex(req) { mark('rebuild', { catalog: req?.catalog }); throw Object.assign(new Error('test_stub'), { code: 'test_stub' }); }",
@@ -3536,7 +3863,7 @@ process.exit(0);
       return sha;
     };
 
-    const shaV1 = writeFakeLib('v1', 'email-triage', { commitDelayMs: 260, staleIndex: true });
+    const shaV1 = writeFakeLib('v1', 'email-triage', { commitGate: gateV1Commit, staleIndex: true });
     const shaV2 = writeFakeLib('v2', 'calendar-sync', { waitGate: gateV2 });
     const shaHang = writeFakeLib('hang', 'deploy-service', { hangWarm: true });
     const st0 = readState(b);
@@ -3557,6 +3884,10 @@ process.exit(0);
       'const [dir, stPath, fixturePath, cfgJson] = process.argv.slice(2);',
       'const cfg = JSON.parse(cfgJson);',
       "const real = JSON.parse(readFileSync(fixturePath, 'utf8'));",
+      '// The replacement worker\'s start bound (10 s + 2.5 s for its one catalog) runs out when the test says so, never by racing the worker.',
+      'const startBounds = [];',
+      'const realSetTimeout = globalThis.setTimeout;',
+      'globalThis.setTimeout = (fn, ms, ...rest) => { const t = realSetTimeout(fn, ms, ...rest); if (ms === 12_500) startBounds.push(() => { clearTimeout(t); fn(); }); return t; };',
       "const m = (await import(pathToFileURL(join(dir, 'index.js')).href)).default;",
       'const h = {};',
       'm.register({ on: (e, f) => { h[e] = f; } });',
@@ -3577,19 +3908,22 @@ process.exit(0);
       'h.skill_changed();',
       "await waitUntil(() => readEvents().some((e) => e.op === 'commit_start' && e.tag === 'v1' && e.msg === 'stale turn during upgrade'));",
       "writeFileSync(cfg.gateV2, 'go\\n');",
-      "await waitUntil(() => readEvents().some((e) => e.op === 'warm' && e.tag === 'v2') && aliveWorkers.size === 1);",
       "await waitUntil(() => readEvents().some((e) => e.op === 'rebuild' && e.tag === 'v2'));",
+      "writeFileSync(cfg.gateV1Commit, 'go\\n');",
+      'await waitUntil(() => aliveWorkers.size === 1);',
       "const tOnV2 = await ownerTurn('turn on v2', '2');",
       "const sHang = JSON.parse(readFileSync(stPath, 'utf8'));",
       'sHang.library_sha256 = cfg.shaHang;',
       'atomicWriteState(sHang);',
       "await waitUntil(() => readEvents().filter((e) => e.op === 'warm_hang').length >= 1);",
+      'startBounds.at(-1)();',
       'await waitUntil(() => aliveWorkers.size === 1);',
       "const tDuringBackoff = await ownerTurn('turn during staging backoff 1', '3');",
       '// gstack-timing-ok: exercises real 1s -> 2s exponential staging backoff window',
       'await sleep(1100);',
       "await ownerTurn('trigger staging attempt 2', '4');",
       "await waitUntil(() => readEvents().filter((e) => e.op === 'warm_hang').length >= 2);",
+      'startBounds.at(-1)();',
       'const tHang2 = Date.now();',
       'await waitUntil(() => aliveWorkers.size === 1);',
       '// gstack-timing-ok: anchor mid-backoff check to warm_hang #2 timestamp so slow teardown cannot overshoot 2s backoff',
@@ -3605,8 +3939,11 @@ process.exit(0);
       'h.skill_changed();',
       "await ownerTurn('trigger staging attempt 3', '6');",
       "await waitUntil(() => readEvents().filter((e) => e.op === 'warm_hang').length >= 3);",
+      'startBounds.at(-1)();',
       'await waitUntil(() => aliveWorkers.size === 0);',
-      "const tColdSwap = await ownerTurn('cold swap onto hang lib', '7');",
+      '// The cold worker answers once it has loaded; until then a turn returns without suggestions.',
+      'let tColdSwap;',
+      "for (let i = 0; i < 80 && !tColdSwap?.appendContext; i++) { tColdSwap = await ownerTurn('cold swap onto hang lib', '7-' + i); if (!tColdSwap?.appendContext) await sleep(25); }",
       "await waitUntil(() => readEvents().some((e) => e.op === 'resolve' && e.tag === 'hang'));",
       "await waitUntil(() => readEvents().some((e) => e.op === 'rebuild' && e.tag === 'hang'));",
       '// 3. Deleting the state file (uninstall / --skill-loading off) retires the primary worker after the 250ms confirmation grace.',
@@ -3622,9 +3959,9 @@ process.exit(0);
     const run = Bun.spawnSync([
       NODE!, script, pluginDir(b), statePath(b),
       join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json'),
-      JSON.stringify({ shaV2, shaHang, marker, gateV2 }),
+      JSON.stringify({ shaV2, shaHang, marker, gateV2, gateV1Commit }),
     ], {
-      env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '100', GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_DEBOUNCE_MS: '0', GBRAIN_TEST_OPENCLAW_STAGING_TIMEOUT_MS: '150' },
+      env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '100', GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_DEBOUNCE_MS: '0' },
       stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
     });
     expect(run.exitCode, run.stderr.toString()).toBe(0);
@@ -3659,6 +3996,19 @@ process.exit(0);
     expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_plugin_outdated', openclaw: { loader_version: OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION } } });
     expect(d.message).toContain('pre-warming replacements asynchronously');
     expect(d.message).not.toContain(`keeps the ${WARM_DEADLINE_MS} ms deadline`);
+  });
+
+  test('doctor names what the previous plugin version lacks, not settings it already has (#11260)', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const index = join(pluginDir(b), 'index.js');
+    writeFileSync(index, readFileSync(index, 'utf8').replace(/const PLUGIN_VERSION = "\d+";/, 'const PLUGIN_VERSION = "' + OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION + '";'));
+    const d = JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_plugin_outdated', openclaw: { loader_version: OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION } } });
+    for (const text of [d.message, d.fix.user_message]) {
+      expect(text).toContain('restart the resolver worker while it is still loading');
+      expect(text).not.toContain('--require-owner-sender');
+    }
   });
 
   test('activation observer writes skill-activated.json for known skill reads only and STALE_CAUSE_MAP maps @gskills/core reasons (GST-5215)', async () => {

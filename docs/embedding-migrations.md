@@ -29,13 +29,12 @@ An upgrade or health warning never authorizes paid work.
 
 Before applying, verify a [full backup on an isolated restore](#backup-and-isolated-restore),
 coordinate quiescing writers with the owner, and obtain approval for the selected
-brain, target, dimensions, reranker action and a finite nonnegative **total USD
-cap**. Replace `<approved-total-usd>` with the operator's choice, not an amount
-invented by the agent:
+brain, target, dimensions, reranker action and the **worst-case amount** the dry
+run prints. `--yes` authorizes exactly that amount. Add `--max-cost-usd` only when
+the operator chose another total; never invent one:
 
 ```bash
-gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 \
-  --max-cost-usd <approved-total-usd> --yes --json
+gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --yes --json
 gbrain migrate embeddings --status --json
 ```
 
@@ -222,8 +221,12 @@ restore must not run. On any restore error, leave that partial inspection target
 offline and use a different new name for the next attempt. Do not add `--clean`,
 drop the current brain, or restore over an occupied database. PostgreSQL tools
 alone do not provide GBrain's PGLite occupied-root protection or authority
-quarantine. A raw dump retains queued work and application authority; it must
-remain inspection-only. `--no-owner --no-acl` does not sanitize stored credentials.
+quarantine. An unquiesced or older backup dump retains queued work and application
+authority from when it was taken, so when rehearsed alongside a live brain it must
+remain inspection-only (for a planned server-to-server cutover from a fresh,
+quiesced dump with all writers stopped and the old server retired, see
+[Moving between Postgres servers](guides/move-to-postgres.md#moving-between-postgres-servers)).
+`--no-owner --no-acl` does not sanitize stored credentials.
 
 Compare the restored canonical state, facts, withdrawal ledger and durable intent
 with snapshot evidence before any reconciliation. The synthetic PostgreSQL drill

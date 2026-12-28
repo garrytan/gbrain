@@ -56,12 +56,15 @@ describe('#11363 empty link selectors fail closed instead of widening', () => {
       for (const bad of ['', '   ']) {
         await expectInvalidParams(() => run('get_links', { slug: fromSlug, link_type: bad }));
         await expectInvalidParams(() => run('get_backlinks', { slug: toSlug, link_type: bad }));
-        await expectInvalidParams(() => run('remove_link', { from: fromSlug, to: toSlug, link_type: bad }));
         await expectInvalidParams(() => run('remove_link', { from: fromSlug, to: toSlug, link_source: bad }));
         await expectInvalidParams(() => run('traverse_graph', { slug: fromSlug, link_type: bad }));
       }
+      // #13044: remove_link treats link_type: '' as untyped-only (never widening to typed edges),
+      // while whitespace-only link_type still fails closed with invalid_params.
+      await expectInvalidParams(() => run('remove_link', { from: fromSlug, to: toSlug, link_type: '   ' }));
+      expect(await run('remove_link', { from: fromSlug, to: toSlug, link_type: '' })).toEqual({ status: 'ok', removed: 0 });
 
-      // Edge must still exist untouched after all refused remove_link attempts.
+      // Typed edge must still exist untouched after all refused and untyped-only remove_link attempts.
       const after = (await run('get_links', { slug: fromSlug, link_type: 'mentions' })) as unknown[];
       expect(after.length).toBe(1);
     }

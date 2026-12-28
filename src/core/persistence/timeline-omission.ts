@@ -57,8 +57,9 @@ function timelineOmissionRefusalCopy(
   slug: string,
   sourceId: string,
   removed?: TimelineRowsRemoved,
-  options?: { expectedRevision?: string | null },
+  options?: { expectedRevision?: string | null; operation?: 'put_page' | 'capture' },
 ): { suggestion: string; why: string; docs: string; fix: Action } {
+  const op = options?.operation === 'capture' ? 'capture' : 'put_page';
   const pinnedRevision = normalizedRevision(options?.expectedRevision);
   const rows = removed ? formatRemovedRows(removed) : undefined;
   const retry: Action = {
@@ -81,8 +82,10 @@ function timelineOmissionRefusalCopy(
     ],
   };
   return {
-    suggestion: 'Read the page with get_page include_content:true, keep its Timeline section in your content and resubmit with a new request_id. Only after explicit user confirmation to remove every dated entry, resubmit the same content with drop_timeline: true; to remove only some, send the section without those bullets.',
-    why: 'put_page content replaces the whole page, and a body without a Timeline section would delete dated entries other writers added (add_timeline_entry, imports); a remote write must say so explicitly.',
+    suggestion: op === 'capture'
+      ? 'Read the page with get_page include_content:true, keep its Timeline section in your content and resubmit with a new request_id. Only after explicit user confirmation to remove every dated entry, resubmit the same content via put_page with drop_timeline: true; to remove only some, send the section without those bullets.'
+      : 'Read the page with get_page include_content:true, keep its Timeline section in your content and resubmit with a new request_id. Only after explicit user confirmation to remove every dated entry, resubmit the same content with drop_timeline: true; to remove only some, send the section without those bullets.',
+    why: `${op} content replaces the whole page, and a body without a Timeline section would delete dated entries other writers added (add_timeline_entry, imports); a remote write must say so explicitly.`,
     docs: DOCS,
     fix: {
       mcp: { tool: 'get_page', arguments: { slug, source_id: sourceId, include_content: true } },
@@ -126,15 +129,16 @@ export function timelineOmissionRefusal(
   slug: string,
   sourceId: string,
   removed: TimelineRowsRemoved,
-  options?: { expectedRevision?: string | null },
+  options?: { expectedRevision?: string | null; operation?: 'put_page' | 'capture' },
 ): OperationError {
+  const op = options?.operation === 'capture' ? 'capture' : 'put_page';
   const rows = formatRemovedRows(removed);
   const pinnedRevision = normalizedRevision(options?.expectedRevision);
-  const copy = timelineOmissionRefusalCopy(slug, sourceId, removed, { expectedRevision: pinnedRevision });
+  const copy = timelineOmissionRefusalCopy(slug, sourceId, removed, { expectedRevision: pinnedRevision, operation: op });
   const detail = serializeTimelineOmissionDetail(removed, pinnedRevision);
   return opError(
     TIMELINE_OMISSION_CODE,
-    `This put_page has no Timeline section, so it would delete ${rows} from ${slug}; nothing was written.`,
+    `This ${op} has no Timeline section, so it would delete ${rows} from ${slug}; nothing was written.`,
     copy.suggestion,
     { why: copy.why, docs: copy.docs, fix: copy.fix, ...(detail ? { detail } : {}) },
   );
@@ -158,12 +162,15 @@ export function timelineOmissionFailureDetail(error: Pick<OperationError, 'code'
 
 /** Reconstruct guidance, docs, detail, and ask_user destructive fix from a stored timeline_rows_would_be_removed receipt. */
 export function storedTimelineOmissionRefusal(
-  row: { slug?: string | null; source_id: string; error_detail?: unknown },
+  row: { slug?: string | null; source_id: string; operation?: string; error_detail?: unknown },
 ): { suggestion: string; why: string; detail?: string; docs: string; fix: Action } | undefined {
   if (!row.slug || !row.source_id) return undefined;
   const parsed = readTimelineOmissionDetail(row.error_detail);
   const removed = parsed ? { count: parsed.count, earliest: parsed.earliest, latest: parsed.latest } : undefined;
-  const copy = timelineOmissionRefusalCopy(row.slug, row.source_id, removed, { expectedRevision: parsed?.expected_revision });
+  const copy = timelineOmissionRefusalCopy(row.slug, row.source_id, removed, {
+    expectedRevision: parsed?.expected_revision,
+    operation: row.operation === 'capture' ? 'capture' : 'put_page',
+  });
   const detail = removed ? serializeTimelineOmissionDetail(removed, parsed?.expected_revision) : undefined;
   return { ...copy, ...(detail ? { detail } : {}) };
 }
@@ -174,7 +181,7 @@ export function storedTimelineOmissionRefusal(
  * prior, so a row added in between is not deleted silently.
  */
 export async function assertTimelineNotOmitted(engine: BrainEngine, input: { intent: Record<string, unknown>; remote: boolean; writer: ProjectionWriter;
-  slug: string; sourceId: string; content: string; prior: PageSnapshot | null }): Promise<void> {
+  slug: string; sourceId: string; content: string; prior: PageSnapshot | null; operation?: 'put_page' | 'capture' }): Promise<void> {
   const policy = timelineWritePolicy(input.intent, input.remote, input.writer);
   if (!input.remote || policy?.section !== 'omitted' || policy.drop || !input.prior || input.prior.page.deleted_at) return;
   const parsed = parseMarkdown(input.content, input.slug);
@@ -186,5 +193,8 @@ export async function assertTimelineNotOmitted(engine: BrainEngine, input: { int
   const priorRevision = normalizedRevision(input.prior.revision);
   const callerRevision = typeof input.intent.expected_revision === 'string' ? normalizedRevision(input.intent.expected_revision) : undefined;
   const pinRevision = Boolean(priorRevision && ((callerRevision !== undefined && callerRevision === priorRevision) || input.intent.force === true));
-  throw timelineOmissionRefusal(input.slug, input.sourceId, retryRemoved, pinRevision ? { expectedRevision: priorRevision } : undefined);
+  throw timelineOmissionRefusal(input.slug, input.sourceId, retryRemoved, {
+    ...(pinRevision ? { expectedRevision: priorRevision } : {}),
+    operation: input.operation,
+  });
 }

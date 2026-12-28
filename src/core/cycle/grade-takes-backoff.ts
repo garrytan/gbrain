@@ -7,17 +7,14 @@
  * Without a separate backoff record, however, autopilot-global-maintenance
  * retries the same failing take on every cycle forever.
  *
- * State lives in the internal DB config key `grade_takes.parse_backoff`
- * (zero schema migration, works across PGLite/Postgres/Rust, clearable via
- * `gbrain config unset grade_takes.parse_backoff`). Each entry is keyed by
- * take_id and bound to (evidence_sig, judge_model_id, prompt_version,
- * claim_sig, call_opts_sig). Backoff progresses 24h -> 48h -> 96h, and after
- * GRADE_TAKES_MAX_PARSE_ATTEMPTS (4) consecutive parse failures on the same
- * tuple the take is parked (no more paid evidence searches or judge calls)
- * until the model, prompt, judge call options (output cap, thinking, effort),
- * or take changes, or an operator clears the config key. Parked entries are
- * never evicted by the retention cap, and a storage error reading the key
- * marks the ledger `loadFailed` so the phase stops before any paid call.
+ * State lives in the internal DB config key `grade_takes.parse_backoff`. Each entry is keyed by
+ * take_id and bound to (evidence_sig, judge_model_id, prompt_version, claim_sig, call_opts_sig).
+ * Backoff progresses 24h -> 48h -> 96h, and after GRADE_TAKES_MAX_PARSE_ATTEMPTS (4) consecutive
+ * parse failures on the same tuple the take is parked (no more paid evidence searches or judge
+ * calls) until the model, prompt, judge call options (output cap, thinking, effort), or take
+ * changes, or an operator clears the config key. Parked entries are never evicted by the retention
+ * cap, and a storage error reading the key marks the ledger `loadFailed` so the phase stops before
+ * any paid call.
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine, Take } from '../engine.ts';

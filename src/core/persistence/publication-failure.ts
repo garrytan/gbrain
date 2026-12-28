@@ -168,7 +168,56 @@ export function readTimelineOmissionDetail(detail: unknown): { count: number; ea
   const expectedRevision = typeof d.expected_revision === 'string' && UUID.test(d.expected_revision) ? d.expected_revision.toLowerCase() : undefined;
   return { count: d.count, earliest: d.earliest, latest: d.latest, ...(expectedRevision ? { expected_revision: expectedRevision } : {}) };
 }
-export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail | TrustLoweringRefusalDetail | TimelineOmissionRefusalDetail }
+/** Bounded failure detail for large-page shrink / force-without-revision refusals (numeric byte counts only; zero user content). */
+export const LARGE_PAGE_REFUSAL_ORIGIN = 'large_page_refusal' as const;
+export interface LargePageRefusalDetail {
+  origin: typeof LARGE_PAGE_REFUSAL_ORIGIN;
+  stored_bytes: number;
+  inline_body_bytes: number;
+  content_bytes?: number;
+  min_bytes?: number;
+  stage?: PublicationStage;
+  attempt?: { consumer_version: string; consumer_host_id: string | null };
+}
+const nonNegInt = (v: unknown): number | undefined => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+const posInt = (v: unknown): number | undefined => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 ? v : undefined;
+/** Extract bounded LargePageRefusalDetail from a page_shrink_refused or large-page revision_required OperationError. */
+export function largePageFailureDetail(error: Pick<OperationError, 'code' | 'detail'>): LargePageRefusalDetail | undefined {
+  if ((error.code !== 'page_shrink_refused' && error.code !== 'revision_required') || typeof error.detail !== 'string') return undefined;
+  let raw: Record<string, unknown> | null;
+  try { raw = JSON.parse(error.detail) as Record<string, unknown> | null; } catch { return undefined; }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const stored = nonNegInt(raw.stored_bytes);
+  const threshold = posInt(raw.inline_body_bytes);
+  if (stored === undefined || threshold === undefined) return undefined;
+  const contentBytes = nonNegInt(raw.content_bytes);
+  const minBytes = nonNegInt(raw.min_bytes);
+  return {
+    origin: LARGE_PAGE_REFUSAL_ORIGIN,
+    stored_bytes: stored,
+    inline_body_bytes: threshold,
+    ...(contentBytes !== undefined ? { content_bytes: contentBytes } : {}),
+    ...(minBytes !== undefined ? { min_bytes: minBytes } : {}),
+  };
+}
+/** Validate a stored persistence_requests.error_detail as a LargePageRefusalDetail. */
+export function readLargePageRefusalDetail(detail: unknown): { stored_bytes: number; inline_body_bytes: number; content_bytes?: number; min_bytes?: number } | undefined {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
+  const d = detail as Record<string, unknown>;
+  if (d.origin !== LARGE_PAGE_REFUSAL_ORIGIN) return undefined;
+  const stored = nonNegInt(d.stored_bytes);
+  const threshold = posInt(d.inline_body_bytes);
+  if (stored === undefined || threshold === undefined) return undefined;
+  const contentBytes = nonNegInt(d.content_bytes);
+  const minBytes = nonNegInt(d.min_bytes);
+  return {
+    stored_bytes: stored,
+    inline_body_bytes: threshold,
+    ...(contentBytes !== undefined ? { content_bytes: contentBytes } : {}),
+    ...(minBytes !== undefined ? { min_bytes: minBytes } : {}),
+  };
+}
+export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail | TrustLoweringRefusalDetail | TimelineOmissionRefusalDetail | LargePageRefusalDetail }
 const STAGING_STATES: readonly unknown[] = ['open', 'sealed', 'prepared', 'committed', 'aborted', 'expired'];
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 

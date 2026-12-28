@@ -1,7 +1,6 @@
 /**
- * The chronicle ledger statements that the write-time decision of src/core/chronicle/ledger.ts ran through
- * `executeRaw`, as typed members: SQL once for both SQL engines, so the Rust store serves the same members
- * (rust/docs/store/chronicle-ledger.md). Each statement keeps the text its caller ran.
+ * The chronicle ledger statements that the write-time decision of src/core/chronicle/ledger.ts ran
+ * through `executeRaw`, as typed members. Each statement keeps the text its caller ran.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { ChronicleLedgerRow } from '../chronicle/contract.ts';

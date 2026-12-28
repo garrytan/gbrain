@@ -7,6 +7,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { runThink, persistSynthesis, stripGapsSection } from '../core/think/index.ts';
+import { privateSaveRequested } from '../core/trust/page-write.ts';
 import { isThinClient } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
@@ -15,7 +16,7 @@ import { embedQueryWithPrefix } from '../core/search/query-prefix.ts';
 import { keylessThinkNotice, modelOverrideIgnoredNotice } from '../core/interop-notices.ts';
 import { applyCliOpNotices, captureOpNotice } from '../cli/op-notices.ts';
 import { exitCliError, writeCliError } from '../cli/cli-error.ts';
-import { OperationError } from '../core/ops/contract.ts';
+import { OperationError, opError } from '../core/ops/contract.ts';
 
 function flagValue(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -56,6 +57,9 @@ Options:
   --anchor <slug>          Pull the entity subgraph around this slug
   --rounds N               Multi-pass synthesis (default 1; gap-driven loop ships in v0.29)
   --save                   Persist a synthesis page under synthesis/<slug>-<date>.md
+  --visibility private     With --save: only the brain's owner can read the saved
+                           page through gbrain. A --take row stays as readable
+                           as its anchor page
   --take                   Append a take row to the anchor page (requires --anchor)
   --model <name>           Override the model: provider:model (preferred) or
                            provider/model or a bare alias. An explicit --model that
@@ -94,7 +98,7 @@ prints what would have been the input (exit 0).
   // #4508: --source and --calibration-holder were MISSING here — the flag and
   // its value joined the positional question, so `think "q" --source X`
   // echoed `# --source X q` and silently ignored the scope.
-  const flagNames = ['--anchor', '--rounds', '--model', '--since', '--until', '--source', '--calibration-holder', '--reference-date'];
+  const flagNames = ['--anchor', '--rounds', '--model', '--since', '--until', '--source', '--calibration-holder', '--reference-date', '--visibility'];
   const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -126,6 +130,15 @@ prints what would have been the input (exit 0).
   // #4508: parse --source; validated (existence + shape) in the local branch
   // below where a real engine is available.
   const source = flagValue(args, '--source');
+
+  let privatePage: boolean;
+  try {
+    privatePage = args.map((arg, i) => arg === '--visibility' && privateSaveRequested(args[i + 1] ?? '', arg)).some(Boolean);
+    if (privatePage && !save) throw opError('invalid_params', '--visibility private needs --save, because only a saved page has a visibility.', 'Add --save, or leave --visibility out.');
+    if (privatePage && isThinClient(tryLoadConfig())) throw opError('invalid_params', 'This machine uses a remote brain, where think saves no page, so --visibility private has nothing to mark.', 'Leave --save and --visibility out, and save the answer with put_page and visibility: private in its frontmatter; or run the command on the brain host.');
+  } catch (e) {
+    return exitCliError(e, 'think', { json });
+  }
 
   if (take && !anchor) {
     console.error('--take requires --anchor (the take row needs a target page)');
@@ -228,7 +241,7 @@ prints what would have been the input (exit 0).
 
       // Persist if --save (the runThink path doesn't auto-persist; CLI does it explicitly)
       if (save) {
-        const persisted = await persistSynthesis(engine, result, { sourceId, allowedSources }).catch(deferPending);
+        const persisted = await persistSynthesis(engine, result, { sourceId, allowedSources, ...(privatePage ? { private: true } : {}) }).catch(deferPending);
         savedSlug = persisted?.slug || undefined;  // '' = persist-skip signal (#10)
         evidenceInserted = persisted?.evidenceInserted ?? 0;
         for (const w of persisted?.warnings ?? []) result.warnings.push(w);

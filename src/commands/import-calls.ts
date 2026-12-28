@@ -19,21 +19,26 @@
  *     and path, a digest of the folder and the unredacted relative path, so two names a redaction pattern makes alike stay
  *     apart; a page stored before path existed is found by its file), whichever folder above the file an import started
  *     from, not by the computed slug, which a new modified day can move, and reports it unchanged, or kept when the file
- *     changed since, and never writes it again. A write of the file still pending is reported pending, not written again. The prefix is slugified per segment, as stored slugs are. Two files that map to one slug get a short hash
+ *     changed since, and never writes it again. A file whose page was deleted is imported again, and who may read that
+ *     page stays as it was set there. A write of the file still pending is reported pending, not written again. The prefix is slugified per segment, as stored slugs are. Two files that map to one slug get a short hash
  *     of their path on the second.
  *
  * These are not agent sessions: nothing here touches conversations/ or the conversation archive switch.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import type { RunImportResult } from './import.ts';
+import { isVolumeSystemFolder, systemFolderNote, unreadableError } from './import-unreadable.ts';
+import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, type UncheckablePath } from './sync/uncheckable.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
 import { loadConfig } from '../core/config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { slugifySegment } from '../core/sync.ts';
 import { neutralizeOutsideText } from '../core/outside-content.ts';
+import { keepLeftOutLabels } from '../core/persistence/label-edit.ts';
+import { FORMERLY_MASKED } from '../core/transcripts/saved-page.ts';
 import { loadImportRedactionPatterns, redactSession, type ImportRedactionPattern } from '../core/transcripts/render.ts';
 import { acceptPendingCovers, acceptPendingRequested, CLI_WRITE_WAIT_MS, pendingReceiptOf, pollCommand } from '../core/persistence/write-wait.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../core/exit-codes.ts';
@@ -123,17 +128,20 @@ export function callScopeStdio(): UnboundStdio[] {
   return out;
 }
 
-/** .txt and .md files under `dir`, sorted; dot entries and symlinks are skipped. */
-export function listCallFiles(dir: string): string[] {
+/** .txt and .md files under `dir`, sorted; dot entries and symlinks are skipped, and a path that cannot be read is reported. */
+export function listCallFiles(dir: string, onUnreadable?: (entry: UncheckablePath) => void): string[] {
   const out: string[] = [];
+  const unreadable = (path: string, err: unknown, isDir: boolean): void => {
+    if (!isConfirmedMissingError(err)) onUnreadable?.({ path: relative(dir, path).split(sep).join('/'), code: errnoCodeOf(err), message: errorMessageOf(err), isDir });
+  };
   const walk = (d: string): void => {
     let names: string[];
-    try { names = readdirSync(d).sort(); } catch { return; }
+    try { names = readdirSync(d).sort(); } catch (err) { unreadable(d, err, true); return; }
     for (const name of names) {
       if (name.startsWith('.')) continue;
       const p = join(d, name);
       let st;
-      try { st = lstatSync(p); } catch { continue; }
+      try { st = lstatSync(p); } catch (err) { unreadable(p, err, false); continue; }
       if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) walk(p);
       else if (st.isFile() && CALL_FILE_RE.test(name)) out.push(p);
@@ -212,10 +220,9 @@ function callAttendees(raw: string, redacted: string): CallAttendee[] | null {
   return shown.map((a, i) => (given[i]!.email ? { entry: a.entry, email: given[i]!.email } : a));
 }
 
-/** GST-2904: the call page kept to `readers` (member ids, the owner first): its readable_by line rides the one put_page write. */
-export function withCallReaders(content: string, readers: readonly string[]): string {
-  return content.replace('\nfacts_backstop: false\n', `\nreadable_by: ${JSON.stringify(readers)}\nfacts_backstop: false\n`);
-}
+/** The call page with these labels in its header (GST-2904: `readable_by` keeps it to those members): they ride the one put_page write. */
+const withLabels = (content: string, labels: Record<string, unknown>): string =>
+  content.replace('\nfacts_backstop: false\n', `${Object.entries(labels).map(([key, value]) => `\n${key}: ${JSON.stringify(value)}`).join('')}\nfacts_backstop: false\n`);
 
 const callImportOf = (frontmatter: unknown): { file?: unknown; root?: unknown; path?: unknown; hash?: unknown } | null => {
   const ci = (frontmatter as { call_import?: unknown } | null)?.call_import;
@@ -265,7 +272,11 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     dryRun: false, remote: false, cliOpts: getCliOptions(), sourceId, writeWaitMs: CLI_WRITE_WAIT_MS } as Parameters<typeof putPage.handler>[0];
   const single = lstatSync(dir).isFile();
   const folder = single ? dirname(dir) : dir;
-  const files = single ? [dir] : listCallFiles(dir);
+  const results: CallFileResult[] = [];
+  const files = single ? [dir] : listCallFiles(dir, entry => {
+    if (isVolumeSystemFolder(dir, entry)) console.error(systemFolderNote(entry.path));
+    else results.push({ file: redactCallPath(entry.path || '.', patterns).file, slug: '', status: 'error', error: unreadableError(entry) });
+  });
   const root = callRootId(folder);
   const gate: CallScopeGate = await callScopeGate(engine, opts.unboundStdio ?? callScopeStdio);
   const scope = gate.applies ? (readersFlag === 'source' ? { scoped: false as const, reason: 'readers_source' as const } : gate.scoped ? { scoped: true as const } : { scoped: false as const, reason: gate.reason }) : null;
@@ -290,10 +301,12 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
       await raisePageLabelGuard(tx, sourceId, slug);
     });
   };
-  const prior = await engine.executeRaw<{ slug: string; root: string | null; file: string; path: string | null }>(
-    `SELECT slug, frontmatter->'call_import'->>'root' AS root, frontmatter->'call_import'->>'file' AS file, frontmatter->'call_import'->>'path' AS path FROM pages
-      WHERE source_id = $1 AND deleted_at IS NULL AND starts_with(slug, $2) AND frontmatter->'call_import'->>'file' IS NOT NULL`,
+  const stored = await engine.executeRaw<{ slug: string; root: string | null; file: string; path: string | null; frontmatter: Record<string, unknown>; deleted: boolean }>(
+    `SELECT slug, frontmatter->'call_import'->>'root' AS root, frontmatter->'call_import'->>'file' AS file, frontmatter->'call_import'->>'path' AS path, CASE WHEN deleted_at IS NOT NULL THEN frontmatter END AS frontmatter, deleted_at IS NOT NULL AS deleted FROM pages
+      WHERE source_id = $1 AND starts_with(slug, $2) AND frontmatter->'call_import'->>'file' IS NOT NULL ORDER BY deleted_at`,
     [sourceId, `${prefix}/`]);
+  const prior = stored.filter(r => !r.deleted);
+  const deleted = stored.filter(r => r.deleted);
   const byPath = new Map(prior.filter(r => r.path).map(r => [r.path, r.slug]));
   const byFile = new Map(prior.filter(r => !r.path && r.root === root).map(r => [r.file, r.slug]));
   const pendingByPath = new Map<string, { slug: string; request_id: string; readers: string[] | null }>();
@@ -311,7 +324,9 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     const ci = callImportOf(frontmatter);
     return typeof ci?.path === 'string' ? ids.has(ci.path) : ci?.root === root && ci.file === page.file;
   };
-  const results: CallFileResult[] = [];
+  /** The file's hash in a page saved while imports also masked every address (FORMERLY_MASKED). */
+  const formerHash = (path: string, rel: string): string =>
+    callPageFor(rel, readFileSync(path, 'utf8'), lstatSync(path).mtimeMs, prefix, [...FORMERLY_MASKED.map(regex => ({ regex, source: regex.source })), ...patterns]).hash;
   const used = new Set<string>();
   let uncovered = 0;
   for (const path of files) {
@@ -341,11 +356,12 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
       continue;
     }
     let slug = priorSlug ?? (used.has(page.slug) ? suffixed : page.slug);
-    let existing = await engine.readPageSnapshot(slug, { sourceId });
-    if (!priorSlug && existing && !sameImport(existing.page.frontmatter, page, ids) && slug !== suffixed) {
+    let found = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+    if (!priorSlug && found && !sameImport(found.page.frontmatter, page, ids) && slug !== suffixed) {
       slug = suffixed;
-      existing = await engine.readPageSnapshot(slug, { sourceId });
+      found = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
     }
+    const existing = found?.page.deleted_at ? null : found;
     used.add(slug);
     const base = { file: page.file, slug, date_from: page.date_from, redactions: page.redactions };
     if (existing) {
@@ -353,21 +369,27 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
       else {
         const stored = memberIds(existing.page.frontmatter);
         await guard(slug, stored);
-        results.push({ ...base, status: callImportOf(existing.page.frontmatter)?.hash === page.hash ? 'unchanged' : 'kept', ...scopeOf(stored, 'stored') });
+        results.push({ ...base, status: [page.hash, formerHash(path, rel)].includes(String(callImportOf(existing.page.frontmatter)?.hash)) ? 'unchanged' : 'kept', ...scopeOf(stored, 'stored') });
       }
       continue;
     }
     const kept = scope?.scoped && gate.applies && gate.scoped ? callReadersFor(page.attendees, gate.owner, gate.members) : null;
-    const fields = kept ? scopeOf(kept.readers, 'computed', { matched_by: kept.matched_by, unmatched: kept.unmatched }) : scopeOf(null, 'computed');
+    const labels: Record<string, unknown> = {};
+    keepLeftOutLabels({ type: 'meeting', frontmatter: labels }, deleted.filter(r => sameImport(r.frontmatter, page, ids)).at(-1)?.frontmatter);
+    const was = memberIds(labels);
+    const readers = was ?? kept?.readers ?? null;
+    if (readers && !was) labels.readable_by = readers;
+    const fields = was ? scopeOf(was, 'stored') : kept ? scopeOf(kept.readers, 'computed', { matched_by: kept.matched_by, unmatched: kept.unmatched }) : scopeOf(null, 'computed');
     try {
-      const receipt = await putPage.handler(ctx, { slug, content: kept ? withCallReaders(page.content, kept.readers) : page.content, request_id: randomUUID() }) as { persistence?: { git_state?: string } } | null;
+      const receipt = await putPage.handler(ctx, { slug, content: withLabels(page.content, labels), request_id: randomUUID(),
+        ...(found && sameImport(found.page.frontmatter, page, ids) ? { expected_revision: found.revision } : {}) }) as { persistence?: { git_state?: string } } | null;
       const gitState = receipt?.persistence?.git_state;
-      if (kept) await guard(slug, kept.readers);
+      await guard(slug, readers);
       results.push({ ...base, status: 'imported', ...(gitState ? { git_state: gitState } : {}), ...fields });
     } catch (e) {
       const receipt = pendingReceiptOf(e);
       if (receipt && !acceptPendingCovers(receipt)) uncovered++;
-      if (receipt) results.push({ ...base, status: 'pending', request_id: receipt.request_id, poll: pollCommand(receipt.request_id, (e as { fix?: { argv?: readonly string[] } }).fix, cliRenderContext().routing), ...(kept ? scopeOf(kept.readers, 'pending', { matched_by: kept.matched_by, unmatched: kept.unmatched }) : fields) });
+      if (receipt) results.push({ ...base, status: 'pending', request_id: receipt.request_id, poll: pollCommand(receipt.request_id, (e as { fix?: { argv?: readonly string[] } }).fix, cliRenderContext().routing), ...(readers ? scopeOf(readers, 'pending', was ? {} : { matched_by: kept!.matched_by, unmatched: kept!.unmatched }) : fields) });
       else results.push({ ...base, status: 'error', error: e instanceof Error ? e.message : String(e) });
     }
   }

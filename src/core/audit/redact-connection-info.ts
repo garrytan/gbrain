@@ -22,6 +22,8 @@
  * `batch-retry-audit.ts` (privacy backfill — same risk class).
  */
 
+import { redactUrlsInText } from '../url-redact.ts';
+
 interface RedactPattern {
   kind: string;
   re: RegExp;
@@ -88,6 +90,11 @@ export function redactConnectionInfo(text: string): string {
     out = out.replace(re, ` <REDACTED:${kind}>`);
   }
   return out;
+}
+
+/** The message of a caught error, safe to put in a result people and agents see: a driver can repeat the connection string in it. */
+export function redactedErrorMessage(error: unknown): string {
+  return redactConnectionInfo(redactUrlsInText(error instanceof Error ? error.message : String(error)));
 }
 
 /**

@@ -316,7 +316,7 @@ export const THINK_REMOTE_MODELS_KEY = 'think.remote_models';
  */
 async function remoteThinkModel(engine: OperationContext['engine'], requested: string | undefined): Promise<{ model?: string; ignored?: 'not_allowed' | 'unusable' }> {
   if (!requested) return {};
-  const [{ resolveModel }, { normalizeModelId }, { probeChatModel, isAvailable }] = await Promise.all([
+  const [{ chatKeyStopped, resolveModel }, { normalizeModelId }, { probeChatModel, isAvailable }] = await Promise.all([
     import('../model-config.ts'), import('../model-id.ts'), import('../ai/gateway.ts'),
   ]);
   const resolve = async (cliFlag?: string) => normalizeModelId(await resolveModel(engine, { cliFlag, configKey: 'models.think', tier: 'deep', fallback: 'opus' }));
@@ -324,7 +324,8 @@ async function remoteThinkModel(engine: OperationContext['engine'], requested: s
   if (wanted === host) return {};
   const allowed = await Promise.all((listed ?? '').split(',').map(m => m.trim()).filter(Boolean).map(m => resolve(m)));
   if (!allowed.includes(wanted)) return { ignored: 'not_allowed' };
-  return probeChatModel(wanted).ok && isAvailable('chat', wanted) ? { model: wanted } : { ignored: 'unusable' };
+  // A model whose saved key the owner stopped stays the one asked for, so its answer isn't bought from the host's other provider.
+  return chatKeyStopped(wanted) || (probeChatModel(wanted).ok && isAvailable('chat', wanted)) ? { model: wanted } : { ignored: 'unusable' };
 }
 
 const think: Operation = {
@@ -338,6 +339,7 @@ const think: Operation = {
     anchor: { type: 'string', description: 'Pull the entity subgraph around this slug' },
     rounds: { type: 'number', description: 'Multi-pass: 1 (default). Round-loop scaffolding is in place; gap-driven retrieval ships in v0.29.' },
     save: { type: 'boolean', description: 'Persist a synthesis page (local-CLI only; ignored for MCP)' },
+    visibility: { type: 'string', enum: ['private'], description: 'With a local save: only the owner reads the page.' },
     take: { type: 'boolean', description: 'Append a take row to the anchor page (requires anchor)' },
     model: { type: 'string', description: 'Model override (alias or full id). Falls through models.think → models.default → GBRAIN_MODEL → opus. Remote callers get the host think model unless the host lists this one in think.remote_models.' },
     since: { type: 'string', description: 'Start of temporal window (YYYY-MM-DD or YYYY-MM). Omit both bounds and a question naming one explicit date (2026-09-15, 2026-09, September 2026) is bounded to it; the result says window_source.' },
@@ -353,6 +355,9 @@ const think: Operation = {
     // Codex P1 #7 + privacy: remote and --as preview callers cannot persist.
     const safeSave = remoteRead ? false : Boolean(p.save);
     const safeTake = remoteRead ? false : Boolean(p.take);
+    const { privateSaveRequested } = await import('../trust/page-write.ts');
+    const privatePage = privateSaveRequested(p.visibility as string | undefined, 'visibility');
+    if (privatePage && !remoteRead && !safeSave) throw opError('invalid_params', 'visibility needs save: true, because only a saved page has a visibility.', 'Add save: true, or leave visibility out.');
     // v0.40.2.0: thread source-scope scalars + remote flag for trajectory
     // injection. `sourceScopeOpts(ctx)` returns the federated array (when
     // present) OR the scalar; we pass both through to runThink which
@@ -411,6 +416,7 @@ const think: Operation = {
         // '__all__' is a read scope, not a write destination: an unscoped save keeps the default source.
         sourceId: ctx.sourceId === ALL_SOURCES ? undefined : ctx.sourceId,
         ...(thinkScope.allowedSources ? { allowedSources: thinkScope.allowedSources } : {}),
+        ...(privatePage ? { private: true } : {}),
       }).catch(pendingWarning('SAVE_PENDING'));
       savedSlug = persisted?.slug;
       evidenceInserted = persisted?.evidenceInserted ?? 0;
@@ -448,7 +454,7 @@ const think: Operation = {
     const { recordThinkAnswer, feedbackMetaFields } = await import('../feedback/record.ts');
     const feedbackMeta = feedbackMetaFields(await recordThinkAnswer(ctx, 'think', result));
     const evidence = result.taint_refs && [...result.taint_refs, ...(result.room_extra ?? [])];
-    delete result.feedback_evidence; delete result.taint_refs; delete result.room_extra;
+    delete result.feedback_evidence; delete result.taint_refs; delete result.room_extra; delete result.quotes_hidden;
     const { persist: _persist, persist_base: _persistBase, ...visible } = result;
     // GBRA-498: a think answer going into a room is marked at the strictest class of everything it was built from.
     return keepRoomEvidence({

@@ -12,12 +12,15 @@ import { readFix } from '../ops/op-fix.ts';
 import { readManagedMode } from './managed-mode.ts';
 import { isConnectorIntentKind } from './connector-identity.ts';
 import { connectorFactsSession } from '../facts/retire.ts';
-import { authorizeStoredRequest, authorizeWrite } from './authority.ts';
+import { authorizeStdioMember, authorizeStoredRequest, authorizeWrite } from './authority.ts';
 import { completeEffect } from './effect-journal.ts';
 import { guardEffectSource } from './effect-recovery.ts';
 import { derivedExtractionSkip } from './derived-extraction-gate.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
+import { probeDerivedCoverageSchemaSql, readDurableFactsOfferStateSql } from '../engine-sql/derived-coverage.ts';
+import { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } from '../facts/durable-coverage.ts';
+import { writerPaidCallsOffNow } from '../paid-calls-off.ts';
 import type { PersistenceEffect } from './effect-model.ts';
 import type { WriteRequest } from './model.ts';
 
@@ -30,6 +33,8 @@ export async function authorizeFactsBackstop(engine: BrainEngine, row: WriteRequ
   }
   await authorizeStoredRequest(engine, row, lock);
   await authorizeWrite(engine, row.authority, 'extract_facts', row.slug, lock);
+  // Extraction runs after the write it follows, so the member is checked here with or without the lock.
+  await authorizeStdioMember(engine, row.authority);
   // A grant may have become confined while the page itself remains in scope.
   if (row.principal_kind === 'oauth_client') {
     const [current] = await engine.executeRaw<{ bound_slug_prefixes: unknown }>('SELECT bound_slug_prefixes FROM oauth_clients WHERE client_id=$1', [row.principal_id]);
@@ -53,7 +58,7 @@ const STARTABLE_JOB_STATES: readonly MinionJobStatus[] = ['waiting', 'delayed', 
  * still start. Both carry the page id and revision, so the next revision ends
  * them as `superseded`.
  */
-async function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
+export async function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
   const [row] = await engine.executeRaw<{ pending: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM persistence_effects
                      WHERE kind = 'facts-backstop' AND state IN ('queued', 'running') AND data->>'page_id' = $1)
@@ -63,12 +68,33 @@ async function extractionPendingForPage(engine: BrainEngine, pageId: number): Pr
   return row?.pending === true;
 }
 
-async function extractionCompletedForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
+async function extractionCompletedForPage(
+  engine: BrainEngine,
+  pageId: number,
+  revision?: string | null,
+  minFinishedAt?: string | null,
+): Promise<boolean> {
   const [row] = await engine.executeRaw<{ done: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM minion_jobs
                      WHERE name = 'facts-absorb' AND status = 'completed' AND data->>'page_id' = $1
-                       AND result->>'skipped' IS NULL) AS done`,
-    [String(pageId)]);
+                       AND (
+                         $2::text IS NULL
+                         OR data->>'revision' = $2::text
+                         OR (
+                           data->>'revision' IS NULL
+                           AND ($3::timestamptz IS NULL OR (finished_at IS NOT NULL AND finished_at >= $3::timestamptz))
+                         )
+                       )
+                       AND result->>'skipped' IS NULL
+                       AND result->>'skipped_reason' IS NULL
+                       AND result->>'segmented_stop' IS NULL
+                       AND COALESCE((result->>'fence_refused')::int, 0) = 0
+                       AND (
+                         result->'refused' IS NULL
+                         OR jsonb_typeof(result->'refused') <> 'array'
+                         OR jsonb_array_length(result->'refused') = 0
+                       )) AS done`,
+    [String(pageId), revision ?? null, minFinishedAt ?? null]);
   return row?.done === true;
 }
 
@@ -87,6 +113,20 @@ async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: Parse
   // A segmented prior body is not compared; the extraction's watermark finds nothing appended and calls no model.
   if (!live || isSegmentedPage(live) || bodyUnread(page) || live.compiled_truth !== page.compiled_truth) return false;
   if (!isFactsBackstopEligible(slug, live).ok) return false;
+  const extractableHash = computeExtractableContentHash(live.compiled_truth);
+  const durable = await readDurableFactsOfferStateSql(engine, live.id, extractableHash, before?.revision ?? null)
+    .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+  if (durable?.exists) {
+    if (durable.covered && !durable.pending) return true;
+    if (durable.outcome === 'pending' && before?.revision) {
+      const minFinishedAt = durable.firstPendingAt
+        ?? (before.page.updated_at ? new Date(before.page.updated_at).toISOString() : null);
+      if (await extractionCompletedForPage(engine, live.id, before.revision, minFinishedAt)) {
+        return !(await extractionPendingForPage(engine, live.id));
+      }
+    }
+    return false;
+  }
   if (!(await extractionCompletedForPage(engine, live.id))) return false;
   return !(await extractionPendingForPage(engine, live.id));
 }
@@ -103,6 +143,7 @@ export async function prepareFactsBackstop(engine: BrainEngine, row: WriteReques
   const eligible = isFactsBackstopEligible(row.slug, page);
   if (!eligible.ok) return { skipped: eligible.reason };
   if (await bodyAlreadyOffered(engine, row.slug, page, before)) return { skipped: 'body_unchanged' };
+  await probeDerivedCoverageSchemaSql(engine).catch(() => false);
   return { queued: true };
 }
 
@@ -121,15 +162,17 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       || snapshot.revision !== data.revision) return { skipped: 'superseded' } as const;
     try { await authorizeFactsBackstop(engine, row); }
     catch (error) {
-      if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
+      if (error instanceof OperationError && ['permission_denied', 'access_member_disabled', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
       throw error;
     }
-  }
-  return { page: snapshot.page };
+    if (await writerPaidCallsOffNow(engine, async () => row)) return { skipped: 'paid_calls_off' } as const;
+  } else if (typeof data.page_id === 'number' && Number(snapshot.page.id) !== data.page_id) return { skipped: 'superseded' } as const;
+  return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
 }
 
 /** Job insertion and outbox completion commit together; losing their ACK cannot create another job. */
 export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: PersistenceEffect, hostId: string): Promise<void> {
+  await probeDerivedCoverageSchemaSql(engine).catch(() => false);
   await engine.transaction(async tx => {
     await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
     await guardEffectSource(tx, effect, hostId);
@@ -139,7 +182,7 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
     if (row && !skipped) {
       try { await authorizeFactsBackstop(tx, row, true); }
       catch (error) {
-        if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) skipped = error.code;
+        if (error instanceof OperationError && ['permission_denied', 'access_member_disabled', 'source_changed', 'page_not_found'].includes(error.code)) skipped = error.code;
         else throw error;
       }
     }
@@ -148,12 +191,27 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
     if (!current || current.state !== 'running' || current.execution_token !== effect.execution_token) return;
     const snapshot = effect.data.slug ? await tx.readPageSnapshot(effect.data.slug, { sourceId: effect.source_id }) : null;
     if (!snapshot || snapshot.page.id !== effect.data.page_id || snapshot.revision !== effect.revision) skipped ??= 'superseded';
+    if (!skipped && await writerPaidCallsOffNow(tx, async () => row)) skipped = 'paid_calls_off';
     if (!(await isFactsExtractionEnabled(tx))) skipped ??= 'extraction_disabled';
-    if (skipped) { await completeEffect(tx, effect, { facts: 'skipped', reason: skipped }); return; }
+    if (skipped) {
+      if (skipped === 'extraction_disabled' && effect.data.page_id != null && effect.revision) {
+        const { clearStaleFactsAuthorityOnSkipSql } = await import('../engine-sql/derived-coverage.ts');
+        const { isMissingDerivedCoverageSchemaError } = await import('../facts/durable-coverage.ts');
+        await clearStaleFactsAuthorityOnSkipSql(tx, {
+          pageId: Number(effect.data.page_id),
+          revision: effect.revision,
+          reason: 'extraction_disabled',
+          inTransaction: true,
+          ...(snapshot && !snapshot.page.deleted_at ? { lockedPage: { id: Number(snapshot.page.id), knowledgeRevision: snapshot.revision, deletedAt: null } } : {}),
+        }).catch(err => { if (!isMissingDerivedCoverageSchemaError(err)) throw err; });
+      }
+      await completeEffect(tx, effect, { facts: 'skipped', reason: skipped });
+      return;
+    }
     // #6231: the page-write filter in force when the effect dispatches; the job keeps it across retries.
     const notabilityFilter = await resolvePageWriteNotabilityFilter(tx);
     // #9552: a connector page keeps the connector path's session (its facts are retired with the item) and its high-only filter.
-    const connector = isConnectorIntentKind(row!.intent?.kind);
+    const connector = row!.operation !== 'capture' && isConnectorIntentKind(row!.intent?.kind);
     const job = await new MinionQueue(tx).add('facts-absorb', {
       // #6333: a stable per-page session (mirrors sync's `sync:<slug>`) so a re-extraction feeds the same-page shadow counter.
       slug: effect.data.slug, sourceId: effect.source_id, source: connector ? 'sync:import' : 'mcp:put_page',

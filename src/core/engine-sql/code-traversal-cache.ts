@@ -1,7 +1,6 @@
 /**
- * The `code_traversal_cache` table (v0.34 W3b): the memoised answers of `code_blast` and `code_flow`, read, written
- * and cleared by src/core/code-intel/traversal-cache.ts. SQL once for both engines, so a store that is not SQL
- * serves the same members (rust/docs/store/code-traversal-cache.md).
+ * The `code_traversal_cache` table (v0.34 W3b): the memoised answers of `code_blast` and `code_flow`, read,
+ * written and cleared by src/core/code-intel/traversal-cache.ts.
  *
  * The statements are the ones the cache module ran through `executeRaw` before: the same text, the same binds. A bind
  * the database rejects (a fractional depth, a NUL, no response) throws here as it did there; the cache module

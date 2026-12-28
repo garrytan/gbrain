@@ -162,6 +162,19 @@ for (const kind of testBackends()) describe(`repo-less brain (${kind})`, () => {
     expect(rows.find(r => r.slug === edited)!.body).toContain('Lunch moves to one. _(edited)_');
   });
 
+  test('a day limited to some readers stays so when its messages change', async () => {
+    const fake = mac();
+    const { id, cfg } = await imessageSource();
+    await run(id, cfg, fake);
+    const slug = daySlug(ALICE, 1);
+    await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter || '{"readable_by":["alice-example"]}'::jsonb WHERE source_id=$1 AND slug=$2`, [id, slug]);
+    fake.chats[0]!.messages[2]!.text = 'Running twenty minutes late.';
+    await run(id, cfg, fake);
+    const page = (await pages(id)).find(r => r.slug === slug)!;
+    expect(page.body).toContain('Running twenty minutes late.');
+    expect(page.fm).toMatchObject({ visibility: 'private', readable_by: ['alice-example'] });
+  });
+
   test('after the window advanced, an edit older than the lookback is not re-read', async () => {
     const fake = mac();
     const { id, cfg } = await imessageSource();

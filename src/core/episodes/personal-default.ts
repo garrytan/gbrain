@@ -8,9 +8,11 @@
  *   never enabled here. Auto-enrolled personal partitions carry `readers: []`.
  * - Eligible personal host brains ONLY:
  *   - Remote callers, thin clients, mounted/unresolvable brains (#12818/#12870),
- *     shared brains (`brain.audience=shared`, `access.serves=several`, or >=2
- *     enabled `access_members`), unknown/unset/unreadable audience brains, and
+ *     shared brains (`brain.audience=shared`, `access.serves=several`, or another
+ *     person holding access), unknown/unset/unreadable audience brains, and
  *     explicit opt-outs (`episodes.personal_default.enabled=false`) all resolve OFF.
+ *   - An audience member with no credential of its own (a group chat, a shared
+ *     assistant) is not another person and does not turn it off.
  * - Zero retroactive capture: enrollment fences existing stream bytes forward-only.
  * - Zero raw audio replication, zero secrets, zero hidden reasoning, zero external spend.
  * - Zero new schema migrations: reuses v355 `episode_enrollments`/`episode_evidence`,
@@ -29,7 +31,7 @@ import {
   readDeclaredBrainAudience,
   type BrainAudience,
 } from '../facts/writeback-audience.ts';
-import { brainServes, brainShared } from '../access/serves.ts';
+import { brainShared } from '../access/serves.ts';
 import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 import { resolveArchiveEnabled } from '../transcripts/archive-default.ts';
 import { ARCHIVE_SOURCE_KEY, DEFAULT_ARCHIVE_SOURCE } from '../transcripts/archive.ts';
@@ -224,39 +226,43 @@ function isMissingAccessTablesError(err: unknown): boolean {
   return isMissingSchemaObject(err, 'table', ['access_members', 'access_tokens', 'oauth_clients']);
 }
 
+/**
+ * One row when another person can hold access: an enabled member other than the owner, or a live token or OAuth client
+ * bound to one. An audience member (a group chat, a shared assistant) with no live credential of its own is a label the
+ * owner's agents read as, not a person, so it does not count. `kind` and `deleted_at` are read through to_jsonb so a
+ * schema without them reads as a person and as not deleted.
+ */
+const OTHER_PERSON_ACCESS_SQL = `WITH bound AS (
+      SELECT member_id FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NOT NULL AND member_id <> $1
+      UNION ALL SELECT member_id FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL AND member_id IS NOT NULL AND member_id <> $1)
+    SELECT 1 AS n FROM bound
+    UNION ALL SELECT 1 FROM access_members m WHERE m.disabled_at IS NULL AND m.tombstoned_at IS NULL AND m.id <> $1
+      AND COALESCE(to_jsonb(m)->>'kind', 'person') <> 'audience' LIMIT 1`;
+
 async function checkNotSharedTopology(
-  engine: Pick<BrainEngine, 'getConfig'> & Partial<Pick<BrainEngine, 'executeRaw' | 'hasNonOwnerAccessHolder'>>,
+  engine: Pick<BrainEngine, 'getConfig'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
 ): Promise<{ ok: true } | { ok: false; source: 'shared' | 'unknown'; reason: string }> {
-  if (typeof engine.hasNonOwnerAccessHolder === 'function') {
+  if (typeof engine.executeRaw === 'function') {
+    const executeRaw = engine.executeRaw.bind(engine);
     try {
-      const shared = await brainShared(engine as Pick<BrainEngine, 'getConfig' | 'hasNonOwnerAccessHolder'>);
+      const shared = await brainShared({
+        getConfig: engine.getConfig.bind(engine),
+        hasNonOwnerAccessHolder: async owner => (await executeRaw(OTHER_PERSON_ACCESS_SQL, [owner])).length > 0,
+      });
       if (shared) {
         return {
           ok: false,
           source: 'shared',
-          reason: 'off on a shared brain (non-owner member, token, or OAuth client holds access)',
+          reason: 'off on a shared brain (another person, or a token or OAuth client bound to one, holds access)',
         };
       }
-    } catch (err) {
-      if (!isMissingAccessTablesError(err)) {
-        return { ok: false, source: 'unknown', reason: 'access holder topology could not be verified (fail closed)' };
-      }
-    }
-  }
-  if (typeof engine.executeRaw === 'function') {
-    try {
-      const servesView = await brainServes(engine as Pick<BrainEngine, 'getConfig' | 'executeRaw'>);
-      if (servesView.serves === 'several' || servesView.enabled_members.length >= 2) {
-        return {
-          ok: false,
-          source: 'shared',
-          reason: `off on a shared brain (${servesView.enabled_members.length} enabled member(s), serves=${servesView.serves})`,
-        };
+      if ((await engine.getConfig(SERVES_KEY))?.trim().toLowerCase() === 'several') {
+        return { ok: false, source: 'shared', reason: 'off on a shared brain (access.serves=several)' };
       }
       return { ok: true };
     } catch (err) {
       if (!isMissingAccessTablesError(err)) {
-        return { ok: false, source: 'unknown', reason: 'member/serves topology could not be verified (fail closed)' };
+        return { ok: false, source: 'unknown', reason: 'who holds access could not be verified (fail closed)' };
       }
     }
   }

@@ -31,6 +31,7 @@ import * as processCleanup from '../src/core/process-cleanup.ts';
 import { _registeredCleanupCountForTests } from '../src/core/process-cleanup.ts';
 import { currentEngineScope } from '../src/core/engine-scope.ts';
 import * as factsDrainScheduler from '../src/core/facts/drain-scheduler.ts';
+import { factsJobWillRun } from '../src/core/facts/drain-signal.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 let engine: PGLiteEngine;
@@ -124,6 +125,24 @@ test('#12057: runServeHttp skips startFactsDrainScheduler when GBRAIN_SWEEP=0', 
     expect(_registeredCleanupCountForTests()).toBe(baseline);
   } finally {
     drainSpy.mockRestore();
+    errorSpy.mockRestore();
+  }
+}, 30_000);
+
+test('#13122: runServeHttp with GBRAIN_SWEEP=0 records that no drain will run a queued fact job, so a sync extracts in process', async () => {
+  const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    for (const [sweep, drained] of [['0', false], ['1', true]] as const) {
+      const baseline = _registeredCleanupCountForTests();
+      await withEnv({ GBRAIN_SWEEP: sweep }, async () => {
+        const done = runServeHttp(engine, { port: 0, tokenTtl: 3600, enableDcr: false });
+        for (let i = 0; i < 200 && _registeredCleanupCountForTests() < baseline + 4; i++) await Bun.sleep(25);
+        expect(factsJobWillRun(engine)).toBe(drained);
+        process.emit('SIGINT');
+        await done;
+      });
+    }
+  } finally {
     errorSpy.mockRestore();
   }
 }, 30_000);

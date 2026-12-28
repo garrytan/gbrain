@@ -23,8 +23,9 @@
  * Slug resolution (in order):
  *   1. `job.data.slug` if caller provided one
  *   2. `job.data.metadata.slug` if event metadata carried one
- *   3. Generated default: `inbox/YYYY-MM-DD-<hash6>` using the event's
- *      content_hash prefix. Stable for the same content.
+ *   3. Generated default: `inbox/YYYY-MM-DD-<hash16>` using the event's
+ *      content_hash prefix. Stable for the same content; 16 digits, so two
+ *      captures of one day don't share a page.
  *
  * The default slug deliberately lives under `inbox/` — that's the
  * triage convention the user will discover when reviewing recent
@@ -38,6 +39,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { IngestionEvent } from '../../ingestion/types.ts';
 import { validateIngestionEvent } from '../../ingestion/types.ts';
 import { importFromContent } from '../../import-file.ts';
+import { contentRefusalError } from '../../import-screen.ts';
 import { maintenanceTransaction } from '../../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../../persistence/ownership.ts';
 import { privateRequestRefusal } from '../../persistence/visibility-request.ts';
@@ -48,6 +50,8 @@ import { submitPageMutation } from '../../persistence/page-mutations.ts';
 import { authorizePageVisibility, defaultSourceMemberWriter, excludesPrivateWrites, remoteLabelsChecked } from '../../persistence/page-visibility.ts';
 import type { Principal, WriteAuthority } from '../../persistence/model.ts';
 import { assertMemberPageWriter, assertScopePageWriter } from '../../access/member-facts.ts';
+import { holdPaidCallsOffPage } from '../../page-embedding-budget.ts';
+import { paidCallsOffFor, withPaidCallsOff } from '../../paid-calls-off.ts';
 import { validateSlug, normalizeSlug } from '../../utils.ts';
 import { REVISION_BACKFILL_PENDING, RevisionBackfillPendingError } from '../../page-state/types.ts';
 import { appliedCaptureRequestPrefix, readAppliedCapture, recordAppliedCapture, saveAppliedCapture } from '../../ingestion/applied-captures.ts';
@@ -74,7 +78,7 @@ export function defaultSlugForEvent(event: IngestionEvent, now: Date = new Date(
   const y = now.getUTCFullYear();
   const m = String(now.getUTCMonth() + 1).padStart(2, '0');
   const d = String(now.getUTCDate()).padStart(2, '0');
-  const hashPrefix = event.content_hash.slice(0, 6);
+  const hashPrefix = event.content_hash.slice(0, 16);
   return `inbox/${y}-${m}-${d}-${hashPrefix}`;
 }
 
@@ -397,9 +401,13 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     if (sourceFallback) refuseWebhookFallback(webhookWrite, slug, sourceFallback);
     const checkWriter = (sid: string) => webhookWrite ? assertWebhookWriterMayReplace(engine, data.writer, sid, slug, effectiveContent) : Promise.resolve(undefined);
     let checkedRevision = await checkWriter(sourceId ?? 'default');
-    const door = (operation: 'put_page' | 'delete_page', sid: string, params: Record<string, unknown>) => submitPageMutation(
+    // POST /ingest refuses a client whose paid model calls are off. A capture queued before the owner turned them off is
+    // saved like that client's other pages: no paid call, its embedding held (paid-calls-off.ts).
+    const writerId = webhookWrite ? webhookPrincipal(data.writer)?.id : undefined;
+    const unpaid = writerId !== undefined && await paidCallsOffFor(engine, writerId);
+    const door = (operation: 'put_page' | 'delete_page', sid: string, params: Record<string, unknown>) => withPaidCallsOff(unpaid ? { touched: true } : null, () => submitPageMutation(
       { engine, config: { engine: engine.kind } as OperationContext['config'], remote: false, dryRun: false, sourceId: sid, logger: { info() {}, warn() {}, error() {} } },
-      { operation, params: { ...params, slug, source_id: sid } });
+      { operation, params: { ...params, slug, source_id: sid } }));
 
     // #3756: tombstone → reconciler-style soft-delete (deleted_at stamp, page
     // restorable), scoped to the resolved source — never unscoped, so a
@@ -428,7 +436,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     // Shared across the write and its FK-violation retry so provenance can't
     // drift between the two call sites.
     const importOpts = {
-      noEmbed,
+      noEmbed: noEmbed || unpaid,
       source_kind: event.source_kind,
       source_uri: event.source_uri,
       ingested_via: 'ingest_capture',
@@ -499,8 +507,11 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     // whole write rolls back (null) and the stored result is returned. The FK retry's first transaction rolls its record back too.
     const importAs = async (sid: string | undefined) => {
       try {
-        return await importFromContent(engine, slug, effectiveContent, { ...importOpts, sourceId: sid, ...(checkedRevision !== undefined ? { expectedBaseRevision: checkedRevision } : {}), ...(appliedKey ? { beforeCommit: async (tx: BrainEngine) => {
-          if (!await recordAppliedCapture(tx, appliedKey, sid ?? 'default', slug, captured('imported', 0))) throw new CaptureAlreadyApplied();
+        return await importFromContent(engine, slug, effectiveContent, { ...importOpts, replacesPage: true, sourceId: sid, ...(checkedRevision !== undefined ? { expectedBaseRevision: checkedRevision } : {}), ...(appliedKey || unpaid ? { beforeCommit: async (tx: BrainEngine) => {
+          if (appliedKey && !await recordAppliedCapture(tx, appliedKey, sid ?? 'default', slug, captured('imported', 0))) throw new CaptureAlreadyApplied();
+          if (!unpaid) return;
+          const page = await tx.getPage(normalizeSlug(slug), { sourceId: sid ?? 'default' });
+          if (page) await holdPaidCallsOffPage(tx, [Number(page.id)]);
         } } : {}) });
       } catch (err) {
         if (err instanceof CaptureAlreadyApplied) return null;
@@ -522,23 +533,28 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
       }
     }
     if (result === null) return (await readAppliedCapture<IngestCaptureResult>(engine, appliedKey!))!;
-    const refused = result.refusal?.code === 'visibility_noncanonical' || result.refusal?.code === 'readers_noncanonical';
+    const refused = result.refusal !== undefined || result.status === 'error';
     if (sourceFallback) {
       console.error(
         `[WARN] ingest_capture: requested source '${sourceFallback.requested}' unavailable ` +
         `(${sourceFallback.reason}); ${refused ? 'refused' : 'wrote'} under default`,
       );
     }
-    // #7880: nothing was stored; the job refuses without a retry (visibility_not_applied, or readers_noncanonical for a readers key page access does not read), as the door's put_page refuses it on a managed brain.
+    // Nothing was stored, so the job refuses without a retry and says why, as the door's put_page does on a managed brain: a completed job would
+    // hide the loss from a sender who already has a 202, and keep the idempotency key (#13500). #7880: visibility_not_applied for a private request page
+    // privacy does not read, readers_noncanonical for a readers key page access does not read.
     if (refused) {
       const refusedAs = { slug: result.slug, source_id: sourceFallback ? 'default' : sourceId ?? 'default' };
       if (result.refusal?.code === 'readers_noncanonical') throw readersNoncanonicalRefusal(refusedAs, [], false);
-      throw privateRequestRefusal(refusedAs, parseMarkdown(effectiveContent, `${result.slug}.md`).frontmatter);
+      if (result.refusal?.code === 'visibility_noncanonical') throw privateRequestRefusal(refusedAs, parseMarkdown(effectiveContent, `${result.slug}.md`).frontmatter);
+      const next = `Nothing was stored for ${slug}. Correct the content as the message says, then send the capture again; the same content refuses again.`;
+      throw result.refusal ? contentRefusalError(result.refusal, next, { legacy_error: 'invalid_params' })
+        : opError('invalid_params', result.error ?? `The capture for ${slug} was refused and nothing was stored.`, next);
     }
 
     // The final result replaces the provisional one; an import that wrote nothing (no transaction ran) inserts the row here.
     const final = captured(result.status, result.chunks);
-    if (appliedKey && result.status !== 'error') await saveAppliedCapture(engine, appliedKey, sourceFallback ? 'default' : sourceId ?? 'default', slug, final);
+    if (appliedKey) await saveAppliedCapture(engine, appliedKey, sourceFallback ? 'default' : sourceId ?? 'default', slug, final);
     return final;
   };
 }

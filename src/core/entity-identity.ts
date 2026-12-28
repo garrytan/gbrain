@@ -264,18 +264,25 @@ export async function listEntityIdentities(
 export async function identityIdsForPages(
   engine: BrainEngine,
   pages: Array<{ sourceId: string; slug: string }>,
+  opts?: { excludeEstablishedBy?: readonly string[] },
 ): Promise<Map<string, string>> {
   if (pages.length === 0) return new Map();
   const wanted = new Set(pages.map(p => `${p.sourceId}:${p.slug}`));
+  const excluded = opts?.excludeEstablishedBy?.length ? new Set(opts.excludeEstablishedBy) : null;
   try {
-    const rows = await engine.executeRaw<{ entity_id: string; source_id: string; slug: string }>(
-      `SELECT ei.entity_id, ei.source_id, p.slug
+    const rows = await engine.executeRaw<{ entity_id: string; source_id: string; slug: string; established_by: string }>(
+      `SELECT ei.entity_id, ei.source_id, p.slug, ei.established_by
          FROM entity_identities ei
          JOIN pages p ON p.id = ei.page_id AND p.source_id = ei.source_id AND p.deleted_at IS NULL
         WHERE ei.source_id = ANY($1::text[]) AND p.slug = ANY($2::text[])`,
       [[...new Set(pages.map(p => p.sourceId))], [...new Set(pages.map(p => p.slug))]],
     );
-    return new Map(rows.map((r): [string, string] => [`${r.source_id}:${r.slug}`, r.entity_id]).filter(([k]) => wanted.has(k)));
+    return new Map(
+      rows
+        .filter(r => !excluded?.has(r.established_by))
+        .map((r): [string, string] => [`${r.source_id}:${r.slug}`, r.entity_id])
+        .filter(([k]) => wanted.has(k)),
+    );
   } catch (e) {
     if (isMissingSchemaObject(e, 'table', 'entity_identities')) return new Map();
     throw e;
