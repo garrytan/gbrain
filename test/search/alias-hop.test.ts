@@ -200,13 +200,13 @@ describe('applyAliasHop — qualified alias hop (search.qualified_aliases)', () 
     expect(out[0].qualified_alias_hit).toBeUndefined();
   });
 
-  test('on: a query over 6 tokens never fires the full-query alias hop or the token hop', async () => {
+  test('on: a query over 6 tokens never fires the full-query alias hop', async () => {
     const long = 'acme quarterly planning notes and minutes from monday morning';
     await engine.putPage('notes/long-alias', { type: 'note', title: 'Long', compiled_truth: 'x' });
     await engine.setPageAliases('notes/long-alias', 'default', [long]);
     await engine.putPage('companies/acme-example', { type: 'company', title: 'Acme Example', compiled_truth: 'y' });
     await engine.setPageAliases('companies/acme-example', 'default', ['acme']);
-    const out = await applyAliasHop(engine, [res('chats/log', 0.9)], long, { ...on, tokenHop: true });
+    const out = await applyAliasHop(engine, [res('chats/log', 0.9)], long, on);
     expect(out.map(r => r.slug)).toEqual(['chats/log']);
   });
 

@@ -137,8 +137,8 @@ test('every key loadConfigWithEngine reads under search.* or content_sanity.* is
   expect(underPrefix.filter((k) => !KNOWN_CONFIG_KEYS.includes(k))).toEqual([]);
 });
 
-describe('config set: the qualified search switches take a boolean', () => {
-  for (const key of ['search.qualified_aliases', 'search.title_qualified']) {
+describe('config set: the qualified search switch takes a boolean', () => {
+  for (const key of ['search.qualified_aliases']) {
     test(`${key} maybe: refused (exit 2, invalid_params), nothing written`, async () => {
       const { engine, setCalls } = stubEngine();
       const { errs, exit } = await runConfigCapture(engine, ['set', key, 'maybe']);
@@ -154,6 +154,26 @@ describe('config set: the qualified search switches take a boolean', () => {
       const { exit } = await runConfigCapture(engine, ['set', key, 'true']);
       expect(exit).toBeNull();
       expect(setCalls).toEqual([[key, 'true']]);
+    });
+  }
+});
+
+describe('config set: a search option that was removed says so', () => {
+  for (const key of ['search.alias_token_hop', 'search.keyword_phrase', 'search.title_qualified']) {
+    test(`${key} true: named as removed, no other key suggested, nothing written`, async () => {
+      const { engine, setCalls } = stubEngine();
+      const { errs, exit } = await runConfigCapture(engine, ['set', key, 'true']);
+      expect(exit).toBe(1);
+      expect(setCalls).toEqual([]);
+      expect(errs).toContain(`[config] ${key} was removed and nothing reads it:`);
+      expect(errs).toContain('Nothing was written.');
+      expect(errs).not.toContain('Unknown config key');
+    });
+
+    test(`${key} can still be unset`, async () => {
+      const { engine, unsetCalls } = stubEngine();
+      expect((await runConfigCapture(engine, ['unset', key])).exit).toBeNull();
+      expect(unsetCalls).toEqual([key]);
     });
   }
 });

@@ -862,11 +862,6 @@ export interface HybridSearchOpts extends SearchOpts {
   anyWordFill?: boolean;
   /** System One: remote spend accounting, call site, S1-only re-runs (see search/decide-stage.ts). */
   decide?: import('./decide-stage.ts').DecideSearchOpts;
-  /**
-   * #5428 — opt-in single-token alias hop (see applyAliasTokenHop). Per-call
-   * wins; otherwise brain config `search.alias_token_hop=true`. Default off.
-   */
-  aliasTokenHop?: boolean;
   /** v0.43 — observability sink for the relational recall arm (fired/no-op,
    *  kind, seeds resolved, candidates, errored). Best-effort. */
   onRelationalMeta?: (meta: import('./relational-recall.ts').RelationalArmMeta) => void;

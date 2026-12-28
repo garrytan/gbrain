@@ -1414,7 +1414,6 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.source_boosts',
   // #5428 opt-in single-token alias hop (`true` enables), read by
   // search/mode.ts loadSearchModeConfig.
-  'search.alias_token_hop',
   // 2026-08 fix wave (E5a): the adaptive-return / autocut / CRAG knobs were
   // read by the search path but never registered — `gbrain config set`
   // rejected them, making the documented config plane a no-op. Read sites:
@@ -1454,9 +1453,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.relational_chain_slots',
   'search.collapse', // result-time collapse of twins, redirect stubs and document copies (mode.ts reads; boolean)
   'search.rank_priors', // rank priors after the reranker (mode.ts reads; boolean)
-  'search.keyword_phrase', // keyword phrase factor, #7175 (mode.ts reads; boolean)
   'search.qualified_aliases', // qualified alias hop (mode.ts reads; boolean)
-  'search.title_qualified', // qualified title boost (mode.ts reads; boolean)
   'search.diverse_pool_depth', // session-diverse pool before the reranker (mode.ts reads; `off` | 0..100; 0 = off)
   // Ranker wave (Phase E2): keyword-arm confidence floor — weak keyword arm fuses at half weight (mode.ts reads; `off` | (0, 1]).
   'search.keyword_arm_confidence_floor',

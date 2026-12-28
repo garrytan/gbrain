@@ -11,7 +11,7 @@ import type { DegradedStageEntry, HybridSearchMeta, SearchOpts, SearchResult } f
 import { type GBrainConfig, loadConfigWithEngine } from '../../config.ts';
 import { type HybridSearchOpts, PRE_FUSION_POOL_FLOOR, compiledTruthFusionBoost } from '../hybrid.ts';
 import type { IdentityTierOpts } from '../alias-hop.ts';
-import { type IntentWeights, applyAliasMentionBoost, applyExactMatchBoost, applyQualifiedTitleBoost, applyTitleMentionBoost, weightsForIntent } from '../intent-weights.ts';
+import { type IntentWeights, applyAliasMentionBoost, applyExactMatchBoost, applyTitleMentionBoost, weightsForIntent } from '../intent-weights.ts';
 import { type QuerySuggestions, classifyQueryWithBrainPatterns } from '../query-intent.ts';
 import type { ResolveSearchModeInput, ResolvedSearchKnobs } from '../mode.ts';
 import { normalizeExpansionVariantBudget } from '../fusion-lists.ts';
@@ -82,7 +82,7 @@ export interface HybridRequest {
   ctBoost: boolean | number;
   searchOpts: SearchOpts;
   identityTierOpts: IdentityTierOpts;
-  aliasHopOpts: IdentityTierOpts & { tokenHop: boolean; qualified: boolean };
+  aliasHopOpts: IdentityTierOpts & { qualified: boolean };
   /** WP2/T3 degradation stamp, appended by every stage. */
   degraded: DegradedStageEntry[];
   /** v0.46.15: max-escalations searchVector exhaustion event, accumulated across vector calls. */
@@ -290,7 +290,6 @@ export async function resolveHybridRequest(
     // Per-brain `search.source_boosts` (read in the mode snapshot) over the
     // defaults; the env override still wins inside resolveBoostMap.
     source_boosts: resolveBoostMap(undefined, modeInput.sourceBoosts),
-    keywordPhrase: resolvedMode.keyword_phrase,
     supersessionPromote: resolvedMode.supersession_promote,
     // v0.29.1: since/until take precedence over deprecated afterDate/beforeDate.
     // The engine still consumes the legacy field names; this aliasing keeps
@@ -365,7 +364,6 @@ export async function resolveHybridRequest(
   };
   const aliasHopOpts = {
     ...identityTierOpts,
-    tokenHop: opts?.aliasTokenHop ?? modeInput.aliasTokenHop === 'true',
     qualified: resolvedMode.qualified_aliases,
   };
   // WP2/T3 — degradation stamp accumulated across stages. Emitted on EVERY
@@ -417,7 +415,6 @@ export async function applyIdentityBoosts(req: HybridRequest, list: SearchResult
       ...(req.searchOpts?.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}),
     }), Boolean(req.searchOpts?.beforeDate));
   }
-  if (resolvedMode.title_qualified && resolvedMode.title_boost) applyQualifiedTitleBoost(list, query, resolvedMode.title_boost);
 }
 
   // A throwing user callback must never break the search hot path — onMeta

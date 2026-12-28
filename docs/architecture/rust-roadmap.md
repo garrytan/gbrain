@@ -54,7 +54,7 @@ Keeping `rust-next/` isolated from `src/` ensures that current v1 PostgreSQL, PG
 
 ### Search features that stay out of the rewrite
 
-These 17 opt-in features are off by default. A review in December 2026 found that each caused harm in tests, showed no clear benefit, or was never properly measured ([review and trial rule](../research/2026-12-23-opt-in-feature-review-and-trial-rule.md)). **Don't port them to `rust-next/`, and don't add them to new work in `rust/`,** under these names or as an unnamed step that does the same. An answer that differs from TypeScript only because one of them is missing isn't a bug.
+These 14 opt-in features are off by default. A review in December 2026 found that each caused harm in tests, showed no clear benefit, or was never properly measured ([review and trial rule](../research/2026-12-23-opt-in-feature-review-and-trial-rule.md)). **Don't port them to `rust-next/`, and don't add them to new work in `rust/`,** under these names or as an unnamed step that does the same. An answer that differs from TypeScript only because one of them is missing isn't a bug.
 
 | Setting | What it does |
 |---|---|
@@ -65,10 +65,7 @@ These 17 opt-in features are off by default. A review in December 2026 found tha
 | `search.temporal_fact_reserve` | Reserves part of the budget for dated facts when a question asks about time |
 | `search.fact_source_pages` | Adds the page a matching fact came from |
 | `search.supersession_promote` | Moves the note that replaced an older one up |
-| `search.alias_token_hop` | Puts a page first when one word of a longer question is its alias |
-| `search.keyword_phrase` | Doubles the keyword score of text that has the whole question as a phrase |
 | `search.qualified_aliases` | Puts a page first when part of a longer question is its alias |
-| `search.title_qualified` | Raises a person or company whose title is part of a longer question |
 | `recall.confidence_weighting` | Orders recalled facts by how certain they are |
 | `recall.group_by_entity` | Groups recalled facts by person or company |
 | `skills.resolver.enabled` (`--skill-loading`) | Picks the skills to load for a prompt |
@@ -80,7 +77,7 @@ These basics are still wanted: finding a page when its alias or its exact title 
 
 A feature leaves this list only with new evidence and Garry's yes.
 
-Six of them wait for one fair test: `search.entity_anchoring`, `search.supersession_promote`, `search.alias_token_hop`, `search.qualified_aliases`, `search.title_qualified` and `search.keyword_phrase`. Until one passes and Garry agrees, it stays on the list.
+`search.alias_token_hop`, `search.keyword_phrase` and `search.title_qualified` failed their fair test in December 2026 and are gone from TypeScript too. They don't come back in Rust.
 
 ### Spending caps stay out of the rewrite
 

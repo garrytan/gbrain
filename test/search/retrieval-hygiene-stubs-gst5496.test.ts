@@ -392,7 +392,7 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
       'person',
       'Alice Example',
       '# Alice Example\n\nThis page has been merged.',
-      { aliases: ['alice-old'] },
+      { aliases: ['alice-old', 'alice old archive'] },
     );
 
     // 3. Backtick-slug merged redirect stub -> folds cleanly into canonical page
@@ -465,7 +465,7 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
       'Erin Example',
       '# Erin Example\n\nContact: erin@example.com. [Source: Google Contacts]\n\n## Open Threads\n\n_none yet_',
       {
-        aliases: ['erin-timeline'],
+        aliases: ['erin-timeline', 'erin timeline benchmarks'],
         chunks: [
           { text: '# Erin Example\n\nContact: erin@example.com. [Source: Google Contacts]\n\n## Open Threads\n\n_none yet_', source: 'compiled_truth' },
           { text: '2026-05-12: Erin Example presented inverter efficiency benchmarks and utility solar storage economics at the spring energy symposium.', source: 'timeline' },
@@ -517,7 +517,6 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
 
   afterEach(async () => {
     await engine.unsetConfig('search.collapse');
-    await engine.unsetConfig('search.alias_token_hop');
     await engine.unsetConfig('search.qualified_aliases');
   });
 
@@ -556,10 +555,9 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     expect(talkIdx).toBeLessThan(stubIdx);
   });
 
-  test('topical query with aliasTokenHop on unconditionally ranks media and substantive person above both stubs', async () => {
+  test('topical query unconditionally ranks media and substantive person above both stubs', async () => {
     const rows = await hybridSearch(engine, 'Alice Example interview solar manufacturing', {
       limit: 15,
-      aliasTokenHop: true,
       queryEmbedFn: hashEmbed,
     });
     const scored = scoresFollowRank(rows);
@@ -580,7 +578,6 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
       limit: 15,
       _embeddingOptedOut: true,
       anyWordFill: true,
-      aliasTokenHop: true,
     });
     const kMediaIdx = keyless.findIndex(r => r.slug === 'media/alice-solar-interview');
     const kMergedIdx = keyless.findIndex(r => r.slug === 'people/alice-merged-old');
@@ -590,10 +587,10 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     expect(kContactIdx).toBeGreaterThan(kMediaIdx);
 
     // Vector-failure fallback path (keyword-only.ts searchVectorFallback) when queryEmbedFn throws:
-    // alias token 'alice-old' injects the merged redirect stub post-prioritize; prioritizePostCollapse demotes it below media.
-    const fallback = await hybridSearch(engine, 'alice-old solar', {
+    // the qualified alias 'alice old archive' injects the merged redirect stub post-prioritize; prioritizePostCollapse demotes it below media.
+    await engine.setConfig('search.qualified_aliases', 'true');
+    const fallback = await hybridSearch(engine, 'alice old archive solar', {
       limit: 15,
-      aliasTokenHop: true,
       queryEmbedFn: async () => { throw new Error('simulated embed outage'); },
     });
     const fMediaIdx = fallback.findIndex(r => r.slug === 'media/alice-solar-interview');
@@ -611,25 +608,25 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     expect(erin).toBeDefined();
     expect(erin?.rank_prior).toBeUndefined();
 
-    // Alias token hop does NOT skip Erin (she has a substantive timeline chunk)
+    // The qualified alias hop does NOT skip Erin (she has a substantive timeline chunk)
     const hopped = await applyAliasHop(
       engine,
       [row('notes/brief-note', 'note', { title: 'Brief Note', chunk_text: 'Short energy note.', score: 0.4 })],
-      'erin-timeline inverter benchmarks',
-      { tokenHop: true },
+      'erin timeline benchmarks for inverters',
+      { qualified: true },
     );
     expect(hopped[0]?.slug).toBe('people/erin-timeline-example');
 
-    // Full hybridSearch with aliasTokenHop: Erin is injected via alias hop (only her short contact lead
+    // Full hybridSearch with search.qualified_aliases: Erin is injected via alias hop (only her short contact lead
     // is emitted on the injected row), and prioritizePostCollapse MUST NOT re-demote her via 0.2 stub penalty.
-    const hybridHopped = await hybridSearch(engine, 'erin-timeline solar manufacturing', {
+    await engine.setConfig('search.qualified_aliases', 'true');
+    const hybridHopped = await hybridSearch(engine, 'erin timeline benchmarks solar manufacturing', {
       limit: 5,
-      aliasTokenHop: true,
       queryEmbedFn: hashEmbed,
     });
     const erinHopped = hybridHopped.find(r => r.slug === 'people/erin-timeline-example');
     expect(erinHopped).toBeDefined();
-    expect(erinHopped?.alias_hit).toBe(true);
+    expect(erinHopped?.qualified_alias_hit).toBe(true);
     expect(erinHopped?.rank_prior).toBeUndefined();
 
     // requireSafeChunks forwarding: getChunks receives requireSafeChunks from IdentityTierOpts so
@@ -637,7 +634,7 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     let seenRequireSafeChunks: boolean | undefined;
     const thinContactPage = await engine.getPage('people/erin-timeline-example', { sourceId: 'default' });
     const safeStubEngine = {
-      resolveAliases: async () => new Map([['erin-safe', [{ slug: 'people/erin-timeline-example', source_id: 'default' }]]]),
+      resolveAliases: async () => new Map([['erin safe records', [{ slug: 'people/erin-timeline-example', source_id: 'default' }]]]),
       getPage: async () => thinContactPage,
       getChunks: async (_slug: string, opts?: { requireSafeChunks?: boolean }) => {
         seenRequireSafeChunks = opts?.requireSafeChunks;
@@ -651,8 +648,8 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     const remoteHop = await applyAliasHop(
       safeStubEngine,
       [row('media/alice-solar-interview', 'media', { title: 'Solar Interview', chunk_text: 'Solar discussion.', score: 0.6 })],
-      'erin-safe solar manufacturing',
-      { tokenHop: true, excludePrivate: false, requireSafeChunks: true },
+      'erin safe records solar manufacturing',
+      { qualified: true, excludePrivate: false, requireSafeChunks: true },
     );
     expect(seenRequireSafeChunks).toBe(true);
     expect(remoteHop.map(r => r.slug)).toEqual(['media/alice-solar-interview']);
@@ -691,7 +688,7 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     } as unknown as Page;
 
     const segStubEngine = {
-      resolveAliases: async () => new Map([['seg', [{ slug: 'people/seg-example', source_id: 'default' }]]]),
+      resolveAliases: async () => new Map([['seg example dossier', [{ slug: 'people/seg-example', source_id: 'default' }]]]),
       getPage: async () => segmentedPage,
       getPageSnapshot: async () => null,
       readPageSnapshotsBatch: async () => ({ snapshots: new Map() }),
@@ -701,8 +698,8 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     const segOut = await applyAliasHop(
       segStubEngine,
       baseResults,
-      'seg solar manufacturing',
-      { tokenHop: true },
+      'seg example dossier solar manufacturing',
+      { qualified: true },
     );
     expect(segOut[0]?.slug).toBe('people/seg-example');
   });
@@ -954,7 +951,6 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     const topical = await hybridSearch(engine, 'Starlight regional logistics depot routing', {
       limit: 5,
       queryEmbedFn: hashEmbed,
-      aliasTokenHop: true,
     });
     expect(topical[0]?.slug).toBe('notes/starlight-brief');
     const briefIdx = topical.findIndex(r => r.slug === 'notes/starlight-brief');
@@ -1021,8 +1017,7 @@ describe('Keyless CJK block-stable pagination preserves block boundaries with pr
         limit: 10,
         offset,
         _embeddingOptedOut: true,
-        aliasTokenHop: true,
-      });
+        });
       if (offset === 0) {
         // Real block-0 pages must lead page 0 ahead of the 45 merged stubs
         expect(page.slice(0, 5).every(r => r.slug.startsWith('notes/cjk-real-'))).toBe(true);

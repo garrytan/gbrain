@@ -2934,7 +2934,7 @@ describe('date-bounds temporal fail-closed contracts', () => {
       engine: idStubEngine,
       query: 'Alice',
       opts: { excludePrivate: true },
-      resolvedMode: { title_boost: false, title_qualified: false, relational_planner: false },
+      resolvedMode: { title_boost: false, relational_planner: false },
       intentWeightingOn: false,
       suggestions: { intent: 'entity' },
       intentWeights: { keywordWeight: 1, vectorWeight: 1, suggestedRecency: null, exactMatchBoost: 1.5 },

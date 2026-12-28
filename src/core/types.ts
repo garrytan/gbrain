@@ -1156,8 +1156,6 @@ export interface SearchResult {
    * keys off base_score / evidence, not the boosted score).
    */
   title_match_boost?: number;
-  /** Multiplier from the opt-in qualified title boost (`search.title_qualified`); evidence never reads it as an exact title match. */
-  title_mention_boost?: number;
   /**
    * T3 (retrieval-maxpool incident) — set when this result was surfaced or
    * boosted by the free-text alias hop (the query exactly matched a page's
@@ -1434,8 +1432,6 @@ export interface SearchOpts extends PageReadPolicy {
   keywordTimeoutCache?: boolean;
   /** Keyword `score` query (websearch syntax) while `query` decides the matches (alias fan-out); ignored on the CJK path. */
   rankQuery?: string;
-  /** #7175: true applies the opt-in keyword phrase factor (`search.keyword_phrase true`); unset or false leaves it off. */
-  keywordPhrase?: boolean;
   /** Opt into the bounded page title-prefix metadata candidate arm on page-grain keyword reads (`match: "keyword"`). */
   titlePrefix?: boolean;
   /**

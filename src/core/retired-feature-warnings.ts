@@ -140,8 +140,13 @@ function decideSlotSpec(slot: string, row: number, replacement: string): Retired
   };
 }
 
+function removedSearchOption(name: string, row: number, replacement: string): RetiredFeatureSpec {
+  const key = `search.${name}`;
+  return { id: `search_${name}`, row, setting: key, plane: 'db', state: 'removed', replacement, clearCommand: `gbrain config unset ${key}`, detect: dbTruthy(key) };
+}
+
 /**
- * All 28 COO-approved off-by-default removals (2026-12-23).
+ * The 28 off-by-default removals approved on 2026-12-23, and the removals since.
  *
  * Intentionally excluded:
  *   - `search.relational_rerank_pin` (default 3 in every search mode; not off)
@@ -493,7 +498,17 @@ export const RETIRED_FEATURE_WARNINGS: readonly RetiredFeatureSpec[] = [
       return v !== '' && v !== 'off';
     },
   },
+  // Rows 43–45 (GBRA-2304): switched on, each made search no better or worse in the December 2026 retest.
+  removedSearchOption('alias_token_hop', 43, 'One word of a question no longer moves the page it is an alias of to the front; a question that is only the alias still finds it.'),
+  removedSearchOption('keyword_phrase', 44, 'Search no longer raises text that repeats the whole question word for word; to find a passage word for word, use gbrain search --exact (search_exact over MCP).'),
+  removedSearchOption('title_qualified', 45, 'A person or company named inside a longer question gets no extra raise; a question about its title still finds it.'),
 ];
+
+/** The line for a setting whose feature is gone, or null for any other key. */
+export function removedSettingLine(key: string): string | null {
+  const spec = RETIRED_FEATURE_WARNINGS.find(s => s.state === 'removed' && s.setting === key);
+  return spec ? `${key} was removed and nothing reads it: ${spec.replacement}` : null;
+}
 
 /** Pure, read-only evaluation of retired/retiring feature specs against a caller-supplied context. */
 export async function detectActiveRetiredFeaturesFromContext(

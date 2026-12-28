@@ -409,7 +409,7 @@ describe('hybridSearch wiring — title arm reaches the fused result set', () =>
   });
 });
 
-describe('hybridSearch wiring — search.qualified_aliases and search.title_qualified (keyless, repo-less)', () => {
+describe('hybridSearch wiring — search.qualified_aliases (keyless, repo-less)', () => {
   async function seed(): Promise<void> {
     await engine.putPage('projects/codename-falcon', { type: 'project', title: 'Codename Falcon', compiled_truth: 'Quarterly figures.' });
     await engine.setPageAliases('projects/codename-falcon', 'default', ['acme widget project']);
@@ -422,7 +422,6 @@ describe('hybridSearch wiring — search.qualified_aliases and search.title_qual
   }
   const off = async () => {
     await engine.setConfig('search.qualified_aliases', 'false');
-    await engine.setConfig('search.title_qualified', 'false');
   };
 
   test('qualified_aliases: off leaves the alias page out; on injects it first, with evidence short of exists', async () => {
@@ -437,21 +436,6 @@ describe('hybridSearch wiring — search.qualified_aliases and search.title_qual
       expect(on[0].alias_hit).toBeUndefined();
       expect(on[0].evidence).not.toBe('alias_hit');
       expect(on[0].create_safety).not.toBe('exists');
-    } finally { await off(); }
-  });
-
-  test('title_qualified: a person title inside the query gets title_mention_boost only when on, never an exact-title evidence', async () => {
-    await seed();
-    const q = 'acme widget team lead alice example roadmap budget';
-    try {
-      const before = (await hybridSearch(engine, q, { limit: 5 })).find(r => r.slug === 'people/alice-example');
-      expect(before?.title_mention_boost).toBeUndefined();
-      await engine.setConfig('search.title_qualified', 'true');
-      const after = (await hybridSearch(engine, q, { limit: 5 })).find(r => r.slug === 'people/alice-example');
-      expect(after?.title_mention_boost).toBe(1.25);
-      expect(after?.title_match_boost).toBeUndefined();
-      expect(after?.evidence).not.toBe('exact_title_match');
-      expect(after?.create_safety).not.toBe('exists');
     } finally { await off(); }
   });
 });

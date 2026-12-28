@@ -291,8 +291,8 @@ describe('engine parity: search reads', () => {
       // Hybrid search passes its source scope with excludePrivate, and a bag that may carry requireSafeChunks.
       const scoped = flat(await engine.resolveAliases(names, { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }));
       const federated = flat(await engine.resolveAliases(names, { sourceIds: ['default', 'other'], excludePrivate: true }));
-      // The alias hop hands over its whole identity-tier bag: the slug excludes and the hop switches change nothing here.
-      const hop = flat(await engine.resolveAliases(names, { sourceId: 'default', excludePrivate: true, excludeSlugPrefixes: ['test/', 'attachments/'], excludeSlugs: ['people/open'], tokenHop: true, qualified: true } as never));
+      // The alias hop hands over its whole identity-tier bag: the slug excludes and the hop switch change nothing here.
+      const hop = flat(await engine.resolveAliases(names, { sourceId: 'default', excludePrivate: true, excludeSlugPrefixes: ['test/', 'attachments/'], excludeSlugs: ['people/open'], qualified: true } as never));
       expect(off).toEqual(none);
       expect(none).toEqual([
         'access alias -> default:people/by-access',

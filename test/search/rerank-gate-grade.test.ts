@@ -73,10 +73,6 @@ describe('gradePreRerank — not strong', () => {
     expect(grade([row('notes/a', 0.99)], { aliasCanonicals: two })).toMatchObject({ strong: false, reason: 'identity_ambiguous' });
   });
 
-  test('a single-token alias hop that would move rank 1 is ambiguous identity', () => {
-    expect(grade([row('notes/a', 0.99)], { aliasTokenHop: true })).toMatchObject({ strong: false, reason: 'identity_ambiguous' });
-  });
-
   test('exact lookup wins over alias ambiguity (it is applied last, so it is rank 1)', () => {
     const two = [{ slug: 'p/hall', source_id: 'default' }, { slug: 'p/other-hall', source_id: 'default' }];
     expect(grade([], { exactLookupHits: [row('p/hall', undefined)], aliasCanonicals: two }).reason).toBe('exact_lookup');

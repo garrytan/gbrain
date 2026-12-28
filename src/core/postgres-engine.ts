@@ -221,7 +221,7 @@ import { abortGuarded, requestSignal, throwIfRequestAborted } from './request-si
 import { refuseAborted, refuseRawWrites, refuseWrites } from './engine-sql/abort-aware.ts';
 import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, rowToChunk, rowToSearchResult, parseEmbedding, tryParseEmbedding, isUndefinedTableError, warnOncePerProcess } from './utils.ts';
 import { resolveBoostMap, resolveHardExcludes } from './search/source-boost.ts';
-import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, buildBestPerPagePoolCte, buildOrFallbackWebsearchQuery, boundWebsearchQuery, collapseWebsearchDashRuns, keywordPhraseFactorSql } from './search/sql-ranking.ts';
+import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, buildBestPerPagePoolCte, buildOrFallbackWebsearchQuery, boundWebsearchQuery, collapseWebsearchDashRuns } from './search/sql-ranking.ts';
 import { commonOrTokens, narrowedOrFallbackText, readOrTokenShares } from './search/keyword-or-narrow.ts';
 import { keywordArmRows } from './search/keyword-identifier-probe.ts';
 import { RARE_TERM_CHUNK_CAP, buildRareTermPagesQuery, rankOrFallbackByRarity, rareTermScopeOf, rareTermsToRead, type RareTermPages } from './search/keyword-or-rarity.ts';
@@ -1642,7 +1642,7 @@ export class PostgresEngine implements BrainEngine {
 
     const chunk = buildKeywordChunkMatch(ftsLang, opts?.excludePrivate);
     const chunkFilters = `${detailLow ? `AND cc.chunk_source = 'compiled_truth'` : ''} ${languageClause} ${symbolKindClause}`;
-    const score = `ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', $${rankIdx + 1})) * ${keywordPhraseFactorSql(ftsLang, `$${rankIdx + 1}`, opts?.keywordPhrase === true)} * ${sourceFactorCase}`;
+    const score = `ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', $${rankIdx + 1})) * ${sourceFactorCase}`;
     const pageJoin = `SELECT p.id as page_id, cc.id as chunk_id, ${score} AS score
         FROM ${chunk.from}
         JOIN pages p ON p.id = cc.page_id
@@ -1687,7 +1687,7 @@ export class PostgresEngine implements BrainEngine {
     // (postgres-engine/search-settings.ts).
     const baseTimeout = await this.keywordStatementTimeoutSetting();
     const maxSourceFactor = sourceFactorCase === '1.0' ? 1 : Math.max(1, ...Object.values(boostMap).filter(f => Number.isFinite(f)));
-    const cfBase = { ftsLang, rankIdx, keywordPhrase: opts?.keywordPhrase === true, sourceFactorCase, detailLow, innerLimitParam, limitParam, offsetParam, pushdown: { source: scope, typeIdx, typesIdx }, typeClause, typesClause, hasFrontmatterOrDateFilter: Boolean(fmClause || afterDateClause || beforeDateClause), excludeSlugsClause, languageClause, symbolKindClause, afterDateClause, beforeDateClause, sourceClause, hardExcludeClause, opts };
+    const cfBase = { ftsLang, rankIdx, sourceFactorCase, detailLow, innerLimitParam, limitParam, offsetParam, pushdown: { source: scope, typeIdx, typesIdx }, typeClause, typesClause, hasFrontmatterOrDateFilter: Boolean(fmClause || afterDateClause || beforeDateClause), excludeSlugsClause, languageClause, symbolKindClause, afterDateClause, beforeDateClause, sourceClause, hardExcludeClause, opts };
     let lastCap = KEYWORD_RANK_CANDIDATES, lastUseCf = false, outOfTime = false, used: ReturnType<typeof peekChunkFtsRouting>;
     const runScoped = <T>(cb: (tx: ReturnType<typeof postgres>) => Promise<T>, settings?: Readonly<Record<string, string>>) =>
       this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, cb, { alwaysTransaction: true, jitOff: true, settings });

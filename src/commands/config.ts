@@ -1248,6 +1248,11 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       const { KNOWN_CONFIG_KEYS, KNOWN_CONFIG_KEY_PREFIXES } = await import('../core/config.ts');
       const isKnown = KNOWN_CONFIG_KEYS.includes(key);
       const matchesPrefix = KNOWN_CONFIG_KEY_PREFIXES.some(p => key.startsWith(p));
+      const removed = isKnown ? null : (await import('../core/retired-feature-warnings.ts')).removedSettingLine(key);
+      if (removed) {
+        console.error(`[config] ${removed} Nothing was written.`);
+        process.exit(1);
+      }
       if (!isKnown && !matchesPrefix) {
         console.error(`[config] Unknown config key "${key}".`);
         // #3748: `budget.*` (e.g. budget.daily_cap_usd) appeared once in old

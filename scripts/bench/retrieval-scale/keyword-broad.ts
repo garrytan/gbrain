@@ -73,7 +73,6 @@ target.withScopedReadTransaction = function (ids: unknown, id: unknown, callback
 const pct = (xs: number[], q: number) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.ceil(q * s.length) - 1)]!; };
 const calls: Record<string, (term: string) => Promise<unknown[] | number>> = {
   arm: term => engine.searchKeyword(term, { limit: 50, orFallback: true }),
-  arm_phrase: term => engine.searchKeyword(term, { limit: 50, orFallback: true, keywordPhrase: true }),
   arm_remote: term => engine.searchKeyword(term, { limit: 50, orFallback: true, excludePrivate: true, requireSafeChunks: true }),
   arm_all_sources: term => engine.searchKeyword(term, { limit: 50, orFallback: true, excludePrivate: true, requireSafeChunks: true, sourceIds: liveSources }),
   arm_small_source: term => engine.searchKeyword(term, { limit: 50, orFallback: true, excludePrivate: true, requireSafeChunks: true, sourceIds: ['source-c'] }),

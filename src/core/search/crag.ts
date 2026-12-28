@@ -325,7 +325,7 @@ export type PreRerankStrongReason = 'exact_lookup' | 'alias_hit' | 'exact_title_
 
 export type PreRerankNotStrongReason =
   | 'no_candidates'
-  /** More than one exact-lookup or alias page, or a single-token alias hop would move rank 1. */
+  /** More than one exact-lookup or alias page. */
   | 'identity_ambiguous'
   /** Image modality or unified multimodal routing: never strong. */
   | 'multimodal'
@@ -354,8 +354,6 @@ export interface PreRerankGradeInput {
   exactLookupHits: readonly SearchResult[];
   /** Full-query alias canonicals the alias hop would apply. */
   aliasCanonicals: ReadonlyArray<{ slug: string; source_id: string }>;
-  /** True when the opt-in single-token alias hop has a candidate to move. */
-  aliasTokenHop?: boolean;
   /** Image modality or unified multimodal routing. */
   multimodal: boolean;
   /** `search.evidence_cosine_floor` (default 0.8). */
@@ -387,7 +385,7 @@ export function gradePreRerank(input: PreRerankGradeInput): PreRerankGrade {
     const h = input.exactLookupHits[0];
     return { strong: true, reason: 'exact_lookup', top: { slug: h.slug, source_id: h.source_id ?? 'default', ...(typeof h.page_id === 'number' && h.page_id > 0 ? { page_id: h.page_id } : {}) } };
   }
-  if (input.aliasCanonicals.length > 1 || (input.aliasCanonicals.length === 0 && input.aliasTokenHop)) {
+  if (input.aliasCanonicals.length > 1) {
     return { strong: false, reason: 'identity_ambiguous' };
   }
   if (input.aliasCanonicals.length === 1) {

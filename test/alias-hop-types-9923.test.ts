@@ -38,10 +38,11 @@ describe('alias hop honours the type filter (#9923)', () => {
     expect(await slugs({})).toEqual(['people/alice-example', 'companies/acme-example']);
   }, 60_000);
 
-  test('applyAliasHop: the single-token hop is gated too', async () => {
-    const out = await applyAliasHop(engine, [], 'quokkafoo summary', { sourceId: 'default', tokenHop: true, types: ['company'] });
+  test('applyAliasHop: the qualified hop is gated too', async () => {
+    await engine.setPageAliases('people/alice-example', 'default', ['quokkafoo widget lead']);
+    const out = await applyAliasHop(engine, [], 'quokkafoo widget lead summary', { sourceId: 'default', qualified: true, types: ['company'] });
     expect(out).toEqual([]);
-    const allowed = await applyAliasHop(engine, [], 'quokkafoo summary', { sourceId: 'default', tokenHop: true, types: ['person'] });
+    const allowed = await applyAliasHop(engine, [], 'quokkafoo widget lead summary', { sourceId: 'default', qualified: true, types: ['person'] });
     expect(allowed.map((r) => r.slug)).toEqual(['people/alice-example']);
   });
 });

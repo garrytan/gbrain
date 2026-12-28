@@ -409,7 +409,7 @@ describe('engine parity: search', () => {
     },
   );
   parityTest(
-    'keyword pages and chunks agree on scores, phrase and handle boosts, where, dates, sources and boosts',
+    'keyword pages and chunks agree on scores, handle boosts, where, dates, sources and boosts',
     { methods: ['countKeywordPages', 'searchKeywordPages', 'searchKeywordChunks'] },
     async (engine, backend) => {
       const day = (iso: string) => new Date(iso);
@@ -438,7 +438,6 @@ describe('engine parity: search', () => {
       const view = (rows: SearchResult[]) => rows.map((r) => ({ slug: r.slug, score: round(r.score), source_id: r.source_id }));
       const q = 'nebula drive';
       const pages = view(await engine.searchKeywordPages(q, undefined, { limit: 10 }));
-      const phrase = view(await engine.searchKeywordPages(q, { keywordPhrase: true }, { limit: 10 }));
       const handle = view(await engine.searchKeywordPages('drive-log', undefined, { limit: 10 }));
       const handleCount = await engine.countKeywordPages('drive-log');
       const where = view(await engine.searchKeywordPages(q, { where: { status: ['active'] } }, { limit: 10 }));
@@ -454,12 +453,12 @@ describe('engine parity: search', () => {
       expect(handleCount).toBe(1);
       expect(handle.map((r) => r.slug)).toEqual(['notes/drive-log']);
       expect(lowDetail.some((r) => r.slug === 'notes/drive-log')).toBe(false);
-      return { pages, phrase, handle, handleCount, where, whereNumber, after, before, scoped, boosted, excluded, chunks, lowDetail, offset };
+      return { pages, handle, handleCount, where, whereNumber, after, before, scoped, boosted, excluded, chunks, lowDetail, offset };
     },
   );
 
   parityTest(
-    'searchKeyword serves the hybrid arm options: OR retry by rarity, identifier probe, handles, phrase, rank query and windows',
+    'searchKeyword serves the hybrid arm options: OR retry by rarity, identifier probe, handles, rank query and windows',
     { methods: ['searchKeyword'] },
     async (engine) => {
       const day = (iso: string) => new Date(iso);
@@ -503,7 +502,6 @@ describe('engine parity: search', () => {
         relaxed: await search('nebula quokka census', hybrid),
         probe: await search('what did the latest weekly digest (#412) say', hybrid),
         handles: await search('drive-log readings nebula', hybrid),
-        phrase: await search('nebula drive', { ...hybrid, keywordPhrase: true }),
         rankQuery: await search('nebula drive', { ...hybrid, rankQuery: 'core' }),
         where: await search('nebula drive', { ...hybrid, where: { status: ['active'] } }),
         after: await search('nebula drive', { ...hybrid, afterDate: '2026-04-01' }),

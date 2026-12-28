@@ -430,12 +430,8 @@ export interface ModeBundle {
    * bundle. Override: `search.rank_priors` (boolean).
    */
   rank_priors: boolean;
-  /** #7175: keyword phrase factor (sql-ranking.ts KEYWORD_PHRASE_FACTOR). Off in every bundle (opt-in). Override: `search.keyword_phrase` (boolean). */
-  keyword_phrase: boolean;
   /** Qualified alias hop (alias-hop.ts): a 3-6 token sub-phrase of the query that is one readable page's alias leads. Off in every bundle (opt-in). Override: `search.qualified_aliases` (boolean). */
   qualified_aliases: boolean;
-  /** Qualified title boost (intent-weights.ts): a person or company title mentioned inside the query. Off in every bundle (opt-in). Override: `search.title_qualified` (boolean). */
-  title_qualified: boolean;
   /**
    * Ranker wave (Phase E2, Cat 13) — arm-confidence-weighted fusion of the
    * LEXICAL arms (arm-confidence.ts). When the keyword arm's scale-free
@@ -548,9 +544,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     diverse_pool_depth: 0,
     collapse: true,
     rank_priors: true,
-    keyword_phrase: false,
     qualified_aliases: false,
-    title_qualified: false,
     autocut_jump: 0.2,
     autocut_min_top: 0.35,
     autocut_min_keep: 1,
@@ -624,9 +618,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     diverse_pool_depth: 0,
     collapse: true,
     rank_priors: true,
-    keyword_phrase: false,
     qualified_aliases: false,
-    title_qualified: false,
     autocut_jump: 0.2,
     autocut_min_top: 0.35,
     autocut_min_keep: 1,
@@ -700,9 +692,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     diverse_pool_depth: 0,
     collapse: true,
     rank_priors: true,
-    keyword_phrase: false,
     qualified_aliases: false,
-    title_qualified: false,
     autocut_jump: 0.2,
     autocut_min_top: 0.35,
     autocut_min_keep: 1,
@@ -779,9 +769,7 @@ export interface SearchKeyOverrides {
   diverse_pool_depth?: number;
   collapse?: boolean;
   rank_priors?: boolean;
-  keyword_phrase?: boolean;
   qualified_aliases?: boolean;
-  title_qualified?: boolean;
   // Ranker wave (Phase E2) — keyword-arm confidence floor override (null = off; (0, 1]).
   keyword_arm_confidence_floor?: number | null;
   // Ranker wave (Phase E3) — metadata boost gate override (`always` | `lexical`).
@@ -857,9 +845,7 @@ export interface SearchPerCallOpts {
   diverse_pool_depth?: number;
   collapse?: boolean;
   rank_priors?: boolean;
-  keyword_phrase?: boolean;
   qualified_aliases?: boolean;
-  title_qualified?: boolean;
   // Ranker wave (Phase E2) — keyword-arm confidence floor per-call override (null = off; (0, 1]).
   keyword_arm_confidence_floor?: number | null;
   // Ranker wave (Phase E3) — metadata boost gate per-call override (`always` | `lexical`).
@@ -889,8 +875,6 @@ export interface ResolveSearchModeInput {
   perCall?: SearchPerCallOpts;
   /** Raw `search.source_boosts` (read in the same snapshot; see source-boost.ts). */
   sourceBoosts?: string;
-  /** Raw `search.alias_token_hop` (read in the same snapshot; #5428, opt-in). */
-  aliasTokenHop?: string;
   /** decide.* keys from the same snapshot; absent when none are set (System One all-off fast path). */
   decide?: Record<string, string>;
 }
@@ -976,9 +960,7 @@ export function resolveSearchMode(input: ResolveSearchModeInput): ResolvedSearch
     diverse_pool_depth: pick('diverse_pool_depth'),
     collapse: pick('collapse'),
     rank_priors: pick('rank_priors'),
-    keyword_phrase: pick('keyword_phrase'),
     qualified_aliases: pick('qualified_aliases'),
-    title_qualified: pick('title_qualified'),
     keyword_arm_confidence_floor: pick('keyword_arm_confidence_floor'),
     metadata_boost_gate: pick('metadata_boost_gate'),
     supersession_promote: pc.supersession_promote ?? readSupersessionPromoteEnv() ?? ov.supersession_promote ?? bundle.supersession_promote,
@@ -1341,9 +1323,7 @@ export function knobsHash(
     // Collapse and rank priors (append-only, emitted only when turned off).
     ...(knobs.collapse === false ? ['col=0'] : []),
     ...(knobs.rank_priors === false ? ['rpr=0'] : []),
-    ...(knobs.keyword_phrase === true ? ['kph=1'] : []),
     ...(knobs.qualified_aliases === true ? ['qa=1'] : []),
-    ...(knobs.title_qualified === true ? ['tq=1'] : []),
     ...(knobs.subquery_fusion === 'max_rrf' ? ['sqf=max_rrf', `sqvw=${knobs.expansion_variant_budget == null ? '1.000' : knobs.expansion_variant_budget.toFixed(3)}`] : []),
     `sp=${knobs.supersession_promote === true ? 1 : 0}`,
   ];
@@ -1609,12 +1589,8 @@ export function loadOverridesFromConfig(
   if (col !== undefined) out.collapse = col;
   const rpr = parseBoolKnob(get('search.rank_priors'));
   if (rpr !== undefined) out.rank_priors = rpr;
-  const kph = parseBoolKnob(get('search.keyword_phrase'));
-  if (kph !== undefined) out.keyword_phrase = kph;
   const qa = parseBoolKnob(get('search.qualified_aliases'));
   if (qa !== undefined) out.qualified_aliases = qa;
-  const tq = parseBoolKnob(get('search.title_qualified'));
-  if (tq !== undefined) out.title_qualified = tq;
   // Ranker wave (Phase E2) — keyword-arm confidence floor: the literal
   // `off`/`null` pins the knob off (null); a number in (0, 1] is the floor;
   // anything else falls through to the bundle. ONE range contract with the
@@ -1694,9 +1670,7 @@ export const KNOB_CONFIG_KEY: Readonly<Record<keyof ModeBundle, string>> = Objec
   diverse_pool_depth: 'search.diverse_pool_depth',
   collapse: 'search.collapse',
   rank_priors: 'search.rank_priors',
-  keyword_phrase: 'search.keyword_phrase',
   qualified_aliases: 'search.qualified_aliases',
-  title_qualified: 'search.title_qualified',
   keyword_arm_confidence_floor: 'search.keyword_arm_confidence_floor',
   metadata_boost_gate: 'search.metadata_boost_gate',
   supersession_promote: 'search.supersession_promote',
@@ -1713,8 +1687,6 @@ export const SEARCH_MODE_CONFIG_KEYS: ReadonlyArray<string> = Object.freeze(Obje
 export const SEARCH_MODE_KEY = 'search.mode';
 /** Per-brain source-boost map, read alongside the mode keys (not a bundle knob). */
 export const SOURCE_BOOSTS_KEY = 'search.source_boosts';
-/** Opt-in single-token alias hop (#5428), read alongside the mode keys. */
-export const ALIAS_TOKEN_HOP_KEY = 'search.alias_token_hop';
 
 /**
  * Load the live mode config (mode + per-key overrides) from the brain engine.
@@ -1752,10 +1724,9 @@ export async function loadSearchModeConfig(
     }
   };
 
-  const [mode, sourceBoosts, aliasTokenHop, ...overrideValues] = await Promise.all([
+  const [mode, sourceBoosts, ...overrideValues] = await Promise.all([
     safeGet(SEARCH_MODE_KEY),
     safeGet(SOURCE_BOOSTS_KEY),
-    safeGet(ALIAS_TOKEN_HOP_KEY),
     ...SEARCH_MODE_CONFIG_KEYS.map(safeGet),
   ]);
 
@@ -1769,7 +1740,6 @@ export async function loadSearchModeConfig(
     mode,
     overrides: loadOverridesFromConfig(configMap),
     ...(sourceBoosts !== undefined ? { sourceBoosts } : {}),
-    ...(aliasTokenHop !== undefined ? { aliasTokenHop } : {}),
     ...(decide ? { decide } : {}),
   };
 }

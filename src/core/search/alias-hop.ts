@@ -1,14 +1,12 @@
 /**
- * Post-rerank identity injection by declared alias (T3 alias hop) plus the
- * opt-in single-token hop (#5428), and the exclude contract shared with the
- * exact-lookup tier. Split out of hybrid.ts; hybrid.ts re-exports the API.
+ * Post-rerank identity injection by declared alias (T3 alias hop), and the
+ * exclude contract shared with the exact-lookup tier. Split out of hybrid.ts; hybrid.ts re-exports the API.
  */
 
 import type { SearchResult } from '../types.ts';
 import { isHardExcludedSlug } from './source-boost.ts';
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { truncateUtf8 } from '../text-safe.ts';
-import { isIdentityEntity } from '../entities/resolve.ts';
 import { normalizeAlias } from './alias-normalize.ts';
 import { pageSatisfiesDateBoundsExact } from './date-bounds.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
@@ -102,20 +100,18 @@ export function isExcludedIdentity(slug: string, opts: Pick<IdentityTierOpts, 'e
 
 /**
  * A54 — the immutable half of the alias hop: the alias table read for the
- * normalized query (plus its tokens under `tokenHop`, and its qualified
- * windows under `qualified`). It never touches a result list, so the rerank
+ * normalized query (plus its qualified windows under `qualified`). It never touches a result list, so the rerank
  * gate can read it before reranking and the apply step reuses it after, and
  * the alias table is read once per search.
  * `null` means the hop is a no-op for this query (empty, too long, or the
  * table is missing / the read failed — fail-open, D9). `fullQuery` is false
  * for a query over MAX_ALIAS_QUERY_TOKENS: only its qualified windows were
- * probed, so the full-query and token hops (and the rerank gate's alias
- * grades) keep the 6-token cap.
+ * probed, so the full-query hop (and the rerank gate's alias grades) keeps
+ * the 6-token cap.
  */
 export interface AliasHopLookup {
   qNorm: string;
   fullQuery: boolean;
-  tokens: string[];
   qualified: string[];
   aliasMap: Map<string, Array<{ slug: string; source_id: string }>>;
 }
@@ -142,7 +138,7 @@ export function qualifiedAliasCandidates(qNorm: string): string[] {
 export async function lookupAliasHop(
   engine: import('../engine.ts').BrainEngine,
   query: string,
-  opts: IdentityTierOpts & { tokenHop?: boolean; qualified?: boolean },
+  opts: IdentityTierOpts & { qualified?: boolean },
 ): Promise<AliasHopLookup | null> {
   if (!query) return null;
   const qNorm = normalizeAlias(query);
@@ -150,12 +146,9 @@ export async function lookupAliasHop(
   const fullQuery = qNorm.split(' ').length <= MAX_ALIAS_QUERY_TOKENS;
   const qualified = opts.qualified ? qualifiedAliasCandidates(qNorm) : [];
   if (!fullQuery && qualified.length === 0) return null;
-  const tokens = fullQuery && opts.tokenHop
-    ? [...new Set(qNorm.split(' '))].filter((t) => t.length >= 2 && t !== qNorm)
-    : [];
-  const probe = fullQuery ? [qNorm, ...tokens, ...qualified] : qualified;
+  const probe = fullQuery ? [qNorm, ...qualified] : qualified;
   try {
-    return { qNorm, fullQuery, tokens, qualified, aliasMap: await engine.resolveAliases(probe, opts) };
+    return { qNorm, fullQuery, qualified, aliasMap: await engine.resolveAliases(probe, opts) };
   } catch (err) {
     if (opts.beforeDate) rethrowCapabilityRefusal(err);
     return null; // pre-v110 table-missing OR transient error -> fail-open
@@ -175,7 +168,7 @@ export async function applyAliasHop(
   engine: import('../engine.ts').BrainEngine,
   results: SearchResult[],
   query: string,
-  opts: IdentityTierOpts & { tokenHop?: boolean; qualified?: boolean },
+  opts: IdentityTierOpts & { qualified?: boolean },
 ): Promise<SearchResult[]> {
   return applyAliasHopLookup(engine, results, await lookupAliasHop(engine, query, opts), opts);
 }
@@ -190,9 +183,7 @@ export async function applyAliasHopLookup(
   if (!lookup) return results;
   const refs = lookup.fullQuery ? lookup.aliasMap.get(lookup.qNorm) : undefined;
   if (!refs || refs.length === 0) {
-    const led = await applyQualifiedAliasHop(engine, results, lookup, opts);
-    if (led) return led;
-    return lookup.tokens.length > 0 ? applyAliasTokenHop(engine, results, lookup.tokens, lookup.aliasMap, opts, lookup.qNorm) : results;
+    return await applyQualifiedAliasHop(engine, results, lookup, opts) ?? results;
   }
 
   // Deterministic + capped. Source-scoped: each canonical is a (source_id, slug)
@@ -247,7 +238,7 @@ function qualifiedAliasCanonical(lookup: AliasHopLookup, opts: IdentityTierOpts)
  * whose alias is a sub-phrase of the query to the front at top-of-organic + ε,
  * or injects it when absent, stamped `qualified_alias_hit` (never
  * `alias_hit`: evidence does not read a mention as an identity match).
- * Returns null when it does not fire, so the token hop runs as before.
+ * Returns null when it does not fire.
  */
 async function applyQualifiedAliasHop(
   engine: import('../engine.ts').BrainEngine,
@@ -271,56 +262,6 @@ async function applyQualifiedAliasHop(
   const check = await isSkippedThinContactHop(engine, page, lookup.qNorm, results, opts);
   if (check.skip) return null;
   return [await aliasInjectedRow(engine, page, ref, score, 'qualified_alias_hit', check.lead), ...results];
-}
-
-/** Cap on pages the single-token alias hop moves or injects per query. */
-const MAX_ALIAS_TOKEN_HOP = 2;
-
-/**
- * #5428 — opt-in single-token alias hop (`tokenHop`). A query token that is
- * the alias of exactly ONE page, and that page is a person/company identity
- * page (`isIdentityEntity`), moves that page to the front — or injects it
- * when absent. Ambiguous tokens and excluded pages are skipped; at most
- * MAX_ALIAS_TOKEN_HOP pages; every other row keeps its input order.
- */
-async function applyAliasTokenHop(
-  engine: import('../engine.ts').BrainEngine,
-  results: SearchResult[],
-  tokens: string[],
-  aliasMap: Map<string, Array<{ slug: string; source_id: string }>>,
-  opts: IdentityTierOpts & AliasHopHygieneOpts,
-  qNorm = '',
-): Promise<SearchResult[]> {
-  const out = [...results];
-  let injectScore = topOrganicScore(out);
-  const hopped = new Set<string>();
-  for (const token of tokens) {
-    if (hopped.size >= MAX_ALIAS_TOKEN_HOP) break;
-    const refs = (aliasMap.get(token) ?? []).filter((ref) => !isExcludedIdentity(ref.slug, opts));
-    if (refs.length !== 1) continue;
-    const ref = refs[0];
-    const key = `${ref.source_id}:${ref.slug}`;
-    if (hopped.has(key)) continue;
-    injectScore += 1e-6;
-    const idx = out.findIndex((r) => r.slug === ref.slug && (r.source_id ?? 'default') === ref.source_id);
-    if (idx >= 0) {
-      const hit = out[idx];
-      if (!isIdentityEntity(hit.slug, hit.type)) continue;
-      const verified = await verifyPresentNonStub(engine, hit, ref, opts);
-      const cleaned = verified ? clearStubPrior(hit) : hit;
-      out.splice(idx, 1);
-      out.unshift({ ...cleaned, score: injectScore, alias_hit: true });
-      hopped.add(key);
-      continue;
-    }
-    const page = await fetchAliasCanonical(engine, ref, opts);
-    if (!page || !isIdentityEntity(page.slug, page.type)) continue;
-    const check = await isSkippedThinContactHop(engine, page, qNorm, results, opts);
-    if (check.skip) continue;
-    out.unshift(await aliasInjectedRow(engine, page, ref, injectScore, 'alias_hit', check.lead));
-    hopped.add(key);
-  }
-  return out;
 }
 
 function topOrganicScore(results: SearchResult[]): number {

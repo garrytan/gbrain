@@ -16,7 +16,7 @@ import type { SearchResult } from '../../types.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import type { HybridRequest } from './request.ts';
 import type { RerankerOpts } from '../rerank.ts';
-import { type AliasHopLookup, aliasHopCanonicals, isExcludedIdentity, lookupAliasHop } from '../alias-hop.ts';
+import { type AliasHopLookup, aliasHopCanonicals, lookupAliasHop } from '../alias-hop.ts';
 import { type ExactLookupOpts, structuralExactLookup } from '../exact-lookup.ts';
 import {
   type PreRerankNotStrongReason,
@@ -70,12 +70,6 @@ export async function readIdentityLookups(req: HybridRequest, exactLookupOpts: E
   return { alias, exactHits };
 }
 
-/** True when the opt-in single-token alias hop has a candidate it would move (full-query alias absent). */
-function tokenHopWouldFire(lookup: AliasHopLookup, opts: HybridRequest['aliasHopOpts']): boolean {
-  if ((lookup.aliasMap.get(lookup.qNorm)?.length ?? 0) > 0) return false;
-  return lookup.tokens.some((t) => (lookup.aliasMap.get(t) ?? []).filter((ref) => !isExcludedIdentity(ref.slug, opts)).length === 1);
-}
-
 async function pageTrust(req: HybridRequest, top: { slug: string; source_id: string; page_id?: number }, candidates: readonly SearchResult[]): Promise<TrustTier | undefined> {
   const row = candidates.find((r) => r.slug === top.slug && (r.source_id ?? 'default') === top.source_id);
   const probe: { slug: string; source_id?: string; page_id?: number; chunk_text?: string; trust_tier?: string } = row ? { ...row } : { ...top, chunk_text: '' };
@@ -112,7 +106,6 @@ export async function prepareRerankGate(
     query,
     exactLookupHits: exactHits,
     aliasCanonicals: alias ? aliasHopCanonicals(alias, aliasHopOpts) : [],
-    aliasTokenHop: alias ? tokenHopWouldFire(alias, aliasHopOpts) : false,
     multimodal,
     cosineFloor: resolvedMode.evidence_cosine_floor,
     minGap: resolvedMode.reranker_gate_min_gap,

@@ -127,11 +127,6 @@ written up in [`RETRIEVAL_MAXPOOL_INCIDENT.md`](../../internal/docs/incidents/RE
   inside `page.title` (or an exact full-title match), a floor-ratio-gated,
   bounded multiplier fires (`applyTitleBoost`, `search.title_boost` knob). A
   query that is a phrase from the title can't lose to a body chunk by luck.
-  Opt-in `search.title_qualified` (off by default) covers the reverse case: a
-  person or company title (2+ content words) mentioned inside a longer query
-  ("acme alice example") gets the same multiplier, unfloored, stamped
-  `title_mention_boost`, unless an identity boost already raised the row.
-  Evidence never reads that stamp as an exact title match.
 - **Alias hop** — free-text `aliases:` frontmatter is projected into a
   `page_aliases` table (separate from the `slug_aliases` wikilink redirect) and
   consulted at query time: a full normalized-query match injects/boosts the

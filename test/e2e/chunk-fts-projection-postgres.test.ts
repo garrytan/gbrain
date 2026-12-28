@@ -182,11 +182,6 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(cfPages.sql).toContain('cf.page_type = ANY(');
     expect(cfPages.sql).toContain('p.source_id = ANY(');
     expect(cfPages.sql).toContain('p.type = ANY(');
-
-    // keywordPhrase: true on chunk_fts must emit cf.search_vector, never cc.search_vector inside the cf CTE
-    const cfPhrase = buildKeywordPagesStatement('alpha beta', { keywordPhrase: true }, { limit: 10 }, { indexMode: 'btree_gin' })!;
-    expect(cfPhrase.sql).toContain('cf.search_vector @@ phraseto_tsquery');
-    expect(cfPhrase.sql).not.toContain('cc.search_vector @@ phraseto_tsquery');
   });
 
   test('parseRepairArgs validates chunk-fts --batch-size boundaries and accepts valid values', () => {
@@ -919,12 +914,10 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     await compare('searchKeyword detail=low', () => engine.searchKeyword('quokka', { detail: 'low', limit: 10 }));
     await compare('searchKeyword detail=high', () => engine.searchKeyword('quokka', { detail: 'high', limit: 10 }));
     await compare('searchKeyword language+symbolKind', () => engine.searchKeyword('quokka', { language: 'typescript', symbolKind: 'function', limit: 10 }));
-    await compare('searchKeyword keywordPhrase', () => engine.searchKeyword('quokka benchmark', { keywordPhrase: true, limit: 10 }));
     await compare('searchKeyword OR fallback rarity', () => engine.searchKeyword('quokka zephyrquartz', { orFallback: true, limit: 10 }));
     await compare('searchKeywordChunks', () => engine.searchKeywordChunks('quokka', { limit: 10 }));
     await compare('searchKeywordChunks sourceId', () => engine.searchKeywordChunks('quokka', { sourceId: 'src-a', limit: 10 }));
     await compare('searchKeywordPages', () => engine.searchKeywordPages('quokka', undefined, { limit: 10, offset: 0 }));
-    await compare('searchKeywordPages keywordPhrase', () => engine.searchKeywordPages('quokka benchmark', { keywordPhrase: true }, { limit: 10, offset: 0 }));
     await compare('searchKeywordPages sourceId+type', () => engine.searchKeywordPages('quokka', { sourceId: 'src-a', type: 'note' }, { limit: 10, offset: 0 }));
 
     // countKeywordPages parity

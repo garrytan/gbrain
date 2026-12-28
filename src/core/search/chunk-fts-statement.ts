@@ -19,7 +19,6 @@ import type { ChunkFtsIndexMode } from './chunk-fts-config.ts';
 import {
   buildBestPerPagePoolCte,
   buildVisibilityClause,
-  keywordPhraseFactorSql,
 } from './sql-ranking.ts';
 import {
   KEYWORD_RANKED_ROWS_CTE,
@@ -36,7 +35,6 @@ export interface ChunkFtsPushdownParams {
 export interface ChunkFtsKeywordQueryInput {
   ftsLang: string;
   rankIdx: number;
-  keywordPhrase: boolean;
   sourceFactorCase: string;
   detailLow: boolean;
   indexMode: ChunkFtsIndexMode;
@@ -75,7 +73,7 @@ function buildCfPushdownSql(detailLow: boolean, pushdown: ChunkFtsPushdownParams
 
 /**
  * Build the Postgres `searchKeyword` statement targeting `chunk_fts`
- * (`idx_chunk_fts_l8b`), preserving exact `ts_rank * phraseFactor * sourceFactor`,
+ * (`idx_chunk_fts_l8b`), preserving exact `ts_rank * sourceFactor`,
  * `bounded_rows`, `best_per_page`, and canonical live visibility semantics.
  */
 export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
@@ -88,7 +86,7 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
   // chunk-visibility-ok: joined by primary key to cf.chunk_id and filtered by visibilityClause (chunkAlias: 'cf')
   const codeJoin = hasCodeFilter ? ' JOIN content_chunks cc ON cc.id = cf.chunk_id' : '';
   const codeFilters = `${input.languageClause} ${input.symbolKindClause}`;
-  const score = `ts_rank(cf.search_vector, websearch_to_tsquery('${input.ftsLang}', $${input.rankIdx + 1})) * ${keywordPhraseFactorSql(input.ftsLang, `$${input.rankIdx + 1}`, input.keywordPhrase, 'cf.search_vector')} * ${input.sourceFactorCase}`;
+  const score = `ts_rank(cf.search_vector, websearch_to_tsquery('${input.ftsLang}', $${input.rankIdx + 1})) * ${input.sourceFactorCase}`;
 
   const authoritativePageFilters = [
     input.typeClause,
@@ -102,7 +100,7 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
   ].filter(Boolean).join('\n          ');
 
   const legacyVisibility = buildVisibilityClause('p', 's', { ...input.opts, chunkAlias: 'cc' });
-  const legacyScore = `ts_rank(cc.search_vector, websearch_to_tsquery('${input.ftsLang}', $${input.rankIdx + 1})) * ${keywordPhraseFactorSql(input.ftsLang, `$${input.rankIdx + 1}`, input.keywordPhrase)} * ${input.sourceFactorCase}`;
+  const legacyScore = `ts_rank(cc.search_vector, websearch_to_tsquery('${input.ftsLang}', $${input.rankIdx + 1})) * ${input.sourceFactorCase}`;
   const legacyChunk = buildKeywordChunkMatch(input.ftsLang, input.opts?.excludePrivate);
   // Page-driven fallback uses content_chunks (preserving #7082 remote OFFSET 0 fence) because chunk_fts has no page_id index (1-index skinny design).
   const pageJoin = `SELECT p.id AS page_id, cc.id AS chunk_id, ${legacyScore} AS score
@@ -396,7 +394,7 @@ export function buildLeadingKeywordQuery(
   return `
       WITH matched AS MATERIALIZED (
         SELECT cf.chunk_id, cf.page_id, cf.body_generation,
-          (ts_rank(cf.search_vector, ${query}) * ${keywordPhraseFactorSql(input.ftsLang, `$${input.rankIdx + 1}`, input.keywordPhrase, 'cf.search_vector')})::float8 AS raw
+          (ts_rank(cf.search_vector, ${query}))::float8 AS raw
         FROM chunk_fts cf${codeJoin}
         WHERE cf.search_vector @@ websearch_to_tsquery('${input.ftsLang}', $1)
           AND cf.modality = 'text'

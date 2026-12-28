@@ -28,7 +28,7 @@ import { escapeLikePattern, hasCJK, cjkMatchGroups } from '../cjk.ts';
 import { getFtsLanguage } from '../fts-language.ts';
 import { frontmatterWhereSql } from './frontmatter-where.ts';
 import { resolveBoostMap, resolveHardExcludes } from './source-boost.ts';
-import { buildHardExcludeClause, buildSourceFactorCase, buildVisibilityClause, keywordPhraseFactorSql } from './sql-ranking.ts';
+import { buildHardExcludeClause, buildSourceFactorCase, buildVisibilityClause } from './sql-ranking.ts';
 import { chunkVisibleFilter } from './safe-chunks.ts';
 import { handleMatchSql, slugHandles } from './keyword-handles.ts';
 import { TITLE_EXACT_SCORE, TITLE_PREFIX_SCORE, buildTitlePrefixMatchSql, titlePrefixes } from './keyword-title-prefix.ts';
@@ -149,10 +149,8 @@ export function buildKeywordMatch(
     predicate = `cc.search_vector @@ ${tsq}`;
     cfPredicate = `cf.search_vector @@ ${tsq}`;
     const textParam = `$${params.length}`;
-    const phraseFactor = keywordPhraseFactorSql(getFtsLanguage(), textParam, opts?.keywordPhrase === true);
-    const cfPhraseFactor = keywordPhraseFactorSql(getFtsLanguage(), textParam, opts?.keywordPhrase === true, 'cf.search_vector');
-    rank = () => `ts_rank(cc.search_vector, ${tsq}) * ${phraseFactor}`;
-    cfRank = () => `ts_rank(cf.search_vector, ${tsq}) * ${cfPhraseFactor}`;
+    rank = () => `ts_rank(cc.search_vector, ${tsq})`;
+    cfRank = () => `ts_rank(cf.search_vector, ${tsq})`;
   }
   const textParts = handlesOnly ? null : keywordFilterParts(opts, params);
   const where = textParts ? predicate + textParts.full : '';
