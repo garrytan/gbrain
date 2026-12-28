@@ -233,7 +233,7 @@ An MCP client does not show a tool result of any size. Claude Code shows up to 5
 - It holds at most 24,000 bytes, every text block included, and at most 45,000 when the call names a size (`limit`, `token_budget`, `budget_tokens`, `max_chars`, `snippet_chars`, `return_unit` or `fields`).
 - Rows leave in rank order, and each `search` and `query` row is whole. Only a first row that is larger than the whole answer is cut, with the `get_page` call that reads the page.
 - A row holds the passages of its page that match the question ([Matching passages](../evidence-delivery.md#matching-passages)). `more_matches` counts the others, and a line gives the `get_page` call that reads that page whole.
-- A `recall` that names no size holds 8 pages, or more when they are short (up to 9,000 bytes of rows); the next-part line gives the call for the rest.
+- A `recall` that names no size holds 8 pages, or more when they are short (up to 9,700 bytes of rows); the next-part line gives the call for the rest.
 - The first chat among the rows comes whole when it is short. A unit the brain sets can make a row larger than its share of the answer: it then holds the text around the match, is marked `truncated`, and a line gives the `get_page` call that reads the whole page of the first such row.
 - What did not fit is named, with the call that returns it as it stands:
 

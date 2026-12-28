@@ -90,7 +90,7 @@ export interface MatchSpan { chunk_id: number; start: number; end: number }
  * a conversation whose matching span no longer fits the budget keeps its
  * ranked chunks too.
  */
-export type AutoReason = 'conversation_type' | 'conversation_slug' | 'not_conversation' | 'conversation_over_budget' | 'saved_fact'
+export type AutoReason = 'conversation_type' | 'conversation_slug' | 'not_conversation' | 'conversation_over_budget' | 'matching_passages' | 'saved_fact'
   /** `search.long_page_unit` delivered this long page in its unit; `long_page_chunk`: it kept its ranked chunk (`delivery.fallbacks` says why). */
   | 'long_page' | 'long_page_chunk';
 
@@ -1278,7 +1278,7 @@ export async function deliverEvidence(
     if (auto && !signal && !longPage) {
       const code = long?.kept.get(h.page_id);
       if (code) fallbacks.add(code);
-      passthrough.push({ rank, hit: h, reason: code ? 'long_page_chunk' : chosen && conversationSignal(h) !== null ? 'conversation_over_budget' : 'not_conversation' });
+      passthrough.push({ rank, hit: h, reason: code ? 'long_page_chunk' : chosen ? 'matching_passages' : 'not_conversation' });
       return;
     }
     const id = Number.isFinite(h.page_id) ? h.page_id : null;
@@ -1473,8 +1473,9 @@ export async function deliverEvidence(
  * Each page's row shows the passages that match the question best (question-passages.ts) in place of the one chunk it
  * was ranked by. Runs before delivery; `passages` names those pages, which delivery then leaves as they are. It leaves
  * to delivery the first conversation when it is short enough to come whole (`sizes.chat`), and every conversation when
- * the answer is not fitted to a client (`fitted`), which has room for them; saved facts stay as written. The page text comes from the read delivery uses, under the caller's scope; a page that read does not
- * return, a failed or a late read keeps its chunk.
+ * the answer is not fitted to a client (`fitted`), which has room for them; saved facts stay as written. The page text
+ * comes from the read delivery uses, under the caller's scope; a page that read does not return, a failed or a late
+ * read keeps its chunk.
  */
 export async function showMatchingPassages(engine: BrainEngine, hits: SearchResult[], query: string | undefined, scope: DeliveryScope, sizes: PassageSizes, opts: { maxChars?: number; fitted?: boolean } = {}): Promise<{ results: SearchResult[]; passages: Set<number> }> {
   const passages = new Set<number>();
@@ -1528,7 +1529,7 @@ function chunkResult(c: ChunkItem, tokenizer: 'cl100k' | 'heuristic'): Delivered
   return { ...c.hit, ...(c.cut ? { title: c.title } : {}), ...(c.cut || c.header ? { chunk_text: text } : {}), delivered: {
     unit: 'chunk',
     chunk_ids: [c.hit.chunk_id],
-    match_spans: matched > c.header.length ? [{ chunk_id: c.hit.chunk_id, start: c.header.length, end: matched }] : [],
+    match_spans: matched > c.header.length && c.reason !== 'matching_passages' ? [{ chunk_id: c.hit.chunk_id, start: c.header.length, end: matched }] : [],
     tokens: countEvidenceTokens(text, tokenizer),
     truncated: c.cut,
     reason: c.reason,

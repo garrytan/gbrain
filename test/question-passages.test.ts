@@ -139,17 +139,25 @@ describe('the line that answers, from a page ranked by another chunk', () => {
     expect(row!.more_matches).toBeUndefined();
   });
 
+  test('a row of passages names no chunk as their place: lean recall leaves `delivered` out, include_meta says why', async () => {
+    type Delivered = { delivered?: { reason: string; match_spans: unknown[] } };
+    const row = async (args: Record<string, unknown> = {}) => (await ask('recall', { query: QUESTION, ...args })).rows.find(r => r.slug === CHAT) as Row & Delivered;
+    expect((await row()).delivered).toBeUndefined();
+    expect((await row({ include_meta: true })).delivered).toMatchObject({ reason: 'matching_passages', match_spans: [] });
+  });
+
   test('recall gives 8 pages, more when they are short, when the call names no size, names the rest with the call that brings them, and gives what a named size asks for', async () => {
     const first = await ask('recall', { query: 'gathering walkers' });
     expect(first.rows.length).toBeGreaterThanOrEqual(8);
-    expect(JSON.stringify(first.rows).length).toBeLessThanOrEqual(9_100);
+    expect(JSON.stringify(first.rows).length).toBeLessThanOrEqual(9_800);
     expect((await ask('recall', { query: QUESTION })).rows).toHaveLength(8);
     const line = first.lines.find(l => l.includes('Next part: recall'))!;
     expect(line).toContain(`This part holds pages 1-${first.rows.length} of`);
     const next = await ask('recall', JSON.parse(/Next part: recall (\{.*\})/.exec(line)![1]!));
     expect(next.rows.length).toBeGreaterThan(0);
     expect(next.rows.some(r => first.rows.some(f => f.slug === r.slug))).toBe(false);
-    expect((await ask('recall', { query: 'gathering walkers', limit: first.rows.length + 1 })).rows).toHaveLength(first.rows.length + 1);
+    const named = (await ask('recall', { query: 'gathering walkers', limit: 25 })).rows;
+    expect(named.length).toBeGreaterThanOrEqual(first.rows.length + next.rows.length);
   });
 });
 

@@ -523,7 +523,7 @@ so those responses carry neither `delivered` nor `delivery`.
   "revision": "3f0c…",            // pages.knowledge_revision the text was read from
   "unmapped_chunk_ids": [],       // hits whose chunk is no longer in the current revision (present only when non-empty)
   "fallback_reason": "fetch_failed", // present only when the block fell back to the hit chunk text
-  "reason": "conversation_type"     // auto only: conversation_type | conversation_slug | not_conversation | conversation_over_budget | saved_fact | long_page | long_page_chunk
+  "reason": "conversation_type"     // auto only: conversation_type | conversation_slug | not_conversation | conversation_over_budget | matching_passages | saved_fact | long_page | long_page_chunk
 }
 ```
 
@@ -531,7 +531,9 @@ Under `auto`, a `not_conversation` or `conversation_over_budget` result is the
 ranked row unchanged (same `chunk_text`, including a code chunk's header line)
 with `delivered: { unit: "chunk", chunk_ids: [its chunk_id], match_spans: [the
 whole text], tokens, truncated: false, reason }`. Those rows are not grouped
-by page. `gbrain search --explain` prints each result's unit and reason
+by page. A `matching_passages` row shows text from several places of its page, so
+its `match_spans` are empty and lean `recall` rows leave `delivered` out.
+`gbrain search --explain` prints each result's unit and reason
 (`evidence: page (conversation_type)`).
 
 `match_spans` are **UTF-16 code-unit offsets** (JavaScript string indices) into

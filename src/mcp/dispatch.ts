@@ -1247,7 +1247,7 @@ async function fitAnswer(name: string, result: unknown, params: Record<string, u
 }
 
 /** One part of a `recall` that names no size: the answer stands in the first pages, and every row is paid for. Short pages leave room for more of them. */
-const RECALL_ENOUGH = { results: 8, bytes: 9_000 };
+const RECALL_ENOUGH = { results: 8, bytes: 9_700 };
 /** Room for recall's notices beside its body. */
 const RECALL_BLOCKS_BYTES = 1_000;
 /** Room for the lines that name the next part and the whole page behind a truncated row. */

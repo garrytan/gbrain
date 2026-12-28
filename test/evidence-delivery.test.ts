@@ -901,7 +901,7 @@ describe('ops', () => {
     const text = formatResultsExplain(rows, { delivery: lastMeta!.delivery } as never);
     expect(text).toContain('evidence: auto — ');
     expect(text).toContain('evidence: page (conversation_slug)');
-    expect(text).toContain('evidence: chunk (not_conversation)');
+    expect(text).toContain('evidence: chunk (matching_passages)');
   });
 
   test('every unit delivers through search with delivered + delivery meta', async () => {
