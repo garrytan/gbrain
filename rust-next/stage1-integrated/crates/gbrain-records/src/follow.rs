@@ -568,32 +568,31 @@ impl Writer<'_> {
                 self.only_here()?;
                 hides = true;
             }
-            // A copied row that this one was, then any but a copied one that the file never had. One with the same number comes before others.
+            // First that with its number, then what the file still says as it did. A copied row with another number is another, and one that isn't in the file
+            // stays beside it, or it would go with this one.
             let number = row_num(&fact.kept);
-            let mut same: Option<(u8, bool, u64)> = None;
+            let mut same: Option<(u8, u64)> = None;
             for (id, (said, f)) in &had {
-                if *said != words || !self.r.subject_of(f)?.is(&subject) {
+                let is_copied = is_copied(&f.kept);
+                if *said != words || is_copied && !f.in_file || !self.r.subject_of(f)?.is(&subject)
+                {
                     continue;
                 }
-                let other = row_num(&f.kept).filter(|n| f.in_file && Some(*n) != number);
-                let is_another = other.is_some_and(|n| {
-                    (facts.iter())
-                        .any(|(g, _)| row_num(&g.kept) == Some(n) && exactly(&g.text) == words)
+                let its = row_num(&f.kept).filter(|_| is_copied);
+                let is_said = its.is_some_and(|n| {
+                    let mut others = facts.iter().filter(|(g, _)| row_num(&g.kept) == Some(n));
+                    others.any(|(g, _)| exactly(&g.text) == words)
                 });
-                let was_beside = is_copied(&f.kept) && !f.in_file;
-                // A private one that is beside the page doesn't go into its file, or it would go with the line.
-                if is_another || was_beside && f.is_private() && !fact.is_private() {
-                    continue;
-                }
-                let order = if still_says(&f.kept, &print) {
-                    0
-                } else {
-                    1 + u8::from(was_beside)
+                let order = match its {
+                    Some(_) if its == number => 0,
+                    _ if is_said => continue,
+                    _ if still_says(&f.kept, &print) => 1,
+                    Some(_) => continue,
+                    None => 2,
                 };
-                let order = (order, other.is_some(), *id);
-                same = Some(same.map_or(order, |s| s.min(order)));
+                same = Some(same.map_or((order, *id), |s| s.min((order, *id))));
             }
-            let same = same.map(|s| s.2);
+            let same = same.map(|s| s.1);
             let found = same.and_then(|id| Some((id, had.remove(&id)?.1)));
             closed |= new.is_private() && found.as_ref().is_none_or(|(_, f)| !f.is_private());
             let id = match &found {

@@ -100,8 +100,8 @@ pub(crate) trait OnPage: Row {
     fn is_from(&self, said: &Self) -> bool;
     /// Several rows can come from one place in the file.
     const SHARE: bool;
-    /// Whether this copied row is that very row of the file, and not another with the same words. The file goes by the numbers of the other database.
-    fn is_same_row(&self, said: &Self) -> bool;
+    /// Whether this copied row and that in the file have the same number in the table of the page. Both databases go by those.
+    fn same_number(&self, said: &Self) -> Option<bool>;
     /// Whether the file says no more than this row, which stays beside it.
     fn covers(&self, said: &Self) -> bool;
     fn stays(&mut self) -> &mut bool;
@@ -112,7 +112,7 @@ pub(crate) trait OnPage: Row {
     fn goes_on(&mut self, had: &Self);
 }
 macro_rules! on_page {
-    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $row:expr, $covers:expr, |$c:ident| $bare:expr) => {
+    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $number:expr, $covers:expr, |$c:ident| $bare:expr) => {
         impl OnPage for $name {
             const SHARE: bool = $share;
             fn is(&self, other: &Self) -> bool {
@@ -123,13 +123,13 @@ macro_rules! on_page {
                 let ($a, $b) = (self, said);
                 $from
             }
-            fn is_same_row(&self, said: &Self) -> bool {
-                let is_same_row: fn(&Self, &Self) -> bool = $row;
-                is_same_row(self, said)
+            fn same_number(&self, said: &Self) -> Option<bool> {
+                let same: fn(&Self, &Self) -> Option<bool> = $number;
+                same(self, said)
             }
             fn covers(&self, said: &Self) -> bool {
-                let ($a, $b) = (self, said);
-                $covers
+                let covers: fn(&Self, &Self) -> bool = $covers;
+                covers(self, said)
             }
             fn stays(&mut self) -> &mut bool {
                 &mut self.stays
@@ -161,8 +161,8 @@ on_page!(
     |a, b| (a.to, &a.to_slug, &a.kind) == (b.to, &b.to_slug, &b.kind),
     // The two don't call each kind the same.
     FOUND.contains(&&*a.source) && (a.to, &a.to_slug) == (b.to, &b.to_slug),
-    |_, _| true,
-    a.is(b),
+    |_, _| None,
+    |a, b| a.is(b) && a.past == b.past,
     |c| (c.to, c.to_slug, c.origin) = (0, String::new(), 0)
 );
 on_page!(
@@ -170,8 +170,8 @@ on_page!(
     false,
     |a, b| a.date == b.date && words(&a.summary) == words(&b.summary),
     a.is(b),
-    |_, _| true,
-    a.is(b),
+    |_, _| None,
+    |a, b| a.is(b) && a.detail == b.detail,
     |c| c.event_page = 0
 );
 on_page!(
@@ -180,10 +180,11 @@ on_page!(
     |a, b| a.holder == b.holder && words(&a.claim) == words(&b.claim),
     a.is(b),
     |a, b| match (row_num(&a.kept), row_num(&b.kept)) {
-        (Some(a), Some(b)) => a == b,
-        _ => a.active == b.active,
+        (Some(a), Some(b)) => Some(a == b),
+        _ => (a.active != b.active).then_some(false),
     },
-    a.is(b) && (&a.kind, a.weight, a.active, &a.since) == (&b.kind, b.weight, b.active, &b.since),
+    // What the file says of a take counts, whatever stays beside it.
+    |_, _| false,
     |c| c.replaced_by = 0
 );
 
@@ -206,7 +207,7 @@ pub(crate) fn with_copied<T: OnPage + Clone>(
     if copied.is_empty() && stay.is_empty() {
         return Ok((had, wanted));
     }
-    // Which copied rows each is: first what the file still says as it did, then what it says in other words. A row with the same number comes before others.
+    // Which copied rows each is: first that with its number, then what the file still says as it did, then what has its words. Another number is another row.
     let prints = wanted.iter().map(|w| print(&w.bare()));
     let prints = prints.collect::<Result<Vec<_>>>()?;
     let mut is_now: Vec<Vec<T>> = wanted.iter().map(|_| Vec::new()).collect();
@@ -214,15 +215,16 @@ pub(crate) fn with_copied<T: OnPage + Clone>(
     for step in 0..3 {
         for (i, w) in wanted.iter().enumerate() {
             copied.retain_mut(|(_, h)| {
-                let is = (is_now[i].is_empty() || T::SHARE && step < 2)
+                let still = still_says(h.kept_of(), &prints[i]) && h.is_from(w);
+                let is = (is_now[i].is_empty() || T::SHARE && still)
                     && match step {
-                        0 | 1 => still_says(h.kept_of(), &prints[i]) && h.is_from(w),
-                        _ => h.is(w),
-                    }
-                    && (step == 1 || h.is_same_row(w));
+                        0 => h.is(w) && h.same_number(w) == Some(true),
+                        1 => still,
+                        _ => h.is(w) && h.same_number(w).is_none(),
+                    };
                 if is {
                     is_now[i].push(h.clone());
-                    goes_on[i] = step == 2;
+                    goes_on[i] = !still;
                 }
                 !is
             });
@@ -282,7 +284,7 @@ fn found<T: OnPage>(rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>
         let at = if T::SHARE {
             at(|r, s| r.is_from(s) && r.is(s)).or_else(|| at(T::is_from))
         } else {
-            at(|r, s| r.is_from(s) && r.is_same_row(s))
+            at(|r, s| r.is_from(s) && r.same_number(s).unwrap_or(true))
         };
         let from = at.and_then(|i| if T::SHARE { left[i] } else { left[i].take() });
         out.push((n, from.map(|s| print(&s.bare())).transpose()?));
