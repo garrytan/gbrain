@@ -720,7 +720,7 @@ export function hasLostLogin(saved: readonly SavedTurn[], messages: readonly Tra
     return !itself && (gone[i] || gone[i - 1] === true) && namesLogin(text, USER_MARK, aboveNext(saved[i - 1]?.text ?? above));
   });
 }
-/** Every address as the earlier version showed it, but for those the pages show as they are. `place`: only in a message the pages show, `dated` at the same time. */
+/** Every address as the earlier version showed it, but for those the pages show as they are. `place`: only in a message the pages show with a mark, `dated` at the same time. */
 export function asBefore(redacted: RedactedSession, saved: readonly SavedTurn[], place?: { dated: boolean }): RedactedSession {
   const shown = new Set(saved.flatMap(turn => maskedBefore(turn.text).flatMap(piece => (piece.was ? [piece.text] : []))));
   const masked = (text: string) => maskedBefore(text).map(piece => (piece.was && isAddressShape(piece.text) && !shown.has(piece.text) ? piece.was : piece.text)).join('');
@@ -728,7 +728,7 @@ export function asBefore(redacted: RedactedSession, saved: readonly SavedTurn[],
   if (place) {
     const keys = saved.map(turn => stripped(shownBefore(turn.text)));
     // The page gives a message without a time the one before it.
-    const turns = new Set(saved.flatMap((turn, i) => [` ${keys[i]}`, ...(place.dated ? [`${minuteOf(turn.timestamp)} ${keys[i]}`] : [])]));
+    const turns = new Set(saved.flatMap((turn, i) => (turn.text.includes(USER_MARK) ? [` ${keys[i]}`, ...(place.dated ? [`${minuteOf(turn.timestamp)} ${keys[i]}`] : [])] : [])));
     const whole = keys.join('');
     const again = (m: TranscriptMessage) => {
       const text = masked(m.text);

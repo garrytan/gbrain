@@ -846,6 +846,16 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       once((await pages()).join('\n'), 'Use <REDACTED:user-pattern> for it.', 'Tell bob@widget-co.example.');
     }, 120_000);
 
+    test('a new message that reads like a saved one keeps its own address, in a chat that began before its first saved day', async () => {
+      const said: Turn[] = [['user', day(9, 0), 'Send it to alice@acme-example.test'], ['user', day(9, 1), 'Hello.']];
+      await byRelease(9, said);
+      said.push(['user', day(9, 5), 'Tell carol@acme-example.test.']);
+      await begunBefore(said);
+      said.push(['user', day(9, 5), 'Tell bob@widget-co.example.']);
+      await begunBefore(said);
+      once((await pages()).join('\n'), 'Send it to <REDACTED:user-pattern>', 'Tell carol@acme-example.test.', 'Tell bob@widget-co.example.');
+    }, 120_000);
+
     test('in a brain built again from its pages, also after a write that was published only in part', async () => {
       const said: Turn[] = [NAMED[1]!, ...again(9)];
       await byRelease(9, [NAMED[0]!, ...said]);
