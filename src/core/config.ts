@@ -735,12 +735,20 @@ export function envShadowDetected(dir: string = process.cwd()): boolean {
   return url !== '' && effectiveEnvDatabaseUrl(dir) === undefined;
 }
 
-/** The database beside the config file when the recorded absolute `database_path` is gone and one of its name lies here; undefined otherwise. */
+/**
+ * The database beside the config file, when the recorded absolute `database_path` is gone and this directory is the one it
+ * lay in, now at another path: `persistence/host.json` was made at that old place. A path on another disk never matches.
+ */
 function databaseBesideConfig(config: GBrainConfig): string | undefined {
   const recorded = config.database_path;
   if (typeof recorded !== 'string' || !isAbsolute(recorded) || basename(dirname(recorded)) !== basename(getConfigDir()) || existsSync(recorded)) return undefined;
   const beside = join(getConfigDir(), basename(recorded));
-  return existsSync(beside) ? beside : undefined;
+  if (!existsSync(beside)) return undefined;
+  try {
+    const made = JSON.parse(readFileSync(join(getConfigDir(), 'persistence', 'host.json'), 'utf8'))?.minted_under;
+    const home = made?.gbrain_home?.trim() || made?.home;
+    return typeof home === 'string' && join(home, basename(getConfigDir())) === dirname(recorded) ? beside : undefined;
+  } catch { return undefined; } // silent-read-ok: without a readable host identity nothing shows that this directory moved
 }
 
 export function loadConfig(): GBrainConfig | null {

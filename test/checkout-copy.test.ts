@@ -23,6 +23,9 @@ import { loadConfig } from '../src/core/config.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { adoptCheckoutInPlace, followedMovedCheckout } from '../src/core/persistence/checkout-copy.ts';
+import { consumerIdentity } from '../src/core/persistence/consumer-heartbeat.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from '../src/core/persistence/physical-root-record.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
@@ -144,6 +147,21 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     expect(await getWorktreeBinding(engine, f.source)).toMatchObject({ worktree_id: worktree, local_path: moved });
   }), 60_000);
 
+  test('a folder that moves while a write is prepared: the write goes to the new place, and the old one stays gone', () => fixture(async f => {
+    await expectSaved(f, 'notes/before');
+    const moved = join(f.home, 'renamed');
+    let followed: boolean | undefined;
+    installFaultHook(async point => {
+      if (point !== 'consumer:prepared' || followed !== undefined) return;
+      followed = false;
+      renameSync(f.root, moved);
+      followed = await followedMovedCheckout(engine, f.source);
+    });
+    try { await expectSaved(f, 'notes/after', moved); } finally { installFaultHook(undefined); }
+    expect(followed).toBe(true);
+    expect(existsSync(f.root)).toBe(false);
+  }), 60_000);
+
   test('two copies of a renamed folder: which one is right is a question, so nothing is written until set-path answers it', () => fixture(async f => {
     await expectSaved(f, 'notes/before');
     const moved = join(f.home, 'renamed'), other = join(f.home, 'other');
@@ -187,15 +205,17 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     await expectSaved(f, 'notes/after');
   }), 60_000);
 
-  test('another live process of this host id under another boot: a shared Postgres is not adopted', () => fixture(async f => {
+  test('another live process of this host id under another boot, in another container or from another home: a shared Postgres is not adopted', () => fixture(async f => {
     if (kind === 'pglite') return;
     await expectSaved(f, 'notes/before');
     await replaceFolder(f);
-    const host = readJson(join(f.home, '.gbrain', 'persistence', 'host.json')).id as string;
-    await engine.executeRaw(`INSERT INTO persistence_consumers(host_id,pid,nonce,kind,mode,host_json_path,persistence_home,version,boot_id)
-      VALUES($1::uuid,4242,'other-computer','serve','full','/example/host.json','/example','0.0.0.0','another-boot')`, [host]);
-    await expectRefused(f, 'notes/two-computers');
-    await engine.executeRaw("DELETE FROM persistence_consumers WHERE nonce='other-computer'");
+    const home = join(f.home, '.gbrain', 'persistence'), host = readJson(join(home, 'host.json')).id as string, self = consumerIdentity();
+    for (const [boot, namespace, theirs] of [['another-boot', self.pid_ns, home], [self.boot_id, 'another-container', home], [self.boot_id, self.pid_ns, '/example/copied-home']]) {
+      await engine.executeRaw(`INSERT INTO persistence_consumers(host_id,pid,nonce,kind,mode,host_json_path,persistence_home,version,boot_id,pid_ns)
+        VALUES($1::uuid,4242,'other-computer','serve','full','/example/host.json',$2,'0.0.0.0',$3,$4)`, [host, theirs, boot, namespace]);
+      await expectRefused(f, 'notes/two-computers');
+      await engine.executeRaw("DELETE FROM persistence_consumers WHERE nonce='other-computer'");
+    }
     await expectSaved(f, 'notes/after');
   }), 60_000);
 
@@ -242,6 +262,25 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     await expectRefused(f, 'notes/refused');
   }), 60_000);
 
+  test('the same in a folder of a Git checkout, whose page paths start at the checkout', () => fixture(async f => {
+    const source = `${f.source}-sub`, folder = join(f.root, 'sub');
+    mkdirSync(join(folder, 'notes'), { recursive: true });
+    writeFileSync(join(folder, 'notes/kept.md'), page('Kept.'));
+    await disposePersistenceConsumer(engine);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [source, folder]);
+    await claimWorktree(engine, source, folder);
+    await engine.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,source_path,deleted_at) VALUES($1,'notes/deleted','note','Deleted','Deleted.','sub/notes/deleted.md',now())`, [source]);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const adopt = async () => { const binding = (await getWorktreeBinding(engine, source))!; return adoptCheckoutInPlace(engine, binding, binding.owner_host_id!); };
+    await replaceFolder(f);
+    writeFileSync(join(folder, 'notes/deleted.md'), page('Deleted.'));
+    expect(await adopt()).toBe('unproven');
+    rmSync(join(folder, 'notes/deleted.md'));
+    await Bun.sleep(1_100);
+    expect(await adopt()).toBe('adopted');
+  }, { git: true }), 60_000);
+
   test('a stamp another computer wrote into this folder (a synced folder) is never replaced by itself', () => fixture(async f => {
     await expectSaved(f, 'notes/before');
     await disposePersistenceConsumer(engine);
@@ -250,6 +289,43 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     writeJson(marker, foreign);
     await expectRefused(f, 'notes/refused');
     expect(readJson(marker)).toEqual(foreign);
+  }), 60_000);
+
+  test('the same when the folder beside it is synced too: a folder older than the one its records name is no copy', () => fixture(async f => {
+    await expectSaved(f, 'notes/before');
+    await disposePersistenceConsumer(engine);
+    const marker = join(f.root, PHYSICAL_ROOT_MARKER), stamp = readJson(marker), beside = physicalRootReservationPath(f.root), reservation = readJson(beside);
+    const other = { inode: (BigInt(stamp.inode) + 7n).toString(), birth: (BigInt(stamp.birth) + 5_000_000_000n).toString() };
+    writeJson(marker, { ...stamp, ...other }); writeJson(beside, { ...reservation, initialInode: other.inode, initialBirth: other.birth });
+    await expectRefused(f, 'notes/refused');
+    expect(readJson(marker)).toEqual({ ...stamp, ...other });
+  }), 60_000);
+
+  test('an older folder at a new place: the dry run of set-path names the difference and changes nothing', () => fixture(async f => {
+    await expectSaved(f, 'notes/kept');
+    const old = join(directory, `${f.source}-backup`);
+    cpSync(f.root, old, { recursive: true });
+    await expectSaved(f, 'notes/newer');
+    await disposePersistenceConsumer(engine);
+    rmSync(f.root, { recursive: true });
+    const marker = readJson(join(old, PHYSICAL_ROOT_MARKER));
+    expect(await runManagedSourceLifecycle(engine, { operation: 'rebind', sourceId: f.source, path: old, dryRun: true }))
+      .toMatchObject({ dry_run: true, folder_check: { agrees: false, first_difference: 'the file of page notes/newer is missing from it' } });
+    expect((await getWorktreeBinding(engine, f.source))!.local_path).toBe(f.root);
+    expect(readJson(join(old, PHYSICAL_ROOT_MARKER))).toEqual(marker);
+    expect(await confirm(f, old)).toMatchObject({ local_path: old, folder_check: { agrees: false } });
+    await expectSaved(f, 'notes/after', old);
+  }), 60_000);
+
+  test('a read-only mirror without a commit is not adopted by itself: file names alone prove nothing', () => fixture(async f => {
+    await expectSaved(f, 'notes/before');
+    await disposePersistenceConsumer(engine);
+    await engine.executeRaw(`UPDATE sources SET config=COALESCE(config,'{}'::jsonb)||'{"mirror_read_only":true}'::jsonb WHERE id=$1`, [f.source]);
+    rmSync(f.root, { recursive: true }); mkdirSync(join(f.home, 'decoy')); mkdirSync(join(f.root, 'notes'), { recursive: true });
+    writeFileSync(join(f.root, 'notes/before.md'), 'Another project.\n');
+    const binding = (await getWorktreeBinding(engine, f.source))!;
+    expect(await adoptCheckoutInPlace(engine, binding, binding.owner_host_id!)).toBe('unproven');
+    expect(existsSync(join(f.root, PHYSICAL_ROOT_MARKER))).toBe(false);
   }), 60_000);
 
   test('an unrelated folder without ownership records and with nothing to compare is not adopted', () => fixture(async f => {
@@ -268,10 +344,14 @@ describe('a brain home copied to another path', () => {
       const config = join(home, '.gbrain', 'config.json'), beside = join(home, '.gbrain', 'brain.pglite'), gone = join(home, 'old-home', '.gbrain', 'brain.pglite');
       mkdirSync(beside, { recursive: true });
       await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, () => {
+        mkdirSync(join(home, '.gbrain', 'persistence'));
+        writeJson(join(home, '.gbrain', 'persistence', 'host.json'), { version: 1, id: randomUUID(), minted_under: { home: '/example', gbrain_home: join(home, 'old-home'), hostname: 'example', machine_id: null } });
         const opened = (recorded: string) => { writeJson(config, { engine: 'pglite', database_path: recorded }); return loadConfig()?.database_path; };
         expect(opened(gone)).toBe(beside);
         mkdirSync(gone, { recursive: true });
         expect(opened(gone)).toBe(gone);
+        const otherDisk = join(home, 'unmounted-disk', '.gbrain', 'brain.pglite');
+        expect(opened(otherDisk)).toBe(otherDisk);
         const elsewhere = join(home, 'elsewhere', 'other.pglite');
         expect(opened(elsewhere)).toBe(elsewhere);
         expect(dirname(beside)).toBe(join(home, '.gbrain'));

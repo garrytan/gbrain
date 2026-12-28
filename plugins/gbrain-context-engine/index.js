@@ -6803,7 +6803,15 @@ function databaseBesideConfig(config) {
   if (typeof recorded !== "string" || !isAbsolute3(recorded) || basename3(dirname3(recorded)) !== basename3(getConfigDir()) || existsSync4(recorded))
     return;
   const beside = join6(getConfigDir(), basename3(recorded));
-  return existsSync4(beside) ? beside : undefined;
+  if (!existsSync4(beside))
+    return;
+  try {
+    const made = JSON.parse(readFileSync4(join6(getConfigDir(), "persistence", "host.json"), "utf8"))?.minted_under;
+    const home = made?.gbrain_home?.trim() || made?.home;
+    return typeof home === "string" && join6(home, basename3(getConfigDir())) === dirname3(recorded) ? beside : undefined;
+  } catch {
+    return;
+  }
 }
 function loadConfig() {
   loadGbrainEnvFile(getConfigDir);

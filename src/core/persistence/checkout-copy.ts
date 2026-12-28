@@ -4,17 +4,19 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { configDir } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
-import { checkoutBrainId, checkoutMembers, lockIdleOwnership, moveCheckoutBinding, newestCheckoutPages, newestDeletedPages, recordedPageFiles } from '../engine-sql/checkout-copy.ts';
+import { checkoutBrainId, checkoutMembers, lockIdleOwnership, moveCheckoutBinding, newestCheckoutPages, newestCheckoutWrite, newestDeletedPages, recordedPageFiles } from '../engine-sql/checkout-copy.ts';
 import { sqlContentReceiptStore } from '../engine-sql/writer-admin.ts';
 import { hardenedGitStream } from '../hardened-git.ts';
+import { resolveRecordedSourceFilePath, sourceGitScope } from '../markdown.ts';
 import { rebindContentReceipts } from '../shared-skills/receipt-root.ts';
+import { scannerSlugRootMode } from '../write-through.ts';
 import { consumerIdentity, listHostConsumers } from './consumer-heartbeat.ts';
 import { liveFileDrift } from './drift-conflicts.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
-import { existingHostIdFor, hostIdentityPathsFor, readMachineId } from './identity.ts';
+import { existingHostIdFor, hostIdentityPathsFor, persistenceHome, readMachineId } from './identity.ts';
 import { acquireNativeLock } from './native-lock.ts';
 import type { WorktreeBinding } from './ownership.ts';
-import { assertPhysicalRoot, describeMovedPhysicalRoot, readMovedPhysicalRootRecords, readPhysicalRootReservation, readPhysicalRootStamp, relocatePhysicalRoot,
+import { assertNoPhysicalRootOverlap, assertPhysicalRoot, coordinationPathInsideRoot, describeForeignPhysicalRoot, describeMovedPhysicalRoot, readMovedPhysicalRootRecords, readPhysicalRootReservation, readPhysicalRootStamp, relocatePhysicalRoot, samePhysicalBirth,
   type PhysicalRootReservation, type PhysicalRootStamp } from './physical-root-record.ts';
 import { applyLocalCheckoutRebind, inspectLivePhysicalRootForRebind, resolveContainedCheckoutDir, type LivePhysicalRootRebindSnapshot } from './physical-root-recovery.ts';
 
@@ -39,15 +41,17 @@ const SIBLING_LIMIT = 500;
 /**
  * Whether no other computer can be publishing into this brain as this host. A PGLite database lies in one folder and has
  * one owner process, so a copy is a brain of its own. On a shared Postgres `host.json` travels with a copied home, so two
- * computers can answer to one host id: only the computer that made the identity, with no consumer of it alive under
- * another boot, may adopt. A computer without a machine id (a container, macOS) cannot prove that.
+ * computers can answer to one host id: only the computer that made the identity may adopt, with no consumer of it alive
+ * under another boot, in another container or from another home. A computer without a machine id (many containers,
+ * macOS) cannot prove that.
  */
 async function onlyThisComputer(engine: BrainEngine, hostId: string): Promise<boolean> {
   if (engine.capabilities.has('single_owner')) return true;
   const machine = readMachineId(), minted = hostIdentityPathsFor(engine).minted_under;
   if (!machine || !minted || minted.machine_id !== machine || minted.hostname !== hostname()) return false;
-  const boot = consumerIdentity().boot_id;
-  return (await listHostConsumers(engine, hostId)).every(row => row.self || row.liveness === 'lapsed' || !!boot && row.boot_id === boot);
+  const self = consumerIdentity(), home = persistenceHome();
+  return (await listHostConsumers(engine, hostId)).every(row => row.self || row.liveness === 'lapsed'
+    || !!self.boot_id && row.boot_id === self.boot_id && !!self.pid_ns && row.pid_ns === self.pid_ns && row.persistence_home === home);
 }
 
 /** Whether `commit` is HEAD or one of its ancestors: nothing is reachable from it that HEAD does not reach. */
@@ -62,48 +66,57 @@ async function historyHas(directory: string, commit: string): Promise<boolean> {
  * pages, another folder), or null. Every recorded page file must exist, the last imported commit must be in the history,
  * and the pages changed last must read the same; pages deleted last must have no file. An older folder always fails on
  * the newest change it misses. Changed last means by the page's date and by the last committed writes: a date also moves
- * on work that touches no file. `unmarked`: an ownership record is gone, so something in the folder has to agree.
+ * on work that touches no file. A page GBrain keeps only in the database proves nothing, and neither does a read-only
+ * mirror's file: where pages have files, at least one page or commit must really agree. `unmarked`: an ownership record is
+ * gone, so something in the folder has to agree in any case.
  */
 async function folderDisagreement(engine: BrainEngine, worktreeId: string, root: string, unmarked = false): Promise<string | null> {
   try { return await firstDisagreement(engine, worktreeId, root, unmarked); }
   catch (error) { return `it could not be compared with the database (${error instanceof Error ? error.message : String(error)})`; }
 }
 async function firstDisagreement(engine: BrainEngine, worktreeId: string, root: string, unmarked: boolean): Promise<string | null> {
-  let agreed = 0;
+  let agreed = 0, recorded = false;
   const members = await checkoutMembers(engine, worktreeId), directories = new Map<string, string>();
+  const places = new Map<string, { directory: string; mode: 'git-root' | 'source-root'; scope: string[] | null }>();
   for (const member of members) {
     const directory = resolveContainedCheckoutDir(root, member.relative_path);
     if (!directory) return `the folder of source ${member.id} is missing`;
     directories.set(member.id, directory);
+    places.set(member.id, { directory, mode: await scannerSlugRootMode(engine, member.id, directory), scope: sourceGitScope(directory) });
     if (member.last_commit && !await historyHas(directory, member.last_commit))
       return `the Git history of source ${member.id} does not contain the commit GBrain imported last`;
     if (member.last_commit) agreed++;
   }
+  const hasFile = (page: { source_id: string; slug: string }, path: string) => {
+    const { directory, mode, scope } = places.get(page.source_id)!, resolved = resolveRecordedSourceFilePath(directory, path, page.slug, mode, scope);
+    return existsSync(join(directory, path)) || resolved !== null && existsSync(resolved);
+  };
   const ids = [...directories.keys()], started = Date.now();
   const missing: Array<{ source_id: string; slug: string }> = [];
   for (let after = '0';;) {
     const rows = await recordedPageFiles(engine, ids, after, PATH_BATCH);
-    for (const row of rows) if (!existsSync(join(directories.get(row.source_id)!, row.source_path))) missing.push(row);
+    if (rows.length) recorded = true;
+    for (const row of rows) if (!hasFile(row, row.source_path)) missing.push(row);
     if (missing.length > RECENT_PAGES) return `${missing.length} or more page files are missing from it`;
     if (rows.length < PATH_BATCH) break;
     after = rows[rows.length - 1]!.id;
   }
   const agrees = async (page: { source_id: string; slug: string }) => {
     const drift = await liveFileDrift(engine, page.source_id, page.slug);
-    if (drift.still_present === false) agreed++;
-    return drift.still_present === false || drift.reason === 'db_only_slug_path' || drift.reason === 'page_missing';
+    if (drift.reason === 'agrees') agreed++;
+    return drift.reason === 'agrees' || drift.reason === 'page_missing' ? 'yes' : drift.still_present === false ? 'no_file' : 'no';
   };
-  for (const page of missing) if (!await agrees(page)) return `the file of page ${page.slug} is missing from it`;
+  for (const page of missing) if (await agrees(page) !== 'yes') return `the file of page ${page.slug} is missing from it`;
   const { written, dated } = await newestCheckoutPages(engine, worktreeId, ids, RECENT_PAGES);
   const recent = new Map<string, { source_id: string; slug: string }>();
   for (let index = 0; index < Math.max(written.length, dated.length); index++) for (const page of [written[index], dated[index]]) if (page) recent.set(`${page.source_id}\n${page.slug}`, page);
   let read = 0;
   for (const page of recent.values()) {
     if (read++ >= RECENT_PAGES_MIN && Date.now() - started > CHECK_BUDGET_MS) break;
-    if (!await agrees(page)) return `page ${page.slug} differs from its file`;
+    if (await agrees(page) === 'no') return `page ${page.slug} differs from its file`;
   }
-  for (const page of await newestDeletedPages(engine, worktreeId, ids, RECENT_PAGES)) if (existsSync(join(directories.get(page.source_id)!, page.path))) return `the file of deleted page ${page.slug} is back in it`;
-  return unmarked && !agreed ? 'nothing in it could be compared with the database' : null;
+  for (const page of await newestDeletedPages(engine, worktreeId, ids, RECENT_PAGES)) if (hasFile(page, page.path)) return `the file of deleted page ${page.slug} is back in it`;
+  return (unmarked || recorded) && !agreed ? 'nothing in it could be compared with the database' : null;
 }
 
 
@@ -118,13 +131,16 @@ async function inspectCopiedCheckout(engine: BrainEngine, binding: WorktreeBindi
     return inspectLivePhysicalRootForRebind(binding.local_path, { brainId: await checkoutBrainId(engine), worktreeId: binding.worktree_id, hostId, coordinationPath: binding.coordination_path });
   } catch (error) { if (error instanceof OperationError) return null; throw error; }
 }
-async function restampCopiedCheckout(engine: BrainEngine, binding: WorktreeBinding, hostId: string, snapshot: LivePhysicalRootRebindSnapshot): Promise<boolean> {
-  return engine.transaction(async tx => {
+/** `checkedAt`: the newest write the folder was compared at; a later one, or another computer, ends an adoption nobody confirmed. */
+async function restampCopiedCheckout(engine: BrainEngine, binding: WorktreeBinding, hostId: string, snapshot: LivePhysicalRootRebindSnapshot, checkedAt?: string): Promise<boolean> {
+  const idle = await engine.transaction(async tx => {
     if (!await lockIdleOwnership(tx, binding, hostId)) return false;
+    if (checkedAt !== undefined && (await newestCheckoutWrite(tx, binding.worktree_id) !== checkedAt || !await onlyThisComputer(tx, hostId))) return false;
     await rebindContentReceipts(sqlContentReceiptStore(tx), [binding.worktree_id], hostId);
-    applyLocalCheckoutRebind(snapshot);
     return true;
   });
+  if (idle) applyLocalCheckoutRebind(snapshot);
+  return idle;
 }
 
 /** A folder that failed the content check is not read again before this time, so a waiting background writer does not reread it on every try. */
@@ -133,22 +149,26 @@ const declinedUntil = new Map<string, number>();
 /**
  * Re-stamps a new directory at the recorded path (a copy, a restore, a fresh clone). The caller holds the outside-root
  * native lock. `not_a_copy`: the ownership records name something else, so the caller keeps its own refusal; `unproven`:
- * it is a copy, but only the owner can say that it is the right one. A reservation that still identifies this directory
- * under a changed stamp means another computer stamped a synced folder, so that is never adopted silently.
+ * it is a copy, but only the owner can say that it is the right one. Two computers may share one synced folder, so a stamp
+ * another one wrote is never replaced silently: the reservation still identifies this directory, or, when it was synced
+ * too, this directory is older than the one the records name, which no copy, restore or clone can be.
  */
 export async function adoptCheckoutInPlace(engine: BrainEngine, binding: WorktreeBinding, hostId: string): Promise<'adopted' | 'unproven' | 'not_a_copy'> {
   const snapshot = await inspectCopiedCheckout(engine, binding, hostId);
   if (!snapshot) return 'not_a_copy';
   const { reservation, stamp } = snapshot.before;
-  if (stamp && reservation?.initialInode === snapshot.live.inode && reservation.initialBirth === snapshot.live.birth) return 'unproven';
+  const birth = BigInt(snapshot.live.birth), named = stamp?.birth ?? reservation?.initialBirth;
+  if (stamp && reservation?.initialInode === snapshot.live.inode && samePhysicalBirth(reservation.initialBirth, birth)) return 'unproven';
+  if (named && BigInt(named) > birth && !samePhysicalBirth(named, birth)) return 'unproven';
   if (!await onlyThisComputer(engine, hostId)) return 'unproven';
   const key = `${binding.worktree_id}:${snapshot.live.device}:${snapshot.live.inode}`, started = Date.now();
   if (started < (declinedUntil.get(key) ?? 0)) return 'unproven';
+  const checkedAt = await newestCheckoutWrite(engine, binding.worktree_id);
   if (await folderDisagreement(engine, binding.worktree_id, snapshot.root, !stamp || !reservation)) {
     declinedUntil.set(key, Date.now() + Math.min(30_000, Math.max(1_000, 4 * (Date.now() - started))));
     return 'unproven';
   }
-  if (!await restampCopiedCheckout(engine, binding, hostId, snapshot)) return 'unproven';
+  if (!await restampCopiedCheckout(engine, binding, hostId, snapshot, checkedAt)) return 'unproven';
   notice({ from: snapshot.root, to: snapshot.root, disagreement: null });
   return 'adopted';
 }
@@ -186,7 +206,9 @@ function findMovedCheckout(binding: WorktreeBinding, brainId: string, requested?
   else {
     if (before && before !== now) for (const path of [carried(recorded, before, now), carried(recorded, dirname(before), dirname(now))]) if (path) paths.add(path);
     try {
-      for (const entry of readdirSync(dirname(recorded), { withFileTypes: true }).filter(entry => entry.isDirectory()).slice(0, SIBLING_LIMIT)) paths.add(join(dirname(recorded), entry.name));
+      const siblings = readdirSync(dirname(recorded), { withFileTypes: true }).filter(entry => entry.isDirectory());
+      if (siblings.length > SIBLING_LIMIT) return null; // too many to know that only one matches
+      for (const entry of siblings) paths.add(join(dirname(recorded), entry.name));
     } catch { /* silent-read-ok: the parent moved too, so nothing lies beside the old place */ }
   }
   const found = new Map<string, MovedCandidate>();
@@ -194,39 +216,41 @@ function findMovedCheckout(binding: WorktreeBinding, brainId: string, requested?
   return found.size === 1 ? [...found.values()][0]! : null;
 }
 
-class FolderDisagrees extends Error {}
+class FolderDisagrees extends Error { constructor(readonly disagreement: string | null) { super('The folder was not taken over.'); } }
 /**
  * Follows a checkout whose recorded directory is gone to the one directory that carries its ownership records: GBrain's
  * home at a new path, or the folder renamed beside its old place (`requested`: where the owner says it is). Moves the
  * database rows and the records together. Null when nothing, or more than one directory, matches, or as in `adoptCheckoutInPlace`.
+ * `dryRun` compares the folder and changes nothing.
  */
-export async function adoptMovedCheckout(engine: BrainEngine, binding: WorktreeBinding, hostId: string, requested?: string): Promise<CheckoutAdoption | null> {
+export async function adoptMovedCheckout(engine: BrainEngine, binding: WorktreeBinding, hostId: string, requested?: string, dryRun = false): Promise<CheckoutAdoption | null> {
   const recorded = binding.local_path, coordinationPath = binding.coordination_path;
   if (!recorded || !coordinationPath || existsSync(recorded) || binding.owner_host_id !== hostId || binding.state !== 'active') return null;
   const brainId = await checkoutBrainId(engine), moved = findMovedCheckout(binding, brainId, requested);
   if (!moved || requested === undefined && !await onlyThisComputer(engine, hostId)) return null;
   const before = recordedConfigDir(coordinationPath);
   const lockPath = before && !existsSync(dirname(coordinationPath)) ? carried(coordinationPath, before, configDir())! : coordinationPath;
+  try {
+    if (coordinationPathInsideRoot(moved.root, lockPath) || describeForeignPhysicalRoot(moved.root, brainId)) return null;
+    assertNoPhysicalRootOverlap(moved.root);
+  } catch (error) { if (requested === undefined && error instanceof OperationError) return null; throw error; }
   const lock = await acquireNativeLock(lockPath, { timeoutMs: 5_000 });
   if (!lock) return null;
   try {
     const adoption = await engine.transaction(async tx => {
-      if (existsSync(recorded) || !await lockIdleOwnership(tx, binding, hostId)) return null;
-      const sources = (await checkoutMembers(tx, binding.worktree_id)).flatMap(({ id, local_path }) => {
-        const path = local_path && carried(local_path, recorded, moved.root);
-        return path ? [{ id, path }] : [];
-      });
+      if (existsSync(recorded) || !await lockIdleOwnership(tx, binding, hostId) || requested === undefined && !await onlyThisComputer(tx, hostId)) return null;
+      const sources = (await checkoutMembers(tx, binding.worktree_id)).flatMap(({ id, local_path, relative_path }) => local_path ? [{ id, path: join(moved.root, relative_path) }] : []);
       await moveCheckoutBinding(tx, binding.worktree_id, hostId, moved.root, lockPath, sources);
       await rebindContentReceipts(sqlContentReceiptStore(tx), [binding.worktree_id], hostId);
       const disagreement = await folderDisagreement(tx, binding.worktree_id, moved.root);
-      if (disagreement && requested === undefined) throw new FolderDisagrees();
+      if (dryRun || disagreement && requested === undefined) throw new FolderDisagrees(disagreement);
       relocatePhysicalRoot(recorded, moved.root, { ...moved.records, reservation: { ...moved.records.reservation, coordinationPath: lockPath } });
-      await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));
       return { from: recorded, to: moved.root, disagreement };
     });
+    if (adoption) await refreshManagedFilesystemRoots(engine, managedFilesystemDatastorePath(engine));
     if (adoption && requested === undefined) notice(adoption);
     return adoption;
-  } catch (error) { if (error instanceof FolderDisagrees) return null; throw error; } // capability-refusal-ok: only the disagreement thrown above ends here; everything else is rethrown
+  } catch (error) { if (error instanceof FolderDisagrees) return dryRun ? { from: recorded, to: moved.root, disagreement: error.disagreement } : null; throw error; } // capability-refusal-ok: only the disagreement thrown above ends here; everything else is rethrown
   finally { await lock.release(); }
 }
 
@@ -246,9 +270,7 @@ export async function confirmCopiedCheckout(engine: BrainEngine, sourceId: strin
   const hostId = existingHostIdFor(engine), binding = hostId ? await engine.getWorktreeBinding(sourceId, hostId) : null;
   if (!binding?.local_path || !binding.coordination_path || join(path, binding.relative_path) !== folder.source) return null;
   if (!existsSync(binding.local_path)) {
-    if (!dryRun) return adoptMovedCheckout(engine, binding, hostId!, path);
-    const moved = findMovedCheckout(binding, await checkoutBrainId(engine), path);
-    return moved && { from: binding.local_path, to: moved.root, disagreement: null };
+    return adoptMovedCheckout(engine, binding, hostId!, path, dryRun);
   }
   if (binding.local_path !== path) return null;
   try { assertPhysicalRoot(path, { worktreeId: binding.worktree_id, coordinationPath: binding.coordination_path }); return null; }

@@ -15,13 +15,12 @@ export async function recordedPageFiles(engine: RawSql, sourceIds: string[], aft
     WHERE source_id=ANY($1::text[]) AND deleted_at IS NULL AND source_path IS NOT NULL AND id>$2::bigint ORDER BY id LIMIT $3::int`, [sourceIds, after, limit]);
 }
 
-/** The live pages changed last: `written` by the newest committed writes, `dated` by the page's own date. */
+/** The live pages with a file that changed last: `written` by the newest committed writes, `dated` by the page's own date. */
 export async function newestCheckoutPages(engine: RawSql, worktreeId: string, sourceIds: string[], limit: number): Promise<{ written: CheckoutPage[]; dated: CheckoutPage[] }> {
-  const written = await engine.executeRaw<CheckoutPage>(`SELECT p.source_id,p.slug FROM pages p JOIN (SELECT source_id,slug,sequence FROM persistence_requests
-    WHERE worktree_id=$1::uuid AND state='committed' ORDER BY sequence DESC LIMIT $3::int) r ON r.source_id=p.source_id AND r.slug=p.slug
-    WHERE p.source_id=ANY($2::text[]) AND p.deleted_at IS NULL GROUP BY p.source_id,p.slug ORDER BY max(r.sequence) DESC`, [worktreeId, sourceIds, limit]);
+  const written = await engine.executeRaw<CheckoutPage>(`SELECT p.source_id,p.slug FROM pages p JOIN persistence_requests r ON r.source_id=p.source_id AND r.slug=p.slug AND r.worktree_id=$1::uuid AND r.state='committed'
+    WHERE p.source_id=ANY($2::text[]) AND p.deleted_at IS NULL AND p.source_path IS NOT NULL GROUP BY p.source_id,p.slug ORDER BY max(r.sequence) DESC LIMIT $3::int`, [worktreeId, sourceIds, limit]);
   const dated = await engine.executeRaw<CheckoutPage>(`SELECT source_id,slug FROM pages
-    WHERE source_id=ANY($1::text[]) AND deleted_at IS NULL ORDER BY updated_at DESC,id DESC LIMIT $2::int`, [sourceIds, limit]);
+    WHERE source_id=ANY($1::text[]) AND deleted_at IS NULL AND source_path IS NOT NULL ORDER BY updated_at DESC,id DESC LIMIT $2::int`, [sourceIds, limit]);
   return { written, dated };
 }
 
@@ -47,6 +46,11 @@ export async function lockIdleOwnership(tx: RawSql, binding: { worktree_id: stri
   return row?.ok === true;
 }
 
+/** The newest committed write of the checkout, so a check outside a transaction can be tied to the one that acts on it. */
+export async function newestCheckoutWrite(engine: RawSql, worktreeId: string): Promise<string> {
+  const [row] = await engine.executeRaw<{ sequence: string }>("SELECT COALESCE(max(sequence),0)::text AS sequence FROM persistence_requests WHERE worktree_id=$1::uuid AND state='committed'", [worktreeId]);
+  return row?.sequence ?? '0';
+}
 export async function checkoutBrainId(engine: RawSql): Promise<string> {
   const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id::text AS brain_id FROM persistence_brain WHERE singleton=1');
   return brain?.brain_id ?? '';
