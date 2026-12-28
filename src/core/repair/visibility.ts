@@ -237,8 +237,8 @@ export async function planVisibilityRepair(engine: BrainEngine, sourceIds: strin
  * through the provenance filter.
  */
 export async function worldFactsFromPrivateSources(engine: BrainEngine, sourceIds: string[], ids?: number[]) {
-  return engine.executeRaw<{ id: number; source_id: string; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; readable: boolean }>(
-    `SELECT f.id,f.source_id,f.row_num,f.source_markdown_slug,f.entity_slug,
+  return engine.executeRaw<{ id: number; source_id: string; row_num: number | null; fact: string; source: string | null; source_markdown_slug: string | null; entity_slug: string | null; readable: boolean }>(
+    `SELECT f.id,f.source_id,f.row_num,f.fact,f.source,f.source_markdown_slug,f.entity_slug,
       (f.source_markdown_slug IS NULL OR h.id IS NULL OR ${privateSnapshotFilterFragment('h')}) AS readable
     FROM facts f
       LEFT JOIN pages h ON h.source_id=f.source_id AND h.slug=f.source_markdown_slug
@@ -312,7 +312,7 @@ async function applyFactItem(ctx: Parameters<RepairHandler['apply']>[0], item: R
   const snapshot = fact.source_markdown_slug ? await ctx.engine.readPageSnapshot(fact.source_markdown_slug, { sourceId: item.source_id }) : null;
   if (!snapshot) return false;
   if (isSegmentedPage(snapshot.page)) return leftWorld(fact, 'its page is stored in segments, which this repair does not rewrite');
-  const body = setFactRowVisibility(snapshot.page.compiled_truth ?? '', fact.row_num, () => 'private', { slug: snapshot.page.slug });
+  const body = setFactRowVisibility(snapshot.page.compiled_truth ?? '', fact.row_num, () => 'private', { slug: snapshot.page.slug, fact });
   if (body === null) return leftWorld(fact, 'its row was not found in the page\'s facts fence');
   const held = await labelWrite(ctx, item, snapshot, serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), { set: {}, remove: [] });
   if (held) return held;
