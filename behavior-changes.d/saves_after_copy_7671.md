@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+A brain whose folder was copied, restored from a backup, renamed or cloned again used to refuse every save (recovery_required, physical_root_directory_changed or source_checkout_missing). The next save or sync now takes the folder over by itself, with one line on stderr, when the folder agrees with the database and no other computer can be writing: always checked, on PGLite as a brain of its own, on Postgres only on the computer that made the host identity. Everywhere else the save still writes nothing, and its fix is now one command for the user, gbrain sources set-path <source> (or with the folder's new place), instead of a writer transfer in two phases or a symlink. gbrain sources set-path works without a folder and reports folder_check. A PGLite home copied to a new path opens the database beside its config instead of creating an empty one at the old path. Saves refused before are not replayed: save them again.

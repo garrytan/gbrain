@@ -6737,7 +6737,7 @@ __export(exports_config, {
   toEngineConfig: () => toEngineConfig
 });
 import { readFileSync as readFileSync4, writeFileSync, mkdirSync, chmodSync, existsSync as existsSync4, renameSync } from "fs";
-import { isAbsolute as isAbsolute3, join as join6 } from "path";
+import { basename as basename3, dirname as dirname3, isAbsolute as isAbsolute3, join as join6 } from "path";
 import { homedir as homedir3 } from "os";
 function getConfigDir() {
   return configDir();
@@ -6798,6 +6798,13 @@ function envShadowDetected(dir = process.cwd()) {
     return dotenvValuesForKey("DATABASE_URL", dir).size > 0;
   return url !== "" && effectiveEnvDatabaseUrl(dir) === undefined;
 }
+function databaseBesideConfig(config) {
+  const recorded = config.database_path;
+  if (typeof recorded !== "string" || !isAbsolute3(recorded) || basename3(dirname3(recorded)) !== basename3(getConfigDir()) || existsSync4(recorded))
+    return;
+  const beside = join6(getConfigDir(), basename3(recorded));
+  return existsSync4(beside) ? beside : undefined;
+}
 function loadConfig() {
   loadGbrainEnvFile(getConfigDir);
   const parsed = readConfigFileStrict(getConfigPath);
@@ -6808,9 +6815,11 @@ function loadConfig() {
   if (!dbUrl && fileConfig && Object.keys(fileConfig).every((k) => k === "skills" || k === "secrets"))
     return null;
   const inferredEngine = dbUrl ? "postgres" : fileConfig?.engine || (fileConfig?.database_path ? "pglite" : "postgres");
+  const movedDatabase = fileConfig ? databaseBesideConfig(fileConfig) : undefined;
   const merged = {
     ...fileConfig,
     engine: inferredEngine,
+    ...movedDatabase ? { database_path: movedDatabase } : {},
     ...dbUrl ? { database_url: dbUrl } : {},
     ...dbUrl ? { database_path: undefined } : {},
     ...process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {},
@@ -15943,7 +15952,7 @@ function windowsPipeName(path) {
 import { createHash as createHash4 } from "node:crypto";
 import { accessSync, chmodSync as chmodSync2, constants, lstatSync as lstatSync2, mkdirSync as mkdirSync2, realpathSync as realpathSync3 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { basename as basename3, dirname as dirname3, join as join10, resolve as resolve2, win32 } from "node:path";
+import { basename as basename4, dirname as dirname4, join as join10, resolve as resolve2, win32 } from "node:path";
 function pipe(path) {
   return process.platform === "win32" && PIPE_PREFIX.test(path);
 }
@@ -15957,16 +15966,16 @@ function uid() {
   return value;
 }
 function canonicalPath(path) {
-  let parent = resolve2(dirname3(path));
-  const suffix = [basename3(path)];
+  let parent = resolve2(dirname4(path));
+  const suffix = [basename4(path)];
   for (;; ) {
     try {
       return join10(realpathSync3(parent), ...suffix);
     } catch (error) {
-      if (error.code !== "ENOENT" || dirname3(parent) === parent)
+      if (error.code !== "ENOENT" || dirname4(parent) === parent)
         throw error;
-      suffix.unshift(basename3(parent));
-      parent = dirname3(parent);
+      suffix.unshift(basename4(parent));
+      parent = dirname4(parent);
     }
   }
 }
@@ -16001,7 +16010,7 @@ function windowsLocalIpcSocketPath(legacyPath, profileDir, canonical) {
   return win32.join(profileDir, ".gbrain", "run", `${kind}-${key}.sock`);
 }
 function fallback(path) {
-  return process.platform !== "win32" && [systemRoot(), ...process.platform === "darwin" ? ["/tmp"] : []].includes(dirname3(dirname3(path))) && /^gbi-\d+-[a-f0-9]{64}$/.test(basename3(dirname3(path))) && basename3(path) === "s";
+  return process.platform !== "win32" && [systemRoot(), ...process.platform === "darwin" ? ["/tmp"] : []].includes(dirname4(dirname4(path))) && /^gbi-\d+-[a-f0-9]{64}$/.test(basename4(dirname4(path))) && basename4(path) === "s";
 }
 function missing(error) {
   return error.code === "ENOENT";
@@ -16012,16 +16021,16 @@ function prepareLocalIpcPath(legacyPath, createParent = false, probe = false) {
     return windowsPipeName(path);
   if (!fallback(path)) {
     if (createParent) {
-      mkdirSync2(dirname3(path), { recursive: true, mode: 448 });
+      mkdirSync2(dirname4(path), { recursive: true, mode: 448 });
       if (process.platform !== "win32")
-        chmodSync2(dirname3(path), 448);
+        chmodSync2(dirname4(path), 448);
     }
     return path;
   }
   const root = lstatSync2(systemRoot());
   if (!root.isDirectory() || root.isSymbolicLink() || root.uid !== 0 || (root.mode & 18) !== 0 && (root.mode & 512) === 0)
     throw new Error("Unsafe system directory for local IPC.");
-  const parent = dirname3(path);
+  const parent = dirname4(path);
   if (createParent) {
     try {
       mkdirSync2(parent, { mode: 448 });
@@ -16140,7 +16149,7 @@ import {
   readFileSync as readFileSync9,
   writeFileSync as writeFileSync2
 } from "node:fs";
-import { join as join11, dirname as dirname4 } from "node:path";
+import { join as join11, dirname as dirname5 } from "node:path";
 function resolveSocketPath(dataDir) {
   return localIpcSocketPath(join11(assertValidPgliteDatabasePathForConfig(dataDir), SOCK_NAME));
 }
@@ -16300,7 +16309,7 @@ function ensureIpcSecretAtPath(p) {
     }
   } catch {}
   const secret = randomBytes(32).toString("hex");
-  mkdirSync3(dirname4(p), { recursive: true, mode: 448 });
+  mkdirSync3(dirname5(p), { recursive: true, mode: 448 });
   writeFileSync2(p, secret + `
 `, { mode: 384 });
   try {
@@ -17183,7 +17192,7 @@ var init_git_env = __esm(() => {
 });
 
 // src/core/bun-start-flags.ts
-import { dirname as dirname5, isAbsolute as isAbsolute5, normalize, resolve as resolve3, sep as sep3 } from "path";
+import { dirname as dirname6, isAbsolute as isAbsolute5, normalize, resolve as resolve3, sep as sep3 } from "path";
 import { fileURLToPath } from "node:url";
 function isOwnScript(file) {
   if (typeof file !== "string" || !isAbsolute5(file))
@@ -17214,7 +17223,7 @@ function withBunStartFlags(argv) {
     return [...argv];
   return [...argv.slice(0, at + 1), ...bunStartArgs(argv.slice(at + 1, script)), ...argv.slice(script)];
 }
-var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
+var BUN_START_FLAGS, srcRoot = () => resolve3(dirname6(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
 var init_bun_start_flags = __esm(() => {
   BUN_START_FLAGS = sep3 === "\\" ? ["--no-env-file", "--config=C:/Windows/NUL", "--tsconfig-override=C:/Windows/NUL"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
 });
@@ -17401,7 +17410,7 @@ var init_hardened_git = __esm(() => {
 // src/core/persistence/root-registry.ts
 import { createHash as createHash6, randomUUID } from "node:crypto";
 import { chmodSync as chmodSync4, closeSync, constants as constants2, existsSync as existsSync11, fstatSync, fsyncSync, lstatSync as lstatSync3, mkdirSync as mkdirSync4, openSync, readdirSync, readFileSync as readFileSync10, readSync, realpathSync as realpathSync4, renameSync as renameSync2, statSync as statSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename as basename4, dirname as dirname6, isAbsolute as isAbsolute6, join as join12, posix as posix2, relative as relative3, resolve as resolve4, sep as sep4 } from "node:path";
+import { basename as basename5, dirname as dirname7, isAbsolute as isAbsolute6, join as join12, posix as posix2, relative as relative3, resolve as resolve4, sep as sep4 } from "node:path";
 function registryDirectory() {
   return join12(configDir(), "persistence", "managed-roots");
 }
@@ -17420,7 +17429,7 @@ function enclosingGitMetadata(root) {
     const metadata = gitMetadataDirectory(current);
     if (metadata)
       return metadata;
-    const parent = dirname6(current);
+    const parent = dirname7(current);
     if (parent === current)
       return null;
     current = parent;
@@ -17430,7 +17439,7 @@ function checkoutGitMetadata(root) {
   const own = gitMetadataDirectory(root);
   if (own && isGitDirectory(own))
     return own;
-  const enclosing = enclosingGitMetadata(dirname6(root));
+  const enclosing = enclosingGitMetadata(dirname7(root));
   if (!enclosing)
     return null;
   try {
@@ -17490,7 +17499,7 @@ function managedRootMarkerFor(path) {
 function* coveringRootMarkers(path) {
   let current = canonicalFilesystemPath(path);
   for (;; ) {
-    const reservation = join12(dirname6(current), `.gbrain-owner-${createHash6("sha256").update(current).digest("hex")}.json`);
+    const reservation = join12(dirname7(current), `.gbrain-owner-${createHash6("sha256").update(current).digest("hex")}.json`);
     if (markerExists(reservation))
       yield { root: current, marker: reservation, kind: "reservation" };
     if (existsSync11(current) && statSync3(current).isDirectory()) {
@@ -17503,7 +17512,7 @@ function* coveringRootMarkers(path) {
       if (metadata && markerExists(join12(metadata, "gbrain-managed.json")))
         yield { root: current, marker: join12(metadata, "gbrain-managed.json"), kind: "managed" };
     }
-    const parent = dirname6(current);
+    const parent = dirname7(current);
     if (parent === current)
       return;
     current = parent;
@@ -17546,10 +17555,10 @@ function resolveFilesystemPath(path, realpath) {
     } catch (error) {
       if (error.code !== "ENOENT")
         throw error;
-      const parent = dirname6(current);
+      const parent = dirname7(current);
       if (parent === current)
         throw error;
-      missing.push(basename4(current));
+      missing.push(basename5(current));
       current = parent;
     }
   }
@@ -18015,7 +18024,7 @@ __export(exports_source_resolver, {
   sourceGuardBlocksWrite: () => sourceGuardBlocksWrite
 });
 import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync4 } from "fs";
-import { join as join13, dirname as dirname7, isAbsolute as isAbsolute8, resolve as resolve6, sep as sep6 } from "path";
+import { join as join13, dirname as dirname8, isAbsolute as isAbsolute8, resolve as resolve6, sep as sep6 } from "path";
 function ambientSourceEnv(opts) {
   return Object.hasOwn(opts, "env") ? opts.env : process.env.GBRAIN_SOURCE;
 }
@@ -18037,7 +18046,7 @@ function readDotfileWalk(startDir) {
           return content;
       } catch {}
     }
-    const parent = dirname7(dir);
+    const parent = dirname8(dir);
     if (parent === dir)
       break;
     dir = parent;
@@ -18532,7 +18541,7 @@ function hasGitAncestor(startDir) {
   for (;; ) {
     if (existsSync12(join13(cur, ".git")))
       return true;
-    const parent = dirname7(cur);
+    const parent = dirname8(cur);
     if (parent === cur)
       return false;
     cur = parent;
@@ -25690,7 +25699,7 @@ var init_claude_code_user_inputs = __esm(() => {
 });
 
 // src/core/bootstrap/host-specs.ts
-import { basename as basename5, dirname as dirname9, join as join19 } from "node:path";
+import { basename as basename6, dirname as dirname10, join as join19 } from "node:path";
 var CLAUDE_CODE_SPEC_ID = "claude-code-2026-08", CODEX_SPEC_ID = "codex-2026-08", OPENCODE_SPEC_ID = "opencode-2026-08", TARGETS, CLAUDE_SETTINGS_FILE_RELPATH, CLAUDE_COMMITTED_SETTINGS_FILE_RELPATH, GBRAIN_HARNESS_MARKER_VALUE = "bootstrap-harness-v1", CODEX_TOML_BLOCK_BEGIN, CODEX_TOML_BLOCK_END;
 var init_host_specs = __esm(() => {
   TARGETS = {
@@ -26745,7 +26754,7 @@ __export(exports_corpus_segments, {
 });
 import { createHash as createHash18 } from "node:crypto";
 import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
-import { basename as basename6, join as join20 } from "node:path";
+import { basename as basename7, join as join20 } from "node:path";
 function safeIdComponent(id) {
   const s = String(id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
   return s && !/^\.+$/.test(s) ? s : "unknown";
@@ -26994,7 +27003,7 @@ function corpusFileSessionId(name) {
   return parseSegmentFileName(name)?.sessionId ?? parseWbFileName(name)?.sessionId ?? parseSessionCorpusFileName(name)?.sessionId ?? name.replace(/\.txt$/, "");
 }
 function corpusTextForExtraction(path, text, opts) {
-  const isWb = Boolean(parseWbFileName(basename6(path)));
+  const isWb = Boolean(parseWbFileName(basename7(path)));
   const pasteStripped = isWb ? stripPastedContent(text).text : stripPastedContentFromCorpus(text);
   if (opts?.scrubberMode !== "on")
     return pasteStripped;
@@ -27643,7 +27652,7 @@ var init_corpus_source = __esm(() => {
 import { createHash as createHash19 } from "node:crypto";
 import { readFileSync as readFileSync20, realpathSync as realpathSync7 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
+import { basename as basename8, dirname as dirname11, join as join22, resolve as resolve9 } from "node:path";
 function seatReasonHint(reason) {
   return reason !== undefined && Object.hasOwn(SEAT_REASON_HINTS, reason) ? SEAT_REASON_HINTS[reason] : undefined;
 }
@@ -27654,11 +27663,11 @@ function normalizeSeatLabel(raw) {
   return SEAT_LABEL_RE.test(label) ? label : null;
 }
 function parentOfNearestAncestor(path, name) {
-  let dir = dirname10(resolve9(path));
+  let dir = dirname11(resolve9(path));
   for (;; ) {
-    if (basename7(dir) === name)
-      return dirname10(dir);
-    const up = dirname10(dir);
+    if (basename8(dir) === name)
+      return dirname11(dir);
+    const up = dirname11(dir);
     if (up === dir)
       return null;
     dir = up;
@@ -28182,7 +28191,7 @@ __export(exports_session_speaker, {
   speakerOf: () => speakerOf
 });
 import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
-import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
+import { basename as basename9, dirname as dirname12, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
     const parsed = JSON.parse(readFileSync22(join24(dir, speakerFileName(sessionId)), "utf8"));
@@ -28202,7 +28211,7 @@ function writeSpeakerSidecar(dir, sessionId, speaker, harness) {
 `);
 }
 function corpusFileSpeaker(full) {
-  const sidecar = readSpeakerSidecar(dirname11(full), corpusFileSessionId(basename8(full)));
+  const sidecar = readSpeakerSidecar(dirname12(full), corpusFileSessionId(basename9(full)));
   return sidecar ? { principal: sidecar.principal } : undefined;
 }
 function speakerOf(full) {
@@ -28819,7 +28828,7 @@ __export(exports_capture_consent, {
 import { createHash as createHash22 } from "node:crypto";
 import { readFileSync as readFileSync23, realpathSync as realpathSync8 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { basename as basename9 } from "node:path";
+import { basename as basename10 } from "node:path";
 function brainIdentity() {
   const dir = configDir();
   let resolved = dir;
@@ -28859,7 +28868,7 @@ function recordCaptureIfOff(cfg, file, text, source) {
   const path = captureOffRecordPath(file, brain);
   const prior = offTurns(file, brain);
   if (prior === "unreadable")
-    throw new Error(`capture-off record for ${basename9(file)} is unreadable; nothing was banked`);
+    throw new Error(`capture-off record for ${basename10(file)} is unreadable; nothing was banked`);
   const turns = new Set(prior);
   for (const t of parseCorpusTurns(text))
     turns.add(t.sha256);
@@ -28880,7 +28889,7 @@ async function resolveCaptureGate(engine) {
 async function applyCaptureGate(full, decision) {
   if (decision.action === "hold")
     return decision;
-  const name = basename9(full);
+  const name = basename10(full);
   await Promise.resolve().then(() => init_unused_dynamic_stub());
   if (decision.action === "retire") {
     if (parseWbFileName(name)) {
@@ -34919,7 +34928,7 @@ async function assembleTurn(input) {
   return buildLegacy(0);
 }
 // src/core/continuity/turn1-reader.ts
-import { dirname as dirname8, join as join18, resolve as resolve8 } from "node:path";
+import { dirname as dirname9, join as join18, resolve as resolve8 } from "node:path";
 var CONTINUITY_TURN1_LEAF_SCHEMA = "gbrain.continuity.turn1.v1";
 var DOTFILE_SOURCE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 function resolveDotfileSourceIdFromFs(startDir, io) {
@@ -34937,7 +34946,7 @@ function resolveDotfileSourceIdFromFs(startDir, io) {
           return line;
       }
     } catch {}
-    const parent = dirname8(dir);
+    const parent = dirname9(dir);
     if (parent === dir)
       break;
     dir = parent;

@@ -266,7 +266,6 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
   if(['rebind','claim'].includes(input.operation)&&!root) throw opError('invalid_params','The source operation requires its canonical path.',
     `Pass the canonical directory for '${input.sourceId}' (the one the command in fix reports, or its verified successor), then rerun the ${input.operation}.`,
     {fix:ownerStatusFix(input.sourceId)});
-  const copied=input.operation==='rebind'?await confirmCopiedCheckout(engine,input.sourceId,root!.worktree,input.dryRun===true):null;
   const [before]=await engine.executeRaw<SourceState>('SELECT id,incarnation,archived,local_path,config,name,last_commit FROM sources WHERE id=$1',[input.sourceId]);
   let duplicateImport: { entries: import('../duplicate-import-check.ts').PriorDirectoryImport[]; truncated_sources: number } | null = null;
   if(input.operation==='add'&&root&&!input.createDirectory&&(!before||before.local_path===null)){
@@ -290,6 +289,17 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     `Source '${input.sourceId}' was removed and re-added after expected_incarnation was read, so nothing was changed. Read its current incarnation with the command in fix and confirm the ${input.operation} still applies before running it again.`,
     {fix:ownerStatusFix(input.sourceId)});
 
+  const copied=input.operation==='rebind'&&before&&!before.archived?await confirmCopiedCheckout(engine,input.sourceId,root!,input.dryRun===true):null;
+  if(copied){
+    const confirmed={operation:input.operation,source_id:input.sourceId,source_incarnation:before!.incarnation,local_path:root!.source,previous_worktree_path:copied.from,
+      folder_check:copied.disagreement?{agrees:false,first_difference:copied.disagreement}:{agrees:true}};
+    if(input.dryRun) return {dry_run:true,...confirmed};
+    return topologyTransaction(engine,async tx=>{
+      await lockTopologyPrincipal(tx,principal);
+      const bound=await tx.executeRaw<{worktree_id:string}>('SELECT worktree_id FROM persistence_source_bindings WHERE source_id=$1',[input.sourceId]);
+      return topologyReceipt(await recordTopologyChange(tx,{principal,requestId,intent,operation:input.operation,sourceId:input.sourceId,incarnation:before!.incarnation,worktrees:bound.map(row=>row.worktree_id)},confirmed));
+    });
+  }
   // #5200 (W14 P1.4): only an operation that compares or records checkout bytes hashes the manifest (add at an existing
   // root, claim, rebind, restore; reclone hashes in topology-clone.ts). Retiring a source (archive, remove, purge) compares
   // nothing, so when every binding already carries a verified digest it skips the walk and refreshes the stored manifest's
@@ -308,16 +318,6 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       throw await movedPhysicalRootRefusal(engine,root.worktree,exit,hostIdFor(engine),own.local_path)??missingCheckoutError(input.sourceId,own.local_path);
   }
   const rootOptions = { relocation: input.operation === 'rebind', operation: input.operation, requestedPath: root?.source, automaticClaim: input.automaticClaim };
-  if(copied){
-    const confirmed={operation:input.operation,source_id:input.sourceId,source_incarnation:before?.incarnation??null,local_path:root!.source,previous_worktree_path:copied.from,
-      folder_check:copied.disagreement?{agrees:false,first_difference:copied.disagreement}:{agrees:true}};
-    if(input.dryRun) return {dry_run:true,...confirmed};
-    return topologyTransaction(engine,async tx=>{
-      await lockTopologyPrincipal(tx,principal);
-      const bound=await tx.executeRaw<{worktree_id:string}>('SELECT worktree_id FROM persistence_source_bindings WHERE source_id=$1',[input.sourceId]);
-      return topologyReceipt(await recordTopologyChange(tx,{principal,requestId,intent,operation:input.operation,sourceId:input.sourceId,incarnation:before!.incarnation,worktrees:bound.map(row=>row.worktree_id)},confirmed));
-    });
-  }
   if(input.dryRun) return runManagedSourceDryRun(engine,input,root,before,manifestRequired,duplicateImport);
   const cleanupClaim = await acquireManagedEpisodeCleanupClaim(engine, input, requestId, before);
   try {

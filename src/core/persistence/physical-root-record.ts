@@ -345,7 +345,7 @@ export function foreignPhysicalRootRefusal(foreign: ForeignPhysicalRoot, exit: {
 }
 /**
  * #8625: the local CLI refusal for a moved checkout, with the exit built from existing verbs. A worktree that still has
- * sources: a symlink at the old path, `set-path` for each source (the #5914 relocation), then the symlink removed. One
+ * sources: one `set-path` with the new place, which moves the records of all of them. One
  * whose source was removed: move it back and re-add (or claim) at the recorded path, which reattaches the worktree. A
  * folder that is not the stamped directory any more cannot be reattached by moving it, so the exit is restore or deactivate.
  */
@@ -358,22 +358,12 @@ export function physicalRootMovedRefusal(moved: MovedPhysicalRoot, exit: { sourc
   error.detail = 'physical_root_moved';
   error.docs = 'docs/guides/write-refusals.md#moved-root';
   if (exit.members.length) {
-    const steps = exit.members.map(member => ['gbrain', 'sources', 'set-path', member.sourceId, member.relativePath ? join(root, member.relativePath) : root]);
-    error.message = `${where} It holds source${steps.length > 1 ? 's' : ''} ${exit.members.map(member => member.sourceId).join(', ')}.`;
-    // The first set-path moves the worktree; each further source of it is pointed at the new path once the symlink is gone.
-    const [first, ...rest] = steps, setPathText = (step: string[]) => `gbrain sources set-path ${step[3]} ${q(step[4])}`;
-    error.suggestion = `Nothing changed. Ask the user before touching their folders. Then leave a symlink at the old path with ln -s ${q(to)} ${q(from)}, run ${setPathText(first)} `
-      + `(it keeps worktree ${worktreeId} and its history and moves the ownership records to the new path), then remove the symlink with rm ${q(from)}`
-      + `${rest.length ? `, then run ${rest.map(setPathText).join(', then ')}` : ''}. Never remove the ownership markers.`;
-    const pointAt = (step: string[], then?: Action) => user(`Moves source ${step[3]}'s canonical path to the checkout's new place, keeping its worktree and history.`, step,
-      `May I update source ${step[3]} to point at ${step[4]}?`, then ? { then } : {});
-    let after: Action | undefined;
-    for (const step of [...rest].reverse()) after = pointAt(step, after);
-    const then = pointAt(first, user('Removes the symlink left at the old path; the checkout stays where it is now.', ['rm', from], 'The symlink at the old path is no longer needed. May I remove it?',
-      after ? { then: after } : {}));
-    error.fix = user(`Leaves a symlink at the old path so gbrain can verify the moved checkout is the same worktree before it moves its records.`, ['ln', '-s', to, from],
-      `Your brain folder moved from ${from} to ${to}. I can leave a symlink at the old path, update gbrain's record of it, then remove the symlink; your files and Git history stay as they are. Shall I go ahead?`,
-      { then, verify: { argv: [...steps[0], '--dry-run'] } });
+    const member = exit.members.find(own => own.sourceId === exit.sourceId) ?? exit.members[0]!, folder = member.relativePath ? join(root, member.relativePath) : root;
+    const command = ['gbrain', 'sources', 'set-path', member.sourceId, folder];
+    error.message = `${where} It holds source${exit.members.length > 1 ? 's' : ''} ${exit.members.map(own => own.sourceId).join(', ')}.`;
+    error.suggestion = `Nothing changed. If the folder moved on purpose, run gbrain sources set-path ${member.sourceId} ${q(folder)}: it keeps worktree ${worktreeId}, its history and all its sources and moves the ownership records to the new path. Never remove the ownership markers.`;
+    error.fix = user(`Moves gbrain's record of the folder to its new place, keeping its worktree, sources and history.`, command,
+      `Your brain folder moved from ${from} to ${to}. May I update gbrain's record of it? Your files and Git history stay as they are.`, { verify: { argv: [...command, '--dry-run'] } });
     return error;
   }
   const label = exit.operation === 'claim' ? 'gbrain sources writer claim' : 'gbrain sources add';
@@ -391,7 +381,7 @@ export function physicalRootMovedRefusal(moved: MovedPhysicalRoot, exit: { sourc
   const readd = exit.operation === 'claim' ? [...command, '--admin-intent', 'writer_claim', '--expected-state', '<admin_state>'] : command;
   error.message = `${where} It has no source since its source was removed; the worktree and its history are kept.`;
   error.suggestion = `Nothing changed. Ask the user before touching their folders. Then move it back with mv ${q(to)} ${q(from)} and run ${label} ${exit.sourceId} --path ${q(recorded)}${exit.operation === 'claim' ? ' (with the admin intent writer status prints)' : ''}, `
-    + `which reattaches worktree ${worktreeId} and its history. To keep the folder at its new place afterwards, move it again and run gbrain sources set-path ${exit.sourceId} --dry-run: it names the symlink steps. Never remove the ownership markers.`;
+    + `which reattaches worktree ${worktreeId} and its history. To keep the folder at its new place afterwards, move it again and run gbrain sources set-path ${exit.sourceId} <new place>. Never remove the ownership markers.`;
   error.fix = user('Moves the folder back to where gbrain recorded it, so the worktree and its history can be reattached.', ['mv', to, from],
     `Your brain folder moved from ${from} to ${to}, and gbrain only recognizes it at the old path. May I move it back and re-add it there? You can move it again afterwards with gbrain's help.`,
     { verify: { argv: [...command, '--dry-run'] },

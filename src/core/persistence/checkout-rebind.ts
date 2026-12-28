@@ -168,7 +168,7 @@ function validateRebindDbState(
       refusal: opError(
         'recovery_required',
         'Refusing to rebind checkout identity because this worktree has local-only writes (multi-page, withdrawal-mirror, skill bundle, or settled failed Git effects) whose disk parity cannot be automatically verified.',
-        'Inspect the checkout contents manually and use the deliberate relocated-root self-transfer shown in gbrain sources writer status --json.',
+        `Inspect the checkout contents, then confirm the folder with gbrain sources set-path ${state.boundSources[0]?.id ?? '<source>'}.`,
         { detail: 'checkout_unverifiable_local_writes' },
       ),
     };

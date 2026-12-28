@@ -67,13 +67,14 @@ async function historyHas(directory: string, commit: string): Promise<boolean> {
  * pages, another folder), or null. Every recorded page file must exist, the last imported commit must be in the history,
  * and the pages changed last must read the same; pages deleted last must have no file. An older folder always fails on
  * the newest change it misses. Changed last means by the page's date and by the last committed writes: a date also moves
- * on work that touches no file.
+ * on work that touches no file. `unmarked`: an ownership record is gone, so something in the folder has to agree.
  */
-async function folderDisagreement(engine: BrainEngine, worktreeId: string, root: string): Promise<string | null> {
-  try { return await firstDisagreement(engine, worktreeId, root); }
+async function folderDisagreement(engine: BrainEngine, worktreeId: string, root: string, unmarked = false): Promise<string | null> {
+  try { return await firstDisagreement(engine, worktreeId, root, unmarked); }
   catch (error) { return `it could not be compared with the database (${error instanceof Error ? error.message : String(error)})`; }
 }
-async function firstDisagreement(engine: BrainEngine, worktreeId: string, root: string): Promise<string | null> {
+async function firstDisagreement(engine: BrainEngine, worktreeId: string, root: string, unmarked: boolean): Promise<string | null> {
+  let agreed = 0;
   const members = await checkoutMembers(engine, worktreeId), directories = new Map<string, string>();
   for (const member of members) {
     const directory = resolveContainedCheckoutDir(root, member.relative_path);
@@ -81,6 +82,7 @@ async function firstDisagreement(engine: BrainEngine, worktreeId: string, root: 
     directories.set(member.id, directory);
     if (member.last_commit && !await historyHas(directory, member.last_commit))
       return `the Git history of source ${member.id} does not contain the commit GBrain imported last`;
+    if (member.last_commit) agreed++;
   }
   const ids = [...directories.keys()], started = Date.now();
   const missing: Array<{ source_id: string; slug: string }> = [];
@@ -94,6 +96,7 @@ async function firstDisagreement(engine: BrainEngine, worktreeId: string, root: 
   }
   const agrees = async (page: { source_id: string; slug: string }) => {
     const drift = await liveFileDrift(engine, page.source_id, page.slug);
+    if (drift.still_present === false) agreed++;
     return drift.still_present === false || drift.reason === 'db_only_slug_path' || drift.reason === 'page_missing';
   };
   for (const page of missing) if (!await agrees(page)) return `the file of page ${page.slug} is missing from it`;
@@ -109,11 +112,13 @@ async function firstDisagreement(engine: BrainEngine, worktreeId: string, root: 
     if (read++ >= RECENT_PAGES_MIN && Date.now() - started > CHECK_BUDGET_MS) break;
     if (!await agrees(page)) return `page ${page.slug} differs from its file`;
   }
-  const deleted = await engine.executeRaw<{ source_id: string; slug: string; path: string }>(`SELECT d.source_id,d.slug,COALESCE(d.source_path,d.slug||'.md') AS path FROM pages d
-    WHERE d.source_id=ANY($1::text[]) AND d.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages l WHERE l.source_id=d.source_id AND l.deleted_at IS NULL
-      AND COALESCE(l.source_path,l.slug||'.md')=COALESCE(d.source_path,d.slug||'.md')) ORDER BY d.deleted_at DESC,d.id DESC LIMIT ${RECENT_PAGES}`, [ids]);
+  const deleted = await engine.executeRaw<{ source_id: string; slug: string; path: string }>(`WITH gone AS (
+      (SELECT source_id,slug,COALESCE(source_path,slug||'.md') AS path FROM pages WHERE source_id=ANY($2::text[]) AND deleted_at IS NOT NULL ORDER BY deleted_at DESC,id DESC LIMIT ${RECENT_PAGES})
+      UNION (SELECT source_id,slug,slug||'.md' FROM persistence_requests WHERE worktree_id=$1::uuid AND state='committed' AND operation IN ('delete_page','purge_page') ORDER BY sequence DESC LIMIT ${RECENT_PAGES}))
+    SELECT g.source_id,g.slug,g.path FROM gone g WHERE g.source_id=ANY($2::text[]) AND NOT EXISTS (SELECT 1 FROM pages l WHERE l.source_id=g.source_id AND l.deleted_at IS NULL
+      AND COALESCE(l.source_path,l.slug||'.md')=g.path)`, [worktreeId, ids]);
   for (const page of deleted) if (existsSync(join(directories.get(page.source_id)!, page.path))) return `the file of deleted page ${page.slug} is back in it`;
-  return null;
+  return unmarked && !agreed ? 'nothing in it could be compared with the database' : null;
 }
 
 /** Locks the worktree and its host binding, and refuses while a recovery or a refresh still owns the folder. */
@@ -170,7 +175,7 @@ export async function adoptCheckoutInPlace(engine: BrainEngine, binding: Worktre
   if (!await onlyThisComputer(engine, hostId)) return 'unproven';
   const key = `${binding.worktree_id}:${snapshot.live.device}:${snapshot.live.inode}`, started = Date.now();
   if (started < (declinedUntil.get(key) ?? 0)) return 'unproven';
-  if (await folderDisagreement(engine, binding.worktree_id, snapshot.root)) {
+  if (await folderDisagreement(engine, binding.worktree_id, snapshot.root, !stamp || !reservation)) {
     declinedUntil.set(key, Date.now() + Math.min(30_000, Math.max(1_000, 4 * (Date.now() - started))));
     return 'unproven';
   }
@@ -270,9 +275,10 @@ export async function followedMovedCheckout(engine: BrainEngine, sourceId: strin
  * recorded folder), so it is adopted without the machine and content checks; the first page that disagrees is reported.
  * Null when the folder is no copied or moved checkout of this source.
  */
-export async function confirmCopiedCheckout(engine: BrainEngine, sourceId: string, path: string, dryRun = false): Promise<CheckoutAdoption | null> {
+export async function confirmCopiedCheckout(engine: BrainEngine, sourceId: string, folder: { worktree: string; source: string }, dryRun = false): Promise<CheckoutAdoption | null> {
+  const path = folder.worktree;
   const hostId = existingHostIdFor(engine), binding = hostId ? await engine.getWorktreeBinding(sourceId, hostId) : null;
-  if (!binding?.local_path || !binding.coordination_path) return null;
+  if (!binding?.local_path || !binding.coordination_path || join(path, binding.relative_path) !== folder.source) return null;
   if (!existsSync(binding.local_path)) {
     if (!dryRun) return adoptMovedCheckout(engine, binding, hostId!, path);
     const moved = findMovedCheckout(binding, await brainIdOf(engine), path);
