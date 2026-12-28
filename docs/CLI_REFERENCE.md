@@ -257,7 +257,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain providers` | — | Run `gbrain providers --help`. |
 | `gbrain prune-skill-revisions` | `--source-id` | Prune one bounded batch of expired shared-skill history. |
 | `gbrain publish` | — | Shareable HTML (strips private data, optional AES-256) |
-| `gbrain purchase-status` | `--purchase-id` | Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. |
+| `gbrain purchase-status` | `--purchase-id` | Where a purchase you asked for stands: waiting, confirmed by the shop, refused, at the bank, or not sure. |
 | `gbrain put` | `--allow-empty`, `--allow-shrink`, `--content`, `--content-origin`, `--drop-timeline`, `--expected-revision`, `--force`, `--ingested-via`, `--reason`, `--refuse-lowering`, `--request-id`, `--slug`, `--source-id`, `--source-kind`, `--source-uri`, `--wait-ms` | Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. |
 | `gbrain put-pages` | `--pages`, `--refuse-lowering`, `--request-id`, `--source-id`, `--wait-ms` | Write up to 50 complete Markdown pages (8 MB total) in one call; use instead of put_page for more than 3 pages. |
 | `gbrain put-skill` | `--description`, `--expected-revision`, `--files`, `--name`, `--pack-id`, `--private`, `--request-id`, `--requirements`, `--source-id`, `--source-incarnation`, `--triggers` | Publish a complete file-canonical skill revision with CAS and a durable receipt. |

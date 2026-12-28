@@ -297,3 +297,23 @@ describe('migrate embeddings — full flow on PGLite', () => {
     expect(await columnDims()).toBe(TO_DIMS);
   });
 });
+
+describe('migrate embeddings --max-cost-usd 0', () => {
+  test('a paid model is refused and nothing changes', async () => {
+    const before = await columnDims();
+    const code = await runMigrate(['--to', 'voyage:voyage-4', '--dim', String(FROM_DIMS), '--reranker', 'off', '--yes', '--max-cost-usd', '0']);
+    expect(code).not.toBe(0);
+    expect(await columnDims()).toBe(before);
+  }, 60000);
+
+  test('a free local model is moved to, also as the second step after --no-embed', async () => {
+    currentDims = 768;
+    embeddedTexts = [];
+    const args = ['--to', 'ollama:nomic-embed-text', '--dim', '768', '--reranker', 'off', '--yes', '--max-cost-usd', '0'];
+    await runMigrate([...args, '--no-embed']);
+    expect([await columnDims(), embeddedTexts.length]).toEqual([768, 0]);
+    expect(await runMigrate(args)).toBe(0);
+    expect(embeddedTexts.length).toBeGreaterThanOrEqual(PAGES.length);
+    expect(await engine.countStaleChunks()).toBe(0);
+  }, 60000);
+});

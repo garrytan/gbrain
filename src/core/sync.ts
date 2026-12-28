@@ -369,13 +369,13 @@ export function matchesAnyGlob(path: string, patterns?: string[]): boolean {
 }
 
 /**
- * The globs of a stored `sync.exclude` (commas, lines or a JSON list) and a run's `--exclude`, ready to match against a
- * path relative to the source root: a leading `/` or `./` means that root, and a folder (`raw/`) means everything in it (#13603).
+ * The globs of a stored `sync.exclude` (commas, lines or a JSON list, also one with a path added behind it) and a run's
+ * `--exclude`, ready to match against a path relative to the source root: a leading `/` or `./` means that root, and a folder (`raw/`) means everything in it (#13603).
  */
 export function excludeGlobs(stored: string | null | undefined, extra: readonly string[] = []): string[] {
   let listed: unknown;
   try { listed = JSON.parse(stored ?? ''); } catch { /* not a JSON list */ }
-  const patterns = Array.isArray(listed) && listed.every(p => typeof p === 'string') ? listed as string[] : (stored ?? '').split(/[\n,]/);
+  const patterns = Array.isArray(listed) && listed.every(p => typeof p === 'string') ? listed as string[] : (stored ?? '').split(/[\n,]/).map(p => p.replace(/^\s*\[?\s*"/, '').replace(/"\s*\]?\s*$/, ''));
   return [...new Set([...extra, ...patterns].map(p => p.trim().replace(/^(?:\.?\/)+/, '')).filter(Boolean)
     .map(p => (p.endsWith('/') ? `${p}**` : p)))];
 }

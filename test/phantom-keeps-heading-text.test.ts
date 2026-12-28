@@ -39,15 +39,15 @@ for (const backend of testBackends()) describe(`a note that is only a heading [$
   afterAll(async () => { await disposePersistenceConsumer(engine); await close(); rmSync(home, { recursive: true, force: true }); });
 
   /** `alice.md` next to the page of Alice Example, both imported from their files, after one run of the nightly phase. */
-  async function afterCycle(alice: string, managed: boolean) {
+  async function afterCycle(alice: string, managed: boolean, [file, page, title] = ['alice', 'people/alice-example', 'Alice Example']) {
     const sourceId = `heading-${++n}`;
     const root = join(home, sourceId);
-    mkdirSync(join(root, 'people'), { recursive: true });
+    mkdirSync(join(root, page!.split('/')[0]!), { recursive: true });
     return withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: join(home, 'audit') }, async () => {
       await disposePersistenceConsumer(engine);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
       await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
-      for (const [path, text] of [['people/alice-example.md', '---\ntype: person\ntitle: Alice Example\n---\n\n# Alice Example\n\nLeads the harbor project.\n'], ['alice.md', alice]] as const) {
+      for (const [path, text] of [[`${page}.md`, `---\ntype: ${page!.startsWith('people/') ? 'person' : 'company'}\ntitle: ${title}\n---\n\n# ${title}\n\nLeads the harbor project.\n`], [`${file}.md`, alice]] as const) {
         writeFileSync(join(root, path), text);
         expect((await importFile(engine, join(root, path), path, { sourceId, noEmbed: true })).status).toBe('imported');
       }
@@ -56,9 +56,9 @@ for (const backend of testBackends()) describe(`a note that is only a heading [$
         await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       }
       const result = await runExtractFacts(engine, { sourceId, brainDir: root });
-      return { merged: result.phantomsRedirected, page: await engine.getPage('alice', { sourceId }),
-        file: existsSync(join(root, 'alice.md')) ? readFileSync(join(root, 'alice.md'), 'utf8') : null,
-        person: (await engine.getPage('people/alice-example', { sourceId }))!.compiled_truth };
+      return { merged: result.phantomsRedirected, page: await engine.getPage(file!, { sourceId }),
+        file: existsSync(join(root, `${file}.md`)) ? readFileSync(join(root, `${file}.md`), 'utf8') : null,
+        person: (await engine.getPage(page!, { sourceId }))!.compiled_truth };
     });
   }
 
@@ -76,17 +76,26 @@ for (const backend of testBackends()) describe(`a note that is only a heading [$
       expect(after.file).toBe(text);
     }, 60_000);
 
-    for (const text of ['# harbor project\n', '# Alice ❌\n', '# Alice?\n']) test(`stays when its heading is ${text.trim()}`, async () => {
+    for (const text of ['# harbor project\n', '# Alice ❌\n', '# Alice?\n', '# ~~Alice~~\n', '# Alice (Acme)\n', '# Alice & Bob\n']) test(`stays when its heading is ${text.trim()}`, async () => {
       const after = await afterCycle(text, managed);
       expect([after.merged, after.page?.compiled_truth.trim(), after.file]).toEqual([0, text.trim(), text]);
     }, 60_000);
 
     for (const [name, text] of Object.entries({
       'its own name': '# alice\n', 'its own name, written out': '# Alice\n', 'the name of the other page': '# Alice Example\n', 'its name, above facts': `# Alice\n\n${FACTS}`,
+      'its name in bold': '# **Alice**\n', 'its name in quotes': '# "Alice"\n', 'its name with a sign': '# Alice!\n', 'its name, above facts with a colon': `# Alice\n\n${FACTS.replace('## Facts', '## Facts:')}`,
     })) test(`is still folded in when it says only ${name}`, async () => {
       const after = await afterCycle(text, managed);
       expect([after.merged, after.page, after.file]).toEqual([1, null, null]);
       if (text.includes('Founded Acme')) expect(after.person).toContain('Founded Acme');
+    }, 60_000);
+
+    for (const [heading, names] of Object.entries<[string, string, string]>({
+      'Harbor & Sons': ['harbor-sons', 'companies/harbor-sons-ltd', 'Harbor Sons Ltd'], 'Paula (Acme)': ['paula-acme', 'people/paula-acme-example', 'Paula Acme Example'],
+    })) test(`# ${heading} and its facts are folded into ${names[1]}`, async () => {
+      const after = await afterCycle(`# ${heading}\n\n${FACTS}`, managed, names);
+      expect([after.merged, after.page, after.file]).toEqual([1, null, null]);
+      expect(after.person).toContain('Founded Acme');
     }, 60_000);
   });
 });

@@ -65,10 +65,10 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     ].map(row => JSON.stringify(row)).join('\n') + '\n');
     expect((await runTranscriptsIngest(engine, { paths: [file], sourceId: 'default' })).sessionsErrored).toBe(0);
   });
-  const archive = (mode: 'run' | 'backfill', day: string) => local(() => runTranscriptArchive(engine, {
+  const archive = (mode: 'run' | 'backfill', day: string, turns: Turn[] = TURNS) => local(() => runTranscriptArchive(engine, {
     mode, now: new Date(`${day}T20:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }),
     ...(mode === 'backfill' ? { from: '2026-12-08', to: '2026-12-08' } : {}),
-    readers: [staticReader('codex', [conversation('codex', 'thread-keep-words', TURNS)])],
+    readers: [staticReader('codex', [conversation('codex', 'thread-keep-words', turns)])],
   }));
   const calls = () => local(async () => {
     const dir = join(home, 'calls');
@@ -126,6 +126,26 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
   const masked = () => patterns(...DEFAULT_PRIVATE_PATTERNS.slice(0, 2));
   const unmasked = () => rmSync(join(home, '.gbrain', 'harvest-private-patterns.txt'));
   const count = (text: string, words: string) => text.split(words).length - 1;
+
+  for (const [name, source, save, again] of [
+    ['transcripts ingest', 'default', ingest, ingest],
+    ['the conversation archive', 'conversations', (turns?: Turn[]) => archive('run', '2026-12-08', turns), (turns?: Turn[]) => archive('backfill', '2026-12-20', turns)],
+  ] as const) for (const turns of [TURNS.slice(0, 1), TURNS.slice(0, 2)]) {
+    test(`${name}: a note under a masked last message of ${turns.length} stays once, and so does the message, on a page that has no record of its own text`, async () => {
+      masked();
+      await save(turns);
+      await annotate(source);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~own.%'");
+      unmasked();
+      for (let run = 0; run < 2; run++) {
+        await again(turns);
+        const text = await says(source, [NOTE, ...KEPT.slice(0, turns.length)]);
+        expect(text).not.toContain('<REDACTED:user-pattern>');
+        for (const words of [NOTE, 'write to', ...(turns.length > 1 ? ['Sent to'] : [])]) expect(count(text, words)).toBe(1);
+        expect(text.indexOf(NOTE)).toBeLessThan(text.indexOf('write to'));
+      }
+    }, 120_000);
+  }
 
   test('a chat that went on, and whose last message was still being written, has every message once', async () => {
     const whole = 'Sent to alice@acme-example.test, with the plan for the garden. Bob is at bob@widget-co.example.';

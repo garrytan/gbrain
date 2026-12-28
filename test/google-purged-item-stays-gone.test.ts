@@ -112,7 +112,7 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
     const letIn = async (change = () => {}) => {
       const flag = managed ? '--reset-checkpoint' : '--full (an email thread comes back with its next message)';
       const line = lines.filter(text => text.includes('gbrain pages unpurge')).at(-1)!;
-      const [, slug, named] = /: gbrain pages unpurge (\S+) --source \S+, then (.*?)(?:\. If the purged one is still there, it comes back too: purge its page again)?$/m.exec(line)!;
+      const [, slug, named] = /: gbrain pages unpurge (\S+) --source \S+, then (.*?)$/m.exec(line)!;
       expect(named).toBe(`gbrain sync --source ${id} ${flag}`);
       expect((await unpurge(slug!)).next).toContain(named!);
       return sync(change, undefined, managed ? { resetCheckpoint: true } : { full: true });

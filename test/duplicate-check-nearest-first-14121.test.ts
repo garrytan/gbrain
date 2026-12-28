@@ -54,6 +54,7 @@ for (const backend of testBackends()) describe(`the duplicate check applies the 
     if (opts.attributedTo) where.push(`(f.attributed_to IS NULL OR f.attributed_to = ${bind(opts.attributedTo)})`);
     if (opts.onlyPage) where.push(`f.source_markdown_slug = ${bind(opts.onlyPage)}`);
     else if (opts.excludeMemberPages) where.push(`NOT ${onOwnedMemoryPageSql('f')}`);
+    if (opts.endableAs) where.push(`f.visibility = ${bind(opts.endableAs)}`, ...(opts.onlyPage ? [] : ['(f.source_markdown_slug IS NULL OR f.source_markdown_slug = $2)']));
     let from = 'facts f', order = 'f.created_at DESC, f.id DESC';
     if (opts.arm === 'keyword') {
       from = `facts f, (SELECT NULLIF(replace(plainto_tsquery('english', ${bind(factText)})::text, ' & ', ' | '), '')::tsquery AS q) q`;
@@ -126,7 +127,7 @@ for (const backend of testBackends()) describe(`the duplicate check applies the 
     ['nearest', { embedding: vector(0), embeddingModel: MODEL }], ['by words', { arm: 'keyword' }], ['by words, comparable', { arm: 'keyword', embedding: vector(0), embeddingModel: MODEL }], ['newest', {}],
   ];
   const scopes: Array<[string, Opts]> = [
-    ['every page', {}], ['no member page', { excludeMemberPages: true }], ['one speaker', { attributedTo: 'user' }],
+    ['every page', {}], ['facts a shared save can end', { excludeMemberPages: true, endableAs: 'world' }], ['facts a private save can end', { endableAs: 'private' }], ['no member page', { excludeMemberPages: true }], ['one speaker', { attributedTo: 'user' }],
     ...PAGES.filter(p => p !== null).map((onlyPage): [string, Opts] => [`only ${onlyPage}`, { onlyPage }]),
   ];
 

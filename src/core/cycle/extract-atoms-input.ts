@@ -329,7 +329,7 @@ export function inputTruncatedLine(originLabel: string, input: ExtractAtomsInput
   if (input.plan && !cut) return null;
   const session = !input.inputSha256;
   if (cut?.kind === 'tail_window') {
-    return `[extract_atoms] ${originLabel}: ${cut.total_chars} chars were appended since the last extraction; the model read ${cut.processed_chars < maxInputChars * 0.9 - 1 ? `${cut.processed_chars} of them, with long messages cut` : `the newest ${cut.processed_chars}`}. `
+    return `[extract_atoms] ${originLabel}: ${cut.total_chars} chars ${session ? 'were not read yet' : 'were appended since the last extraction'}; the model read ${cut.processed_chars < maxInputChars * 0.9 - 1 ? `${cut.processed_chars} of them, with long messages cut` : `the newest ${cut.processed_chars}`}. `
       + `Atoms are kept, the item is not marked complete${session ? '. To read more at once' : ", and doctor's extraction_input_truncated lists it"}: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
   }
   // Below the cap only when long messages were clipped and the thread then fit.
