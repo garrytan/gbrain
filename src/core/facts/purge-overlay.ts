@@ -47,8 +47,14 @@ async function purgedFenceRows(engine: BrainEngine, sourceId: string, facts: rea
   return drop;
 }
 
-/** Drop every fence row naming a purged claim. `subject` is the page slug; without it every subject's tombstone applies. */
-export async function dropPurgedFenceRows(engine: BrainEngine, sourceId: string, body: string, subject?: string): Promise<string> {
+/** The row numbers a purge left out of incoming Markdown. Never the claims: a write receipt is stored, and would keep them. */
+export interface PurgedRows { facts: number[]; takes: number[] }
+
+/**
+ * Drop every fence row naming a purged claim. `subject` is the page slug; without it every subject's tombstone applies.
+ * `left` collects the numbers of the rows dropped.
+ */
+export async function dropPurgedFenceRows(engine: BrainEngine, sourceId: string, body: string, subject?: string, left?: PurgedRows): Promise<string> {
   const hasFacts = body.includes('gbrain:facts:begin'), hasTakes = body.includes(TAKES_FENCE_BEGIN);
   if (!hasFacts && !hasTakes) return body;
   const purges = await sourceHasPurges(engine, sourceId);
@@ -57,6 +63,7 @@ export async function dropPurgedFenceRows(engine: BrainEngine, sourceId: string,
       if (block.parsed.warnings.length || !block.parsed.facts.length) continue;
       const drop = await purgedFenceRows(engine, sourceId, block.parsed.facts, subject);
       if (!drop.size) continue;
+      left?.facts.push(...drop);
       body = body.slice(0, block.start) + dropFactsFenceRows(body.slice(block.start, block.end), drop) + body.slice(block.end);
     }
   }
@@ -68,6 +75,7 @@ export async function dropPurgedFenceRows(engine: BrainEngine, sourceId: string,
     const drop = new Set(rows);
     const { beginIdx, endIdx } = locateOutsideCode(body, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
     if (beginIdx === -1 || endIdx === -1) return body;
+    left?.takes.push(...drop);
     const start = beginIdx + TAKES_FENCE_BEGIN.length;
     body = body.slice(0, start) + editTableRows(body.slice(start, endIdx), drop, () => 0, renderReservationRow) + body.slice(endIdx);
   }

@@ -799,6 +799,11 @@ prose still states one of the purged page's facts. A write refused because it
 carries purged content, or accepted as a no-op after its purged rows were
 dropped, keeps no copy of that content in its stored write request.
 
+Saving a purged page again, with an edit, leaves its purged facts and takes out.
+The receipt's `purged_rows_left_out` gives their row numbers, never their text.
+To keep them, run `gbrain pages unpurge <slug> --source <id>` before the save, or
+run it and save the same content again. A fact purged on its own stays out.
+
 **When a page purge is done.** The answer first says what happened
 (`page_deleted: true`, `status: "purged"`), then what is left. Like a fact
 purge, it never says that the text is gone everywhere: `text_elsewhere` is
