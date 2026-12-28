@@ -578,7 +578,7 @@ const recall: Operation = {
       bumpLastRetrievedAt(ctx.engine, searchResults.map(r => r.page_id));
       const readScope = { ...searchScope, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) };
       let passages: ReadonlySet<number> | undefined;
-      if ((await withLongPagePolicy(ctx.engine, evidencePlan))?.passages) ({ results: searchResults, passages } = await showMatchingPassages(ctx.engine, searchResults, pageCleanQuery, readScope, RECALL_PASSAGES, { fitted: evidencePlan?.answerTokens !== undefined }));
+      if ((await withLongPagePolicy(ctx.engine, evidencePlan))?.passages) ({ results: searchResults, passages } = await showMatchingPassages(ctx.engine, searchResults, pageCleanQuery, readScope, RECALL_PASSAGES, { fitted: evidencePlan?.answerTokens !== undefined, summarizeCalls: appliesRemoteReadPolicy(ctx.remote) }));
       const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, queryText, budgetTokens, rows);
       if (applied) {
         ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, readScope, { query: pageCleanQuery, ...(passages ? { passages } : {}) }));

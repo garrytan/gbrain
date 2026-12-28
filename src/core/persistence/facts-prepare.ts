@@ -333,7 +333,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     const supersedes = kept ? undefined : replaced;
     if (decision.candidate && !replaced) { entries.push({ fact, originalSubject, duplicateId: decision.candidate.id }); continue; }
     if (originalDuplicateId !== null) { entries.push({ fact, originalSubject, duplicateId: originalDuplicateId, originalDuplicate: true }); continue; }
-    const gate = taint ? decideFactWrite(fact, { sourceId: row.source_id, slug: row.slug, pageId: row.page_id, payload: { ...fact, embedding: null },
+    const gate = taint ? decideFactWrite(fact, { sourceId: row.source_id, slug: row.slug, pageId: row.page_id, payload: { ...fact, embedding: null, ...(fromPrivate ? { private_origin: true } : {}) },
       input: derivedGateInput(taint.trust, row.id), cfg: gateCfg! }) : undefined;
     if (gate && gate.action !== 'insert') { blocked.push(gate); continue; }
     const rowNum = !withoutRow && (fact.entity_slug !== null && !fallback(fact) || await holdable(fact)) ? nextRow++ : undefined;
