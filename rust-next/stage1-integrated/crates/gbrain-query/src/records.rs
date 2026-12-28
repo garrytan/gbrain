@@ -2,6 +2,7 @@
 //! nothing it returns may go to a caller. What a caller may see comes through `gate.rs`. Beside it, only `copy.rs` calls the store.
 
 use gbrain_records::engine::{Engine, Options};
+use gbrain_records::rebuild::Rebuild;
 use gbrain_records::rows::{Body, Change, Chunk, Fact, Page};
 use gbrain_records::store::{Error, Result, Snapshot, Store};
 use gbrain_sources::Place;
@@ -18,13 +19,22 @@ pub enum Records {
     Followed(gbrain_sources::Brain),
 }
 
+fn options(follows: bool) -> Options {
+    let pages = follows.then(|| Arc::new(gbrain_pages::Files) as Arc<dyn gbrain_records::files::Pages>);
+    Options { cache_bytes: CACHE_BYTES, pages, ..Options::default() }
+}
+
+/// Puts a backup into a folder without a brain. Opening it with the repositories then makes the rest.
+pub fn put_back(backup: &Path, dir: &Path) -> Result<()> {
+    Rebuild::from_copy(backup, dir, &options(true))
+}
+
 impl Records {
     pub fn open(dir: &Path, places: Option<&[Place]>) -> Result<Self> {
-        let engine = Options { cache_bytes: CACHE_BYTES, ..Options::default() };
+        let engine = options(places.is_some());
         let open = match places {
             None => Engine::with(dir, &engine).map(Self::Loaded),
             Some(places) => {
-                let engine = Options { pages: Some(Arc::new(gbrain_pages::Files)), ..engine };
                 gbrain_sources::Brain::open(dir, places, &gbrain_sources::Options { engine, ..Default::default() }).map(Self::Followed)
             }
         };
