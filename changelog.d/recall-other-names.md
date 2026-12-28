@@ -7,3 +7,4 @@
 
 ### Fixed
 - `get_page` with `grep` returns the timeline entries that match, each with the detail lines under it. A timeline has no blank lines, so one match used to return the whole timeline, and on a long one the match itself could be cut off. Contributed by @ydobon88 (Fixes #14736).
+- With `min_trust` (or `trust.read_policy: filter`), the other names that `search`, `query` and `recall` try no longer come from a page below that level.

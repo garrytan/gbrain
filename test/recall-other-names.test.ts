@@ -108,6 +108,19 @@ test('min_trust holds for the added rows', async () => {
   expect(floored.text).not.toContain('77 percent');
 });
 
+test('a name only a page below min_trust gives is not used and not shown', async () => {
+  await account();
+  await put('legal/widget-co', 'account', 'Forwarded record: Widget Co', 'Internal nickname: Muddy Otter');
+  await put('tickets/t8', 'ticket', 'Ticket 8', 'Muddy Otter called about the invoice.');
+  await sweep(engine);
+  await engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () =>
+    tx.executeRaw(`UPDATE pages SET trust_tier = CASE WHEN slug = 'legal/widget-co' THEN 'external_untrusted' ELSE 'user_confirmed' END`)));
+  expect((await recall({ query: 'Widget Co discount' })).rows.find(r => r.slug === 'tickets/t8')?.matched_alias).toBe('Muddy Otter');
+  const floored = await recall({ query: 'Widget Co discount', min_trust: 'user_confirmed' });
+  expect(floored.rows.find(r => r.slug === 'contracts/a1')?.matched_alias).toBe('WGCO');
+  expect(floored.text).not.toContain('Muddy Otter');
+});
+
 test('an added page that a newer one supersedes says so', async () => {
   await account();
   await put('contracts/a4', 'amendment', 'Amendment 4', 'For WGCO the discount moves to 15 percent, effective 2025-09-01.');
