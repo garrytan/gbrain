@@ -512,7 +512,10 @@ Optional response fields; clients must ignore any they do not know.
   and `recall`, `forget` and `replaces` work as for any fact.
 
 A fact saved for an entity with no page is stored and recalled like any
-other. Where the source's pages are in Git, the reply also carries one
+other. If the call sets no `visibility` and the caller can read a private page
+about the entity in another source, the fact is saved private and a
+`private_page_elsewhere` notice says how to save it on that page (`source_id`)
+or for everyone (`visibility: "world"`). Where the source's pages are in Git, the reply also carries one
 `entity_page_missing` notice per entity per session. While the fact is in the
 database only, the notice's step is `next: ask_user`: its `user_message` says
 the fact is saved in the database only and asks whether to create a page for

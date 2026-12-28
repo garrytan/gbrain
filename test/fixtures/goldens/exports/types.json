@@ -14075,6 +14075,13 @@
       },
       {
         "kind": "function",
+        "name": "answerReadsHidden",
+        "signature": [
+          "(engine: BrainEngine, answer: Pick<ThinkResult, \"quotes_hidden\" | \"room_extra\" | \"taint_refs\">, sourceId: string) => Promise<boolean>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "classifyLlmCallFailure",
         "signature": [
           "(e: unknown) => LlmCallFailureClass"
