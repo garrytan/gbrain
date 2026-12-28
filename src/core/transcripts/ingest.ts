@@ -390,7 +390,7 @@ export async function runTranscriptsIngest(
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, savedSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
           const secrets = opts.dryRun ? null : await redactAgain(engine, { lane: 'import', sourceId: opts.sourceId ?? 'default', harness: opts.provider ?? session.meta.harness, id: transcriptFullId(session.meta.sessionId, opts.provider) },
-            session, redact, { write: true, pages: async () => (stored.savedSlug ? [(await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), [], [], { undated: !fileHasTimes(session) }))?.turns ?? []] : []) });
+            session, redact, { write: true });
           let redacted = secrets?.redacted ?? redact(session);
           const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), redacted.session.messages, session.messages, { undated: !fileHasTimes(session) }) : null;
           outcome.redactions = redacted.redactionCount;

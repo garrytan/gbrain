@@ -407,22 +407,10 @@ prints `kept: N saved turn(s) that the chat files no longer hold`.
 - A secret that the page shows as `<REDACTED:...>` stays redacted when the turn that gave it away is no longer in the
   file. For this, gbrain records for each such message hashes of its text and where the secret stands in it. The record
   holds neither the text nor the secret, and a password that is easy to guess is behind a slow, salted hash.
-- A login that looks like an email address stays redacted in later messages too, on any day of the chat, also when the
-  message that named it is gone from the file. For this, gbrain records its length and a slow, salted hash of it. Every
-  other address stays readable.
 - A page that an older gbrain version saved has no such record. If the chat was shortened before the upgrade, gbrain
   recognizes a redacted message by the words around the secret and by its minute. In a Grok chat that is not always
   possible for a password that is short or has no digit, so an import can put that password on the page. A single
   word sent in the same minute as a redacted one can be redacted by mistake.
-- Version 0.60.890.0 redacted every email address. If the chat lost the message with a login before you upgraded, gbrain
-  can't tell which address was the login. It then redacts all addresses in what it adds to that chat, except those the
-  chat's pages already show. The tool's own chat file still has them. A lost message that only speaks of a password
-  ("Can somebody reset the password of alice@acme-example.test?") or names an address does not count: all other
-  addresses come back.
-- If a chat began before the first day gbrain saved, or a saved day of it is gone, gbrain can't know what was said there.
-  A message that already shows a redacted address keeps it then, and new messages stay readable.
-- Version 0.60.892.0 could redact every address of a shortened chat. `gbrain transcripts archive backfill --from <day>`
-  brings them back where the chat file still has the text.
 - Turns that an earlier version already removed come back only if the tool still has them. gbrain cannot rebuild them
   from a shortened file.
 

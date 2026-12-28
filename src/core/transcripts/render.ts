@@ -129,8 +129,6 @@ export interface RedactedSession {
   imperativeFlags?: readonly boolean[];
   /** Session-wide claimed secret echo dictionary from redactSession, reused for metadata redaction. */
   echoValues?: EchoDictionary;
-  /** The logins with the shape of an address that some text of the session gives away. */
-  logins?: ReadonlySet<string>;
   /** Per message: where the secrets stood in its text (well-formed, `sanitizeForJsonb`). User patterns are not listed. */
   spans?: ReadonlyArray<readonly RedactedSpan[]>;
 }
@@ -141,17 +139,10 @@ export type RedactedSpan = [from: number, to: number, rule: string];
 export const LOGIN_RULE = 'login_address';
 const LOGIN_MARK = 'user-pattern';
 
-let known: WeakMap<TranscriptMessage, { spans: readonly RedactedSpan[]; here: boolean }> | undefined;
-/** Places in a message that are redacted whatever the rules find there now (known-secrets.ts); `here`: an address there is known to be no login anywhere else. */
-export function setKnownSpans(message: TranscriptMessage, spans: readonly RedactedSpan[], here = false): void {
-  (known ??= new WeakMap()).set(message, { spans, here });
-}
-
-let knownLogins: WeakMap<ParsedSession, ReadonlySet<string>> | undefined;
-/** Logins that a message which is gone from the session gave away (known-secrets.ts). */
-export const loginsKnown = (session: ParsedSession): ReadonlySet<string> => knownLogins?.get(session) ?? new Set();
-export function setLoginsKnown(session: ParsedSession, logins: ReadonlySet<string>): void {
-  if (logins.size) (knownLogins ??= new WeakMap()).set(session, logins);
+let known: WeakMap<TranscriptMessage, readonly RedactedSpan[]> | undefined;
+/** Places in a message that are redacted whatever the rules find there now (known-secrets.ts). */
+export function setKnownSpans(message: TranscriptMessage, spans: readonly RedactedSpan[]): void {
+  (known ??= new WeakMap()).set(message, spans);
 }
 
 export type ImportRedactionPattern = { regex: RegExp; source: string };
@@ -280,14 +271,9 @@ export function redactSession(
   const turns = scanOnlyTurns(session);
   let leading: DanglingForm | null = null;
   let before = '';
-  const onlyHere = new Set<RedactionPlan['claimed'][number]>();
-  const planMessage = (text: string, earlier?: { spans: readonly RedactedSpan[]; here: boolean }) => {
+  const planMessage = (text: string, spans?: readonly RedactedSpan[]) => {
     const planned = plan(text, leading);
-    if (earlier) {
-      const claimed = earlier.spans.map(([abs, end, rule]) => ({ abs, end, pattern: rule === LOGIN_RULE ? LOGIN_MARK : rule }));
-      if (earlier.here) for (const one of claimed) onlyHere.add(one);
-      planned.claimed = [...planned.claimed, ...claimed].sort((a, b) => a.abs - b.abs || b.end - a.end);
-    }
+    if (spans) planned.claimed = [...planned.claimed, ...spans.map(([abs, end, rule]) => ({ abs, end, pattern: rule === LOGIN_RULE ? LOGIN_MARK : rule }))].sort((a, b) => a.abs - b.abs || b.end - a.end);
     leading = trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS);
     befores.set(planned, before);
     before = aboveNext(planned.text);
@@ -326,8 +312,7 @@ export function redactSession(
   // Phase 2: apply with the complete dictionary.
   // Every text that was read, also one that is not saved, and every value a rule or an earlier import knows.
   const logins = sureLogins(plans.map(p => p.text), plans.map(p => befores.get(p) ?? ''));
-  for (const { text, claimed } of plans) for (const c of claimed) if (!onlyHere.has(c) && isAddressShape(text.slice(c.abs, c.end))) logins.add(text.slice(c.abs, c.end));
-  for (const login of loginsKnown(session)) logins.add(login);
+  for (const { text, claimed } of plans) for (const c of claimed) if (isAddressShape(text.slice(c.abs, c.end))) logins.add(text.slice(c.abs, c.end));
   const spans: RedactedSpan[][] = [];
   const messages = planned.map(({ m, text, speaker }) => ({
     ...m,
@@ -342,7 +327,7 @@ export function redactSession(
     meta.raw = raw;
   }
 
-  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, logins, ...(echoValues.size ? { echoValues } : {}) };
+  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, ...(echoValues.size ? { echoValues } : {}) };
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────
