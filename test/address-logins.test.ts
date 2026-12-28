@@ -76,6 +76,7 @@ REDISCLI_AUTH=lettuce1@tulip.example
 _auth=lettuce1@tulip.example
 APP_KEY=lettuce1@tulip.example
 keytool -importkeystore -storepass lettuce1@tulip.example -keypass lettuce1@tulip.example
+curl --user from:lettuce1@tulip.example https://api.example.test
 gh secret set DB_PASS --body "lettuce1@tulip.example"
 aws ssm put-parameter --name /prod/db_pass --type SecureString --value lettuce1@tulip.example
 bindpw lettuce1@tulip.example
@@ -155,9 +156,18 @@ https://app.example.test/search?q=from:alice@example.test
 gcloud auth print-identity-token --impersonate-service-account=alice@example.test
 ssh://alice@example.test
 sftp://alice@example.test/uploads
-LOOKUP_KEY=alice@example.test`.split('\n').concat('Hi team, please pass this along to everyone.\nAlso, alice@example.test joins tomorrow.', '| alice@example.test | pass |\n| bob@example.test | fail |', 'Best,\nAlice\nalice@example.test',
+LOOKUP_KEY=alice@example.test
+https://accounts.example.test/auth?redirect_uri=http://localhost:3000&login_hint=alice@example.test
+https://auth.example.test/login?next=http://127.0.0.1:8080&email=alice@example.test
+<a href="/team">alice@example.test</a>
+2026-12-27T11:00:00Z,/api/users,alice@example.test
+12/27/2026,11:00:00,alice@example.test
+{"name":"PASSWORD_RESET_EMAIL","value":"alice@example.test"}
+{"passwordOwner":"alice@example.test"}
+1Password: alice@example.test
+LastPass: alice@example.test`.split('\n').concat('Hi team, please pass this along to everyone.\nAlso, alice@example.test joins tomorrow.', '| alice@example.test | pass |\n| bob@example.test | fail |', 'Best,\nAlice\nalice@example.test',
   '| field | value |\n|---|---|\n| status | pass |\n| contact | alice@example.test |', 'key,value\nci_check,pass\nowner,alice@example.test', '| item | detail |\n|---|---|\n| fix | token refresh |\n| owner | alice@example.test |',
-  '## Token refresh\n\nalice@example.test will deploy the fix tomorrow.', 'All tests pass!\n\nalice@example.test, can you take a look?', 'git send-email \\\n  --to alice@example.test', 'env:\n  - name: ADMIN_EMAIL\n    value: alice@example.test');
+  '## Token refresh\n\nalice@example.test will deploy the fix tomorrow.', 'All tests pass!\n\nalice@example.test, can you take a look?', 'git send-email \\\n  --to alice@example.test', 'env:\n  - name: ADMIN_EMAIL\n    value: alice@example.test', 'env:\n  - name: PASSWORD_OWNER\n    value: alice@example.test');
 
 test('text that only looks like an email address stays hidden', () => {
   for (const text of HIDDEN) {
@@ -173,6 +183,7 @@ test('an ordinary email address stays as written', () => {
 test('what one text names as a login is hidden in the others too, an ordinary address is not', () => {
   const said = sureLogins(['The password for staging is lettuce1@tulip.example', 'password reset alice@example.test', 'smtp://sam:lettuce2@mail.example.test:587']);
   expect(hideAll('I used lettuce1@tulip.example and lettuce2@mail.example.test, thanks alice@example.test', said)).toBe('I used [hidden] and [hidden], thanks alice@example.test');
+  expect([...sureLogins(['Here is who has the API token:\nalice@example.test has admin access.'])]).toEqual([]);
   for (const text of ['Authorization: Bearer lettuce1@tulip.example', "ALTER USER 'sam'@'localhost' IDENTIFIED BY 'lettuce1@tulip.example'", "CREATE USER sam WITH PASSWORD 'lettuce1@tulip.example'", 'unzip -Plettuce1@tulip.example a.zip', 'machine api.example.test login sam password lettuce1@tulip.example', 'ENV POSTGRES_PASSWORD lettuce1@tulip.example',
     'npm config set //registry.example.test/:_authToken lettuce1@tulip.example', '<password>lettuce1@tulip.example</password>'])
     expect(hideAll('Try lettuce1@tulip.example again.', sureLogins([text]))).toBe('Try [hidden] again.');

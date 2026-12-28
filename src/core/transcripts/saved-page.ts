@@ -172,7 +172,8 @@ function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly Sav
     const { text } = turn;
     if (!part.edited) return text.length;
     // A page that hides a login shows the other addresses beside it.
-    const beside = (one: string) => (masked ? maskedBefore(one).map(piece => (piece.was && !text.includes(piece.text) ? piece.was : piece.text)).join('') : one);
+    const shown = new Set(masked ? maskedBefore(text).filter(piece => piece.was).map(piece => piece.text) : []);
+    const beside = (one: string) => (masked ? maskedBefore(one).map(piece => (shown.has(piece.text) ? piece.text : piece.was ?? piece.text)).join('') : one);
     const ends = (length: number) => length > 0 && (length === text.length || text[length] === '\n');
     const lengths = [
       ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])].flatMap(one => [one, beside(one)]).map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),

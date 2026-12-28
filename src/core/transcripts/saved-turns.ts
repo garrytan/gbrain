@@ -633,6 +633,8 @@ export interface KeptSession {
   added: number;
   /** Saved turns the adapter names as taken back. */
   removed: number;
+  /** The page hides a login that nothing records (`hasLostLogin`). */
+  lost: boolean;
 }
 
 /** A page saved before #12768 shows a teammate's message under `User`: such a turn goes by the label it has now, unless the user typed the same words. */
@@ -666,10 +668,10 @@ export function shownUntil(turns: readonly SavedTurn[], at: number, text: string
 function hasLostLogin(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], dated: boolean, shortened: boolean, explains: Explains): boolean {
   if (![...unexplainedTurns(saved, (label, text) => explains(label, text, true))].some(i => saved[i]!.text.includes(USER_MARK))) return false;
   if (shortened) return true;
-  const file = messages.map(m => ({ label: speakerLabel(m), minute: m.timestamp && dated ? minuteOf(m.timestamp) : undefined, key: stripped(shownBefore(pageText(m.text))), long: longerThanAPart(m.text) }));
+  const file = messages.map(m => ({ label: speakerLabel(m), minute: m.timestamp && dated ? minuteOf(m.timestamp) : undefined, key: stripped(shownBefore(pageText(m.text))), text: shownBefore(pageText(m.text)), long: longerThanAPart(m.text) }));
   const keys = saved.map(turn => stripped(shownBefore(turn.text)));
   // A secret that only another message named can stand in the clear in the file now, but may not be one of the addresses.
-  const fills = (key: string, text: string) => fillWhole(key, text)?.every(f => `<REDACTED:${f.rule}>` === USER_MARK || !text.slice(f.from, f.to).includes(USER_MARK)) === true;
+  const fills = (fillers: Filler[] | null, text: string) => fillers?.every(f => `<REDACTED:${f.rule}>` === USER_MARK || !text.slice(f.from, f.to).includes(USER_MARK)) === true;
   /** The first of the turns up to `i` that together show the message; -1 when none do. */
   const startOfTurns = (i: number, message: typeof file[number]) => {
     const turn = saved[i]!;
@@ -678,7 +680,7 @@ function hasLostLogin(saved: readonly SavedTurn[], messages: readonly Transcript
     let shown = '';
     for (let from = i; from >= 0 && saved[from]!.label === turn.label && saved[from]!.timestamp === turn.timestamp && (from === i || message.long); from--) {
       shown = keys[from]! + shown;
-      if (shown === message.key || (last && shown.length >= TELLING_CHARS && message.key.startsWith(shown)) || (shown.replaceAll(USER_MARK, '').includes('<REDACTED:') && fills(shown, message.key))) return from;
+      if (shown === message.key || (last && shown.length >= TELLING_CHARS && message.key.startsWith(shown)) || (shown.replaceAll(USER_MARK, '').includes('<REDACTED:') && (message.long ? fills(fillWhole(shown, message.key), message.key) : fills(fillWords(shownBefore(turn.text), message.text), message.text)))) return from;
       if (shown.length > message.key.length && !shown.replaceAll(USER_MARK, '').includes('<REDACTED:')) break;
     }
     return -1;
@@ -792,6 +794,6 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, plain:
       redactionCount: redacted.redactionCount, imperativesFlagged: flags.filter(Boolean).length, imperativeFlags: flags,
       ...(all.echoValues ? { echoValues: all.echoValues } : {}),
     },
-    origin, kept: merged.kept, added: merged.added + merged.grown, removed: merged.removed,
+    origin, kept: merged.kept, added: merged.added + merged.grown, removed: merged.removed, lost,
   };
 }

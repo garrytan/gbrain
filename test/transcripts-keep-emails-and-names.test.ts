@@ -310,6 +310,16 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     expect(count(text, 'I tried')).toBe(1);
   }, 120_000);
 
+  test('a password an earlier version hid stays hidden when another message of the same minute stands where it stood', async () => {
+    const second = (s: number) => at(0).replace(':00.000Z', `:${s}.000Z`);
+    masked();
+    await ingest([['user', second(10), 'password:'], ['user', second(20), 'p@ss.co'], ['assistant', at(1), 'I tried p@ss.co again.']]);
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+    unmasked();
+    await ingest([['user', second(30), 'Summary: we tested the staging login.'], ['assistant', at(1), 'I tried p@ss.co again.']]);
+    expect(await says('default', ['I tried <REDACTED:user-pattern> again.'])).not.toContain('p@ss.co');
+  }, 120_000);
+
   test('a password alone in the message after its name is hidden, an address after a question is not', () => {
     const texts = (...said: string[]) => redactSession({ meta: { sessionId: 'thread-next', startedAt: at(0) } as never, messages: said.map((text, i) => ({ role: 'user' as const, timestamp: at(i), text })) }, { patterns: [] }).session.messages.map(m => m.text);
     expect(texts('pw:', 'p@ss.co', 'p@ss.co works.')).toEqual(['pw:', '<REDACTED:user-pattern>', '<REDACTED:user-pattern> works.']);
@@ -349,10 +359,31 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     }));
     await save('2026-12-10', turns);
     await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%' OR key LIKE '%~own.%' OR key LIKE '%archive.ledger.%'");
-    await save('2026-12-20', turns.slice(1));
-    const rows = await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE source_id = 'conversations' AND deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug");
-    expect(rows.map(row => row.compiled_truth).join('\n')).not.toContain('p@ss.co');
-    expect(rows.at(-1)!.compiled_truth).toContain('I tried <REDACTED:user-pattern> and wrote to alice@acme-example.test.');
+    for (const more of [[], [], [['user', next(2), 'Thanks.']]] as Turn[][]) {
+      await save('2026-12-20', [...turns.slice(1), ...more]);
+      const rows = await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE source_id = 'conversations' AND deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug");
+      expect(rows.map(row => row.compiled_truth).join('\n')).not.toContain('p@ss.co');
+      expect(rows.at(-1)!.compiled_truth).toContain('I tried <REDACTED:user-pattern> and wrote to alice@acme-example.test.');
+      expect(count(rows.at(-1)!.compiled_truth, 'I tried')).toBe(1);
+    }
+  }, 120_000);
+
+  test('a day an earlier version saved keeps the login hidden that a day named which was never archived and is gone', async () => {
+    const early = at(0).replace('12-08', '12-01');
+    const turns: Turn[] = [['user', early, 'Connect with smtp://sam:p@ss.co:587'], ['assistant', at(1), 'I tried p@ss.co and it worked.']];
+    const save = (now: string, from: number) => {
+      const chat = conversation('codex', 'thread-early-day', turns.slice(from));
+      return local(() => runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-08', to: '2026-12-08', now: new Date(`${now}T20:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }),
+        readers: [staticReader('codex', [{ ...chat, session: { ...chat.session, meta: { ...chat.session.meta, startedAt: early } } }])],
+      }));
+    };
+    masked();
+    await save('2026-12-10', 0);
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+    unmasked();
+    await save('2026-12-20', 1);
+    expect(await says('conversations', ['I tried <REDACTED:user-pattern> and it worked.'])).not.toContain('p@ss.co');
   }, 120_000);
 
   test('a password an earlier version hid stays hidden when the message that named it stood on another day', async () => {

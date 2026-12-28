@@ -263,14 +263,15 @@ export interface SavedDay {
 /** Whether the file is a shortened copy of a session whose log is gone (gemini-cli.ts). */
 export const isOlderCopy = (session: ParsedSession): boolean => (session.meta.raw as { partial_copy?: unknown } | undefined)?.partial_copy === true;
 
-/** Stands in a day's `ids` for turns only its page has when no id of theirs is known. */
+/** Stands in a day's `ids` for what only its page knows when no id says it: a turn, or that text on it was a login. */
 const ONLY_ON_PAGE = 'only-on-page';
 
 /**
  * The day to write: the chat's messages (`own` their ids), with the turns of the day's page that the chat no longer holds
  * (saved-turns.ts). The page is read unless the ledger shows that the chat alone gives the same day: it names every message
  * (`ids`), the chat has them all, and the page knows nothing more (`reread` is false; a row from an older version does not say).
- * `otherDays` are the ledger's rows of the chat's other days: a message gone from one of them can have named a secret here.
+ * `otherDays` are the ledger's rows of the chat's other days: a message gone from one of them can have named a secret here, and
+ * so can one of a day that was never archived, when the chat began before its first message.
  * `resolved` tells what became of a write the coordinator accepted (archive-pending.ts). While it waits nothing is read,
  * because the page is not the newest. After one that failed or was published only in part, the pages can hold either version.
  */
@@ -285,7 +286,7 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
     const merged = saved?.turns.some(turn => turn.text.includes(USER_MARK)) ? keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, explains, shortened: true }) : null;
     if (!merged) return write;
     const { messages: all } = merged.redacted.session;
-    return { ...write, ids: merged.kept ? [ONLY_ON_PAGE, ...own] : own, reread: true, input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages: all, indexes: all.map((_, i) => i) } } };
+    return { ...write, ids: [ONLY_ON_PAGE, ...own], reread: true, input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages: all, indexes: all.map((_, i) => i) } } };
   }
   const { pendingState, pendingSnap, effectiveBefore } = resolved;
   const partial = pendingState === 'partial_commit';
@@ -302,7 +303,9 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   const gone = [...new Set(rows.flatMap(row => row.ids ?? []))].filter(id => !own.includes(id) && !filtered.has(id));
   const fewer = rows.some(row => (row.messages ?? 0) > messages.length);
   const held = new Set([...session.messages.flatMap(m => [archiveMessageId(m), archiveMessageId({ ...m, position: undefined })]), ...filtered]);
-  const shortened = otherDays().some(row => row.ids?.some(id => !held.has(id)));
+  const first = session.messages.find(m => m.timestamp)?.timestamp;
+  const shortened = otherDays().some(row => row.ids?.some(id => !held.has(id))) || rows.some(row => row.ids?.includes(ONLY_ON_PAGE))
+    || (!!first && !!session.meta.startedAt && localDay(session.meta.startedAt, input.timezone) < localDay(first, input.timezone));
   if (rows.every(row => row.hash && row.ids && row.reread === false && row.slug === target) && !gone.length && !fewer && !shortened) return { ...write, names };
   // An older copy of a session can hold a turn that was taken back since: it adds nothing to a page that is there.
   const olderCopy = isOlderCopy(session);
@@ -337,7 +340,7 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   const merged = keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, known, explains, shortened });
   if (!merged) return found;
   const { messages: all } = merged.redacted.session;
-  const reread = merged.kept > 0 || holdsContextMarks(all);
+  const reread = merged.kept > 0 || merged.lost || holdsContextMarks(all);
   const timeOf = (id: string) => rows.map(row => row.times?.[row.ids?.indexOf(id) ?? -1]).find(time => time !== undefined) ?? times![0]!;
   const beside = (ids: string[]) => ({ ids: [...ids, ...own.filter(id => !ids.includes(id))], ...(times ? { times: [...ids.map(timeOf), ...times.filter((_, i) => !ids.includes(own[i]!))] } : {}) });
   const next: SavedDay = { ...found, reread, input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages: all, indexes: all.map((_, i) => i) } } };
@@ -349,7 +352,7 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
     return { ...next, state: 'kept', row: { ...keptRow, ...beside(keptRow.ids ?? []), reread, source: daySignature(own) } };
   }
   // An id the chat does not have tells an older gbrain, which does not know `reread`, to leave the page as it is.
-  return { ...next, ...beside(!merged.kept ? [] : sure && gone.length ? gone : [ONLY_ON_PAGE]) };
+  return { ...next, ...beside(!merged.kept && !merged.lost ? [] : sure && gone.length ? gone : [ONLY_ON_PAGE]) };
 }
 
 export interface DayIndexEntry { slug: string; harness: string; messages: number }
