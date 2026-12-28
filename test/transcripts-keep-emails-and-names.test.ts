@@ -740,6 +740,150 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       }
     }, 120_000);
 
+    const ORDINARY = ['Please write to alice@acme-example.test today.', 'Can somebody reset the password of alice@acme-example.test?', 'The password reset link went to alice@acme-example.test', 'Passwords are managed by alice@acme-example.test.', 'The password expired on Monday, says alice@acme-example.test',
+      'name | password\nalice@acme-example.test | changed', 'Run git log --author -a alice@acme-example.test'];
+    const MORNING: Turn[] = [['user', day(9, 0), 'Morning, mail dave@widget-co.example please.'], ['assistant', day(9, 1), 'Done.']];
+    const TOLD: Turn[] = [['user', day(9, 4), 'Tell bob@widget-co.example.'], ['user', day(10, 4), 'Tell carol@widget-co.example too.']];
+
+    for (const gone of ORDINARY) for (const [where, before, left] of [
+      ['a day saved for the first time', [['user', day(8, 0), gone], NAMED[1]!], [NAMED[1]!]],
+      ['a day the release had saved too', [['user', day(8, 0), gone], NAMED[1]!, ...MORNING], [NAMED[1]!, ...MORNING]],
+      ['the day of the lost message', [MORNING[0]!, ['user', day(9, 0), gone], MORNING[1]!], MORNING],
+    ] as Array<[string, Turn[], Turn[]]>)
+      test(`every address stays on ${where} when the chat lost: ${gone.replace('\n', ' ')}`, async () => {
+        await byRelease(9, before);
+        for (let run = 0; run < 2; run++) {
+          await save(10, [...left, ...TOLD]);
+          const text = (await pages()).join('\n');
+          once(text, 'Tell bob@widget-co.example.', 'Tell carol@widget-co.example too.');
+          if (left.length > 1) once(text, 'Morning, mail dave@widget-co.example please.');
+        }
+      }, 120_000);
+
+    test('new addresses stay in a chat that began before its first saved day, and an old mark stays', async () => {
+      await byRelease(9, MORNING);
+      for (let run = 0; run < 2; run++) {
+        await begunBefore([...MORNING, ...TOLD]);
+        once((await pages()).join('\n'), 'Morning, mail <REDACTED:user-pattern> please.', 'Tell bob@widget-co.example.', 'Tell carol@widget-co.example too.');
+      }
+    }, 120_000);
+
+    test('a backfill brings back the addresses that the version before this one hid on a finished day', async () => {
+      const left: Turn[] = [NAMED[1]!, ...MORNING, ...TOLD];
+      await byRelease(8, [['user', day(8, 0), ORDINARY[1]!], NAMED[1]!]);
+      await save(10, left);
+      // As that version left them: every address hidden, the days finished, and its own rules in the ledger.
+      const itsRules = createHash('sha256').update('archive-redaction-2\u0000').digest('hex');
+      await engine.executeRaw("UPDATE pages SET compiled_truth = regexp_replace(compiled_truth, '(bob|carol|dave)@widget-co.example', '<REDACTED:user-pattern>', 'g') WHERE source_id = 'conversations'");
+      await engine.executeRaw(`UPDATE config SET value = jsonb_set((value::jsonb) || '{"redaction":"${itsRules}","hash":"earlier","reread":true}'::jsonb, '{ids}', '["only-on-page"]'::jsonb || (value::jsonb->'ids'))::text WHERE key LIKE 'transcripts.archive.ledger.%' AND (key LIKE '%2026-12-09' OR key LIKE '%2026-12-10')`);
+      expect((await pages()).join('\n')).not.toContain('@widget-co.example');
+      await save(10, left);
+      once((await pages()).join('\n'), 'Morning, mail dave@widget-co.example please.', 'Tell bob@widget-co.example.', 'Tell carol@widget-co.example too.');
+    }, 120_000);
+
+    test('when a version that knows no logins saved the chat in between', async () => {
+      await save(8, NAMED);
+      // That version writes the row without the logins, and leaves the note on the message that had one.
+      await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'logins')::text WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'");
+      for (let run = 0; run < 2; run++) {
+        await save(10, [NAMED[1]!, ...again(10)]);
+        const [first, last] = await pages();
+        expect(last).not.toContain('p@ss.co');
+        once(first!, 'Connect with', 'Noted.');
+        once(last!, 'I tried <REDACTED:user-pattern> and it worked.', 'Tell ');
+      }
+    }, 120_000);
+
+    for (const [what, from] of [['both messages', 2], ['the message that named it', 1]] as const)
+      test(`when it was named at the end of the day before, is said again on its own day too, and the chat lost ${what}`, async () => {
+        const said: Turn[] = [['user', day(8, 0), 'pw:'], ['user', day(9, 0), 'p@ss.co'], ['assistant', day(9, 1), 'Noted.']];
+        await byRelease(9, said);
+        for (let run = 0; run < 2; run++) {
+          await save(10, [...said.slice(from), ...again(9), ...again(10), ...(run ? [['user', day(10, 6), 'Thanks.'] as Turn] : [])]);
+          const text = (await pages()).join('\n');
+          expect(text).not.toContain('p@ss.co');
+          expect(count(text, 'I tried <REDACTED:user-pattern> and it worked.')).toBe(2);
+        }
+      }, 120_000);
+
+    for (const [what, first, later] of [
+      ['a question about a password', ORDINARY[1]!, 'Please write to alice@acme-example.test today.'],
+      ['two passwords, one as long as the address', 'password: hunter2lettuce1\npassword: hunter2lettuce2', 'Please write to alice@acme.test today.'],
+    ] as const) test(`an address stays when the version before this one saved a chat without a login, and the chat lost ${what}`, async () => {
+      await save(8, [['user', day(8, 0), first], NAMED[1]!]);
+      // That version left the empty list out.
+      await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'logins')::text WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'");
+      for (let run = 0; run < 2; run++) {
+        await save(10, [NAMED[1]!, ['user', day(10, 4), later]]);
+        once((await pages())[1]!, later);
+      }
+    }, 120_000);
+
+    const begunBefore = (said: Turn[]) => {
+      const chat = conversation('codex', 'thread-said-again', said);
+      return local(() => runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-08', to: '2026-12-10', now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+        readers: [staticReader('codex', [{ ...chat, session: { ...chat.session, meta: { ...chat.session.meta, startedAt: day(1, 0) } } }])],
+      }));
+    };
+
+    test('beside an address that is said again, in a chat that began before its first saved day', async () => {
+      const said: Turn[] = [['user', day(9, 0), 'Send it to alice@acme-example.test and p@ss.co'], ['assistant', day(9, 1), 'Done.']];
+      await byRelease(9, said);
+      for (const more of [['user', day(9, 5), 'Ping alice@acme-example.test please.'], ['user', day(9, 6), 'Thanks.'], ['user', day(9, 7), 'Bye.']] as Turn[]) {
+        said.push(more);
+        await begunBefore(said);
+        const text = (await pages()).join('\n');
+        expect(text).not.toContain('p@ss.co');
+        once(text, 'Ping alice@acme-example.test please.');
+      }
+    }, 120_000);
+
+    test('in a message without a time, in a chat that began before its first saved day', async () => {
+      const said: Turn[] = [['user', day(9, 0), 'Hello.'], ['assistant', '', 'Use p@ss.co for it.']];
+      await byRelease(9, said);
+      await begunBefore([...said, ['user', day(9, 5), 'Tell bob@widget-co.example.']]);
+      once((await pages()).join('\n'), 'Use <REDACTED:user-pattern> for it.', 'Tell bob@widget-co.example.');
+    }, 120_000);
+
+    test('a new message that reads like a saved one keeps its own address, in a chat that began before its first saved day', async () => {
+      const said: Turn[] = [['user', day(9, 0), 'Send it to alice@acme-example.test'], ['user', day(9, 1), 'Hello.']];
+      await byRelease(9, said);
+      said.push(['user', day(9, 5), 'Tell carol@acme-example.test.']);
+      await begunBefore(said);
+      said.push(['user', day(9, 5), 'Tell bob@widget-co.example.']);
+      await begunBefore(said);
+      once((await pages()).join('\n'), 'Send it to <REDACTED:user-pattern>', 'Tell carol@acme-example.test.', 'Tell bob@widget-co.example.');
+    }, 120_000);
+
+    test('in a brain built again from its pages, also after a write that was published only in part', async () => {
+      const said: Turn[] = [NAMED[1]!, ...again(9)];
+      await byRelease(9, [NAMED[0]!, ...said]);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+      const only = (more: Turn[]) => local(() => runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-09', to: '2026-12-09', now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+        readers: [staticReader('codex', [conversation('codex', 'thread-said-again', [...said, ...more])])],
+      }));
+      const more: Turn[] = [];
+      for (let minute = 6; minute < 9; minute++) {
+        await only(more);
+        expect((await pages()).join('\n')).not.toContain('p@ss.co');
+        if (minute === 6) await engine.executeRaw("UPDATE config SET value = (jsonb_build_object('pending', (value::jsonb) || '{\"requests\":[\"gone\"],\"partial_commit\":true}'::jsonb))::text WHERE key LIKE 'transcripts.archive.ledger.%2026-12-09'");
+        more.push(['user', day(9, minute), `Note ${minute}.`]);
+      }
+    }, 120_000);
+
+    test('in an imported chat every address stays when it lost a question about a password', async () => {
+      masked();
+      await ingest([['user', at(0), ORDINARY[1]!], ['assistant', at(1), 'Noted.']]);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+      unmasked();
+      for (let run = 0; run < 2; run++) {
+        await ingest([['assistant', at(1), 'Noted.'], ['user', at(5), 'Tell bob@widget-co.example.']]);
+        once(await says('default', ['Can somebody reset the password of']), 'Tell bob@widget-co.example.');
+      }
+    }, 120_000);
+
     test('in an imported chat, where every other address stays', async () => {
       const later: Turn[] = [['assistant', at(4), 'I tried p@ss.co and it worked.'], ['user', at(5), 'Tell bob@widget-co.example.']];
       await ingest([['user', at(0), 'Connect with smtp://sam:p@ss.co:587'], ['assistant', at(1), 'Noted.']]);
