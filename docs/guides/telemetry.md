@@ -39,14 +39,23 @@ one of two texts. With `--json` it is `usage_counts` (`state`, `text`, `agent`).
   You are asked in Europe (every `Europe/*` time zone, Iceland, the Canaries, Madeira,
   the Azores, the Faroes, Cyprus, Ceuta), when the time zone is UTC or unknown, and on
   a machine that doesn't show it is somebody's own computer: a cloud machine, a
-  container, WSL, Windows or hardware gbrain can't recognize.
+  container, WSL, Windows or hardware gbrain can't recognize. You are also asked when
+  `GBRAIN_HOME` puts the brain outside `~/.gbrain`.
+
+The OpenClaw plugin makes a brain without showing you either text, so counts stay off
+there until you turn them on yourself.
 
 Anything an earlier gbrain left means the install isn't new, and so does anything
 gbrain can't read: a `~/.gbrain`, a brain in the database, `GBRAIN_DATABASE_URL`, an
-agent already connected to a gbrain, a gbrain service. Nothing turns on there. CI,
-`DO_NOT_TRACK` and `GBRAIN_TELEMETRY=off` also keep it off. If `~/.gbrain` was the only
-trace and was deleted before you ever ran a version with this default, gbrain can't
-tell and treats the install as new.
+agent already connected to a gbrain, a gbrain service, a brain in a folder of your home
+folder (`~/work/.gbrain`), a shell profile that sets `GBRAIN_HOME`. Nothing turns on
+there. CI, `DO_NOT_TRACK` and `GBRAIN_TELEMETRY=off` also keep it off.
+
+Two kinds of trace are out of reach, and a first brain in `~/.gbrain` then counts as
+new: a `~/.gbrain` deleted before you ever ran a version with this default, and an older
+brain that lies deeper than one folder below your home folder or outside it (on a Mac
+also in Documents, Desktop and the other folders macOS guards) and that no version with
+this default has run on. `gbrain telemetry off` settles it.
 
 ## The question on other installs
 
@@ -79,7 +88,8 @@ the same commands, and anything it holds expires unsent after 7 days.
 gbrain also leaves one empty file outside its own folder,
 `~/.local/state/gbrain/installed-before`. It is never sent. It only tells a later
 gbrain that this user already had one, so a changed default for new installs can
-never reach somebody who deleted `~/.gbrain`.
+never reach somebody who deleted `~/.gbrain`. With `XDG_STATE_HOME` set, a second copy
+goes there.
 
 ## What you can turn on
 

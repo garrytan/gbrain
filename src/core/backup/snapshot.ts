@@ -11,7 +11,7 @@ import { configDir, type GBrainConfig } from '../config.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { backupDumpFailed, sweepStaleRuntimeArtefacts } from './runtime-artefacts.ts';
 import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt, sha256 } from '../agent-install/state.ts';
-import { rustEngineRetired } from '../retired-rust-engine.ts';
+import { rustEngineRetired, rustEngineRetiredHere } from '../retired-rust-engine.ts';
 import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, readBackupManifest, writeBackupArchive, type ArchiveManifest } from './archive.ts';
 import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, type RestoreQuarantine } from './quarantine.ts';
 import { withoutActingSettings } from './acting-settings.ts';
@@ -300,7 +300,7 @@ function isRetiredRustArchive(archive: string): boolean {
 export async function restorePgliteBackup(options: { archive: string; into: string; purgeMirror?: string; recordConfirmed?: boolean } & SharedSkillRestoreOptions): Promise<{ root: string; quarantined_jobs: number;
   reconnect_required: string[]; shared_skills: SharedSkillRestore | null; purge_replay: PurgeReplayResult }> {
   const mode = validateSharedSkillRestoreMode(options);
-  if (isRetiredRustArchive(resolve(options.archive))) throw rustEngineRetired();
+  if (isRetiredRustArchive(resolve(options.archive))) throw rustEngineRetiredHere();
   const root = checkedRoot(options.into);
   if (!existsSync(dirname(root))) throw new AgentInstallError('parent_missing', 'Restore parent directory must already exist.');
   // Exclusive mkdir reserves an ABSENT destination. A crash leaves a private
