@@ -37,6 +37,7 @@ import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { enableTrustProtections } from './helpers/trust-protections.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { commitEntry, entry } from './helpers/withdrawal-files.ts';
 
 const ALICE = 'people/alice-example';
 const HEALTH = 'notes/health';
@@ -172,6 +173,31 @@ for (const backend of testBackends()) describe(`[${backend}] facts of a private 
     const saved = await save(b, now, { entity: ALICE, replaces: await idOf(engine, OPEN), visibility });
     expect(saved.database_only).toBeUndefined();
     expect(commits(root, now)).toHaveLength(1);
+  }), 300_000);
+
+  for (const way of ['the private one', 'the open one', 'the private one, before the open one is saved', 'the open one, in another clone'] as const) test(`corrected and then said openly too, both are kept until the owner forgets one: ${way}`, () => brain(true, async b => {
+    const { engine, ctx, root } = b;
+    const claim = 'Alice Example is being treated for a serious illness since May.';
+    await extractFrom(b, HEALTH, [{ fact: SECRET, entity: ALICE }]);
+    await save(b, claim, { entity: ALICE, replaces: await idOf(engine, SECRET) });
+    const labelled = async (visibility: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND visibility=$2 AND expired_at IS NULL', [claim, visibility]))[0]!.id);
+    const forget = async (visibility: string) => { await operationsByName.forget_fact!.handler(ctx, { id: await labelled(visibility), request_id: randomUUID() }); await settleManagedGitEffects(engine); };
+    const sayOpenly = () => save(b, claim, { entity: ALICE, visibility: 'world' });
+    const [forgotten, left] = way.startsWith('the open') ? ['world', 'private'] : ['private', 'world'];
+    if (way.endsWith('is saved')) { await forget(forgotten!); await sayOpenly(); } else {
+      await sayOpenly();
+      expect((await active(engine, claim)).map(row => row.visibility).sort()).toEqual(['private', 'world']);
+      if (way.endsWith('clone')) {
+        commitEntry(root, await entry(engine, claim, ALICE));
+        await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+        await settleManagedGitEffects(engine);
+      } else await forget(forgotten!);
+    }
+    await upkeep(engine);
+    expect((await active(engine, claim)).map(row => row.visibility)).toEqual([left!]);
+    expect(await recalls(engine, { entity: ALICE }, claim)).toBe(true);
+    const rows = readFileSync(join(root, `${ALICE}.md`), 'utf8').split('\n').filter(line => line.includes(claim));
+    expect(rows.map(line => line.includes(`~~${claim}~~`))).toEqual([left === 'private']);
   }), 300_000);
 
   test('stay out of its files when the page a corrected one is about is made later', () => brain(true, async b => {
