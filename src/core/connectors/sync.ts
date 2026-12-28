@@ -98,6 +98,8 @@ export interface ConnectorSyncResult {
     errored: number;
     redactions: number;
     partsDeleted: number;
+    /** Conversations left out because their owner purged a page of theirs. A count: this result is also a job's, which others can read. */
+    purged?: number;
     cleanScan: boolean;
     drift: boolean;
   };
@@ -359,6 +361,7 @@ export async function runConnectorSync(
   let erroredTotal = 0;
   let redactionsTotal = 0;
   let partsDeletedTotal = 0;
+  let purgedTotal = 0;
   let allBatchesClean = true;
   let anyDrift = false;
   let aborted = false;
@@ -441,6 +444,7 @@ export async function runConnectorSync(
         erroredTotal += r.pages.errored;
         redactionsTotal += r.redactions;
         partsDeletedTotal += r.partsDeleted;
+        purgedTotal += r.sessionsSkippedPurged ?? 0;
         if (!r.cleanScan) allBatchesClean = false;
         // A file-level problem (unreadable spool, drift, dropped lines) fails
         // the whole batch; otherwise each conversation stands on its own
@@ -486,6 +490,7 @@ export async function runConnectorSync(
     errored: erroredTotal,
     redactions: redactionsTotal,
     partsDeleted: partsDeletedTotal,
+    ...(purgedTotal ? { purged: purgedTotal } : {}),
     cleanScan: allBatchesClean,
     drift: anyDrift,
   };

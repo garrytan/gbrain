@@ -1,6 +1,7 @@
 /**
- * A page its owner purged stays gone when the provider changes the item it was made for. The purge keeps the hash of the
- * page's text (`page_purges`), which the item's next text no longer has, so it keeps the hash of the item's id as well.
+ * A page its owner purged stays gone when the provider changes the item it was made for, or when the chat it holds goes on.
+ * The purge keeps the hash of the page's text (`page_purges`), which the next text no longer has, so it keeps the hash of
+ * the item's or the chat's id as well.
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
@@ -9,6 +10,8 @@ import { connectorTextSql, endsInHashOf, isPageOfItem, ITEM_IDS, itemIds } from 
 
 const MARK = 'item:';
 const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex');
+/** The id of one page of a chat (`transcriptPartId`): the hash of the chat's id with the page's number. */
+const CHAT_PAGE = /^(.+-([0-9a-f]{12})[0-9a-f]{4}-p)[1-9]\d*$/;
 const markOf = (item: Record<string, unknown>) => `${MARK}${sha256Hex(JSON.stringify(item))}`;
 
 type LivePage = Parameters<typeof isPageOfItem>[0];
@@ -28,6 +31,8 @@ export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId:
   const marks = [markOf({ purge: requestId })];
   const [page] = await tx.executeRaw<LivePage>(`${pageSql} WHERE id=$1`, [pageId]);
   if (!page) return marks;
+  const { id } = (page.frontmatter ?? {}) as Record<string, unknown>;
+  if (typeof id === 'string' && CHAT_PAGE.test(id)) marks.push(`${MARK}${id}`);
   for (const item of itemIds((page.frontmatter ?? {}) as Record<string, unknown>)) {
     if (isPageOfItem(page, item) && !await hasLivePage(tx, sourceId, item, pageId)) marks.push(markOf(item));
   }
@@ -57,6 +62,23 @@ export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, ma
   if ((await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug])).length) return null;
   for (const item of items) if (await hasLivePage(engine, sourceId, item, 0)) return null;
   return { slug: purge.slug, byName: !purge.marked && !ITEM_IDS.some(key => endsInHashOf(purge.slug, render[key])) };
+}
+
+/**
+ * The purged page that keeps a chat out of the brain, or null. `partId` is the id of the chat's first page. A purge is the
+ * chat's by its mark, which outlasts a renamed page, or, when it was made before there were marks, by its page's name,
+ * which ends in the hash of the chat's id whatever the title was. Two programs can give a chat the same id, so the name of a
+ * session's page has to name the program too. It holds until it is taken back or the chat has that page again.
+ */
+export async function purgedPageOfChat(engine: BrainEngine, sourceId: string, partId: string): Promise<string | null> {
+  const [, pages, hash] = CHAT_PAGE.exec(partId)!;
+  const label = pages!.slice(0, -'0123456789abcdef-p'.length);
+  const [purge] = await engine.executeRaw<{ slug: string }>(`SELECT g.slug FROM page_purges g WHERE g.source_id=$1 AND (starts_with(g.content_hash, '${MARK}' || $2) OR (g.slug ~ $3 AND (g.slug !~ '^conversations/sessions/' OR g.slug ~ $4)
+        AND NOT EXISTS (SELECT 1 FROM page_purges m WHERE m.source_id=$1 AND m.slug=g.slug AND m.content_hash ~ '^${MARK}.+-[0-9a-f]{16}-p[0-9]+$')))
+      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.frontmatter->>'id' = CASE WHEN starts_with(g.content_hash, '${MARK}' || $2)
+        THEN substr(g.content_hash, ${MARK.length + 1}) ELSE $2 || COALESCE(substring(g.slug from '-p([0-9]+)$'), '1') END)
+    ORDER BY g.purged_at DESC, g.slug LIMIT 1`, [sourceId, pages, `-${hash}(-p[0-9]+)?$`, `-${label}${hash}(-p[0-9]+)?$`]);
+  return purge?.slug ?? null;
 }
 
 /** The command that reads a connector's items again, also those that did not change. Without managed writes nothing makes Google mail do that. */
