@@ -18,7 +18,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { schemaVersionSeen } from '../migrate-pending.ts';
-import { readOwnerOnlySourceConfig as readOwnerOnlySourceConfigOver, readOwnerOnlySourcesPresent as readOwnerOnlySourcesPresentOver } from '../engine-sql/sources.ts';
+import { readOwnerOnlySourceConfig as readOwnerOnlySourceConfigOver, readOwnerOnlySourcesPresent as readOwnerOnlySourcesPresentOver } from '../engine-sql/owner-only-sources.ts';
 
 /**
  * An engine or an executeRaw-only view of one (persistence SqlEngine), which runs the same statement over that view's
@@ -117,7 +117,7 @@ export const OWNER_ONLY_HELD = 'gbrain:owner_only_held (GST-3032): this brain ha
  * The closed test: the brain holds an owner-only source, or has held owner-only data (the v322 flag, a catalog read that
  * no grant hides and that is false on a brain without owner_only_marks). Every row then counts as owner-only.
  */
-const CLOSED_SQL = `(${ANY_OWNER_ONLY_SQL} OR EXISTS (SELECT 1 FROM pg_catalog.pg_description held
+export const OWNER_ONLY_PRESENT_OR_HELD_SQL = `(${ANY_OWNER_ONLY_SQL} OR EXISTS (SELECT 1 FROM pg_catalog.pg_description held
   WHERE held.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND held.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass
     AND held.objsubid = 0 AND held.description = '${OWNER_ONLY_HELD}'))`;
 
@@ -138,7 +138,7 @@ export function ownerOnlyForm(schemaVersion: number | undefined): OwnerOnlyForm 
 
 /** The `table` row `alias` is owner-only by its own lineage. `alias` is a code-provided literal. */
 function ownerOnlyRowSql(table: 'pages' | 'facts' | 'takes' | 'timeline_entries', alias: string, form: OwnerOnlyForm): string {
-  if (form === 'closed') return CLOSED_SQL;
+  if (form === 'closed') return OWNER_ONLY_PRESENT_OR_HELD_SQL;
   const mode = form === 'mode' ? `, (SELECT ${OWNER_ONLY_READ_MODE_FN}())` : '';
   return `((SELECT ${OWNER_ONLY_LINEAGE_FN}()) AND ${OWNER_ONLY_LINEAGE_FN}('${table}', ${alias}.id${mode}))`;
 }

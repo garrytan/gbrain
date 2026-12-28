@@ -59,6 +59,7 @@ import { parseMarkdown, resolveSourceLocalFilePath, splitBody, serializeMarkdown
 import { slugifySegment } from '../sync.ts';
 import { tryAcquireDbLock, syncLockId, type DbLockHandle } from '../db-lock.ts';
 import { isAborted } from '../abort-check.ts';
+import { keepFactReadersWithoutLinks } from '../facts/gone-page-readers.ts';
 import { logPhantomEvent, type PhantomOutcome } from '../facts/phantom-audit.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { preserveWithdrawnFenceRows } from '../facts/withdrawal.ts';
@@ -628,6 +629,7 @@ export async function movePhantomFacts(
  * soft-deleted phantom.
  */
 export async function mergePhantomLinks(engine: BrainEngine, phantomId: number, canonicalId: number): Promise<void> {
+  await keepFactReadersWithoutLinks(engine, phantomId);
   await engine.executeRaw(
     `UPDATE links l SET to_page_id = $2
       WHERE l.to_page_id = $1 AND l.from_page_id <> $2

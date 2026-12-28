@@ -40,6 +40,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/facts/derived-page-purge.ts': 'purge scrubs derived fence rows and expires derived facts; no new text',
   'src/core/facts/file-body-guard.ts': 'row-locked compare-and-swap body mirror: fence-write callers gate newly appended rows; forget, proposal-supersede, unfenced-facts and phantom-redirect only strike, adopt or relocate facts already stored; this helper adds no independently sourced text',
   'src/core/facts/forget.ts': 'withdrawal strike (lifecycle)',
+  'src/core/facts/gone-page-readers.ts': 'labels existing facts private before the page they came from is deleted or gives its slug away; no new text',
   'src/core/facts/ontology-rekey.ts': 'drops duplicate copies of existing ontology rows before a re-key (placement)',
   'src/core/facts/proposal-supersede.ts': 'checked supersede of existing rows (lifecycle)',
   'src/core/facts/purge.ts': 'purge deletes rows',

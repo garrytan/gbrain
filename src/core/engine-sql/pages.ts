@@ -18,6 +18,7 @@ import type { Page, PageInput, PageFilters, StalePageRow } from '../types.ts';
 import type { GetVersionsOpts, PageVersionRows } from '../page-state/version-types.ts';
 import { PAGE_SORT_SQL } from '../types.ts';
 import type { PageWriteOptions } from '../page-state/types.ts';
+import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
 import { moveSlugBindings, recordRenameAlias } from '../page-state/rename-alias.ts';
 import { segmentedRevertRefusal } from '../page-state/versions.ts';
 import { sanitizeText } from '../batch-rows.ts';
@@ -218,9 +219,15 @@ export async function putPage(
     return rowToPage(rows[0]);
   }
 
-export async function deletePage(exec: SqlExecutor, slug: string, opts?: { sourceId?: string }): Promise<void> {
+export async function deletePage(exec: SqlExecutor, slug: string, opts?: { sourceId?: string; sharedFacts?: readonly number[] }): Promise<void> {
     const sourceId = opts?.sourceId ?? 'default';
-    await exec.run(sqlFragment`DELETE FROM pages WHERE slug = ${slug} AND source_id = ${sourceId}`);
+    await exec.transaction(async (tx) => {
+      await tx.run(sqlFragment`SELECT id FROM sources WHERE id = ${sourceId} FOR KEY SHARE`); // before the page, as a withdrawal or purge takes them
+      const { rows } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ${slug} AND source_id = ${sourceId} FOR UPDATE`);
+      const ids = rows.map(r => Number(r.id));
+      await keepFactReadersWithoutPages(tx, { ids, shared: opts?.sharedFacts });
+      if (ids.length) await tx.run(sqlFragment`DELETE FROM pages WHERE id = ANY(${ids}::bigint[])`);
+    });
   }
 
 /**
@@ -241,11 +248,14 @@ export async function deletePages(exec: SqlExecutor, slugs: string[], opts: { so
       );
     }
     return exec.transaction(async (tx) => {
-      const { rows: candidates } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId}`);
+      await tx.run(sqlFragment`SELECT id FROM sources WHERE id = ${opts.sourceId} FOR KEY SHARE`); // before the pages, as a withdrawal or purge takes them
+      const { rows: candidates } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId} ORDER BY id FOR UPDATE`);
+      const ids = candidates.map(r => Number(r.id));
       const secrets = await pageSecretOccurrences(tx, candidates.map(r => r.id));
+      await keepFactReadersWithoutPages(tx, { ids });
       const { rows } = await tx.run<{ slug: string; id: number }>(sqlFragment`
         DELETE FROM pages
-         WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId}
+         WHERE id = ANY(${ids}::bigint[])
         RETURNING slug, id
       `);
       const deleted = rows.map(r => r.slug);
@@ -386,6 +396,18 @@ export async function purgeDeletedPages(
       }));
       return { slugs: pages.map((p) => p.slug), count: pages.length, pages };
     }
+    // A page that a hold set in between keeps leaves the batch: its facts stay as they were, and the rest is chosen again.
+    for (const kept: number[] = [];;) {
+      const purged = await purgeDuePages(exec, hours, kept.length ? sqlFragment`${excluded} AND NOT (pages.id = ANY(${kept}::bigint[]))` : excluded, excludedManifest);
+      if (!Array.isArray(purged)) return purged;
+      kept.push(...purged);
+    }
+  }
+
+/** One batch of `purgeDeletedPages`, in one transaction. When a page chosen for it is not deleted, nothing is changed and the ids of those pages are returned. */
+async function purgeDuePages(exec: SqlExecutor, hours: number, excluded: SqlFragment, excludedManifest: SqlFragment): Promise<number[] | { slugs: string[]; count: number; pages: { slug: string; source_id: string; deleted_at: Date }[] }> {
+    const stays = Symbol('a page stays');
+    let kept: number[] = [];
     // Wave B (spec 11): segment texts only the purged pages' manifests reference go in the same purge, not by later GC.
     return exec.transaction(async (tx) => {
       const { rows: texts } = await tx.run<{ source_id: string; sha: string }>(sqlFragment`
@@ -393,8 +415,7 @@ export async function purgeDeletedPages(
         WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - (${hours} || ' hours')::interval${excludedManifest}`);
       const { rows: candidates } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - (${hours} || ' hours')::interval`);
       const secrets = await pageSecretOccurrences(tx, candidates.map(r => r.id));
-      const { rows } = await tx.run<{ id: number; slug: string; source_id: string; deleted_at: string }>(sqlFragment`
-        DELETE FROM pages
+      const due = sqlFragment`
         WHERE deleted_at IS NOT NULL
           AND deleted_at < now() - (${hours} || ' hours')::interval
           -- #6729: the old page of an open rename-identity downgrade waits for its disposition (identityDowngradePurgeHold).
@@ -405,10 +426,18 @@ export async function purgeDeletedPages(
           -- GBRA-161: every derived retirement waits out its hold (derivedRetirementPurgeHold).
           AND ${trustedSql(derivedRetirementPurgeHold('pages'))}
           -- GST-2689: an origin whose derived pages could not be labelled private stays parked (derivedOriginPurgeHold).
-          AND ${trustedSql(derivedOriginPurgeHold('pages'))}${excluded}
+          AND ${trustedSql(derivedOriginPurgeHold('pages'))}${excluded}`;
+      await tx.run(sqlFragment`SELECT id FROM sources WHERE id IN (SELECT source_id FROM pages${due}) ORDER BY id FOR KEY SHARE`); // before the pages, as a withdrawal or purge takes them
+      const { rows: leaving } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages${due} ORDER BY id FOR UPDATE`);
+      const ids = leaving.map(r => Number(r.id));
+      await keepFactReadersWithoutPages(tx, { ids });
+      const { rows } = await tx.run<{ id: number; slug: string; source_id: string; deleted_at: string }>(sqlFragment`
+        DELETE FROM pages${due} AND id = ANY(${ids}::bigint[])
         RETURNING id, slug, source_id, deleted_at::text AS deleted_at
       `);
       const gone = new Set(rows.map(r => Number(r.id)));
+      kept = ids.filter(id => !gone.has(id));
+      if (kept.length) throw stays;
       const goneSecrets = secrets.filter(o => gone.has(Number(o.page_id))).map(o => o.id);
       // The executor has no typed members: the staged helper is the member's own statement set (facts/gone-page-facts.ts).
       const raw: EngineRawRead = (sql, params) => tx.executeRaw(sql, params);
@@ -432,7 +461,7 @@ export async function purgeDeletedPages(
       }
       const slugs = rows.map((r) => r.slug);
       return { slugs, count: slugs.length, pages: rows.map(r => ({ slug: r.slug, source_id: r.source_id, deleted_at: new Date(r.deleted_at) })) };
-    });
+    }).catch(error => { if (error !== stays) throw error; return kept; });
   }
 
 export async function refreshPageBody(
