@@ -20,6 +20,7 @@ import { noteBelief } from './belief/ledger.ts';
 import { beliefTransaction } from './belief/writers.ts';
 import { dropRekeyDuplicates } from './facts/ontology-rekey.ts';
 import { keptOutOfGitSql } from './facts/private-fact-pages.ts';
+import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { maintenanceAttribution, withWriteAttribution } from './persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep } from './persistence/context.ts';
 import { wholeBodySnapshot } from './persistence/segmented-apply.ts';
@@ -96,9 +97,8 @@ async function moveKeptOutFacts(engine: BrainEngine, sourceId: string, oldSlug: 
   const now = bodyLines(fresh.page);
   const text = [...bodyLines(old.page)].filter(line => !line.startsWith('# '));
   if (!text.every(line => now.has(line))) return 0;
-  const own = await engine.executeRaw(`SELECT 1 FROM unnest($4::text[]) AS l(line) WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.id NOT IN ($2, $3)
-      AND (strpos(E'\\n' || p.compiled_truth || E'\\n' || COALESCE(p.timeline, '') || E'\\n', E'\\n' || l.line || E'\\n') > 0
-        OR p.body_storage = 'segmented' AND EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND strpos(c.chunk_text, l.line) > 0))) LIMIT 1`,
+  const own = await engine.executeRaw(`SELECT 1 FROM unnest($4::text[]) AS l(line) WHERE NOT EXISTS (SELECT 1 FROM content_chunks c JOIN pages p ON p.id = c.page_id
+      WHERE p.source_id = $1 AND p.id NOT IN ($2, $3) AND ${chunkGenerationFilter('p', 'c')} AND strpos(c.chunk_text, l.line) > 0) LIMIT 1`,
   [sourceId, old.page.id, fresh.page.id, text.filter(line => line.length >= OWN_LINE_CHARS)]);
   if (!own.length) return 0;
   const attribution = await maintenanceAttribution(engine);
