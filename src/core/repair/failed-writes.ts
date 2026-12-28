@@ -55,7 +55,7 @@ import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { prepareFileTarget } from '../persistence/page-prepare.ts';
 import { PENDING_IMPORT, SYNC_HELD } from '../persistence/pending-import.ts';
 import { FACTS_ENTITY_MOVED_MESSAGES, isEntityMovedRefusal } from '../persistence/verb-errors.ts';
-import { MAX_FILE_REFUSAL_RETRIES } from '../persistence/facts-maintenance.ts';
+import { isFailedFactSave, MAX_FAILED_SAVE_RETRIES, MAX_FILE_REFUSAL_RETRIES } from '../persistence/facts-maintenance.ts';
 import { factsAbsorbWriteKey, factsRetryDeadCommand } from '../facts/dead-absorb-retry.ts';
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
@@ -134,15 +134,17 @@ async function factsRecovery(engine: BrainEngine, write: FailedWrite, extraction
   if (!job || write.state !== 'conflict') return extractAgain;
   const [page] = await engine.executeRaw<{ id: string }>('SELECT id::text FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [write.source_id, write.slug]);
   if (!page && write.page_id !== null) return `not recoverable: entity page ${write.slug} was deleted after these facts were admitted`;
-  if ((page?.id ?? null) !== write.page_id) return `${extractAgain}; entity page ${write.slug} was replaced after these facts were admitted, so a job retry replays the refusal`;
+  if (write.page_id !== null && page!.id !== write.page_id) return `${extractAgain}; entity page ${write.slug} was replaced after these facts were admitted, so a job retry replays the refusal`;
   const key = factsAbsorbWriteKey(job);
   const [run] = await engine.executeRaw<{ status: string; data: Record<string, unknown> }>("SELECT status, data FROM minion_jobs WHERE name='facts-absorb' AND idempotency_key=$1 ORDER BY id DESC LIMIT 1", [key]);
   if (run && run.status !== 'dead' && run.status !== 'completed' && run.status !== 'cancelled') return `pending: its facts-absorb job (${key}) is ${run.status}; preview again once it ends`;
   const open = (extractions.get(extractionKey(write.source_id, write.intent.inputDigest)) ?? []).filter(row => row.state !== 'committed');
-  if (!open.every(isEntityMovedRefusal) && !open.every(row => row.error_code === 'source_changed')) {
+  const saves = open.filter(isFailedFactSave);
+  if (!open.every(row => isEntityMovedRefusal(row) || isFailedFactSave(row)) && !open.every(row => row.error_code === 'source_changed')) {
     return `${extractAgain}; its extraction also holds refusals one job retry does not re-admit together`;
   }
-  if (new Set(open.filter(row => row.slug === write.slug).map(row => row.batch_key)).size > MAX_FILE_REFUSAL_RETRIES) {
+  const batches = (rows: ExtractionRequest[]) => new Set(rows.filter(row => row.slug === write.slug).map(row => row.batch_key)).size;
+  if (batches(saves) ? batches(saves) > MAX_FAILED_SAVE_RETRIES : batches(open) > MAX_FILE_REFUSAL_RETRIES) {
     return `${extractAgain}; its follow-up batches were refused as well, so a job retry replays the refusal`;
   }
   if (run?.status !== 'dead') return `${extractAgain}; its facts-absorb job ${run ? `is ${run.status}` : 'is gone'}, so gbrain facts retry-dead has no dead job to reset`;

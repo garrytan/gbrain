@@ -6,7 +6,8 @@
  *
  * 1. Protects: the refused request's retained facts are re-admitted at the entity's current revision and publish in the
  *    same run, with no second model call; a retry replays that outcome and admits nothing; the historical receipt is
- *    left as it was. A page that keeps moving is followed at most three times, a deleted entity page is not followed,
+ *    left as it was. A follow-up stored before #14145 is bound to a revision, so a page that keeps moving is followed at most
+ *    three times (newer ones: test/facts-kept-when-a-save-fails.test.ts). A deleted entity page is not followed,
  *    and the refusal that stands is not retryable, so the job dead-letters on its first attempt instead of five.
  * 2. Fails when: the refusal replays (master before the fix), a follow-up re-runs the model, the cap is exceeded, a
  *    deleted page is re-targeted, or a standing refusal is retried.
@@ -102,6 +103,12 @@ async function competitors(brain: ManagedBrain, count: number) {
       [fact(`Alice-example confirmed synthetic item ${n + 1}.`)], 'private', competitor.slug);
     expect(published.inserted).toBe(1);
   };
+}
+
+/** Stores every later fact request as before #14145, bound to the revision it was admitted at, so a follow-up can lose the page again. */
+async function boundToRevision(engine: ManagedBrain['engine']) {
+  await engine.executeRaw("CREATE FUNCTION test_bound_to_revision() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.intent := NEW.intent - 'at_current_revision'; RETURN NEW; END $$");
+  await engine.executeRaw("CREATE TRIGGER test_bound_to_revision BEFORE INSERT ON persistence_requests FOR EACH ROW WHEN (NEW.operation = 'extract_facts') EXECUTE FUNCTION test_bound_to_revision()");
 }
 
 const entityRequests = (engine: ManagedBrain['engine']) => engine.executeRaw<{ request_id: string; state: string; error_code: string | null; error_message: string | null }>(
@@ -208,6 +215,7 @@ for (const backend of testBackends()) {
   // seam=none; no_claim=the moves are direct publications from a read hook, not concurrent facts-absorb jobs
   test(`#7602 [${backend}]: a page that moves for the first three reads publishes on the third follow-up`, () => managedBrain(async brain => {
     const { engine } = brain;
+    await boundToRevision(engine);
     const { move, loser } = await setup(brain, 3);
     const race = raceEntityReads(engine, 3, move);
     const first = await publishManagedFacts(engine, await loser.session(), loser.backstop, [fact(CLAIM_B)], 'private', loser.slug).finally(race.restore);
@@ -222,6 +230,7 @@ for (const backend of testBackends()) {
 
   test(`#7602 [${backend}]: a page that moves before every follow-up is followed three times, then the refusal stands and is not retryable`, () => managedBrain(async brain => {
     const { engine } = brain;
+    await boundToRevision(engine);
     const { move, loser } = await setup(brain, 4);
     const race = raceEntityReads(engine, 4, move);
     const refused = await publishManagedFacts(engine, await loser.session(), loser.backstop, [fact(CLAIM_B)], 'private', loser.slug).catch(error => error).finally(race.restore);
@@ -252,6 +261,7 @@ for (const backend of testBackends()) {
   // follow-up; no_claim=the interruption is a thrown read, not a killed worker
   test(`#7602 [${backend}]: an extraction interrupted with three refused batches is still listed for the job reset, and the reset publishes`, () => managedBrain(async brain => {
     const { engine } = brain;
+    await boundToRevision(engine);
     const { move, loser } = await setup(brain, 3);
     const race = raceEntityReads(engine, 4, async n => { if (n === 3) throw new Error('interrupted before the third follow-up'); await move(n); });
     const interrupted = await publishManagedFacts(engine, await loser.session(), loser.backstop, [fact(CLAIM_B)], 'private', loser.slug).catch(error => error).finally(race.restore);
@@ -684,6 +694,7 @@ for (const backend of testBackends()) {
 
   test(`#7602 [${backend}]: a standing refusal dead-letters the facts-absorb job on its first attempt; a retry calls no model`, () => managedBrain(async brain => {
     const { engine } = brain;
+    await boundToRevision(engine);
     const { move, loser } = await setup(brain, 4);
     const calls = await stubExtraction(engine);
     const race = raceEntityReads(engine, 4, move);
