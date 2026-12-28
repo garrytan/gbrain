@@ -100,7 +100,7 @@ const visibleLine = (line: string) => line.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/g
 /** Human receipt: residuals first, then (dry run) each statement it would delete, then each swept store. Never repeats the purged claim's own text. */
 export function renderPurgeReceipt(r: Record<string, unknown>): string {
   const lines: string[] = [];
-  lines.push(`${r.dry_run ? 'Purge dry run' : 'Purge'} for fact ${r.fact_id}${inBrain(r)} (hash ${r.hash8}, subject ${r.subject}, ${r.visibility})`);
+  lines.push(`${r.dry_run ? 'Purge dry run' : 'Purge'} for fact ${r.fact_id}${inBrain(r)} (hash ${r.hash8}, subject ${r.subject}, ${Array.isArray(r.labels) ? r.labels.join(' and ') : r.visibility})`);
   if (typeof r.summary === 'string') lines.push(r.summary);
   lines.push('', 'Residuals (not removed by purge):');
   for (const s of (r.residuals as Report[] | undefined) ?? []) {

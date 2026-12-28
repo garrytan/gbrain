@@ -29,6 +29,7 @@ import { noteBelief } from '../belief/ledger.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { renewSlugAlias } from '../engine-sql/links-fence-targets.ts';
 import { markMovedOn } from './moved-on.ts';
+import { keepFactReadersWithoutLinks } from '../facts/gone-page-readers.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
@@ -104,6 +105,7 @@ export async function mergeTwinInto(tx: BrainEngine, input: { sourceId: string; 
   }
   await tx.createVersion(twin.slug, { sourceId });
   await tx.executeRaw('UPDATE pages SET source_path=NULL, source_uri=NULL, database_only_reason=$2 WHERE id=$1', [twin.page_id, ORIGIN_TWIN_REASON]);
+  await keepFactReadersWithoutLinks(tx, twin.page_id);
   const before = [...await relationshipKeys(tx, 'links', [twin.page_id]), ...await relationshipKeys(tx, 'link_transitions', [twin.page_id])];
   const linkLosers = (await tx.executeRaw<{ id: number }>(LINK_LOSERS, params)).map(row => Number(row.id));
   const transitionLosers = (await tx.executeRaw<{ id: number }>(TRANSITION_LOSERS, params)).map(row => Number(row.id));

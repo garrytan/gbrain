@@ -5,6 +5,7 @@ import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSq
 import { activationSuppressedSql } from '../eligibility/sql.ts';
 import { heldNarrowerAdmitExclusionSql, heldWorldEligibleClaimSql } from '../eligibility/fence-overlay.ts';
 import { holdAppliesToPageSql } from '../write-gate-binding.ts';
+import { endedWithoutInputSql } from '../facts/private-fact-pages.ts';
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { buildVisibilityClause } from '../search/sql-ranking.ts';
 import { chunkVisibleFilter, safeChunksFilter } from '../search/safe-chunks.ts';
@@ -33,12 +34,15 @@ export async function withHeldFenceScope<T>(engine: BrainEngine, active: boolean
   return withEngineScope(engine, run);
 }
 
+/** Fact `f` states the text of cell `k`, or contains it where a chunk boundary cut the cell. */
+const CELL_STATES_SQL = (f: string, k: string) => `(CASE WHEN ${k}.partial = 't' THEN strpos(${f}.fact, ${k}.claim) > 0 ELSE ${f}.fact = ${k}.claim END)`;
+
 export async function listHeldFenceCells(raw: EngineRawRead, keys: readonly HeldFenceCellKey[]): Promise<HeldFenceCellRow[]> {
   if (!keys.length) return [];
   const pre = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim, k.partial
       FROM unnest(${keys.map(k => k.sourceId)}::text[], ${keys.map(k => k.slug)}::text[], ${keys.map(k => k.rowNum)}::int[], ${keys.map(k => k.claim)}::text[], ${keys.map(k => (k.partial ? 't' : 'f'))}::text[]) AS k(source_id, slug, row_num, claim, partial)
-      WHERE EXISTS (SELECT 1 FROM facts hn WHERE hn.source_id = k.source_id AND hn.source_markdown_slug = k.slug AND hn.expired_at IS NULL AND hn.visibility <> 'world'
-        AND (hn.row_num = k.row_num OR (CASE WHEN k.partial = 't' THEN strpos(hn.fact, k.claim) > 0 ELSE hn.fact = k.claim END)))`);
+      WHERE EXISTS (SELECT 1 FROM facts hn WHERE hn.source_id = k.source_id AND hn.source_markdown_slug = k.slug AND hn.visibility <> 'world'
+        AND CASE WHEN hn.expired_at IS NULL THEN hn.row_num = k.row_num OR ${trustedSql(CELL_STATES_SQL('hn', 'k'))} ELSE ${trustedSql(endedWithoutInputSql('hn', CELL_STATES_SQL('hn', 'k')))} END)`);
   const cands = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string; partial: string }>(pre.text, pre.params);
   if (!cands.length) return [];
   const narrowed = renderFragment(sqlFragment`WITH cands AS MATERIALIZED (
@@ -46,10 +50,11 @@ export async function listHeldFenceCells(raw: EngineRawRead, keys: readonly Held
         FROM unnest(${cands.map(k => k.source_id)}::text[], ${cands.map(k => k.slug)}::text[], ${cands.map(k => Number(k.row_num))}::int[], ${cands.map(k => k.claim)}::text[], ${cands.map(k => k.partial)}::text[]) AS k(source_id, slug, row_num, claim, partial)
       ),
       narrower_facts AS MATERIALIZED (
-        SELECT f.source_id, f.source_markdown_slug AS slug, f.row_num, f.fact
+        SELECT f.source_id, f.source_markdown_slug AS slug, CASE WHEN f.expired_at IS NULL THEN f.row_num END AS row_num, f.fact
         FROM facts f
         WHERE (f.source_id, f.source_markdown_slug) IN (SELECT DISTINCT source_id, slug FROM cands)
-          AND f.expired_at IS NULL AND ${trustedSql(heldNarrowerAdmitExclusionSql('f'))}
+          AND (f.expired_at IS NULL OR ${trustedSql(endedWithoutInputSql('f', `EXISTS (SELECT 1 FROM cands c WHERE c.source_id = f.source_id AND c.slug = f.source_markdown_slug AND ${CELL_STATES_SQL('f', 'c')})`))})
+          AND ${trustedSql(heldNarrowerAdmitExclusionSql('f'))}
       )
       SELECT c.source_id, c.slug, c.row_num, c.claim, c.partial,
         EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.source_id = c.source_id AND nf.slug = c.slug AND nf.row_num = c.row_num) AS by_row,
@@ -99,10 +104,11 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
   if (!incoming.length) return [];
   // #14549: one read of the page's facts that are not world, then two hashed lookups per incoming row. A correlated EXISTS
   // read every fact of the page again for each incoming row.
-  const narrowerFacts = trustedSql(opts.hideHeld
-    ? `, n AS MATERIALIZED (SELECT hn.row_num, hn.fact FROM facts hn, v WHERE hn.source_id = v.source_id AND hn.source_markdown_slug = v.slug
-      AND hn.expired_at IS NULL AND hn.visibility <> 'world')`
-    : '');
+  const narrowerFacts = opts.hideHeld
+    ? sqlFragment`, claims AS MATERIALIZED (SELECT DISTINCT claim FROM unnest(${incoming.map(row => row.claim)}::text[]) AS w(claim)),
+    n AS MATERIALIZED (SELECT CASE WHEN hn.expired_at IS NULL THEN hn.row_num END AS row_num, hn.fact FROM facts hn, v WHERE hn.source_id = v.source_id AND hn.source_markdown_slug = v.slug
+      AND (hn.expired_at IS NULL OR ${trustedSql(endedWithoutInputSql('hn', 'hn.fact IN (SELECT c.claim FROM claims c)'))}) AND hn.visibility <> 'world')`
+    : trustedSql('');
   const narrowerCand = trustedSql(opts.hideHeld
     ? '(i.row_num IN (SELECT n.row_num FROM n WHERE n.row_num IS NOT NULL) OR i.claim IN (SELECT n.fact FROM n)) IS TRUE'
     : 'false');
@@ -128,10 +134,11 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
   const narrowerByRow = new Set<number>();
   const narrowerByClaim = new Set<number>();
   if (candIdxs.length) {
-    const narrowed = renderFragment(sqlFragment`WITH narrower_facts AS MATERIALIZED (
-        SELECT f.row_num, f.fact FROM facts f
+    const narrowed = renderFragment(sqlFragment`WITH claims AS MATERIALIZED (SELECT DISTINCT claim FROM unnest(${candIdxs.map(idx => incoming[idx]!.claim)}::text[]) AS w(claim)),
+      narrower_facts AS MATERIALIZED (
+        SELECT CASE WHEN f.expired_at IS NULL THEN f.row_num END AS row_num, f.fact FROM facts f
         WHERE f.source_id = ${page.sourceId}::text AND f.source_markdown_slug = ${page.slug}::text
-          AND f.expired_at IS NULL AND ${trustedSql(heldNarrowerAdmitExclusionSql('f'))}
+          AND (f.expired_at IS NULL OR ${trustedSql(endedWithoutInputSql('f', 'f.fact IN (SELECT w.claim FROM claims w)'))}) AND ${trustedSql(heldNarrowerAdmitExclusionSql('f'))}
       )
       SELECT c.idx,
         EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.row_num = c.row_num) AS by_row,

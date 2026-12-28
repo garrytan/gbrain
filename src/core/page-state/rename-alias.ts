@@ -5,12 +5,10 @@ import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { moveChronicleGenerations, moveChronicleLedgerSlug } from '../engine-sql/rename-derived-bindings.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
+import { keepFactReadersWithoutLinks, purgedSlug } from '../facts/gone-page-readers.ts';
 import { movePageRows, type ProvisionalPage } from '../engine-sql/page-move.ts';
 
-/** The purge-style slug a merged or vacated tombstone keeps; `~` is outside the slug grammar, so no file or write can claim it. */
-export function purgedSlug(slug: string, pageId: number): string {
-  return `${slug}~purged-${pageId}`;
-}
+export { purgedSlug };
 
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
@@ -164,6 +162,7 @@ export async function movePageIdReferences(
   provisional: ProvisionalPage | null = null,
 ): Promise<void> {
   if (fromPageId === toPageId) return;
+  await keepFactReadersWithoutLinks(tx, fromPageId);
   await withTrustKeep(tx, ['takes', 'timeline_entries'], () => movePageRows(tx, fromPageId, toPageId, provisional));
   await carryHoldsToPage(tx, fromPageId, toPageId);
 }

@@ -99,6 +99,8 @@ export interface PurgeReceipt {
   source_id: string;
   subject: string;
   visibility: string;
+  /** Set when the claim was purged under both labels. */
+  labels?: string[];
   residuals: StoreReport[];
   stores: StoreReport[];
   vector_probe: Record<string, unknown>;
@@ -554,8 +556,8 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     else if (result.count) stores.push({ store, removed: removedCount ?? 0, remaining: result.count, ...onRemaining });
     else stores.push({ store, status: removedCount ? 'deleted' : 'not_present', removed: removedCount ?? 0 });
   };
-  await swept('facts', `SELECT 1 FROM facts WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4) AND NOT ${outcomeMarkerSql('facts')}`,
-    [src, target.visibility, target.fact_hash, plan.subject], plan.factIds.length, removed.facts);
+  await swept('facts', `SELECT 1 FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[]) AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4) AND NOT ${outcomeMarkerSql('facts')}`,
+    [src, plan.labels, target.fact_hash, plan.subject], plan.factIds.length, removed.facts);
   await swept('takes', `SELECT 1 FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND gbrain_fact_fingerprint(k.claim)=$2 AND ($3='*' OR p.slug=$3)`,
     [src, target.fact_hash, plan.subject], plan.takes.length, removed.takes);
   stores.push(mirroredTimelineReport(search, dryRun ? { planned: plan.mirroredTimeline ?? [], records: plan.mirroredRecords } : { removed: removed.mirrored_timeline_entries ?? 0 }));
@@ -665,7 +667,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
       stores.push(report);
     }
   }
-  const otherScope = await engine.countFactFingerprintLeftovers(src, target.fact_hash, target.visibility, plan.subject);
+  const otherScope = await engine.countFactFingerprintLeftovers(src, target.fact_hash, plan.labels.length > 1 ? undefined : target.visibility, plan.subject);
   stores.push(...onDiskReports(files, claim, dryRun));
   let vacuumed: string | null = null;
   if (input.vacuum && !dryRun && engine.kind === 'pglite') {
@@ -696,7 +698,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   return {
     summary: dryRun ? 'Dry run: nothing was removed. Counts are what the purge would remove from live stores.'
       : 'Removed from live stores. Residuals below are copies purge cannot reach; this is not physical erasure.',
-    fact_id: target.id, fact_hash: target.fact_hash, hash8: target.fact_hash.slice(0, 8), source_id: src, subject: plan.subject, visibility: target.visibility,
+    fact_id: target.id, fact_hash: target.fact_hash, hash8: target.fact_hash.slice(0, 8), source_id: src, subject: plan.subject, visibility: target.visibility, ...(plan.labels.length > 1 ? { labels: plan.labels } : {}),
     residuals, stores, vector_probe: await vectorProbe(engine, target), places, separate_facts: search.separate, ...(preview?.message ? { message: preview.message } : {}), next,
     ...(engine.kind === 'postgres' && !dryRun ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) facts, takes, timeline_entries, pages, content_chunks, chunk_fts, page_versions, persistence_requests'],
       why: 'Deleted rows stay in Postgres table pages and WAL until VACUUM and WAL recycling; the operator runs it (gbrain does not on Postgres).' } } : {}),
@@ -984,7 +986,7 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
     fact_deleted?: boolean; page_deleted?: true; text_elsewhere?: 'incomplete'; incomplete_reason?: PurgeIncompleteReason;
     derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; waiting?: { pages: string[]; git: boolean; worker: boolean }; last_commit?: string[]; staged?: string[]; not_checked?: string[]; held_files?: string[]; places?: PurgePlace[]; separate_facts?: SeparateFact[]; message?: string; next?: string[] }> {
   if (row.state !== 'committed') return { completion: 'incomplete', effects: [], exit_code: 75 };
-  const purge = (row.outcome as { status?: string; slug?: string; purge?: { files?: string[]; blobs?: string[]; fact_id?: number; fact_ids?: number[]; fact_hash?: string; subject?: string; visibility?: string; removed?: { facts?: number } } } | null)?.purge;
+  const purge = (row.outcome as { status?: string; slug?: string; purge?: { files?: string[]; blobs?: string[]; fact_id?: number; fact_ids?: number[]; fact_hash?: string; subject?: string; visibility?: string; labels?: string[]; removed?: { facts?: number } } } | null)?.purge;
   const factPurge = purge?.fact_id !== undefined ? { ...purge, fact_id: purge.fact_id } : null;
   const { places, separate } = !factPurge ? { places: [], separate: [] } : receipt ? { places: receipt.places ?? [], separate: receipt.separate_facts ?? [] } : await openPlaces(engine, row, factPurge, given);
   const pagePurge = !factPurge && row.outcome?.status === 'purged';
@@ -993,7 +995,7 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
   const pending = effects.some(e => e.state !== 'committed') || pagePurge && work?.git === true;
   let fingerprint: Record<string, number> | undefined;
   if (purge?.fact_hash) {
-    fingerprint = await engine.countPurgeFingerprintResidue(row.source_id, purge.fact_hash, purge.subject ?? '*', purge.visibility);
+    fingerprint = await engine.countPurgeFingerprintResidue(row.source_id, purge.fact_hash, purge.subject ?? '*', purge.labels ? undefined : purge.visibility);
   }
   const failed = effects.some(e => e.state === 'failed' || e.parked);
   const sweep = await derivationPurgeState(engine, row.id);
@@ -1008,7 +1010,7 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
   // The page's own files, and those of the pages this purge rewrote.
   const own = pagePurge ? await readFolderCopies(engine, row.source_id, (purge?.files?.length ? purge.files : [`${row.outcome?.slug}.md`]).map(path => ({ slug: String(row.outcome?.slug), path }))) : null;
   const hashes = pagePurge ? await listPurgedFactHashes(engine.executeRaw.bind(engine), row.id) : factPurge?.fact_hash ? [factPurge.fact_hash] : [];
-  const rewritten = factPurge || pagePurge ? await rewrittenFileCopies(engine, row.id, row.source_id, { hashes, visibility: factPurge?.visibility }) : null;
+  const rewritten = factPurge || pagePurge ? await rewrittenFileCopies(engine, row.id, row.source_id, { hashes, visibility: factPurge?.labels ? undefined : factPurge?.visibility }) : null;
   const both = [own, rewritten].filter(c => c !== null), attached = pagePurge ? await attachedFilesLeft(engine, row.id, purge?.blobs ?? []) : [];
   const present = own?.present ?? [], staged = both.flatMap(c => c.staged), committed = both.flatMap(c => c.committed), unread = [...new Set(both.flatMap(c => c.unread).map(u => `${shownName(u.path, withheld)} (${u.said})`))];
   const names = (list: string[]) => `${list.slice(0, 20).map(name => shownName(name, withheld)).join(', ')}${list.length > 20 ? ` and ${list.length - 20} more` : ''}`, paths = (list: PageFile[]) => names(list.map(f => f.path));
