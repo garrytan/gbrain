@@ -562,7 +562,7 @@ fn changes(b: &Brain, change: impl Fn(&str) -> String) {
     assert_ne!(change(was), was);
     let done = ask(
         "put_page",
-        json!({ "content": change(was), "expected_revision": now, "request_id": "change" }),
+        json!({ "content": change(was), "expected_revision": now, "request_id": now }),
     );
     assert_eq!(done["state"], "committed", "{done}");
 }
@@ -642,6 +642,115 @@ fn of_two_rows_with_the_same_words_the_file_has_the_one_it_says() {
     assert_eq!(now.unchecked().facts_of(3).unwrap(), [12]);
     let left = now.unchecked().children::<Take>(3).unwrap();
     assert_eq!(left.iter().map(|t| t.0).collect::<Vec<_>>(), [6]);
+}
+
+/// A take as the other database has it: its number there, whether it's active, and the row of its page.
+fn take(id: u64, n: u64, active: bool, weight: f64) -> Value {
+    json!([id, { "claim": "Good", "kind": "bet", "holder": "world", "weight": weight, "since": "2026-01", "active": active,
+        "kept": { "postgres": format!("{{\"id\": {id}, \"row_num\": {n}}}") } }])
+}
+fn take_row(n: u64, weight: f64) -> String {
+    format!("| {n} | Good | bet | world | {weight} | 2026-01 | chat |\n")
+}
+fn ids<T>(rows: Vec<(u64, T)>) -> Vec<u64> {
+    rows.into_iter().map(|r| r.0).collect()
+}
+
+#[test]
+fn a_row_that_is_not_surely_the_files_stays_when_the_file_changes() {
+    // The other database hasn't read #2 and #3 of the facts and #2 of the takes out of the file yet, and what it has says the same.
+    let (two, three) = (row(2, "It rains", "world"), row(3, "It rains", "world"));
+    let ended = three.replace("It rains", "~~It rains~~");
+    for (name, facts_there, in_file) in [
+        (
+            "unread",
+            vec![on_plan(12, 1, "It rains", "private")],
+            two.clone(),
+        ),
+        (
+            "greedy",
+            vec![
+                on_plan(12, 1, "It rains", "private"),
+                on_plan(13, 3, "It rains", "world"),
+            ],
+            format!("{two}{ended}"),
+        ),
+    ] {
+        let file = format!(
+            "The plan.\n\n{HEAD}{in_file}{FOOT}{}",
+            takes(&take_row(2, 0.9))
+        );
+        let mut facts = facts_there;
+        for f in facts.iter_mut().skip(1) {
+            f["fact"]["fact"]["expired_at"] = "2025-01-01".into();
+        }
+        let more = json!({ "takes": [take(6, 1, false, 0.9)] });
+        let all = with_tables(&file, &file, facts, more);
+        let dir = folder(name);
+        let (_, why, ok) = run("copy", &dir.0, &all);
+        assert!(ok, "{why}");
+        let b = Brain::open(&dir.0).unwrap();
+        changes(&b, |t| t.replace("The plan.", "The new plan."));
+        changes(&b, |t| {
+            t.replace(&in_file, "").replace(&take_row(2, 0.9), "")
+        });
+        let now = b.records.store().snapshot().unwrap();
+        assert_eq!(now.unchecked().facts_of(3).unwrap(), [12], "{name}");
+        assert_eq!(ids(now.unchecked().children::<Take>(3).unwrap()), [6]);
+    }
+}
+
+#[test]
+fn a_new_take_with_the_words_of_an_older_one_is_there() {
+    let file = format!("The plan.{}", takes(&take_row(2, 0.9)));
+    let more = json!({ "takes": [take(6, 1, false, 0.9), take(7, 2, true, 0.9)] });
+    let dir = folder("anew");
+    let (_, why, ok) = run("copy", &dir.0, &with_tables(&file, &file, vec![], more));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    changes(&b, |t| t.replace(&take_row(2, 0.9), ""));
+    changes(&b, |t| {
+        t.replace(
+            "<!--- gbrain:takes:end",
+            &format!("{}<!--- gbrain:takes:end", take_row(3, 0.8)),
+        )
+    });
+    let now = b.records.store().snapshot().unwrap();
+    let there = now.unchecked().children::<Take>(3).unwrap();
+    let there: Vec<_> = there.iter().map(|t| (t.1.active, t.1.weight)).collect();
+    assert_eq!(there, [(false, 0.9), (true, 0.8)]);
+}
+
+#[test]
+fn a_row_that_is_edited_while_its_twin_goes_is_still_itself() {
+    // Two people said it.
+    let second = row(2, "It rains", "world").replace("chat", "mail");
+    let twins = format!("{}{second}", row(1, "It rains", "world"));
+    let both = format!("{}{}", take_row(1, 0.9), take_row(2, 0.9));
+    let file = format!("The plan.\n\n{HEAD}{twins}{FOOT}{}", takes(&both));
+    let facts = vec![
+        on_plan(12, 1, "It rains", "world"),
+        on_plan(13, 2, "It rains", "world"),
+    ];
+    let more = json!({ "takes": [take(6, 1, true, 0.9), take(7, 2, true, 0.9)] });
+    let dir = folder("twins");
+    let (_, why, ok) = run("copy", &dir.0, &with_tables(&file, &file, facts, more));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let edited = second.replace("1.0", "0.8");
+    changes(&b, |t| {
+        t.replace(&twins, &edited).replace(&both, &take_row(2, 0.8))
+    });
+    let now = b.records.store().snapshot().unwrap();
+    assert_eq!(now.unchecked().facts_of(3).unwrap(), [13]);
+    let there = now.unchecked().children::<Take>(3).unwrap();
+    assert_eq!(there.len(), 1);
+    assert!(
+        there[0].1.kept["postgres"]
+            .as_str()
+            .unwrap()
+            .contains("\"id\": 7")
+    );
 }
 
 const TABLE: &str = "\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | She plays the tuba | fact | 1.0 | world | medium | 2024-01-02 |  | chat |  |\n<!--- gbrain:facts:end -->\n";

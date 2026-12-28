@@ -5,7 +5,8 @@
 
 use crate::change::stay_private;
 use crate::facts::exactly;
-use crate::load::{is_copied, keep_copied, print_of, still_says};
+use crate::files::Shown;
+use crate::load::{is_copied, keep_copied, print_of, row_num, still_says};
 use crate::rows::{
     Body, Chunk, Fact, FollowedTo, Link, OtherName, Page, Source, Take, TimelineEntry, Version,
 };
@@ -470,15 +471,12 @@ impl Writer<'_> {
         self.hide_in_versions(id, &row, &private)?;
         let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
         let is_private = |claim: &str| private.contains(&exactly(claim));
-        let pages = self.pages.clone();
-        let shown = pages.map(|p| p.without(&row, &body, &is_private));
-        if let Some(shown) = &shown {
+        let shown = self.still_open(&row, &body, &is_private);
+        if self.pages.is_some() {
             self.put_entries(id, &row, &shown.entries)?;
         }
-        let open = self.still_open(&row, &body, &is_private);
-        let shown = shown.unwrap_or_default();
         let body = Body {
-            open: Some(open),
+            open: Some(shown.open),
             ..body
         };
         self.put(id, 0, &body)?;
@@ -492,12 +490,7 @@ impl Writer<'_> {
         self.put_links(id, &new, &shown.links)
     }
     /// What others get of a text without these claims. What they didn't get of it before, such as somebody's own takes in a copied page, they don't get now.
-    fn still_open(
-        &self,
-        row: &Page,
-        body: &Body,
-        is_private: &dyn Fn(&str) -> bool,
-    ) -> (String, String) {
+    fn still_open(&self, row: &Page, body: &Body, is_private: &dyn Fn(&str) -> bool) -> Shown {
         let (truth, timeline) = body.open.clone().unwrap_or_else(|| {
             let Body {
                 truth, timeline, ..
@@ -511,7 +504,7 @@ impl Writer<'_> {
         };
         let shown = self.pages.as_ref();
         let shown = shown.map(|p| p.without(row, &body, is_private));
-        shown.unwrap_or_default().open
+        shown.unwrap_or_default()
     }
     /// What the page said before can have the claim as an open one.
     fn hide_in_versions(&mut self, id: u64, row: &Page, private: &BTreeSet<String>) -> Result<()> {
@@ -522,7 +515,7 @@ impl Writer<'_> {
                 timeline: v.timeline.clone(),
                 open: v.open.clone(),
             };
-            let open = Some(self.still_open(row, &body, &is_private));
+            let open = Some(self.still_open(row, &body, &is_private).open);
             if open != v.open {
                 self.put(id, n, &Version { open, ..v })?;
             }
@@ -575,19 +568,32 @@ impl Writer<'_> {
                 self.only_here()?;
                 hides = true;
             }
-            // A copied row that this one was, then any but a copied one that the file never had.
-            let mut same: Option<(u8, u64)> = None;
+            // A copied row that this one was, then any but a copied one that the file never had. One with the same number comes before others.
+            let number = row_num(&fact.kept);
+            let mut same: Option<(u8, bool, u64)> = None;
             for (id, (said, f)) in &had {
-                if *said == words && self.r.subject_of(f)?.is(&subject) {
-                    let order = if still_says(&f.kept, &print) {
-                        0
-                    } else {
-                        1 + u8::from(is_copied(&f.kept) && !f.in_file)
-                    };
-                    same = Some(same.map_or((order, *id), |s| s.min((order, *id))));
+                if *said != words || !self.r.subject_of(f)?.is(&subject) {
+                    continue;
                 }
+                let other = row_num(&f.kept).filter(|n| f.in_file && Some(*n) != number);
+                let is_another = other.is_some_and(|n| {
+                    (facts.iter())
+                        .any(|(g, _)| row_num(&g.kept) == Some(n) && exactly(&g.text) == words)
+                });
+                let was_beside = is_copied(&f.kept) && !f.in_file;
+                // A private one that is beside the page doesn't go into its file, or it would go with the line.
+                if is_another || was_beside && f.is_private() && !fact.is_private() {
+                    continue;
+                }
+                let order = if still_says(&f.kept, &print) {
+                    0
+                } else {
+                    1 + u8::from(was_beside)
+                };
+                let order = (order, other.is_some(), *id);
+                same = Some(same.map_or(order, |s| s.min(order)));
             }
-            let same = same.map(|s| s.1);
+            let same = same.map(|s| s.2);
             let found = same.and_then(|id| Some((id, had.remove(&id)?.1)));
             closed |= new.is_private() && found.as_ref().is_none_or(|(_, f)| !f.is_private());
             let id = match &found {
