@@ -176,6 +176,8 @@ describe('nobody from before', () => {
     ['a brain in an OpenClaw profile', h => put(join(h, '.openclaw-work', 'openclaw.json'), '{"mcp":{"gbrain":{}}}')],
     ['a gbrain service', h => put(join(h, '.config', 'systemd', 'user', 'gbrain-serve.service'), '')],
     ['a connection receipt', h => put(join(h, '.gbrain-connection-claude-code-gbrain.json'), '{}')],
+    ['a brain in another folder of the home folder', h => put(join(h, 'work', '.gbrain', 'telemetry', 'settings.json'), '{"tier":"off"}')],
+    ['a shell profile that puts the brain in another folder', h => put(join(h, '.zshrc'), 'export GBRAIN_HOME="$HOME/code/work"\n')],
     ['settings that cannot be read', h => { mkdirSync(join(h, '.cursor', 'mcp.json'), { recursive: true }); }],
   ];
   for (const [name, leave] of LEFT) {
@@ -190,6 +192,35 @@ describe('nobody from before', () => {
       }
     }, 300_000);
   }
+
+  test('a second brain in another folder: a no said for the first one stays a no', async () => {
+    const home = freshHome('second-brain');
+    const at = (name: string): Vars => ({ GBRAIN_HOME: join(home, name) });
+    const first = await cli(home, INIT, at('work'));
+    expect(first.stdout).toContain(USAGE_QUESTION);
+    expect(first.stdout).not.toContain(USAGE_NOTICE);
+    expect(settings(join(home, 'work'))?.tier ?? 'off').toBe('off');
+    await cli(home, ['telemetry', 'off'], at('work'));
+    rmSync(join(home, '.local'), { recursive: true });
+    for (const name of ['private', '']) {
+      const r = await cli(home, INIT, at(name));
+      expect(r.exitCode).toBe(0);
+      expect(r.stdout).not.toContain(USAGE_NOTICE);
+      expect(settings(join(home, name))?.tier ?? 'off').toBe('off');
+    }
+  }, 300_000);
+
+  test('a deleted ~/.gbrain is remembered with XDG_STATE_HOME set for one run only, whichever run that is', async () => {
+    for (const [name, first, second] of [['set-before', true, false], ['set-after', false, true]] as const) {
+      const home = freshHome(`state-${name}`);
+      const state = (set: boolean): Vars => (set ? { XDG_STATE_HOME: join(home, 'state') } : {});
+      await cli(home, INIT, { CI: 'true', ...state(first) });
+      await cli(home, ['telemetry', 'off'], state(first));
+      rmSync(join(home, '.gbrain'), { recursive: true });
+      expect((await cli(home, INIT, state(second))).stdout).not.toContain(USAGE_NOTICE);
+      expect(settings(home)?.tier ?? 'off').toBe('off');
+    }
+  }, 300_000);
 
   test('writing only the instructions leaves no note, and the first brain after it stays off', async () => {
     const home = freshHome('instructions-only');

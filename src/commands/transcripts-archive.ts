@@ -82,7 +82,12 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
       }
       console.log('  archived days: ' + status.archived_days + (status.archived_entries !== status.archived_days ? ' (' + status.archived_entries + ' entries)' : '') + (status.legacy_days ? ', covered by a legacy archive: ' + status.legacy_days : ''));
       for (const h of status.held) console.log('  held: ' + h.harness + ' ' + h.day + ' (' + h.code + ')');
-      for (const d of status.deleted) console.log('  deleted by you, not saved again: ' + d.slug);
+      for (const d of status.deleted) if (!status.still_there.includes(d.slug)) console.log('  deleted by you, not saved again: ' + d.slug);
+      for (const slug of status.still_there) {
+        console.log('  purged by you, but saved again by an earlier version and still there: ' + slug);
+        console.log('    remove it for good, with anything written on it since: gbrain delete ' + slug + ' --purge --source-id ' + status.source_id + ' --dry-run (prints the command)');
+        console.log('    or keep it and let the archive write the whole day again, what you purged included: gbrain pages unpurge ' + slug + ' --source ' + status.source_id);
+      }
       for (const e of status.errors) console.log('  error on the last run' + (e.at ? ' (' + e.at + ')' : '') + ': ' + e.reader + ' ' + e.code + ': ' + e.message);
       if (status.rescope) console.log('  not kept to the owner yet (' + status.rescope.code + '): ' + status.rescope.message);
       if (upkeepOff) console.log('  maintenance.auto is false, so free upkeep does not archive by itself (an installed autopilot still does); archive now with "gbrain transcripts archive run"');
