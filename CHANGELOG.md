@@ -237,7 +237,7 @@ identifiers and attribution are available in the pre-removal Git revision
 - After `gbrain pages unpurge` without managed writes, unchanged Google mail comes back only with its next message.
 - **`sync.exclude` works reliably as a plain comma-separated list.** Written another way, it can let excluded folders in, so check it with a test file.
 - The opt-in Rust engine (`rust-next`) isn't meant for private pages yet.
-- Calls and finished archive days that a build of `master` already saved with a login in clear stay as they are, also when they are imported again. Chats saved by a release aren't affected by this.
+- Calls and finished archive days that a build of `master` already saved with a login in clear stay as they are, also when they are imported again. Chats saved by a release aren't affected, except when the chat file has since lost the message that named the login: a later message that says it again can then show it, on the page and in search.
 - The other known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version. Fixed since then: #13161, #13330, #13401, #13452, #13468, #13501, #13568, #13736, the purge preview that could show less than a purge removes, and a `sync.exclude` entry that starts with a slash (part of #13603). The nightly cleanup now keeps a copy of each page it erases (`gbrain pages kept`). The fixes planned there for December 26 and December 30 aren't in this version.
 
 ### Fixed
@@ -433,7 +433,7 @@ Reported by @DaCal90, who also worked out where it came from. Contributed by @Da
 - The nightly cycle folds a top-level page that is only a name (`alice.md` with `# alice`) into that person's page and deletes it. It treated any page with nothing under its heading that way, so `alice.md` with `# Alice moved out, door code 4512` was deleted with its file, and the line was on no other page. Such a page now stays when its title or first heading says more than its own name or the other page's. The same goes for words in the heading above its facts (`## Facts from the visit, ...`) or on the line they start on.
 - A page that only holds its name, or the other page's name, is folded in as before.
 
-- Agents never see a stored key; they see a placeholder such as `<REDACTED:github_token>`. Saving that text back used to overwrite the key with the placeholder. The stored key now stays, whichever way the note is saved, and the receipt's `secrets_kept` says how many were kept. The agent still never sees them.
+- Search shows agents a placeholder such as `<REDACTED:github_token>` for a stored key; opening the page still shows the key. Saving that text back used to overwrite the key with the placeholder. The stored key now stays, whichever way the note is saved, and the receipt's `secrets_kept` says how many were kept.
 - If GBrain can't tell which key a placeholder stands for, it saves nothing and says so.
 - You can still delete a key by leaving the placeholder out, or replace it by writing something else there. [How it works](docs/guides/write-refusals.md#placeholders-in-saved-text).
 
