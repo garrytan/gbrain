@@ -3660,6 +3660,7 @@
           "message_id?: string | undefined",
           "missing_terms?: string[] | undefined",
           "modality?: \"image\" | \"text\" | undefined",
+          "more_matches?: number | undefined",
           "origin?: string | undefined",
           "page_id: number",
           "page_slug?: string | undefined",
@@ -12448,7 +12449,7 @@
         "kind": "type",
         "name": "AutoReason",
         "signature": [
-          "\"conversation_type\" | \"conversation_slug\" | \"not_conversation\" | \"conversation_over_budget\" | \"saved_fact\" | \"long_page\" | \"long_page_chunk\""
+          "\"conversation_over_budget\" | \"conversation_slug\" | \"conversation_type\" | \"long_page\" | \"long_page_chunk\" | \"matching_passages\" | \"not_conversation\" | \"saved_fact\""
         ]
       },
       {
@@ -12491,6 +12492,7 @@
         "members": [
           "liveHits?: boolean | undefined",
           "longPages?: LongPageSelection | undefined",
+          "passages?: ReadonlySet<number> | undefined",
           "query?: string | undefined",
           "timeoutMs?: number | undefined"
         ],
@@ -12612,6 +12614,7 @@
           "explicitUnit: boolean",
           "longPage?: LongPagePolicy | undefined",
           "packing: \"off\" | \"cap_only\" | \"breadth_capped\" | \"depth_first\"",
+          "passages?: true | undefined",
           "rankCut?: PageRankCut | undefined",
           "requestedUnit: \"auto\" | \"window\" | \"chunk\" | \"section\" | \"page\"",
           "tailTrim?: true | undefined",
@@ -12991,6 +12994,13 @@
         "name": "selectLongPages",
         "signature": [
           "(engine: BrainEngine, plan: EvidencePlan | null, hits: SearchResult[], scope: DeliveryScope) => Promise<{ plan: EvidencePlan | null; longPages?: LongPageSelection; }>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "showMatchingPassages",
+        "signature": [
+          "(engine: BrainEngine, hits: SearchResult[], query: string | undefined, scope: DeliveryScope, sizes: PassageSizes, opts?: { maxChars?: number; fitted?: boolean; }) => Promise<{ results: SearchResult[]; passages: Set<number>; }>"
         ]
       },
       {
@@ -15327,6 +15337,7 @@
           "message_id?: string | undefined",
           "missing_terms?: string[] | undefined",
           "modality?: \"image\" | \"text\" | undefined",
+          "more_matches?: number | undefined",
           "origin?: string | undefined",
           "page_id: number",
           "page_slug?: string | undefined",
