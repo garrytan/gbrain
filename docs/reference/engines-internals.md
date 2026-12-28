@@ -1194,6 +1194,10 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **The program.** `gbrain-engine` (crate `gbrain-query`) has the brain open and answers on `<database_path>/engine.sock`, which only the owner of
   the folder can open. GBrain starts it when a question needs it, and it stops after a minute without use. `gbrain-engine create`, `load`, `serve`
   and `stop` do the same by hand. `load` also works while the brain is being served.
+- **From Postgres.** `gbrain engine copy --to <folder>` fills a new folder from a Postgres brain and compares both, row by row ([guide](../guides/copy-to-rust-engine.md)).
+  The copy can only be searched: its pages are in no repository, so nothing opens them by name or changes them. `src/core/brain-copy/` reads Postgres and knows nothing about the
+  engine. It sends one JSON line per page, with its versions, links, entries and takes, and one per fact, source and member, to `gbrain-engine copy` and then to `gbrain-engine compare`.
+  A new table must be put in one list of `src/core/brain-copy/tables.ts`: until then a brain with rows in it is refused.
 - **Purging.** A `purge` line in a file for `load` erases the page of that name, or if there is none, the deleted ones that had it (`were_deleted` says how many), without asking
   again. Pages the brain had made from its words are deleted for good with it, and are in no answer and no index from then on. `load` names them
   (`deleted_for_good`), because their own text stays in `records.redb` until they are purged by name too. Facts, takes, links and timeline entries taken from the purged page go from every other page
