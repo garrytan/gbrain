@@ -8,7 +8,7 @@ important: data-loss
 ### Fixed
 - An agent that read a page, added a code block above its facts and saved the page lost that code block's closing line, and every shared fact below it ended without a word. The page text agents get is now marked with a longer line of backticks, so the block they add stays whole and so do the facts. (#13053)
 - A save that puts a page's facts table inside a code block now keeps the facts, and `gbrain doctor` asks what to do with them. Before, shared facts in such a table ended at once. (#13053)
-- A fact saved before its page existed was stored a second time when the page was written, so correcting it on the page left the old value current, and a later run wrote the old value back into the page. The page now takes over the saved fact, with its history and trust. (#14735)
+- A fact saved before its page existed was stored a second time when the page was written, so correcting it on the page left the old value current, and a later run wrote the old value back into the page. The page now takes over the saved fact, with its history. A fact you confirmed yourself is never taken over by an agent's page; it stays as you saved it. (#14735)
 
 ### Finding facts that already went wrong
 - Facts that ended this way in the last 30 days: `gbrain repair generations --kind fact_fence --mode restore --source <id> --since 30d` lists them and changes nothing until you confirm. Take the facts table out of the code block first, or the page shows it twice.

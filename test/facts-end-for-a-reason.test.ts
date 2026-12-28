@@ -88,18 +88,6 @@ for (const backend of testBackends()) describe(`[${backend}]`, () => {
       expect(readFileSync(join(b.root, `${NOTE}.md`), 'utf8')).not.toContain(MARCH);
     }), 120_000);
 
-    test('keeps its trust when an agent creates the page, and an agent cannot end it by correcting the row', () => brain(async b => {
-      const id = await remember(b);
-      await owner(b, "UPDATE facts SET trust_tier='user_confirmed' WHERE id=$1::bigint", id);
-      const agent = { ...b.ctx, remote: true } as OperationContext;
-      await put(b, note(row(1, MARCH)), agent);
-      expect(await b.engine.executeRaw('SELECT id::text AS id, trust_tier, row_num FROM facts WHERE entity_slug=$1 AND expired_at IS NULL', [NOTE])).toEqual([{ id, trust_tier: 'user_confirmed', row_num: 1 }]);
-      const out = await put(b, note(row(1, APRIL)), agent);
-      expect(out.state).toBe('committed');
-      expect((await active(b)).map(f => f.fact)).toEqual([MARCH, APRIL]);
-      expect(await b.engine.executeRaw(`SELECT target_id::text AS id FROM trust_proposals WHERE status='pending'`)).toHaveLength(1);
-    }), 120_000);
-
     test('stays apart from a row with another source, another visibility, or one that leaves out its end date', () => brain(async b => {
       const saved = [await remember(b), await remember(b, { fact: APRIL, visibility: 'private' }), await remember(b, { fact: 'The builder is booked.' })];
       await owner(b, "UPDATE facts SET valid_until='2030-05-01' WHERE id=$1::bigint", saved[2]!);
@@ -110,9 +98,9 @@ for (const backend of testBackends()) describe(`[${backend}]`, () => {
       expect(await b.engine.executeRaw('SELECT valid_until::date::text AS until FROM facts WHERE id=$1::bigint', [saved[2]])).toEqual([{ until: '2030-05-01' }]);
     }), 120_000);
 
-    test('of the owner stays as it is when an agent states it with other details, or when it is private', () => brain(async b => {
+    test('of the owner stays as it is whatever an agent writes on the page: the same row, other details, a correction', () => brain(async b => {
       const agent = { ...b.ctx, remote: true } as OperationContext;
-      const claims = ['The kitchen is blue.', 'The oven is new.', 'The sink leaks.', 'The key is under the mat.'];
+      const claims = ['The kitchen is blue.', 'The oven is new.', 'The sink leaks.', 'The key is under the mat.', MARCH];
       const ids: string[] = [];
       for (const [i, fact] of claims.entries()) {
         ids.push(await remember(b, { fact, visibility: i === 3 ? 'private' : 'world' }));
@@ -120,8 +108,9 @@ for (const backend of testBackends()) describe(`[${backend}]`, () => {
       }
       const saved = () => b.engine.executeRaw(`SELECT id::text AS id, fact, kind, context, valid_until, trust_tier, source_markdown_slug, expired_at FROM facts WHERE id=ANY($1::bigint[]) ORDER BY id`, [ids]);
       const before = await saved();
-      await put(b, note(row(1, claims[0]!).replace('| fact |', '| belief |'), row(2, claims[1]!, { context: 'noted' }), row(3, claims[2]!, { until: '2020-01-01' }), row(4, claims[3]!, { visibility: 'private' })), agent);
+      await put(b, note(row(1, claims[0]!).replace('| fact |', '| belief |'), row(2, claims[1]!, { context: 'noted' }), row(3, claims[2]!, { until: '2020-01-01' }), row(4, claims[3]!, { visibility: 'private' }), row(5, MARCH)), agent);
       expect(await saved()).toEqual(before);
+      await put(b, note(row(5, MARCH).replace('| fact |', '| belief |')), agent);
       await put(b, note(row(1, APRIL)), agent);
       expect(await saved()).toEqual(before);
     }), 120_000);

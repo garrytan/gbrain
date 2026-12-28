@@ -708,7 +708,7 @@ async function hasStrayCodeFence(engine: BrainEngine, page: PageSnapshot['page']
     rest = lines.pop()!;
     for (const line of lines) {
       if (line === '\0' && open) return true;
-      const next = line === '\0' ? null : stepCodeFence(line, open).open;
+      const next: string | null = line === '\0' ? null : stepCodeFence(line, open).open;
       if (open && next) {
         const inner = stepCodeFence(line, null).open;
         if (inner && inner[0] === open[0] && inner.length >= open.length) return true;
