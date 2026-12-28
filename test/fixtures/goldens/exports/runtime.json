@@ -3109,6 +3109,7 @@
       ],
       "./think": [
         "__thinkAdapter",
+        "answerReadsHidden",
         "classifyLlmCallFailure",
         "composeExtractiveFallback",
         "composeFromEvidenceCards",
