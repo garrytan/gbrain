@@ -42,6 +42,8 @@ beforeAll(async () => {
   await engine.connect({ engine: 'pglite' } as never);
   await engine.initSchema();
   await engine.setConfig('search.track_retrieval', 'false');
+  // Long rows, so that an answer has something to cut; the default rows are short (question-passages.test.ts).
+  await engine.setConfig('search.long_page_unit', 'section');
   await asOwner(engine, async tx => {
     for (let i = 0; i < PAGES; i++) {
       const body = `# Ferry ${i}\n\nThe lantern ferry schedule for pier ${i} changed.\n\n${`Pier ${i} notes on the lantern ferry schedule, tides, crews and the ticket desk — größer. `.repeat(12 + (i % 5) * 3)}`;

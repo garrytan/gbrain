@@ -60,17 +60,21 @@ describe('default on a fresh brain', () => {
   }, 240_000);
   afterAll(async () => { await fresh?.disconnect(); }, 120_000);
 
-  test('a fresh repo-less brain with search.long_page_unit unset delivers the long hit by section, as if it were set to section', async () => {
+  test('a fresh repo-less brain with search.long_page_unit unset shows the long hit by the passages that match, which `section` and `off` replace', async () => {
     expect(await fresh.getConfig(KEY)).toBeNull();
     expect(await fresh.getConfig('sync.repo_path')).toBeNull();
     expect((await fresh.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM sources WHERE local_path IS NOT NULL`))[0].n).toBe(0);
     const policy = await withLongPagePolicy(fresh, await resolveEvidencePlan(fresh, { remote: true, returnUnit: undefined, returnWindow: undefined, budget: undefined, snippetChars: undefined, snippetCap: 0, op: 'search' }));
-    expect(policy?.longPage).toEqual({ unit: 'section', minChars: DEFAULT_LONG_PAGE_MIN_CHARS });
+    expect(policy).toMatchObject({ unit: 'auto', passages: true });
+    expect(policy?.longPage).toBeUndefined();
     for (const [name, params] of [['search', { query: 'renewal fee' }], ['query', { query: 'renewal fee', expand: false }]] as const) {
       const unset = await mcpCall(fresh, name, params);
       const section = await withConfig(fresh, { [KEY]: 'section' }, () => mcpCall(fresh, name, params));
-      expect(long(unset.rows).delivered).toEqual({ unit: 'section', reason: 'long_page' });
-      expect(unset.bytes).toBe(section.bytes);
+      const off = await withConfig(fresh, { [KEY]: 'off' }, () => mcpCall(fresh, name, params));
+      expect(long(section.rows).delivered).toEqual({ unit: 'section', reason: 'long_page' });
+      expect(long(unset.rows).delivered).toBeUndefined();
+      expect(String(long(unset.rows).chunk_text)).toContain('annual renewal fee for acme-example is 4,200 USD');
+      expect(String(long(off.rows).chunk_text)).not.toContain('annual renewal fee for acme-example is 4,200 USD');
     }
   });
 });
