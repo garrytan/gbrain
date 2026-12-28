@@ -8,6 +8,7 @@ use crate::facts::names_of_subject;
 use crate::rows::{Body, Chunk, Fact, Kept, Link, Page, Take, TimelineEntry, Version};
 use crate::saved::{Saved, State};
 use crate::store::{Called, ReadTables, Reader, Result, Snapshot};
+use serde::Deserialize;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -50,6 +51,26 @@ pub struct Replaced {
     pub now: Fact,
     /// Since when `now` holds: its own `valid_from`, or else the moment it was saved in place of the one before.
     pub since: String,
+}
+
+/// When a relationship began or ended, in a brain that was copied from Postgres. It's beside the page that the relationship starts at, as it was there.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Turn {
+    #[serde(rename = "to_page_id")]
+    pub to: u64,
+    #[serde(rename = "link_type")]
+    pub link: String,
+    /// `start` or `end`.
+    pub kind: String,
+    #[serde(rename = "occurred_on")]
+    pub on: String,
+    /// `dream` if nobody wrote it down: the day is that of another relationship that can't have been at the same time.
+    pub producer: String,
+    pub created_at: String,
+    /// The page that says so.
+    #[serde(rename = "origin_page_id")]
+    pub origin: Option<u64>,
 }
 
 /// What a fact says about where it is from. Whoever reads all it was made from may know that too.
@@ -477,6 +498,24 @@ impl Snapshot<'_> {
                     && !out.add((from, l), max)
                 {
                     break;
+                }
+            }
+            Ok(out)
+        })
+    }
+    /// When the relationships of this page to others began and ended, if the caller may read the other page and the one that says so.
+    pub fn read_turns(&self, caller: &Caller, page: u64) -> Result<Vec<Turn>> {
+        self.looking(caller, |look| {
+            let mut out = Vec::new();
+            if !look.on(page)? {
+                return Ok(out);
+            }
+            let kept = self.reader.get::<Page>(page, 0)?.unwrap_or_default().kept;
+            let rows = kept["rows"]["link_transitions"].as_array();
+            for row in rows.into_iter().flatten().filter_map(|r| r.as_str()) {
+                let turn: Turn = serde_json::from_str(row)?;
+                if look.on(turn.to)? && turn.origin.map_or(Ok(true), |o| look.page(o))? {
+                    out.push(turn);
                 }
             }
             Ok(out)

@@ -19,7 +19,7 @@ pub mod load;
 mod log;
 mod names;
 mod private_texts;
-mod reads;
+pub mod reads;
 pub mod rebuild;
 pub mod rows;
 mod saved;

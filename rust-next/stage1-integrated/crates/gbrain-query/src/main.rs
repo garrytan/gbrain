@@ -8,7 +8,7 @@
 use gbrain_query::Ask;
 use gbrain_query::brain::{Brain, Embeddings};
 use gbrain_query::embed::{Made, Turn, Which};
-use gbrain_query::gate;
+use gbrain_query::{gate, links};
 use gbrain_query::recall::Recall;
 use gbrain_records::access::Caller;
 use gbrain_records::rows::Change;
@@ -102,6 +102,12 @@ enum Request {
         #[serde(default)]
         caller: Who,
         ask: Recall,
+    },
+    /// What links where.
+    Links {
+        #[serde(default)]
+        caller: Who,
+        ask: links::Ask,
     },
     /// A command with which somebody reads or saves a page or a fact.
     Do {
@@ -598,6 +604,12 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
             let (caller, recalled) = brain.recall(|| caller.caller(brain), &ask)?;
             let known = gate::knows(brain.records.store(), &caller);
             json!({ "engine": engine(), "caller_known": known, "recalled": recalled })
+        }
+        Request::Links { caller, ask } => {
+            caller.check(brain)?;
+            let (caller, told) = brain.links(|| caller.caller(brain), &ask)?;
+            let known = gate::knows(brain.records.store(), &caller);
+            json!({ "engine": engine(), "caller_known": known, "told": told })
         }
         Request::Do { caller, key, name, params } => {
             caller.check(brain)?;
