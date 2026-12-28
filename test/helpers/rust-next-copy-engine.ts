@@ -342,7 +342,32 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       const there = await get(slug, '--source', 'desk');
       expect([there.out, (await get(slug, '--source', 'default')).code === 0]).toEqual([text, false]);
       expect(there.err).toContain('kept_beside');
-      console.log(JSON.stringify((await differ()).filter(d => !before.some(b => JSON.stringify(b) === JSON.stringify(d))), null, 1));
+      const bob = await agent(mine, 'bob', 'desk');
+      const his = async (source_id: string) => JSON.stringify(await bob.call('get_page', { slug, source_id, include_content: true, include_deleted: true }));
+      expect(await his('desk')).toContain('She grows saffron.');
+      expect(await his('desk')).not.toContain('quietly');
+      expect(await finds('saffron', 'bob', mine)).toEqual([`desk/${slug}`]);
+      expect(await soon(committed('desk', slug), t => t.includes('saffron'))).toContain('She grows saffron.');
+      await bob.end();
+      // Each of its rows is there with nothing changed but the source, and links to it keep its name.
+      const rows = (await differ()).filter(d => !before.some(b => Bun.deepEquals(b, d)));
+      expect(rows.filter(d => d.what === 'fact').length).toBeGreaterThan(5);
+      for (const { what, how } of rows) {
+        const may = { page: ['content_hash', 'frontmatter', 'other_names', 'revision', 'source'], fact: ['source'], link: ['to', 'to_slug'] }[what];
+        expect({ what, how }).toEqual({ what, how: { other_fields: may } });
+      }
+
+      await move('desk', 'hers');
+      expect((await get(slug, '--source', 'hers')).out).toBe(text);
+      await move('hers', 'default');
+      const back = await get(slug);
+      expect([back.out, back.err]).toEqual([expect.stringMatching(/visibility: private[^]*She grows saffron\./), expect.stringContaining('kept_beside')]);
+      const again = await agent(mine, 'bob', 'desk');
+      for (const source_id of ['default', 'desk', 'hers']) expect((await again.call('get_page', { slug, source_id, include_deleted: true })).refused).toBe('page_not_found');
+      await again.end();
+      expect(await finds('saffron', 'bob', mine)).toEqual([]);
+      const gone = (await differ()).filter(d => ['fact', 'take', 'entry', 'link', 'version'].includes(d.what) && (d.how === 'missing' || d.how === 'extra') && !before.some(b => Bun.deepEquals(b, d)));
+      expect(gone).toEqual([]);
     }, 120_000);
 
     test('without its records it is no brain, and says so', async () => {

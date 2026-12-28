@@ -44,7 +44,9 @@ With that home, `gbrain query`, `get`, `put`, `edit`, `delete`, `restore`, `reme
   config. Until it has them, words alone find it.
 - **A page that has no file can be found, but not opened or changed.** The end of the copy counts them and says why: a name that can't be a file's name, fields that can't be written as they are, or a broken facts or takes table in an open page.
 - **A page that was deleted in Postgres** can't be restored in the copy. Its name is free there.
-- **`gbrain pages move` is refused** in a copy.
+- **`gbrain pages move` takes along all that came with a page:** its facts, takes, links, entries and older versions, also those that no file has. If the page was in one person's private source,
+  its older versions and the facts beside it stay private from then on, with `--open` too.
+  As on Postgres, whoever may read what is private in the new source may then read what is private on the page.
 
 ## What it can't bring over
 
