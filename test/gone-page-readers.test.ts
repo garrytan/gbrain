@@ -3,9 +3,9 @@
  *
  * 1. Protects: deleting a page stays quick on a brain with many facts, also when the database has no statistics about its tables,
  *    and it narrows exactly the facts the rule names: every fact the page judges, whichever way the fact names it, except one
- *    whose claim was taken back.
+ *    whose claim was taken back. What another connection saves meanwhile widens no such fact and ends none.
  * 2. Fails when: the rows the statements go through grow with the facts times the judged facts or the records, a fact the rule
- *    names keeps its wider label, another fact changes, an input is not recorded, or a database setting stays changed.
+ *    names keeps or gets a wider label, another fact changes or ends, an input is not recorded, or a database setting stays changed.
  * 3. Real seams: PGLite, and Postgres when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -17,6 +17,7 @@ import { factProvenanceSlugSql } from '../src/core/facts/provenance-slug-sql.ts'
 import { writtenUnderAnotherPageSql } from '../src/core/facts/rename-records-sql.ts';
 import { unbackedEntitySql, withdrawalCoversRowSql } from '../src/core/facts/withdrawal-schema.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -114,9 +115,9 @@ const madeUp = async (tx: Tx, { chance, below, pick }: ReturnType<typeof dice>) 
 };
 
 for (const backend of testBackends()) describe(`facts of a page that goes for good (${backend})`, () => {
-  let engine: BrainEngine, close: () => Promise<void>;
+  let engine: BrainEngine, close: () => Promise<void>, databaseUrl = '';
   beforeAll(async () => {
-    if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    if (backend === 'postgres') ({ engine, close, databaseUrl } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
     else { const pglite = new PGLiteEngine(); await pglite.connect({ engine: 'pglite' } as never); await pglite.initSchema(); engine = pglite; close = () => pglite.disconnect(); }
     await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
   }, 240_000);
@@ -157,4 +158,51 @@ for (const backend of testBackends()) describe(`facts of a page that goes for go
     expect(narrowed).toBeGreaterThan(200);
     expect(judged).toBeGreaterThan(narrowed);
   }, 240_000);
+
+  if (backend === 'postgres') describe('while another connection saves', () => {
+    let other: PostgresEngine;
+    beforeAll(async () => { other = new PostgresEngine(); await other.connect({ database_url: databaseUrl, poolSize: 1 } as never); }, 60_000);
+    afterAll(async () => { await other?.disconnect(); });
+    /** A source with a private page, and a `world` fact that came from it and is about the bare name of the live page `alice-example`. */
+    const scene = async () => {
+      const source = `meanwhile-${crypto.randomUUID().slice(0, 8)}`;
+      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [source]);
+      const page = async (slug: string, visibility: string) => Number((await engine.executeRaw<{ id: number }>("INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter) VALUES ($1, $2, 'note', $2, 'x', jsonb_build_object('visibility', $3::text)) RETURNING id", [source, slug, visibility]))[0]!.id);
+      const fact = async (by: BrainEngine, claim: string, visibility: string) => (await by.executeRaw<{ id: string }>( // gbrain-allow-direct-insert: a fact another connection saves at a chosen moment
+        "INSERT INTO facts (source_id, entity_slug, fact, visibility, source, source_session) VALUES ($1, 'alice-example', $2, $3, 'mcp:put_page', 'put_page:notes/closed') RETURNING id::text AS id", [source, claim, visibility]))[0]!.id;
+      const read = async (id: string) => (await engine.executeRaw<{ visibility: string; active: boolean }>('SELECT visibility, expired_at IS NULL AS active FROM facts WHERE id = $1::bigint', [id]))[0];
+      const closed = await page('notes/closed', 'private');
+      return { source, closed, about: await page('alice-example', 'world'), first: await fact(engine, 'the first claim', 'world'), fact, read };
+    };
+    /** Deletes page `id` for good, with `meanwhile` run once just before the first statement that matches `at`. */
+    const deletePage = (id: number, at: RegExp, meanwhile: () => Promise<void>) => engine.transaction(async tx => {
+      let due = true;
+      await keepFactReadersWithoutPages({ executeRaw: async (sql: string, params?: unknown[]) => { if (due && at.test(sql)) { due = false; await meanwhile(); } return tx.executeRaw(sql, params); } } as Tx, { ids: [id] });
+      expect(due).toBe(false);
+      await tx.executeRaw('DELETE FROM pages WHERE id = $1', [id]);
+    });
+
+    test('a fact saved while the others are being locked cannot be opened to everyone behind the delete', async () => {
+      const again = await scene();
+      let late = '';
+      await engine.transaction(async tx => {
+        let step = 0;
+        await keepFactReadersWithoutPages({ executeRaw: async (sql: string, params?: unknown[]) => {
+          if (step === 0 && /FOR UPDATE OF f/.test(sql)) { step = 1; late = await again.fact(other, 'a claim saved late', 'private'); }
+          else if (step === 1 && /INSERT INTO derivation_inputs/.test(sql)) { step = 2; expect(await other.executeRaw(`WITH soon AS MATERIALIZED (SELECT set_config('lock_timeout', '500ms', false)) UPDATE facts SET visibility = 'world' FROM soon WHERE id = $1::bigint`, [late]).then(() => 'opened', (error: { code?: string }) => error.code)).toBe('55P03'); }
+          return tx.executeRaw(sql, params);
+        } } as Tx, { ids: [again.closed] });
+        expect(step).toBe(2);
+        await tx.executeRaw('DELETE FROM pages WHERE id = $1', [again.closed]);
+      });
+      expect(await again.read(late)).toEqual({ visibility: 'private', active: true });
+    }, 60_000);
+
+    test('a page deleted just before the facts change ends none of them', async () => {
+      const { source, closed, about, first, read } = await scene();
+      await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', 'people/other', gbrain_fact_fingerprint('the first claim'))", [source]);
+      await deletePage(closed, /UPDATE facts SET/, async () => { await other.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [about]); });
+      expect(await read(first)).toEqual({ visibility: 'world', active: true });
+    }, 60_000);
+  });
 });
