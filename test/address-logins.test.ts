@@ -65,9 +65,23 @@ DB_PASS="o'lettuce1@tulip.example"
 proxy: google:lettuce1@proxy.example.test
 curl --user google:p!lettuce1@api.example.test
 Authorization: Digest lettuce1@tulip.example
-ENV DB_PASS lettuce1@tulip.example`.split('\n').concat('password:\n          lettuce1@tulip.example', '| name | password |\n|---|---|\n| sam | lettuce1@tulip.example |',
+ENV DB_PASS lettuce1@tulip.example
+<token>lettuce1@tulip.example</token>
+<clientSecret>lettuce1@tulip.example</clientSecret>
+{"name": "DB_PASS", "value": "lettuce1@tulip.example"}
+<add key="ApiKey" value="lettuce1@tulip.example" />
+requirepass lettuce1@tulip.example
+user default on >lettuce1@tulip.example ~* +@all
+REDISCLI_AUTH=lettuce1@tulip.example
+_auth=lettuce1@tulip.example
+APP_KEY=lettuce1@tulip.example
+keytool -importkeystore -storepass lettuce1@tulip.example -keypass lettuce1@tulip.example
+gh secret set DB_PASS --body "lettuce1@tulip.example"
+aws ssm put-parameter --name /prod/db_pass --type SecureString --value lettuce1@tulip.example
+bindpw lettuce1@tulip.example`.split('\n').concat('password:\n          lettuce1@tulip.example', '| name | password |\n|---|---|\n| sam | lettuce1@tulip.example |',
   'Here is the list, sorted:\nuser,password\nsam,lettuce1@tulip.example', 'Accounts:\nuser\tpass\nsam\tlettuce1@tulip.example',
-  "mysql -u root \\\n  -p'lettuce1@tulip.example' \\\n  appdb", 'redis-cli \\\n  -h cache.example.test \\\n  -a lettuce1@tulip.example ping');
+  "mysql -u root \\\n  -p'lettuce1@tulip.example' \\\n  appdb", 'redis-cli \\\n  -h cache.example.test \\\n  -a lettuce1@tulip.example ping',
+  'env:\n  - name: API_TOKEN\n    value: lettuce1@tulip.example', '{\n  "name": "DB_PASS",\n  "value": "lettuce1@tulip.example"\n}');
 
 const KEPT = String.raw`Write to alice@example.test about it.
 Alice <alice@example.test>, Bob <bob@example.test>
@@ -106,9 +120,14 @@ author: alice@example.test
 Test pass rate: 90%, ask alice@example.test
 rsync -avz ./x alice@h1.example.test:/srv/x
 {"userKey":"alice@example.test","sortKey":"bob@example.test"}
-{"slug":"people/alice","to":"mailto:alice@example.test"}`.split('\n').concat('Hi team, please pass this along to everyone.\nAlso, alice@example.test joins tomorrow.', '| alice@example.test | pass |\n| bob@example.test | fail |', 'Best,\nAlice\nalice@example.test',
+{"slug":"people/alice","to":"mailto:alice@example.test"}
+https://app.example.test/login/users/alice@example.test
+{"tokenOwner":"alice@example.test","secret_contact":"bob@example.test"}
+<email>alice@example.test</email>
+<span class="token">alice@example.test</span>
+{"name":"GIT_AUTHOR_EMAIL","value":"alice@example.test"}`.split('\n').concat('Hi team, please pass this along to everyone.\nAlso, alice@example.test joins tomorrow.', '| alice@example.test | pass |\n| bob@example.test | fail |', 'Best,\nAlice\nalice@example.test',
   '| field | value |\n|---|---|\n| status | pass |\n| contact | alice@example.test |', 'key,value\nci_check,pass\nowner,alice@example.test', '| item | detail |\n|---|---|\n| fix | token refresh |\n| owner | alice@example.test |',
-  '## Token refresh\n\nalice@example.test will deploy the fix tomorrow.', 'All tests pass!\n\nalice@example.test, can you take a look?', 'git send-email \\\n  --to alice@example.test');
+  '## Token refresh\n\nalice@example.test will deploy the fix tomorrow.', 'All tests pass!\n\nalice@example.test, can you take a look?', 'git send-email \\\n  --to alice@example.test', 'env:\n  - name: ADMIN_EMAIL\n    value: alice@example.test');
 
 test('text that only looks like an email address stays hidden', () => {
   for (const text of HIDDEN) {
@@ -124,7 +143,8 @@ test('an ordinary email address stays as written', () => {
 test('what one text names as a login is hidden in the others too, an ordinary address is not', () => {
   const said = sureLogins(['The password for staging is lettuce1@tulip.example', 'password reset alice@example.test', 'smtp://sam:lettuce2@mail.example.test:587']);
   expect(hideAll('I used lettuce1@tulip.example and lettuce2@mail.example.test, thanks alice@example.test', said)).toBe('I used [hidden] and [hidden], thanks alice@example.test');
-  for (const text of ['Authorization: Bearer lettuce1@tulip.example', "ALTER USER 'sam'@'localhost' IDENTIFIED BY 'lettuce1@tulip.example'", "CREATE USER sam WITH PASSWORD 'lettuce1@tulip.example'", 'unzip -Plettuce1@tulip.example a.zip'])
+  for (const text of ['Authorization: Bearer lettuce1@tulip.example', "ALTER USER 'sam'@'localhost' IDENTIFIED BY 'lettuce1@tulip.example'", "CREATE USER sam WITH PASSWORD 'lettuce1@tulip.example'", 'unzip -Plettuce1@tulip.example a.zip', 'machine api.example.test login sam password lettuce1@tulip.example', 'ENV POSTGRES_PASSWORD lettuce1@tulip.example',
+    'npm config set //registry.example.test/:_authToken lettuce1@tulip.example', '<password>lettuce1@tulip.example</password>'])
     expect(hideAll('Try lettuce1@tulip.example again.', sureLogins([text]))).toBe('Try [hidden] again.');
 });
 
