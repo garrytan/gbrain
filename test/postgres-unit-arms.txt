@@ -1082,6 +1082,7 @@ test/persistence-file-import.test.ts
 test/persistence-git-subdir-origin.test.ts
 test/persistence-graph-publication.test.ts
 test/persistence-history-fixture.test.ts
+test/persistence-idle-probe-lock-bound.test.ts
 test/persistence-image-import.serial.test.ts
 test/persistence-import-batch.test.ts
 test/persistence-managed-lifecycle.test.ts

@@ -21,10 +21,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Mutex, PoisonError};
 
-const COLUMNS: &str = "search-columns.json";
+pub(crate) const COLUMNS: &str = "search-columns.json";
 /// Where the files of its pages are. Only a brain that follows Git has it.
 const SOURCES: &str = "sources.json";
-const RECORDS: &str = "records.redb";
+pub(crate) const RECORDS: &str = "records.redb";
 
 /// An embedding column's name and its number of dimensions.
 pub type Columns = BTreeMap<String, usize>;

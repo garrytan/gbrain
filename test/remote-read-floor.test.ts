@@ -25,6 +25,7 @@ const PLAIN: Record<string, string> = {
   'src/core/engine-sql/trust-tier-reads.ts listValidTimeIdentities privatePagesFilterFragment': 'the world flag of the page; the read itself is gated by privatePagesFilterForCaller',
   'src/core/engine-sql/link-temporal.ts readLinkRelationshipEvidence privatePagesFilterFragment': 'write-side: records whether a link origin is public',
   'src/core/engine-sql/belief-state.ts readBeliefStateRows privatePagesFilterFragment': 'the ledger and purge read the stored world visibility, not a caller view',
+  'src/core/brain-copy/read-postgres.ts openPage privatePagesFilterFragment': 'classification: gbrain engine copy, a local CLI command, reads the whole brain and marks what is private in the copy; it hides nothing and serves no caller',
   'src/commands/sources-add-next.ts noGrantFloorNext privatePagesFilterFragment': 'local CLI hint after sources add; never a remote read',
   'src/core/ai/decide/egress.ts visibleItems privatePagesFilterFragment': 'egress policy: which pages may leave the machine, judged as world',
   'src/core/belief/backfill.ts preparePage privatePagesFilterFragment': 'maintenance: stamps the ledger visibility of each page',

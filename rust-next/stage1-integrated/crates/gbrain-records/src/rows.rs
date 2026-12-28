@@ -32,7 +32,7 @@ macro_rules! kept {
         } )*
     };
 }
-kept!(Link; Page TimelineEntry Take Fact);
+kept!(Link Version Chunk; Page TimelineEntry Take Fact);
 
 fn blank<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
@@ -64,9 +64,9 @@ rows! {
              trust: String, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64,
              taken_from: Vec<Origin>, words_purged: bool, waits: u64, opened: u64, path: String, kept: Value }
     2 Body { truth: String, timeline: String, open: Option<(String, String)> }
-    3 Chunk { text: String, source: String }
+    3 Chunk { text: String, source: String, kept: Value }
     4 Version { revision: String, title: String, kind: String, frontmatter: Value, content_hash: String, at: String, reason: String,
-                truth: String, timeline: String, open: Option<(String, String)> }
+                truth: String, timeline: String, open: Option<(String, String)>, kept: Value }
     5 Link { to: u64, kind: String, context: String, source: String, form: String, created_at: String, past: bool, start: String, end: String,
              stated_on: String, origin: u64, to_slug: String, kept: Value }
     6 TimelineEntry { date: String, source: String, summary: String, detail: String, created_at: String,
@@ -106,8 +106,8 @@ rows! {
 // belongs to nobody else. A source without a row is nobody's: only the command line reads it. With `private_to`, a member's id or `owner` for the brain's owner, everything in the
 // source counts as marked private and is for that person alone, whatever `owners` and `owner_only` say. What is read from its files is trusted no more than `trust` says, if it says anything. Pages of an `archived` source are in no list for search, whoever asks. `owners` are the members a source belongs to, in shipped GBrain's `access_member_sources`.
 rows! {
-    30 Member { id: String, email: String, groups: Vec<String>, disabled: bool, sources: Option<BTreeSet<String>> }
-    32 Source { id: String, owner_only: bool, owners: Vec<String>, archived: bool, private_to: String, trust: String }
+    30 Member { id: String, email: String, groups: Vec<String>, disabled: bool, sources: Option<BTreeSet<String>>, kept: Value }
+    32 Source { id: String, owner_only: bool, owners: Vec<String>, archived: bool, private_to: String, trust: String, kept: Value }
     33 Settings { owner: String }
     34 Loading {}
     35 FollowedTo { source: String, commit: String }
