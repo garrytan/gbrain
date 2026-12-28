@@ -165,6 +165,8 @@ function pageEntry(result: PageResult, ctx: OperationContext): Record<string, un
       ...(outcome.fences_normalized ? { fences_normalized: outcome.fences_normalized } : {}),
       ...(outcome.quarantined ? { quarantined: outcome.quarantined } : {}),
       ...(outcome.timeline_rows_removed ? { timeline_rows_removed: outcome.timeline_rows_removed } : {}),
+      ...(outcome.privacy_labels_kept ? { privacy_labels_kept: outcome.privacy_labels_kept } : {}),
+      ...(outcome.trust_lowered ? { trust_lowered: outcome.trust_lowered } : {}),
       ...(outcome.reason_recorded ? { reason_recorded: outcome.reason_recorded } : {}) };
   } catch (error) {
     if (!(error instanceof OperationError)) throw error;
