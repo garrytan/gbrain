@@ -654,7 +654,11 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
   private async probeQuery<T>(lane: ReservedConnection | undefined, sql: string, params: unknown[], signal?: AbortSignal): Promise<T[]> {
     if (!lane || this.laneInUse) return this.statements.executeRaw<T>(sql, params, { signal, jitOff: true });
     this.probeOnLane = true;
-    const query = readReservedJitOff<T>(lane, sql, params);
+    // The lane's reserved query cannot be cancelled: the phase's deadline goes to the server with it, so a lock another
+    // session holds ends the read there (57014) and the connection comes back instead of waiting for the server's default.
+    const phaseMs = this.opts.phaseMs ?? 5000;
+    const left = Math.max(1, Math.ceil(phaseMs - (this.phaseStartedAt ? performance.now() - this.phaseStartedAt : 0)));
+    const query = readReservedJitOff<T>(lane, sql, params, left);
     void query.then(() => { this.probeOnLane = false; }, () => { this.probeOnLane = false; });
     if (!signal) return query;
     const aborted = Promise.withResolvers<never>();

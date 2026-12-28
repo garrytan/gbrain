@@ -765,6 +765,10 @@ impl Snapshot<'_> {
     pub fn unchecked(&self) -> &Reader<ReadTables> {
         &self.reader
     }
+    pub(crate) fn counter(&self, name: &str) -> Result<u64> {
+        let counters = self.tx.open_table(COUNTERS)?;
+        Ok(counters.get(name)?.map_or(0, |v| v.value()))
+    }
     pub(crate) fn access(&self) -> Result<Arc<Access>> {
         let (version, access) = self.store.access.lock().unwrap().clone();
         if version == self.access_version {
@@ -933,8 +937,16 @@ impl Store {
         }
         Ok(store)
     }
+    /// What `rebuild` began, whichever brain it's for.
+    pub fn open_begun(dir: &Path, cache_bytes: usize) -> Result<Self> {
+        let store = Self::open_any(dir, cache_bytes, Arc::default(), None)?;
+        if store.snapshot()?.reader.get::<Loading>(STORE, 0)?.is_none() {
+            return refuse("a_brain_is_there: only one that was begun is rebuilt");
+        }
+        Ok(store)
+    }
     /// Whether making the store was begun and not finished.
-    pub(crate) fn is_begun(dir: &Path, cache_bytes: usize) -> Result<bool> {
+    pub fn is_begun(dir: &Path, cache_bytes: usize) -> Result<bool> {
         let store = Self::open_any(dir, cache_bytes, Arc::default(), None)?;
         let v = store.snapshot()?;
         Ok(v.reader.get::<Loading>(STORE, 0)?.is_some())
