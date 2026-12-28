@@ -140,8 +140,13 @@ function decideSlotSpec(slot: string, row: number, replacement: string): Retired
   };
 }
 
+function endingSearchOption(name: string, row: number, replacement: string): RetiredFeatureSpec {
+  const key = `search.${name}`;
+  return { id: `search_${name}`, row, setting: key, plane: 'db', state: 'announced', replacement, clearCommand: `gbrain config unset ${key}`, detect: dbTruthy(key) };
+}
+
 /**
- * All 28 COO-approved off-by-default removals (2026-12-23).
+ * The 28 off-by-default removals approved on 2026-12-23, and the ones announced since.
  *
  * Intentionally excluded:
  *   - `search.relational_rerank_pin` (default 3 in every search mode; not off)
@@ -493,6 +498,10 @@ export const RETIRED_FEATURE_WARNINGS: readonly RetiredFeatureSpec[] = [
       return v !== '' && v !== 'off';
     },
   },
+  // Rows 43–45 (GBRA-2304): switched on, none of them made search clearly better in the December 2026 retest.
+  endingSearchOption('alias_token_hop', 43, 'One word of a longer question will no longer move the page it is an alias of to the front; a question that is only the alias still finds it.'),
+  endingSearchOption('keyword_phrase', 44, 'Keyword search will no longer raise text that repeats the whole question word for word; to find a passage word for word, use gbrain search --exact (search_exact over MCP).'),
+  endingSearchOption('title_qualified', 45, 'A person or company named inside a longer question will get no extra raise; a question about its title still finds it.'),
 ];
 
 /** Pure, read-only evaluation of retired/retiring feature specs against a caller-supplied context. */
