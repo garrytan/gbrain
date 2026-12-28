@@ -1,13 +1,14 @@
 //! A page goes from one source to another, which has a repository of its own. It's one save for everybody who reads, and two in Git: the page is in its
 //! new source first, and then it goes from the old one. That one's history keeps its text.
 
-use crate::{Inner, Known, names, refuse};
+use crate::{Inner, Known, names, newest_save, refuse};
 use gbrain_git::{Base, Bytes, File, Save, hash};
 use gbrain_records::access::{Access, Caller};
 use gbrain_records::files::Text;
 use gbrain_records::rows::{Body, Saving};
 use gbrain_records::store::{Error, Result};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// Which page, and where it goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,7 +25,62 @@ pub struct Move {
     pub seen: Option<Vec<u8>>,
 }
 
+/// Why the old file goes, as its commit says it.
+fn why(path: &str) -> String {
+    format!("{path} is in another source now")
+}
+/// Whether a commit with this message has the save that took this file to another source. Everything that waits goes into one commit, so it can have
+/// deleted other pages as well. Each save has a line there, with its reason if there are several. That of a single one is the first line.
+fn takes_out(message: &str, path: &str) -> bool {
+    let why = why(path);
+    let alone = message.lines().next() == Some(&*why);
+    let end = format!(": {}", why.replace(['<', '>'], " "));
+    message.lines().any(|l| {
+        let id = l
+            .strip_prefix("Gbrain-Save: ")
+            .and_then(|l| l.split(' ').next());
+        id.is_some_and(|id| id.ends_with(":out")) && (alone || l.ends_with(&end))
+    })
+}
+
 impl Inner {
+    /// Whether this file is gone because its page went to another source, under this name or one that somebody gave the file later in Git. Then it isn't a
+    /// deleted page of this source, and what `last` says of it is for nobody here.
+    pub fn went_elsewhere(&self, source: &str, path: &str) -> Result<bool> {
+        let s = self.source(source)?;
+        let (mut path, mut asked) = (path.to_string(), BTreeSet::new());
+        loop {
+            let at = self.followed(source)?;
+            let waits = self.engine.look(|all| {
+                let (_, w, bytes) = newest_save(all, source, &path)?;
+                Some(bytes.is_none() && !w.saving.after.is_empty())
+            });
+            if let Some(went) = waits {
+                return Ok(went);
+            }
+            // A save can have gone to Git in between, and would be in neither.
+            if self.followed(source)? != at {
+                continue;
+            }
+            let Some(at) = at.filter(|_| asked.insert(path.clone())) else {
+                return Ok(false);
+            };
+            if s.repo.read_all(&at, std::slice::from_ref(&path))?[0].is_some() {
+                return Ok(false);
+            }
+            let Some(gone) = s.repo.gone(&at, &path)? else {
+                return Ok(false);
+            };
+            if takes_out(&s.repo.message(&gone)?, &path) {
+                return Ok(true);
+            }
+            let Some(next) = s.repo.renamed(&gone, &path)? else {
+                return Ok(false);
+            };
+            path = next;
+        }
+    }
+
     /// Whether Git's newest commit of the source has this file. Its history keeps it, also if the page goes to another source.
     pub fn is_in_git(&self, source: &str, path: &str) -> Result<bool> {
         let s = self.source(source)?;
@@ -206,7 +262,7 @@ impl Inner {
                 Save {
                     id: format!("{}:out", save.id),
                     files: gone,
-                    why: format!("{} is in another source now", m.path),
+                    why: why(&m.path),
                     settles: Vec::new(),
                     ..save.clone()
                 },

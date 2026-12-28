@@ -50,6 +50,146 @@ fn all_bobs(b: &Test) {
     }));
 }
 
+/// What carol gets if she asks for a page of the team that isn't there any more, and then wants it back.
+fn hears(b: &Test, slug: &str) -> [String; 2] {
+    let carol = member("carol", "team");
+    let ask = json!({ "slug": slug, "source_id": "team" });
+    let deleted = with(&ask, json!({ "include_deleted": true }));
+    let back = with(&ask, json!({ "request_id": format!("back-{slug}") }));
+    [
+        b.code(&carol, "get_page", deleted),
+        b.code(&carol, "restore_page", back),
+    ]
+}
+const NOTHING: [&str; 2] = ["page_not_found", "page_not_found"];
+fn is_back([read, back]: [String; 2], what: &str) {
+    assert!(read.contains(what), "{read}");
+    assert!(back.contains("restored"), "{back}");
+}
+fn delete(b: &Test, source: &str, slug: &str, purge: bool, request: &str) {
+    let page = json!({ "slug": slug, "source_id": source, "force": true });
+    let how = json!({ "purge": purge, "request_id": request });
+    b.ok(&local(), "delete_page", with(&page, how));
+}
+
+#[test]
+fn a_page_that_went_to_another_source_is_no_deleted_one_in_the_old() {
+    let mut b = Test::new("moving-went");
+    all_bobs(&b);
+    // Somebody called it otherwise before, by hand.
+    b.write("team", "notes/idea", PLAN);
+    b.git("team", &["mv", "notes/idea.md", "notes/plan.md"]);
+    b.git("team", &["commit", "-q", "-m", "a better name"]);
+    b.commit("team");
+    moved(&b, "team", "bob", false, "r1");
+    for step in ["it waits", "in Git", "made again"] {
+        match step {
+            "in Git" => {
+                b.commit("bob");
+                b.commit("team");
+                assert_eq!(b.in_git("team", "notes/plan"), None);
+            }
+            "made again" => {
+                b.rebuilt();
+                all_bobs(&b);
+            }
+            _ => {}
+        }
+        for slug in ["notes/plan", "notes/idea"] {
+            assert_eq!(hears(&b, slug), NOTHING, "{step}: {slug}");
+        }
+        assert_eq!(b.text("bob", "notes/plan").as_deref(), Some(PLAN));
+    }
+
+    // Once it's back and deleted here, it's a deleted page like any other.
+    moved(&b, "bob", "team", true, "r2");
+    delete(&b, "team", "notes/plan", false, "r3");
+    b.commit("team");
+    b.commit("bob");
+    is_back(hears(&b, "notes/plan"), "first");
+}
+
+#[test]
+fn a_page_that_moved_and_was_purged_is_nowhere_and_a_new_one_of_its_name_stays() {
+    let b = Test::new("moving-purged");
+    b.write("team", "notes/plan", PLAN);
+    moved(&b, "team", "alice", false, "r1");
+    b.commit("alice");
+    b.commit("team");
+    delete(&b, "alice", "notes/plan", true, "r2");
+    assert_eq!(hears(&b, "notes/plan"), NOTHING);
+
+    b.write("team", "notes/plan", "Soup on Monday.\n");
+    let ask = json!({ "slug": "notes/plan", "include_deleted": true });
+    let carol = member("carol", "team");
+    assert_eq!(
+        b.ok(&carol, "get_page", ask)["compiled_truth"],
+        "Soup on Monday.\n"
+    );
+    delete(&b, "team", "notes/plan", false, "r3");
+    b.commit("team");
+    is_back(hears(&b, "notes/plan"), "Soup");
+}
+
+#[test]
+fn whoever_moved_a_page_can_still_purge_what_its_old_source_has_of_it() {
+    let b = Test::new("moving-left");
+    b.write("team", "notes/plan", PLAN);
+    moved(&b, "team", "alice", false, "r1");
+    b.commit("alice");
+    b.commit("team");
+    delete(&b, "team", "notes/plan", true, "r2");
+    assert_eq!(b.text("alice", "notes/plan").as_deref(), Some(PLAN));
+    // Then nobody brings it back by hand either.
+    b.write("team", "notes/plan", PLAN);
+    assert_eq!(number(&b, "team"), None);
+}
+
+#[test]
+fn a_page_that_was_deleted_in_the_commit_of_a_move_can_be_restored() {
+    let b = Test::new("moving-together");
+    b.write("team", "notes/plan", PLAN);
+    b.write("team", "notes/soup", "Soup on Monday.\n");
+    delete(&b, "team", "notes/soup", false, "r1");
+    moved(&b, "team", "alice", false, "r2");
+    b.commit("alice");
+    b.commit("team");
+    let commit = b.git("team", &["show", "--format=%B", "--name-status", "main"]);
+    for part in [":out ", "D\tnotes/plan.md", "D\tnotes/soup.md"] {
+        assert!(commit.contains(part), "{commit}");
+    }
+    assert_eq!(hears(&b, "notes/plan"), NOTHING);
+    is_back(hears(&b, "notes/soup"), "Soup");
+}
+
+#[test]
+fn a_source_that_is_all_the_owners_gives_no_page_and_takes_none() {
+    let b = Test::new("moving-owners");
+    b.write("bob", "notes/plan", PLAN);
+    b.set(&Change::PutSource(Source {
+        id: "bob".into(),
+        owner_only: true,
+        ..Source::default()
+    }));
+    let now = json!({ "expected_revision": b.revision("bob", "notes/plan"), "request_id": "r1" });
+    for more in [json!({ "preview": true }), now] {
+        for (from, to) in [("bob", "team"), ("alice", "bob")] {
+            let code = b.code(&local(), "move_page", go(from, to, more.clone()));
+            assert_eq!(code, "invalid_params", "{from} {to} {more}");
+        }
+    }
+    assert_eq!(b.text("bob", "notes/plan").as_deref(), Some(PLAN));
+    assert_eq!(b.text("team", "notes/plan"), None);
+    // One that is for one person alone is a private source, whatever else it says.
+    b.set(&Change::PutSource(Source {
+        id: "bob".into(),
+        owner_only: true,
+        private_to: "bob".into(),
+        ..Source::default()
+    }));
+    assert_eq!(moved(&b, "bob", "team", false, "r2")["marks_private"], true);
+}
+
 #[test]
 fn a_preview_changes_nothing_and_the_move_does_what_it_said() {
     let mut b = Test::new("moving");

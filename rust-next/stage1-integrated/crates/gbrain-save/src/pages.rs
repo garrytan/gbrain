@@ -238,7 +238,9 @@ impl Ask<'_> {
             .clone()
             .map_or_else(|| self.host.sources(), |s| vec![s]);
         for source in sources {
-            if let Some((_, text, _)) = self.deleted(slug, &source)? {
+            if let Some((path, text, _)) = self.deleted(slug, &source)?
+                && !self.host.went_elsewhere(&source, &path)?
+            {
                 let seen = self.seen(&source, &text);
                 let (above, below) = parts(&seen);
                 return Ok(
@@ -447,6 +449,9 @@ impl Ask<'_> {
             let Some((path, text, was_private)) = self.deleted(&slug, &source)? else {
                 return not_there(&slug);
             };
+            if self.host.went_elsewhere(&source, &path)? {
+                return not_there(&slug);
+            }
             let text = with_mark(was_private, &text)?;
             let is_private = !is_open(&text);
             let answer = json!({ "slug": slug, "status": "restored", "revision": revision(&self.seen(&source, &text)), "noop": false, "visibility": self.visibility(&source, is_private) });
@@ -538,6 +543,17 @@ impl Ask<'_> {
             let access = self.access();
             self.may_write(&access, from)?;
             self.may_write(&access, to)?;
+            let mut both = access.sources.iter().filter(|s| s.id == from || s.id == to);
+            if let Some(s) = both.find(|s| s.owner_only && s.private_to.is_empty()) {
+                return refuse(
+                    "invalid_params",
+                    format!(
+                        "Everything in source {} is for the brain's owner alone (owner_only), so its pages don't move.",
+                        s.id
+                    ),
+                    "Save what others may read as a page of the other source. Nothing was moved.",
+                );
+            }
             let Some(old) = self.page(from, &slug)? else {
                 if self.page(to, &slug)?.is_some() {
                     return refuse(

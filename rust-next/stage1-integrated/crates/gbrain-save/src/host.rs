@@ -84,6 +84,10 @@ impl Host<'_> {
     pub fn last(&self, source: &str, path: &str) -> Result<Option<Vec<u8>>> {
         Ok(self.brain.last(source, path)?)
     }
+    /// Whether it isn't deleted, but in another source.
+    pub fn went_elsewhere(&self, source: &str, path: &str) -> Result<bool> {
+        Ok(self.brain.went_elsewhere(source, path)?)
+    }
     pub fn known(&self, number: &str) -> Result<Option<Known>> {
         Ok(self.brain.known(number)?)
     }
