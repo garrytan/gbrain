@@ -133,7 +133,7 @@ describe('gbrain query', () => {
 
   test('replaced facts come beside the results, only for pages that are still there', async () => {
     const item = (slug: string, facts: object) => ({ ...row, citation: { ...row.citation, slug }, text: 'A kettle. '.repeat(20), ...facts });
-    const [boiled, old] = [{ fact: 'It whistles', valid_from: '2025-01-02', superseded_by: { fact: 'It hums', valid_from: '2025-03-04T05:06:07Z' } }, { fact: 'x'.repeat(1400), valid_from: '', superseded_by: { fact: 'It is new', valid_from: '2025-03-05' } }];
+    const [boiled, old] = [{ fact: 'It whistles', valid_from: '2025-01-02', superseded_by: { fact: 'It hums', valid_from: '2025-03-04T05:06:07Z' } }, { fact: 'x'.repeat(4400), valid_from: '', superseded_by: { fact: 'It is new', valid_from: '2025-03-05' } }];
     more = { results: [item('notes/kettle', { replaced: [boiled] }), item('notes/pot', { replaced: [old], more_replaced: true })] };
     const ask = async (args: string[]) => {
       const { out, err } = await gbrain(['query', 'kettle', '--json', '--timings', ...args]);
