@@ -12,7 +12,7 @@ import { outsidePageNote, type SavedClaims } from '../eligibility/saved-claims.t
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { admitsTrust } from '../trust/tier.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { fenceTranscriptText, isQuotedPageType, isUnfencedFrontmatterScalar, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
+import { fencePageText, fenceTranscriptText, isQuotedPageType, isUnfencedFrontmatterScalar, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingPage } from '../search/operator-meetings.ts';
 
 /**
@@ -184,7 +184,7 @@ export interface GetPageProjectionOpts {
  */
 export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
   const { revision, tags, resolved_slug, content_flag, quarantined } = o;
-  const fence = (text: string) => (text ? fenceTranscriptText(text, stored.slug) : text);
+  const fence = (text: string) => (text ? fencePageText(text, stored.slug) : text);
   const summarize = o.neutralize === true && (!o.includeContent || o.readingContent === true);
   const plain = summarize ? { ...stored, compiled_truth: stored.compiled_truth && neutralizeToolCalls(stored.compiled_truth), timeline: stored.timeline && neutralizeToolCalls(stored.timeline) } : stored;
   const { tags: shownTags, ...meta } = quotedPageMeta(stored, o.quote === true, tags);

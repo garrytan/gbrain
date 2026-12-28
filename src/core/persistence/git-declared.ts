@@ -106,6 +106,20 @@ export async function withholdsPrivatePages(engine: BrainEngine, sourceId: strin
   return await sourceCanonicalGit(engine, sourceId) && !await isPrivateSource(engine, sourceId);
 }
 
+/**
+ * Whether a page that text was taken from (`inputs`, the recorded page inputs) is kept out of Git for its privacy in a source
+ * that keeps private pages out of its files, so the text belongs in no file either. A page with no row counts: it may have been private.
+ */
+export async function takenFromPrivatePage(engine: BrainEngine, sourceId: string, inputs: ReadonlyArray<{ table: string; id: number | string }>): Promise<boolean> {
+  const ids = [...new Set(inputs.filter(input => input.table === 'pages').map(input => String(input.id)))];
+  if (!ids.length || !await withholdsPrivatePages(engine, sourceId)) return false;
+  const pages = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; type: string | null; frontmatter: unknown }>(
+    'SELECT id, source_id, slug, type, frontmatter FROM pages WHERE id::text = ANY($1::text[])', [ids]);
+  if (pages.length < ids.length) return true;
+  for (const page of pages) if (await privacyClass(engine, page.source_id, { ...page, id: Number(page.id) })) return true;
+  return false;
+}
+
 /** The declared class a strict page belongs to by its slug, its prior file and its content, or null when it belongs in Git. */
 export async function strictPageClass(engine: BrainEngine, sourceId: string, root: string,
   page: { id?: number | null; slug: string; type?: string | null; frontmatter?: unknown }, before: RecordedFile | null): Promise<StrictClass | null> {
@@ -219,6 +233,10 @@ export function privateCommitRefused(row: Pick<WriteRequest, 'source_id' | 'slug
       verify: { argv: ['gbrain', 'sources', 'git-gap', row.source_id, '--json'] } } });
 }
 
+/** The publication saved or retired a database fact about the page and left the page, and any file it has, as it was. */
+export const leavesPageAsIs = (prepared: { file?: unknown; databaseOnlyReason?: string } | null | undefined): boolean =>
+  !prepared?.file && (prepared?.databaseOnlyReason === 'connector_page' || prepared?.databaseOnlyReason === 'private_origin');
+
 /** What the publication checks read of a prepared publication: its file target, noop flag and database-only reason. */
 type StrictPublication = { noop?: boolean; databaseOnlyReason?: string; file?: Pick<PageMutationFile, 'content'> };
 
@@ -261,7 +279,8 @@ export async function declareStrictPublication(tx: BrainEngine, row: WriteReques
   // GBRA-190 G4: a withdrawal writes no page content of its own; the files it strikes are its Git home (forget-prepare.ts).
   if ((row.operation === 'forget' || row.operation === 'forget_fact') && !prepared.file) return;
   // A fact about a page a connector writes has its home in the database. Saving, linking or retiring one leaves the page
-  // as it was, so there is nothing to declare and the page keeps the class it is stamped with.
+  // as it was, so there is nothing to declare and the page keeps the class it is stamped with. So does a fact taken from a private page.
+  if (prepared.databaseOnlyReason === 'private_origin' && leavesPageAsIs(prepared) && before?.revision === final.revision) return;
   if (!prepared.file && before?.revision === final.revision && await isConnectorPage(tx, row.source_id, row.slug)) return;
   const [stored] = await tx.executeRaw<{ reason: string | null }>('SELECT database_only_reason AS reason FROM pages WHERE id=$1', [final.page.id]);
   const reason = stored?.reason ?? null;

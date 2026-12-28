@@ -566,6 +566,10 @@ page, and keeps a copy first:
   overwritten: add `--to <new slug>`.
 - `gbrain pages kept erase <id>` deletes a copy for good.
 
+A folder you import again leaves the page deleted, also after the cleanup: an unchanged file
+is skipped, and a changed one is refused by name. Bring the copy back first, or save the
+file as the page with `gbrain put <slug> < <file>`; the next import follows it again.
+
 The facts and links written in its text come back with it. **Links from other pages, facts
 that aren't in its text and older versions don't come back by themselves yet,** and neither do
 takes and timeline entries that others couldn't see. The command counts what stayed behind;
@@ -577,6 +581,10 @@ made from kept others out, it comes back private, even if that rule is gone by t
 Only the owner can see the copies, on the machine the brain runs on; connected agents
 and other people aren't told about them. A database backup contains them, and
 `gbrain backup create` says so. A Markdown export doesn't.
+
+A saved chat with a purged page stays out when the chat goes on: `gbrain transcripts ingest`
+and `gbrain connectors sync` leave the whole chat out and say so. To have it again, run
+`gbrain pages unpurge <slug>` and import the chat again (a connector with `--full`).
 
 A purge you order keeps no copy: `gbrain delete <slug> --purge`,
 `gbrain pages purge-deleted`, `gbrain maintain --purge` and a submitted `purge` job.

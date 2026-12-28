@@ -3,6 +3,7 @@ import type { BrainEngine } from '../engine.ts';
 import { isQuarantined } from '../quarantine.ts';
 import type { ParsedPage } from '../import-file.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
+import { storedBodyChunks } from './read-quote-guard.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence } from '../takes-fence.ts';
@@ -22,7 +23,7 @@ import type { BodyRegion } from '../page-body/types.ts';
 import { createHash } from 'node:crypto';
 import { materializedMarker, materializedMarkerHash, timelineKey, timelineKeyHash } from '../timeline-marker.ts';
 import { OperationError } from '../ops/contract.ts';
-import { protectedRegions } from '../fence-scan.ts';
+import { protectedRegions, stepCodeFence } from '../fence-scan.ts';
 import { FENCE_ROWS_MAX, fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import type { FenceSection } from '../fence-repair/types.ts';
 import { MEETING_SOURCE_PREFIX } from '../search/meeting-timeline-access.ts';
@@ -673,9 +674,11 @@ export function compileCanonicalProjections(page: ParsedPage, slug: string, sour
  * Facts everyone may read are the exception (GST-7254): a code fence with no partner makes a quoted example live and
  * stores its rows, and the write that closes the block takes them back. They expire with their before-state recorded, and
  * the page keeps their text. Returns whether every stored row of the page is in such an example and no fence is live.
+ * #13053: that takes a page that had such a code fence and no table of its own before it (`strayFence`). On any other page the write put its real table into
+ * a code block: the page then has no fence, so its rows are held for the user (`fence_absent`) and none expires.
  */
 async function refuseQuotedFenceLoss(tx: BrainEngine, pageId: number, quoted: { facts: Map<string, FenceSection>; takes: Map<string, FenceSection> },
-  takeRowsGone: number[], factRows: ReturnType<typeof extractFactsFromFenceText>, read: FenceRead['state'], slug: string, sourceId: string): Promise<boolean> {
+  takeRowsGone: number[], factRows: ReturnType<typeof extractFactsFromFenceText>, read: FenceRead['state'], strayFence: boolean, slug: string, sourceId: string): Promise<boolean> {
   const refuse = (fence: 'facts' | 'takes', lost: Array<{ row_num: number; section: FenceSection }>) => fenceOperationError({ reason: 'quoted_fence_rows', fence,
     section: lost[0]!.section, rows: [...new Set(lost.map(r => Number(r.row_num)))].slice(0, FENCE_ROWS_MAX), columns: [], line: null }, slug, sourceId);
   if (quoted.takes.size && takeRowsGone.length) {
@@ -693,7 +696,47 @@ async function refuseQuotedFenceLoss(tx: BrainEngine, pageId: number, quoted: { 
   if (!lost.length) return false;
   const example = read === 'absent' && stored.every(r => r.section || r.extracted);
   if (lost.some(r => r.visibility !== 'world') || !example && read !== 'parsed') throw refuse('facts', lost);
-  return example;
+  return example && strayFence;
+}
+
+/**
+ * Whether a code fence of a stored body has no partner, or closed another block than its own (fence-scan.ts `mispaired`), which
+ * makes a quoted table live; and whether a facts table stands outside code. `generation`: a version's, for a body kept in segments.
+ */
+async function readCodeFences(engine: BrainEngine, page: PageSnapshot['page'], generation?: number): Promise<{ stray: boolean; factsTable: boolean }> {
+  let open: string | null = null;
+  let rest = '';
+  let stray = false, factsTable = false;
+  const read = (line: string) => {
+    if (line === '\0') { stray ||= open !== null; open = null; return; }
+    if (open === null) factsTable ||= line.trim() === FACTS_FENCE_BEGIN;
+    const next: string | null = stepCodeFence(line, open).open;
+    if (open && next) {
+      const inner = stepCodeFence(line, null).open;
+      stray ||= !!inner && inner[0] === open[0] && inner.length >= open.length;
+    }
+    open = next;
+  };
+  for await (const chunk of storedBodyChunks(engine, page, [], '\n\0\n', generation)) {
+    const lines = (rest + chunk).split('\n');
+    rest = lines.pop()!;
+    lines.forEach(read);
+  }
+  read(rest);
+  return { stray: stray || open !== null, factsTable };
+}
+
+/**
+ * Whether the stored page has a code fence without a partner that made an example live, rather than a facts table of its own: in
+ * the newest earlier version whose code blocks all close, no facts table stood outside code.
+ */
+async function strayFenceMadeTableLive(engine: BrainEngine, page: PageSnapshot['page']): Promise<boolean> {
+  if (!(await readCodeFences(engine, page)).stray) return false;
+  for (const version of await engine.getVersions(page.slug, { sourceId: page.source_id, limit: 50 })) {
+    const before = await readCodeFences(engine, { ...version, id: version.page_id, source_id: page.source_id } as unknown as PageSnapshot['page'], version.body_generation);
+    if (!before.stray) return !before.factsTable;
+  }
+  return true;
 }
 
 /** A new fence row's number already names a different stored take: typed `invalid_fence`, wire `take_row_collision` (E4). */
@@ -719,6 +762,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   const projectFences = !isQuarantined(page.frontmatter);
   // GBRA-161 PR 2: the incoming body's fences decide the fact and take generations; an absent one retires nothing.
   const fenceReads = { facts: readFenceBlocks(page, 'facts'), takes: readFenceBlocks(page, 'takes') };
+  const strayFence = !!prior && !!quoted?.facts.size && await strayFenceMadeTableLive(engine, prior.page);
   // G5: the links fence projects its own edges; a body with no fence (or one that does not parse) leaves them as they are.
   const fenceLinks = projectFences && !bodyUnread(page) ? await linksFenceProjectionRows(engine, sourceId, page) : null;
   const priorFence = fenceLinks && prior && !bodyUnread(prior.page) ? readPageLinksFence(prior.page) : null;
@@ -788,7 +832,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
         rows: [...heldTimeline].map(([rowId, tier]) => ({ id: rowId, tier, change: deletionRows.some(row => Number(row.id) === rowId) ? 'removed' as const : 'detail_changed' as const })) }),
       ...await contestHeldRows(tx, { sourceId, slug, table: 'takes', proposer: 'fence_projection', rows: heldTakes }),
     ];
-    const exampleAgain = !!quoted && projectFences && await refuseQuotedFenceLoss(tx, id, quoted, takeRowsGone, factRows, fenceReads.facts.state, slug, sourceId);
+    const exampleAgain = !!quoted && projectFences && await refuseQuotedFenceLoss(tx, id, quoted, takeRowsGone, factRows, fenceReads.facts.state, strayFence, slug, sourceId);
     // Fact IDs in permanent receipts remain meaningful when a canonical row is
     // removed/replaced. Expire and detach its row position instead of deleting it.
     // Conversation-extractor rows share the page coordinate without a fence

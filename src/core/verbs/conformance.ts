@@ -331,10 +331,7 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 }
 
 function unwrapQuotedText(text: string): string {
-  if (!text.startsWith('[quoted ')) return text;
-  const open = text.indexOf('\n```text\n');
-  if (open < 0 || !text.endsWith('\n```')) return text;
-  return text.slice(open + 9, -4);
+  return /^\[quoted [^\n]*\n(`{3,})text\n([\s\S]*)\n\1$/.exec(text)?.[2] ?? text;
 }
 
 function seedMatchesRun(snapshot: Record<string, unknown>, marker: string, seedTitle: string, seedBody: string): boolean {

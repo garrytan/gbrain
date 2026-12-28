@@ -223,6 +223,12 @@ of the page it was made from, and the two get separated, it gets
 too, unless you pass `--open`. With `--open`, what the private source remembers
 about it besides the page stays there.
 
+**Facts saved later.** When you save a fact in another source about somebody
+whose page is private here, `remember` saves it private and says so. To keep it
+with the page, pass this source as `source_id`; to share it, pass
+`visibility: "world"`. `gbrain repair visibility --class other-source` lists the
+open facts other sources already hold about such pages.
+
 **Links.** Pages in a private source link to pages in the default source as
 usual. A link from a page in the default source to a moved page disappears
 from the graph the next time that page is saved, unless

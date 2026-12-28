@@ -735,7 +735,6 @@ for (const backend of testBackends()) {
             const slug = `notes/open-${name}-${op.replace(/[_ ]/g, '-')}-${large ? 'large' : 'small'}`;
             await seedSized(slug, large, ['Intro.', ...extra], timelineOf());
             const before = await stored(slug);
-            const original = large ? '' : (await read(slug)).content;
             const write = adding(slug, open, large)[op]![1];
             const refusal = refusals[slug.slice('notes/open-'.length)];
             if (refusal) { await refused(slug, write, refusal); continue; }
@@ -743,13 +742,6 @@ for (const backend of testBackends()) {
             expect({ slug, ok: out.ok, text: out.ok ? '' : out.text }).toEqual({ slug, ok: true, text: '' });
             const after = await stored(slug);
             expect(`${after.truth}\n${after.timeline}`).toContain('const a = 1;');
-            if (slug.endsWith('open-live-put-page-in-the-body-small')) {
-              // The caller's own text puts the public facts table into the code block: it is an example until a save ends the block above it.
-              expect({ facts: after.facts, takes: after.takes, claims: liveClaims(after).flat() }).toEqual({ facts: [], takes: before.takes, claims: ['Real take', 'Real take'] });
-              await succeed('put_page', { slug, content: original, expected_revision: await revision(slug), wait_ms: 25_000 });
-              expect({ facts: (await stored(slug)).facts, takes: (await stored(slug)).takes }).toEqual({ facts: before.facts, takes: before.takes });
-              continue;
-            }
             expect({ claims: liveClaims(after), facts: after.facts }).toEqual({ claims: liveClaims(before), facts: before.facts });
           }
         }
