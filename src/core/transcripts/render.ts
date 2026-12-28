@@ -136,7 +136,8 @@ export interface RedactedSession {
 /** Start, end and rule of one redacted secret. */
 export type RedactedSpan = [from: number, to: number, rule: string];
 /** A login that looks like an email address: its rule in a span, and its mark, the same as before addresses stayed readable, so a page saved then is still the same page. */
-const [LOGIN_RULE, LOGIN_MARK] = ['login_address', 'user-pattern'];
+export const LOGIN_RULE = 'login_address';
+const LOGIN_MARK = 'user-pattern';
 
 let known: WeakMap<TranscriptMessage, readonly RedactedSpan[]> | undefined;
 /** Places in a message that are redacted whatever the rules find there now (known-secrets.ts). */

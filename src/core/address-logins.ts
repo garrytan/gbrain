@@ -18,35 +18,35 @@ export const PASSWORD_WORD = '(?:pass(?:word|wd|code|phrase|wort)|pwd|kennwort|w
 /** Where one of these stands in the line, or heads the column, an address needs a word of its own (`FOR_ADDRESS_RE`). */
 const PASSWORD_WORD_RE = new RegExp(PASSWORD_WORD, 'i');
 /** Words with other meanings too: they count right before the address, with a sign or `is` between. Also in a name (`SMTP_PASS_PROD`, `dbPassStaging`). */
-const SOFT_WORD = '(?:pw|sshpass|passkey|basic[_-]?auth|creds?|credentials?|secret|token|(?:api|access|secret|private|license|encryption|master|signing|session|client|auth|service[ _-]?role)[ _-]?key|psk|masterauth)';
+const SOFT_WORD = '(?:pw|sshpass|passkey|basic[_-]?auth|creds?|credentials?|secret|token|(?:api|access|secret|private|license|encryption|master|signing|session|client|auth|service[ _-]?role|app|webhook|pre-?shared)[ _-]?key|psk|masterauth)';
 /** `tokenOwner`, `secret_contact`: who has it, not what it is. */
-const HOLDER = '(?:owner|user|e-?mail|holder|contact|name|admin|recipient)';
-const inName = (word: string) => `(?:(?<![a-z])(?:db|pg|smtp|imap|mail|ftp|ssh|redis|mysql|postgres|auth|client|admin|root|user|app|bot|my|store|key|bind|require|access|refresh)?${word}|(?<=[a-z])(?-i:Pass|Pw|Pin|Secret|Token|(?:Api|Access|Secret|Private|License|Master)Key)|(?<=[A-Z])(?-i:PASS|PW|SECRET|TOKEN))`
-  + `\\d{0,3}(?:[_-](?!${HOLDER})[\\w-]{1,30}|(?!${HOLDER})(?-i:(?<=[a-z])[A-Z]\\w{0,20}))?(?![a-z])`;
+const HOLDER = '(?:owner|e-?mail|holder|contact|name|recipient)';
+const inName = (word: string) => `(?:(?<![a-z])(?:db|pg|smtp|imap|mail|ftp|ssh|redis|mysql|postgres|auth|client|admin|root|user|app|bot|my|store|keystore|truststore|key|bind|require|access|refresh|proxy|ldap|api|jwt|shared|webhook)?${word}|(?<=[a-z])(?-i:Pass|Pw|Pin|Secret|Token|(?:Api|Access|Secret|Private|License|Master)Key)|(?<=[A-Z])(?-i:PASS|PW|SECRET|TOKEN))`
+  + `\\d{0,3}(?:[_-](?!${HOLDER})[\\w-]{1,30}|(?!${HOLDER})(?-i:(?<=[a-z])[A-Z]\\w{0,20}))?(?![a-z]|[_-]${HOLDER})`;
 const WEAK_WORD = inName(`(?:${SOFT_WORD}|pass|pin)`);
-const ANY_WORD = `(?:${PASSWORD_WORD}|${WEAK_WORD})`;
+const ANY_WORD = `(?:${PASSWORD_WORD}(?![_-]?${HOLDER})\\w{0,30}|${WEAK_WORD})`;
 const WEAK_WORD_RE = new RegExp(WEAK_WORD, 'i');
 /** One of them alone in the line above, or a line that ends with it and a colon. */
 const WEAK_ABOVE_RE = new RegExp(`^[^\\p{L}]{0,8}${WEAK_WORD}[^\\p{L}]{0,4}$|${WEAK_WORD}[^\\n]{0,40}[:=：]["'\`*_]{0,3}$`, 'iu');
 /** What may stand between the sign and an address that is the end of a password: `pw=!P@SS.WORD`. Not the next field. */
 const VALUE_START = '[\\s"\'`*_(<\\\\]{0,12}(?:[^\\s,;&@"\'`]|(?<=\\w)\'){0,64}$';
 /** What names a password right before it: `password for staging is P@SS.WORD`, `DB_PASS=P@SS.WORD`. */
-const NAMED_BEFORE_RE = new RegExp(`(?:${PASSWORD_WORD}[\\w-]{0,30}|${WEAK_WORD})(?:\\s(?:for|of|with|on|in)\\s[^\\n]{1,60}?)?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|(?:is|was|are|ist)(?:\\snow)?\\s)${VALUE_START}`
-  + `|${PASSWORD_WORD}\\s{1,4}["'\`][^\\s"'\`]{0,64}$|(?<![a-z])(?:identified by|bearer|authorization["']?\\s?[:=]\\s?["']?(?:basic|digest|token))\\s${VALUE_START}`
+const NAMED_BEFORE_RE = new RegExp(`(?:${PASSWORD_WORD}[\\w-]{0,30}|${WEAK_WORD})(?:\\s(?:for|of|with|on|in)\\s[^\\n]{1,60}?|\\s?\\([^()\\n]{1,40}\\))?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|(?:is|was|are|ist)(?:\\snow)?\\s)${VALUE_START}`
+  + `|${PASSWORD_WORD}\\s{1,4}["'\`][^\\s"'\`]{0,64}$|(?<![a-z])(?:identified by|bearer|authorization["']?\\s?[:=]\\s?["']?[\\w-]{1,20})\\s${VALUE_START}`
   // Named without a sign: `<token>P@SS.WORD`, `-storepass P@SS.WORD`, `requirepass P@SS.WORD`, `ENV DB_PASS P@SS.WORD`, `login sam password P@SS.WORD`, `user sam on >P@SS.WORD`.
-  + `|(?:<[\\w:.-]{0,30}?${ANY_WORD}\\w{0,20}>|\\s--?[\\w-]{0,20}${WEAK_WORD}\\s|(?:^|\\s)(?:requirepass|masterauth|bindpw)\\s|(?-i:(?:^|\\s)(?:ENV|ARG)|config set)\\s\\S{0,60}?${ANY_WORD}\\s|(?:login|user)\\s\\S{1,64}\\s{1,4}password\\s|(?-i:[A-Z]_(?:AUTH|KEY)|(?:^|[\\s:])_auth)["']?\\s?[:=])${VALUE_START}|(?:^|\\s)user\\s\\S{1,64}\\son\\s(?:\\S{1,40}\\s){0,6}>[^\\s@]{0,64}$`
+  + `|(?:<[\\w:.-]{0,30}?${ANY_WORD}(?:\\s[^<>\\n]{1,200})?>|\\s--?[\\w-]{0,20}${WEAK_WORD}\\s|(?:^|\\s)(?:requirepass|masterauth|bindpw)\\s|(?-i:(?:^|\\s)(?:ENV|ARG)|config(?:ure)? set)\\s\\S{0,60}?${ANY_WORD}\\s|(?:login|user)\\s\\S{1,64}\\s{1,4}password\\s|(?-i:[A-Z]_AUTH|(?<!PRIMARY|FOREIGN|UNIQUE|CACHE|SORT|HASH|RANGE|ROW|PARTITION|CONVERSATION|USER|OWNER|EMAIL|OBJECT|GROUP|INDEX)_KEY|(?:^|[\\s:])_auth|"auth")["']?\\s?[:=]|[?&](?:key|auth)=)${VALUE_START}|(?:^|\\s)user\\s\\S{1,64}\\son\\s(?:\\S{1,40}\\s){0,6}>[^\\s@]{0,64}$`
   // A name and its value apart: `"name": "DB_PASS", "value": "P@SS.WORD"`, `secret set DB_PASS --body P@SS.WORD`.
-  + `|(?:(?:name|key)["']?\\s?[:=]\\s?["']?[\\w.-]{0,60}?${ANY_WORD}\\w{0,30}["']?,?\\s{0,4}["']?value["']?\\s?[:=]|${ANY_WORD}["']?\\s(?:[^\\n]{0,60}\\s)?--(?:body|value)[\\s=])${VALUE_START}`, 'i');
+  + `|(?:(?:name|key)["']?\\s?[:=]\\s?["']?[\\w.-]{0,60}?${ANY_WORD}["']?,?\\s{0,4}["']?value["']?\\s?[:=]|${ANY_WORD}["']?\\s(?:[^\\n]{0,60}\\s)?--(?:body|value)[\\s=])${VALUE_START}`, 'i');
 const WEAK_BEFORE_RE = new RegExp(`(?:${WEAK_WORD}\\s{0,4}(?:-|–|—)|(?:${inName(SOFT_WORD)}|(?-i:_PASS))\\s)${VALUE_START}`, 'i');
 /** `login: alice / P@SS.WORD`. */
 const PAIR_BEFORE_RE = /(?<![a-z/.])(?:log[ -]?in|creds?|credentials?)(?![a-z])[^\n]{1,80}?\s?[/|]\s?["'`*_]{0,4}$/i;
 /** `P@SS.WORD is the password`, `use P@SS.WORD as password`. */
-const PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{0,4}(?:[(<←=-]{1,2}\\s{0,4}|(?:is|was|ist|es|est|as|als)\\s(?:[a-z]{1,12}\\s){0,3})(?:${PASSWORD_WORD}|(?:pw|pin)(?![a-z]))`, 'i');
+const PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{0,4}(?:[(<←=-]{1,2}\\s{0,4}|(?:is|was|ist|es|est|as|als)\\s(?:[a-z]{1,12}\\s){0,3})(?:${PASSWORD_WORD}|(?:pw|pin)(?![a-z]))|^["']?\\s?\\|\\s?[^\\n]{1,80}?--(?:password-stdin|with-token)`, 'i');
 /** `-a P@SS.WORD`, `-aP@SS.WORD`, `-a'P@SS.WORD'`: what follows a one-letter option of a command. `-p` is a password's. */
 const OPTION_RE = /\S[ \t]{1,4}-(?:[A-Za-z](?:[ \t]{1,4}["'`]?[^\s@{}"'`:/=]{0,16}|[^\sA-Za-z:/][^\s@{}"'`:/]{0,16}))?$/;
 const PASSWORD_OPTION_RE = /\S[ \t]{1,4}-[pP](?:[ \t]{1,4}["'`]?|["'`][^\s/:]{0,32}|[^\sA-Za-z/:]{1,4})$/;
 /** An option or variable that is given a login: `--proxy NAME:P@SS.WORD`, `http_proxy="NAME:P@SS.WORD`. */
-const GIVEN_LOGIN_RE = /(?:(?:^|\s)-{1,2}[A-Za-z][\w-]{0,30}[ \t]{1,4}|=|proxy["']?\s{0,2}:\s{0,2})["'`]{0,2}(?!mailto:)[\w.-]{1,64}:["'`]?[^\s@:/,;&|"'`]{0,64}$/i;
+const GIVEN_LOGIN_RE = /(?:(?:^|\s)-{1,2}[A-Za-z][\w-]{0,30}[ \t]{1,4}|=|proxy["']?\s{0,2}:\s{0,2})["'`]{0,2}(?!mailto:|serviceAccount:)[\w.-]{1,64}:["'`]?[^\s@:/,;&|"'`]{0,64}$/i;
 /** What an address follows also in a line about a password: `the password for ADDRESS`, `Email: ADDRESS`, `sent to ADDRESS`. */
 const FOR_ADDRESS_RE = new RegExp('(?<![\\p{L}\\p{N}])(?:(?:for|für|pour|para|via|cc|contact|ask|e-?mail(?:ed|ing|s)?(?: address)?(?:\\s(?:is|was))?|mail|mailto|user(?:[ _-]?(?:name|id))?|log ?in as|sign ?in as|from:|to:)'
   + '|(?:sen[dt]|sends|sending|(?:e-?)?mailed|forward(?:ed)?|writes?|wrote|goes|went|delivered|invited?|belongs|assigned|granted)\\s(?:[^\\s@]{1,30}\\s){0,5}to)["\'`*_\\\\]{0,4}\\s{0,4}[:=：]?[\\s"\'`*_(<\\[\\\\]{0,8}$', 'iu');
@@ -67,7 +67,7 @@ const GLUE_RES = [
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]{1,512}(?!:)/uy,
   // A quoted key, a key with `=`, a line that ends inside a string (`Contact:\nADDRESS`), an HTML tag, a time.
   /\\?["'`][^"'`:/@\\]{0,64}\\?["'`]:/y,
-  /[\w.-]{1,64}=(?!(?!mailto)[\w-]{1,30}:)/iy,
+  /[\w.-]{1,64}=(?!(?!mailto|serviceAccount)[\w-]{1,30}:)/iy,
   /[\w-]{1,64}:(?=\\$)/y,
   /<\/?[a-z][a-z0-9]{0,10}\/?>/iy,
   /&[a-z]{2,6};/iy,

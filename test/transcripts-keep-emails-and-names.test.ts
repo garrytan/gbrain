@@ -278,6 +278,33 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       expect(count(text, 'I tried')).toBe(1);
     }, 120_000);
 
+  test('a password an earlier version hid stays hidden when another message has the words of the one that is gone, or only its answer named it', async () => {
+    for (const turns of [
+      [['user', at(0), 'pw: p@ss.co'], ['assistant', at(1), 'Got it, I will test pw: other@example.test next.'], ['user', at(2), 'Actually p@ss.co worked fine.']],
+      [['user', at(0), 'The staging database password is p@ss.co'], ['assistant', at(1), 'The staging database password is for alice@acme-example.test'], ['user', at(2), 'I logged in with p@ss.co just now.']],
+      [['user', at(0), 'password:'], ['user', at(1), 'p@ss.co'], ['assistant', at(2), 'I tried p@ss.co again.']],
+    ] as Turn[][]) {
+      await reset();
+      masked();
+      await ingest(turns);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+      unmasked();
+      await ingest(turns.slice(1));
+      expect(await says('default', ['<REDACTED:'])).not.toContain('p@ss.co');
+    }
+  }, 180_000);
+
+  for (const answer of ['I tried p@ss.co and wrote to alice@acme-example.test.', 'I tried p@ss.co and it worked.\n\nGreat, please write to alice@acme-example.test.']) for (const [name, source, save, again] of ways.slice(0, 2))
+    test(`${name}: a brain built again from its pages keeps the login hidden, ${answer.length} characters`, async () => {
+      const turns: Turn[] = [['user', at(0), 'Connect with smtp://sam:p@ss.co:587'], ...answer.split('\n\n').map((text, i): Turn => ['assistant', at(1 + i), text])];
+      await save(turns);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+      await again(turns.slice(1));
+      const text = await says(source, ['I tried <REDACTED:user-pattern> and', 'to alice@acme-example.test.']);
+      expect(text).not.toContain('p@ss.co');
+      expect(count(text, 'I tried')).toBe(1);
+    }, 120_000);
+
   test('a password an earlier version hid stays hidden when the message that named it stood on another day', async () => {
     const next = (minute: number) => at(minute).replace('12-08', '12-09');
     const turns: Turn[] = [['user', at(0), 'The password for staging is hunter2lettuce84@tulip.example'], ['assistant', next(1), 'I tried hunter2lettuce84@tulip.example now.'], ['user', next(2), 'Thanks.']];
