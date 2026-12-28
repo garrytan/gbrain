@@ -94,6 +94,8 @@ beforeAll(async () => {
   await engine.connect({ engine: 'pglite' } as never);
   await engine.initSchema();
   await engine.setConfig('search.track_retrieval', 'false');
+  // Long rows, so that an answer has something to cut; the default rows are short (question-passages.test.ts).
+  await engine.setConfig('search.long_page_unit', 'section');
   await asOwner(engine, async tx => {
     for (let i = 0; i < 50; i++) {
       const slug = `notes/harbor-retry-${String(i).padStart(2, '0')}`;
@@ -176,7 +178,7 @@ describe('MCP recall inline payload budget (GST-5567)', () => {
     expect(body.feedback).toBeUndefined();
 
     // Top-ranked order is preserved verbatim, with richer excerpts on top-5 hits than tail hits.
-    expect(body.results.length).toBeGreaterThanOrEqual(10);
+    expect(body.results.length).toBe(8);
     expect(body.results.map((r: { slug: string }) => r.slug)).toEqual(
       fullBody.results.slice(0, body.results.length).map((r: { slug: string }) => r.slug),
     );

@@ -8,7 +8,8 @@ import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { refuseUnknownCursor, ROWS_CURSOR_PARAM } from './rows-cursor.ts';
 import { fittedBudget } from '../search/answer-size.ts';
-import { countEvidenceTokens, deliverEvidence, effectivePlan, resolveEvidencePlan, type DeliveryMeta, type EvidencePlan } from '../search/evidence-delivery.ts';
+import { RECALL_PASSAGES } from '../search/question-passages.ts';
+import { countEvidenceTokens, deliverEvidence, effectivePlan, resolveEvidencePlan, showMatchingPassages, withLongPagePolicy, type DeliveryMeta, type EvidencePlan } from '../search/evidence-delivery.ts';
 import { INCLUDE_META_PARAM, includeFullMeta, recallDeliveredField, shouldKeepDeliveryMeta } from '../lean-meta.ts';
 import { attachChunkDateHeaders, withFactDateHeaders } from '../search/evidence-date.ts';
 import { contentChunkDate } from '../search/chunk-header.ts';
@@ -575,9 +576,12 @@ const recall: Operation = {
       const pageCleanQuery = queryOps?.cleanQuery ?? pageQuery;
       ({ rows: searchResults, keywordOnly: searchDegraded, searched: pageSearchCounted } = await recallPageRows(ctx, pageQuery, limit, excludePrivate, searchScope, rankCutOpts, pageDates, queryOps));
       bumpLastRetrievedAt(ctx.engine, searchResults.map(r => r.page_id));
+      const readScope = { ...searchScope, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) };
+      let passages: ReadonlySet<number> | undefined;
+      if ((await withLongPagePolicy(ctx.engine, evidencePlan))?.passages) ({ results: searchResults, passages } = await showMatchingPassages(ctx.engine, searchResults, pageCleanQuery, readScope, RECALL_PASSAGES, { fitted: evidencePlan?.answerTokens !== undefined }));
       const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, queryText, budgetTokens, rows);
       if (applied) {
-        ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) }, { query: pageCleanQuery }));
+        ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, readScope, { query: pageCleanQuery, ...(passages ? { passages } : {}) }));
         if (queryOps?.hasExclusions) searchResults = filterExcludedRows(searchResults, queryOps, delivery?.date_header === true);
       }
       searchResults = await stampPageTrust(ctx.engine, searchResults, eligibility.floor, undefined, worldOnlyFacts(ctx.remote), delivery?.date_header === true);
@@ -678,6 +682,7 @@ const recall: Operation = {
                 ...(contentDate ? { effective_date: contentDate, effective_date_source: r.effective_date_source } : {}),
                 ...((r.source_id ?? scalarSource) ? { source_id: r.source_id ?? scalarSource } : {}), // #4830: scalar source or absent on federated
                 ...(delivered ? { delivered } : {}), ...(r.quoted ? { quoted: r.quoted } : {}),
+                ...(r.more_matches ? { more_matches: r.more_matches } : {}),
                 ...(r.relational ? { relational: r.relational } : {}),
                 ...(r.superseded ? { superseded: true, ...(r.superseded_by ? { superseded_by: r.superseded_by } : {}) } : {}), ...(r.superseded_claim ? { superseded_claim: r.superseded_claim } : {}),
                 ...(r.trust_tier ? { trust_tier: r.trust_tier, origin: r.origin, ...(r.unconfirmed ? { unconfirmed: true } : {}) } : {}),

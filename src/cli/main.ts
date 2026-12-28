@@ -1630,7 +1630,7 @@ export function formatResult(
         const { formatResultsExplain } = require('../core/search/explain-formatter.ts');
         return formatResultsExplain(results, meta ?? undefined) + savedFacts + libBlock;
       }
-      return retrievalIncompleteLine(meta) + results.map(require('./search-row-format.ts').formatSearchRow).join('\n') + '\n' + savedFacts + libBlock;
+      return retrievalIncompleteLine(meta) + results.map(r => require('./search-row-format.ts').formatSearchRow(r, params.query)).join('\n') + '\n' + savedFacts + libBlock;
     }
     case 'get_tags': {
       const tags = result as string[];

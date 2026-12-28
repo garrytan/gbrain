@@ -106,6 +106,14 @@ export function partOfPageLine(tool: string, rows: readonly unknown[]): string |
   return `[gbrain ${tool}] Row ${at + 1} of this answer was cut to a part of its page.${above} The whole page of row ${at + 1}: get_page ${JSON.stringify(call)}`;
 }
 
+/** For an agent that can call `get_page`: what `more_matches` on a row means, and the call that reads such a page. */
+export function moreMatchesLine(tool: string, rows: readonly unknown[]): string | null {
+  const row = (rows as Array<Row & { more_matches?: unknown }>).find(r => typeof r.more_matches === 'number' && pageOf(r) !== null);
+  if (!row) return null;
+  const call = { slug: row.slug, ...(typeof row.source_id === 'string' ? { source_id: row.source_id } : {}), include_content: true };
+  return `[gbrain ${tool}] A row shows the passages of its page that match best; more_matches counts the other matching ones. To read them all: get_page ${JSON.stringify(call)}`;
+}
+
 function pagesNamed(more: Row[], shown: Row[]): string {
   const seen = new Set(shown.map(pageOf));
   const pages = [...new Set(more.map(pageOf))].filter((slug): slug is string => slug !== null && !seen.has(slug));
@@ -124,7 +132,8 @@ export function recallLine(body: unknown, params: Record<string, unknown>, at: R
     return all === 0 ? [] : [n === 0 ? `no more of the ${all} ${word}` : `${word} ${from + 1}-${from + n} of ${all}`];
   };
   const holds = [...part('facts', 'facts', at?.rows ?? 0), ...part('pages', 'results', at?.results ?? 0)].join(' and ');
+  const results = (value: unknown) => ((value as { results?: Row[] } | null)?.results ?? []);
   return reached
-    ? `[gbrain recall] This part holds ${holds}. The rest did not fit in one answer. Next part: recall ${JSON.stringify(nextRowsCall(params, `${reached.rows}.${reached.results}`))}`
+    ? `[gbrain recall] This part holds ${holds}, best first. More${pagesNamed(results(whole).slice(reached.results), results(body))}. Next part: recall ${JSON.stringify(nextRowsCall(params, `${reached.rows}.${reached.results}`))}`
     : `[gbrain recall] This part holds ${holds || 'nothing'}; it was the last.`;
 }

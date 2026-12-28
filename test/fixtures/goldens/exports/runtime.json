@@ -3029,6 +3029,7 @@
         "resolveEvidencePlan",
         "resolveFrozenHits",
         "selectLongPages",
+        "showMatchingPassages",
         "splitPieces",
         "unsupportedDelivery",
         "withLongPagePolicy"
