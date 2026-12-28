@@ -708,6 +708,8 @@ src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() 
 src/core/paid-calls-off.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (mcp.paid_calls_off: the connection one dispatched call belongs to)
 src/core/payments/store.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted card and the receipts are files on this machine)
 src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
+src/core/persistence/checkout-copy.ts	fs_import	1	W5: repo-less persistence for hosts
+src/core/persistence/checkout-copy.ts	module_collection	1	W6: per-engine state; when a folder that failed its check may be read again
 src/core/persistence/checkout-local-work.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/persistence/checkout-local-work.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/persistence/claimed-sync.ts	fs_import	1	W5: repo-less persistence for hosts

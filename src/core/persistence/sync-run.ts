@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { addSizeState, type PageSizeState, type SyncSizeStates } from '../page-embedding-budget.ts';
+import { releaseCaughtUpFiles } from './checkout-copy.ts';
 import type { BrainEngine, PageSnapshot } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { loadConfig, type GBrainConfig } from '../config.ts';
@@ -1435,6 +1436,7 @@ async function runManagedSync(engine: BrainEngine, opts: SyncOpts, slice: { maxP
   for (const read of reads) if (read.status === 'rejected') throw read.reason;
   const authority = (reads[1] as PromiseFulfilledResult<SyncAuthority>).value;
   await maybeRebindLocalCheckout(engine, { context, authority, opts, brainId: (active as PromiseFulfilledResult<string>).value });
+  if (!opts.dryRun) await releaseCaughtUpFiles(engine, context.sourceId, context.root);
   const company = currentCompanyBrainSync(context.sourceId);
   const processingOptions = syncProcessingOptions(opts);
   const syncOptions = syncCursorOptions(opts);
