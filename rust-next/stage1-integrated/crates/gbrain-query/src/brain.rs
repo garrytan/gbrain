@@ -134,6 +134,10 @@ impl Brain {
                 format!("brain_exists: there is a brain in this folder. If {COLUMNS} is missing, put it back as it was"),
             ));
         }
+        // What is undone below is only what is written here.
+        if let Some(name) = [SOURCES, NOT_IN_GIT, LOGS[0], LOGS[1]].iter().find(|f| backup.is_some() && dir.join(f).exists()) {
+            return Err(Error::Refused(format!("a_brain_is_there: {name} is in this folder. Restore into an empty one")));
+        }
         std::fs::create_dir_all(dir)?;
         std::fs::set_permissions(dir, Permissions::from_mode(0o700))?;
         let keep = |name: &str, what: Vec<u8>| {

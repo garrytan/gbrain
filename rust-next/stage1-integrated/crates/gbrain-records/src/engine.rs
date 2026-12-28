@@ -502,9 +502,7 @@ impl Inner {
     fn write_beside(&self, to: &Path) -> Result<()> {
         let all = Beside::of(&self.store, || self.waiting.lock().unwrap().clone())?;
         all.write(to, &self.store.io)?;
-        if self.beside.as_deref() == Some(to) {
-            self.beside_has.fetch_max(all.applied, SeqCst);
-        }
+        self.beside_has.fetch_max(all.applied, SeqCst);
         Ok(())
     }
     /// Everything of a brain following Git that Git doesn't have, in one file: the saves that wait, private pages among them, who is in, and what was
@@ -517,7 +515,9 @@ impl Inner {
             return refuse(format!("not_a_backup: {} is another file, and stays as it is", to.display()));
         }
         let _one = self.checkpointing.lock().unwrap();
-        self.write_beside(to)
+        // The log isn't there to make up for it, so no save may be between the store and those that wait.
+        let all = self.store.between_saves(|| Beside::of(&self.store, || self.waiting.lock().unwrap().clone()))?;
+        all.write_new(to, &self.store.io)
     }
 
     /// What the saves that wait say, without a copy of them.

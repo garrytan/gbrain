@@ -143,6 +143,17 @@ fn a_backup_and_the_repositories_make_the_same_brain_on_another_machine() {
     // Another one takes its place, and nothing else does.
     run(PROGRAM, old, &["backup", "brain", "--to", "../copy"]);
     refused(old, &["backup", "brain", "--to", "sources.json"], "not_a_backup");
+    let beside = [("copy.new", "somebody's"), ("mine.new", "somebody's")];
+    for (name, text) in beside {
+        std::fs::write(d.0.join(name), text).unwrap();
+    }
+    run(PROGRAM, old, &["backup", "brain", "--to", "../copy"]);
+    run(PROGRAM, old, &["backup", "brain", "--to", "../mine.gbrain"]);
+    for (name, text) in beside {
+        assert_eq!(std::fs::read_to_string(d.0.join(name)).unwrap(), text, "{name}");
+    }
+    let left: Vec<_> = std::fs::read_dir(&d.0).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(left.len(), 5, "{left:?}");
     let was = seen(old);
     assert!(was.iter().any(|s| s.starts_with("olga team/pay") && s.contains("salary")) && was.iter().any(|s| s.starts_with("bob team/pay") && !s.contains("salary")), "{was:#?}");
 
@@ -163,6 +174,17 @@ fn a_backup_and_the_repositories_make_the_same_brain_on_another_machine() {
     std::fs::write(d.0.join("torn"), torn).unwrap();
     sources(new);
     refused(new, &["restore", "brain", "--from", "../torn", "--columns", COLUMNS, "--sources", "sources.json"], "not-in-git_damaged");
+    // Nor does it touch what was in the folder.
+    let kept = ["sources.json", "saves-a", "not-in-git"];
+    for name in kept {
+        std::fs::create_dir_all(new.join("brain")).unwrap();
+        std::fs::write(new.join("brain").join(name), "somebody's").unwrap();
+        for from in ["../copy", "../torn", "../none"] {
+            refused(new, &["restore", "brain", "--from", from, "--columns", COLUMNS, "--sources", "sources.json"], "a_brain_is_there");
+        }
+        assert_eq!(std::fs::read_to_string(new.join("brain").join(name)).unwrap(), "somebody's", "{name}");
+        std::fs::remove_file(new.join("brain").join(name)).unwrap();
+    }
     let made: Value = serde_json::from_str(&run(PROGRAM, new, &restore)).unwrap();
     assert_eq!(made["sources_without_a_repository"], json!([]), "{made}");
     refused(new, &restore, "brain_exists");

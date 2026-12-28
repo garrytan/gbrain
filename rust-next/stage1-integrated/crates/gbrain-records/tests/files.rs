@@ -491,6 +491,36 @@ fn a_commit_from_outside_waits_for_the_save_to_be_merged() {
     same_again(&dir, &e, &git, "merged");
 }
 
+/// Each save here takes the place of the one before, so one always waits, and a copy without any has lost it.
+#[test]
+fn a_copy_made_while_somebody_saves_has_every_confirmed_save() {
+    let (dir, e, _git) = brain("copy-while-saving");
+    save(&e, &saving("s0", &[("a.md", Some("text 0"))])).unwrap();
+    let (e, copy) = (&e, &dir.at("copy"));
+    let is_done = &std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|t| {
+        t.spawn(move || {
+            for n in 1.. {
+                let mut s = saving(&format!("s{n}"), &[("a.md", Some(&format!("text {n}")))]);
+                s.save.settles = vec![format!("s{}", n - 1)];
+                save(e, &s).unwrap();
+                if is_done.load(Relaxed) {
+                    return;
+                }
+            }
+        });
+        let lost = (0..500).filter(|_| {
+            e.copy_beside(copy).unwrap();
+            let all = std::fs::read(copy).unwrap();
+            let all: Value = serde_json::from_slice(&all[..all.len() - 64]).unwrap();
+            all["waiting"].as_object().unwrap().is_empty()
+        });
+        let lost = lost.count();
+        is_done.store(true, Relaxed);
+        assert_eq!(lost, 0, "copies without the save that was confirmed");
+    });
+}
+
 /// Git still has its older text, for everybody. Only the queue and what is beside the store know that it's private now.
 #[test]
 fn a_page_that_was_marked_private_stays_so_when_the_store_is_made_again() {
