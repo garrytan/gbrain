@@ -268,6 +268,9 @@ const ONLY_ON_PAGE = 'only-on-page';
 /** Beside it: the ledger didn't know the day when its page was read, so no other page was asked what a mark there hides. */
 const NO_LEDGER = 'no-ledger';
 
+/** So many days without a row between two saved ones can be quiet ones: a run reads that many back (DEFAULT_RUN_WINDOW_DAYS). */
+const QUIET_DAYS = 2;
+
 /** The rows with a message that the chat no longer holds. */
 function lostFrom(rows: readonly ArchiveLedgerEntry[], session: ParsedSession): ArchiveLedgerEntry[] {
   const held = new Set([...session.messages.flatMap(m => [archiveMessageId(m), archiveMessageId({ ...m, position: undefined })]), ...session.filteredMessageIds ?? []]);
@@ -300,12 +303,12 @@ export async function turnsOfLostDays(engine: BrainEngine, rows: readonly Archiv
  * (saved-turns.ts). The page is read unless the ledger shows that the chat alone gives the same day: it names every message
  * (`ids`), the chat has them all, and the page knows nothing more (`reread` is false; a row from an older version does not say).
  * `otherDays` are the ledger's rows of the chat's other days: a message gone from one of them can have named a secret here, and
- * so can one of a day that was never archived, when the chat began before its first message.
+ * so can one of a day that was never archived. `chatDays` are the days the chat still has messages of.
  * `resolved` tells what became of a write the coordinator accepted (archive-pending.ts). While it waits nothing is read,
  * because the page is not the newest. After one that failed or was published only in part, the pages can hold either version.
  */
 export async function keepSavedDay(engine: BrainEngine, sourceId: string, before: ArchiveLedgerEntry | undefined, resolved: ResolvedPendingDay, input: ArchiveDayInput, session: ParsedSession, own: string[],
-  redact: (session: ParsedSession) => RedactedSession, explains: KnownRedaction['explains'], otherDays: () => ArchiveLedgerEntry[] = () => []): Promise<SavedDay> {
+  redact: (session: ParsedSession) => RedactedSession, explains: KnownRedaction['explains'], otherDays: () => ArchiveLedgerEntry[] = () => [], chatDays: readonly string[] = []): Promise<SavedDay> {
   const { messages } = input.slice;
   const times = session.messages[0]?.position === undefined ? undefined : messages.map(m => m.timestamp);
   const write: SavedDay = { input, ids: own, ...(times ? { times } : {}), reread: holdsContextMarks(messages), names: [], onPage: [], state: 'write' };
@@ -344,10 +347,18 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   const first = session.messages.find(m => m.timestamp)?.timestamp;
   const lost = lostFrom(others, session);
   const began = first && session.meta.startedAt ? localDay(session.meta.startedAt, input.timezone) : undefined;
-  const shortened = lost.length > 0 || rows.some(row => row.ids?.includes(ONLY_ON_PAGE)) || (began !== undefined && began < localDay(first!, input.timezone));
-  // What the chat lost and no page says: a day whose page is gone, or one that was never archived.
+  const firstDay = first ? localDay(first, input.timezone) : input.day;
+  const startGone = began !== undefined && began < firstDay;
+  const shortened = lost.length > 0 || rows.some(row => row.ids?.includes(ONLY_ON_PAGE)) || startGone;
+  /** Up to where the chat is whole again: its start, or more days in a row than are quiet, that nobody archived. */
+  const skipped = () => {
+    const known = [...new Set([input.day, ...chatDays, ...others.map(row => row.day)])].sort();
+    const whole = [firstDay, ...lost.map(row => row.day)].sort().at(-1)!;
+    return (startGone && began! < known[0]!) || known.some((day, i) => i > 0 && day <= whole && day > addDays(known[i - 1]!, QUIET_DAYS + 1));
+  };
+  // What the chat lost and no page says: a day whose page is gone, or days that were never archived.
   const unread: Unread | undefined = !hasAddress ? undefined : rows.some(row => row.ids?.includes(NO_LEDGER)) ? 'all'
-    : lost.some(row => !lostDays[others.indexOf(row)]!.length) || (began !== undefined && [localDay(first!, input.timezone), input.day, ...others.map(row => row.day)].every(day => began < day)) ? 'place' : undefined;
+    : lost.some(row => !lostDays[others.indexOf(row)]!.length) || (shortened && skipped()) ? 'place' : undefined;
   if (rows.every(row => row.hash && row.ids && row.reread === false && row.slug === target) && !gone.length && !fewer && !shortened && !elsewhere.length) return { ...write, names };
   // An older copy of a session can hold a turn that was taken back since: it adds nothing to a page that is there.
   const olderCopy = isOlderCopy(session);
