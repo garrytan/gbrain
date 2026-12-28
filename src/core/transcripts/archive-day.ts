@@ -269,11 +269,12 @@ const ONLY_ON_PAGE = 'only-on-page';
  * The day to write: the chat's messages (`own` their ids), with the turns of the day's page that the chat no longer holds
  * (saved-turns.ts). The page is read unless the ledger shows that the chat alone gives the same day: it names every message
  * (`ids`), the chat has them all, and the page knows nothing more (`reread` is false; a row from an older version does not say).
+ * `otherDays` are the ledger's rows of the chat's other days: a message gone from one of them can have named a secret here.
  * `resolved` tells what became of a write the coordinator accepted (archive-pending.ts). While it waits nothing is read,
  * because the page is not the newest. After one that failed or was published only in part, the pages can hold either version.
  */
 export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry | undefined, resolved: ResolvedPendingDay, input: ArchiveDayInput, session: ParsedSession, own: string[],
-  redact: (session: ParsedSession) => RedactedSession, explains: KnownRedaction['explains']): Promise<SavedDay> {
+  redact: (session: ParsedSession) => RedactedSession, explains: KnownRedaction['explains'], otherDays: () => ArchiveLedgerEntry[] = () => []): Promise<SavedDay> {
   const { messages } = input.slice;
   const times = session.messages[0]?.position === undefined ? undefined : messages.map(m => m.timestamp);
   const write: SavedDay = { input, ids: own, ...(times ? { times } : {}), reread: holdsContextMarks(messages), names: [], onPage: [], state: 'write' };
@@ -292,7 +293,9 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
   const names = [...new Set([...left, ...rows.flatMap(row => row.slug ?? []), target])];
   const gone = [...new Set(rows.flatMap(row => row.ids ?? []))].filter(id => !own.includes(id) && !filtered.has(id));
   const fewer = rows.some(row => (row.messages ?? 0) > messages.length);
-  if (rows.every(row => row.hash && row.ids && row.reread === false && row.slug === target) && !gone.length && !fewer) return { ...write, names };
+  const held = new Set([...session.messages.flatMap(m => [archiveMessageId(m), archiveMessageId({ ...m, position: undefined })]), ...filtered]);
+  const shortened = otherDays().some(row => row.ids?.some(id => !held.has(id)));
+  if (rows.every(row => row.hash && row.ids && row.reread === false && row.slug === target) && !gone.length && !fewer && !shortened) return { ...write, names };
   // An older copy of a session can hold a turn that was taken back since: it adds nothing to a page that is there.
   const olderCopy = isOlderCopy(session);
   if (olderCopy && effectiveBefore?.hash && !unsure) return { ...write, names, state: 'kept' };
@@ -323,7 +326,7 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
   const lastTime = fileHasTimes(session) ? undefined : saved.lastTime;
   const known = sure && ((m: TranscriptMessage) => named.has(archiveMessageId(m)) || (m.position !== undefined && named.has(archiveMessageId({ ...m, position: undefined })))
     || (lastTime !== undefined && named.has(archiveMessageId({ ...m, position: undefined, timestamp: lastTime }))));
-  const merged = keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, known, explains });
+  const merged = keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, known, explains, shortened });
   if (!merged) return found;
   const { messages: all } = merged.redacted.session;
   const reread = merged.kept > 0 || holdsContextMarks(all);

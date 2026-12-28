@@ -127,7 +127,7 @@ for (const kind of testBackends()) describe(`names and addresses in context (${k
 
   test('text that only looks like an address, and a password typed beside one, stays out', () => own(async () => {
     const note = (name: string, body: string, fm: string[] = []) => importFromContent(engine, `originals/${name}`, text(name, body, fm), { sourceId: SRC, noEmbed: true });
-    await note('mail', 'The mail server is smtp://sam:hunter2-tulip@mail.example.invalid:587', ['always_load: true']);
+    await note('mail', 'The mail server is smtp://sam:hunter2-tulip@mail.example.invalid:587\nunzip -Phunter2-leek@mail.example.invalid a.zip\nTry hunter2-leek@mail.example.invalid again.', ['always_load: true']);
     await note('shop', 'The shop account is sam-example@example.invalid with password Tulip2026');
     await note('table', '| sam-example@example.invalid | Tulip2027 |');
     await note('team', 'Sam (sam-example@example.invalid) handles password resets, GBRA-12 and the Q3-2026 plan.');
@@ -138,6 +138,7 @@ for (const kind of testBackends()) describe(`names and addresses in context (${k
       expect(compiled).toContain('Sam (sam-example@example.invalid) handles');
       const { text: core } = await loadCoreBlock(engine, { sessionSourceId: SRC, excludePrivate: true });
       expect(core).toContain('smtp://sam:[redacted email]:587');
+      expect(core).toContain('Try [redacted email] again.');
       for (const given of [compiled, core]) for (const word of ['hunter2', 'Tulip202']) expect(given).not.toContain(word);
     } finally { for (const name of [...names, 'originals/team']) await engine.deletePage(name, { sourceId: SRC }); }
   }), 60_000);

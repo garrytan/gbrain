@@ -989,7 +989,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const { input: dayInput, ids, times, reread, names, onPage, row, state } = await keepSavedDay(engine, prior(outcome.day), resolved, {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
-      }, conv.session, own, redact, secrets.explains);
+      }, conv.session, own, redact, secrets.explains, () => [...ledger.values()].filter(row => row.harness === entry.harness && row.conversation_key_hash === hash && row.day !== outcome.day));
       let rendered = renderArchiveDay(dayInput);
       let contentHash = archiveDayHash(rendered);
       Object.assign(outcome, {

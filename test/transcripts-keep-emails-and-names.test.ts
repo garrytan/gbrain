@@ -16,7 +16,7 @@ import { operationsByName } from '../src/core/operations.ts';
 import { DEFAULT_PRIVATE_PATTERNS, loadPatterns } from '../src/core/skillpack/harvest-lint.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
-import { redactSession } from '../src/core/transcripts/render.ts';
+import { addScanOnlyTurn, redactSession, setScanOnlyTurns } from '../src/core/transcripts/render.ts';
 import { keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { conversation, openTranscriptEngine, staticReader, type Turn } from './helpers/transcript-archive.ts';
@@ -264,6 +264,52 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     }
     expect(await says(source, ['Noted.'])).not.toContain('hunter2lettuce');
   }, 180_000);
+
+  for (const [first, word] of [['Connect with postgres://sam:hunter2lettuce83@db.example.test/app', 'hunter2lettuce83@db.example.test'], ['password: p@ss.co', 'p@ss.co']] as const)
+    for (const [name, source, save, again] of ways.slice(0, 2)) test(`${name}: a password an earlier version hid by another rule stays hidden without its message, ${word.length} characters`, async () => {
+      const turns: Turn[] = [['user', at(0), first], ['assistant', at(1), `I tried ${word} and it connected.`], ['user', at(2), 'Great.']];
+      masked();
+      await save(turns);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+      unmasked();
+      await again(turns.slice(1));
+      const text = await says(source, ['I tried <REDACTED:user-pattern> and it connected.', 'Great.']);
+      expect(text).not.toContain(word);
+      expect(count(text, 'I tried')).toBe(1);
+    }, 120_000);
+
+  test('a password an earlier version hid stays hidden when the message that named it stood on another day', async () => {
+    const next = (minute: number) => at(minute).replace('12-08', '12-09');
+    const turns: Turn[] = [['user', at(0), 'The password for staging is hunter2lettuce84@tulip.example'], ['assistant', next(1), 'I tried hunter2lettuce84@tulip.example now.'], ['user', next(2), 'Thanks.']];
+    const save = (now: string, said: Turn[]) => local(() => runTranscriptArchive(engine, {
+      mode: 'backfill', from: '2026-12-08', to: '2026-12-09', now: new Date(`${now}T20:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }),
+      readers: [staticReader('codex', [conversation('codex', 'thread-two-days', said)])],
+    }));
+    masked();
+    await save('2026-12-10', turns);
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+    unmasked();
+    await save('2026-12-20', turns.slice(1));
+    const rows = await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE source_id = 'conversations' AND deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug");
+    expect(rows).toHaveLength(2);
+    expect(rows[1]!.compiled_truth).toContain('I tried <REDACTED:user-pattern> now.');
+    expect(rows.map(row => row.compiled_truth).join('\n')).not.toContain('hunter2lettuce84');
+  }, 120_000);
+
+  test('a login this version hid is hidden in a new message too when the message that named it is gone', async () => {
+    const turns: Turn[] = [['user', at(0), 'The password for staging is hunter2lettuce85@tulip.example'], ['assistant', at(1), 'I tried hunter2lettuce85@tulip.example for alice@acme-example.test.']];
+    await ingest(turns);
+    await ingest([turns[1]!, ['user', at(2), 'Still failing with hunter2lettuce85@tulip.example now.']]);
+    expect(await says('default', ['for alice@acme-example.test.', 'Still failing with <REDACTED:user-pattern> now.'])).not.toContain('hunter2lettuce85');
+  }, 120_000);
+
+  test('a login that only a tool printed is hidden in the message that repeats it', () => {
+    const chat = { meta: { sessionId: 'thread-tool', startedAt: at(0) } as never, messages: [{ role: 'assistant' as const, timestamp: at(0), text: 'I connected with hunter2lettuce86@mail.example.test for alice@acme-example.test.' }] };
+    const read = new Map();
+    addScanOnlyTurn(read, chat.messages[0], 'smtp://sam:hunter2lettuce86@mail.example.test:587');
+    setScanOnlyTurns(chat, read);
+    expect(redactSession(chat, { patterns: [] }).session.messages[0]!.text).toBe('I connected with <REDACTED:user-pattern> for alice@acme-example.test.');
+  });
 
   for (const speaker of [undefined, 'dan@acme-example.test']) test(`a note under a message with ${speaker ? 'an address as its speaker' : 'an address in it'} stays when an earlier version saved the day`, async () => {
     const day = (mode: 'run' | 'backfill', now: string, turns: Turn[]) => {

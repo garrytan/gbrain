@@ -52,7 +52,7 @@ import {
   valueAllowlisted,
 } from '../secret-scan.ts';
 import { labeledValueIsCredential } from '../secret-scan-labeled.ts';
-import { loginAddresses, PASSWORD_WORD } from '../address-logins.ts';
+import { loginSpans, PASSWORD_WORD } from '../address-logins.ts';
 import type { ImportRedactionPattern } from '../transcripts/render.ts';
 import { loadUserPatterns } from '../skillpack/harvest-lint.ts';
 import { defaultUserPatternsPath } from '../transcripts/render.ts';
@@ -246,7 +246,7 @@ export function scanSensitive(
   // `Bearer <vendor key>` collapses onto the vendor finding. The PII bearer
   // match includes the `Bearer ` keyword; the token-only fingerprint is the
   // one secret-scan emits, so both spellings are checked.
-  const logins = new Set(loginAddresses(text).map(f => f.start));
+  const logins = new Set(loginSpans(text).map(f => f.start));
   for (const f of findPii(text)) {
     if (f.family === 'email' && !logins.has(f.start)) continue;
     const value = text.slice(f.start, f.end);

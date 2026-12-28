@@ -52,7 +52,7 @@ import { join } from 'node:path';
 import { DEFAULT_BYTES_WARN } from '../content-sanity.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, trailingDanglingLabel, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import type { DanglingForm } from '../secret-scan-labeled.ts';
-import { loginSpans, sureLogins } from '../address-logins.ts';
+import { isAddressShape, loginSpans, sureLogins } from '../address-logins.ts';
 import { loadUserPatterns } from '../skillpack/harvest-lint.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { ensureWellFormed } from '../text-safe.ts';
@@ -235,14 +235,18 @@ export function redactSession(
   let imperativesFlagged = 0;
   const echoValues: EchoDictionary = new Map();
 
-  const plan = (text: string, leadingDangling: DanglingForm | null = null): RedactionPlan =>
+  const plans: RedactionPlan[] = [];
+  const plan = (text: string, leadingDangling: DanglingForm | null = null): RedactionPlan => {
     // sanitizeForJsonb (NUL-strip + well-form): transcripts capture raw tool
     // output that legitimately carries U+0000, which Postgres text/jsonb
     // reject at the write boundary (#4392).
     // TRANSCRIPT_LANE_SCAN_OPTS: transcripts opt into the assignment
     // heuristic, the labeled-credential detector and the transcript-only
     // rules (see doc comment above); the shared scanner keeps all off by default.
-    planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues });
+    const planned = planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues });
+    plans.push(planned);
+    return planned;
+  };
 
   const apply = (p: RedactionPlan, into?: RedactedSpan[][]): string => {
     redactionCount += p.redactions.length;
@@ -300,7 +304,9 @@ export function redactSession(
   }
 
   // Phase 2: apply with the complete dictionary.
-  const logins = sureLogins([...planned.flatMap(({ text, speaker }) => [text, speaker]), titlePlan, ...rawEntries.map(e => e.plan)].flatMap(p => (p ? [p.text] : [])));
+  // Every text that was read, also one that is not saved, and every value a rule or an earlier import knows.
+  const logins = sureLogins(plans.map(p => p.text));
+  for (const { text, claimed } of plans) for (const c of claimed) if (isAddressShape(text.slice(c.abs, c.end))) logins.add(text.slice(c.abs, c.end));
   const spans: RedactedSpan[][] = [];
   const messages = planned.map(({ m, text, speaker }) => ({
     ...m,

@@ -51,8 +51,23 @@ login: sam / lettuce1@tulip.example
 {"contrase\u00f1a": "lettuce1@tulip.example"}
 PASSWORD_DB=lettuce1@tulip.example
 | password | lettuce1@tulip.example |
-密码：lettuce1@tulip.example`.split('\n').concat('password:\n          lettuce1@tulip.example', '| name | password |\n|---|---|\n| sam | lettuce1@tulip.example |',
-  'Here is the list, sorted:\nuser,password\nsam,lettuce1@tulip.example', 'Accounts:\nuser\tpass\nsam\tlettuce1@tulip.example');
+密码：lettuce1@tulip.example
+dbpass=lettuce1@tulip.example
+https://api.example.test/hook?authtoken=lettuce1@tulip.example
+pw2: lettuce1@tulip.example
+db_pass1=lettuce1@tulip.example
+Reset password to: lettuce1@tulip.example
+redis-cli --pass lettuce1@tulip.example ping
+mysql -u root -p'a=lettuce1@tulip.example' appdb
+redis-cli -a=lettuce1@tulip.example ping
+The pw on staging is lettuce1@tulip.example
+DB_PASS="o'lettuce1@tulip.example"
+proxy: google:lettuce1@proxy.example.test
+curl --user google:p!lettuce1@api.example.test
+Authorization: Digest lettuce1@tulip.example
+ENV DB_PASS lettuce1@tulip.example`.split('\n').concat('password:\n          lettuce1@tulip.example', '| name | password |\n|---|---|\n| sam | lettuce1@tulip.example |',
+  'Here is the list, sorted:\nuser,password\nsam,lettuce1@tulip.example', 'Accounts:\nuser\tpass\nsam\tlettuce1@tulip.example',
+  "mysql -u root \\\n  -p'lettuce1@tulip.example' \\\n  appdb", 'redis-cli \\\n  -h cache.example.test \\\n  -a lettuce1@tulip.example ping');
 
 const KEPT = String.raw`Write to alice@example.test about it.
 Alice <alice@example.test>, Bob <bob@example.test>
@@ -89,7 +104,11 @@ Please pass alice@example.test the slides.
 We identified alice@example.test as the contact.
 author: alice@example.test
 Test pass rate: 90%, ask alice@example.test
-rsync -avz ./x alice@h1.example.test:/srv/x`.split('\n').concat('Hi team, please pass this along to everyone.\nAlso, alice@example.test joins tomorrow.', '| alice@example.test | pass |\n| bob@example.test | fail |', 'Best,\nAlice\nalice@example.test');
+rsync -avz ./x alice@h1.example.test:/srv/x
+{"userKey":"alice@example.test","sortKey":"bob@example.test"}
+{"slug":"people/alice","to":"mailto:alice@example.test"}`.split('\n').concat('Hi team, please pass this along to everyone.\nAlso, alice@example.test joins tomorrow.', '| alice@example.test | pass |\n| bob@example.test | fail |', 'Best,\nAlice\nalice@example.test',
+  '| field | value |\n|---|---|\n| status | pass |\n| contact | alice@example.test |', 'key,value\nci_check,pass\nowner,alice@example.test', '| item | detail |\n|---|---|\n| fix | token refresh |\n| owner | alice@example.test |',
+  '## Token refresh\n\nalice@example.test will deploy the fix tomorrow.', 'All tests pass!\n\nalice@example.test, can you take a look?', 'git send-email \\\n  --to alice@example.test');
 
 test('text that only looks like an email address stays hidden', () => {
   for (const text of HIDDEN) {
@@ -105,6 +124,8 @@ test('an ordinary email address stays as written', () => {
 test('what one text names as a login is hidden in the others too, an ordinary address is not', () => {
   const said = sureLogins(['The password for staging is lettuce1@tulip.example', 'password reset alice@example.test', 'smtp://sam:lettuce2@mail.example.test:587']);
   expect(hideAll('I used lettuce1@tulip.example and lettuce2@mail.example.test, thanks alice@example.test', said)).toBe('I used [hidden] and [hidden], thanks alice@example.test');
+  for (const text of ['Authorization: Bearer lettuce1@tulip.example', "ALTER USER 'sam'@'localhost' IDENTIFIED BY 'lettuce1@tulip.example'", "CREATE USER sam WITH PASSWORD 'lettuce1@tulip.example'", 'unzip -Plettuce1@tulip.example a.zip'])
+    expect(hideAll('Try lettuce1@tulip.example again.', sureLogins([text]))).toBe('Try [hidden] again.');
 });
 
 test('it finds nothing that is no address, and long lines take no time', () => {
