@@ -8642,6 +8642,7 @@
           "parsedPage?: ParsedPage | undefined",
           "privateRowsKept?: { count: number; renumbered: number; } | undefined",
           "projection?: \"pending\" | undefined",
+          "purgedRows?: PurgedRows | undefined",
           "quarantined?: boolean | undefined",
           "refusal?: ContentRefusal | undefined",
           "request_id?: string | undefined",

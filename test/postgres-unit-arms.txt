@@ -12,6 +12,7 @@
 # file is a one-line edit: insert its path in sorted order. Shards balance
 # themselves from cached postgres-arm-weights.json (cold fallback: uniform).
 test/accept-fences-generalized-11314-10792.test.ts
+test/accepted-write-order.test.ts
 test/access-as.test.ts
 test/access-audience-members.test.ts
 test/access-binding.test.ts
@@ -612,6 +613,7 @@ test/git-effect-turned-off-13794.test.ts
 test/git-gap-census.test.ts
 test/git-gap-direction-evidence-d4.test.ts
 test/github-open-pull-keeps-facts-13634.test.ts
+test/gone-page-readers.test.ts
 test/google-classic-purged-item-8644.test.ts
 test/google-connector-facts-fence-7292.test.ts
 test/google-moved-item-keeps-records.test.ts
@@ -1287,6 +1289,7 @@ test/retrieval-coverage-notices.test.ts
 test/rules-approve-rerun-13264.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
+test/save-names-purged-rows.test.ts
 test/saved-rule-shared-check.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
