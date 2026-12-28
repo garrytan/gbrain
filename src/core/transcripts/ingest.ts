@@ -56,6 +56,7 @@ import { mayHaveLibrary } from '../engine-sql/libraries.ts';
 import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { strictest } from '../connectors/owner-labels.ts';
+import { purgedPageOfChat } from '../connectors/purged-item.ts';
 import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
@@ -153,8 +154,9 @@ export interface IngestSessionOutcome {
   code?: string;
   /** Request ids of accepted writes still publishing: the session lands on a later run without a new admission. */
   pending?: string[];
-  /** C-19: a session with no timestamps is skipped (never fabricated), not errored. */
-  skipped?: 'no_timestamp';
+  /** C-19: a session with no timestamps is skipped (never fabricated), not errored. `purged`: its owner purged a page of it (`purgedSlug`), so nothing of it is written until the purge is taken back. */
+  skipped?: 'no_timestamp' | 'purged';
+  purgedSlug?: string;
 }
 
 export interface IngestFileOutcome {
@@ -198,6 +200,8 @@ export interface TranscriptsIngestResult {
   sessionsPending: number;
   /** Sessions with no timestamps at all: reported, not imported, not an error (C-19). */
   sessionsSkippedNoTimestamp: number;
+  /** Sessions with a purged page: left out, not an error. */
+  sessionsSkippedPurged?: number;
   redactions: number;
   imperatives: number;
   /** Turns kept on saved pages whose chat file no longer holds them (#13414). */
@@ -369,6 +373,14 @@ export async function runTranscriptsIngest(
         if (!session.meta.startedAt && !session.messages.some(m => m.timestamp)) {
           outcome.skipped = 'no_timestamp';
           result.sessionsSkippedNoTimestamp++;
+          step = await gen.next();
+          continue;
+        }
+
+        const purgedSlug = opts.dryRun ? null : await purgedPageOfChat(engine, opts.sourceId ?? 'default', transcriptPartId(session.meta, 1, opts.provider));
+        if (purgedSlug) {
+          Object.assign(outcome, { skipped: 'purged', code: 'purged_content', purgedSlug });
+          result.sessionsSkippedPurged = (result.sessionsSkippedPurged ?? 0) + 1;
           step = await gen.next();
           continue;
         }

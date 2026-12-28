@@ -36,8 +36,11 @@ const CLI = join(import.meta.dir, '../../src/cli.ts');
  * search +1, recall +2 (#14745): one read of the matching pages' text, for all rows at once, which shows the passages
  * that match the question (search/evidence-delivery.ts showMatchingPassages); recall also reads
  * `search.long_page_unit`, the setting that turns them off.
+ * recall +3 (#14745's follow-up): the alias, title and case-sensitive alias reads that find which page the question
+ * names, so its other names are searched too, as search does (search/alias-fanout.ts resolveQueryEntities). They run
+ * at once and while the search runs.
  */
-const BUDGET: Record<string, number> = { search: 68, get: 19, recall: 40 };
+const BUDGET: Record<string, number> = { search: 68, get: 19, recall: 43 };
 
 const run = process.env.DATABASE_URL ? describe : describe.skip;
 let home = '';

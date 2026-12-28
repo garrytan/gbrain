@@ -28,6 +28,7 @@ import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SearchOpts, SearchResult } from '../types.ts';
+import type { TrustTier } from '../trust/tier.ts';
 import { normalizeAlias } from './alias-normalize.ts';
 import { ALIAS_ORIGIN_RANK, titleName, type AliasOrigin } from '../mentions/aliases.ts';
 import { readIdentitySiblings } from '../mentions/siblings.ts';
@@ -78,15 +79,18 @@ export async function searchAliasRequired(engine: BrainEngine, alias: string, te
   return engine.searchKeyword(phrase, { ...opts, orFallback: false, offset: 0, rankQuery: aliasRankQuery(phrase, terms) });
 }
 
-interface Scope { sourceId?: string; sourceIds?: string[]; excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }
+interface Scope { sourceId?: string; sourceIds?: string[]; excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean; minTrust?: TrustTier; suppressFlagged?: boolean }
 
-/** Filter candidate page refs to those dated on or before `scope.beforeDate` (fail-closed if unreadable). */
-async function filterRefsByCutoff(
+/** True when `scope` hides pages the alias and title reads do not hide themselves: a date cutoff or a trust floor. */
+const narrowed = (scope: Scope) => Boolean(scope.beforeDate || scope.minTrust || scope.suppressFlagged);
+
+/** The candidate pages a narrowed scope admits, so no name comes from a page it hides (fail-closed if unreadable); null when it is not narrowed. */
+async function admittedRefs(
   engine: BrainEngine,
   refs: ReadonlyArray<{ slug: string; source_id: string }>,
   scope: Scope,
 ): Promise<Set<string> | null> {
-  if (!scope.beforeDate || refs.length === 0) return null;
+  if (!narrowed(scope) || refs.length === 0) return null;
   const dates = await engine.getEffectiveDates([...refs], scope);
   return new Set([...dates.keys()].map(k => k.replace('::', '\0')));
 }
@@ -134,18 +138,18 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
       ? Promise.resolve([])
       : engine.resolveCaseSensitiveAliases(norms, sources).catch((err) => { if (scope.beforeDate) rethrowCapabilityRefusal(err); return []; }),
   ]);
-  const allRefs = scope.beforeDate
+  const allRefs = narrowed(scope)
     ? [...titleRows.map(r => ({ slug: r.slug, source_id: r.source_id })), ...[...aliasHits.values()].flat()]
     : [];
-  const allowedByCutoff = scope.beforeDate
-    ? await filterRefsByCutoff(engine, allRefs, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Set<string>(); })
+  const admitted = narrowed(scope)
+    ? await admittedRefs(engine, allRefs, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Set<string>(); })
     : null;
-  const withinCutoff = (r: { slug: string; source_id: string }) => !allowedByCutoff || allowedByCutoff.has(`${r.source_id}\0${r.slug}`);
+  const isAdmitted = (r: { slug: string; source_id: string }) => !admitted || admitted.has(`${r.source_id}\0${r.slug}`);
   const covered = new Set<number>();
   for (const g of grams) {
     if ([...Array(g.to - g.from + 1).keys()].some(k => covered.has(g.from + k))) continue;
-    const titled = titleRows.filter(r => r.t === g.norm && withinCutoff(r)).map(r => ({ slug: r.slug, source_id: r.source_id }));
-    const aliased = (aliasHits.get(g.norm) ?? []).filter(h => withinCutoff(h) && !caseRows.some(c => c.slug === h.slug && c.alias_norm === g.norm && c.alias_text !== g.text));
+    const titled = titleRows.filter(r => r.t === g.norm && isAdmitted(r)).map(r => ({ slug: r.slug, source_id: r.source_id }));
+    const aliased = (aliasHits.get(g.norm) ?? []).filter(h => isAdmitted(h) && !caseRows.some(c => c.slug === h.slug && c.alias_norm === g.norm && c.alias_text !== g.text));
     const hits = titled.length ? titled : aliased;
     if (!hits.length) continue;
     const gramTokens = tokens.slice(g.from, g.to + 1).map(t => t.text);
@@ -179,8 +183,8 @@ async function namesOf(engine: BrainEngine, pages: Array<{ slug: string; source_
     for (const s of sib.pages) all.set(`${p.source_id}\0${s.slug}`, { slug: s.slug, source_id: p.source_id, title: s.title });
   }
   let refs = [...all.values()];
-  if (scope.beforeDate && refs.length > 0) {
-    const allowed = await filterRefsByCutoff(engine, refs, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Set<string>(); });
+  if (narrowed(scope) && refs.length > 0) {
+    const allowed = await admittedRefs(engine, refs, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Set<string>(); });
     if (allowed) refs = refs.filter(r => allowed.has(`${r.source_id}\0${r.slug}`));
   }
   if (refs.length === 0) return [];
