@@ -75,13 +75,17 @@ const REASON_TEXT: Record<RenameDowngradeReason, string> = {
 };
 export const identityDowngradeReasonText = (reason: RenameDowngradeReason): string => REASON_TEXT[reason];
 
+/** A shorter line (`Team: Platform`) says too little about whose page it is on. */
+const OWN_LINE_CHARS = 20;
+
 const bodyLines = (page: { compiled_truth: string; timeline?: string | null }): Set<string> =>
   new Set(`${page.compiled_truth}\n${page.timeline ?? ''}`.split('\n').filter(line => line.trim()));
 
 /**
  * A fact about a page goes with the page's text when its row is in the file. One that no file holds because it came from a
- * private page (`keptOutOfGitSql`) has no row to go by, so it goes when a line of the old page that no other page of the
- * source has is in the new one. Without such a line the new file may be about somebody else, and the facts stay. Returns how many went.
+ * private page (`keptOutOfGitSql`) has no row to go by, so it goes only when all of the old text, its title heading aside, is
+ * in the new page and a line of it is on no other page of the source. A new file about somebody else may share a heading
+ * or a line with the old one; then the facts stay. Returns how many went.
  */
 async function moveKeptOutFacts(engine: BrainEngine, sourceId: string, oldSlug: string, newSlug: string): Promise<number> {
   const moving = `f.source_id = $1 AND f.entity_slug = $2 AND f.source_markdown_slug IS NULL AND ${keptOutOfGitSql('f')}`;
@@ -90,9 +94,13 @@ async function moveKeptOutFacts(engine: BrainEngine, sourceId: string, oldSlug: 
   const [old, fresh] = [await read(oldSlug), await read(newSlug)];
   if (!old || !fresh || fresh.page.deleted_at) return 0;
   const now = bodyLines(fresh.page);
-  const shared = [...bodyLines(old.page)].filter(line => now.has(line));
-  if (!shared.length || !(await engine.executeRaw(`SELECT 1 FROM unnest($4::text[]) AS l(line) WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.id NOT IN ($2, $3)
-      AND strpos(E'\\n' || p.compiled_truth || E'\\n' || COALESCE(p.timeline, '') || E'\\n', E'\\n' || l.line || E'\\n') > 0) LIMIT 1`, [sourceId, old.page.id, fresh.page.id, shared])).length) return 0;
+  const text = [...bodyLines(old.page)].filter(line => !line.startsWith('# '));
+  if (!text.every(line => now.has(line))) return 0;
+  const own = await engine.executeRaw(`SELECT 1 FROM unnest($4::text[]) AS l(line) WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.id NOT IN ($2, $3)
+      AND (strpos(E'\\n' || p.compiled_truth || E'\\n' || COALESCE(p.timeline, '') || E'\\n', E'\\n' || l.line || E'\\n') > 0
+        OR p.body_storage = 'segmented' AND EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND strpos(c.chunk_text, l.line) > 0))) LIMIT 1`,
+  [sourceId, old.page.id, fresh.page.id, text.filter(line => line.length >= OWN_LINE_CHARS)]);
+  if (!own.length) return 0;
   const attribution = await maintenanceAttribution(engine);
   const managed = await readManagedMode(engine);
   return beliefTransaction(engine, { sourceId, slugs: [oldSlug, newSlug], op: 'sync_rename', remote: false, publicationId: randomUUID() }, tx => withTrustKeep(tx, ['facts'], async () => {

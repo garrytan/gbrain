@@ -190,11 +190,14 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const restated = (tx: BrainEngine) => decision.status !== 'duplicate' && input.visibility === 'world' ? restatedPrivateCopy(tx, row.source_id, input.fact, input.entity_slug, writerTier) : Promise.resolve(null);
   const restatedOld = await restated(engine);
   const widening = restatedOld ? { from: restatedOld.visibility, to: 'world' } : heldFor ? { from: 'private', to: 'world' } : null;
-  // What a private fact says instead of one taken from a private page goes into no file either (facts-prepare.ts), unless the page has none.
-  const keptOut = async (e: BrainEngine) => decision.status !== 'duplicate' && decision.candidate !== null && input.visibility === 'private'
-    && (await e.executeRaw(`SELECT 1 FROM facts f WHERE f.id=$1 AND f.source_id=$2 AND ${keptOutOfGitSql('f')}`, [decision.candidate.id, row.source_id])).length > 0
-    && (snapshot === null || await privacyClass(e, row.source_id, snapshot.page) === null);
-  const privateOrigin = await keptOut(engine);
+  // What a private fact says instead of one taken from a private page goes into no file either (facts-prepare.ts). A
+  // private page has none; a hold on one says so all the same, because the page can be open by the time it is released.
+  const corrected = decision.candidate ?? lexicalOld;
+  const correctsKeptOut = async (e: BrainEngine) => decision.status !== 'duplicate' && corrected !== null && input.visibility === 'private'
+    && (await e.executeRaw(`SELECT 1 FROM facts f WHERE f.id=$1 AND f.source_id=$2 AND ${keptOutOfGitSql('f')}`, [corrected.id, row.source_id])).length > 0;
+  const fromKeptOut = await correctsKeptOut(engine);
+  const intoNoFile = async (e: BrainEngine) => await correctsKeptOut(e) && (snapshot === null || await privacyClass(e, row.source_id, snapshot.page) === null);
+  const privateOrigin = await intoNoFile(engine);
   const validate = async (tx: BrainEngine) => {
     await assertFactNotWithdrawn(tx, row.source_id, input, { excludePrivate, remote: row.authority.remote === true });
     if (embedding && JSON.stringify(await tx.executeRaw(`${embeddingConfigSql} FOR SHARE`)) !== observedEmbeddingConfig) conflict(row);
@@ -203,7 +206,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     if ((await settled(tx, current, true)).map(f => f.id).join() !== settles.map(f => f.id).join()) conflict(row);
     if ((await lexical(tx))?.id !== lexicalOld?.id) conflict(row);
     if ((await restated(tx))?.id !== restatedOld?.id) conflict(row);
-    if (await keptOut(tx) !== privateOrigin) conflict(row);
+    if (await intoNoFile(tx) !== privateOrigin) conflict(row);
   };
   if (decision.status === 'duplicate') {
     const duplicate = decision.candidate!;
@@ -223,7 +226,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   // #5575 B3: the row-level write gate at the request's declared tier (ENG-18); a held fact inserts nothing.
   const gate = decideFactWrite({ fact: input.fact, context: context ?? null, source: fact.source }, { sourceId: row.source_id, slug: row.slug, pageId: snapshot?.page.id ?? row.page_id,
     payload: { fact: input.fact, kind: input.kind, visibility: input.visibility, entity_slug: input.entity_slug, source: fact.source, context: context ?? null,
-      valid_from: validFrom?.toISOString() ?? null, valid_until: validUntil?.toISOString() ?? null, source_session: fact.source_session, ...claims, ...(privateOrigin ? { private_origin: true } : {}) },
+      valid_from: validFrom?.toISOString() ?? null, valid_until: validUntil?.toISOString() ?? null, source_session: fact.source_session, ...claims, ...(fromKeptOut ? { private_origin: true } : {}) },
     input: gateInput(requestChannelTrust(row) ?? { tier: 'unknown', origin: null }, row.id), cfg: await loadWriteGateConfig(engine) });
   if (gate.action === 'reject') throw writeGateRejectedError(gate.assessment);
   if (gate.action === 'hold') return { observedRevision, noop: true, validate, apply: async tx => heldOutcome(gate.assessment, (await recordWriteGateHold(tx, gate.hold!)).holdId) };
