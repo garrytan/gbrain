@@ -23,6 +23,7 @@ import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { digest, sha256 } from './digest.ts';
 import { EDIT_KEYS, storedLabelsToKeep } from './label-edit.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
+import { PAGE_CONTENT_WRITES } from './supersession-sql.ts';
 
 type PageText = Pick<ParsedPage, 'type' | 'title' | 'compiled_truth' | 'frontmatter'> & { timeline?: string | null };
 const PARTS = ['text', 'facts', 'takes', 'links', 'timeline'] as const;
@@ -173,8 +174,8 @@ export async function readImportBases(engine: BrainEngine, sourceId: string, roo
 
 /**
  * The deleted pages among `slugs` whose row the nightly cleanup has erased, each with the hash of the file its last folder
- * import read (null when no receipt says). The page's receipts outlive its row and end with the delete; a page written
- * again since ends with that write. A page its owner purged is not one of these: its purge record refuses the text.
+ * import read (null when no receipt says). The page's receipts outlive its row: the last one that wrote or removed the page is
+ * the delete. A fact saved or forgotten under the page's name since writes no page. A page its owner purged is not one of these: its purge record refuses the text.
  */
 export async function readErasedPages(engine: BrainEngine, sourceId: string, incarnation: string, slugs: readonly string[]): Promise<Map<string, string | null>> {
   if (!slugs.length) return new Map();
@@ -183,6 +184,7 @@ export async function readErasedPages(engine: BrainEngine, sourceId: string, inc
         (SELECT i.outcome->'import_base'->>'input' FROM persistence_requests i WHERE i.source_id = r.source_id AND i.source_incarnation = r.source_incarnation AND i.slug = r.slug
           AND i.state = 'committed' AND i.outcome ? 'import_base' AND NOT i.outcome ? 'own_file' ORDER BY i.sequence DESC LIMIT 1) AS input
        FROM persistence_requests r WHERE r.source_id = $1 AND r.source_incarnation = $2::uuid AND r.slug = ANY($3::text[]) AND r.state = 'committed'
+        AND r.operation IN (${PAGE_CONTENT_WRITES},'restore_page','capture','revert_version') AND r.outcome->>'noop' IS DISTINCT FROM 'true' AND r.outcome->>'status' IS DISTINCT FROM 'duplicate'
       ORDER BY r.slug, r.sequence DESC`, [sourceId, incarnation, [...slugs]]);
   return new Map(rows.filter(row => row.erased).map(row => [row.slug, row.input]));
 }

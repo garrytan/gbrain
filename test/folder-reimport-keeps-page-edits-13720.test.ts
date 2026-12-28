@@ -399,6 +399,9 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
     };
     if (receipts === 'of an older gbrain') await f.asOlder(false);
     await remove();
+    // A fact saved under the page's name writes no page, so the page is still the deleted one.
+    await f.call('remember', { fact: 'Alice moved to the harbour', entity: PAGE, provenance: 'chat' });
+    await gone();
     if (receipts === 'compacted') await f.compact();
     // Without a record of the file it read, nothing says the file is the one that was imported, so it is refused by name.
     const known = receipts !== 'of an older gbrain';

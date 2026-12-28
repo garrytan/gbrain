@@ -66,15 +66,18 @@ export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, ma
 
 /**
  * The purged page that keeps a chat out of the brain, or null. `partId` is the id of the chat's first page. A purge is the
- * chat's by its mark, which outlasts a renamed page, or by its page's name, which ends in the hash of the chat's id
- * whatever the title was. It holds until it is taken back or the chat has that page again.
+ * chat's by its mark, which outlasts a renamed page, or, when it was made before there were marks, by its page's name,
+ * which ends in the hash of the chat's id whatever the title was. Two programs can give a chat the same id, so the name of a
+ * session's page has to name the program too. It holds until it is taken back or the chat has that page again.
  */
 export async function purgedPageOfChat(engine: BrainEngine, sourceId: string, partId: string): Promise<string | null> {
   const [, pages, hash] = CHAT_PAGE.exec(partId)!;
-  const [purge] = await engine.executeRaw<{ slug: string }>(`SELECT g.slug FROM page_purges g WHERE g.source_id=$1 AND (starts_with(g.content_hash, '${MARK}' || $2) OR g.slug ~ $3)
+  const label = pages!.slice(0, -'0123456789abcdef-p'.length);
+  const [purge] = await engine.executeRaw<{ slug: string }>(`SELECT g.slug FROM page_purges g WHERE g.source_id=$1 AND (starts_with(g.content_hash, '${MARK}' || $2) OR (g.slug ~ $3 AND (g.slug !~ '^conversations/sessions/' OR g.slug ~ $4)
+        AND NOT EXISTS (SELECT 1 FROM page_purges m WHERE m.source_id=$1 AND m.slug=g.slug AND m.content_hash ~ '^${MARK}.+-[0-9a-f]{16}-p[0-9]+$')))
       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.frontmatter->>'id' = CASE WHEN starts_with(g.content_hash, '${MARK}' || $2)
         THEN substr(g.content_hash, ${MARK.length + 1}) ELSE $2 || COALESCE(substring(g.slug from '-p([0-9]+)$'), '1') END)
-    ORDER BY g.purged_at DESC, g.slug LIMIT 1`, [sourceId, pages, `-${hash}(-p[0-9]+)?$`]);
+    ORDER BY g.purged_at DESC, g.slug LIMIT 1`, [sourceId, pages, `-${hash}(-p[0-9]+)?$`, `-${label}${hash}(-p[0-9]+)?$`]);
   return purge?.slug ?? null;
 }
 

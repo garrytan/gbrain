@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { makeContext } from '../src/cli/main.ts';
 import { fmtSummary } from '../src/commands/transcripts.ts';
 import { saveCredential } from '../src/core/connectors/credentials.ts';
+import { purgedPageOfChat } from '../src/core/connectors/purged-item.ts';
 import { runConnectorSync } from '../src/core/connectors/sync.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -18,6 +19,7 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
+import { transcriptPartId } from '../src/core/transcripts/render.ts';
 import { chatgptHandler, newFixtureState } from './fixtures/connectors/fixture-server.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -90,6 +92,21 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const [back] = await live(purged.id);
     expect(back!.slug).toBe(slug);
     for (const text of [PRIVATE, 'One more question about lunch']) expect(back!.body).toContain(text);
+  }));
+
+  test('a purge keeps out only the chat it was made for, not one of another program with the same id', () => inHome(async () => {
+    const purged = chat(), part = (harness: 'claude-code' | 'codex') => transcriptPartId({ harness, sessionId: purged.id }, 1);
+    purged.say('user', `${purged.id}: ${PRIVATE}`);
+    await ingest(purged.path);
+    const slug = await slugOf(purged.id);
+    await purge(slug);
+    expect(await purgedPageOfChat(engine, SOURCE, part('claude-code'))).toBe(slug);
+    expect(await purgedPageOfChat(engine, SOURCE, part('codex'))).toBeNull();
+    expect(await purgedPageOfChat(engine, 'default', part('claude-code'))).toBeNull();
+    // A purge made before chats were marked is known by its page's name.
+    await engine.executeRaw("DELETE FROM page_purges WHERE source_id=$1 AND slug=$2 AND content_hash LIKE 'item:claude-code-%'", [SOURCE, slug]);
+    expect(await purgedPageOfChat(engine, SOURCE, part('claude-code'))).toBe(slug);
+    expect(await purgedPageOfChat(engine, SOURCE, part('codex'))).toBeNull();
   }));
 
   test('a long chat whose second page was purged leaves that page out and the others as they are', () => inHome(async () => {
