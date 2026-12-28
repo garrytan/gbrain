@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
+import type { RowsKept } from './revert-rows.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import type { ParsedPage } from '../import-file.ts';
 import type { Page } from '../types.ts';
@@ -1446,6 +1447,15 @@ export function timelineRowsRemovedAdvisory(row: WriteRequest, removed: Timeline
     warning: `This write deleted ${removed.count} timeline row(s) of ${row.slug} dated ${removed.earliest}${removed.latest !== removed.earliest ? ` to ${removed.latest}` : ''}, because the content dropped their bullets.`,
     fix: readFix(`Lists ${row.slug}'s recent versions, read-only. If the rows were removed by mistake, revert_version with the id of the version before this write restores them (as new rows).`,
       { mcp: { tool: 'get_versions', arguments: { slug: row.slug, limit: 5, include_body: false } } }) };
+}
+
+/** #13053: the rows a revert kept although the older text did not have them. Numbers and counts only; a remote caller learns of no private row and no take. */
+export function revertKeptAdvisory(row: WriteRequest, kept: RowsKept, timelineRows: number): Record<string, unknown> {
+  const facts = kept.facts.filter(fact => !row.authority.remote || fact.visibility === 'world').map(fact => fact.rowNum);
+  const takes = row.authority.remote ? [] : kept.takes;
+  if (!facts.length && !takes.length && !kept.links && !timelineRows) return {};
+  return { saved_since_kept: { ...(facts.length ? { facts } : {}), ...(takes.length ? { takes } : {}), ...(kept.links ? { links: kept.links } : {}), ...(timelineRows ? { timeline_rows: timelineRows } : {}),
+    message: `The text of ${row.slug} went back; what the older version did not have in its facts, takes, links and timeline was kept (row numbers for facts and takes, counts for the rest). To drop one of them, use forget_fact, takes_remove, remove_link or edit_page.` } };
 }
 
 /** GST-3064: the private fact rows the owner's own remote write left out or reworded, kept as stored. Counts only. */
