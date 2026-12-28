@@ -72,8 +72,11 @@ fn unnote(kept: &mut Value) {
         kept.remove(SAID);
     }
 }
-/// The number of a copied fact in the table of its page.
-fn row_num(kept: &Value) -> Option<u64> {
+/// The number of a row in the table of its page, as the file or the other database has it.
+pub(crate) fn row_num(kept: &Value) -> Option<u64> {
+    if let Some(n) = kept.get("row_num") {
+        return n.as_u64();
+    }
     let row: Value = serde_json::from_str(kept.get("postgres")?.as_str()?).ok()?;
     row["row_num"].as_u64()
 }
@@ -97,8 +100,10 @@ pub(crate) trait OnPage: Row {
     fn is_from(&self, said: &Self) -> bool;
     /// Several rows can come from one place in the file.
     const SHARE: bool;
-    /// Whether it's believed today.
-    fn counts(&self) -> bool;
+    /// Whether this copied row is that very row of the file, and not another with the same words. The file goes by the numbers of the other database.
+    fn is_same_row(&self, said: &Self) -> bool;
+    /// Whether the file says no more than this row, which stays beside it.
+    fn covers(&self, said: &Self) -> bool;
     fn stays(&mut self) -> &mut bool;
     fn kept_of(&mut self) -> &mut Value;
     /// Without what only the store knows.
@@ -107,7 +112,7 @@ pub(crate) trait OnPage: Row {
     fn goes_on(&mut self, had: &Self);
 }
 macro_rules! on_page {
-    ($name:ty, $share:literal, |$d:ident| $counts:expr, |$a:ident, $b:ident| $same:expr, $from:expr, |$c:ident| $bare:expr) => {
+    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $row:expr, $covers:expr, |$c:ident| $bare:expr) => {
         impl OnPage for $name {
             const SHARE: bool = $share;
             fn is(&self, other: &Self) -> bool {
@@ -118,9 +123,13 @@ macro_rules! on_page {
                 let ($a, $b) = (self, said);
                 $from
             }
-            fn counts(&self) -> bool {
-                let $d = self;
-                $counts
+            fn is_same_row(&self, said: &Self) -> bool {
+                let is_same_row: fn(&Self, &Self) -> bool = $row;
+                is_same_row(self, said)
+            }
+            fn covers(&self, said: &Self) -> bool {
+                let ($a, $b) = (self, said);
+                $covers
             }
             fn stays(&mut self) -> &mut bool {
                 &mut self.stays
@@ -149,26 +158,32 @@ macro_rules! on_page {
 on_page!(
     Link,
     true,
-    |l| !l.past,
     |a, b| (a.to, &a.to_slug, &a.kind) == (b.to, &b.to_slug, &b.kind),
     // The two don't call each kind the same.
     FOUND.contains(&&*a.source) && (a.to, &a.to_slug) == (b.to, &b.to_slug),
+    |_, _| true,
+    a.is(b),
     |c| (c.to, c.to_slug, c.origin) = (0, String::new(), 0)
 );
 on_page!(
     TimelineEntry,
     false,
-    |_e| true,
     |a, b| a.date == b.date && words(&a.summary) == words(&b.summary),
+    a.is(b),
+    |_, _| true,
     a.is(b),
     |c| c.event_page = 0
 );
 on_page!(
     Take,
     false,
-    |t| t.active,
     |a, b| a.holder == b.holder && words(&a.claim) == words(&b.claim),
     a.is(b),
+    |a, b| match (row_num(&a.kept), row_num(&b.kept)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.active == b.active,
+    },
+    a.is(b) && (&a.kind, a.weight, a.active, &a.since) == (&b.kind, b.weight, b.active, &b.since),
     |c| c.replaced_by = 0
 );
 
@@ -188,29 +203,39 @@ pub(crate) fn with_copied<T: OnPage + Clone>(
         }
     }
     had.retain_mut(|h| !*h.1.stays());
-    let mut out = Vec::new();
-    for mut w in wanted {
-        if copied.is_empty() && stay.is_empty() {
-            out.push(w);
-            continue;
+    if copied.is_empty() && stay.is_empty() {
+        return Ok((had, wanted));
+    }
+    // Which copied rows each is: first what the file still says as it did, then what it says in other words. A row with the same number comes before others.
+    let prints = wanted.iter().map(|w| print(&w.bare()));
+    let prints = prints.collect::<Result<Vec<_>>>()?;
+    let mut is_now: Vec<Vec<T>> = wanted.iter().map(|_| Vec::new()).collect();
+    let mut goes_on = vec![false; wanted.len()];
+    for step in 0..3 {
+        for (i, w) in wanted.iter().enumerate() {
+            copied.retain_mut(|(_, h)| {
+                let is = (is_now[i].is_empty() || T::SHARE && step < 2)
+                    && match step {
+                        0 | 1 => still_says(h.kept_of(), &prints[i]) && h.is_from(w),
+                        _ => h.is(w),
+                    }
+                    && (step == 1 || h.is_same_row(w));
+                if is {
+                    is_now[i].push(h.clone());
+                    goes_on[i] = step == 2;
+                }
+                !is
+            });
         }
-        let said = print(&w.bare())?;
-        let mut same: Vec<(u64, T)> = Vec::new();
-        copied.retain_mut(|h| {
-            let is = still_says(h.1.kept_of(), &said)
-                && h.1.is_from(&w)
-                && (T::SHARE || same.is_empty());
-            if is {
-                same.push(h.clone());
-            }
-            !is
-        });
-        if !same.is_empty() {
-            out.extend(same.into_iter().map(|h| h.1));
-        } else if let Some(i) = copied.iter().position(|h| h.1.is(&w)) {
-            w.goes_on(&copied.remove(i).1);
+    }
+    let mut out = Vec::new();
+    for ((mut w, is_now), goes_on) in wanted.into_iter().zip(is_now).zip(goes_on) {
+        if goes_on {
+            w.goes_on(&is_now[0]);
             out.push(w);
-        } else if !stay.iter().any(|s| s.is(&w)) {
+        } else if !is_now.is_empty() {
+            out.extend(is_now);
+        } else if !stay.iter().any(|s| s.covers(&w)) {
             out.push(w);
         }
     }
@@ -249,14 +274,7 @@ impl Said {
 fn found<T: OnPage>(rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>> {
     let mut left: Vec<Option<&T>> = said.iter().map(Some).collect();
     let mut out = Vec::new();
-    // First those that are in the same state, or an older row that says the same would take the place of the one that counts.
-    let (same, others): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(_, r)| {
-        !T::SHARE
-            && said
-                .iter()
-                .any(|s| r.is_from(s) && r.counts() == s.counts())
-    });
-    for (n, mut r) in same.into_iter().chain(others) {
+    for (n, mut r) in rows {
         if *r.stays() {
             continue;
         }
@@ -264,7 +282,7 @@ fn found<T: OnPage>(rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>
         let at = if T::SHARE {
             at(|r, s| r.is_from(s) && r.is(s)).or_else(|| at(T::is_from))
         } else {
-            at(|r, s| r.is_from(s) && r.counts() == s.counts()).or_else(|| at(T::is_from))
+            at(|r, s| r.is_from(s) && r.is_same_row(s))
         };
         let from = at.and_then(|i| if T::SHARE { left[i] } else { left[i].take() });
         out.push((n, from.map(|s| print(&s.bare())).transpose()?));
@@ -428,22 +446,22 @@ impl<T: Tables> Reader<T> {
                 ..fact.clone()
             };
             let subject = self.subject_said(&fact, about.as_deref())?;
-            // The same words can be there twice, for one person and for everybody.
+            // The same words can be there twice, for one person and for everybody. A row that isn't surely the file's stays beside it, or it would go with that.
             let mut same = None;
-            for (i, (id, said, f)) in had.iter().enumerate() {
-                if *said == words && self.subject_of(f)?.is(&subject) {
-                    let how = (
-                        row_num(&f.kept) != fact.kept["row_num"].as_u64(),
-                        f.visibility != fact.visibility,
-                        f.expired_at.is_empty() != fact.expired_at.is_empty(),
-                        *id,
-                    );
-                    if same.is_none_or(|(least, _)| how < least) {
-                        same = Some((how, i));
+            for (i, (_, said, f)) in had.iter().enumerate() {
+                let is = match (row_num(&f.kept), row_num(&fact.kept)) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => {
+                        f.visibility == fact.visibility
+                            && f.expired_at.is_empty() == fact.expired_at.is_empty()
                     }
+                };
+                if is && *said == words && self.subject_of(f)?.is(&subject) {
+                    same = Some(i);
+                    break;
                 }
             }
-            if let Some((_, i)) = same {
+            if let Some(i) = same {
                 facts.push((had.remove(i).0, Some(print)));
             }
         }
