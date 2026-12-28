@@ -8,6 +8,7 @@ import { resolveCallerPath } from '../core/caller-path.ts';
 import { normalizeMcpUrl } from '../core/mcp-registration.ts';
 import { validateHarnessArguments } from '../core/harness/arguments.ts';
 import { readHarnessConnectionStatus } from '../core/harness/status.ts';
+import type { BrainFirstOutcome } from '../core/setup/brain-first.ts';
 import { isSkillLoading, skillsOutcomeFailed, type SkillsBlockOutcome } from '../core/setup/skills-block.ts';
 import { renderedExposure, sharedTokenNotice, writeExposureNotice } from '../core/grants/shared-exposure.ts';
 
@@ -101,7 +102,9 @@ export async function runHarnessConnect(args: string[]): Promise<void> {
     const verificationFailed = verification?.status === 'failed';
     const skills = (result as { skills?: SkillsBlockOutcome }).skills;
     const turnHookError = (result as { turn_hook?: { error?: { message: string; fix: { argv?: string[] } } } }).turn_hook?.error;
-    if (verificationFailed || skillsOutcomeFailed(skills) || turnHookError) {
+    const instructions = (result as { instructions?: BrainFirstOutcome }).instructions;
+    if (verificationFailed || skillsOutcomeFailed(skills) || turnHookError || instructions?.reason) {
+      if (instructions?.reason) console.error(`instructions: ${instructions.detail}`);
       if (verificationFailed) console.error(`verification_failed: ${verification?.message ?? verification?.reason ?? 'launcher verification failed'}`);
       if (skillsOutcomeFailed(skills)) console.error(`skills index: ${skills!.detail}${'remote_membership_pending' in result && result.remote_membership_pending ? ' (remote membership deactivation is also pending; exit 1 outranks its exit 2)' : ''}`);
       if (turnHookError) console.error(`turn_hook_not_loaded: the per-turn gbrain hook is not active: ${turnHookError.message}. Fix: ${turnHookError.fix.argv?.join(' ')}`);

@@ -12,8 +12,9 @@
  * names the source and the retry with --source-id. A put that names its source
  * (--source-id, --source, GBRAIN_SOURCE or a .gbrain-source pin) is never
  * refused here, nor is one run from inside a source's checkout (the local_path
- * tier counts as naming that source; not for an upload commit, which writes to the source fixed at its begin), and remote callers never reach it (it would be a cross-source
- * existence oracle outside their grant). A local writer registered for fewer
+ * tier counts as naming that source; not for an upload commit, which writes to the source fixed at its begin). A remote
+ * caller gets the narrower refusal of `privateForkSource`: only for a private page it can read itself, so it learns of no
+ * page outside its grant. A local writer registered for fewer
  * sources only hears about holders in sources its grant covers, and a real put
  * is checked after the write authority and after a stored request_id replay, so
  * a refused or replayed request keeps the answer it had. Reads go through typed
@@ -23,10 +24,11 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import type { LocalGrant } from '../engine-sql/persistence-state.ts';
+import { remoteReadableSourceIds } from '../ops/context.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { validateSlug } from '../utils.ts';
+import { normalizeSlug, validateSlug } from '../utils.ts';
 import { parseSourceConfig } from '../sources-load.ts';
-import { formatSoleNonDefaultFlip, resolveRegisteredLocalPathSource } from '../source-resolver.ts';
+import { formatSoleNonDefaultFlip, isAuxiliaryNonKnowledgeSourceConfig, resolveRegisteredLocalPathSource } from '../source-resolver.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter } from './identity.ts';
 
@@ -41,10 +43,15 @@ export function isUnsourcedLocalPut(ctx: Pick<OperationContext, 'remote' | 'loca
   return ctx.remote === false && ctx.localSourceImplicit === true && (uploadCommit || ctx.localSourceFromCheckout !== true) && p.source_id === undefined;
 }
 
-export type UnsourcedWriteOp = 'put_page' | 'edit_page' | 'append_page';
+/** True when a put, batch or upload names no source: the trusted local case above, or a remote call without `source_id`. */
+export function isUnsourcedPut(ctx: Pick<OperationContext, 'remote' | 'localSourceImplicit' | 'localSourceFromCheckout'>, p: Record<string, unknown>): boolean {
+  return ctx.remote === false ? isUnsourcedLocalPut(ctx, p) : p.source_id === undefined;
+}
+
+export type UnsourcedWriteOp = 'put_page' | 'capture' | 'edit_page' | 'append_page';
 
 /** Operations whose write a run from inside a source's checkout names (commit_page_upload is not one: see isUnsourcedLocalPut). */
-const FORK_CHECKED_OPERATIONS = new Set(['put_page', 'put_pages', 'edit_page', 'append_page', 'begin_page_upload']);
+const FORK_CHECKED_OPERATIONS = new Set(['put_page', 'put_pages', 'capture', 'edit_page', 'append_page', 'begin_page_upload']);
 
 /**
  * The live owner resolves the cwd tier for a CLI caller; true when `sourceId` is the source whose checkout contains
@@ -83,14 +90,19 @@ export function unsourcedForkRefusal(slug: string, holder: string, target: strin
       { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } }),
     verify: { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } },
   };
-  if (op === 'put_page') {
-    const retry = ['gbrain', 'put', slug, '--source-id', holder, ...(force ? ['--force'] : [])];
+  if (op === 'put_page' || op === 'capture') {
+    const isCapture = op === 'capture';
+    const flag = isCapture ? '--source' : '--source-id';
+    const verb = isCapture ? 'capture' : 'put';
+    const retry = isCapture
+      ? ['gbrain', 'capture', '--slug', slug, '--source', holder, ...(force ? ['--force'] : [])]
+      : ['gbrain', 'put', slug, '--source-id', holder, ...(force ? ['--force'] : [])];
     return opError('invalid_params',
-      `Page ${slug} lives in source ${holder}. This put names no source, so it would write a second copy to source ${target}. `
-        + `To update the page in ${holder}, run the same put with its source: ${retry.join(' ')}`,
-      `To create a separate page in ${target} instead, pass --source-id ${target}.`, {
+      `Page ${slug} lives in source ${holder}. This ${verb} names no source, so it would write a second copy to source ${target}. `
+        + `To update the page in ${holder}, run the same ${verb} with its source: ${retry.join(' ')}`,
+      `To create a separate page in ${target} instead, pass ${flag} ${target}.`, {
         detail: 'slug_in_other_source',
-        why: `A put without --source-id writes to the source gbrain picks for this brain (source ${target} now), not to the source that already holds the page. `
+        why: `A ${verb} without ${flag} writes to the source gbrain picks for this brain (source ${target} now), not to the source that already holds the page. `
           + 'A copy in another source would shadow the original on an unscoped get, while the original (and its file) kept the old text.',
         fix,
       });
@@ -121,6 +133,24 @@ function unsourcedAmbiguousSourceRefusal(slug: string, holders: string[], target
         verify: { argv: ['gbrain', 'sources', 'list', '--json'] },
       },
     });
+}
+
+/**
+ * A section add without `expected_revision` has nothing that ties it to the page the caller read. When reads span several
+ * sources, another source may hold a page at the same slug, so the call must say which one it means.
+ */
+export function assertAddNamesSource(ctx: OperationContext, target: string, p: Record<string, unknown>): void {
+  if (!isUnsourcedPut(ctx, p) || new Set([target, ...remoteReadableSourceIds(ctx)]).size === 1) return;
+  throw opError('invalid_params', `This connection reads several sources, and page ${String(p.slug)} may exist in more than one. Without expected_revision, edit_page needs source_id. Nothing was written.`,
+    'Pass source_id (CLI: --source-id) with the source of the page you read; get_page returns it.');
+}
+
+function privateForkRefusal(slug: string, holder: string, target: string) {
+  const why = `Without source_id this call writes to source ${target}. It would make a second page there, readable by everyone who reads ${target} unless it is marked private too, and leave the private page in ${holder} unchanged.`;
+  return opError('invalid_params', `The private page ${slug} lives in source ${holder}, and this call names no source, so nothing was written.`,
+    `To change that page, send the same call with source_id ${holder} and its current revision as expected_revision; if this connection may not write there, use one that may. For a separate page in ${target}, pass source_id ${target}.`,
+    { detail: 'slug_in_other_source', why, fix: readFix(`Reads page ${slug} in source ${holder}, with its revision.`,
+      { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } }) });
 }
 
 /** The CLI writer's grant; null when this installation has no registration yet (a first-use dry run: nothing to restrict it). */
@@ -159,37 +189,48 @@ export async function stdioWriterAllowedSourceIds(engine: BrainEngine): Promise<
 }
 
 /**
- * Refuses an unsourced local put that would fork a page living in exactly one other source.
+ * Refuses an unsourced put that would fork a page living in exactly one other source (local), or a private page the
+ * caller can read there (remote, `privateForkSource`).
  * `admitted` comes from the durable write path, after the write authority and the replay check, with whether the
- * target already has a row; without it (a dry run, which has no admission) a slug-restricted writer is left alone.
+ * target already has a row (for a remote caller: a live page); without it (a dry run, which has no admission) a slug-restricted writer is left alone.
  */
 export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, target: string, p: Record<string, unknown>,
   admitted?: { targetHasRow?: boolean; uploadCommit?: true; operation?: UnsourcedWriteOp }): Promise<void> {
+  if (ctx.remote !== false) {
+    // An upload names its source when it begins, where this ran; an edit or append of a missing page is refused by itself.
+    const creates = admitted?.operation === undefined || admitted.operation === 'put_page' || admitted.operation === 'capture';
+    if (!creates || admitted?.uploadCommit || !isUnsourcedPut(ctx, p) || typeof p.slug !== 'string') return;
+    const slug = normalizeSlug(p.slug), holder = await (await import('./private-fork.ts')).privateForkSource(ctx, target, slug, admitted?.targetHasRow);
+    if (holder) throw privateForkRefusal(holder.slug, holder.source, target);
+    return;
+  }
   if (!isUnsourcedLocalPut(ctx, p, admitted?.uploadCommit === true) || typeof p.slug !== 'string') return;
   let slug: string;
   try { slug = validateSlug(p.slug); } catch { return; } // the write path refuses a bad slug with its own message
   const operation = admitted?.operation ?? 'put_page';
-  // An engine without persistence_journal (Rust) has no local-writer grants and no stored requests to consult.
+  // An engine without persistence_journal has no local-writer grants and no stored requests to consult.
   const grant = hasCapability(ctx.engine, 'persistence_journal') ? await localGrant(ctx.engine) : null;
   const covers = (sourceId: string) => grant === null || grant.sourceIds.includes('*') || grant.sourceIds.includes(sourceId);
   if (!covers(target) || (admitted?.targetHasRow === undefined && grant?.slugPrefixes?.length)) return; // the write authority answers these
   const holders = await otherSourcesHoldingSlug(ctx.engine, target, slug, {
     targetHasRow: admitted?.targetHasRow,
-    includeDeletedInTarget: operation === 'put_page',
+    includeDeletedInTarget: operation === 'put_page' || operation === 'capture',
     readable: covers,
   });
   if (holders.length === 1) throw unsourcedForkRefusal(slug, holders[0]!, target, p.force === true, operation);
-  if (holders.length > 1 && operation !== 'put_page') throw unsourcedAmbiguousSourceRefusal(slug, holders, target, operation);
+  if (holders.length > 1 && operation !== 'put_page' && operation !== 'capture') throw unsourcedAmbiguousSourceRefusal(slug, holders, target, operation);
 }
 
 /**
  * The check a write makes before admission: a dry run and an engine with no persistence journal have no admission to
  * hold it, so they refuse here (and a put dry run previews the routing-flip notice, which a real put prints once it landed).
+ * A remote dry run stays free of database reads: it writes nothing, and the real call is checked at admission.
  */
 export async function guardUnsourcedPutEarly(ctx: OperationContext, target: string, p: Record<string, unknown>, operation: UnsourcedWriteOp = 'put_page'): Promise<void> {
   if (!ctx.dryRun && hasCapability(ctx.engine, 'persistence_journal')) return;
+  if (ctx.dryRun && ctx.remote !== false) return;
   await assertUnsourcedPutKeepsSource(ctx, target, p, { operation });
-  if (ctx.dryRun && operation === 'put_page') await noteSuppressedSourceFlip(ctx, target, p);
+  if (ctx.dryRun && (operation === 'put_page' || operation === 'capture')) await noteSuppressedSourceFlip(ctx, target, p);
 }
 
 /**
@@ -204,7 +245,7 @@ export async function noteSuppressedSourceFlip(ctx: OperationContext, target: st
   try {
     if (await ctx.engine.getConfig('sources.default')) return; // config picked 'default', not the #3070 flip
     const others = (await ctx.engine.listAllSources({ localPathOnly: true }))
-      .filter(s => s.id !== 'default' && parseSourceConfig(s.config).role !== 'storage_manifest');
+      .filter(s => s.id !== 'default' && !isAuxiliaryNonKnowledgeSourceConfig(s.config));
     if (others.length !== 1 || (parseSourceConfig(others[0]!.config) as { federated?: unknown }).federated !== true) return;
     const flip = formatSoleNonDefaultFlip(others[0]!.id);
     if (flip !== null) console.error(flip);

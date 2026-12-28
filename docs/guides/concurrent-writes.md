@@ -227,9 +227,14 @@ another model call. Not every legacy maintenance writer runs on the managed path
 
 ### Lint repairs waiting on a managed brain
 
-The maintenance cycle's lint phase repairs fixable page problems (an LLM
-preamble, a wrapping code fence, a missing `created` date) through the
-coordinator, the same guarded write `put_page` uses. Lint reads each page's
+The maintenance cycle's lint phase unwraps a page that is wrapped whole in a
+Markdown code fence, through the coordinator, the same guarded write `put_page`
+uses. It names every note it changed in `details.changed` and on stderr
+(`[lint] changed <file>`). A first line that opens like an assistant's reply
+("Of course. Here is the page.") is only reported: the phase leaves it as
+written, because it may be the note's own text, and lists the note in
+`details.first_lines_left` (up to 50). Remove that line yourself if it is one.
+Lint reads each page's
 revision before the file bytes it repairs, checks those bytes against that
 revision with the coordinator's own comparison (formatting differences do not
 count), and submits against it. A file that disagrees with its database copy is
@@ -253,6 +258,7 @@ own `fix` and a link to this section:
 ```json
 {
   "issues": 4, "fixed": 2, "fix_pending": 1, "lint_fix": true, "write_path": "coordinator",
+  "changed": ["notes/meeting-example.md", "notes/plan-example.md"],
   "pending": [{
     "file": "people/alice-example.md", "rule": "managed-write-pending", "fixable": false,
     "code": "managed_write_pending", "reason": "file_database_drift",
@@ -508,7 +514,10 @@ punctuation and whitespace into token boundaries. The database shortlists
 candidate pages and chunks that contain every token, and discovery streams the
 shortlist in batches of 128 and verifies each row exactly. A subject-scoped withdrawal reads
 only that entity's page plus the provenance of that entity's matching facts;
-a subjectless (`*`) withdrawal shortlists across the source. Recorded
+a subjectless (`*`) withdrawal shortlists across the source. It reads only the
+pages that hold a facts fence (`idx_pages_facts_fence`) and, in a source of more
+than 20,000 chunks, only the chunks that hold a table row or open like the claim
+(`idx_content_chunks_claim_key`). Recorded
 provenance uses the fact fingerprint index.
 
 The limits are 256 affected pages in a target manifest no larger than 1 MiB, a
@@ -536,8 +545,10 @@ When the claim itself is carried by more than 256 pages, the refusal names the
 matched count and up to 20 matched pages. Reduce the matched set, then retry:
 forget the entity-scoped copies of the fact first (each withdrawal changes only
 its own entity's pages), or edit the claim out of pages that should not carry
-it. Time-budget refusals on a common claim need host-operator investigation,
-not an unchanged retry, source deletion or a forced cursor reset. There is no
+it. A refusal that names a time limit leaves the fact active: retry when the
+database is less busy. Do not save the text on another page to forget it there:
+people who cannot read it now could read it on that page. Never delete the source or
+force a cursor reset. There is no
 override that trades away complete discovery.
 
 Queued legacy `source_scan` effects upgrade through the same discovery, keyed
@@ -600,17 +611,21 @@ page revision and current writer grant. Confined writers, unchanged pages,
 disabled extraction, dream-generated content and pages whose frontmatter sets
 `facts_backstop: false` (`skipped: "opted_out"`, #6232) do not enqueue work.
 Removing that line queues extraction again, even with an unchanged body.
-Extraction reads only `compiled_truth`, so a write that leaves it unchanged on
-a live page that was already eligible records
-`facts_backstop: { skipped: "body_unchanged" }` and queues nothing. Title,
-tag, frontmatter and timeline edits fall in this case, as does
-`gbrain repair timeline` writing back rows the database already holds. If an
-extraction of that page is still pending (its effect not yet handed off, or
-its job not yet finished), the write queues anyway, because its new revision
-supersedes the pending one. A page that becomes eligible, or a deleted page
-written again, is extracted even with the same body. A body-preserving write
-does not extract an eligible page that was never extracted; its facts are
-extracted when the body next changes. For conversation-shaped pages
+Extraction reads only `compiled_truth`, so a write that leaves extractable
+content unchanged on a live, already-covered page records
+`facts_backstop: { skipped: "body_unchanged" }` and queues nothing. Durable
+coverage in `page_extraction_state` tracks covered revisions and extractable
+content hashes across queue wipes and non-body revision advances (title, tag,
+frontmatter, timeline, and managed fence writes), rather than relying solely on
+pending effects or completed jobs. If a page's durable coverage is currently
+held (`budget_exhausted` or `ambiguous_held`) at the same extractable content
+and policy, repeating the write records `facts_backstop: { skipped: "held" }`
+and waits for operator inspection or `gbrain jobs retry <id>` instead of
+re-spending. If an extraction of that page is still pending, the write advances
+or queues coverage for the new revision. A page that becomes eligible, or a
+deleted page written again, is extracted even with the same body. A
+body-preserving write does not extract an eligible page that was never
+extracted; its facts are extracted when the body next changes. For conversation-shaped pages
 (`conversation`, `meeting`, `slack`, `email`, `imessage`), `gbrain
 extract-conversation-facts --dry-run` previews a backfill without model calls,
 and `--max-cost-usd` caps its spend.
@@ -850,7 +865,16 @@ candidate checkout; exclude GBrain ownership metadata when copying a candidate.
 A managed reclone reserves the configured recovery capacity before cloning and
 checks the full staged manifest before replacing the directory. If the old
 checkout is missing, its last verified manifest must still match the logical
-source; a stale remote is never accepted as recovery. Incomplete directory
+source; a stale remote is never accepted as recovery. A reclone deletes the old
+checkout, so it refuses and names what only that checkout has: files that aren't
+in Git, staged content, stashes, branches and tags the remote doesn't have, and
+linked working copies. If there are other branches or tags, it asks the remote.
+It checks again right before the swap and before it deletes a folder. Files Git
+ignores, such as `.env`, are deleted without a question; copy them first. So are
+commits that only `git reflog` still shows, and commits of the checked-out branch
+when its files are the same as the remote's. Don't save into the checkout while
+the command runs: a file saved in the instant of the deletion is lost.
+Incomplete directory
 replacement blocks that root until its recorded recovery finishes. Neither
 recovery nor lifecycle administration reverses a committed fact withdrawal.
 

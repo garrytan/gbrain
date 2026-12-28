@@ -491,6 +491,24 @@ describe('runServe stdio lifecycle', () => {
     expect(h.logs.some(l => l.includes('stdio-idle-timeout (1s)'))).toBe(true);
   }, 5000);
 
+  test('#12693: --stdio-idle-timeout defers while pendingRpcs() > 0 and re-arms full idle window after settling', async () => {
+    const h = makeHarness();
+    let inFlight = 0;
+    await startInBackground(h.engine, ['--stdio-idle-timeout', '1'], { ...h.opts, pendingRpcs: () => inFlight });
+    h.stdin.emit('data', Buffer.from('{"jsonrpc":"2.0","id":3,"method":"tools/call"}'));
+    inFlight = 1;
+    await new Promise((r) => setTimeout(r, 2_500));
+    expect(h.engine.disconnectCalls).toBe(0);
+    expect(h.logs.some((l) => l.includes('stdio-idle-timeout ('))).toBe(false);
+
+    inFlight = 0;
+    const settledAt = Date.now();
+    await h.exited;
+    expect(Date.now() - settledAt).toBeGreaterThanOrEqual(900);
+    expect(h.engine.disconnectCalls).toBe(1);
+    expect(h.logs.some((l) => l.includes('stdio-idle-timeout (1s)'))).toBe(true);
+  }, 10_000);
+
   test.each([
     ['abc', /--stdio-idle-timeout/],
     ['30junk', /--stdio-idle-timeout/],

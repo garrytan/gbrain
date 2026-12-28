@@ -66,7 +66,7 @@ const optStr = (v: unknown): string | null => v === null || v === undefined ? nu
 /** notifier/status.ts's reading of a boolean column. */
 const truthy = (v: unknown): boolean => v === true || v === 't' || v === 1;
 
-/** A status row with its timestamps as ISO strings and its counts as numbers (the Rust store's member maps its rows here too). */
+/** A status row with its timestamps as ISO strings and its counts as numbers. */
 export function toNotifierStatusRow(row: Record<string, unknown>): NotifierStatusRow {
   return {
     id: String(row.id), last_commit: optStr(row.last_commit), state: row.state ? row.state as NotifierState : null, reason: optStr(row.reason),
@@ -101,6 +101,19 @@ export async function recordNotifierSyncerHost(exec: RawExec, sourceId: string, 
      SELECT s.id, s.incarnation::text, $2, now(), now() FROM sources s WHERE s.id = $1
      ON CONFLICT (source_id) DO UPDATE SET syncer_host_id = EXCLUDED.syncer_host_id, syncer_recorded_at = now(), updated_at = now()
      WHERE sync_notifier_sources.syncer_host_id IS DISTINCT FROM EXCLUDED.syncer_host_id`, [sourceId, hostId]);
+}
+
+/** Reads the host that last advanced a classic source's current incarnation, or null when unrecorded. */
+export async function readNotifierSyncerHost(exec: RawExec, sourceId: string): Promise<string | null> {
+  const [row] = await exec.executeRaw<{ syncer_host_id: string | null }>(
+    `SELECT n.syncer_host_id
+       FROM sources s
+       JOIN sync_notifier_sources n
+         ON n.source_id = s.id AND n.source_incarnation IS NOT DISTINCT FROM s.incarnation::text
+      WHERE s.id = $1`,
+    [sourceId],
+  );
+  return optStr(row?.syncer_host_id);
 }
 
 /** Deletes the freshness and pull markers of `sourceIds` that name the head the source already reached. */

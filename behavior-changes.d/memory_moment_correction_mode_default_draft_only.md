@@ -1,0 +1,4 @@
+---
+kind: default
+---
+Changes the default for memory_moment.correction_mode from off to draft_only on eligible personal brains (fresh and upgraded installs). Brains with no active scoped corrections remain a silent no-op, non-personal or shared brains (access.serves or brain.audience) and group or unverified rooms fail closed silently, and explicit off or shadow settings (DB config or GBRAIN_MEMORY_MOMENT_CORRECTION_MODE) are preserved. On personal brains, raw rule_meta:v1 preference noise is suppressed from hot memory, context_pack, and delta; in verified local owner-direct turn_context sessions, matched active owner corrections are cited directly beneath the turn-context envelope with pre-reserved byte budget; and when policy.enforcement is enforced, mapped send tool calls are monotonically narrowed in gbrain hook pre-tool. Run gbrain config set memory_moment.correction_mode off to opt out.

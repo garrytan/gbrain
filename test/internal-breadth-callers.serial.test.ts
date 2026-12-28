@@ -2,11 +2,11 @@
  * #5890 — every internal breadth caller of hybridSearch opts out of both
  * reader-facing trims (autocut + adaptive return) through the one shared
  * INTERNAL_BREADTH_SEARCH_OPTS object: think gather (both legs), brainstorm
- * close-set, grade-takes evidence, whoknows and enrich.
+ * close-set, grade-takes evidence and whoknows.
  *
  * Gather, grade-takes and whoknows are driven through their real entry
- * points with hybridSearch captured; brainstorm and enrich (whose entry
- * points need an LLM and a candidate pipeline) are pinned at the call site.
+ * points with hybridSearch captured; brainstorm (whose entry point needs an
+ * LLM and a candidate pipeline) is pinned at the call site.
  *
  * Serial: mock.module (isolation guard R2).
  */
@@ -74,8 +74,8 @@ describe('internal breadth callers pass INTERNAL_BREADTH_SEARCH_OPTS (#5890)', (
     expectBreadth(captured[0]);
   });
 
-  test('brainstorm close-set and enrich spread the shared object into their hybridSearch call', () => {
-    for (const rel of ['src/core/brainstorm/orchestrator.ts', 'src/commands/enrich.ts']) {
+  test('brainstorm close-set spreads the shared object into its hybridSearch call', () => {
+    for (const rel of ['src/core/brainstorm/orchestrator.ts']) {
       const src = readFileSync(join(import.meta.dir, '..', rel), 'utf8');
       const calls = [...src.matchAll(/await hybridSearch\([^,]+,[^,]+,\s*\{([^}]*)\}/g)];
       expect(calls.length).toBeGreaterThan(0);

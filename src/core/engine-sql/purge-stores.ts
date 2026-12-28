@@ -1,8 +1,7 @@
 /**
  * The statements a page purge runs on the stores that hold a page's name outside any foreign key, and on the query cache
  * (feedback/store.ts scrubPurgedSlugs, persistence/purge-name-stores.ts scrubPurgedNameStores and
- * persistence/rebuildable-cache.ts clearRebuildableCache). Each ran through `executeRaw`; SQL once for both engines, so the Rust
- * store serves the same members (src/core/rust-engine/store-members/page-purge-scrubs.ts).
+ * persistence/rebuildable-cache.ts clearRebuildableCache). Each ran through `executeRaw`; SQL once for both engines.
  *
  * Every function takes the engine (or transaction) it runs on. Counts come back as numbers, keyed as the purge receipt names
  * the store. Static text: `$1` the source, `$2` the slugs.

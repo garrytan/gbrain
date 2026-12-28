@@ -28,6 +28,11 @@ export function normalizeSectionHeading(heading: string): string {
   return heading.replace(/^\s*#{1,6}(?=\s)/, '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
+/** Fold parsed heading text without treating literal hashes in its title as ATX syntax (#12887). */
+export function normalizeParsedSectionHeading(heading: string): string {
+  return heading.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 /** Strip optional leading ATX hashes from a user-supplied heading (for create_if_missing `## <heading>`). */
 export function stripLeadingHeadingHashes(heading: string): string {
   return heading.trim().replace(/^#{1,6}[ \t]+/, '').trim();
@@ -98,6 +103,8 @@ export interface ScanSectionsResult {
   truthEndByte: number;
   /** Last up to 2 raw bytes immediately preceding truthEndByte (for create_if_missing spacing). */
   truthTailBytes: number[];
+  /** A heading appended at truthEndByte would still be inside an unclosed code fence (#12902). */
+  truthEndsInCodeFence: boolean;
   /** True when the last non-blank line before truthEndByte was a bare `---` rule. */
   truthEndsWithDash: boolean;
   /** True when the scan encountered `<!-- timeline -->`. */
@@ -110,14 +117,18 @@ interface OpenMatch {
   span: MarkdownSectionSpan;
   sawLineAfterHeading: boolean;
   isFirst: boolean;
+  fallback: boolean;
 }
+
+const MAX_FALLBACK_BUFFER_CHARS = 2 * 1024 * 1024;
 
 /**
  * Incremental UTF-8 byte-range heading scanner. Feed arbitrary Buffer/Uint8Array
  * chunks with `push()` (stopping early when `done` is true), then call `finish()`.
  */
 export class SectionScanner {
-  private readonly want: string | null;
+  private readonly wantExact: string | null;
+  private readonly wantFallback: string | null;
   private readonly skipProtectedFences: boolean;
   private readonly stopAfterFirstMatch: boolean;
   private readonly timelinePolicy: 'stop' | 'continue-if-unmatched';
@@ -138,8 +149,12 @@ export class SectionScanner {
   private readonly listedHeadings: string[] = [];
   private totalHeadings = 0;
   private readonly matches: MarkdownSectionSpan[] = [];
+  private readonly fallbackMatches: MarkdownSectionSpan[] = [];
   private readonly openMatches: OpenMatch[] = [];
   private sawFirstMatch = false;
+  private sawFirstFallback = false;
+  private fallbackLines: Array<{ text: string; line: number; continued: boolean }> = [];
+  private fallbackChars = 0;
 
   private truthEndByte: number | null = null;
   private truthTailBytes: number[] = [];
@@ -149,7 +164,9 @@ export class SectionScanner {
   private stopped = false;
 
   constructor(opts: ScanSectionsOptions = {}) {
-    this.want = opts.targetHeading !== undefined ? normalizeSectionHeading(opts.targetHeading) : null;
+    this.wantExact = opts.targetHeading !== undefined ? normalizeParsedSectionHeading(opts.targetHeading) : null;
+    const stripped = opts.targetHeading !== undefined ? normalizeSectionHeading(opts.targetHeading) : null;
+    this.wantFallback = stripped !== null && stripped !== this.wantExact ? stripped : null;
     this.skipProtectedFences = opts.skipProtectedFences === true;
     this.stopAfterFirstMatch = opts.stopAfterFirstMatch === true;
     this.timelinePolicy = opts.timelinePolicy ?? 'stop';
@@ -204,13 +221,21 @@ export class SectionScanner {
     }
     const endByte = this.inTimeline ? this.byteOffset : (this.truthEndByte ?? this.byteOffset);
     this.closeOpenFromLevel(0, endByte, false, null);
-    this.matches.sort((a, b) => a.byteStart - b.byteStart);
+    const useFallback = this.matches.length === 0 && this.fallbackMatches.length > 0;
+    const outMatches = useFallback ? this.fallbackMatches : this.matches;
+    outMatches.sort((a, b) => a.byteStart - b.byteStart);
+    if (useFallback && this.onFirstMatchLine) {
+      for (const entry of this.fallbackLines) {
+        this.onFirstMatchLine(entry.text, entry.line, entry.continued);
+      }
+    }
     return {
-      matches: this.matches,
+      matches: outMatches,
       listedHeadings: this.listedHeadings,
       totalHeadings: this.totalHeadings,
       truthEndByte: this.truthEndByte ?? this.byteOffset,
       truthTailBytes: this.truthTailBytes,
+      truthEndsInCodeFence: !this.sawTimeline && this.codeFence !== null,
       truthEndsWithDash: this.truthEndsWithDash,
       sawTimeline: this.sawTimeline,
       scannedBytes: this.byteOffset,
@@ -288,9 +313,13 @@ export class SectionScanner {
       m.span.byteEnd = endByte;
       m.span.endedAtTimeline = endedAtTimeline;
       m.span.nextHeadingLine = nextHeadingLine;
-      this.matches.push(m.span);
+      if (m.fallback) {
+        this.fallbackMatches.push(m.span);
+      } else {
+        this.matches.push(m.span);
+      }
       this.openMatches.splice(i, 1);
-      if (m.isFirst && this.stopAfterFirstMatch) {
+      if (!m.fallback && m.isFirst && this.stopAfterFirstMatch) {
         this.stopped = true;
       }
     }
@@ -313,7 +342,7 @@ export class SectionScanner {
             this.sawTimeline = true;
             if (this.truthEndByte === null) this.truthEndByte = this.lineByteStart;
             this.closeOpenFromLevel(0, this.lineByteStart, true, null);
-            if (this.timelinePolicy === 'continue-if-unmatched' && !this.sawFirstMatch) {
+            if (this.timelinePolicy === 'continue-if-unmatched' && !this.sawFirstMatch && !this.sawFirstFallback) {
               this.stack.length = 0;
               this.inTimeline = true;
               return;
@@ -352,9 +381,17 @@ export class SectionScanner {
       const path = [...this.stack.map(s => s.text), headingText];
       this.stack.push({ level, text: headingText });
 
-      if (this.want !== null && normalizeSectionHeading(headingText) === this.want) {
-        const isFirst = !this.sawFirstMatch;
-        this.sawFirstMatch = true;
+      const normHeading = this.wantExact !== null ? normalizeParsedSectionHeading(headingText) : null;
+      const exactHit = normHeading !== null && normHeading === this.wantExact;
+      const fallbackHit = !exactHit && normHeading !== null && this.wantFallback !== null && normHeading === this.wantFallback && !this.sawFirstMatch;
+      if (exactHit || fallbackHit) {
+        const isFirst = exactHit ? !this.sawFirstMatch : !this.sawFirstFallback;
+        if (exactHit) {
+          this.sawFirstMatch = true;
+          this.fallbackLines = [];
+        } else {
+          this.sawFirstFallback = true;
+        }
         const span: MarkdownSectionSpan = {
           heading: headingText,
           level,
@@ -376,7 +413,7 @@ export class SectionScanner {
           firstNonBlankLine: null,
           endsWithDash: false,
         };
-        openedNow = { span, sawLineAfterHeading: false, isFirst };
+        openedNow = { span, sawLineAfterHeading: false, isFirst, fallback: !exactHit };
         this.openMatches.push(openedNow);
       }
     }
@@ -403,7 +440,14 @@ export class SectionScanner {
         }
       }
       if (m.isFirst && this.onFirstMatchLine) {
-        this.onFirstMatchLine(text, this.line, this.continued);
+        if (!m.fallback) {
+          this.onFirstMatchLine(text, this.line, this.continued);
+        } else if (!this.sawFirstMatch && !isBlank) {
+          if (this.fallbackChars < MAX_FALLBACK_BUFFER_CHARS) {
+            this.fallbackLines.push({ text, line: this.line, continued: this.continued });
+            this.fallbackChars += text.length + 1;
+          }
+        }
       }
     }
   }

@@ -1,0 +1,585 @@
+//! Reading, writing, deleting and restoring whole pages.
+
+use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, notice};
+use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
+use crate::kept::with_tables_of;
+use crate::page::{
+    Mark, body, edited, is_open, mark, revision, with_mark, with_section, with_trust_of,
+};
+use crate::{Result, refuse};
+use gbrain_git::{Base, Bytes, File};
+use gbrain_pages::Files;
+use gbrain_records::files::Pages;
+use gbrain_records::rows::Page;
+use gbrain_records::store::Called;
+use gbrain_sources::{Move, State};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+
+const NOT_THERE: &str = "There is no such page, or you can't read it.";
+
+fn not_there<T>(slug: &str) -> Result<T> {
+    refuse(
+        "page_not_found",
+        format!("{NOT_THERE} {slug}"),
+        "Look for it with query. A deleted one is read with include_deleted: true, and restore_page brings it back.",
+    )
+}
+
+/// The text below the fields, without the empty lines above it.
+fn text_below(file: &str) -> &str {
+    file[body(file)..].trim_start_matches(['\n', '\r'])
+}
+/// It without the timeline, and the timeline.
+fn parts(file: &str) -> (&str, &str) {
+    let (text, below) = (text_below(file), &file[timeline(file)..]);
+    let above = &text[..text.len().saturating_sub(below.len())];
+    (above, below.find('\n').map_or("", |n| &below[n + 1..]))
+}
+
+fn file_of(shown: &Shown, new: Option<String>) -> File {
+    File {
+        path: shown.path.clone(),
+        bytes: new.map(|t| Bytes(t.into_bytes())),
+        base: shown.newest.base.clone(),
+        from: None,
+    }
+}
+
+impl Ask<'_> {
+    pub fn get_page(&self) -> Result<Value> {
+        let given = self.need("slug", self.p.slug.as_ref())?;
+        let (name, anchor) = given
+            .split_once("#line=")
+            .map_or((given, None), |(n, a)| (n, Some(a)));
+        let ask = |p: &str| -> Option<usize> { p.parse().ok().filter(|n| *n > 0) };
+        let window = match anchor {
+            Some(a) => {
+                let (from, to) = a.split_once('-').unwrap_or((a, a));
+                match (ask(from), ask(to)) {
+                    (Some(from), Some(to)) if from <= to => Some((from, to - from + 1)),
+                    _ => {
+                        return refuse(
+                            "invalid_params",
+                            format!("{given} doesn't name lines."),
+                            "Use people/alice-example#line=42 or #line=42-80.",
+                        );
+                    }
+                }
+            }
+            None => self.p.lines.map(|l| (l.from, l.count)),
+        };
+        if window.is_some_and(|(from, count)| from == 0 || count == 0) {
+            return refuse(
+                "invalid_params",
+                "lines counts from 1.",
+                "Pass lines: { \"from\": 1, \"count\": 200 }.",
+            );
+        }
+        let name = crate::commands::normal(name)?;
+        let Some(page) = self.find(&name)? else {
+            return if self.p.include_deleted {
+                self.get_deleted(&name)
+            } else {
+                not_there(&name)
+            };
+        };
+        let (above, below) = parts(&page.seen);
+        let fields = &page.page.frontmatter;
+        let mut out = json!({
+            "slug": page.page.slug, "source_id": page.source, "type": page.page.kind, "title": page.page.title, "revision": revision(&page.seen),
+            "visibility": self.visibility(&page.source, page.is_private()), "frontmatter": fields,
+            "tags": fields.get("tags").cloned().unwrap_or_else(|| json!([])), "persistence": self.in_git(&page.source, &page.newest.state),
+        });
+        if page.page.slug != name {
+            out["resolved_slug"] = page.page.slug.clone().into();
+        }
+        // Lines are counted on into the timeline.
+        let text = text_below(&page.seen);
+        let window = match (window, self.p.around_chunk_id) {
+            (None, Some(chunk)) => Some(self.around(&page, chunk)?),
+            (w, _) => w,
+        };
+        if let Some((from, count)) = window {
+            let all: Vec<&str> = text.split_inclusive('\n').collect();
+            let to = all.len().min(from.saturating_add(count) - 1);
+            let window = if from > all.len() {
+                String::new()
+            } else {
+                all[from - 1..to].concat()
+            };
+            out["body"] = "window".into();
+            out["window"] = json!({ "text": window, "line_start": from, "line_end": to });
+            out["size"] = json!({ "total_lines": all.len(), "total_bytes": text.len() });
+            out["truncated"] = (from > 1 || to < all.len()).into();
+            return Ok(out);
+        }
+        out["compiled_truth"] = above.into();
+        out["timeline"] = below.into();
+        if self.p.include_content {
+            out["content"] = page.seen.into();
+        }
+        Ok(out)
+    }
+
+    /// The lines that a passage of a search result is from, with some around it.
+    fn around(&self, page: &Shown, chunk: u64) -> Result<(usize, usize)> {
+        const AROUND: usize = 10;
+        // A passage has the rows' own numbers.
+        let whole = if self.owns(&self.access(), &page.source) {
+            page.file.clone()
+        } else {
+            as_shown(&page.file, false)
+        };
+        let whole = text_below(&whole);
+        let all = self
+            .host
+            .store()
+            .snapshot()?
+            .read_chunks(&self.who.caller, page.number)?;
+        let text = usize::try_from(chunk)
+            .ok()
+            .and_then(|n| all.get(n))
+            .map(|c| c.text.trim());
+        // What not everybody may read is left out of a passage, so it may not be there in one piece.
+        let begins = |t: &str| whole.find(t).or_else(|| whole.find(t.lines().next()?));
+        let Some(at) = text
+            .filter(|t| !t.is_empty())
+            .and_then(|t| Some((begins(t)?, t)))
+        else {
+            return refuse(
+                "revision_changed",
+                "The page has no such passage any more.",
+                "Search again and use chunk of the new citation, or read the page by lines.",
+            );
+        };
+        let first = whole[..at.0].matches('\n').count() + 1;
+        let from = first.saturating_sub(AROUND).max(1);
+        Ok((from, first + at.1.matches('\n').count() + AROUND - from + 1))
+    }
+
+    /// The path of a deleted page, what it last said, and whether it was private. Hidden from whom it was hidden before.
+    fn deleted(&self, slug: &str, source: &str) -> Result<Option<(String, String, bool)>> {
+        let path = self.host.path(source, slug)?;
+        let access = self.access();
+        if !self.reads(source) || self.host.file(source, &path)?.bytes.is_some() {
+            return Ok(None);
+        }
+        let last = self
+            .host
+            .last(source, &path)?
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(|t| as_the_store(&t).into_owned());
+        // Somebody may have taken the mark out of its file by hand.
+        let now = self.host.store().snapshot()?;
+        let page = now
+            .unchecked()
+            .called(source, slug)?
+            .into_iter()
+            .filter(|c| c.1 == Called::Deleted)
+            .max()
+            .map(|c| c.0);
+        let mut was_private = page
+            .map_or(Ok(None), |p| now.unchecked().get::<Page>(p, 0))?
+            .is_some_and(|p| p.is_private());
+        // A brain that was made again has no deleted page, and knows it from what it said.
+        if let Some(text) = &last {
+            was_private |= match Files.read(source, &path, text.as_bytes()) {
+                Ok(Some(t)) => {
+                    let (page, body) = (&t.content.page, &t.content.body);
+                    now.unchecked().was_private_text(source, slug, page, body)?
+                }
+                _ => now.unchecked().has_private_texts(source, slug)?,
+            };
+        }
+        let may = |text: &String| self.owns(&access, source) || !was_private && is_open(text);
+        Ok(last.filter(may).map(|text| (path, text, was_private)))
+    }
+    fn get_deleted(&self, slug: &str) -> Result<Value> {
+        let sources = self
+            .p
+            .source_id
+            .clone()
+            .map_or_else(|| self.host.sources(), |s| vec![s]);
+        for source in sources {
+            if let Some((_, text, _)) = self.deleted(slug, &source)? {
+                let seen = self.seen(&source, &text);
+                let (above, below) = parts(&seen);
+                return Ok(
+                    json!({ "slug": slug, "source_id": source, "deleted": true, "revision": revision(&seen), "compiled_truth": above, "timeline": below, "content": seen }),
+                );
+            }
+        }
+        not_there(slug)
+    }
+
+    /// There is no page to change.
+    fn gone<T>(&self, source: &str, slug: &str) -> Result<T> {
+        if let Some(p) = self.page_called(source, slug)? {
+            return refuse(
+                "page_not_found",
+                format!("{slug} is called {} now. Nothing was changed.", p.page.slug),
+                format!("Pass slug: {}.", p.page.slug),
+            );
+        }
+        self.not_elsewhere(source, slug)?;
+        not_there(slug)
+    }
+    /// The page to write over, if it's the one he read. A name that is taken by something he can't read is no name for a new page.
+    fn to_change(&self, source: &str, slug: &str) -> Result<Option<Shown>> {
+        let found = self.page(source, slug)?;
+        if found.is_none()
+            && self.p.expected_revision.is_some()
+            && self.page_called(source, slug)?.is_some()
+        {
+            return self.gone(source, slug);
+        }
+        if found.is_none() {
+            self.not_elsewhere(source, slug)?;
+        }
+        expect(&self.p, found.as_ref().map(|o| o.seen.as_str()))?;
+        if found.is_none()
+            && self
+                .host
+                .file(source, &self.host.path(source, slug)?)?
+                .bytes
+                .is_some()
+        {
+            return name_taken();
+        }
+        Ok(found)
+    }
+
+    /// The finished save of a page's new text.
+    fn changed(&self, source: String, slug: &str, old: Option<&Shown>, new: &str) -> Result<Plan> {
+        let was = old.map(|o| o.file.as_str());
+        let was_private = old.is_some_and(Shown::is_private);
+        let (new, mut notices) = old.map_or_else(
+            || Ok((new.into(), Vec::new())),
+            |o| with_tables_of(&o.seen, new, self.owns(&self.access(), &source)),
+        )?;
+        let new = &*new;
+        let kept = with_mark(was_private, new)?;
+        let is_kept = mark(&kept) != mark(new);
+        let file = match was {
+            Some(was) if !self.owns(&self.access(), &source) => saved_by_others(was, &kept)?,
+            Some(was) if was == kept => kept,
+            _ => with_trust_of(was, &kept)?,
+        };
+        let is_private = mark(&file) == Mark::Private;
+        if is_private {
+            self.check_private(&self.access(), &source)?;
+        }
+        let slug = old.map_or(slug, |o| &o.page.slug);
+        let mut answer = json!({
+            "slug": slug, "status": "created_or_updated", "revision": revision(&self.seen(&source, &file)), "noop": false,
+            "visibility": self.visibility(&source, is_private),
+        });
+        if is_kept {
+            notices.push(notice(
+                "visibility_kept",
+                "The page is private and stays private. A text without the mark doesn't lift it: only `visibility: world` between the --- lines does."
+            ));
+        } else if is_private && !was_private && old.is_some() && !self.is_whole_private(&source) {
+            notices.push(notice(
+                "still_in_git",
+                "From now on the page is private and in no commit. What it said until now stays in Git, where whoever has the repository can read it."
+            ));
+        }
+        if !notices.is_empty() {
+            answer["notices"] = notices.into();
+        }
+        let path = old.map_or_else(|| self.host.path(&source, slug), |o| Ok(o.path.clone()))?;
+        // Saved like this, nobody could read it back.
+        if Files.slug(&path).as_deref() != Some(slug)
+            || matches!(Files.read(&source, &path, file.as_bytes()), Ok(None))
+        {
+            return refuse(
+                "invalid_params",
+                format!(
+                    "A file {path} isn't read as a page: it has the name of a note about its folder, or is where programs keep theirs. Nothing was saved."
+                ),
+                "Choose another name. In a folder, a note is a page if it has a title between its --- lines.",
+            );
+        }
+        let files = match old {
+            Some(old) if old.file == file => {
+                answer["noop"] = true.into();
+                Vec::new()
+            }
+            Some(old) => vec![file_of(old, Some(file))],
+            None => vec![File {
+                path,
+                bytes: Some(Bytes(file.into_bytes())),
+                base: Base::Nothing,
+                from: None,
+            }],
+        };
+        Ok(Plan {
+            source,
+            files,
+            is_private,
+            answer,
+        })
+    }
+
+    pub fn put_page(&self) -> Result<Value> {
+        let slug = self.slug()?;
+        let Some(new) = &self.p.content else {
+            return refuse(
+                "invalid_params",
+                "put_page needs content.",
+                "Pass the whole page as Markdown in content.",
+            );
+        };
+        self.save(|| {
+            let source = self.target()?;
+            let old = self.to_change(&source, &slug)?;
+            let before = if old.is_none() { self.page_called(&source, &slug)? } else { None };
+            let mut plan = self.changed(source, &slug, old.as_ref(), new)?;
+            if let Some(p) = before {
+                let said = format!("This is a new page. {} was called {slug} before, and is only found by its own name from now on.", p.page.slug);
+                let mut all = plan.answer["notices"].as_array().cloned().unwrap_or_default();
+                all.push(notice("name_used_before", &said));
+                plan.answer["notices"] = all.into();
+            }
+            Ok(plan)
+        })
+    }
+
+    pub fn edit_page(&self) -> Result<Value> {
+        let slug = self.slug()?;
+        self.save(|| {
+            let source = self.target()?;
+            let Some(old) = self.page(&source, &slug)? else {
+                return self.gone(&source, &slug);
+            };
+            expect(&self.p, Some(&old.seen))?;
+            let new = match (&self.p.edits, &self.p.section) {
+                (Some(edits), None) => edited(&old.seen, edits)?,
+                (None, Some(section)) => with_section(&old.seen, section)?,
+                _ => return refuse("invalid_params", "edit_page needs either edits or section.", "Pass edits: [{ \"old_text\": \"…\", \"new_text\": \"…\" }], or section: { \"heading\": \"…\", \"mode\": \"append\", \"content\": \"…\" }."),
+            };
+            self.changed(source, &slug, Some(&old), &new)
+        })
+    }
+
+    pub fn delete_page(&self) -> Result<Value> {
+        let slug = self.slug()?;
+        if self.p.purge {
+            return self.purge_page(&slug);
+        }
+        self.save(|| {
+            let source = self.target()?;
+            let Some(old) = self.page(&source, &slug)? else {
+                return self.gone(&source, &slug);
+            };
+            expect(&self.p, Some(&old.seen))?;
+            let kept = match old.newest.state {
+                State::Private => "Its last text stays on this machine, and in no commit. restore_page brings it back.",
+                _ if old.is_private() && !self.is_whole_private(&source) => "It stays on this machine, and restore_page brings it back. Somebody committed this private page by hand, so its file stays in Git until it's taken out there.",
+                _ => "It stays in Git's history, and restore_page brings it back.",
+            };
+            let answer = json!({ "slug": old.page.slug, "status": "soft_deleted", "noop": false, "recoverable_until": kept });
+            Ok(Plan { source, files: vec![file_of(&old, None)], is_private: false, answer })
+        })
+    }
+
+    pub fn restore_page(&self) -> Result<Value> {
+        let slug = self.slug()?;
+        let make = || {
+            let source = self.target()?;
+            if self.page_called(&source, &slug)?.is_some() {
+                return refuse(
+                    "invalid_params",
+                    format!("{slug} isn't deleted. Nothing was changed."),
+                    "Read it with get_page.",
+                );
+            }
+            let Some((path, text, was_private)) = self.deleted(&slug, &source)? else {
+                return not_there(&slug);
+            };
+            let text = with_mark(was_private, &text)?;
+            let is_private = !is_open(&text);
+            let answer = json!({ "slug": slug, "status": "restored", "revision": revision(&self.seen(&source, &text)), "noop": false, "visibility": self.visibility(&source, is_private) });
+            Ok(Plan {
+                source,
+                files: vec![File {
+                    path,
+                    bytes: Some(Bytes(text.into_bytes())),
+                    base: Base::Nothing,
+                    from: None,
+                }],
+                is_private,
+                answer,
+            })
+        };
+        self.save_with(make, |source, save, answer, check| {
+            self.host.restore(source, save, answer, check)
+        })
+    }
+
+    /// For good, and only on the brain's own machine.
+    fn purge_page(&self, slug: &str) -> Result<Value> {
+        if !self.who.caller.local {
+            return refuse(
+                "permission_denied",
+                "A page is purged only on the brain's own machine. Nothing was deleted.",
+                format!(
+                    "Ask the brain's owner to run gbrain delete {slug} --purge, or delete it without purge."
+                ),
+            );
+        }
+        let make = || {
+            let source = self.target()?;
+            let live = self.page(&source, slug)?;
+            if live.is_none() && self.page_called(&source, slug)?.is_some() {
+                return self.gone(&source, slug);
+            }
+            let (path, text, base) = match live {
+                Some(p) => (p.path, p.file, p.newest.base),
+                None => match self.deleted(slug, &source)? {
+                    Some((path, text, _)) => (path, text, Base::Nothing),
+                    None => return not_there(slug),
+                },
+            };
+            expect(&self.p, Some(&text))?;
+            let answer = json!({
+                "slug": slug, "status": "purged",
+                "residuals": "Taken out of the brain, its search, every waiting save and the current files, and not brought back when the brain is rebuilt from Git. Git's history, other clones, the remote, and older backups may still have the text. If it's a secret, change it.",
+            });
+            Ok(Plan {
+                source,
+                files: vec![File {
+                    path,
+                    bytes: None,
+                    base,
+                    from: None,
+                }],
+                is_private: false,
+                answer,
+            })
+        };
+        self.save_with(make, |source, save, answer, check| {
+            self.host.purge(source, save, answer, check)
+        })
+    }
+
+    /// To another source, under the same name. Only on the brain's own machine: whoever reads that source reads the page from then on.
+    pub fn move_page(&self) -> Result<Value> {
+        let slug = self.slug()?;
+        if !self.who.caller.local {
+            return refuse(
+                "permission_denied",
+                "A page is moved to another source only on the brain's own machine. Nothing was moved.",
+                format!("Ask the brain's owner to run gbrain pages move {slug}."),
+            );
+        }
+        let from = self.need("source_id", self.p.source_id.as_ref())?;
+        let to = self.need("to", self.p.to.as_ref())?;
+        if from == to {
+            return refuse(
+                "invalid_params",
+                "Both sources are the same. Nothing was moved.",
+                "Name another source to move the page to.",
+            );
+        }
+        // What the plan was made for.
+        let which = RefCell::new(None);
+        let make = || {
+            let access = self.access();
+            self.may_write(&access, from)?;
+            self.may_write(&access, to)?;
+            let Some(old) = self.page(from, &slug)? else {
+                if self.page(to, &slug)?.is_some() {
+                    return refuse(
+                        "already_moved",
+                        format!("{slug} isn't in {from} but in {to}. Nothing was moved."),
+                        format!("Read it with source_id: {to}."),
+                    );
+                }
+                return self.gone(from, &slug);
+            };
+            if self.p.expected_revision.is_some() {
+                expect(&self.p, Some(&old.seen))?;
+            }
+            if self.page(to, &slug)?.is_some() {
+                return refuse(
+                    "page_identity_changed",
+                    format!("{to} already has a page named {slug}. Nothing was moved."),
+                    "Bring the two texts together in one page and delete the other, then try again.",
+                );
+            }
+            let was_private = old.is_private();
+            let m = Move {
+                by: self.who.caller.clone(),
+                from: from.into(),
+                path: old.path.clone(),
+                to: to.into(),
+                new_path: old.path.clone(),
+                // One that says itself that it's private stays so. Only its own text opens it.
+                opens: self.p.open && !was_private,
+                seen: old.newest.bytes.clone(),
+            };
+            let mut plan = Plan {
+                source: to.into(),
+                files: Vec::new(),
+                is_private: false,
+                answer: Value::Null,
+            };
+            let new = self
+                .host
+                .would_move(&m, self.finished("preview", &hash(&["preview"]), &plan)?)?;
+            let is_marked = Some(&new) != m.seen.as_ref();
+            let text = as_the_store(&String::from_utf8_lossy(&new)).into_owned();
+            plan.is_private = !is_open(&text);
+            let facts = self.host.store().snapshot()?;
+            let facts = facts.unchecked().facts_of(old.number)?.len();
+            plan.answer = json!({
+                "slug": old.page.slug, "status": "moved", "from": from, "to": to, "path": old.path, "revision": revision(&text), "facts": facts,
+                "was": { "revision": revision(&old.seen), "visibility": self.visibility(from, was_private), "marked": was_private },
+                "visibility": self.visibility(to, plan.is_private), "marks_private": is_marked, "noop": false,
+            });
+            which.replace(Some(m));
+            Ok(plan)
+        };
+        if self.p.preview {
+            let mut answer = make()?.answer;
+            answer["status"] = "preview".into();
+            return Ok(answer);
+        }
+        self.need("expected_revision", self.p.expected_revision.as_ref())?;
+        self.save_with(make, |_, save, answer, check| match &*which.borrow() {
+            Some(m) => self.host.move_to(m, save, answer, check),
+            None => self.gone(from, &slug),
+        })
+    }
+
+    /// The held version of a page as he may read it, with the one that counts, and the one the save was made from if it's still there.
+    pub fn held_text(&self, source: &str, file: &File) -> Result<Option<Value>> {
+        let slug = gbrain_pages::slug(&file.path);
+        let text = |b: &Bytes| as_the_store(&String::from_utf8_lossy(&b.0)).into_owned();
+        let held = file.bytes.as_ref().map(text);
+        let owns = self.owns(&self.access(), source);
+        // What takes a page away has its last text, and that doesn't say so if only the brain knew that the page is private.
+        let goes = held.is_none() && !owns;
+        let before = match &file.base {
+            Base::Bytes(b) if !goes => Some(text(b)),
+            _ => None,
+        };
+        let now = self.page(source, &slug)?;
+        let is_there = self.host.file(source, &file.path)?.bytes.is_some();
+        if !self.reads(source)
+            || !owns
+                && (held.iter().chain(&before).any(|t| !is_open(t))
+                    || (is_there || goes) && now.is_none())
+        {
+            return Ok(None);
+        }
+        let seen = |text: String| self.seen(source, &text);
+        let revision = now.as_ref().map(|n| revision(&n.seen));
+        Ok(Some(
+            json!({ "slug": slug, "held": held.map(seen), "before": before.map(seen), "now": now.map(|n| n.seen), "revision": revision }),
+        ))
+    }
+}

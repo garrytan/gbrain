@@ -271,3 +271,64 @@ export function isWriteTargetContained(target: string, root: string): boolean {
   const rel = relative(resolvedRoot, finalPath);
   return !relativeEscapesRoot(rel);
 }
+
+/** True iff the leaf entry itself (trailing slashes stripped) is a symbolic link. */
+export function isSymlinkLeaf(localPath: string): boolean {
+  if (!localPath || localPath.includes('\0')) return false;
+  try {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- strips trailing slashes before lstatSync so POSIX does not dereference a symlink leaf
+    return lstatSync(resolvePath(localPath)).isSymbolicLink();
+  } catch (err) {
+    // silent-read-ok: ENOENT/ENOTDIR means the path does not exist (not a symlink); ELOOP indicates a symlink loop
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === 'ELOOP';
+  }
+}
+
+/**
+ * Strict symlink-safe containment inside a managed root directory: confirms
+ * `target` canonicalizes strictly beneath `root` (never equal to `root`,
+ * separator-aware, excluding optional forbidden subdirectories such as `.tmp`)
+ * AND contains no symbolic link at the leaf or any intermediate component at
+ * or beneath `root` (while tolerating OS-level symlinked ancestors above
+ * `root`, such as macOS `/var -> /private/var`, and not-yet-created leaves).
+ */
+export function isStrictlyContainedNoSymlinks(
+  target: string,
+  root: string,
+  opts: { excludeSubdirs?: readonly string[] } = {},
+): boolean {
+  if (!target || target.includes('\0') || !isHostAbsolutePath(target)) return false;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizes caller-supplied managed clones root for lstat symlink check only
+  const lexicalRoot = resolvePath(root);
+  try {
+    if (lstatSync(lexicalRoot).isSymbolicLink()) return false;
+  } catch (err) {
+    // silent-read-ok: ENOENT/ENOTDIR means managed root does not exist yet; other errors fail closed
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') return false;
+  }
+  const resolvedRoot = canonicalizePathWithAncestors(root);
+  const resolvedTarget = canonicalizePathWithAncestors(target);
+  if (resolvedTarget === resolvedRoot) return false;
+  if (!resolvedPrefixContained(resolvedTarget, resolvedRoot, sep)) return false;
+  for (const sub of opts.excludeSubdirs ?? []) {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- fixed subdir name under resolved root for prefix exclusion
+    if (resolvedPrefixContained(resolvedTarget, join(resolvedRoot, sub), sep)) return false;
+  }
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizes candidate path before lstat walk up to managed root
+  let cur = resolvePath(target);
+  for (let i = 0; i < 4096; i++) {
+    if (cur === lexicalRoot || cur === resolvedRoot) return true;
+    try {
+      if (lstatSync(cur).isSymbolicLink()) return false;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return false;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return false;
+}

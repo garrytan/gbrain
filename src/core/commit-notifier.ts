@@ -118,6 +118,8 @@ export interface CommitNotifierOptions {
   drainHeld?: (sourceId: string) => Promise<boolean | 'stalled'>;
   startSync: (sourceId: string, req: StartRequest) => Promise<StartResult>;
   jobStatus: (jobId: string) => JobStatus | null;
+  /** Ask a running sync job to yield cooperatively when its fair slice expires and another source is due. */
+  abortSync?: (jobId: string) => void | Promise<void>;
   watch?: (source: NotifierSource, onChange: () => void) => (() => void) | null;
   trace?: (sourceId: string, event: Record<string, unknown>) => string | null;
   volumeProbe?: MacOsVolumeProbeOpts;
@@ -163,7 +165,7 @@ interface Rt extends NotifierSource {
   started: boolean;
 }
 
-interface RunningJob { id: string; sourceId: string; head: string | null; lastCommit: string | null; intent: MarkerIntent; markers: WantedMarker[] }
+interface RunningJob { id: string; sourceId: string; head: string | null; lastCommit: string | null; intent: MarkerIntent; markers: WantedMarker[]; startedAt: number; sliceSeconds: number | null; yielded: boolean }
 
 const truthy = (value: string | null | undefined) => typeof value === 'string' && /^(1|true|on|yes)$/i.test(value.trim());
 const falsy = (value: string | null | undefined) => typeof value === 'string' && /^(0|false|off|no)$/i.test(value.trim());
@@ -434,15 +436,175 @@ function snapshotSource(rt: Rt, now: number): NotifierSourceSnapshot {
 }
 
 /** Each source's wanted markers that no live queued job already covers; an unreadable marker table keeps the last read. */
-async function readOwedMarkers(opts: CommitNotifierOptions, guard: ReturnType<typeof notifierKit>['guard'], sources: Map<string, Rt>): Promise<void> {
+async function readOwedMarkers(opts: CommitNotifierOptions, guard: ReturnType<typeof notifierKit>['guard'], sources: Map<string, Rt>): Promise<boolean> {
   const ids = [...sources.keys()];
   const markers = ids.length ? await guard('reading wanted markers', () => opts.store.dueMarkers(ids), null) : [];
-  if (!markers) return;
+  if (!markers) return false;
   const jobIds = markers.flatMap(m => m.job_id === null ? [] : [m.job_id]);
   const live = jobIds.length ? await guard('reading queued sync jobs', () => opts.store.liveJobs(jobIds), new Set<number>()) : new Set<number>();
   // A managed source never pulls: its pull markers (a push webhook) wait for gbrain sources refresh, not for this loop.
   for (const rt of sources.values()) rt.markers = markers.filter(m => m.source_id === rt.sourceId && (m.job_id === null || !live.has(m.job_id))
     && !(m.intent === 'pull' && rt.kind === 'managed'));
+  return true;
+}
+
+type NotifierKit = ReturnType<typeof notifierKit>;
+type TransitionFn = (rt: Rt, patch: StatePatch) => Promise<void>;
+type FailureFn = (rt: Rt, code: string, message: string, progressed: boolean) => Promise<void>;
+
+/** Refreshes lastCommit and drops in-memory freshness markers already covered by that commit. */
+async function refreshLastCommit(rt: Rt, opts: CommitNotifierOptions, guard: NotifierKit['guard']): Promise<void> {
+  const synced = await guard(`reading the last synced commit of ${rt.sourceId}`, () => opts.lastCommit(rt.sourceId), rt.lastCommit);
+  rt.lastCommit = synced;
+  if (synced) rt.markers = rt.markers.filter(m => !(m.intent === 'freshness' && m.wanted_head !== null && m.wanted_head === synced));
+}
+
+/** Clears obsolete non-idle state on watched sources already converged by another run or takeover. */
+async function reconcileConvergedSources(
+  sources: Map<string, Rt>,
+  running: Map<string, RunningJob>,
+  opts: CommitNotifierOptions,
+  guard: NotifierKit['guard'],
+  transition: TransitionFn,
+  decide: NotifierKit['decide'],
+  active: () => boolean,
+  markersFresh: boolean,
+): Promise<void> {
+  if (!markersFresh) return;
+  for (const rt of sources.values()) {
+    if (!active() || running.has(rt.sourceId) || !rt.watched || !rt.head) continue;
+    if (rt.state === 'idle' || rt.state === 'operator_blocked') continue;
+    if (rt.head !== rt.lastCommit) {
+      await refreshLastCommit(rt, opts, guard);
+      if (!active()) return;
+    }
+    if (!due(rt)) {
+      await transition(rt, { state: 'idle', reason: null, firstDue: 'clear', attempts: 0, error: null });
+      decide(rt.sourceId, 'converged', { detail: 'covered by another run' });
+    }
+  }
+}
+
+/** Handles capacity deferral when running.size >= cap: preempts a running job past its fair slice and marks waiting sources due. */
+async function handleCapacityDeferral(ctx: {
+  rt: Rt;
+  candidates: Rt[];
+  running: Map<string, RunningJob>;
+  t: number;
+  pollMs: number;
+  opts: CommitNotifierOptions;
+  guard: NotifierKit['guard'];
+  decide: NotifierKit['decide'];
+  logOnce: NotifierKit['logOnce'];
+  armFire: (ms: number) => void;
+  transition: TransitionFn;
+  failure: FailureFn;
+  active: () => boolean;
+}): Promise<'continue' | 'stop'> {
+  const { rt, candidates, running, t, pollMs, opts, guard, decide, logOnce, armFire, transition, failure, active } = ctx;
+  const fairSliceSec = opts.sliceSeconds && opts.sliceSeconds > 0 ? opts.sliceSeconds : null;
+  if (opts.abortSync && fairSliceSec !== null) {
+    const heldWaiting = opts.drainHeld ? await guard(`reading the drain lease of ${rt.sourceId}`, () => opts.drainHeld!(rt.sourceId), true) : false;
+    if (heldWaiting) {
+      if (heldWaiting === 'stalled') await failure(rt, 'drain_holder_stalled', 'the process holding the drain lease has made no commit or cursor save for 5 minutes', false);
+      else decide(rt.sourceId, 'defer_drain_lease');
+      return 'continue';
+    }
+    const victim = [...running.values()].filter(j => !j.yielded).sort((a, b) => a.startedAt - b.startedAt)[0];
+    if (victim) {
+      const budgetMs = (victim.sliceSeconds ?? fairSliceSec) * 1000;
+      const elapsedMs = t - victim.startedAt;
+      if (elapsedMs >= budgetMs) {
+        victim.yielded = true;
+        await guard(`yielding ${victim.sourceId} for waiting source ${rt.sourceId}`, async () => { await opts.abortSync!(victim.id); }, undefined);
+        decide(victim.sourceId, 'yield_slice', { detail: `for ${rt.sourceId}` });
+        logOnce(`yield ${victim.id}`, `${victim.sourceId}: ran past ${Math.round(budgetMs / 1000)}s slice while ${rt.sourceId} is due; yielding slot`);
+        armFire(pollMs);
+      } else {
+        armFire(budgetMs - elapsedMs);
+      }
+    }
+  }
+  decide(rt.sourceId, 'defer_cap');
+  for (const rest of candidates) {
+    if (!active() || rest === rt || rest.state !== 'idle') continue;
+    await refreshLastCommit(rest, opts, guard);
+    if (!active()) return 'stop';
+    if (due(rest)) await transition(rest, { state: 'due', firstDue: 'keep' });
+  }
+  return 'stop';
+}
+
+/** Settles a finished or errored running sync job into idle, due, retry, or operator_blocked. */
+async function settleRunningJob(ctx: {
+  job: RunningJob;
+  st: JobStatus | null;
+  sources: Map<string, Rt>;
+  running: Map<string, RunningJob>;
+  pollMs: number;
+  quietMs: number;
+  opts: CommitNotifierOptions;
+  guard: NotifierKit['guard'];
+  decide: NotifierKit['decide'];
+  log: NotifierKit['log'];
+  logOnce: NotifierKit['logOnce'];
+  forgetLog: NotifierKit['forgetLog'];
+  armFire: (ms: number) => void;
+  transition: TransitionFn;
+  failure: FailureFn;
+  trace: (rt: Rt, event: Record<string, unknown>) => string | null;
+}): Promise<void> {
+  const { job, st, sources, running, pollMs, quietMs, opts, guard, decide, log, logOnce, forgetLog, armFire, transition, failure, trace } = ctx;
+  running.delete(job.sourceId);
+  const rt = sources.get(job.sourceId);
+  if (!rt) return;
+  const lastCommit = await guard(`reading the last synced commit of ${rt.sourceId}`, () => opts.lastCommit(rt.sourceId), rt.lastCommit);
+  rt.lastCommit = lastCommit;
+  const progressed = lastCommit !== job.lastCommit || st?.committed === true;
+  if (progressed) forgetLog(`stalled\u0000${rt.sourceId}`);
+  if (st?.state === 'done' && st.outcome === 'blocked') {
+    rt.blockedKey = markerKey(rt);
+    const tracePath = trace(rt, { event: 'blocked', reason: st.reason ?? null });
+    await transition(rt, { state: 'operator_blocked', reason: st.reason ?? 'blocked', firstDue: 'keep', progress: progressed,
+      error: { code: 'sync_blocked', message: `the sync stopped blocked (${st.reason ?? 'unknown'})`, tracePath } });
+    decide(rt.sourceId, 'operator_blocked', { detail: st.reason });
+    logOnce(`job-blocked\u0000${rt.sourceId}\u0000${st.reason ?? ''}`, `${rt.sourceId}: the sync stopped blocked (${st.reason ?? 'unknown'}); see gbrain sync status --source ${rt.sourceId} (retried when HEAD moves or a new request arrives)`);
+    return;
+  }
+  if (st?.state === 'done' && st.outcome === 'resumable') {
+    if (st.reason === 'drain_lease_held') {
+      await transition(rt, { state: 'due', firstDue: 'keep', progress: progressed });
+      decide(rt.sourceId, 'defer_drain_lease');
+      armFire(pollMs);
+      return;
+    }
+    if (!progressed && job.yielded) {
+      log(`${rt.sourceId}: yielded its fair slice for a waiting source; re-queuing`);
+      await transition(rt, { state: 'due', firstDue: 'keep', progress: false });
+      decide(rt.sourceId, 'yielded');
+      armFire(quietMs);
+      return;
+    }
+    if (!progressed) return failure(rt, 'sync_resumable', `the sync stopped resumable (${st.reason ?? 'partial'}) without advancing`, false);
+    log(`${rt.sourceId}: the sync stopped resumable (${st.reason ?? 'partial'}); the commit is not yet searchable, resuming`);
+    await transition(rt, { state: 'due', firstDue: 'keep', attempts: 0, progress: true });
+    decide(rt.sourceId, 'resume');
+    armFire(quietMs);
+    return;
+  }
+  if (!st || st.state === 'error') {
+    return failure(rt, 'sync_failed', st?.error ?? 'the sync job disappeared', progressed);
+  }
+  rt.markers = await guard(`settling the wanted markers of ${rt.sourceId}`,
+    () => opts.store.settleMarkers(rt.sourceId, job.markers, { pulled: job.intent === 'pull', full: job.intent === 'full' }), rt.markers);
+  if (!due(rt)) {
+    await transition(rt, { state: 'idle', reason: null, firstDue: 'clear', attempts: 0, progress: progressed, error: null });
+    decide(rt.sourceId, 'converged', { detail: short(lastCommit) });
+    return;
+  }
+  await transition(rt, { state: 'due', firstDue: 'keep', attempts: 0, progress: progressed });
+  decide(rt.sourceId, 'follow_up', { detail: `head ${short(rt.head)} vs ${short(lastCommit)}${rt.markers.length ? `, ${rt.markers.length} marker(s)` : ''}` });
+  armFire(quietMs);
 }
 
 export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier {
@@ -460,6 +622,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
   let leaseAt = -Infinity;
   let nudged = false;
   let firstPass = true;
+  let markersFresh = false;
   const sources = new Map<string, Rt>();
   const skippedBlockedKeys = new Map<string, string>();
   let skipped: SkippedSource[] = [];
@@ -506,6 +669,8 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     await reportSkippedSources(skipped, owner, opts.store, skippedBlockedKeys, { hostId: opts.hostId, resident: opts.resident, pid }, logOnce, guard);
     const fresh = mergeListed(sources, rows);
     if (fresh.length) {
+      markersFresh = false;
+      markersAt = -Infinity;
       const states = await guard('reading the notifier states', () => opts.store.readStates(fresh.map(r => r.sourceId)), [] as NotifierSourceRow[]);
       restoreStates(sources, states, now());
       for (const rt of fresh) rt.watched = enabled && !excluded.has(rt.sourceId) && !rt.syncDisabled;
@@ -553,45 +718,9 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     armFire(wait);
   };
 
-  const settle = async (job: RunningJob, st: JobStatus | null) => {
-    running.delete(job.sourceId);
-    const rt = sources.get(job.sourceId);
-    if (!rt) return;
-    const lastCommit = await guard(`reading the last synced commit of ${rt.sourceId}`, () => opts.lastCommit(rt.sourceId), rt.lastCommit);
-    rt.lastCommit = lastCommit;
-    const progressed = lastCommit !== job.lastCommit || st?.committed === true;
-    if (progressed) forgetLog(`stalled\u0000${rt.sourceId}`);
-    if (st?.state === 'done' && st.outcome === 'blocked') {
-      rt.blockedKey = markerKey(rt);
-      const tracePath = trace(rt, { event: 'blocked', reason: st.reason ?? null });
-      await transition(rt, { state: 'operator_blocked', reason: st.reason ?? 'blocked', firstDue: 'keep', progress: progressed,
-        error: { code: 'sync_blocked', message: `the sync stopped blocked (${st.reason ?? 'unknown'})`, tracePath } });
-      decide(rt.sourceId, 'operator_blocked', { detail: st.reason });
-      logOnce(`job-blocked\u0000${rt.sourceId}\u0000${st.reason ?? ''}`, `${rt.sourceId}: the sync stopped blocked (${st.reason ?? 'unknown'}); see gbrain sync status --source ${rt.sourceId} (retried when HEAD moves or a new request arrives)`);
-      return;
-    }
-    if (st?.state === 'done' && st.outcome === 'resumable') {
-      if (!progressed) return failure(rt, 'sync_resumable', `the sync stopped resumable (${st.reason ?? 'partial'}) without advancing`, false);
-      log(`${rt.sourceId}: the sync stopped resumable (${st.reason ?? 'partial'}); the commit is not yet searchable, resuming`);
-      await transition(rt, { state: 'due', firstDue: 'keep', attempts: 0, progress: true });
-      decide(rt.sourceId, 'resume');
-      armFire(quietMs);
-      return;
-    }
-    if (!st || st.state === 'error') {
-      return failure(rt, 'sync_failed', st?.error ?? 'the sync job disappeared', progressed);
-    }
-    rt.markers = await guard(`settling the wanted markers of ${rt.sourceId}`,
-      () => opts.store.settleMarkers(rt.sourceId, job.markers, { pulled: job.intent === 'pull', full: job.intent === 'full' }), rt.markers);
-    if (!due(rt)) {
-      await transition(rt, { state: 'idle', reason: null, firstDue: 'clear', attempts: 0, progress: progressed, error: null });
-      decide(rt.sourceId, 'converged', { detail: short(lastCommit) });
-      return;
-    }
-    await transition(rt, { state: 'due', firstDue: 'keep', attempts: 0, progress: progressed });
-    decide(rt.sourceId, 'follow_up', { detail: `head ${short(rt.head)} vs ${short(lastCommit)}${rt.markers.length ? `, ${rt.markers.length} marker(s)` : ''}` });
-    armFire(quietMs);
-  };
+  const settle = (job: RunningJob, st: JobStatus | null) => settleRunningJob({
+    job, st, sources, running, pollMs, quietMs, opts, guard, decide, log, logOnce, forgetLog, armFire, transition, failure, trace,
+  });
 
   const schedule = async () => {
     const t = now();
@@ -610,14 +739,19 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
       const sinceStart = t - rt.lastStartAt;
       if (sinceStart < quietMs) { decide(rt.sourceId, 'defer_window', { waitMs: quietMs - sinceStart }); armFire(quietMs - sinceStart); continue; }
       if (opts.quiet && !opts.quiet(rt)) { decide(rt.sourceId, 'defer_git_busy'); armFire(pollMs); continue; }
-      if (running.size >= cap) { decide(rt.sourceId, 'defer_cap'); return; }
-      const synced = await guard(`reading the last synced commit of ${rt.sourceId}`, () => opts.lastCommit(rt.sourceId), rt.lastCommit);
+      await refreshLastCommit(rt, opts, guard);
       if (stopped) return;
-      rt.lastCommit = synced;
       if (!due(rt)) {
         await transition(rt, { state: 'idle', reason: null, firstDue: 'clear', attempts: 0, error: null });
         decide(rt.sourceId, 'converged', { detail: 'covered by another run' });
         continue;
+      }
+      if (running.size >= cap) {
+        const capAction = await handleCapacityDeferral({
+          rt, candidates, running, t, pollMs, opts, guard, decide, logOnce, armFire, transition, failure, active: () => !stopped && owner,
+        });
+        if (capAction === 'continue') continue;
+        return;
       }
       // GBRA-133 PR 3a: a holder that commits nothing is a failed attempt, so the retry tiers run to notifier_stalled (a foreground sync follows it and takes over).
       const held = opts.drainHeld ? await guard(`reading the drain lease of ${rt.sourceId}`, () => opts.drainHeld!(rt.sourceId), true) : false;
@@ -637,8 +771,8 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
       catch (error) { start = null; await failure(rt, 'start_failed', error instanceof Error ? error.message : String(error), false); continue; }
       if ('busy' in start) { decide(rt.sourceId, 'defer_busy'); rt.lastStartAt = -Infinity; return; }
       if ('refused' in start) { await failure(rt, 'start_refused', start.refused, false); continue; }
-      running.set(rt.sourceId, { id: start.jobId, sourceId: rt.sourceId, head: rt.head, lastCommit: rt.lastCommit, intent, markers });
-      await transition(rt, { state: 'running', firstDue: 'keep' });
+      running.set(rt.sourceId, { id: start.jobId, sourceId: rt.sourceId, head: rt.head, lastCommit: rt.lastCommit, intent, markers, startedAt: t, sliceSeconds: slice, yielded: false });
+      await transition(rt, { state: 'running', firstDue: 'keep', progress: true });
       decide(rt.sourceId, 'start', { detail: `${intent}${slice ? ` slice ${slice}s` : ''}` });
       log(`${rt.sourceId}: ${intent === 'freshness' && rt.head ? `HEAD moved to ${short(rt.head)} (last synced ${short(rt.lastCommit)})` : rt.markers.length ? `a ${intent} request is pending` : 'retrying an unfinished run'}; started ${rt.kind === 'classic' ? 'classic' : 'managed'} sync job ${start.jobId}`);
     }
@@ -659,7 +793,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
       }
     }
     if (stopped) return;
-    if (t - leaseAt >= heartbeatMs) { leaseAt = t; const was = owner; await ownership(); if (owner && !was && sources.size) restoreStates(sources, await guard('reading the notifier states', () => opts.store.readStates([...sources.keys()]), []), now()); }
+    if (t - leaseAt >= heartbeatMs) { leaseAt = t; const was = owner; await ownership(); if (owner && !was) { markersFresh = false; markersAt = -Infinity; if (sources.size) restoreStates(sources, await guard('reading the notifier states', () => opts.store.readStates([...sources.keys()]), []), now()); } }
     const refreshed = t - listedAt >= LIST_EVERY_MS;
     if (refreshed) { listedAt = t; await refreshSources(); }
     if (stopped) return;
@@ -690,7 +824,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     if (wasNudged || firstPass || t - markersAt >= MARKER_SCAN_MS) {
       markersAt = t;
       firstPass = false;
-      await readOwedMarkers(opts, guard, sources);
+      markersFresh = await readOwedMarkers(opts, guard, sources);
     }
     await reconcileRecoveredTccBlocks(sources, refreshed, heads, owner, opts.revParse, opts.volumeProbe, logOnce, transition, decide);
     for (const job of [...running.values()]) {
@@ -698,6 +832,8 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
       if (st && st.state !== 'done' && st.state !== 'error') continue;
       await settle(job, st);
     }
+    if (stopped) return;
+    await reconcileConvergedSources(sources, running, opts, guard, transition, decide, () => !stopped && owner, markersFresh);
     if (stopped) return;
     await schedule();
   };

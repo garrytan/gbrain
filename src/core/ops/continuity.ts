@@ -13,6 +13,7 @@ import { OperationError, type Operation, type OperationContext } from './contrac
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { memberIdentityFor, stdioMemberId, stdioMemberIdentity } from '../access/caller.ts';
+import { ownerMemberId } from '../access/owner.ts';
 import {
   buildContinuityProblemDetails,
   getTaskContext,
@@ -97,7 +98,11 @@ async function callerContextFromOp(
 
     ownerId = memberId || 'owner';
   } else {
-    ownerId = auth?.member?.id || (typeof params.owner_id === 'string' && params.owner_id.trim()) || 'owner';
+    ownerId =
+      auth?.member?.id ||
+      (typeof params.owner_id === 'string' && params.owner_id.trim()) ||
+      (await ownerMemberId(ctx.engine)) ||
+      'owner';
   }
 
   const sourceId =

@@ -4,7 +4,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: the import guards (managed-mode, strict-source, transaction settings, local writer identity, ledger
  *    source probe, source row, folder restriction, keyed config read) return the same observable result on every engine
- *    arm (PGLite always; Postgres with DATABASE_URL; a Rust arm later through test/engine-parity/harness.ts).
+ *    arm (PGLite always; Postgres with DATABASE_URL).
  *  - Regression: an engine that answers one of these guards differently (a malformed managed-mode row shape, a lock
  *    that is not taken, a settings read that skips the transaction, a source row missing a column) changes which writes
  *    a brain accepts; the Rust engine has no SQL, so each guard has to exist as a typed method it can implement.

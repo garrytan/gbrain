@@ -12,7 +12,7 @@
  * token refresh path is served by the same script (no live OAuth).
  */
 import { describe, expect, test } from 'bun:test';
-import { renderThreadPage } from '../src/core/google/google-render.ts';
+import { renderThreadPage, THREAD_BODY_BYTES } from '../src/core/google/google-render.ts';
 
 import { CredentialError } from '../src/core/creds/errors.ts';
 import { GoogleTokenProvider } from '../src/core/creds/providers/google.ts';
@@ -933,7 +933,8 @@ describe('GmailClient', () => {
     expect(plain.calendarMethod).toBeNull();
   });
 
-  test('getThread caps bodies at 8KB with a [truncated] marker', async () => {
+  test('getThread keeps a body past 8KB whole and caps a thread at THREAD_BODY_BYTES with a [truncated] marker', async () => {
+    const read = async (big: string) => {
     const rawThread = {
       id: '17aa5555dddd6666',
       messages: [
@@ -949,7 +950,7 @@ describe('GmailClient', () => {
               { name: 'To', value: 'a@example.com' },
               { name: 'Subject', value: 'Big body' },
             ],
-            body: { data: b64url('x'.repeat(9_000)) },
+            body: { data: b64url(big) },
           },
         },
       ],
@@ -957,9 +958,12 @@ describe('GmailClient', () => {
     const h = makeHarness(() => json(rawThread));
     const gmail = new GmailClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID);
     const thread = await gmail.getThread('17aa5555dddd6666', 'a@example.com');
-    const body = thread.messages[0].bodyText;
-    expect(body.endsWith('[truncated]')).toBe(true);
-    expect(body.length).toBe(8_000 + '\n[truncated]'.length);
+    return thread.messages[0];
+    };
+    expect((await read('x'.repeat(9_000))).bodyText).toBe('x'.repeat(9_000));
+    const cut = await read('x'.repeat(THREAD_BODY_BYTES + 1));
+    expect(cut.bodyText).toBe('x'.repeat(THREAD_BODY_BYTES) + '\n[truncated]');
+    expect(cut.bodyTruncated).toBe(true);
   });
 
   // #5752: a cap that cuts a UTF-16 code unit leaves a lone surrogate, which
@@ -972,19 +976,20 @@ describe('GmailClient', () => {
         body: { data: b64url(text) } },
     }],
   });
-  test('the 8KB body cap never splits a surrogate pair (#5752)', async () => {
-    const h = makeHarness(() => json(emojiThread('text/plain', 'x'.repeat(7_999) + '\u{1F600}' + 'y'.repeat(50))));
+  test('the body cap never splits a surrogate pair (#5752)', async () => {
+    const h = makeHarness(() => json(emojiThread('text/plain', 'x'.repeat(THREAD_BODY_BYTES - 1) + '\u{1F600}' + 'y'.repeat(50))));
     const body = (await new GmailClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID).getThread('17aa5555dddd7777', 'a@example.com')).messages[0].bodyText;
     expect(body.endsWith('[truncated]')).toBe(true);
     expect(body.isWellFormed()).toBe(true);
-    expect(body.startsWith('x'.repeat(7_999))).toBe(true);
+    expect(body.startsWith('x'.repeat(THREAD_BODY_BYTES - 1))).toBe(true);
   });
-  test('the HTML pre-truncation never splits a surrogate pair (#5752)', async () => {
+  test('a long HTML body stays whole and well-formed (#5752, #13269)', async () => {
     const markup = '<b></b>'.repeat(Math.floor(127_999 / 7));
     const html = markup + 'z'.repeat(127_999 - markup.length) + '\u{1F600}' + 'tail';
     const h = makeHarness(() => json(emojiThread('text/html', html)));
     const body = (await new GmailClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID).getThread('17aa5555dddd7777', 'a@example.com')).messages[0].bodyText;
     expect(body.isWellFormed()).toBe(true);
+    expect(body.endsWith('\u{1F600}tail')).toBe(true);
   });
 });
 

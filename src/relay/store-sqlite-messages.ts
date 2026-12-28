@@ -9,6 +9,7 @@
  */
 import type { Database, Statement } from 'bun:sqlite';
 import { createHash, randomBytes } from 'node:crypto';
+import { CRISIS_ALERT_INTENT } from './parent-card-intents.ts';
 import { relaySanitize } from './sanitize.ts';
 import { RelayStoreSecurityError } from './store-sqlite-open.ts';
 import type {
@@ -39,6 +40,8 @@ export const RELAY_MAX_RESULT_PARTS = 256;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CHANNEL_REQUEST_INTENT = 'bobochang.youtube.channel_request.v1';
+/** Safety alerts are leased before anything else, so a backlog of ordinary cards never holds one up. */
+const LEASE_ORDER_SQL = `(intent IS '${CRISIS_ALERT_INTENT}') DESC, created_at, rowid`;
 const ACTIVE_SQL = `status IN ('queued', 'dispatched', 'awaiting_parent')`;
 const TERMINAL = new Set<RelayMessageStatus>(['answered', 'failed', 'expired', 'cancelled']);
 const NEVER_LEASED = '1970-01-01T00:00:00.000Z';
@@ -304,7 +307,8 @@ export class SqliteRelayMessages {
     const child = input.principal.child_id;
     const count = (sql: string, ...params: Array<string | number>): number => (this.stmt(sql).get(...params) as { n: number }).n;
     if (count('SELECT COUNT(*) AS n FROM relay_messages WHERE child_id = ? AND created_at >= ?', child, isoAt(nowMs - DAY_MS)) >= RELAY_MAX_MESSAGES_PER_CHILD_PER_DAY) return true;
-    if (!TERMINAL.has(status) && count(`SELECT COUNT(*) AS n FROM relay_messages WHERE child_id = ? AND ${ACTIVE_SQL}`, child) >= RELAY_MAX_ACTIVE_MESSAGES_PER_CHILD) return true;
+    // Cards waiting for a parent program that is down stay active, so they must never crowd out a safety alert.
+    if (input.intent !== CRISIS_ALERT_INTENT && !TERMINAL.has(status) && count(`SELECT COUNT(*) AS n FROM relay_messages WHERE child_id = ? AND ${ACTIVE_SQL}`, child) >= RELAY_MAX_ACTIVE_MESSAGES_PER_CHILD) return true;
     if (input.intent !== CHANNEL_REQUEST_INTENT) return false;
     const channel = input.payload?.channel_id;
     if (typeof channel === 'string' && this.hasPendingChannelRequest(child, channel, nowMs)) return true;
@@ -538,13 +542,13 @@ export class SqliteRelayMessages {
         rows = this.stmt(
           `SELECT ${MESSAGE_COLUMNS} FROM relay_messages
            WHERE (status = 'queued' OR (status = 'dispatched' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND expires_at > ?
-           ORDER BY created_at, rowid LIMIT ?`,
+           ORDER BY ${LEASE_ORDER_SQL} LIMIT ?`,
         ).all(nowIso, nowIso, capped) as MessageRow[];
       } else if (declared.length === 0) {
         rows = this.stmt(
           `SELECT ${MESSAGE_COLUMNS} FROM relay_messages
            WHERE (status = 'queued' OR (status = 'dispatched' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND expires_at > ? AND intent IS NULL
-           ORDER BY created_at, rowid LIMIT ?`,
+           ORDER BY ${LEASE_ORDER_SQL} LIMIT ?`,
         ).all(nowIso, nowIso, capped) as MessageRow[];
       } else {
         const placeholders = declared.map(() => '?').join(', ');
@@ -552,7 +556,7 @@ export class SqliteRelayMessages {
           `SELECT ${MESSAGE_COLUMNS} FROM relay_messages
            WHERE (status = 'queued' OR (status = 'dispatched' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND expires_at > ?
              AND (intent IS NULL OR intent IN (${placeholders}))
-           ORDER BY created_at, rowid LIMIT ?`,
+           ORDER BY ${LEASE_ORDER_SQL} LIMIT ?`,
         ).all(nowIso, nowIso, ...declared, capped) as MessageRow[];
       }
       return rows.map((row) => {

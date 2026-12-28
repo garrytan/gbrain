@@ -14,6 +14,7 @@
 // blocked until eval coverage catches up.
 
 import { existsSync, readFileSync } from 'node:fs';
+import { isSpendHookStop } from './spend-hook/setting.ts';
 import { loadConfig } from './config.ts';
 import type { BrainEngine } from './engine.ts';
 import type { TakeKind } from './engine.ts';
@@ -35,6 +36,7 @@ import { isDbOnly, loadStorageConfig } from './storage-config.ts';
 import { serializePageToMarkdown } from './markdown.ts';
 import { BudgetMeter, loadPricingOverrides } from './cycle/budget-meter.ts';
 import { parseTakesFence } from './takes-fence.ts';
+import { stripProtectedFencesForLlmExtraction } from './facts/durable-coverage.ts';
 
 export const ALLOWED_PAGE_TYPES = [
   'concept', 'atom', 'lore', 'briefing', 'writing', 'originals',
@@ -207,6 +209,7 @@ async function classifyPageClaims(opts: {
   signal?: AbortSignal;
 }): Promise<
   | { status: 'aborted' }
+  | { status: 'stopped' }
   | { status: 'error'; reason: string }
   | { status: 'ok'; claims: Array<{ claim: string; kind: TakeKind; weight: number }> }
 > {
@@ -227,6 +230,7 @@ async function classifyPageClaims(opts: {
     });
   } catch (err) {
     if (opts.signal?.aborted) return { status: 'aborted' };
+    if (isSpendHookStop(err)) return { status: 'stopped' };
     const code = (err as { code?: unknown; status?: unknown } | null)?.code
       ?? (err as { status?: unknown } | null)?.status
       ?? (err instanceof Error ? err.name : 'unknown');
@@ -393,7 +397,8 @@ export async function extractTakesFromPages(
     }
 
     // Truncate to keep per-page cost bounded (~20K chars → ~5K input tokens).
-    const text = (managedSnapshot?.page.compiled_truth ?? page.compiled_truth).slice(0, 20_000);
+    // Without the page's facts and takes fences: those rows are claims already, some of them hidden from other readers.
+    const text = stripProtectedFencesForLlmExtraction(managedSnapshot?.page.compiled_truth ?? page.compiled_truth).slice(0, 20_000);
 
     const budget = meter.check({
       modelId: model,
@@ -417,6 +422,7 @@ export async function extractTakesFromPages(
       stoppedMidPage = true;
       break;
     }
+    if (classified.status === 'stopped') { budgetExhausted = true; break; }
     if (classified.status === 'error') {
       skipPage(page.slug, classified.reason);
       continue;

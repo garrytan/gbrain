@@ -34,6 +34,7 @@ import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 
 const MiB = 1024 ** 2;
 const PART_CHARS = 3_900_000;
@@ -98,7 +99,7 @@ for (const kind of testBackends()) {
         else await readsUnscopedOnPurpose(engine, minted.id);
       }
     }, 240_000);
-    afterAll(async () => { await close?.(); }, 60_000);
+    afterAll(async () => { await disposePersistenceConsumer(engine); await close?.(); }, 60_000);
 
     test('the no-grant floor reads the federated source, not the isolated one', async () => {
       expect(await noGrantFederatedScope(engine, false, 'default')).toEqual(['default', FEDERATED]);

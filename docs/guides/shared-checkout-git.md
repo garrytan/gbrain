@@ -62,20 +62,31 @@ another writer has half-written.
    rejected.** It fetches, builds the merge without touching any working tree
    (`git merge-tree --write-tree` on git 2.38 and later, a three-way merge in a
    temporary index on older git) and pushes the merge commit. Local commits
-   whose patch the remote already has (a cherry-picked or rebased copy) are
-   left out of that merge: the local commits are replayed in memory onto the
-   remote tip without them, so a copy the remote edited since never conflicts
-   and a copy the remote reverted is never put back. The merge commit's message
-   lists the commits it left out. It makes up to
+   the remote already has as a cherry-picked or rebased copy are left out of
+   that merge. A copy makes the same change in the same place; the same edit
+   elsewhere in the file is merged like any other, and one remote commit stands
+   for one local commit. The local commits are replayed in memory onto the
+   remote tip without them, so a copy the remote edited since doesn't conflict
+   and a copy the remote reverted isn't put back. When gbrain can't tell
+   whether a commit is a copy and the result depends on it, it stops with
+   `integrate_conflict`. The merge commit's message lists the commits it left
+   out. It makes up to
    eight attempts, backing off, while the remote keeps moving. One push at a
    time runs per checkout and it publishes the newest local commit, so writers
    that queue behind it share its push. The post-commit hook never waits: when
    a push is already running it asks that push to publish its commit too
    (`push_deferred`).
-4. **Advances the shared checkout fast-forward only.** `git merge --ff-only`
-   refuses, and changes nothing, when another writer moved HEAD or has a local
-   edit in a file the merge must change. The push has still landed; the
-   checkout just lags until the next commit-push or pull (`pushed_checkout_lagging`).
+4. **Advances the shared checkout fast-forward only.**
+   `git merge --ff-only --no-overwrite-ignore` refuses, and changes nothing,
+   when another writer moved HEAD, has a local edit in a file the merge must
+   change, or keeps a file of its own, ignored by `.gitignore` or not, at a
+   path the incoming commits also hold. (Git's default overwrites an ignored
+   file there without a word, and in a sparse checkout any file it does not
+   track, whatever the options say; there gbrain looks for such files itself
+   before it moves anything.) A file that already holds exactly the incoming
+   content blocks nothing. The push has still landed; the checkout
+   lags (`pushed_checkout_lagging`) until the file in the way is committed, put
+   back or moved.
 5. **Stops on a real conflict.** When both sides changed the same file, it
    changes nothing and asks you which version wins
    ([conflicts](#conflicts)).
@@ -218,9 +229,10 @@ Follow the error's `fix.next` as the
 | `push_deferred` | 0 | Only with `--require-clean` (the post-commit hook): another push was running in this checkout and was asked to publish HEAD too when it finishes. Nothing to do. |
 | `nothing_to_commit` | 0 | The paths had no change. Any earlier local commit on the branch was still pushed, so nothing is waiting (with `no_remote: true` or `managed: true`, nothing is pushed; a managed checkout's `unpublished` counts the commits still waiting). |
 | `committed_local` | 0 | A managed canonical worktree, or a checkout with no Git remote (`no_remote: true`): the paths were committed locally and nothing was pushed (a managed result's `unpublished` counts the commits waiting). Report the commit; it reaches a remote on the owner's next publish, or after a remote is added and `--push-only` runs. |
-| `pushed_checkout_lagging` | 0 | The push landed but this checkout was not advanced; a `[gbrain notice]` names the files that blocked it. Change nothing: the next commit-push or `--pull` catches the checkout up. Never stash or reset to "fix" it. |
+| `pushed_checkout_lagging` | 0 | The push landed but this checkout was not advanced; a `[gbrain notice]` says why. When it names files with local edits, it also says how many commits the checkout is behind and since when. The checkout stays behind, and later pushes and pulls stop at the same files, until those edits are committed or put back; ask whoever made them. With any other reason, change nothing: the next commit-push or `--pull` tries again. Never stash or reset to "fix" it. |
+| <a id="checkout_blocked"></a>`pushed_checkout_lagging` (or `lagging` from `--pull`) with `blocked_files.local_only` | 27 | The commit is on the remote, so don't push it again. The checkout did not move, because the incoming commits hold a file where this machine has one of its own that Git does not track, usually one `.gitignore` covers. That file is kept as it is and is probably its only copy. Show the user the named files. Once they agree, move or rename each one (delete it only if they say so), then run `gbrain git commit-push --pull`. Until then every pull stops here. |
 | `commit_lock_busy` | 1 | Another writer held the lock for the whole wait; nothing was committed. Retry once. If it is still busy, tell the user which checkout and lock path the message names and stop. |
-| <a id="checkout_not_a_source"></a>`checkout_not_a_source` | 1 | The checkout commit-push resolved is not one of the brain's source checkouts on this host, typically a wrapper that changed into another repository or a secondary full/sparse clone or linked Git worktree sharing a normalized Git `origin` with a registered canonical checkout; nothing was staged. When every registered canonical checkout sharing that `origin` is scoped to a strict subdirectory (its registered path sits below the Git toplevel, or its local `gbrain.sourceRoot` names non-root subtrees), a sibling workspace passing explicit `--path` is admitted only for paths and unpushed commits strictly disjoint from all protected brain subtrees (neither inside nor an ancestor of any brain subtree, and `--pull` with explicit `--path`); ambient cwd without `--path`, `--pending`, a clone nested inside or enclosing a canonical checkout, any canonical checkout owning the whole repository, or any named/renamed/unpushed path (including unpushed merges that modify or discard brain subtrees, or unverified octopus merges) touching a protected brain subtree still refuses `checkout_not_a_source` (even with `scripts/brain-commit-push.sh` or `gbrain.sourceRoot`). The message lists the canonical checkout(s). Tell the user to make the script pass `--path` with the absolute canonical brain checkout for brain paths. A repository that only encloses a source checkout (a brain cloned inside another repository) is not one; a source registered at a subdirectory its checkout tracks is. A host whose brain records no source checkout, or an unrelated checkout with `gbrain.sourceRoot` set, is not refused this way. |
+| <a id="checkout_not_a_source"></a>`checkout_not_a_source` | 1 | The checkout commit-push resolved is not one of the brain's source checkouts on this host, typically a wrapper that changed into another repository or a secondary full/sparse clone or linked Git worktree sharing a normalized Git `origin` with a registered canonical checkout; nothing was staged. When every registered canonical checkout sharing that `origin` is scoped to a strict subdirectory (its registered path sits below the Git toplevel, its managed worktree binding records non-root `relative_path` / `relative_paths` (upgraded hosts auto-refresh legacy managed-roots records from the local brain once to verify the full binding snapshot), or its local `gbrain.sourceRoot` names non-root subtrees), a sibling workspace passing explicit `--path` is admitted only for paths and unpushed commits strictly disjoint from all protected brain subtrees (neither inside nor an ancestor of any brain subtree, and `--pull` with explicit `--path`); ambient cwd without `--path`, `--pending`, a clone nested inside or enclosing a canonical checkout, any canonical checkout owning the whole repository, or any named/renamed/unpushed path (including unpushed merges that modify or discard brain subtrees, or unverified octopus merges) touching a protected brain subtree still refuses `checkout_not_a_source` (even with `scripts/brain-commit-push.sh` or `gbrain.sourceRoot`). The message lists the canonical checkout(s). Tell the user to make the script pass `--path` with the absolute canonical brain checkout for brain paths. A repository that only encloses a source checkout (a brain cloned inside another repository) is not one; a source registered at a subdirectory its checkout tracks is. A host whose brain records no source checkout, or an unrelated checkout with `gbrain.sourceRoot` set, is not refused this way. |
 | `commit_paths_invalid` | 1 | No paths, a path outside the checkout, the checkout root itself, or a path git would not stage (missing, ignored, or a directly named untracked file outside a sparse-checkout definition). Name the explicit files you wrote and rerun. |
 | <a id="commit_paths_skipped"></a>`commit_paths_skipped` | 1 | Git left a named path out of the commit: a modified file flagged assume-unchanged or skip-worktree (`reason` `assume_unchanged`, `skip_worktree`), a tracked file or directory-expanded file written outside a sparse-checkout cone (`sparse_out_of_cone`, naming any registered canonical checkout sharing the same origin), a file inside a nested Git repository (`not_staged`), or, under a named folder, a tracked file the index holds as staged for removal while it is still on disk, as after `git rm --cached` (`staged_for_removal`; nothing is committed, and the refusal names both ways out: `gbrain git commit-push --untrack` to stop tracking it, `git restore --staged` to keep it tracked). The other named paths were committed (and, on a classic checkout, pushed); `detail` lists each skipped path with its `reason` and a plain `why` (for example "it sits inside the nested Git repository brain/imports"), the commit and the pushed head, or the push failure (`publish`) when the push failed too; the push log gets one `[push] SKIPPED, NEEDS ATTENTION` line with the same reasons. `--dry-run` runs the same check and reports the same paths and reasons, without writing the push log. An empty or broken `.git` folder, a `.git` file pointing at a repository that no longer exists, or a `.git` link to the repository's own `.git`, is not a nested repository: Git commits the files under it, and so does commit-push. A path spelled through a symlinked folder (a source path that links into the repository) names the file at its real place in the checkout. Check the flags with `git ls-files -v -- <path>`; clear them only after the user agrees, one flag per call (`git update-index --no-assume-unchanged -- <path>`, `git update-index --no-skip-worktree -- <path>`; given both, git clears only the first), and remember skip-worktree is often set on purpose to keep local edits out of commits, commit from the canonical full checkout (or expand the sparse cone after the user agrees) for `sparse_out_of_cone`, or move the file out of the nested repository, then rerun. A skip-worktree file absent from disk (a sparse checkout), a clean disk-present out-of-cone tracked file, a flagged gitlink and ignored files under a named directory are not reported. |
 | `commit_paths_unmerged` | 1 | A named file still has unresolved merge conflicts in the index (after a merge, rebase or stash pop that stopped on a conflict), so committing it would publish its conflict markers; nothing was staged or committed, and the file stays unmerged. `detail` lists the files. Show the user `git diff -- <file>`, resolve each one with them (edit out the markers, keeping the changes from both sides that belong in the file: one side may be a write gbrain made, so never discard a side wholesale), mark it resolved with `git add -- <file>`, then rerun. `git ls-files -u -- <file>` prints nothing once it is resolved. A write-through file gbrain could not commit this way stays in the pending ledger until it is resolved. |
@@ -248,7 +260,10 @@ Follow the error's `fix.next` as the
 `--pull` reports `up_to_date`, `advanced`, `ahead` (local commits not yet
 pushed; run `--push-only`), `skipped_dirty` (only with `--require-clean`) or
 `lagging` (a dirty file the pull must change blocked it; a notice names it).
-All of these exit 0. A diverged branch whose two sides changed the same file
+All of these exit 0, except `lagging` over a file only this machine has, which
+exits 27 ([the table above](#checkout_blocked)). With `--json`, `blocked_files`
+lists both kinds, `local_only` and `edited`, and `behind` says how many
+`commits` the checkout lacks and since when (`since`, the date of the oldest). A diverged branch whose two sides changed the same file
 fails with `integrate_conflict`, the same as a push.
 
 The helper's own exits: 2 for a usage error (no message, or no paths: it
@@ -257,7 +272,8 @@ refuses a repo-wide commit), 4 when its no-gbrain fallback committed without pus
 With `--json`, a success prints `outcome`, `sha` (the commit now on the
 remote), `committed` (your commit, or null), `branch`, `remote`, `paths`,
 `integrated` (remote commits merged in), `checkout` (`advanced`, `unchanged`
-or `lagging`), `lagging_reason` when it lags, and `repo`.
+or `lagging`), `lagging_reason` when it lags (with `blocked_files` and
+`behind` when files block it), and `repo`.
 
 Every run also appends a line to `~/.gbrain/brain-push.log`, which
 `put_page`'s push status and `gbrain doctor` read. An unresolved
@@ -430,6 +446,32 @@ other commit's parent (`git log -1 --format=%P <sha>`). Ask the user which
 version to keep, then write the chosen content back as an ordinary page write
 (`gbrain put` or `put_page` with the page's current revision).
 
+<a id="edits-a-merge-left-out"></a>
+## Edits a merge left out
+
+From 0.60.383.0 until this was fixed (#14161), a push or pull that merged
+remote commits could drop a local edit. It happened when another computer had
+made the same edit elsewhere in the same file: the same box ticked under
+another day of a list, or the same line added under another heading. gbrain took
+the local commit for a copy of the remote one. The local commit is still in the
+history, and the merge commit's message names it. This lists each one with the
+files it changed, and changes nothing:
+
+```bash
+BRAIN=/path/to/brain-checkout
+git -C "$BRAIN" log --grep='^Left out [0-9]* local commit' --format=%B |
+  sed -n 's/^Left out .* already has: //p' | tr ' ' '\n' | grep -v '^\.*$' |
+while read -r c; do git -C "$BRAIN" show --stat --format='%n%h (%an, %ci) %s' "$c"; done
+```
+
+Each one is a candidate, not proof: a real copy is listed too. A message names
+at most 20 commits, then ends with `...`; `git log <merge>^2..<merge>^1` shows
+all of that merge. Read the edit with `git show <commit>` and look for it in the
+file as it is now. If it's missing, ask the user whether they still want it,
+then make it again as an ordinary page write (`gbrain put` or `put_page` with
+the page's current revision), or in a checkout gbrain doesn't manage, in the
+file, and publish it with `gbrain git commit-push`.
+
 <a id="scripts-and-the-managed-checkout"></a>
 ## Scripts and the managed checkout
 
@@ -511,11 +553,12 @@ a merge), gbrain keeps this machine's version: the remote's copy is history
 this checkout already moved past. It looks at the last 200 commits that
 changed the file. The push lists those files in `superseded_remote_paths`
 (`--json`) and a `[gbrain notice]` line, and the merge commit message names
-them. A version this checkout never had, a file the remote deleted, and a file
-you name with `--resolve` stay ordinary conflicts. When both kinds meet in one
-push, the error lists only the real conflicts (its `detail.superseded` names
-the others), and the `--resolve` run keeps this machine's version of the
-superseded files. `--pull` still reports them as conflicts; a
+them. A version this checkout never had, a file the remote deleted, a file
+in which the remote ran `git revert` or that a local commit it took over
+changed, and a file you name with `--resolve` stay ordinary conflicts. When
+both kinds meet in one push, the error lists only the real conflicts (its
+`detail.superseded` names the others), and the `--resolve` run keeps this
+machine's version of the superseded files. `--pull` still reports them as conflicts; a
 `gbrain git commit-push --push-only` settles them.
 
 To resolve:
@@ -707,7 +750,7 @@ which take it for you. A daemon that runs git itself follows this contract:
   A push waits `GBRAIN_PUBLISH_LOCK_WAIT_SECONDS` (default 300) for another
   push in the same checkout, then fails with `push_unconfirmed`.
 - **Inside the lock:** integrate with `git fetch` plus
-  `git -c merge.autoStash=false merge --ff-only`, or call `gbrain git commit-push --pull`;
+  `git -c merge.autoStash=false merge --ff-only --no-overwrite-ignore`, or call `gbrain git commit-push --pull`;
   never rebase, stash or reset the shared tree.
 
 ```bash

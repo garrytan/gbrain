@@ -1,7 +1,4 @@
 /**
- * The read `extract` (src/commands/extract.ts snapshotStampTimes) ran through `executeRaw` to stamp the pages it
- * extracted: the statement text is the caller's, so PGLite and Postgres answer as before, and the Rust store answers
- * the same member (rust/docs/store/mention-state.md).
  */
 import type { MentionRaw } from './mention-pass.ts';
 

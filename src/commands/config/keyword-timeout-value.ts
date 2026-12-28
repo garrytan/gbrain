@@ -26,8 +26,20 @@ import {
   chunkFtsCandidateCapValueProblem,
   useChunkFtsValueProblem,
 } from '../../core/search/chunk-fts-config.ts';
+import {
+  VECTOR_BOUNDED_FALLBACK_KEY,
+  vectorBoundedFallbackValueProblem,
+} from '../../core/search/vector-fallback-admission.ts';
 
 export function refuseInvalidKeywordTimeoutValue(key: string, value: string): void {
+  if (key === VECTOR_BOUNDED_FALLBACK_KEY) {
+    const problem = vectorBoundedFallbackValueProblem(value);
+    if (!problem) return;
+    exitCliError(usageError(problem, `Re-run with 'on' or 'off', e.g. gbrain config set ${VECTOR_BOUNDED_FALLBACK_KEY} off.`, {
+      why: 'The Postgres bounded vector fallback admission switch accepts only on or off.',
+      fix: { argv: ['gbrain', 'config', 'get', key], consent: [], actor: 'agent', why: 'Shows the value in effect; nothing was written.', requires_exclusive: false },
+    }), 'config');
+  }
   if (key === USE_CHUNK_FTS_KEY) {
     const problem = useChunkFtsValueProblem(value);
     if (!problem) return;

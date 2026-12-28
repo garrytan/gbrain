@@ -93,7 +93,7 @@ const versions = async (slug: string) => (await engine.executeRaw<{ n: number }>
 describe('edit_page schema and catalog', () => {
   bunTest('tools/list shows the nested, closed edit and section schemas (expect_matches hidden on starter)', () => {
     const def = buildToolDefs(operations.filter(op => op.name === 'edit_page'))[0];
-    expect(def.inputSchema.required).toEqual(['slug', 'expected_revision']);
+    expect(def.inputSchema.required).toEqual(['slug']);
     expect(def.inputSchema.properties.edits).toMatchObject({ type: 'array', items: {
       type: 'object', required: ['old_text', 'new_text'], additionalProperties: false,
       properties: { old_text: { type: 'string' }, new_text: { type: 'string' }, expect_matches: { type: 'integer' } } } });

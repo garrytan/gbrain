@@ -1,0 +1,93 @@
+//! The host's side of the store: opening it, saving, and going through every page to keep the indexes whole. Nothing here asks who may read, so
+//! nothing it returns may go to a caller. What a caller may see comes through `gate.rs`. No other file here calls the store.
+
+use gbrain_records::engine::{Engine, Options};
+use gbrain_records::rows::{Body, Change, Chunk, Page};
+use gbrain_records::store::{Error, Result, Snapshot, Store};
+use gbrain_sources::Place;
+use serde_json::Value;
+use std::path::Path;
+use std::sync::Arc;
+
+const CACHE_BYTES: usize = 256 << 20;
+
+pub enum Records {
+    /// Its pages were loaded, and nothing in Git has them.
+    Loaded(Engine),
+    /// Its pages are the files of these repositories.
+    Followed(gbrain_sources::Brain),
+}
+
+impl Records {
+    pub fn open(dir: &Path, places: Option<&[Place]>) -> Result<Self> {
+        let engine = Options { cache_bytes: CACHE_BYTES, ..Options::default() };
+        let open = match places {
+            None => Engine::with(dir, &engine).map(Self::Loaded),
+            Some(places) => {
+                let engine = Options { pages: Some(Arc::new(gbrain_pages::Files)), ..engine };
+                gbrain_sources::Brain::open(dir, places, &gbrain_sources::Options { engine, ..Default::default() }).map(Self::Followed)
+            }
+        };
+        open.map_err(|e| match e {
+            Error::Refused(why) if why == "another process has this brain open" => {
+                Error::Refused(format!("brain_in_use: {why}"))
+            }
+            e => e,
+        })
+    }
+
+    pub fn engine(&self) -> &Engine {
+        match self {
+            Self::Loaded(engine) => engine,
+            Self::Followed(brain) => brain.engine(),
+        }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.engine().store
+    }
+
+    /// Whose the indexes beside it are.
+    pub fn of(&self) -> gbrain_search::Of {
+        let (brain, made) = (self.store().id(), self.store().made());
+        gbrain_search::Of { brain, made }
+    }
+
+    /// The save is on disk when this returns.
+    pub fn save(&self, change: &Change) -> Result<Value> {
+        self.engine().commit(change, None)
+    }
+
+    pub fn checkpoint(&self) -> Result<()> {
+        self.engine().checkpoint().map(drop)
+    }
+
+    /// Everything as it is now, for reads that belong together.
+    pub fn now(&self) -> Result<Now<'_>> {
+        self.store().snapshot().map(Now)
+    }
+}
+
+pub struct Now<'a>(Snapshot<'a>);
+
+impl Now<'_> {
+    pub fn page(&self, page: u64) -> Result<Option<Page>> {
+        self.0.unchecked().get(page, 0)
+    }
+
+    pub fn chunks(&self, page: u64) -> Result<Vec<Chunk>> {
+        Ok(self.0.unchecked().children(page)?.into_iter().map(|c| c.1).collect())
+    }
+
+    pub fn body(&self, page: u64) -> Result<Body> {
+        Ok(self.0.unchecked().get(page, 0)?.unwrap_or_default())
+    }
+
+    /// Every page, the deleted ones too.
+    pub fn each_page(&self, mut see: impl FnMut(u32, Page) -> Result<()>) -> Result<()> {
+        self.0.unchecked().scan::<Page>((0, 0), None, |page, _, row| {
+            see(page as u32, row)?;
+            Ok(true)
+        })
+    }
+}

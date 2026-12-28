@@ -11,7 +11,7 @@ use gbrain_next_domain::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{KernelConfig, StandaloneKernel, safe_redact_inert};
+use crate::{KernelConfig, StandaloneKernel, safe_inert};
 
 /// MCP protocol version advertised during initialize.
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -193,7 +193,7 @@ impl StdioRpcServer {
                     Some(error_response(
                         Value::Null,
                         -32700,
-                        format!("parse error: {}", safe_redact_inert(&err.to_string())),
+                        format!("parse error: {}", safe_inert(&err.to_string())),
                         None,
                     )),
                     false,
@@ -276,7 +276,7 @@ impl StdioRpcServer {
                     Some(error_response(
                         id,
                         -32000,
-                        safe_redact_inert(&err.to_string()),
+                        safe_inert(&err.to_string()),
                         None,
                     )),
                     false,
@@ -293,7 +293,7 @@ impl StdioRpcServer {
                 Some(error_response(
                     id,
                     -32601,
-                    format!("method not found: {}", safe_redact_inert(other)),
+                    format!("method not found: {}", safe_inert(other)),
                     None,
                 )),
                 false,
@@ -326,7 +326,7 @@ impl StdioRpcServer {
                 -32601,
                 format!(
                     "operation not permitted on RemoteOnly MCP: {}",
-                    safe_redact_inert(op)
+                    safe_inert(op)
                 ),
                 None,
             );
@@ -347,7 +347,7 @@ impl StdioRpcServer {
         let cmd_json = match serde_json::to_string(params) {
             Ok(s) => s,
             Err(e) => {
-                return error_response(id, -32602, safe_redact_inert(&e.to_string()), None);
+                return error_response(id, -32602, safe_inert(&e.to_string()), None);
             }
         };
         let raw_bytes = self
@@ -383,7 +383,7 @@ impl StdioRpcServer {
                 -32601,
                 format!(
                     "tool not found or not permitted on RemoteOnly MCP: {}",
-                    safe_redact_inert(name)
+                    safe_inert(name)
                 ),
                 None,
             );
@@ -406,7 +406,7 @@ impl StdioRpcServer {
         let cmd_json = match serde_json::to_string(&json!({ "op": name, "params": arguments })) {
             Ok(s) => s,
             Err(e) => {
-                return error_response(id, -32602, safe_redact_inert(&e.to_string()), None);
+                return error_response(id, -32602, safe_inert(&e.to_string()), None);
             }
         };
 
@@ -473,7 +473,7 @@ fn mcp_tool_descriptors() -> Vec<Value> {
         ),
         tool_descriptor(
             "doctor",
-            "Run standalone M0 self-diagnostics (schema fingerprint, fail-closed defaults, ceiling, redaction).",
+            "Run standalone M0 self-diagnostics (schema fingerprint, fail-closed defaults, ceiling).",
             &empty_obj,
         ),
         tool_descriptor(

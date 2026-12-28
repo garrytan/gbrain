@@ -9,7 +9,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { normalizeScopeIdentifier } from '../facts/rule-resolution-pure.ts';
 import { resolveCurrentRules } from '../facts/rule-resolution.ts';
-import { preActionCheckAdapter } from '../memory-moment/pre-action-check.ts';
+import { classifyProposedBehavior, preActionCheckAdapter } from '../memory-moment/pre-action-check.ts';
 import { ContinuityError, canonicalizeAudience, type TaskConstraints } from './types.ts';
 
 const CONSTRAINT_LIST_KEYS = [
@@ -168,23 +168,92 @@ export interface LivePolicyEvaluation {
   activeRuleCount: number;
 }
 
-function ruleMatchesAction(
-  actionClass: string | null | undefined,
-  channel: string | undefined,
-  intentKind: string | undefined,
+function matchesAnyIdentifier(value: string, normSet: ReadonlySet<string>, rawSet: ReadonlySet<string>): boolean {
+  const raw = value.trim().toLowerCase();
+  if (!raw) return false;
+  if (raw === '*') return true;
+  const norm = normalizeScopeIdentifier(value);
+  return (norm !== null && normSet.has(norm)) || rawSet.has(raw);
+}
+
+function ruleMatchesScope(
+  scope: { action_class?: string | null; signal_category?: string | null; applies_to_signals?: readonly string[] | null } | null | undefined,
+  actionNorms: ReadonlySet<string>,
+  actionRaws: ReadonlySet<string>,
+  signalNorms: ReadonlySet<string>,
+  signalRaws: ReadonlySet<string>,
 ): boolean {
-  if (!actionClass || !actionClass.trim()) return true;
-  if (!channel || !intentKind) return false;
-  const rawAc = actionClass.trim().toLowerCase();
-  if (rawAc === '*') return true;
-  const normAc = normalizeScopeIdentifier(actionClass);
-  const normChannel = normalizeScopeIdentifier(channel);
-  const normIntent = normalizeScopeIdentifier(intentKind);
-  const normCombined = normalizeScopeIdentifier(`${channel}.${intentKind}`);
-  return (normAc !== null && (normAc === normChannel || normAc === normIntent || normAc === normCombined))
-    || rawAc === channel.trim().toLowerCase()
-    || rawAc === intentKind.trim().toLowerCase()
-    || rawAc === `${channel}.${intentKind}`.toLowerCase();
+  const actionClass = scope?.action_class;
+  if (actionClass && actionClass.trim()) {
+    if (actionNorms.size === 0 && actionRaws.size === 0) return false;
+    if (!matchesAnyIdentifier(actionClass, actionNorms, actionRaws)) return false;
+  }
+  const signalCategory = scope?.signal_category?.trim();
+  const hasSignalCategory = Boolean(signalCategory);
+  const signals = scope?.applies_to_signals;
+  const hasAppliesToSignals = Boolean(signals && signals.length > 0);
+  if (hasSignalCategory || hasAppliesToSignals) {
+    if (signalNorms.size === 0 && signalRaws.size === 0) return false;
+    const sigCatMatched = hasSignalCategory
+      ? matchesAnyIdentifier(signalCategory!, signalNorms, signalRaws)
+      : false;
+    const appliesMatched = hasAppliesToSignals
+      ? signals!.some((s) => matchesAnyIdentifier(s, signalNorms, signalRaws))
+      : false;
+    if (!sigCatMatched && !appliesMatched) return false;
+  }
+  return true;
+}
+
+function resolveRuleEffectiveDisposition(
+  rule: {
+    disposition?: string | null;
+    effective_disposition?: string | null;
+    matched_exception?: unknown;
+    scope?: { action_class?: string | null } | null;
+    exceptions?: ReadonlyArray<{
+      action_classes?: readonly string[] | null;
+      signal_categories?: readonly string[] | null;
+      disposition?: string | null;
+    }> | null;
+  },
+  actionNorms: ReadonlySet<string>,
+  actionRaws: ReadonlySet<string>,
+  signalNorms: ReadonlySet<string>,
+  signalRaws: ReadonlySet<string>,
+): { disp: string; matchedException: boolean } {
+  const exceptions = rule.exceptions ?? [];
+  if (exceptions.length > 0) {
+    const parentAction = rule.scope?.action_class?.trim() ?? null;
+    let nonBlockingMatch: string | null = null;
+    for (const exc of exceptions) {
+      const hasActionConstraint = Boolean(exc.action_classes && exc.action_classes.length > 0);
+      const hasSignalConstraint = Boolean(exc.signal_categories && exc.signal_categories.length > 0);
+      if (!hasActionConstraint && !hasSignalConstraint) continue;
+      if (hasActionConstraint) {
+        if (!exc.action_classes!.some((a) => matchesAnyIdentifier(a, actionNorms, actionRaws))) continue;
+      } else if (parentAction && parentAction !== '*') {
+        if (!matchesAnyIdentifier(parentAction, actionNorms, actionRaws)) continue;
+      }
+      if (hasSignalConstraint) {
+        if (!exc.signal_categories!.some((s) => matchesAnyIdentifier(s, signalNorms, signalRaws))) continue;
+      }
+      const excDisp = (exc.disposition || '').trim().toLowerCase();
+      if (BLOCKING_RULE_DISPOSITIONS.has(excDisp)) {
+        return { disp: excDisp, matchedException: true };
+      }
+      if (nonBlockingMatch === null) {
+        nonBlockingMatch = excDisp;
+      }
+    }
+    if (nonBlockingMatch !== null) {
+      return { disp: nonBlockingMatch, matchedException: true };
+    }
+  }
+  return {
+    disp: (rule.effective_disposition || rule.disposition || '').trim().toLowerCase(),
+    matchedException: Boolean(rule.matched_exception),
+  };
 }
 
 export async function evaluateContinuityPolicyInTx(
@@ -232,53 +301,164 @@ export async function evaluateContinuityPolicyInTx(
     );
   }
 
+  const proposedAction =
+    input.channel && input.intentKind
+      ? {
+          kind: 'tool_call' as const,
+          tool_name: `${input.channel}.${input.intentKind}`,
+          summary: input.summary ?? `${input.channel} ${input.intentKind} to ${(input.audience ?? []).join(', ')}`,
+          scope_tags: [input.channel, input.intentKind],
+        }
+      : null;
+  const classified = proposedAction ? classifyProposedBehavior(proposedAction) : null;
+  const actionNorms = new Set<string>();
+  const actionRaws = new Set<string>();
+  const signalNorms = new Set<string>();
+  const signalRaws = new Set<string>();
+  const addId = (value: string | null | undefined, norms: Set<string>, raws: Set<string>) => {
+    if (!value) return;
+    const raw = value.trim().toLowerCase();
+    if (!raw) return;
+    raws.add(raw);
+    const norm = normalizeScopeIdentifier(value);
+    if (norm !== null) norms.add(norm);
+  };
   if (input.channel && input.intentKind) {
-    // Also evaluate action-scoped rules/exceptions for this exact action class so action_classes exceptions apply.
-    const actionRes = await resolveCurrentRules(tx, {
-      source_id: input.sourceId,
-      scope: { action_class: `${input.channel}.${input.intentKind}`, audience_scope: 'owner_direct' },
-      remote: false,
-      visibility_ceiling: 'private',
-      flag_override: true,
-    });
-    const hardActionFailures = actionRes.coverage.failures.filter(
-      (f) => f.code !== 'conflict_unresolved' && f.affects_completeness,
-    );
-    if (
-      actionRes.revision_digest === 'error' ||
-      actionRes.status === 'opaque_unknown' ||
-      hardActionFailures.length > 0 ||
-      (actionRes.coverage.status !== 'complete' && actionRes.status !== 'uncertain_conflict')
-    ) {
-      throw new ContinuityError(
-        'INTERNAL_ERROR',
-        `Action-scoped rule resolution degraded (status=${actionRes.status}, coverage=${actionRes.coverage.status}); failing closed (CF-5).`,
-        errCtx,
-      );
+    addId(`${input.channel}.${input.intentKind}`, actionNorms, actionRaws);
+    addId(input.channel, actionNorms, actionRaws);
+    addId(input.intentKind, actionNorms, actionRaws);
+    addId(classified?.action_class, actionNorms, actionRaws);
+    addId(input.intentKind, signalNorms, signalRaws);
+    addId(classified?.signal_category, signalNorms, signalRaws);
+  }
+
+  let maxAllowRank = Number.NEGATIVE_INFINITY;
+  const dedupedById = new Map<string, (typeof ruleRes.active_rules)[number]>();
+  if (input.channel && input.intentKind) {
+    // Evaluate action-scoped rules across combined channel.intentKind, channel+signal, intentKind, channel,
+    // and classified pre-action behavior so unrelated rank-60 rules cannot evict rank-50 deny rules while
+    // preserving action_classes/signal_categories exceptions and top-rank owner overrides.
+    const scopedQueries: Array<{ action_class: string; signal_category?: string }> = [];
+    const seenActionScopes = new Set<string>();
+    const rawQueries: Array<{ action_class: string; signal_category?: string }> = [
+      { action_class: `${input.channel}.${input.intentKind}` },
+      { action_class: input.channel, signal_category: input.intentKind },
+      { action_class: input.intentKind },
+      { action_class: input.channel },
+      ...(classified?.action_class
+        ? [
+            classified.signal_category
+              ? { action_class: classified.action_class, signal_category: classified.signal_category }
+              : { action_class: classified.action_class },
+          ]
+        : []),
+    ];
+    for (const q of rawQueries) {
+      const ac = q.action_class.trim();
+      const sc = q.signal_category?.trim();
+      if (!ac) continue;
+      const acKey = normalizeScopeIdentifier(ac) ?? ac.toLowerCase();
+      const scKey = sc ? (normalizeScopeIdentifier(sc) ?? sc.toLowerCase()) : '';
+      const key = `${acKey}::${scKey}`;
+      if (seenActionScopes.has(key)) continue;
+      seenActionScopes.add(key);
+      scopedQueries.push(sc ? { action_class: ac, signal_category: sc } : { action_class: ac });
     }
 
-    const activeCandidates = [
-      ...(actionRes.active ? [actionRes.active] : []),
-      ...actionRes.active_rules,
-      ...actionRes.conflicting,
-      ...(ruleRes.active ? [ruleRes.active] : []),
-      ...ruleRes.active_rules,
-      ...ruleRes.conflicting,
-    ];
-    const seenRuleIds = new Set<string>();
-    for (const rule of activeCandidates) {
-      if (!rule || seenRuleIds.has(rule.id)) continue;
-      seenRuleIds.add(rule.id);
-      if (!rule.authority.is_owner_authority) continue;
-      const disp = (rule.effective_disposition || rule.disposition || '').trim().toLowerCase();
-      if (BLOCKING_RULE_DISPOSITIONS.has(disp) && ruleMatchesAction(rule.scope?.action_class, input.channel, input.intentKind)) {
-        const ruleRef = input.remote ? 'standing_owner_rule' : rule.id;
+    const actionCandidates: typeof ruleRes.active_rules = [];
+    for (const q of scopedQueries) {
+      const actionRes = await resolveCurrentRules(tx, {
+        source_id: input.sourceId,
+        scope: { ...q, audience_scope: 'owner_direct' },
+        remote: false,
+        visibility_ceiling: 'private',
+        flag_override: true,
+      });
+      const hardActionFailures = actionRes.coverage.failures.filter(
+        (f) => f.code !== 'conflict_unresolved' && f.affects_completeness,
+      );
+      if (
+        actionRes.revision_digest === 'error' ||
+        actionRes.status === 'opaque_unknown' ||
+        hardActionFailures.length > 0 ||
+        (actionRes.coverage.status !== 'complete' && actionRes.status !== 'uncertain_conflict')
+      ) {
         throw new ContinuityError(
-          'WRONG_AUDIENCE_BLOCKED',
-          `Action "${input.channel}.${input.intentKind}" is prohibited by live standing owner rule "${ruleRef}" (${disp}) (CF-5).`,
+          'INTERNAL_ERROR',
+          `Action-scoped rule resolution degraded (status=${actionRes.status}, coverage=${actionRes.coverage.status}); failing closed (CF-5).`,
           errCtx,
         );
       }
+      if (actionRes.active) actionCandidates.push(actionRes.active);
+      actionCandidates.push(
+        ...actionRes.active_rules,
+        ...actionRes.conflicting,
+        ...actionRes.rejected_lower_authority,
+        ...(actionRes.fallback_parent ? [actionRes.fallback_parent] : []),
+      );
+    }
+
+    const rawCandidates = [
+      ...actionCandidates,
+      ...(ruleRes.active ? [ruleRes.active] : []),
+      ...ruleRes.active_rules,
+      ...ruleRes.conflicting,
+      ...ruleRes.rejected_lower_authority,
+      ...(ruleRes.fallback_parent ? [ruleRes.fallback_parent] : []),
+    ];
+    for (const rule of rawCandidates) {
+      if (!rule) continue;
+      const existing = dedupedById.get(rule.id);
+      if (!existing) {
+        dedupedById.set(rule.id, rule);
+        continue;
+      }
+      const existingHasExc = Boolean(existing.matched_exception);
+      const nextHasExc = Boolean(rule.matched_exception);
+      if (!existingHasExc && nextHasExc) {
+        dedupedById.set(rule.id, rule);
+      } else if (existingHasExc && nextHasExc) {
+        const existingDisp = (existing.effective_disposition || existing.disposition || '').trim().toLowerCase();
+        const nextDisp = (rule.effective_disposition || rule.disposition || '').trim().toLowerCase();
+        if (!BLOCKING_RULE_DISPOSITIONS.has(existingDisp) && BLOCKING_RULE_DISPOSITIONS.has(nextDisp)) {
+          dedupedById.set(rule.id, rule);
+        }
+      }
+    }
+    const applicableOwnerRules = [...dedupedById.values()]
+      .map((rule) => ({
+        rule,
+        resolved: resolveRuleEffectiveDisposition(rule, actionNorms, actionRaws, signalNorms, signalRaws),
+      }))
+      .filter(
+        ({ rule, resolved }) =>
+          rule.authority.is_owner_authority &&
+          (resolved.matchedException || ruleMatchesScope(rule.scope, actionNorms, actionRaws, signalNorms, signalRaws)),
+      );
+    let maxBlockingRank = Number.NEGATIVE_INFINITY;
+    let topBlockingRule: (typeof applicableOwnerRules)[number]['rule'] | null = null;
+    let topBlockingDisp = '';
+    for (const { rule, resolved } of applicableOwnerRules) {
+      const disp = resolved.disp;
+      if (BLOCKING_RULE_DISPOSITIONS.has(disp)) {
+        if (rule.authority.rank > maxBlockingRank) {
+          maxBlockingRank = rule.authority.rank;
+          topBlockingRule = rule;
+          topBlockingDisp = disp;
+        }
+      } else if (disp === 'allow') {
+        if (rule.authority.rank > maxAllowRank) {
+          maxAllowRank = rule.authority.rank;
+        }
+      }
+    }
+    if (topBlockingRule && maxBlockingRank >= maxAllowRank) {
+      const ruleRef = input.remote ? 'standing_owner_rule' : topBlockingRule.id;
+      throw new ContinuityError(
+        'WRONG_AUDIENCE_BLOCKED',
+        `Action "${input.channel}.${input.intentKind}" is prohibited by live standing owner rule "${ruleRef}" (${topBlockingDisp}) (CF-5).`,
+        errCtx,
+      );
     }
   }
 
@@ -293,12 +473,7 @@ export async function evaluateContinuityPolicyInTx(
         visibility_ceiling: 'private',
         remote: false,
         deadline_at_ms: Date.now() + 5000,
-        proposed_action: {
-          kind: 'tool_call',
-          tool_name: `${input.channel}.${input.intentKind}`,
-          summary: input.summary ?? `${input.channel} ${input.intentKind} to ${(input.audience ?? []).join(', ')}`,
-          scope_tags: [input.channel, input.intentKind],
-        },
+        proposed_action: proposedAction!,
       },
       { ruleFlagOverride: true, preActionFlagOverride: true },
     );
@@ -318,7 +493,35 @@ export async function evaluateContinuityPolicyInTx(
       );
     }
     const evidenceDisp = String(preRes.evidence_disposition ?? '').trim().toLowerCase();
-    if (BLOCKING_RULE_DISPOSITIONS.has(evidenceDisp)) {
+    const preActionOverridden =
+      preRes.items.length > 0 &&
+      preRes.items.every((item) => {
+        const matchedRule =
+          dedupedById.get(item.source.record_id) ??
+          [...dedupedById.values()].find((r) => item.id.startsWith(`mm:pre-action:${r.id}:`));
+        if (matchedRule) {
+          const resolved = resolveRuleEffectiveDisposition(
+            matchedRule,
+            actionNorms,
+            actionRaws,
+            signalNorms,
+            signalRaws,
+          );
+          const baseDisp = (matchedRule.disposition || '').trim().toLowerCase();
+          if (
+            resolved.matchedException &&
+            BLOCKING_RULE_DISPOSITIONS.has(baseDisp) &&
+            !BLOCKING_RULE_DISPOSITIONS.has(resolved.disp)
+          ) {
+            return true;
+          }
+          return matchedRule.authority.rank < maxAllowRank;
+        }
+        const tier = item.evidence_quality?.trust_tier;
+        const conservativeRank = tier === 'operator_curated' ? 50 : 60;
+        return conservativeRank < maxAllowRank;
+      });
+    if (BLOCKING_RULE_DISPOSITIONS.has(evidenceDisp) && !preActionOverridden) {
       throw new ContinuityError(
         'WRONG_AUDIENCE_BLOCKED',
         `Action "${input.channel}.${input.intentKind}" is prohibited by live pre-action check (${evidenceDisp}) (CF-5).`,

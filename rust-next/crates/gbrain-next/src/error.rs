@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use gbrain_next_domain::{
     AgentErrorMapping, ErrorClass as Ec, KernelError, SideEffects, inert_text,
-    redact_secrets_and_urls,
 };
 use gbrain_next_index::{
     DEFAULT_REBUILD_MAX_RETRIES, DEFAULT_REBUILD_RETRY_AFTER_MS, DEGRADED_INDEX_REBUILDING,
@@ -169,7 +168,7 @@ fn sanitize_hex_prefix(raw: &str) -> String {
         .collect()
 }
 fn clean(raw: &str) -> String {
-    let s = inert_text(&redact_secrets_and_urls(raw));
+    let s = inert_text(raw);
     if s.len() > 512 {
         s.chars().take(512).collect()
     } else {

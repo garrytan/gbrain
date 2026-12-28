@@ -3,7 +3,8 @@
  * and read-only.
  *
  * - `generation_retirements`: items live generations retired inside the restore window (`generations.restore_days`),
- *   which `gbrain repair generations --mode restore` can bring back. Retiring what a complete successor no longer has is
+ *   which `gbrain repair generations --mode restore` can bring back. For facts and takes tables: the rows that are lost, exactly
+ *   what the printed command restores (generations/fence-lost.ts); rows reworded in place are counted apart. Retiring what a complete successor no longer has is
  *   the normal path, so this is `ok` with the counts and the read-only preview; it never warns by itself.
  * - `generation_held`: results the primitive held instead of publishing (shrunk, oversize, valve, no_proof, ...). The
  *   previous generation stays live and nothing was retired; `warn` names each reason and the preview that lists them.
@@ -15,13 +16,17 @@
  *   with their activation id and never retired automatically. Either warns; nothing here writes.
  */
 import type { BrainEngine } from '../../../core/engine.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import type { Check } from '../../doctor.ts';
 import { agentFix } from '../check-fix.ts';
 import { readGenerationsConfig } from '../../../core/generations/config.ts';
-import { RELEASABLE_HELD_REASONS, type HeldReason } from '../../../core/generations/contract.ts';
-import { generationsPreviewArgv } from '../../../core/generations/repair.ts';
+import type { HeldReason } from '../../../core/generations/contract.ts';
+import { listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORIGIN_KINDS } from '../../../core/engine-sql/generation-holds.ts';
+import { FENCE_GENERATION_KINDS, fenceHoldEntries, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
+import { scanLostFenceGenerations } from '../../../core/generations/fence-lost.ts';
+import { evaluateHeldRefusals, generationsPreviewArgv } from '../../../core/generations/repair.ts';
 import { listOrphanCandidates, listPendingMembers } from '../../../core/generations/managed.ts';
-import { fenceHoldEntries, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
+import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
 
 const DOCS = 'docs/guides/repair.md#generations';
 
@@ -36,18 +41,31 @@ export async function generationRetirementsCheck(engine: BrainEngine, sourceIds?
     const rows = await engine.executeRaw<{ source_id: string; kind: string; keys: number; items: number; oldest: string | null }>(`
       SELECT g.source_id, g.kind, count(DISTINCT g.id)::int AS keys, count(*)::int AS items, min(g.created_at)::text AS oldest
         FROM derived_generations g JOIN derived_generation_items i ON i.generation_id=g.id AND i.action='retired'
-       WHERE g.source_id=ANY($1::text[]) AND g.state='live' AND g.created_at >= now() - interval '1 day' * $2
-       GROUP BY g.source_id, g.kind ORDER BY g.source_id, g.kind`, [sources, restoreDays]);
-    const bySource = rows.map(row => ({ ...row, keys: Number(row.keys), items: Number(row.items) }));
+       WHERE g.source_id=ANY($1::text[]) AND g.state='live' AND g.created_at >= now() - interval '1 day' * $2 AND g.kind <> ALL($3::text[]) AND g.restore_of IS NULL
+         AND EXISTS (SELECT 1 FROM derived_generations p WHERE p.superseded_by=g.id AND p.state='superseded')
+       GROUP BY g.source_id, g.kind ORDER BY g.source_id, g.kind`, [sources, restoreDays, [...FENCE_GENERATION_KINDS]]);
+    const bySource: Array<(typeof rows)[number] & { reworded?: number }> = rows.map(row => ({ ...row, keys: Number(row.keys), items: Number(row.items) }));
+    for (const kind of FENCE_GENERATION_KINDS) {
+      const lost = await scanLostFenceGenerations(engine, kind, sources, ` AND g.created_at >= now() - interval '1 day' * $3`, [restoreDays]);
+      for (const [source_id, pages] of Map.groupBy(lost, page => page.source_id)) {
+        const withRows = pages.filter(page => page.rows.length);
+        const reworded = pages.reduce((sum, page) => sum + page.reworded, 0);
+        bySource.push({ source_id, kind, keys: withRows.length, items: withRows.reduce((sum, page) => sum + page.rows.length, 0),
+          oldest: withRows.map(page => page.created_at).sort()[0] ?? null, ...(reworded ? { reworded } : {}) });
+      }
+    }
+    bySource.sort((a, b) => a.source_id.localeCompare(b.source_id) || a.kind.localeCompare(b.kind));
+    const rewordedRows = bySource.reduce((sum, row) => sum + (row.reworded ?? 0), 0);
+    const rewordedNote = rewordedRows ? ` ${rewordedRows} fact or take row(s) were reworded in place and are not counted as lost.` : '';
     const items = bySource.reduce((sum, row) => sum + row.items, 0);
     const details = { items, keys: bySource.reduce((sum, row) => sum + row.keys, 0), restore_days: restoreDays, by_source: bySource, repair: 'generations', docs: DOCS };
-    if (!items) return { name: 'generation_retirements', status: 'ok', details, message: `No live generation retired items in the last ${restoreDays} day(s).` };
-    const first = bySource[0]!;
-    const preview = generationsPreviewArgv({ kind: first.kind, sourceId: first.source_id });
+    if (!items) return { name: 'generation_retirements', status: 'ok', details, message: `No live generation retired items in the last ${restoreDays} day(s).${rewordedNote}` };
+    const groups = bySource.filter(row => row.items);
+    const previews = groups.map(row => generationsPreviewArgv({ kind: row.kind, sourceId: row.source_id }).join(' '));
     return { name: 'generation_retirements', status: 'ok', details,
       message: `${items} derived item(s) were retired by ${details.keys} live generation(s) in the last ${restoreDays} day(s) `
-        + `(${bySource.map(row => `${row.source_id}/${row.kind}: ${row.items}`).join('; ')}); each is restorable until the purge hold ends. `
-        + `Preview a restore with ${preview.join(' ')} (read-only).` };
+        + `(${groups.map(row => `${row.source_id}/${row.kind}: ${row.items}`).join('; ')}); each is restorable until the purge hold ends. `
+        + `Preview a restore with ${previews.join(' ; ')} (read-only); each preview names what comes back and what would end.${rewordedNote}` };
   } catch (error) {
     return { name: 'generation_retirements', status: 'warn', details: { items: 'unknown' },
       message: `Generation retirements could not be inspected: ${error instanceof Error ? error.message : String(error)}. Health is unknown.` };
@@ -57,28 +75,82 @@ export async function generationRetirementsCheck(engine: BrainEngine, sourceIds?
 export async function generationHeldCheck(engine: BrainEngine, sourceIds?: string[]): Promise<Check> {
   try {
     const sources = await activeSources(engine, sourceIds);
-    const rows = await engine.executeRaw<{ source_id: string; kind: string; held_reason: HeldReason; count: number; oldest: string | null }>(`
-      SELECT source_id, kind, held_reason, count(*)::int AS count, min(created_at)::text AS oldest
-        FROM derived_generations WHERE source_id=ANY($1::text[]) AND state='held'
-       GROUP BY source_id, kind, held_reason ORDER BY source_id, kind, held_reason`, [sources]);
-    const byReason = rows.map(row => ({ ...row, count: Number(row.count), releasable: RELEASABLE_HELD_REASONS.has(row.held_reason) }));
-    const count = byReason.reduce((sum, row) => sum + row.count, 0);
-    const details = { count, releasable: byReason.filter(row => row.releasable).reduce((sum, row) => sum + row.count, 0), by_reason: byReason, repair: 'generations', docs: DOCS };
-    if (!count) return { name: 'generation_held', status: 'ok', details, message: 'No derived generation is held.' };
+    const heldRows = await listHeldGenerationsForInspect(engine.executeRaw.bind(engine), sources);
+    if (!heldRows.length) {
+      return {
+        name: 'generation_held',
+        status: 'ok',
+        details: { count: 0, releasable: 0, by_reason: [], repair: 'generations', docs: DOCS },
+        message: 'No derived generation is held.',
+      };
+    }
+    const config = await readGenerationsConfig(engine);
+    const managed = await managedPersistenceEnabled(engine);
+    const refusals = await evaluateHeldRefusals(engine, heldRows, { managed, maxItems: config.maxItems });
+
+    const groups = new Map<string, { source_id: string; kind: string; held_reason: HeldReason; count: number; oldest: string | null; releasableCount: number }>();
+    for (const row of heldRows) {
+      const groupKey = `${row.source_id}\u0000${row.kind}\u0000${row.held_reason}`;
+      const existing = groups.get(groupKey);
+      const isReleasable = refusals.get(row.id) === null;
+      if (existing) {
+        existing.count += 1;
+        if (isReleasable) existing.releasableCount += 1;
+        if (existing.oldest === null || row.created_at < existing.oldest) existing.oldest = row.created_at;
+      } else {
+        groups.set(groupKey, {
+          source_id: row.source_id,
+          kind: row.kind,
+          held_reason: row.held_reason as HeldReason,
+          count: 1,
+          oldest: row.created_at,
+          releasableCount: isReleasable ? 1 : 0,
+        });
+      }
+    }
+    const byReason = [...groups.values()]
+      .sort((a, b) => a.source_id.localeCompare(b.source_id) || a.kind.localeCompare(b.kind) || a.held_reason.localeCompare(b.held_reason))
+      .map(({ releasableCount, ...rest }) => ({ ...rest, releasable: releasableCount > 0 }));
+    const releasableRows = heldRows.filter(row => refusals.get(row.id) === null);
+    const count = heldRows.length;
+    const details = { count, releasable: releasableRows.length, by_reason: byReason, repair: 'generations', docs: DOCS };
+
     const orphanedFences = await listOrphanedFenceHolds(engine, sources);
     const fences = await fenceHoldEntries(engine, sources, { excludeOrphaned: true });
-    const orphanDetails = orphanedFences.length ? {
-      orphaned_fence_holds: orphanedFences.length,
-      orphaned_fence_holds_sample: orphanedFences.slice(0, 20).map(({ id: _id, hold_id: _holdId, ...hold }) => hold),
-    } : {};
+    const orphanedOrigins = await listOrphanedOriginHoldRows(engine.executeRaw.bind(engine), sources, ORPHANED_ORIGIN_KINDS);
+    const orphanDetails = {
+      ...(orphanedFences.length ? {
+        orphaned_fence_holds: orphanedFences.length,
+        orphaned_fence_holds_sample: orphanedFences.slice(0, 20).map(({ id: _id, hold_id: _holdId, ...hold }) => hold),
+      } : {}),
+      ...(orphanedOrigins.length ? {
+        orphaned_origin_holds: orphanedOrigins.length,
+        orphaned_origin_holds_sample: orphanedOrigins.slice(0, 20).map(row => ({
+          source_id: row.source_id,
+          kind: row.kind,
+          slug: row.origin_slug,
+          reason: row.held_reason,
+          since: row.created_at,
+        })),
+      } : {}),
+    };
+    const summary = byReason.map(row => `${row.source_id}/${row.kind} ${row.held_reason}: ${row.count}`).join('; ');
+    const orphanedOriginNote = () => {
+      if (!orphanedOrigins.length) return '';
+      const first = orphanedOrigins[0]!;
+      const preview = generationsPreviewArgv({ kind: first.kind, sourceId: first.source_id }, 'cleanup', { held: true });
+      return ` Additionally, ${orphanedOrigins.length} orphaned origin hold(s) belong to physically purged pages; preview cleanup with ${preview.join(' ')} (read-only).`;
+    };
+
     if (fences.length) {
       const fence = fences[0]!;
       const orphanPreview = orphanedFences.length
         ? generationsPreviewArgv({ kind: orphanedFences[0]!.kind, sourceId: orphanedFences[0]!.source_id }, 'cleanup') : null;
-      const orphanNote = orphanPreview
-        ? ` Additionally, ${orphanedFences.length} orphaned fence hold(s) belong to purged pages with no remaining rows; preview cleanup with ${orphanPreview.join(' ')} (read-only).` : '';
+      const orphanNote = (orphanPreview
+        ? ` Additionally, ${orphanedFences.length} orphaned fence hold(s) belong to purged pages with no remaining rows; preview cleanup with ${orphanPreview.join(' ')} (read-only).` : '')
+        + orphanedOriginNote();
       return { name: 'generation_held', status: 'warn', details: { ...details, ...orphanDetails, fence_holds: fences.map(({ fix: _fix, ...hold }) => hold) },
-        message: `${count} derived result(s) were held instead of published (${byReason.map(row => `${row.source_id}/${row.kind} ${row.held_reason}: ${row.count}`).join('; ')}); `
+        message: `${count} derived result(s) were held instead of published (${summary}); `
           + 'the previous generation of each key stays live and nothing was retired. '
           + `${fences.length} page(s) lost a facts or takes fence (first: ${fence.slug} in ${fence.source_id}, ${fence.kind} ${fence.reason}, ${fence.rows} row(s) kept); `
           + `whether to restore the section or retire its rows is the user's decision.${orphanNote}`,
@@ -88,20 +160,40 @@ export async function generationHeldCheck(engine: BrainEngine, sourceIds?: strin
       const firstOrphan = orphanedFences[0]!;
       const preview = generationsPreviewArgv({ kind: firstOrphan.kind, sourceId: firstOrphan.source_id }, 'cleanup');
       return { name: 'generation_held', status: 'warn', details: { ...details, ...orphanDetails },
-        message: `${count} derived result(s) were held instead of published (${byReason.map(row => `${row.source_id}/${row.kind} ${row.held_reason}: ${row.count}`).join('; ')}); `
+        message: `${count} derived result(s) were held instead of published (${summary}); `
           + `${orphanedFences.length} orphaned fence hold(s) belong to purged pages with no remaining rows (first: ${firstOrphan.slug} in ${firstOrphan.source_id}, ${firstOrphan.kind} ${firstOrphan.reason}). `
-          + `Preview cleanup with ${preview.join(' ')} (read-only).`,
+          + `Preview cleanup with ${preview.join(' ')} (read-only).${orphanedOriginNote()}`,
         fix: agentFix(preview, 'Lists each orphaned fence hold whose page and rows no longer exist and prints the preview-bound cleanup command; it writes nothing.', 'generation_held', { docs: DOCS }) };
     }
-    const first = byReason.find(row => row.releasable) ?? byReason[0]!;
-    const preview = generationsPreviewArgv({ kind: first.kind, sourceId: first.source_id }, 'release-held');
+    if (releasableRows.length) {
+      const first = releasableRows[0]!;
+      const preview = generationsPreviewArgv({ kind: first.kind, sourceId: first.source_id }, 'release-held');
+      return { name: 'generation_held', status: 'warn', details: { ...details, ...orphanDetails },
+        message: `${count} derived result(s) were held instead of published (${summary}); `
+          + 'the previous generation of each key stays live and nothing was retired. '
+          + `Preview ${releasableRows.length} releasable held result(s) with ${preview.join(' ')} (read-only); release only after the user agrees.${orphanedOriginNote()}`,
+        fix: agentFix(preview, 'Lists each held result with its reason, attempts and item count and prints the apply command bound to that set; it writes nothing. '
+          + 'Releasing is the user\'s call: show them the preview before running the apply.', 'generation_held', { docs: DOCS }) };
+    }
+    if (orphanedOrigins.length) {
+      const firstOrphan = orphanedOrigins[0]!;
+      const preview = generationsPreviewArgv({ kind: firstOrphan.kind, sourceId: firstOrphan.source_id }, 'cleanup', { held: true });
+      return { name: 'generation_held', status: 'warn', details: { ...details, ...orphanDetails },
+        message: `${count} derived result(s) were held instead of published (${summary}); `
+          + `${orphanedOrigins.length} orphaned origin hold(s) belong to physically purged pages (first: ${firstOrphan.origin_slug} in ${firstOrphan.source_id}, ${firstOrphan.kind} ${firstOrphan.held_reason}). `
+          + `Preview cleanup with ${preview.join(' ')} (read-only).`,
+        fix: agentFix(preview, 'Lists each orphaned origin hold whose page was physically purged and prints the preview-bound cleanup command; it writes nothing.', 'generation_held', { docs: DOCS }) };
+    }
+    const refusalReasons = [...new Set(heldRows.map(row => {
+      const text = refusals.get(row.id) ?? '';
+      const idx = text.indexOf(': ');
+      return idx >= 0 ? text.slice(idx + 2) : text;
+    }).filter(Boolean))].slice(0, 4);
     return { name: 'generation_held', status: 'warn', details,
-      message: `${count} derived result(s) were held instead of published (${byReason.map(row => `${row.source_id}/${row.kind} ${row.held_reason}: ${row.count}`).join('; ')}); `
-        + 'the previous generation of each key stays live and nothing was retired. '
-        + `Preview them with ${preview.join(' ')} (read-only); release a releasable one only after the user agrees.`,
-      fix: agentFix(preview, 'Lists each held result with its reason, attempts and item count and prints the apply command bound to that set; it writes nothing. '
-        + 'Releasing is the user\'s call: show them the preview before running the apply.', 'generation_held', { docs: DOCS }) };
+      message: `${count} derived result(s) were held instead of published (${summary}), but none are releasable right now (${refusalReasons.join('; ')}). `
+        + 'The previous generation of each key stays live and nothing was retired; these holds clear when their origin page or setting allows the producer to publish a valid successor.' };
   } catch (error) {
+    rethrowCapabilityRefusal(error);
     return { name: 'generation_held', status: 'warn', details: { count: 'unknown' },
       message: `Held generations could not be inspected: ${error instanceof Error ? error.message : String(error)}. Health is unknown.` };
   }

@@ -34,7 +34,7 @@ import { armCorpusDrain, CORPUS_INGESTED_SUFFIX, runMaintenanceSweep, type Sweep
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
 import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts';
-import { appendSegmentLedger, ensureCorpusSpoolDir, segmentFileName, sessionCorpusFileName, wbFileName, writeSegment } from '../src/core/context/corpus-segments.ts';
+import { appendSegmentLedger, ensureCorpusSpoolDir, readCorpusFailure, segmentFileName, sessionCorpusFileName, wbFileName, writeSegment } from '../src/core/context/corpus-segments.ts';
 import { __drainCheckpointHarvestForTests, __resetCheckpointHarvestForTests, HARVEST_RECEIPT_SUFFIX, scheduleCheckpointHarvest } from '../src/core/context/checkpoint-harvest.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -245,7 +245,7 @@ describe('#6785: a window that keeps failing after its model call is capped', ()
     const attempts = [];
     for (const m of [0, 0, 11, 32, 73]) attempts.push((await at(t0 + m * MIN)).paid);
     expect(attempts).toEqual([true, true, true, true, true]);
-    expect(JSON.parse(readFileSync(file + '.failures.json', 'utf8')).count).toBe(5);
+    expect(readCorpusFailure(file)!.count).toBe(5);
   }
 
   test('retried on the next sweep, then after 10, 20 and 40 minutes, then stopped; tail growth does not reset it', async () => {
@@ -272,7 +272,7 @@ describe('#6785: a window that keeps failing after its model call is capped', ()
     }
     expect(existsSync(file + CORPUS_INGESTED_SUFFIX)).toBe(false);
     expect(logs.join('\n')).toContain('gbrain sweep --retry-failed');
-    const record = JSON.parse(readFileSync(file + '.failures.json', 'utf8'));
+    const record = readCorpusFailure(file)!;
     expect(record.count).toBe(5);
     expect(record.last_code).toBe('provider_error');
     expect(JSON.stringify(record)).not.toContain('fixture failure after the model call');
@@ -292,7 +292,7 @@ describe('#6785: a window that keeps failing after its model call is capped', ()
       const second = await at(t1 + 400 * MIN);
       expect(second.paid).toBe(false);
       expect(skipped(second.report, 'corpus_window_dead_lettered')).toBe(1);
-      expect(JSON.parse(readFileSync(file + '.failures.json', 'utf8')).rearmed).toBe(true);
+      expect(readCorpusFailure(file)!.rearmed).toBe(true);
     } finally {
       await engine.unsetConfig('facts.extraction_model');
     }
@@ -324,13 +324,15 @@ describe('#6785: a window that keeps failing after its model call is capped', ()
     expect(preview.applied).toBe(false);
     expect(preview.files).toEqual([expect.objectContaining({ file: 'failing-session.txt', attempts: 5, stopped: true })]);
     expect(JSON.parse(out[1]).applied).toBe(true);
-    expect(existsSync(file + '.failures.json')).toBe(false);
+    // #13438: the count starts over, and the record stays so the file is kept until the retry has read it.
+    expect(readCorpusFailure(file)?.count).toBe(0);
 
     failing = false;
     const r = await at(Date.UTC(2026, 9, 25, 12));
     expect(r.paid).toBe(true);
     expect(r.report.corpusIngested).toBe(1);
     expect(existsSync(file + CORPUS_INGESTED_SUFFIX)).toBe(true);
+    expect(existsSync(file + '.failures.json')).toBe(false);
     const facts = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM facts WHERE source = 'sweep:corpus'`);
     expect(facts[0].n).toBeGreaterThan(0);
   });
@@ -395,7 +397,7 @@ describe('#6785: a window that keeps failing after its model call is capped', ()
     rmSync(file + '.progress.lock', { force: true });
     expect(r.paid).toBe(true);
     expect(existsSync(file + CORPUS_INGESTED_SUFFIX)).toBe(false);
-    const record = JSON.parse(readFileSync(file + '.failures.json', 'utf8'));
+    const record = readCorpusFailure(file)!;
     expect([record.count, record.last_code]).toEqual([1, 'corpus_progress_contended']);
   });
 
@@ -430,7 +432,7 @@ describe('#6785: a window that keeps failing after its model call is capped', ()
     }
     expect(chatCalls).toBe(before);
     expect(existsSync(wb + CORPUS_INGESTED_SUFFIX)).toBe(false);
-    expect(JSON.parse(readFileSync(wb + '.failures.json', 'utf8')).count).toBe(5);
+    expect(readCorpusFailure(wb)!.count).toBe(5);
   });
 
   test('the drain and the doctor backlog use the completion classifier: a rewritten finished file is pending, a stopped one does not wake the drain', async () => {
@@ -489,7 +491,7 @@ describe('#6785: a window that keeps failing after its model call is capped', ()
       }
     };
     await expect(withAIInvocationGuard(refuseEmbeddings, () => extractUnderFailureCount(failure, chatThenEmbed))).rejects.toThrow('wrapped');
-    expect(JSON.parse(readFileSync(full + '.failures.json', 'utf8')).count).toBe(1);
+    expect(readCorpusFailure(full)!.count).toBe(1);
 
     const replay = join(dir, 'replayed.txt');
     const unpaid = await extractUnderFailureCount({ ...failure, full: replay }, async () => 'cached receipt');
@@ -533,6 +535,6 @@ describe('#6785: a window that keeps failing after its model call is capped', ()
     const run = await runCorpusWindows({ ...opts(), maxWindows: 3, extract: async (text) => { seen.push(text.includes('\nB ') || text.startsWith('B ') ? 'B' : 'C'); return empty(); } });
     expect(seen).toEqual(['C']);
     expect(run.status).toBe('dead_lettered');
-    expect(JSON.parse(readFileSync(file + '.failures.json', 'utf8')).count).toBe(5);
+    expect(readCorpusFailure(file)!.count).toBe(5);
   });
 });

@@ -18,7 +18,7 @@
  *
  * #10968: every table scan and lookup avoids correlated `SubPlan`s, quadratic pre-`ANALYZE` joins, and runtime
  * `= ANY(ARRAY(SELECT ...))` linear array scans. `retired` computes `latest_hash` in one window pass (using
- * `COLLATE "C"` to match doctor and Rust byte order) and `live_hash_map` checks hash replacement in one scoped pass.
+ * `COLLATE "C"` to match doctor's byte order) and `live_hash_map` checks hash replacement in one scoped pass.
  * Final classification splits via a fenced `One-Time Filter` (`OFFSET 0` keeps the gate above any parallel `Gather`
  * so the inactive branch launches zero workers and is `(never executed)`):
  *   - `1..64` retired rows (single-atom apply rechecks and small sets): direct B-tree/PK/unique index probes

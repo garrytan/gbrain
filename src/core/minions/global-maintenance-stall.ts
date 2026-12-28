@@ -14,7 +14,8 @@
  * the verdict to a file each full-cycle tick so the engine-free
  * `gbrain autopilot --status` exits 1 on it.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { autopilotGlobalMaintenanceVerdictPath } from '../autopilot-paths.ts';
@@ -103,8 +104,17 @@ export async function recordGlobalMaintenanceStallStatus(engine: BrainEngine): P
   const verdict = await assessGlobalMaintenanceStall(engine);
   const path = autopilotGlobalMaintenanceVerdictPath();
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(`${path}.tmp`, JSON.stringify(verdict) + '\n');
-  renameSync(`${path}.tmp`, path);
+  // The assessment awaited reads; a later pass may have published a newer completion meanwhile. Keep it.
+  const saved = readGlobalMaintenanceVerdict();
+  if (saved?.last_global_at && Date.parse(saved.last_global_at) > (verdict.last_global_at ? Date.parse(verdict.last_global_at) : -Infinity)) return saved;
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(verdict) + '\n');
+    renameSync(tmp, path);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { /* best-effort cleanup on write/rename error */ }
+    throw err;
+  }
   return verdict;
 }
 

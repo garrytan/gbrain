@@ -1,9 +1,8 @@
 /**
  * The git sync hold reads persistence/sync-holds.ts readGitSourceHolds, readGitHoldRetryPaths and buildHoldReport ran through
- * `executeRaw` (Rust engine lane 11).
+ * `executeRaw`.
  * The statement text is the caller's, byte for byte (test/engine-sql-caller-raw-sql-pins.test.ts), so PGLite and
- * Postgres answer exactly as before. A Rust brain keeps no hold rows: its git sync path, the only hold writer, refuses
- * (src/core/rust-engine/store-members/persistence.ts).
+ * Postgres answer exactly as before.
  */
 import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from './persistence-journal.ts';
 

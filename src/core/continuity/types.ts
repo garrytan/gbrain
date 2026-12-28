@@ -505,8 +505,20 @@ export function computeAudienceSha256(audience: readonly string[]): {
   if (canonical.length === 0) {
     throw new ContinuityError('INVALID_REQUEST', 'audience must contain at least one non-empty recipient.');
   }
-  const audienceSha256 = createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
+  if (canonical.some((entry) => entry.includes(','))) {
+    throw new ContinuityError('INVALID_REQUEST', 'audience recipients must not contain commas.');
+  }
+  const audienceSha256 = createHash('sha256').update(canonical.join(','), 'utf8').digest('hex');
   return { canonical, audienceSha256 };
+}
+
+/** Legacy JSON-serialized audience digest from v0.60.872.0/v0.60.873.0 for upgrade-safe NC-6 checks. */
+export function computeLegacyJsonEffectSlot(channel: string, audience: readonly string[], intentKind: string): string {
+  const normChannel = channel.trim().toLowerCase();
+  const normKind = intentKind.trim().toLowerCase();
+  const canonical = canonicalizeAudience(audience);
+  const legacySha = createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
+  return `${normChannel}:${legacySha}:${normKind}`;
 }
 
 export function computeEffectSlot(channel: string, audience: readonly string[], intentKind: string): {

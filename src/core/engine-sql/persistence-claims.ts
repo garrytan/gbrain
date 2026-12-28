@@ -1,5 +1,5 @@
 /**
- * Write-claim statements: one SQL implementation for both engines (Rust engine persistence, write journal lane).
+ * Write-claim statements: one SQL implementation for both engines.
  *
  * The statements `src/core/persistence/journal.ts`, `authority.ts` and `consumer.ts` sent through `executeRaw` around
  * admission and the claim: the source membership read, the topology-change probe, the claim check

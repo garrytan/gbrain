@@ -18,7 +18,7 @@ import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { FACTS_FENCE_BEGIN } from '../src/core/facts-fence.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
-import { contact, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { asOwnPages, contact, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -60,7 +60,7 @@ const holds = (root: string) => ((readGoogleState(join(root, 'google')).item_hol
 async function rememberAndForget(engine: BrainEngine): Promise<void> {
   const others = Array.from({ length: 20 }, (_, i) => `Alice example note ${i + 1}`);
   for (const fact of [KEPT, ...others, FORGOTTEN]) {
-    await writeSingleFact(engine, SOURCE, { fact, kind: 'fact', entity: 'Alice Example', visibility: 'private', provenance: 'email thread (synthetic)', remote: false });
+    await asOwnPages(engine, SOURCE, () => writeSingleFact(engine, SOURCE, { fact, kind: 'fact', entity: 'Alice Example', visibility: 'private', provenance: 'email thread (synthetic)', remote: false }));
   }
   const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND fact=$2', [SOURCE, FORGOTTEN]);
   expect((await recordFactWithdrawal(engine, Number(row!.id), SOURCE)).withdrawn).toBe(true);

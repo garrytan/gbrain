@@ -31,7 +31,7 @@ import { commitGitTargets } from '../src/core/persistence/effect-git.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
-import { durableGitRepo, git } from './helpers/git-publication.ts';
+import { durableGitRepo, git, gitAsync } from './helpers/git-publication.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const slug = 'people/alice-example';
@@ -467,14 +467,14 @@ for (const backend of testBackends()) {
       // #4: core.fileMode=false skips only the working-tree exec-bit mismatch check in inspectGitPathAsync.
       const baseBytes = readFileSync(file(root));
       chmodSync(file(root), 0o755);
-      git(root, 'config', 'core.fileMode', 'true');
+      await gitAsync(root, 'config', 'core.fileMode', 'true');
       const strictMode = await inspectGitPathAsync(root, rel, baseBytes, true);
       expect(strictMode.kind).toBe('unsafe_git_state');
       expect(strictMode.reason).toBe('mode_mismatch');
-      git(root, 'config', 'core.fileMode', 'false');
+      await gitAsync(root, 'config', 'core.fileMode', 'false');
       const ignoredMode = await inspectGitPathAsync(root, rel, baseBytes, true);
       expect(ignoredMode.kind).toBe('clean_committed');
-      git(root, 'config', 'core.fileMode', 'true');
+      await gitAsync(root, 'config', 'core.fileMode', 'true');
       chmodSync(file(root), 0o644);
 
       // #3a: refreshExpectedHeadPinUnderLock rejects staged_only_diff even when HEAD and disk still match the prepared pin.
@@ -482,7 +482,7 @@ for (const backend of testBackends()) {
       expect(cleanBefore.kind).toBe('clean_committed');
       const headPin = { mode: cleanBefore.headMode!, head_blob_before: cleanBefore.headBlobOid! };
       writeFileSync(file(root), `${baseBytes.toString('utf8')}\nStaged edit only.\n`);
-      git(root, 'add', '--', rel);
+      await gitAsync(root, 'add', '--', rel);
       writeFileSync(file(root), baseBytes); // HEAD === disk === baseBytes, index === staged edit!
       const refreshed = await refreshExpectedHeadPinUnderLock({
         root, path: file(root), expectedHeadPin: headPin, expectedBeforeHash: sha256(baseBytes),
@@ -504,14 +504,14 @@ for (const backend of testBackends()) {
       expect((targetRes as { code?: string; detail?: string }).code).toBe('git_target_changed');
       expect((targetRes as { detail?: string }).detail).toBe('head_pin_mismatch');
       // Index still holds the staged edit (not overwritten by git add).
-      expect(git(root, 'diff', '--cached', '--', rel)).toContain('Staged edit only.');
-      git(root, 'reset', '-q', 'HEAD', '--', rel);
-      git(root, 'checkout', 'HEAD', '--', rel);
+      expect(await gitAsync(root, 'diff', '--cached', '--', rel)).toContain('Staged edit only.');
+      await gitAsync(root, 'reset', '-q', 'HEAD', '--', rel);
+      await gitAsync(root, 'checkout', 'HEAD', '--', rel);
 
       // #3c (Astra catch): staged 100755 entry with same bytes as 100644 planned file is rejected (not overwritten by git add -u).
       writeFileSync(file(root), plannedText);
       chmodSync(file(root), 0o755);
-      git(root, 'add', '--', rel);
+      await gitAsync(root, 'add', '--', rel);
       chmodSync(file(root), 0o644);
       const modeConflictRes = await commitGitTargets(
         root, [rel], undefined, undefined, undefined,
@@ -522,9 +522,9 @@ for (const backend of testBackends()) {
       expect(modeConflictRes.get(rel)).toBeInstanceOf(Error);
       expect((modeConflictRes.get(rel) as { code?: string; detail?: string }).code).toBe('git_target_changed');
       expect((modeConflictRes.get(rel) as { detail?: string }).detail).toBe('head_pin_mismatch');
-      expect(git(root, 'ls-files', '-s', '--', rel)).toContain('100755 ');
+      expect(await gitAsync(root, 'ls-files', '-s', '--', rel)).toContain('100755 ');
       // Even with core.fileMode=false, an explicit staged +x mode differing from HEAD (100644) MUST still refuse.
-      git(root, 'config', 'core.fileMode', 'false');
+      await gitAsync(root, 'config', 'core.fileMode', 'false');
       const modeConflictNoFileMode = await commitGitTargets(
         root, [rel], undefined, undefined, undefined,
         new Map([[rel, sha256(Buffer.from(plannedText, 'utf8'))]]),
@@ -534,14 +534,14 @@ for (const backend of testBackends()) {
       expect(modeConflictNoFileMode.get(rel)).toBeInstanceOf(Error);
       expect((modeConflictNoFileMode.get(rel) as { code?: string; detail?: string }).code).toBe('git_target_changed');
       expect((modeConflictNoFileMode.get(rel) as { detail?: string }).detail).toBe('head_pin_mismatch');
-      git(root, 'config', 'core.fileMode', 'true');
-      git(root, 'reset', '-q', 'HEAD', '--', rel);
-      git(root, 'checkout', 'HEAD', '--', rel);
+      await gitAsync(root, 'config', 'core.fileMode', 'true');
+      await gitAsync(root, 'reset', '-q', 'HEAD', '--', rel);
+      await gitAsync(root, 'checkout', 'HEAD', '--', rel);
 
       // #6a: assertNewFileHeadFence fences unborn branches with absent pin, and fails closed on unreadable HEAD.
       const unbornDir = mkdtempSync(join(tmpdir(), 'gbrain-unborn-'));
       try {
-        git(unbornDir, 'init', '-q', '-b', 'main');
+        await gitAsync(unbornDir, 'init', '-q', '-b', 'main');
         const unbornPin = await assertNewFileHeadFence(engine, {
           row: { source_id: 'default', worktree_id: binding.worktree_id, slug: 'notes/fresh' },
           binding: { ...binding, local_path: unbornDir, relative_path: '', canonical_git: true },
@@ -553,12 +553,12 @@ for (const backend of testBackends()) {
         // Existing branch ref pointing at a missing/corrupt commit object (symbolic-ref succeeds while HEAD^{commit} fails) -> MUST fail closed!
         const corruptDir = mkdtempSync(join(tmpdir(), 'gbrain-corrupt-obj-'));
         try {
-          git(corruptDir, 'init', '-q', '-b', 'main');
-          git(corruptDir, 'config', 'user.email', 'test@example.com');
-          git(corruptDir, 'config', 'user.name', 'Test');
+          await gitAsync(corruptDir, 'init', '-q', '-b', 'main');
+          await gitAsync(corruptDir, 'config', 'user.email', 'test@example.com');
+          await gitAsync(corruptDir, 'config', 'user.name', 'Test');
           writeFileSync(join(corruptDir, 'seed.md'), 'seed\n');
-          git(corruptDir, 'add', 'seed.md');
-          git(corruptDir, 'commit', '-q', '-m', 'seed');
+          await gitAsync(corruptDir, 'add', 'seed.md');
+          await gitAsync(corruptDir, 'commit', '-q', '-m', 'seed');
           rmSync(join(corruptDir, '.git', 'objects'), { recursive: true, force: true });
           await expect(assertNewFileHeadFence(engine, {
             row: { source_id: 'default', worktree_id: binding.worktree_id, slug: 'notes/fresh' },

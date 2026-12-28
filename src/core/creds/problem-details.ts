@@ -47,6 +47,8 @@ export type ConnectionErrorCode =
   | 'OAUTH_REQUIRED'
   | 'OAUTH_NOT_SUPPORTED'
   | 'OAUTH_CLIENT_NOT_CONFIGURED'
+  | 'OAUTH_CLIENT_FILE_INVALID'
+  | 'OAUTH_REDIRECT_NOT_REGISTERED'
   | 'INVALID_OAUTH_STATE'
   | 'INVALID_COMPLETION_TICKET'
   | 'COMPLETION_TICKET_EXPIRED'
@@ -58,6 +60,8 @@ export type ConnectionErrorCode =
   | 'IDEMPOTENCY_IN_FLIGHT'
   | 'GENERATION_CONFLICT'
   | 'CONNECTION_NOT_FOUND'
+  | 'KEY_VIEW_PRIVATE_ONLY'
+  | 'KEY_VIEW_NOT_LOGGED'
   | 'PROBE_FAILED'
   | 'PROBE_UNSUPPORTED'
   | 'WRITE_SCOPE_REFUSED'
@@ -67,6 +71,8 @@ export type ConnectionErrorCode =
   | 'INVALID_CLIENT'
   | 'NO_REFRESH_TOKEN'
   | 'VAULT_LOCK_BUSY'
+  | 'VAULT_TRACKED_BY_GIT'
+  | 'VAULT_KEY_UNAVAILABLE'
   | 'REFRESH_LEASE_BUSY'
   | 'RATE_LIMITED'
   | 'UPSTREAM_RATE_LIMITED'
@@ -208,7 +214,27 @@ const PROBLEM_CATALOG: Readonly<Record<ConnectionErrorCode, ProblemTemplate>> = 
     defaultSideEffects: 'none',
     defaultRetryAfter: null,
     defaultReconcileHint: null,
-    defaultNextAction: 'Configure the provider OAuth client record in the credential vault before starting OAuth.',
+    defaultNextAction: 'Send the account\'s Google client file to POST /admin/api/v1/connections/:id/client, then start OAuth again.',
+    anchor: 'oauth-client-setup',
+  },
+  OAUTH_CLIENT_FILE_INVALID: {
+    status: 422,
+    title: 'Not a usable OAuth client file',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: 'Nothing was saved, and an existing connection keeps working.',
+    defaultNextAction: 'In the Google Cloud console, create an OAuth client of type "Web application", download its JSON file and send that.',
+    anchor: 'oauth-client-setup',
+  },
+  OAUTH_REDIRECT_NOT_REGISTERED: {
+    status: 422,
+    title: 'The OAuth client does not allow this return address',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: 'Nothing was saved, and an existing connection keeps working.',
+    defaultNextAction: 'In the Google Cloud console, add the address to the client\'s "Authorized redirect URIs", download the JSON file again and send that.',
     anchor: 'oauth-client-setup',
   },
   INVALID_OAUTH_STATE: {
@@ -321,6 +347,26 @@ const PROBLEM_CATALOG: Readonly<Record<ConnectionErrorCode, ProblemTemplate>> = 
     defaultNextAction: 'Check GET /admin/api/v1/connections for configured connections.',
     anchor: 'connections-api',
   },
+  KEY_VIEW_PRIVATE_ONLY: {
+    status: 403,
+    title: 'Keys are not shown at this address',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: null,
+    defaultNextAction: 'Open the page over your private network, or start the server with GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY=1.',
+    anchor: 'connections-api',
+  },
+  KEY_VIEW_NOT_LOGGED: {
+    status: 503,
+    title: 'Key not shown',
+    retryable: true,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: 5,
+    defaultReconcileHint: null,
+    defaultNextAction: 'Check that the database works with gbrain doctor, then try again.',
+    anchor: 'connections-api',
+  },
   PROBE_FAILED: {
     status: 422,
     title: 'Credential verification probe failed',
@@ -410,6 +456,26 @@ const PROBLEM_CATALOG: Readonly<Record<ConnectionErrorCode, ProblemTemplate>> = 
     defaultReconcileHint: 'Another CLI or admin mutation held the credential lock past the wait timeout.',
     defaultNextAction: 'Retry after Retry-After seconds.',
     anchor: 'concurrency-cas',
+  },
+  VAULT_KEY_UNAVAILABLE: {
+    status: 503,
+    title: 'The saved keys can\'t be opened',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: null,
+    defaultNextAction: 'On the computer that runs GBrain, run gbrain custody doctor. It names the key that is missing.',
+    anchor: 'vault_key_unavailable',
+  },
+  VAULT_TRACKED_BY_GIT: {
+    status: 409,
+    title: 'Git would commit the credential file',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: 'Nothing was written.',
+    defaultNextAction: 'On the brain host, run git rm --cached on that file, cover it with a .gitignore, commit, then save again. If it was ever pushed, replace every key in it.',
+    anchor: 'vault_tracked_by_git',
   },
   REFRESH_LEASE_BUSY: {
     status: 503,
@@ -534,6 +600,8 @@ export function redactProblemDetails(problem: ProblemDetails, secrets: readonly 
 function mapCredentialErrorCode(err: CredentialError): ConnectionErrorCode {
   switch (err.code) {
     case 'vault_lock_busy': return 'VAULT_LOCK_BUSY';
+    case 'vault_tracked_by_git': return 'VAULT_TRACKED_BY_GIT';
+    case 'vault_key_unavailable': return 'VAULT_KEY_UNAVAILABLE';
     case 'refresh_lease_busy': return 'REFRESH_LEASE_BUSY';
     case 'vault_generation_changed': return 'GENERATION_CONFLICT';
     case 'write_scope_refused': return 'WRITE_SCOPE_REFUSED';

@@ -41,6 +41,7 @@ export const synthesisAdapter: GenerationAdapter<SynthesisGenerationContext> = {
   retiredBy: SYNTHESIS_RETIRED_BY,
   modelProduced: true,
   publishesInPlace: true,
+  releaseKeepsEdited: true,
   lockKeys: (key, itemKeys) => itemKeys.map(slug => ({ sourceId: key.sourceId, slug })),
   async readInput(_engine, key, context) {
     assertKey(key);

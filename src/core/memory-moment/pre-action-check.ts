@@ -364,27 +364,35 @@ function parseBooleanFlag(raw: string | null | undefined): boolean | null {
   return null;
 }
 
+const ENABLED_READ_TIMED_OUT = Symbol('pre-action-enabled-read-timeout');
+
 export async function isPreActionCheckEnabled(
   engine: Pick<BrainEngine, 'getConfig'>,
-  opts: { env?: Record<string, string | undefined> } = {},
+  opts: { env?: Record<string, string | undefined>; deadlineAtMs?: number } = {},
 ): Promise<boolean> {
   const envVal = parseBooleanFlag(readMemoryMomentEnvRaw(PRE_ACTION_CHECK_ENABLED_ENV, opts.env));
   if (envVal !== null) return envVal;
 
+  const remainingMs = opts.deadlineAtMs === undefined
+    ? ENABLED_READ_TIMEOUT_MS
+    : opts.deadlineAtMs - Date.now();
+  if (remainingMs <= 0) return true;
+
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const cfgPromise = engine.getConfig(PRE_ACTION_CHECK_ENABLED_KEY);
-    cfgPromise.catch(() => {}); // silent-read-ok: avoid unhandled rejection if timeout wins race; outer catch fails closed
-    const raw = await Promise.race<string | null>([
+    cfgPromise.catch(() => {}); // silent-read-ok: avoid unhandled rejection if the deadline wins the race
+    const raw = await Promise.race<string | null | typeof ENABLED_READ_TIMED_OUT>([
       cfgPromise,
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), ENABLED_READ_TIMEOUT_MS);
+      new Promise<typeof ENABLED_READ_TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(ENABLED_READ_TIMED_OUT), remainingMs);
       }),
     ]);
+    if (raw === ENABLED_READ_TIMED_OUT) return true;
     return parseBooleanFlag(raw) === true;
-  } catch (err) { // silent-read-ok: feature switch must fail closed (OFF) on unreadable config
+  } catch (err) { // silent-read-ok: a failed read is not a setting that was read as off
     rethrowCapabilityRefusal(err);
-    return false;
+    return true;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -1170,9 +1178,13 @@ async function evaluatePreActionCore(
   const startedAt = Date.now();
   const surface = input.surface;
   const isPushSurface = surface === 'turn_context_ipc' || surface === 'context_pack_ipc' || surface === 'assemble_turn';
+  const effectiveDeadlineAtMs =
+    typeof input.deadline_at_ms === 'number' && Number.isFinite(input.deadline_at_ms)
+      ? input.deadline_at_ms
+      : startedAt + DEFAULT_P95_BUDGET_MS;
   const enabled = opts.preActionFlagOverride !== undefined
     ? opts.preActionFlagOverride
-    : await isPreActionCheckEnabled(engine, { env: input.env });
+    : await isPreActionCheckEnabled(engine, { env: input.env, deadlineAtMs: effectiveDeadlineAtMs });
 
   if (!enabled) {
     return buildPreActionBundle({
@@ -1209,11 +1221,6 @@ async function evaluatePreActionCore(
       adapterRes: makeOpaqueUnknownAdapterResponse(surface),
     };
   }
-
-  const effectiveDeadlineAtMs =
-    typeof input.deadline_at_ms === 'number' && Number.isFinite(input.deadline_at_ms)
-      ? input.deadline_at_ms
-      : startedAt + DEFAULT_P95_BUDGET_MS;
 
   const wantsPrivate =
     input.remote === false &&

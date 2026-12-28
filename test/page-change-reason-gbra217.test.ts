@@ -150,7 +150,7 @@ for (const backend of testBackends()) describe(`[${backend}] page change reasons
   test('a remote reader sees a reason only when the successor is world-visible and was not pruned', async () => {
     await call('put_page', { slug: SLUG, content: page('world one'), wait_ms: 30_000 });
     await call('put_page', { slug: SLUG, content: page('private draft', 'visibility: private\n'), expected_revision: await revision(), reason: 'private-time reason', wait_ms: 30_000 });
-    await call('put_page', { slug: SLUG, content: page('world two'), expected_revision: await revision(), reason: 'published again', wait_ms: 30_000 });
+    await call('put_page', { slug: SLUG, content: page('world two', 'visibility: world\n'), expected_revision: await revision(), reason: 'published again', wait_ms: 30_000 });
     expect((await versions()).map(row => row.replaced_because)).toEqual(['published again', 'private-time reason']);
     const remote = await versions(true);
     expect(remote.map(row => row.replaced_because)).toEqual([null]);

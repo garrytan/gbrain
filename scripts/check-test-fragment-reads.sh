@@ -14,7 +14,15 @@ set -euo pipefail
 
 cd "${GBRAIN_GUARD_ROOT:-$(dirname "$0")/..}"
 
-hits="$(grep -rnE --exclude-dir=guards 'changelog\.d' test/ \
+# grep and rg exit 1 for "no match" and 2 or more when they could not read something.
+scan() {
+  local rc=0
+  "$@" || rc=$?
+  [ "$rc" -le 1 ] || { echo "ERROR: $1 could not scan the tree (exit $rc)" >&2; return "$rc"; }
+}
+
+hits="$(scan grep -rnE --exclude-dir=guards 'changelog\.d' test/)" || exit 2
+hits="$(printf '%s\n' "$hits" \
   | grep -E '[A-Za-z0-9_.-]+\.md' \
   | grep -vE "changelog\.d['\"/, ]+README\.md" \
   | grep -E '\b(ROOT|REPO|REPO_ROOT)\b|import\.meta\.dir|__dirname|process\.cwd\(\)' || true)"
@@ -23,6 +31,7 @@ if [ -n "$hits" ]; then
   echo "FAIL: a test reads a changelog.d fragment from the repository; the next release deletes it and the test breaks:"
   echo "$hits"
   echo "Fix:  read the entry from CHANGELOG.md (it holds the text once the release folds it), or write the fragment into a temporary fixture."
+  echo "GBRAIN_CHECK_SHOWN: read the entry from CHANGELOG.md or a temporary fixture, then bun run check:test-fragment-reads"
   exit 1
 fi
 echo "OK: no test reads a changelog.d fragment from the repository."

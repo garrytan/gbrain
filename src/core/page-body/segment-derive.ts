@@ -30,10 +30,11 @@ import type { SegmentDerivationStoreRow } from '../engine-sql/segment-derive-sto
 /**
  * Bump a kind's version to re-derive every page's rows of that kind once. fences 3: rows count all facts markers outside code.
  * timeline 2: rows derived before later timeline parser and sanitizer changes name entries today's read does not yield.
+ * timeline 3: #13877 keeps a dated line whole when the text before its dash is too long for a source.
  * links 2: rows derived before the GST-4896 direction and type fixes keep edges today's typing does not yield.
  * links 3: #12830 drops authoredRef on shell-expression and non-note-asset wikilinks so stale cached candidates re-derive.
  */
-export const SEGMENT_PIPELINE_VERSIONS = { links: 3, mentions: 1, timeline: 2, fences: 3 } as const satisfies Partial<Record<SegmentDerivationKind, number>>;
+export const SEGMENT_PIPELINE_VERSIONS = { links: 3, mentions: 1, timeline: 3, fences: 3 } as const satisfies Partial<Record<SegmentDerivationKind, number>>;
 export type UnpaidDerivationKind = keyof typeof SEGMENT_PIPELINE_VERSIONS;
 
 /**
@@ -599,9 +600,9 @@ export async function runDerivationSweep(engine: BrainEngine, sourceId: string, 
         await tx.executeRaw("SELECT set_config('statement_timeout',$1,true)", [`${statementMs}ms`]);
         const [purge] = await tx.executeRaw<SweepRecord>(`SELECT request_id::text AS request_id, needles, patterns, page_ids, phase, recheck, found, cursor_page,
             cursor_pipeline, cursor_occurrence::text AS cursor_occurrence, LEAST(COALESCE(batch_rows, $4), $4) AS batch_rows
-          FROM page_segment_derivation_purges WHERE source_id=$1 AND stalled_at IS NULL AND NOT (request_id = ANY($3::uuid[]))
+          FROM page_segment_derivation_purges WHERE source_id=$1 AND stalled_at IS NULL AND NOT (request_id = ANY($3::uuid[])) AND (NOT $5::boolean OR request_id = $2::uuid)
           ORDER BY COALESCE(request_id = $2::uuid, false) DESC, created_at, request_id LIMIT 1 FOR UPDATE SKIP LOCKED`,
-        [sourceId, opts.first ?? null, skip, maxRows]);
+        [sourceId, opts.first ?? null, skip, maxRows, opts.only === true]);
         if (!purge) return null;
         picked = purge;
         await faultPoint('purge:derivation_batch', { sourceId, requestId: purge.request_id, round: Number(purge.batch_rows),

@@ -37,4 +37,12 @@ export async function runMirrorMode(engine: BrainEngine, args: string[], readOnl
   console.log(readOnly
     ? `Source "${id}" is now a read-only mirror: managed sync and page writes never write files into its checkout; canonical metadata stays in the database.`
     : `Source "${id}" is writable again: managed sync and page writes publish canonical files into its checkout.`);
+  if (!readOnly) return;
+  const { getWorktreeBinding } = await import('../core/persistence/ownership.ts');
+  const { existingHostIdFor } = await import('../core/persistence/identity.ts');
+  const hostId = existingHostIdFor(engine);
+  const binding = hostId ? await getWorktreeBinding(engine, id, hostId) : null;
+  if (!binding || binding.owner_host_id !== hostId) return;
+  const { gitWorkEnded, GIT_WORK_RUNNING } = await import('../core/persistence/git-durability-administration.ts');
+  if (!await gitWorkEnded(engine, binding)) console.log(GIT_WORK_RUNNING);
 }

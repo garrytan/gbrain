@@ -67,7 +67,10 @@ import { classifyGitCheckout } from '../git-checkout.ts';
 import { readManagedSyncRows, resolveManagedSyncContext, type ManagedSyncContext } from './sync-discovery.ts';
 import { syncOwnerBinding } from './owner-refusal.ts';
 import { readShadowLevel, type ConversionBinding } from './sync-pass.ts';
-import { isPrivacyClass, type PrivacyClass } from './git-declared.ts';
+import { isPrivacyClass, PRIVACY_CLASSES, type PrivacyClass } from './git-declared.ts';
+import { assertOriginUnclaimed, bindOrigin } from './origin-guard.ts';
+import { privateSourceOwner } from '../access/private-source.ts';
+import { parseSourceConfig } from '../sources-load.ts';
 import { classifySyncPath } from './sync-classify.ts';
 import { clearGitHold, fileDriftSide, readGitSourceHolds, readSyncImportProvenances, type GitHoldRecord } from './sync-holds.ts';
 import { readDeletionProvenance } from './sync-origin-evidence.ts';
@@ -189,10 +192,11 @@ export interface GitConversionPreview {
 interface PageRevision { id: string; revision: string | null; blob?: string | null }
 /**
  * `settled`: paths whose Git import replaces nothing (the census reads them equal, or the plan adopts, withholds or accepts
- * them); `compared`: the paths settled because the page read equal to its committed file, with the revision compared.
+ * them); `privateTo`: whose private source it was as the plan read it (access/private-source.ts), which decides whether
+ * private pages are adopted; `compared`: the paths settled because the page read equal to its committed file, with the revision compared.
  */
 export interface GitConversionPlan { preview: GitConversionPreview; context: ManagedSyncContext; adopt: AdoptItem[]; withhold: WithholdItem[]; holds: HoldItem[]; parked: ParkedItem[];
-  settled: Set<string>; compared: Map<string, PageRevision>; incarnation: string; gitWins: GitWinsItem[]; review: ReviewItem[]; decisions: ConversionDecision[] }
+  settled: Set<string>; compared: Map<string, PageRevision>; incarnation: string; privateTo: string | null; gitWins: GitWinsItem[]; review: ReviewItem[]; decisions: ConversionDecision[] }
 
 /**
  * d4: one owner decision of a `--decisions` file, for a page the content evidence could not place. It names the page as the
@@ -401,6 +405,7 @@ export async function planGitConversion(engine: BrainEngine, sourceId: string, o
       { docs: DOCS, reason: 'rederive_hidden_pages', detail: 'rederive_hidden_pages', fix: conversionIncompleteFix(sourceId) });
   }
   const root = context.root;
+  const privateTo = privateSourceOwner(context.source.config);
   const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [sourceId]);
   const holdRecords = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
   const held = new Map(holdRecords.map(hold => [hold.path, hold]));
@@ -490,7 +495,7 @@ export async function planGitConversion(engine: BrainEngine, sourceId: string, o
         continue;
       case 'worktree_only': candidates.push({ page, state: 'worktree_only' }); continue;
       case 'undeclared_database_only': {
-        if (provenance.get(page.path!)?.kind !== 'deleted_by_commit') { candidates.push({ page, state: 'undeclared_database_only' }); continue; }
+        if (page.withheld || provenance.get(page.path!)?.kind !== 'deleted_by_commit') { candidates.push({ page, state: 'undeclared_database_only' }); continue; }
         const record = records.get(Number(page.id));
         const deleted = { id: page.id, slug: page.slug, revision: page.revision, blob: null };
         if (side === 'deleted') gitWins('held_deletion', path, deleted);
@@ -519,6 +524,8 @@ export async function planGitConversion(engine: BrainEngine, sourceId: string, o
   preview.withhold.groups = Math.ceil(withhold.filter(item => item.kind === 'file_committed').length / CONVERSION_GROUP_MAX);
   preview.remaining = preview.adopt.count + preview.withhold.count + preview.git_wins.count + preview.holds.count + preview.parked_effects.retry + preview.discard.count;
   preview.preview_hash = previewHash({ source: sourceId, incarnation, to: 'git', strict: preview.strict, head: preview.head, states: census.states, declared: census.declared,
+    // Bound only for a private source, so the hash of every other plan is the one earlier releases gave.
+    private_to: privateTo ?? undefined,
     adopt: adopt.map(item => [item.id, item.revision, item.path, item.state, item.disk]), git_wins: [...accepted.keys()].sort(),
     // d4: bound only when a page had no import record, so the hash of a plan with none is the one earlier releases gave.
     evidence: preview.evidence.count ? pages.flatMap(page => page.evidence ? [[page.id, page.revision, page.headBlob ?? null, page.evidence.kind, page.evidence.blob, page.evidence.version]] : []) : undefined,
@@ -531,7 +538,7 @@ export async function planGitConversion(engine: BrainEngine, sourceId: string, o
     holds: holds.map(hold => [hold.path, hold.code, hold.side, hold.observed_at]), parked: parked.map(item => [item.effect, item.action, item.codes]), index: preview.index });
   preview.apply = ['gbrain', 'sources', 'canonical', sourceId, '--to', 'git', '--apply', '--expect', preview.preview_hash];
   const compared = new Map([...equal, ...pages.flatMap(page => page.path && declaredEqual.has(page.path) ? [[page.path, { id: page.id, revision: page.revision }] as const] : [])]);
-  return { preview, context, adopt, withhold, holds, parked, settled, compared, incarnation, gitWins: [...accepted.values()], review, decisions };
+  return { preview, context, adopt, withhold, holds, parked, settled, compared, incarnation, privateTo, gitWins: [...accepted.values()], review, decisions };
 }
 
 function emptyPreview(sourceId: string, context: ManagedSyncContext, census: GitGapCensus): GitConversionPreview {
@@ -764,11 +771,13 @@ function approvalItems(plan: GitConversionPlan): Record<string, string> {
  * evidence rather than to HEAD. Written by `--approval-out` (0600, outside every source root) and applied with `--approved`.
  */
 export interface ConversionApproval { kind: typeof APPROVAL_KIND; version: 1; source_id: string; incarnation: string; head: string | null; preview_hash: string;
+  /** Whose private source it was (access/private-source.ts); absent when it was nobody's. */
+  private_to?: string;
   categories: Record<string, Record<string, number>>; decisions: ConversionDecision[]; items: Record<string, string> }
 
 export function conversionApproval(plan: GitConversionPlan): ConversionApproval {
   const p = plan.preview;
-  return { kind: APPROVAL_KIND, version: 1, source_id: p.source_id, incarnation: plan.incarnation, head: p.head, preview_hash: p.preview_hash,
+  return { kind: APPROVAL_KIND, version: 1, source_id: p.source_id, incarnation: plan.incarnation, head: p.head, preview_hash: p.preview_hash, ...(plan.privateTo !== null ? { private_to: plan.privateTo } : {}),
     categories: { adopt: p.adopt.by, git_wins: p.git_wins.by, withhold: p.withhold.by, holds: p.holds.by, evidence: p.evidence.by, discard: p.discard.by },
     decisions: plan.decisions, items: approvalItems(plan) };
 }
@@ -796,6 +805,8 @@ export async function applyApprovedConversion(engine: BrainEngine, sourceId: str
   opts: { noEmbed?: boolean; noExtract?: boolean; onProgress?: (progress: ConversionProgress) => void; decisions?: ConversionDecision[] } = {}): Promise<GitConversionResult> {
   const plan = await planGitConversion(engine, sourceId, { decisions: approval.decisions });
   if (plan.incarnation !== approval.incarnation) throw opError('source_changed', `Source ${sourceId} was replaced since the approval, so nothing was applied.`,
+    `Preview again with gbrain sources canonical ${sourceId} --to git --dry-run --approval-out <file> and have the owner approve it.`);
+  if (plan.privateTo !== (approval.private_to ?? null)) throw opError('source_changed', `Whose private source ${sourceId} is changed since the approval, so nothing was applied.`,
     `Preview again with gbrain sources canonical ${sourceId} --to git --dry-run --approval-out <file> and have the owner approve it.`);
   const approved = new Map(approval.decisions.map(decision => [decision.slug, JSON.stringify(decision)]));
   const delta: ConversionDeltaItem[] = (opts.decisions ?? []).filter(decision => approved.get(decision.slug) !== JSON.stringify(decision))
@@ -1022,13 +1033,22 @@ function passOrThrow(sourceId: string, phase: ConversionPhase, result: SyncResul
 /**
  * Writes and commits the adopted pages group by group under the worktree writer lock. A page whose revision or working
  * tree moved since the preview stops the apply (preview_changed) before anything else changes: the groups already
- * committed hold the bytes the database has, so the rerun preview reads them equal.
+ * committed hold the bytes the database has, so the rerun preview reads them equal. So does a source that stopped being
+ * the private source it was planned as: each group holds the source row, so `private_to` cannot change before its commit.
+ * A page of a private source that was database-only as private loses that mark in the group's transaction; a run that died
+ * after the group's commit leaves the mark on a page that now reads equal, and the next run clears it first.
  */
 async function adoptGroups(engine: BrainEngine, plan: GitConversionPlan, previewCommand: string, report: ConversionReporter, made: string[] = []): Promise<GitConversionResult['committed']> {
   const { context, adopt } = plan;
   const root = context.root;
   const commits: string[] = [];
+  const changed = () => previewChangedError(plan.preview.preview_hash, previewCommand);
   const withdrawals = adopt.length ? await readExportWithdrawals(engine, context.sourceId) : [];
+  await faultPoint('conversion:adopt_group', { sourceId: context.sourceId, round: 0 });
+  if (plan.privateTo !== null && plan.compared.size) await engine.transaction(async tx => {
+    await holdPrivateSource(tx, plan, changed);
+    await clearPrivateStamps(tx, context.sourceId, [...plan.compared.values()]);
+  });
   for (let start = 0; start < adopt.length; start += CONVERSION_GROUP_MAX) {
     const group = adopt.slice(start, start + CONVERSION_GROUP_MAX);
     const lock = await acquireWorktree(context.binding, LOCK_WAIT_MS, undefined, engine, { yieldLanes: true });
@@ -1040,17 +1060,47 @@ async function adoptGroups(engine: BrainEngine, plan: GitConversionPlan, preview
         const [live] = await engine.executeRaw<{ revision: string | null }>('SELECT knowledge_revision::text AS revision FROM pages WHERE id=$1::bigint AND deleted_at IS NULL', [item.id]);
         const target = join(root, item.path);
         const disk = diskBytes(target);
-        if (!live || live.revision !== item.revision || (disk ? sha256(disk) : null) !== item.disk) throw previewChangedError(plan.preview.preview_hash, previewCommand);
+        if (!live || live.revision !== item.revision || (disk ? sha256(disk) : null) !== item.disk) throw changed();
         files.push({ path: target, bytes: Buffer.from(inlineExportMarkdown(await readExportPage(engine, item, withdrawals))) });
       }
-      for (const file of files) writeAtomically(root, file.path, file.bytes);
-      const commit = await commitThroughDoor(root, files.map(file => ({ path: file.path, planned: sha256(file.bytes) })), lock);
-      if (commit) { commits.push(commit); made.push(commit); }
+      await faultPoint('conversion:adopt_group', { sourceId: context.sourceId, round: start / CONVERSION_GROUP_MAX + 1 });
+      await engine.transaction(async tx => {
+        await holdPrivateSource(tx, plan, changed);
+        if (plan.privateTo !== null) await clearPrivateStamps(tx, context.sourceId, group);
+        for (const file of files) writeAtomically(root, file.path, file.bytes);
+        const commit = await commitThroughDoor(root, files.map(file => ({ path: file.path, planned: sha256(file.bytes) })), lock);
+        if (commit) { commits.push(commit); made.push(commit); }
+      });
     } finally { await lock.release(); }
     report({ scanned: start + group.length, groups_committed: commits.length });
     await faultPoint('conversion:group_committed', { sourceId: context.sourceId, round: start / CONVERSION_GROUP_MAX + 1 });
   }
   return { groups: commits.length, pages: adopt.length, commits };
+}
+
+/** Declares the writer protocol (its lock comes before any other), locks the source row for the transaction and refuses when `private_to` is no longer what the plan read. */
+async function holdPrivateSource(tx: BrainEngine, plan: GitConversionPlan, changed: () => OperationError): Promise<void> {
+  await declarePersistenceProtocol(tx);
+  const [source] = await tx.readScopeSourceConfigs([plan.context.sourceId], 'share');
+  if (privateSourceOwner(parseSourceConfig(source?.config)) !== plan.privateTo) throw changed();
+}
+
+/**
+ * Clears the privacy class of pages that have their file in Git, and gives a page whose file its private transition took
+ * that path back. Only a page still at the revision the plan read: one saved since may have been withheld again. The origin
+ * locks come before the page rows, as in every other write of an origin, so none waits for the other's row.
+ */
+async function clearPrivateStamps(tx: BrainEngine, sourceId: string, pages: ReadonlyArray<{ id: string; revision: string | null }>): Promise<void> {
+  const stamped = (lock: string) => tx.executeRaw<{ id: string; path: string | null }>(`SELECT p.id::text AS id, p.withheld_source_path AS path FROM pages p
+    JOIN unnest($2::bigint[], $3::text[]) AS planned(id, revision) ON planned.id=p.id AND p.knowledge_revision::text IS NOT DISTINCT FROM planned.revision
+    WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.database_only_reason=ANY($4::text[]) ORDER BY p.id${lock}`, [sourceId, pages.map(page => page.id), pages.map(page => page.revision), [...PRIVACY_CLASSES]]);
+  const origin = (page: { id: string; path: string }) => ({ sourceId, pageId: Number(page.id), sourcePath: page.path });
+  const filed = (rows: Array<{ id: string; path: string | null }>) => rows.flatMap(row => row.path ? [{ id: row.id, path: row.path }] : []);
+  for (const page of filed(await stamped('')).sort((a, b) => a.path < b.path ? -1 : 1)) await assertOriginUnclaimed(tx, origin(page));
+  const rows = await stamped(' FOR UPDATE OF p');
+  if (!rows.length) return;
+  for (const page of filed(rows)) await bindOrigin(tx, { ...origin(page), onlyIfUnset: true, liveOnly: true });
+  await tx.executeRaw('UPDATE pages SET database_only_reason=NULL, withheld_source_path=NULL WHERE id=ANY($1::bigint[])', [rows.map(row => row.id)]);
 }
 
 /**
