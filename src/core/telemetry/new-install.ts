@@ -14,6 +14,11 @@
  *
  * `rememberInstall` leaves one empty file outside ~/.gbrain, so an install
  * whose folder was deleted, with or without an "off" in it, is not new again.
+ *
+ * GBRAIN_HOME keeps a brain and its answer in another folder. A brain in a
+ * folder of the home folder, or a shell profile that sets GBRAIN_HOME, is an
+ * earlier install; one gbrain cannot see is why a brain outside ~/.gbrain gets
+ * the question at most.
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -79,6 +84,19 @@ function connectionFiles(env: Env, home: string): string[] {
     join(config, 'Claude', 'claude_desktop_config.json'),
   ];
 }
+const shellProfiles = (env: Env, home: string): string[] => [
+  ...['.zshenv', '.zprofile', '.zshrc', '.profile', '.bash_profile', '.bashrc'].map(f => join(home, f)),
+  join(env.XDG_CONFIG_HOME?.trim() || join(home, '.config'), 'fish', 'config.fish'),
+];
+/** macOS asks the person for permission before a program may look inside these. */
+const MAC_ASKS_FIRST: ReadonlySet<string> = new Set(['Desktop', 'Documents', 'Downloads', 'Library', 'Movies', 'Music', 'Pictures', 'Public']);
+
+/** A brain GBRAIN_HOME put in another folder of the home folder, or a shell profile that sets GBRAIN_HOME. */
+function hasBrainInAnotherFolder(env: Env, home: string): boolean {
+  return shellProfiles(env, home).some(path => { const text = textOf(path); return text === undefined || !!text?.includes('GBRAIN_HOME'); })
+    || entries(home).filter(f => process.platform !== 'darwin' || !MAC_ASKS_FIRST.has(f))
+      .map(f => join(home, f, '.gbrain')).some(path => path !== configDir() && mayExist(path));
+}
 const SERVICE_DIRS = (home: string) => [join(home, 'Library', 'LaunchAgents'), join(home, '.config', 'systemd', 'user')];
 
 /** `mcpServers` anywhere in Claude Code's own state file; its project paths and history may name gbrain without a connection. */
@@ -106,7 +124,8 @@ function hasStateElsewhere(env: Env = process.env, home = homedir()): boolean {
   if (env.GBRAIN_DATABASE_URL?.trim() || env.DATABASE_URL?.trim()) return true;
   return [seenPath(env, home), seenPath({}, home)].some(mayExist)
     || [...connectionFiles(env, home), ...connectionFiles({}, home)].some(namesGbrain)
-    || SERVICE_DIRS(home).some(dir => entries(dir).some(f => /gbrain/i.test(f)));
+    || SERVICE_DIRS(home).some(dir => entries(dir).some(f => /gbrain/i.test(f)))
+    || hasBrainInAnotherFolder(env, home);
 }
 export const hasEarlierState = (env: Env = process.env, home = homedir()): boolean =>
   mayExist(configDir()) || entries(home).some(f => /^\.gbrain/i.test(f)) || hasStateElsewhere(env, home);
@@ -172,18 +191,21 @@ export function takeFirstRunNote(): void {
   } catch { /* silent-read-ok: a note that cannot be taken means not new */ }
 }
 
-/** Leaves the empty file that marks this user as having had gbrain, once a brain or an answer exists. Never throws. */
+/** Leaves the empty file that marks this user as having had gbrain, once a brain or an answer exists: also in the usual place when XDG_STATE_HOME names another, which a later shell may not. Never throws. */
 export function rememberInstall(): void {
   try {
     if (inTestRun() || (!existsSync(configPath()) && !existsSync(join(telemetryDir(), 'settings.json')))) return;
-    const path = seenPath();
-    if (existsSync(path)) return;
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    writeFileSync(path, '', { mode: 0o600 });
-  } catch { /* silent-read-ok: an unwritable state folder leaves only the other traces */ }
+  } catch { return; } // silent-read-ok: a folder that cannot be named holds no brain to remember
+  for (const path of new Set([seenPath(), seenPath({})])) {
+    try {
+      if (existsSync(path)) continue;
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      writeFileSync(path, '', { mode: 0o600 });
+    } catch { /* silent-read-ok: an unwritable state folder leaves only the other traces */ }
+  }
 }
 
-/** `on`: new, outside Europe, on somebody's own computer. `ask`: new, but nothing is sent without a yes. Null: not new, today's setting stays. */
+/** `on`: new, outside Europe, in ~/.gbrain on somebody's own computer. `ask`: new, but nothing is sent without a yes. Null: not new, today's setting stays. */
 export type NewInstall = 'on' | 'ask' | null;
 
 /** Decided by init after it created a brain; `emptyDatabase` says the database held no gbrain table before. */
@@ -191,7 +213,7 @@ export function newInstall(facts: { emptyDatabase: boolean }): NewInstall {
   if (!switchedOn() || !facts.emptyDatabase) return null;
   if (inCi() || inTestRun() || process.env.GBRAIN_INIT_SKIP_FIRST_RUN === '1' || !awaitingAnswer() || !telemetryEndpoint()) return null;
   if (existsSync(join(telemetryDir(), 'settings.json')) || !firstInit) return null;
-  if (asksLikeEurope(systemTimeZone())) return 'ask';
+  if (asksLikeEurope(systemTimeZone()) || configDir() !== join(homedir(), '.gbrain')) return 'ask';
   const testMachine = process.env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' && process.env.GBRAIN_TEST_PERSONAL_COMPUTER === '1';
   return testMachine || isPersonalComputer() ? 'on' : 'ask';
 }

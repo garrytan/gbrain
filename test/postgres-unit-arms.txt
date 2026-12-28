@@ -1170,6 +1170,7 @@ test/purge-replay-source-identity.test.ts
 test/purge-replay-used-brain.test.ts
 test/purge-root-metafile-7613.test.ts
 test/purge-scrub-followups-9068.test.ts
+test/purge-shadow-recordings.test.ts
 test/purge-slug-stores-9146.test.ts
 test/purge-sync-tombstone-hold-7130.test.ts
 test/purge-taken-back.test.ts

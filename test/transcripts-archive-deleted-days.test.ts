@@ -1,15 +1,18 @@
 /**
  * A conversation day whose archive page the user deleted or purged is not saved again by itself: not on a later run,
  * not after a new message that day, not on a backfill or in unattended upkeep, and not once the deleted page is purged.
- * `restore_page`, `gbrain pages unpurge` and `gbrain transcripts archive allow` bring it back. Synthetic sessions; PGLite,
- * and Postgres with DATABASE_URL.
+ * `restore_page`, `gbrain pages unpurge` and `gbrain transcripts archive allow` bring it back. A purged page that an
+ * earlier version saved again is named as still there by run, status and doctor. Synthetic sessions; PGLite, and Postgres
+ * with DATABASE_URL.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { makeContext } from '../src/cli/main.ts';
+import { checkTranscriptArchiveFreshness } from '../src/commands/doctor/checks/transcript-archive.ts';
+import { runTranscriptsArchive } from '../src/commands/transcripts-archive.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
@@ -310,4 +313,78 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await archive('2026-11-10T10', morning);
     expect(await archiveStatus(engine, { readers: [] })).toMatchObject({ archived_days: 0, deleted: [{ harness: 'claude-code', day: '2026-11-10', slug }] });
   }, 120_000);
+
+  /** An earlier version did not look for the purge record, so its next run saved the day again. */
+  const byEarlierVersion = async (turns: Turn[]) => {
+    await engine.executeRaw("UPDATE page_purges SET slug = 'unseen/' || slug");
+    expect(status(await archive('2026-11-10T12', turns))).toBe('written');
+    await engine.executeRaw("UPDATE page_purges SET slug = replace(slug, 'unseen/', '')");
+  };
+  /** What a run, `status` and `doctor` tell the owner. */
+  const told = async (at: string, turns: Turn[]) => {
+    const run = await archive(at, turns);
+    expect(status(run)).toBe('deleted');
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await local(() => runTranscriptsArchive(engine, ['status']));
+      const doctor = await local(() => checkTranscriptArchiveFreshness(engine, { readers: [], nowMs: Date.parse('2026-11-10T14:00:00Z') }));
+      return { run: run.info.join('\n'), status: log.mock.calls.map(call => String(call[0])).join('\n'), doctor: doctor.message, record: await archiveStatus(engine, { readers: [] }) };
+    } finally { log.mockRestore(); }
+  };
+  const NOTE = '1 page(s) you purged were saved again by an earlier version and are still there';
+
+  test('a purged page an earlier version saved again is named as still there until the owner removes it', async () => {
+    const slug = await save();
+    await remove(slug, true);
+    await byEarlierVersion([...morning, noon]);
+    const there = await told('2026-11-10T13', [...morning, noon]);
+    expect(there.run).toContain(NOTE);
+    expect(there.doctor).toContain(NOTE);
+    expect(there.status).toContain('still there: ' + slug);
+    expect(there.status).toContain(`gbrain delete ${slug} --purge --source-id conversations --dry-run`);
+    expect(there.status).toContain(`gbrain pages unpurge ${slug} --source conversations`);
+    expect(there.status).not.toContain('not saved again');
+    expect(there.record).toMatchObject({ archived_days: 0, deleted: [{ slug }], still_there: [slug] });
+    expect((await pages()).map(p => [p.slug, p.body.includes(SECRET)])).toEqual([[slug, true]]);
+
+    await remove(slug, true);
+    const gone = await told('2026-11-10T14', [...morning, noon]);
+    expect(JSON.stringify(gone)).not.toContain('still there');
+    expect(gone.status).toContain('deleted by you, not saved again: ' + slug);
+    expect(gone.record.still_there).toEqual([]);
+    expect(await pages()).toEqual([]);
+  }, 120_000);
+
+  test('a purged page an earlier version saved again counts as saved once the purge is taken back', async () => {
+    const slug = await save();
+    await remove(slug, true);
+    await byEarlierVersion([...morning, noon]);
+    await told('2026-11-10T13', [...morning, noon]);
+    await op('unpurge_page', { slug });
+    expect(status(await archive('2026-11-10T14', [...morning, noon, ['user', '2026-11-10T13:30:00.000Z', 'One more thing.']]))).toBe('written');
+    expect((await pages())[0]!.body).toContain('One more thing.');
+    expect(await archiveStatus(engine, { readers: [] })).toMatchObject({ archived_days: 1, deleted: [], still_there: [] });
+  }, 120_000);
+
+  test.each(['a cleaned copy', 'another note'])('%s the user saved under the name of a purged day is not called still there', async (what) => {
+    const slug = await save();
+    const { frontmatter, body } = (await pages())[0]!;
+    await remove(slug, true);
+    const own = what === 'another note' ? { frontmatter: { type: 'note', title: 'Garden' }, body: 'Plant the beans in May.' } : { frontmatter, body: body.replace(SECRET, 'left out') };
+    await op('put_page', { slug, content: `---\n${Object.entries(own.frontmatter).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n')}\n---\n\n${own.body}\n` });
+    const text = await told('2026-11-10T13', [...morning, noon]);
+    expect(JSON.stringify(text)).not.toContain('still there');
+    expect(text.record.still_there).toEqual([]);
+  }, 120_000);
+
+  test.each([['deleted', false], ['purged', true]] as const)('of a long day status names the page that was %s, not one that is there', async (_, purge) => {
+    await engine.setConfig('pages.max_bytes', '32768');
+    await archive('2026-11-10T09', long(20));
+    const second = (await pages()).map(p => p.slug).find(slug => slug.endsWith('-p2'))!;
+    await remove(second, purge);
+    const gone = await told('2026-11-10T13', [...long(20), noon]);
+    expect(gone.record).toMatchObject({ deleted: [{ slug: second }], still_there: [] });
+    expect(gone.status).toContain('not saved again: ' + second);
+    await engine.unsetConfig('pages.max_bytes');
+  }, 180_000);
 });

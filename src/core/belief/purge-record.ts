@@ -99,9 +99,9 @@ export async function markExistingRecord(engine: Pick<BrainEngine, 'executeRaw'>
   return true;
 }
 
-const purgeListeners = new Set<() => void>();
-/** Calls `fn` after every purge intent line this process writes (shadow replay capture deletes its epoch). Returns the unsubscribe. */
-export function onPurgeIntent(fn: () => void): () => void { purgeListeners.add(fn); return () => { purgeListeners.delete(fn); }; }
+const purgeListeners = new Map<string, () => void>();
+/** Calls `fn` after every purge intent line this process writes. One per `key` for the life of the process, so a reconnect adds none (engine-factory.ts: shadow mode's recordings). */
+export function onPurgeIntent(fn: () => void, key: string): void { purgeListeners.set(key, fn); }
 
 /**
  * Appends and fsyncs the `intent` line inside the purge transaction, before it commits. A mirror that cannot be
@@ -112,7 +112,7 @@ export function appendPurgeIntent(line: Omit<PurgeMirrorIntent, 'recorded_at' | 
   try {
     const undo = writeMirrorLine({ kind: 'intent', ...line }, home);
     try { markRecord(home, known); } catch (error) { undo(); throw error; }
-    for (const fn of purgeListeners) { try { fn(); } catch { /* a listener never fails a purge */ } }
+    for (const fn of purgeListeners.values()) { try { fn(); } catch { /* a listener never fails a purge */ } }
   }
   catch (error) {
     throw opError('purge_mirror_unwritable', 'This purge could not record itself in the purge mirror, so nothing was purged.',
