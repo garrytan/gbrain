@@ -82,6 +82,16 @@ export async function dropPurgedFenceRows(engine: BrainEngine, sourceId: string,
   return body;
 }
 
+/**
+ * The purged rows numbered as the writer sent them: a save renumbers a table when it joins two or puts stored rows back.
+ * A table the save had to repair may not read the same as sent; then the numbers `saved` holds stay.
+ */
+export async function purgedRowsAsSent(engine: BrainEngine, sourceId: string, slug: string, sent: readonly string[], saved: PurgedRows): Promise<PurgedRows> {
+  const left: PurgedRows = { facts: [], takes: [] };
+  for (const text of sent) await dropPurgedFenceRows(engine, sourceId, text, slug, left);
+  return { facts: left.facts.length === saved.facts.length ? left.facts : saved.facts, takes: left.takes.length === saved.takes.length ? left.takes : saved.takes };
+}
+
 /** Pure: drop fact fence rows by row number in every complete fence block (used by purge on stored bodies). */
 export function dropFactFenceRowsByNumber(body: string, keep: (row: { rowNum: number; claim: string; visibility: string }) => boolean): string {
   if (!body.includes('gbrain:facts:begin')) return body;

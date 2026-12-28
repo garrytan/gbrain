@@ -84,3 +84,53 @@ test('a fact purged on its own is named without the unpurge command, also in a b
   const batch = await call(ctx, 'put_pages', { pages: [{ slug, content: page('Third text.'), expected_revision: await revision(engine) }] });
   expect(batch.pages[0]).toMatchObject({ state: 'committed', purged_rows_left_out: { fact_rows: [2] } });
 }, { databaseUrl: PG }), 180_000);
+
+test('after a purge of a fact and then of its page, the receipt does not promise that fact back', () => managedBrain(async ({ engine, ctx }) => {
+  await save(engine, ctx, page('First text.'));
+  const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [FACTS[1]]);
+  const purge = (params: Out) => call(ctx, 'purge_fact', { id: Number(fact!.id), ...params });
+  const dry = await purge({ dry_run: true });
+  expect((await purge({ confirm: dry.confirm_token, expected_revision: dry.expected_revision })).state).toBe('committed');
+  await purgePage(engine, ctx);
+
+  const said = (await save(engine, ctx, page('Second text.'))).purged_rows_left_out;
+  expect(said.fact_rows).toEqual([1, 2]);
+  for (const text of [said.message, said.fix.user_message]) {
+    expect(text).toContain('A row purged on its own stays out');
+    expect(text).not.toContain('To have them back');
+  }
+  expect(said.fix.user_message).toContain('everything else that was purged with the page');
+
+  await operationsByName.unpurge_page!.handler(ctx, { slug, source_id: 'default' });
+  const back = await save(engine, ctx, page('Second text.'));
+  expect(back.purged_rows_left_out.fact_rows).toEqual([2]);
+  expect(JSON.stringify(back.purged_rows_left_out)).not.toContain('unpurge');
+  expect(await holds(engine)).toEqual([true, false, true]);
+}, { databaseUrl: PG }), 180_000);
+
+test('the rows are numbered as the writer sent them, though the save renumbers the table', () => managedBrain(async ({ engine, ctx }) => {
+  const table = (...rows: string[]) => `${FB}
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|---|---|---|---|---|---|---|---|---|
+${rows.map((row, i) => `| ${i + 1} | ${row} | medium | 2026-01-01 |  | manual |  |`).join('\n')}
+${FE}\n`;
+  const world = (claim: string) => `${claim} | fact | 1.0 | world`;
+  const text = (prose: string, facts: string, timeline = '') =>
+    `---\ntitle: Alice Example\ntype: person\n---\n# Alice Example\n\n${prose}\n\n## Facts\n\n${facts}${timeline && `\n<!-- timeline -->\n\n${timeline}`}`;
+  const purgeClaim = async (claim: string) => {
+    const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [claim]);
+    const purge = (params: Out) => call(ctx, 'purge_fact', { id: Number(fact!.id), ...params });
+    const dry = await purge({ dry_run: true });
+    expect((await purge({ confirm: dry.confirm_token, expected_revision: dry.expected_revision })).state).toBe('committed');
+  };
+  await save(engine, ctx, text('First text.', table('Alice keeps bees | fact | 1.0 | private', world(FACTS[1]!))));
+  await purgeClaim(FACTS[1]!);
+
+  const remote = await save(engine, { ...ctx, remote: true } as OperationContext, text('Second text.', table(world(FACTS[1]!), world(FACTS[0]!), world('Alice sails'))));
+  expect(remote.purged_rows_left_out.fact_rows).toEqual([1]);
+  expect(remote.purged_rows_left_out.message).toContain('fact row 1,');
+  expect(await live(engine)).toContain('Alice keeps bees');
+
+  const local = await save(engine, ctx, text('Third text.', table(world(FACTS[0]!), world('Alice sails')), table(world(FACTS[1]!))));
+  expect(local.purged_rows_left_out.fact_rows).toEqual([1]);
+}, { databaseUrl: PG }), 180_000);

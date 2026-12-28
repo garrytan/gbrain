@@ -802,7 +802,8 @@ dropped, keeps no copy of that content in its stored write request.
 Saving a purged page again, with an edit, leaves its purged facts and takes out.
 The receipt's `purged_rows_left_out` gives their row numbers, never their text.
 To keep them, run `gbrain pages unpurge <slug> --source <id>` before the save, or
-run it and save the same content again. A fact purged on its own stays out.
+run it and save the same content again; everything purged with the page can then
+be saved again. A fact purged on its own stays out.
 
 **When a page purge is done.** The answer first says what happened
 (`page_deleted: true`, `status: "purged"`), then what is left. Like a fact

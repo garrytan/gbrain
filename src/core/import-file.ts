@@ -82,7 +82,7 @@ import type { SegmentedStagingOwner } from './page-body/ingest.ts';
 import type { PageBodyPolicy } from './page-body/limits.ts';
 import { assertOriginUnclaimed, isOriginClaimRefusal } from './persistence/origin-guard.ts';
 import { fileBodyMatchesStored, readStoredBody } from './facts/file-body-guard.ts';
-import type { PurgedRows } from './facts/purge-overlay.ts';
+import { purgedRowsAsSent, type PurgedRows } from './facts/purge-overlay.ts';
 import { keepLeftOutLabels } from './persistence/label-edit.ts';
 import { currentEngineScope, needsEngineScope, runInEngineScope, withEngineScope } from './engine-scope.ts';
 
@@ -478,8 +478,9 @@ export async function importFromContent(
       ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, opts.ownerRemoteWriter, sent) : null;
     if (opts.sourcePath !== undefined || opts.remote === true) await keepWithheldRows(engine, slug, parsed, existing);
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
-    const purgedRows: PurgedRows = { facts: [], takes: [] };
+    let purgedRows: PurgedRows = { facts: [], takes: [] };
     for (const part of ['compiled_truth', 'timeline'] as const) parsed[part] = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed[part], slug, purgedRows)).trim();
+    if (purgedRows.facts.length || purgedRows.takes.length) purgedRows = await purgedRowsAsSent(engine, sourceId ?? 'default', slug, [sent.compiled_truth, sent.timeline], purgedRows);
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}), ...(purgedRows.facts.length || purgedRows.takes.length ? { purgedRows } : {}) };
 
     // #1035: absence of an explicit frontmatter `type:` on an EXISTING page
