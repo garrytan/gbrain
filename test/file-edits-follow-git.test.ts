@@ -10,7 +10,7 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
 import { runCycle } from '../src/core/cycle.ts';
@@ -690,4 +690,60 @@ onEach('a note moved over a draft keeps what only the draft had lost', async b =
   await b.sync();
   expect(await b.engine.executeRaw('SELECT slug FROM pages WHERE deleted_at IS NULL')).toEqual([{ slug: 'people/alice-moved' }]);
   expect((await b.rows()).tags).toEqual([...ALL.tags, 'vip']);
+});
+
+const giraffe = (text: string) => text.replace('<!--- gbrain:facts:end -->', '| 3 | Agent saved a giraffe | fact | 1.0 | world | high | 2026-01-01 |  | me |  |\n<!--- gbrain:facts:end -->');
+const bookmark = (b: Brain, commit: string) => b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("UPDATE sources SET last_commit=$1 WHERE id='default'", [commit]), TEST_WRITE_ATTRIBUTION));
+
+for (const recorded of [false, true]) onEach(`a line an agent saves stays when the owner had put the same one in and out before (${recorded ? 'read since' : 'not read since'})`, async b => {
+  const start = git(b.root, 'rev-parse', 'HEAD').trim();
+  b.edit(giraffe);
+  b.edit(without(/giraffe/));
+  if (recorded) { await b.sync(); await bookmark(b, start); }
+  await b.agent('remember', { fact: 'Agent saved a giraffe', entity: SLUG, provenance: 'chat', visibility: 'world' });
+  git(b.root, 'checkout', '-q', '--', PATH);
+  b.edit(aboutAlice);
+  await b.sync();
+  expect((await b.rows()).facts).toEqual(SAVED.facts);
+});
+
+onEach('a note an agent saves again just as the owner once had it keeps its lines', async b => {
+  const file = join(b.root, `${BOB}.md`), page = bobNote(['He likes tea', 'He likes zebras']);
+  await b.agent('put_page', { slug: BOB, content: page });
+  const written = readFileSync(file, 'utf8');
+  git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'my note');
+  writeFileSync(file, without(/zebras/)(written)); git(b.root, 'commit', '-qam', 'my edit');
+  await b.sync();
+  expect(await bobs(b)).toEqual(['He likes tea', 'He likes zebras']);
+});
+
+onEach('a note moved over a draft without a commit keeps what only the draft had', async b => {
+  writeFileSync(join(b.root, 'people/alice-moved.md'), '---\ntags: [vip]\n---\nA draft.\n'); git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'a draft');
+  await b.agent('add_tag', { slug: SLUG, tag: 'vip' });
+  git(b.root, 'checkout', '-q', '--', PATH);
+  renameSync(join(b.root, PATH), join(b.root, 'people/alice-moved.md'));
+  await b.sync({ workingTree: true });
+  expect((await b.engine.executeRaw<{ tag: string }>("SELECT t.tag FROM tags t JOIN pages p ON p.id=t.page_id WHERE p.deleted_at IS NULL ORDER BY 1")).map(row => row.tag)).toEqual([...ALL.tags, 'vip']);
+});
+
+onEach('an edited file cut off after a changed line keeps its lines, and lists them', async b => {
+  const whole = b.read(), cut = whole.slice(0, whole.indexOf('## Takes')) + 'A line of my own.\n';
+  writeFileSync(join(b.root, PATH), aboutAlice(cut));
+  await b.sync({ workingTree: true });
+  expect(await b.rows()).toEqual(ALL);
+  expect(await b.kept()).toEqual(['takes', 'timeline_entries']);
+});
+
+onEach('lines the owner deletes go without a commit when he also changed the end of the note', async b => {
+  writeFileSync(join(b.root, PATH), withoutBeta(without(/likes zebras|zebra mail/)(b.read())).replace('Review', 'Second review'));
+  await b.sync({ workingTree: true });
+  expect(await b.rows()).toMatchObject({ facts: LEFT.facts, takes: LEFT.takes, tags: LEFT.tags });
+});
+
+onEach('a line the owner deletes in a commit that was passed over goes with the next one', async b => {
+  b.edit(withoutBeta);
+  await bookmark(b, git(b.root, 'rev-parse', 'HEAD').trim());
+  b.edit(aboutAlice);
+  await b.sync();
+  expect((await b.rows()).tags).toEqual(['alpha']);
 });

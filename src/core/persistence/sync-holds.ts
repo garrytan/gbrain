@@ -1262,7 +1262,7 @@ export interface SyncImportProvenance {
   blob_oid?: string;
   /** #5459 (P4.5): true when the bytes came from the working tree (an untracked or uncommitted file), false from the pinned Git blob; absent on records written before the stamp. */
   working?: boolean;
-  /** The commit the read covered: what later commits did to the file, the page has not seen (file-edit-evidence.ts). Absent on records written before the stamp and by repairs. */
+  /** The commit the read covered: what later commits did to the file, the page has not seen (file-edit-evidence.ts). Absent on records written before the stamp, by repairs, and where a file was only found to match its page in the working tree. */
   commit?: string;
   gbrain_version: string;
   validated: true;
