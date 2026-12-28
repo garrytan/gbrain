@@ -294,8 +294,9 @@ export async function correctionShadowPath(): Promise<string> {
  * Append one strictly allowlisted, zero-PII correction shadow telemetry line to
  * `<gbrain home>/integrations/hooks/correction-shadow.jsonl`. Kept separate from
  * `heartbeat.jsonl` so async shadow turns never race `gbrain bootstrap verify` or
- * dilute user-prompt hook failure windows. Compacts past 2x HEARTBEAT_MAX_LINES
- * unless `opts.trim === false`. Returns `true` on write, `false` on failure.
+ * dilute user-prompt hook failure windows. Compacts like writeHeartbeat, once
+ * the file passes HEARTBEAT_MAX_BYTES (or past 2x `opts.maxLines` lines when
+ * given), unless `opts.trim === false`. Returns `true` on write, `false` on failure.
  */
 export async function writeCorrectionShadowTelemetry(
   entry: HookHeartbeatEntry,
@@ -316,18 +317,16 @@ export async function writeCorrectionShadowTelemetry(
     });
     appendFileSync(p, line + '\n', { mode: 0o600 });
     if (opts?.trim === false) return true;
-    const capLines = typeof opts?.maxLines === 'number' && opts.maxLines > 0 ? Math.floor(opts.maxLines) : HEARTBEAT_MAX_LINES;
+    const capLines = typeof opts?.maxLines === 'number' && opts.maxLines >= 1 ? Math.floor(opts.maxLines) : HEARTBEAT_MAX_LINES;
     let size = 0;
     try {
       size = statSync(p).size;
     } catch { // silent-read-ok: best-effort stat after append
     }
-    if (opts?.maxLines !== undefined || size > HEARTBEAT_COMPACT_CHECK_BYTES) {
+    if (opts?.maxLines !== undefined || size > HEARTBEAT_MAX_BYTES) {
       const lines = readFileSync(p, 'utf8').split('\n').filter((l) => l.trim().length > 0);
-      if (lines.length > 2 * capLines) {
-        const tmp = `${p}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        writeFileSync(tmp, lines.slice(-capLines).join('\n') + '\n', { mode: 0o600 });
-        renameSync(tmp, p);
+      if (size > HEARTBEAT_MAX_BYTES || lines.length > 2 * capLines) {
+        trimJsonlToNewest(p, lines, { targetBytes: HEARTBEAT_TARGET_BYTES, maxLines: capLines });
       }
     }
     return true;

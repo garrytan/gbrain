@@ -27524,16 +27524,10 @@ async function writeHeartbeat2(entry, opts) {
     try {
       size = statSync9(p).size;
     } catch {}
-    if (size > HEARTBEAT_COMPACT_CHECK_BYTES) {
+    if (size > HEARTBEAT_MAX_BYTES) {
       const lines = readFileSync21(p, "utf8").split(`
 `).filter((l) => l.trim().length > 0);
-      if (lines.length > 2 * HEARTBEAT_MAX_LINES) {
-        const tmp = `${p}.tmp-${process.pid}`;
-        writeFileSync9(tmp, lines.slice(-HEARTBEAT_MAX_LINES).join(`
-`) + `
-`, { mode: 384 });
-        renameSync6(tmp, p);
-      }
+      trimJsonlToNewest(p, lines, { targetBytes: HEARTBEAT_TARGET_BYTES, maxLines: HEARTBEAT_MAX_LINES });
     }
   } catch {}
 }
@@ -27782,14 +27776,15 @@ function runnable(p) {
     return false;
   }
 }
-var OPENCLAW_COMPACT_EVENT = "openclaw-compact", HEARTBEAT_MAX_LINES = 5000, HEARTBEAT_COMPACT_CHECK_BYTES, JSONL_TAIL_MAX_READ_BYTES, SESSION_RECEIPTS_MAX_LINES = 2000, JSONL_TAIL_MAX_BYTES, JSONL_TAIL_HARD_CAP_BYTES, RELAY_TRIM_THRESHOLD_BYTES, RELAY_FORCE_TRIM_BYTES, RELAY_TRIM_TARGET_BYTES, RELAY_TRIM_STALE_MS = 60000, RECEIPTS_MAX_BYTES, RECEIPTS_TARGET_BYTES, MEMORABLE_CAPTURE_HARNESSES, MEMORABLE_DISCLOSURE_TEXT;
+var OPENCLAW_COMPACT_EVENT = "openclaw-compact", HEARTBEAT_MAX_LINES = 5000, HEARTBEAT_MAX_BYTES, HEARTBEAT_TARGET_BYTES, JSONL_TAIL_MAX_READ_BYTES, SESSION_RECEIPTS_MAX_LINES = 2000, JSONL_TAIL_MAX_BYTES, JSONL_TAIL_HARD_CAP_BYTES, RELAY_TRIM_THRESHOLD_BYTES, RELAY_FORCE_TRIM_BYTES, RELAY_TRIM_TARGET_BYTES, RELAY_TRIM_STALE_MS = 60000, RECEIPTS_MAX_BYTES, RECEIPTS_TARGET_BYTES, MEMORABLE_CAPTURE_HARNESSES, MEMORABLE_DISCLOSURE_TEXT;
 var init_hook_heartbeat = __esm(() => {
   init_spawn();
   init_session_mark();
   init_gbrain_home();
   init_gbrain_home_guard();
   init_seat();
-  HEARTBEAT_COMPACT_CHECK_BYTES = 2 * HEARTBEAT_MAX_LINES * 40;
+  HEARTBEAT_MAX_BYTES = 1536 * 1024;
+  HEARTBEAT_TARGET_BYTES = HEARTBEAT_MAX_BYTES / 2;
   JSONL_TAIL_MAX_READ_BYTES = 1024 * 1024;
   JSONL_TAIL_MAX_BYTES = 1024 * 1024;
   JSONL_TAIL_HARD_CAP_BYTES = 16 * 1024 * 1024;
