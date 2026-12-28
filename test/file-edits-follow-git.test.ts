@@ -842,3 +842,37 @@ onEach('a file cut off inside a code block the owner is adding keeps its lines',
   await b.sync({ workingTree: true });
   expect(await b.rows()).toEqual(ALL);
 });
+
+onEach('a save discarded from the file stays when the owner adds a section, a tag and a date of his own', async b => {
+  const file = join(b.root, `${BOB}.md`), plain = '---\ntitle: Bob Example\ntype: person\n---\nAbout Bob.\n';
+  writeFileSync(file, plain); git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'my note');
+  await b.sync();
+  await b.agent('remember', { fact: 'He likes tea', entity: BOB, provenance: 'chat', visibility: 'world' });
+  await b.agent('add_timeline_entry', { slug: BOB, date: '2026-04-01', summary: 'Giraffe event', source: 'chat' });
+  await b.agent('add_tag', { slug: BOB, tag: 'giraffe' });
+  git(b.root, 'checkout', '-q', '--', `${BOB}.md`);
+  writeFileSync(file, `${bobNote(['He likes coffee']).replace('type: person', 'type: person\ntags:\n  - friend')}\n## Timeline\n\n- **2026-05-01** | me — Lunch\n`);
+  git(b.root, 'commit', '-qam', 'my edit');
+  await b.sync();
+  expect((await b.rows()).facts).toEqual([...ALL.facts, 'He likes tea', 'He likes coffee']);
+  const { timeline, tags } = await b.rows();
+  expect([timeline.includes('Giraffe event'), tags.includes('giraffe')]).toEqual([true, true]);
+});
+
+onEach('a save discarded from the file stays when the owner takes an old line out and puts it back', async b => {
+  await b.save();
+  git(b.root, 'checkout', '-q', '--', PATH);
+  const whole = b.read();
+  b.edit(without(/Review/));
+  b.edit(() => aboutAlice(whole));
+  await b.sync();
+  expect(await b.rows()).toEqual(SAVED);
+});
+
+onEach('a file cut off after the end of a code block keeps its lines, though the note ends with one', async b => {
+  b.edit(text => `${text}\n\`\`\`sh\nls\n\`\`\`\n`);
+  await b.sync();
+  writeFileSync(join(b.root, PATH), aboutAlice(b.read()).split('## Facts')[0] + '```ts\nconst x = 1;\n```\n');
+  await b.sync({ workingTree: true });
+  expect(await b.rows()).toEqual(ALL);
+});

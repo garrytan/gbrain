@@ -85,18 +85,20 @@ export async function readFileEdit(engine: BrainEngine, input: FileEditInput): P
       parsed.set(oid, known);
       return known;
     };
-    const edit = noEdit(), stated = await linesImported(input, record, texts, steps.length ? steps.at(-1)!.before : committed), saved = savedInFile(input, published);
-    const step = (by: 'removed' | 'own', before: string | null, after: string | null, time: number) => {
+    const edit = noEdit(), atImport = await importedText(input, record, texts, steps.length ? steps.at(-1)!.before : committed), saved = savedInFile(input, published);
+    const unwritten = record?.revision === input.base.revision, stated = atImport !== null ? readLines(atImport, input) : unwritten ? pageLines(input.base, input.sourceId) : emptyLines();
+    const step = (by: 'removed' | 'own', before: string | null, after: string | null, time: number, older: ReadonlyArray<{ before: string | null }>) => {
       const text = after ? texts.get(after)! : input.content, now = after ? linesOf(after) : readLines(text, input);
-      const fromSave = by === 'removed' && !!saved && time >= saved.at && textLines(text).some(line => saved.text.has(line) && !(before && textLines(texts.get(before)!).includes(line)));
+      const seen = () => new Set([atImport ?? '', ...[before, ...older.map(one => one.before)].map(oid => oid ? texts.get(oid)! : '')].flatMap(textLines));
+      const fromSave = by === 'removed' && !!saved && time >= saved.at && atImport !== null && hasNew(textLines(text).filter(line => saved.entries.has(line)), seen);
       const had = emptyLines(), whole = [...(before ? [texts.get(before)!] : []), ...(fromSave ? [saved.whole] : [])];
       for (const version of whole) addLines(had, after ? readLines(version, input) : linesBeforeCut(text, version, input));
       addChange(edit, by, had, now, linesOf(before));
       if (fromSave) addLines(stated, readLines(saved.whole, input));
       if (by === 'own') addLines(stated, now, linesOf(before));
     };
-    if (input.working) step('removed', committed, null, Infinity);
-    for (const { commit, before, after } of steps) step(byPerson(since.history, commit, paths) ? 'removed' : 'own', before, after, since.history.commits.get(commit)!.time);
+    if (input.working) step('removed', committed, null, Infinity, steps);
+    steps.forEach(({ commit, before, after }, i) => step(byPerson(since.history, commit, paths) ? 'removed' : 'own', before, after, since.history.commits.get(commit)!.time, steps.slice(i + 1)));
     for (const kind of KINDS) for (const lines of [edit.removed[kind], edit.own[kind]]) for (const line of lines) if (!stated[kind].has(line)) lines.delete(line);
     // A line the page no longer had went with an agent's write before the file was committed: that commit is no one's answer about it.
     const had = pageLines(input.base, input.sourceId);
@@ -126,26 +128,33 @@ function fileSteps(history: History, changes: readonly Change[], path: string, o
 }
 
 /**
- * The lines the page can have had from its file when it was last imported; any other line it has was saved to it alone,
- * whatever happened to the same line in the file before. `oldest`: the version the first change since then replaced. An
- * uncommitted version is in no commit: then the page itself has its lines, unless something wrote to it since.
+ * The file as it was last imported: any line the page has beyond it was saved to the page alone, whatever happened to the
+ * same line in the file before. `oldest`: the version the first change since then replaced. '' of no file, and null of an
+ * uncommitted version, which is in no commit: then the page itself has its lines, unless something wrote to it since.
  */
-async function linesImported(input: FileEditInput, record: SyncImportProvenance | null, texts: ReadonlyMap<string, string>, oldest: string | null): Promise<FileLines> {
+async function importedText(input: FileEditInput, record: SyncImportProvenance | null, texts: ReadonlyMap<string, string>, oldest: string | null): Promise<string | null> {
   const oid = record?.blob_oid ?? record?.disk_blob_oid ?? oldest;
-  if (!oid) return emptyLines();
-  const text = texts.get(oid) ?? (await readBlobs(input.gitRoot, [oid], SYNC_READ_BOUND)).get(oid)?.toString('utf8');
-  if (text !== undefined) return readLines(text, input);
-  return record?.revision === input.base.revision ? pageLines(input.base, input.sourceId) : emptyLines();
+  if (!oid) return '';
+  return texts.get(oid) ?? (await readBlobs(input.gitRoot, [oid], SYNC_READ_BOUND)).get(oid)?.toString('utf8') ?? null;
 }
 
+/** A row of a facts or takes table, or a dated line. */
+const ENTRY = /^(\|\s*\d+\s*\||-\s+\*\*\d{4}-)/;
+
 /**
- * The page as gbrain's last write left it in the file, when it did: `whole`, its lines, and when. A person's commit after
- * that which has a line of it the version before had not was made from it, so what else of it the commit lacks they took
- * out, though no commit ever held it. Without such a line the file may have been put back to before the write.
+ * The page as gbrain's last write left it in the file, when it did: `whole`, its `entries`, and when. A person's commit
+ * after that with an entry no version before had was made from it, so what else of it the commit lacks they took out,
+ * though no commit ever held it. Without one the file may have been put back to before the write.
  */
-function savedInFile({ base }: FileEditInput, published: Published | null): { whole: string; text: ReadonlySet<string>; at: number } | null {
+function savedInFile({ base }: FileEditInput, published: Published | null): { whole: string; entries: ReadonlySet<string>; at: number } | null {
   const whole = published && serializePageToMarkdown(base.page, base.tags);
-  return whole && sha256(whole) === published.hash ? { whole, text: new Set(textLines(whole)), at: published.at } : null;
+  return whole && sha256(whole) === published.hash ? { whole, entries: new Set(textLines(whole).filter(line => ENTRY.test(line))), at: published.at } : null;
+}
+
+function hasNew(lines: readonly string[], seen: () => ReadonlySet<string>): boolean {
+  if (!lines.length) return false;
+  const known = seen();
+  return lines.some(line => !known.has(line));
 }
 
 const KINDS = ['facts', 'takes', 'timeline', 'tags'] as const;
@@ -163,8 +172,10 @@ function linesBeforeCut(text: string, whole: string, input: Parameters<typeof re
   const left = new Map<string, number>(), all = whole.split(/\r\n?|\n/), before = readLines(whole, input);
   for (const line of textLines(text)) left.set(line, (left.get(line) ?? 0) + 1);
   let shared = -1;
-  all.forEach((line, i) => { const n = left.get(line.trim()) ?? 0; if (n > 0) { left.set(line.trim(), n - 1); shared = i; } });
-  if (!all.slice(shared + 1).some(line => line.trim())) return before;
+  // A line of signs alone (the end of a code block, a rule) can be another one.
+  const says = (line: string) => /[\p{L}\p{N}]/u.test(line);
+  all.forEach((line, i) => { const n = left.get(line.trim()) ?? 0; if (n > 0 && says(line)) { left.set(line.trim(), n - 1); shared = i; } });
+  if (!all.slice(shared + 1).some(says)) return before;
   const start = readLines(all.slice(0, shared + 1).join('\n'), input);
   for (const kind of KINDS) for (const line of before[kind]) if (!start[kind].has(line)) before[kind].delete(line);
   return before;
