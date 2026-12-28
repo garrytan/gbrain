@@ -204,6 +204,22 @@ export function diagnoseTrace(
     why: 'The page reached the pipeline but the stage that removed it was not observed (evidence delivery or an output filter after the traced stages).', fix: getPage };
 }
 
+/**
+ * The search returned the target, but an answer fitted to the agent's client holds only the rows `from` to `to`
+ * (0-based, `to` excluded) of `rows`: a target outside them did not reach the reader. `callAt` gives the arguments
+ * that start at a row.
+ */
+export function targetInPart(d: ExplainTargetDiagnosis | undefined, rows: ReadonlyArray<{ slug?: unknown; source_id?: unknown }>, from: number, to: number,
+  tool: 'search' | 'query', callAt: (row: number) => Record<string, unknown>): ExplainTargetDiagnosis | undefined {
+  if (!d?.rank || (d.state !== 'retrieved' && d.state !== 'reinjected')) return d;
+  const { slug, source_id } = rows[d.rank - 1] ?? {};
+  const at = rows.flatMap((r, i) => (r.slug === slug && r.source_id === source_id ? [i] : []));
+  if (at.length === 0 || at.some(i => i >= from && i < to)) return d;
+  const why = `The page is result #${at[0]! + 1}, and this part of the answer holds results ${from + 1}-${to}.`;
+  return { ...d, state: 'dropped', code: 'target_in_other_part', lost_at: 'answer_size', last_rank: at[0]! + 1, rank: undefined, why,
+    fix: retryAction(tool, callAt(at[0]!), 'The same search, from this page on.') };
+}
+
 /** One readable copy of the target page. */
 export interface TargetProbeRow {
   source_id: string;

@@ -230,6 +230,7 @@ An MCP client does not show a tool result of any size. Claude Code shows up to 5
 
 - It holds at most 24,000 bytes, every text block included, and at most 45,000 when the call names a size (`limit`, `token_budget`, `budget_tokens`, `max_chars`, `snippet_chars`, `return_unit` or `fields`).
 - Rows leave in rank order, and each `search` and `query` row is whole. Only a first row that is larger than the whole answer is cut, with the `get_page` call that reads the page.
+- A chat or long page that ranks high comes as more than its ranked passage. When it is larger than its share of the answer, the row holds the text around the match, is marked `truncated`, and a line gives the `get_page` call that reads the whole page.
 - What did not fit is named, with the call that returns it as it stands:
 
 ```
@@ -238,7 +239,7 @@ An MCP client does not show a tool result of any size. Claude Code shows up to 5
 
 The next part runs the same call and leaves out the rows you have, so parts join without a gap or a repeat while the brain doesn't change in between.
 
-`gbrain config set mcp.answer_bytes <n>` sets the size of an answer whose call names none, from 4,000 bytes: 11000 suits a Codex on a model it doesn't know. `0` never cuts an answer. gbrain's own CLI, thin client included, and hosts with `gbrain config set mcp.result_rows full` always read whole answers.
+`gbrain config set mcp.answer_bytes <n>` sets the size of an answer whose call names none, from 10,000 bytes: 11000 suits a Codex on a model it doesn't know. `0` never cuts an answer. gbrain's own CLI, thin client included, and hosts with `gbrain config set mcp.result_rows full` always read whole answers.
 
 #### What `recall` shortens
 

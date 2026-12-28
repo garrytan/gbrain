@@ -21,7 +21,8 @@ export const ANSWER_BYTES_KEY = 'mcp.answer_bytes';
 export const DEFAULT_ANSWER_BYTES = 24_000;
 /** The most any answer holds, whatever sizes the caller passed; the rest up to 48,000 is room for notices. */
 export const MAX_ANSWER_BYTES = 45_000;
-export const MIN_ANSWER_BYTES = 4_000;
+/** Below this the saved-facts notice (up to 4,000 characters) and the first row would not both fit. */
+export const MIN_ANSWER_BYTES = 10_000;
 
 /** The parameters that say how much a caller wants; a call with one of them gets `MAX_ANSWER_BYTES` instead of the default. */
 const SIZE_PARAMS = ['limit', 'token_budget', 'budget_tokens', 'max_chars', 'snippet_chars', 'return_unit', 'fields'] as const;
@@ -54,10 +55,10 @@ export async function answerBytes(ctx: Pick<OperationContext, 'remote' | 'thinCl
 /**
  * What evidence delivery plans for a fitted answer: about `conversation` tokens of whole chats in a default answer, so
  * the first chat does not take the room of every hit after it, `asked` when the call says `return_unit: auto`, and
- * blocks of at most `blockChars`, so a long page is cut around its match here and not at its end later. A budget the
+ * blocks of at most `blockBytes`, so a long page is cut around its match here and not at its end later. A budget the
  * caller names stays his: what is over the size comes as the next part.
  */
-export async function fittedBudget(ctx: Parameters<typeof answerBytes>[0], p: Record<string, unknown>): Promise<{ conversation: number; asked: number; blockChars: number } | undefined> {
+export async function fittedBudget(ctx: Parameters<typeof answerBytes>[0], p: Record<string, unknown>): Promise<{ conversation: number; asked: number; answer: number; blockBytes: number } | undefined> {
   const bytes = await answerBytes(ctx, p);
-  return bytes === null ? undefined : { conversation: Math.floor(bytes / 6), asked: Math.floor(bytes / 5), blockChars: Math.min(60_000, Math.floor(bytes * 0.8)) };
+  return bytes === null ? undefined : { conversation: Math.floor(bytes / 7), asked: Math.floor(bytes / 5), answer: Math.floor(bytes / 4.5), blockBytes: Math.min(60_000, Math.floor(bytes * 0.8)) };
 }

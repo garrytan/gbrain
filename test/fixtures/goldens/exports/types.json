@@ -12602,7 +12602,8 @@
       {
         "kind": "interface",
         "members": [
-          "blockChars?: number | undefined",
+          "answerTokens?: number | undefined",
+          "blockBytes?: number | undefined",
           "budgetClamped?: { requested: number; max: number; } | undefined",
           "budgetExplicit: boolean",
           "budgetTokens: number",
@@ -12783,7 +12784,7 @@
           "autoPacking?: unknown",
           "budget: unknown",
           "configKey?: string | undefined",
-          "fitted?: { conversation: number; asked: number; blockChars: number; } | undefined",
+          "fitted?: { conversation: number; asked: number; answer: number; blockBytes: number; } | undefined",
           "legacyBudget?: boolean | undefined",
           "op: string",
           "remote: boolean | undefined",

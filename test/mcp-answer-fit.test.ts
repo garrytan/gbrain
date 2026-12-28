@@ -129,12 +129,12 @@ describe('search and query', () => {
 
   test(`${ANSWER_BYTES_KEY} sets the size, and 0 turns fitting off`, async () => {
     try {
-      await engine.setConfig(ANSWER_BYTES_KEY, '9000');
-      expect(bytes(await via(opts('full'))('search', { query: QUERY }))).toBeLessThanOrEqual(9_000);
+      await engine.setConfig(ANSWER_BYTES_KEY, '11000');
+      expect(bytes(await via(opts('full'))('search', { query: QUERY }))).toBeLessThanOrEqual(11_000);
       await engine.setConfig(ANSWER_BYTES_KEY, '0');
       expect(bytes(await via(opts('full'))('search', { query: QUERY, limit: 60 }))).toBeGreaterThan(MAX_ANSWER_BYTES);
     } finally { await engine.unsetConfig(ANSWER_BYTES_KEY); }
-    expect(['0', '4000', '24000'].map(answerBytesValueProblem)).toEqual([null, null, null]);
+    expect(['0', '10000', '24000'].map(answerBytesValueProblem)).toEqual([null, null, null]);
     for (const bad of ['3999', '-1', '1e5', 'lots', '']) expect(answerBytesValueProblem(bad)).toContain(ANSWER_BYTES_KEY);
   });
 });

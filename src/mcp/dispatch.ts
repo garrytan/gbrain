@@ -82,8 +82,9 @@ import { withSpendRun } from '../core/spend-hook/setting.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
-import { fitRows, FITTED_TOOLS, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
+import { fitRows, FITTED_TOOLS, nextRowsCall, partOfPageLine, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
 import { answerBytes, namesSize } from '../core/search/answer-size.ts';
+import { targetInPart, type ExplainTargetDiagnosis } from '../core/search/explain-target.ts';
 import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
 import { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodesCallerEligible } from './publish-gates.ts';
 import { episodeRefusal } from './episode-admission.ts';
@@ -1233,14 +1234,20 @@ async function fitAnswer(name: string, result: unknown, params: Record<string, u
   const fitted = fitRows(name, result, params, retrieval, at, maxBytes, beside + JSON.stringify(params).length + NEXT_LINE_BYTES);
   // A later part repeats nothing the first one said: only its place in the list.
   const blocks = (r: unknown) => (at ? [searchCountLine(fitted.rows, (r as { match?: unknown } | undefined)?.match === 'keyword' ? r : null, name)].filter(line => line !== null) : retrievalNoticeBlocks(fitted.rows, r, name, question));
-  if (fitted.retrieval !== retrieval) meta.retrieval = fitted.retrieval;
-  return { body: fitted.rows, blocks: r => [...(fitted.line ? [fitted.line] : []), ...blocks(r)] };
+  const from = at?.rows ?? 0;
+  const { explain: _e, explain_target: _t, ...search } = params;
+  const seen = fitted.retrieval as { explain_target?: ExplainTargetDiagnosis } | null | undefined;
+  const target = targetInPart(seen?.explain_target, result, from, from + fitted.rows.length, name as 'search' | 'query', row => nextRowsCall(search, String(row)));
+  if (target !== seen?.explain_target) meta.retrieval = { ...seen, explain_target: target };
+  else if (fitted.retrieval !== retrieval) meta.retrieval = fitted.retrieval;
+  const part = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? partOfPageLine(name, fitted.rows) : null;
+  return { body: fitted.rows, blocks: r => [...(fitted.line ? [fitted.line] : []), ...(part ? [part] : []), ...blocks(r)] };
 }
 
 /** Room for recall's notices beside its body. */
 const RECALL_BLOCKS_BYTES = 1_000;
-/** Room for the line that names the next part. */
-const NEXT_LINE_BYTES = 900;
+/** Room for the lines that name the next part and the whole page behind a truncated row. */
+const NEXT_LINE_BYTES = 1_150;
 
 function assembleToolResult(
   call: { name: string; result: unknown; batchError: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts; params: Record<string, unknown> },

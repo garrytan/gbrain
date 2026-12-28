@@ -96,6 +96,14 @@ export function fitRows(tool: string, all: unknown[], params: Record<string, unk
   return { rows, retrieval, line };
 }
 
+/** For an agent that can call `get_page`: how to read the best page here of which a row holds only a part. */
+export function partOfPageLine(tool: string, rows: readonly unknown[]): string | null {
+  const row = (rows as Array<Row & { delivered?: { truncated?: unknown } }>).find(r => r.delivered?.truncated === true && pageOf(r) !== null);
+  if (!row) return null;
+  const call = { slug: row.slug, ...(typeof row.source_id === 'string' ? { source_id: row.source_id } : {}), include_content: true };
+  return `[gbrain ${tool}] A row marked "truncated" holds part of its page. The whole page: get_page ${JSON.stringify(call)}`;
+}
+
 function pagesNamed(more: Row[], shown: Row[]): string {
   const seen = new Set(shown.map(pageOf));
   const pages = [...new Set(more.map(pageOf))].filter((slug): slug is string => slug !== null && !seen.has(slug));
