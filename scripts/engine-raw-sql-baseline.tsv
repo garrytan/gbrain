@@ -513,6 +513,7 @@ src/core/facts/fence-write.ts	execute_raw	1
 src/core/facts/file-body-guard.ts	execute_raw	2	#13395: firstTextWrite reads the write journal for the page beside the states replaceableFile compares; both move behind typed methods together
 src/core/facts/forget.ts	execute_raw	3	#11568: under the page lock, before a supersession or retirement strikes its row, forget re-reads the row FOR UPDATE so an expiry a racing reconcile undid is reasserted, or reported as already_expired or not_found (one SELECT; converts with the facts forget path)
 src/core/facts/fts-index.ts	execute_raw	3
+src/core/facts/gone-page-readers.ts	execute_raw	16	settles the readers of a page's facts right before the page goes, inside the delete's own transaction, next to the delete SQL it guards
 src/core/facts/held-fact-move.ts	execute_raw	9
 src/core/facts/meta-hook.ts	execute_raw	1
 src/core/facts/ontology-rekey.ts	execute_raw	4
@@ -521,10 +522,11 @@ src/core/facts/owner-relink.ts	execute_raw	9	GST-3216 PR 2b: owner fact relink a
 src/core/facts/pending-legacy-rows.ts	execute_raw	1	#13121: pendingLegacyRows moved here from cycle/extract-facts.ts, whose count falls by one
 src/core/facts/proposal-review.ts	execute_raw	3
 src/core/facts/proposal-supersede.ts	execute_raw	4
+src/core/facts/private-fact-pages.ts	execute_raw	2	tells whether a fact's recorded input page is gone, in the transaction of the forget or purge it scopes; converts with the facts withdrawal area
 src/core/facts/purge-overlay.ts	execute_raw	1
 src/core/facts/purge-reasons.ts	execute_raw	5
 src/core/facts/purge-verify.ts	execute_raw	4	+2 #13031: filesLeftHolding reads which files a purge's mirror left alone and matches their lines against the purged claim's fingerprint; converts with the other two
-src/core/facts/purge.ts	execute_raw	43	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag; GST-7232: +4 the purge plan and its dry run read the text of what the purge deletes (fact, take, hold and proposal rows, and table rows of the affected pages), next to the raw reads that plan them
+src/core/facts/purge.ts	execute_raw	45	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag; GST-7232: +4 the purge plan and its dry run read the text of what the purge deletes (fact, take, hold and proposal rows, and table rows of the affected pages), next to the raw reads that plan them; +1 the plan names the pages that hold the facts
 src/core/facts/reconcile-watermark.ts	execute_raw	2
 src/core/facts/relink-publish.ts	execute_raw	6	a relinked fact about a page a connector writes gets the page's name and no table row (one UPDATE guarded by the same pins)
 src/core/facts/relink.ts	execute_raw	5
@@ -536,8 +538,8 @@ src/core/facts/stranded-recovery.ts	execute_raw	5	GST-6991: read-only inventory 
 src/core/facts/subject-infer.ts	execute_raw	1
 src/core/facts/unfenced-facts.ts	execute_raw	7	GST-3490 #10005: the sweep's unfenced read counts unfenceable rows on the server before reading only fenceable ones; moves behind a typed facts engine method with its area
 src/core/facts/withdrawal-discovery.ts	execute_raw	7	#13271: forget on a large source checks the source's size, names the chunks a claim can sit in and reads those by id; the naming statement splices the index expression (withdrawal-schema.ts) and the LIKE shortlist, which engine-sql does not allow
-src/core/facts/withdrawal-files.ts	execute_raw	5	withdrawal files in Git: reads the ledger, finds the active facts a loaded file covers, inserts loaded rows, lists private pages and tells which rows may be named in Git; converts with the facts withdrawal area
-src/core/facts/withdrawal.ts	execute_raw	16	+1 #6333 withdrawsOtherFacts reads whether a withdrawal would end another active fact, so learned_undo refuses before it reaches one; converts with the facts withdrawal area
+src/core/facts/withdrawal-files.ts	execute_raw	6	withdrawal files in Git: reads the ledger, finds the active facts a loaded file covers, inserts loaded rows, lists private pages and tells which rows may be named in Git; converts with the facts withdrawal area; +1 asks whether the input table exists yet
+src/core/facts/withdrawal.ts	execute_raw	18	+1 a claim taken back under both labels is withdrawn on the owned memory page that held it too, inside the same transaction; +1 #6333 withdrawsOtherFacts reads whether a withdrawal would end another active fact, so learned_undo refuses before it reaches one; converts with the facts withdrawal area
 src/core/facts/write-single.ts	execute_raw	2
 src/core/facts/writeback-audience.ts	execute_raw	2	reads access_tokens/oauth_clients for audience heuristic (GST-3180) and conditional INSERT ON CONFLICT DO NOTHING for brain.audience auto-stamp (#11372); no typed setConfigIfUnset engine method exists yet
 src/core/facts/writeback-settings.ts	execute_raw	1
@@ -914,7 +916,7 @@ src/core/persistence/page-move-rows.ts	execute_raw	5	#295631: one UPDATE per tab
 src/core/persistence/page-move.ts	execute_raw	10	#295631: the read-only plan of a page move, also by the slugs a renamed page had, and the source-row lock of its publication; moves with the persistence engine-sql conversion
 src/core/persistence/page-mutations.ts	execute_raw	4
 src/core/persistence/page-prepare.ts	execute_raw	11
-src/core/persistence/page-purge.ts	execute_raw	31	+1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
+src/core/persistence/page-purge.ts	execute_raw	32	+1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
 src/core/persistence/page-upload.ts	execute_raw	16
 src/core/persistence/page-visibility.ts	execute_raw	10
 src/core/persistence/parked-groups.ts	execute_raw	1
@@ -956,7 +958,7 @@ src/core/persistence/segmented-mirror-gate.ts	execute_raw	1
 src/core/persistence/semantic-pages.ts	execute_raw	2
 src/core/persistence/skill-activation.ts	execute_raw	12
 src/core/persistence/soak-counters.ts	execute_raw	4
-src/core/persistence/source-lifecycle.ts	execute_raw	33
+src/core/persistence/source-lifecycle.ts	execute_raw	34	a source-retire batch names its page ids before it deletes them, so their facts are settled in the same transaction
 src/core/persistence/staging.ts	execute_raw	4
 src/core/persistence/sync-administration.ts	execute_raw	1
 src/core/persistence/sync-admission.ts	execute_raw	4
@@ -1009,7 +1011,7 @@ src/core/persistence/sync-streamed.ts	execute_raw	1
 src/core/persistence/sync-tail-record.ts	execute_raw	3
 src/core/persistence/sync-tail.ts	execute_raw	2
 src/core/persistence/sync-undone-rename.ts	execute_raw	1	#13015: one read of the deleted page and the renamed one, whether the file only goes back to its deleted page; moves with the persistence engine-sql conversion
-src/core/persistence/sync-waivers.ts	execute_raw	8
+src/core/persistence/sync-waivers.ts	execute_raw	9	#14684: the sync preparation budget's own row is read with a time limit so a pool a lock holds cannot hold a sync past its budget
 src/core/persistence/sync-window.ts	execute_raw	2
 src/core/persistence/takes-prepare.ts	execute_raw	13	#13326: calibration --undo-wave clears a grade and marks its verdict as not applied in the transaction that takes it off the page; #12355: the checks and row locks that refuse to change or drop a take graded only in the database
 src/core/persistence/terminal-failures.ts	execute_raw	5
@@ -1213,7 +1215,7 @@ src/core/skillpack/shared-brain-bridge.ts	execute_raw	4
 src/core/slack/slack-source.ts	execute_raw	4
 src/core/slug-spelling-key.ts	execute_raw	1	Reads the server encoding (SHOW server_encoding) so the spelling index migration and the slug-spelling repair skip or refuse on a database that cannot evaluate the key; like the database_encoding doctor check.
 src/core/source-default-search.ts	execute_raw	2
-src/core/source-delete.ts	execute_raw	2
+src/core/source-delete.ts	execute_raw	3	the source row is locked before the facts of its pages are settled, in the delete's own transaction
 src/core/source-health.ts	execute_raw	6
 src/core/sources-load.ts	execute_raw	4
 src/core/sources-not-readable.ts	execute_raw	1
@@ -1272,7 +1274,7 @@ src/core/trust/claim-state.ts	execute_raw	1
 src/core/trust/claim.ts	execute_raw	9
 src/core/trust/derived-gate.ts	execute_raw	1
 src/core/trust/fence-append.ts	execute_raw	3
-src/core/trust/fence-guard.ts	execute_raw	10	the timeline rule of a page save reads beside the other fence guards of this file, at preparation and again in the save's transaction
+src/core/trust/fence-guard.ts	execute_raw	11	the timeline rule of a page save reads beside the other fence guards of this file, at preparation and again in the save's transaction; heldWidenings is the query extract-facts ran itself, shared so the locked write asks it again
 src/core/trust/held-removals.ts	execute_raw	4
 src/core/trust/hidden-inputs.ts	execute_raw	3	whether an input of a written page, or every page that states a link its prompt names, is hidden from other readers, and the inline text of the pages a prompt quoted raw; the predicate is shared as SQL text with the raw scans of repair/atom-fence-rows.ts and converts with them
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description

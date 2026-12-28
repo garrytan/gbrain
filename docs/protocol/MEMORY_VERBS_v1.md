@@ -1045,6 +1045,10 @@ against their sanitized view, so private facts and non-world takes are never
 matched, echoed or diffed. The write goes through the same receipts, revision check,
 fences, write-through and grants as `put_page`, with revision-bound editing
 semantics: removing a materialized timeline bullet removes its timeline row.
+A `<REDACTED:pattern>` in the new text stands for the secret the page holds
+there: the secret stays, the receipt says so in `secrets_kept`, and a
+placeholder that fits more than one is refused with nothing saved
+([placeholders in saved text](../guides/write-refusals.md#placeholders-in-saved-text)).
 
 To add text under a heading, omit `expected_revision`: a `section` with `mode`
 `append` or `prepend` and no `occurrence` adds to the page as it is when the

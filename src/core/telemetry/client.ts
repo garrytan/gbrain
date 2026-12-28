@@ -194,9 +194,10 @@ function updateSettings(change: (s: Settings) => Settings | null, required: bool
 const switchedOn = (v: string | undefined) => !!v && !/^(0|false|no|off)$/i.test(v.trim());
 const CI_VARS = ['CI', 'CONTINUOUS_INTEGRATION', 'GITHUB_ACTIONS', 'GITLAB_CI', 'BUILDKITE', 'JENKINS_URL', 'TEAMCITY_VERSION', 'TF_BUILD'];
 export const inCi = (): boolean => CI_VARS.some(k => switchedOn(process.env[k]));
-/** GBRAIN_TELEMETRY=off or DO_NOT_TRACK, whatever the setting says; CI too while nobody answered. */
+/** GBRAIN_TELEMETRY=off (or 0, false, no) or DO_NOT_TRACK, whatever the setting says; CI too while nobody answered. */
 export function forcedOff(): boolean {
-  if (process.env.GBRAIN_TELEMETRY?.trim().toLowerCase() === 'off' || switchedOn(process.env.DO_NOT_TRACK)) return true;
+  const { GBRAIN_TELEMETRY: choice } = process.env;
+  if (choice?.trim() && !switchedOn(choice) || switchedOn(process.env.DO_NOT_TRACK)) return true;
   return inCi() && !!readSettings().default_on_at;
 }
 /** A default nobody answered sends nothing for its first day; an unreadable time sends nothing at all. */

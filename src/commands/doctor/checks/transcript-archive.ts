@@ -12,6 +12,7 @@
  *   - no maintenance pass has run the archive in stale_days (or ever, on a brain older than that): fix
  *     gbrain autopilot --install (persistent, so ask the user first);
  *   - session files are missing from the archive or saved only in part (archive-unread.ts);
+ *   - a page the user purged is there again (archive-deleted.ts);
  *   - days are held (listed with their codes), a reader failed, or the last pass recorded an error.
  * A harness with no readable sessions, or one no run has read yet, is informational.
  */
@@ -25,6 +26,7 @@ import {
   ARCHIVE_STALE_DAYS_KEY, DEFAULT_ARCHIVE_STALE_DAYS, readArchiveMaintenance,
 } from '../../../core/transcripts/archive-maintenance.ts';
 import { addDays, localDay } from '../../../core/transcripts/archive-day.ts';
+import { stillThereNote } from '../../../core/transcripts/archive-deleted.ts';
 import { unreadMessage } from '../../../core/transcripts/archive-unread.ts';
 
 const name = 'transcript_archive_freshness';
@@ -81,6 +83,7 @@ export async function checkTranscriptArchiveFreshness(
     if (status.rescope) problems.push(status.rescope.message.replace(/\.$/, ''));
     for (const e of status.errors) problems.push(e.reader + ' could not be read (' + e.code + '): ' + e.message.slice(0, 200));
     if (status.held.length) problems.push(status.held.length + ' day(s) held: ' + status.held.slice(0, 10).map(h => h.harness + ' ' + h.day + ' (' + h.code + ')').join(', ') + (status.held.length > 10 ? ', ...' : ''));
+    problems.push(...stillThereNote(status.still_there));
     const record = await readArchiveMaintenance(engine);
     if (record?.errors.length) problems.push('the last maintenance pass (' + record.at + ', ' + record.runner + ') recorded ' + record.errors.map(e => e.code).filter((c, i, a) => a.indexOf(c) === i).join(', ') + ': ' + record.errors[0]!.message.slice(0, 200));
     else if (record?.status === 'skipped' && record.code) problems.push('the last maintenance pass skipped the archive (' + record.code + '): ' + (record.message ?? ''));

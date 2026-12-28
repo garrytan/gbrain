@@ -125,6 +125,7 @@ export async function runBatchAll(opts: BatchAllOpts): Promise<BatchAllResult> {
       bootstrapReviewed: false,
       json: true,
       maxCostUsd: cap,
+      ...(opts.perSkillMaxCostUsd > 0 ? (remaining < opts.perSkillMaxCostUsd ? { brainWideCeiling: 'refuse' as const } : {}) : { brainWideCeiling: 'stop' as const }),
       maxCostSource: opts.maxCostSource ?? 'user',
       maxRuntimeMin: 30,
       force: opts.force,

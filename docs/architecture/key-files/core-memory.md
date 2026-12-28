@@ -15,7 +15,7 @@ notice). User guide: [core memory](../../guides/core-memory.md).
   `test/large-pages/segmented-core-list.test.ts`), `renderCoreBlock` (whole-page truncation, notice lines,
   withheld lines), `coreRevision`, the delivery sensitivity policy
   (`applyCoreSensitivity`: credential-like hits withhold, phone numbers and
-  private paths redact, an email address only when the operator's own pattern or blocklist matches it;
+  private paths redact, an email address only when it belongs to a login (`src/core/address-logins.ts`) or the operator's own pattern or blocklist matches it;
   `test/context-names-and-emails.test.ts`) and `loadCoreBlock` (runs inside `withEngineScope(engine, ...)` so owner-only checks read the engine's recorded schema version), which every delivery lane uses.
 - `src/core/persistence/core-guard.ts`: the write-path guard run from
   `preparePageMutation`: owner-only marking (`core_mark_owner_only`,

@@ -123,7 +123,7 @@ async function thinContacts(engine: BrainEngine): Promise<{ count: number; by_so
   const ranked = (await engine.listEnrichCandidates({
     order: 'owner-contact', types: ['person', 'company'], thinThreshold: THIN_BODY_CHARS, limit: THIN_CONTACTS_MAX,
     ownerSlug: owner.slug, ownerSourceId: owner.source_id,
-  })).filter(c => (c.contact_score ?? 0) > 0);
+  })).filter(c => (c.contact_score ?? 0) > 0 && !(c.slug === owner.slug && c.source_id === owner.source_id));
   const bySource: Record<string, number> = {};
   for (const c of ranked) bySource[c.source_id] = (bySource[c.source_id] ?? 0) + 1;
   return { count: ranked.length, by_source: bySource, pages: ranked.slice(0, THIN_CONTACTS_STORED).map(({ source_id, slug }) => ({ source_id, slug })) };

@@ -59,7 +59,7 @@ import { markMovedOn } from './moved-on.ts';
 import { maintenanceAttribution, suppliedTrustMarkerView } from './attribution.ts';
 import { readConnectorV2Cutoff } from './connector-checkpoint-migration.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
-import { purgedItemSkipped, purgedPageOfItem } from '../connectors/purged-item.ts';
+import { purgedItemSkipped, purgedPageOfItem, readAllAgain, type PurgedPage } from '../connectors/purged-item.ts';
 import { intentCarriesPurgedContent } from './purged-intent.ts';
 import { PERSISTENCE_IPC_MAX_BYTES } from './ipc.ts';
 import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.ts';
@@ -1022,14 +1022,14 @@ export class ManagedConnectorSync {
    * checkpoint waits on, and it never joins the automatic retry set. The item stays skipped on every run that lists the
    * same content until the owner clears the tombstone (`gbrain pages unpurge <slug>`).
    */
-  private skipPurged(slug: string, row: WriteRequest | null, item?: string): void {
+  private skipPurged(slug: string, row: WriteRequest | null, item?: PurgedPage): void {
     if (row) {
       this.receipts = this.receipts.filter(id => id !== row.id);
       for (const stage of this.staged) stage.receipts = stage.receipts.filter(id => id !== row.id);
     }
     this.counts.purged_skipped++;
     this.purged.push({ slug, request_id: row?.request_id ?? null, at: new Date().toISOString() });
-    process.stderr.write(item ? `[connector] ${this.sourceId}: ${purgedItemSkipped(this.sourceId, slug, item)}\n` : `[connector] ${this.sourceId}: skipped ${slug}: its content matches a page purge tombstone${row ? ` (request ${row.request_id})` : ''}; `
+    process.stderr.write(item ? `[connector] ${this.sourceId}: ${purgedItemSkipped(this.sourceId, slug, item, this.connector, true)}\n` : `[connector] ${this.sourceId}: skipped ${slug}: its content matches a page purge tombstone${row ? ` (request ${row.request_id})` : ''}; `
       + `the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug}\n`);
   }
   /**
@@ -1047,11 +1047,11 @@ export class ManagedConnectorSync {
    * guard's refusal, which `submit` and the pending-set paths skip the same way. An item whose page was purged and that
    * has another text now is skipped too: the answer then names the purged page.
    */
-  private async carriesPurgedPage(slug: string, content: string | undefined): Promise<{ item?: string } | null> {
+  private async carriesPurgedPage(slug: string, content: string | undefined): Promise<{ item?: PurgedPage } | null> {
     return this.hasPagePurges ? this.purgedNow(slug, content) : null;
   }
   /** Whether a page tombstone of the source matches this content or its item now, read without the per-run presence shortcut. */
-  private async purgedNow(slug: string, content: string | undefined): Promise<{ item?: string } | null> {
+  private async purgedNow(slug: string, content: string | undefined): Promise<{ item?: PurgedPage } | null> {
     if (!content) return null;
     if (await intentCarriesPurgedContent(this.engine, { source_id: this.sourceId, slug, intent: { content } }, { facts: false, pages: true })) return {};
     const item = await purgedPageOfItem(this.engine, this.sourceId, content, slug);
@@ -1379,7 +1379,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     // The page can have been purged while this write waited, or since the sync began.
     const purged = source.purges && p.kind === 'connector_v2_import' && typeof p.content === 'string' ? await purgedPageOfItem(tx, row.source_id, p.content, row.slug) : null;
     if (purged) throw connectorPublicationRefusal('purged_content', 'The page of this item was purged.', row,
-      `The owner purged ${purged} in ${row.source_id}, the page of this item, so the item stays out of the brain. To let it back in: gbrain pages unpurge ${purged} --source ${row.source_id}`);
+      `The owner purged ${purged.slug} in ${row.source_id}, the page of this item, so the item stays out of the brain. To let it back in: gbrain pages unpurge ${purged.slug} --source ${row.source_id}, then ${readAllAgain(row.source_id, String(source.config.kind ?? ''), true)}`);
   };
   const validate = (tx: BrainEngine) => validateWith(tx, SOURCE_SQL);
   await validate(engine);

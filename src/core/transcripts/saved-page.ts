@@ -16,6 +16,7 @@ import { bodyLines } from '../page-body/segment-lines.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { isDatedTimelineLine } from '../timeline-citations.ts';
 import { MESSAGE_ANCHOR_RE } from '../outside-content.ts';
+import { loadPatterns } from '../skillpack/harvest-lint.ts';
 import { importerWroteLiveTextSql } from './importer-provenance.ts';
 import { renderPartContent, type RenderedPart } from './render.ts';
 
@@ -116,6 +117,33 @@ export async function readSavedParts(engine: BrainEngine, sourceId: string, base
   return out;
 }
 
+/** Earlier versions of the import also masked these two, meant for published skills: an agent's name, email addresses. */
+export const FORMERLY_MASKED = loadPatterns().slice(0, 2).map(pattern => pattern.regex);
+export const USER_MARK = '<REDACTED:user-pattern>';
+
+/** A text in pieces: what was masked then has `was`. */
+export function maskedBefore(text: string): Array<{ text: string; was?: string }> {
+  let pieces: Array<{ text: string; was?: string }> = [{ text }];
+  for (const pattern of FORMERLY_MASKED) {
+    pieces = pieces.flatMap(piece => {
+      if (piece.was) return [piece];
+      const out: typeof pieces = [];
+      let at = 0;
+      for (const hit of piece.text.matchAll(pattern)) {
+        out.push({ text: piece.text.slice(at, hit.index) }, { text: hit[0], was: USER_MARK });
+        at = hit.index + hit[0].length;
+      }
+      return [...out, { text: piece.text.slice(at) }];
+    });
+  }
+  return pieces;
+}
+/** A text as a page of then shows it. */
+export const shownBefore = (text: string) => maskedBefore(text).map(piece => piece.was ?? piece.text).join('');
+/** A speaker's label as a page of then shows it: `speakerLabel` takes the colon out of the mark. */
+export const LABEL_MARK = USER_MARK.replace(':', ' ');
+export const labelBefore = (label: string) => maskedBefore(label).map(piece => (piece.was ? LABEL_MARK : piece.text)).join('');
+
 /** Where a turn stands; a message without a time of its own can stand anywhere. */
 const place = (turn: SavedTurn) => `${turn.label}\u0000${turn.timestamp}`;
 const hashOf = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 10);
@@ -134,17 +162,21 @@ export async function readOwnText(engine: BrainEngine, sourceId: string, baseSlu
 
 /**
  * How many characters of each of the page's turns are the message's own words; what follows, on a line of its own, was
- * added under it. They are what the importer recorded or what the chat's message says (`now`), whichever is more. A turn
+ * added under it. They are what the importer recorded or what the chat's message says (`now`), whichever is more, also as an earlier version masked it. A turn
  * neither of them knows (a page of an older version whose chat was shortened since) stays whole.
  */
 function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): number[] {
-  const said = Map.groupBy(now, place);
+  const masked = part.edited && part.turns.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(LABEL_MARK));
+  const said = Map.groupBy(masked ? [...now, ...now.map(turn => ({ ...turn, label: labelBefore(turn.label), text: shownBefore(turn.text) }))] : now, place);
   return part.turns.map((turn, i) => {
     const { text } = turn;
     if (!part.edited) return text.length;
+    // A page that hides a login shows the other addresses beside it.
+    const shown = new Set(masked ? maskedBefore(text).filter(piece => piece.was).map(piece => piece.text) : []);
+    const beside = (one: string) => (masked ? maskedBefore(one).map(piece => (shown.has(piece.text) ? piece.text : piece.was ?? piece.text)).join('') : one);
     const ends = (length: number) => length > 0 && (length === text.length || text[length] === '\n');
     const lengths = [
-      ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])].map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
+      ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])].flatMap(one => [one, beside(one)]).map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
       ...(own[hashOf(place(turn))] ?? []).map(one => one.split('.')).filter(([length, hash]) => ends(Number(length)) && hashOf(text.slice(0, Number(length))) === hash).map(([length]) => Number(length)),
     ];
     return Math.max(0, ...lengths.filter(ends)) || text.length;

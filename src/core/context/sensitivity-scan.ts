@@ -14,7 +14,8 @@
  *       hatch only works if we load and pass it here;
  *   (b) `findPii` over the ordered PII_PATTERNS array
  *       (eval-capture-scrub.ts — phone/SSN/JWT/Bearer/Luhn-gated CC). An
- *       email address is ordinary page content here and is no finding;
+ *       email address is ordinary page content here and is no finding; text
+ *       that only looks like one is (address-logins.ts);
  *   (c) the hardcoded private path-shape family + the operator word
  *       blocklist, ported from scripts/check-no-pii-in-agent-voice.sh
  *       (the MECHANISM — pipe-separated case-insensitive word-boundary
@@ -47,8 +48,11 @@ import { findPii } from '../eval-capture-scrub.ts';
 import {
   SCAN_ALLOW_FILENAME,
   scanText,
+  TRANSCRIPT_LANE_SCAN_OPTS,
   valueAllowlisted,
 } from '../secret-scan.ts';
+import { labeledValueIsCredential } from '../secret-scan-labeled.ts';
+import { loginSpans, PASSWORD_WORD } from '../address-logins.ts';
 import type { ImportRedactionPattern } from '../transcripts/render.ts';
 import { loadUserPatterns } from '../skillpack/harvest-lint.ts';
 import { defaultUserPatternsPath } from '../transcripts/render.ts';
@@ -242,8 +246,9 @@ export function scanSensitive(
   // `Bearer <vendor key>` collapses onto the vendor finding. The PII bearer
   // match includes the `Bearer ` keyword; the token-only fingerprint is the
   // one secret-scan emits, so both spellings are checked.
+  const logins = new Set(loginSpans(text).map(f => f.start));
   for (const f of findPii(text)) {
-    if (f.family === 'email') continue;
+    if (f.family === 'email' && !logins.has(f.start)) continue;
     const value = text.slice(f.start, f.end);
     const tokenOnly = value.replace(/^[Bb]earer\s+/, '');
     if (
@@ -268,6 +273,50 @@ export function scanSensitive(
     scanRegexFamily(out, text, regex, 'pattern-file', config.allowlist);
   }
 
+  return out;
+}
+
+const LOGIN_WORD = `(?:${PASSWORD_WORD}|(?<![a-z])(?:pass|pw|sshpass|log[ -]?in|creds?|credentials?|secret|token|api[ _-]?key)(?![a-z]))`;
+// nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compile-time literal; bounded quantifiers
+const LOGIN_WORD_RE = new RegExp(LOGIN_WORD, 'i');
+/** A line about a password; not the program that keeps them, or work on them. */
+// nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compile-time literal; bounded quantifiers
+const PASSWORD_LINE_RE = new RegExp(`(?<!1)${PASSWORD_WORD}(?!\\s(?:resets|manager|policy|policies)(?![a-z]))|(?<![a-z])(?:pass|pw)["'\`*_]{0,4}\\s{0,4}(?:[:=：|]|-\\s)`, 'i');
+/** `pin 4711`. */
+const PIN_RE = /(?<![a-z])(?:pin|passcode)["'`*_]{0,4}\s{0,4}(?:[:=：-]|is|was)?\s{0,4}(\d{4,12})(?!\d)/gi;
+/** A date, quarter, version, number with a unit or issue reference; a page's name; the password manager. */
+const NOT_TYPED_RE = /^(?:q[1-4][-/']?\d{2,4}|\d{2,4}[-/]?q[1-4]|v?\d[\d.,:/-]*|\d+[a-z]{1,4}|\d+(?:st|nd|rd|th)-.*|\d{4}-\d{2}-\d{2}t.*|1password.*|[a-z0-9-]+(?:\/[a-z0-9-]+)+|\S+\.[a-z]{2,4})$/i;
+const REFERENCE_RE = /^(?:[A-Z]{1,8}-\d{1,6}|[A-Z]{1,3}\d{1,6}|[A-Z]{1,8}\d{1,3}|[@#+].*)$/;
+const bare = (word: string) => word.length > 256 ? '' : word.replace(/^["'`(*_[]+|["'`)*_\].,;:?]+$/g, '');
+const looksTyped = (value: string) => value.length >= 6 && /[a-z]/i.test(value) && /[\d!$^*~]|[a-z][#%&+][a-z]/i.test(value) && !value.includes('@')
+  && !NOT_TYPED_RE.test(value) && !REFERENCE_RE.test(value) && labeledValueIsCredential(value, 'pair');
+
+/**
+ * A password on an entry that has an email address, for compiled context. The address alone used to keep such a page out
+ * of the file; it is ordinary content now, a password typed beside it, or a line that talks about one, is not. An entry without an address is read as
+ * before, and a page left out for nothing is named with its fingerprint like every other one.
+ */
+export function scanLogins(text: string, config: SensitivityScanConfig): SensitivityFinding[] {
+  const addresses = findPii(text).filter(f => f.family === 'email');
+  if (!addresses.length) return [];
+  const out: SensitivityFinding[] = scanText(text, { allowlist: config.allowlist, ...TRANSCRIPT_LANE_SCAN_OPTS })
+    .map(f => ({ family: `secret:${f.pattern}`, fingerprint: f.fingerprint }));
+  const found = (value: string) => pushUnlessAllowed(out, 'secret:labeled_credential', value, config.allowlist);
+  for (const [, digits] of text.matchAll(PIN_RE)) found(digits!);
+  for (const line of text.split('\n')) {
+    if (PASSWORD_LINE_RE.test(line)) found(line.trim());
+    else if (LOGIN_WORD_RE.test(line)) for (const word of line.split(/\s+/)) if (looksTyped(bare(word))) found(bare(word));
+  }
+  // Right beside the address, whatever stands between them.
+  for (const { start, end } of addresses) {
+    const next = /^["'`*_>)\]]{0,4}(\s{0,4}[/:|]\s{0,4}|\s{0,4}(?:[,;]|-|–|—|\(|=)?\s{0,4})["'`*_(]{0,4}([^\s"'`|]{4,128})/.exec(text.slice(end, end + 160));
+    const last = /([^\s"'`|]{4,128})["'`*_)]{0,4}\s{0,4}(?:[/:|,;-]|–|—)?\s{0,4}["'`*_(<[]{0,4}$/.exec(text.slice(Math.max(0, start - 160), start));
+    const value = next ? bare(next[2]!) : '';
+    // Plain letters count when they are joined to the address (`ADDRESS:WORD`) or are several words in one (`ADDRESS / WORD-WORD`).
+    const joined = next?.[1] === ':' || (/[/:]/.test(next?.[1] ?? '') && /[-_.]/.test(value)) || /^[a-z]+(?:[-_.][a-z]+){2,}$/i.test(value);
+    if (value && (looksTyped(value) || (joined && /^[\w.-]{4,}$/.test(value) && !NOT_TYPED_RE.test(value) && labeledValueIsCredential(value, 'single')))) found(value);
+    if (last && looksTyped(bare(last[1]!))) found(bare(last[1]!));
+  }
   return out;
 }
 

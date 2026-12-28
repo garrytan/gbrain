@@ -54,6 +54,7 @@ import { privacyAliasSql, privacyPartSql, readHonorAliases } from '../search/pri
 import { parseSourceConfig } from '../sources-load.ts';
 import { isWriteThroughDisabled, scannerSlugRootMode } from '../write-through.ts';
 import { factDerivationInputPageJoinSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from './provenance-slug-sql.ts';
+import { factInputGoneSql } from './private-fact-pages.ts';
 import { withdrawalCoversRowSql } from './withdrawal-schema.ts';
 import { recordFactWithdrawal } from './withdrawal.ts';
 
@@ -129,34 +130,42 @@ async function storedWithdrawals(engine: BrainEngine, sourceId: string): Promise
 
 /**
  * Records loaded withdrawals and ends the active facts they cover, as the forget that wrote them would have here: each
- * under its own subject and day. A fact whose pages cannot be changed (a facts table that does not parse) stops neither
+ * under its own subject and day, and a private fact that lost a page it came from under a `world` withdrawal too (privateFactLostInput). A fact whose pages cannot be changed (a facts table that does not parse) stops neither
  * the others nor the rows; it still ends, and is counted.
  */
 async function recordLoaded(engine: BrainEngine, sourceId: string, loaded: readonly FiledWithdrawal[]): Promise<number> {
   const rows = JSON.stringify(loaded);
+  const [schema] = await engine.executeRaw<{ inputs: boolean }>("SELECT pg_catalog.to_regclass('public.derivation_inputs') IS NOT NULL AS inputs");
   // One arm per fingerprint version: an OR of the two keeps either from being looked up, and compares every pair.
-  const active = await engine.executeRaw<{ id: number; fact: string; visibility: string; subject: string; withdrawn_on: string }>(`WITH w AS MATERIALIZED (
+  const active = await engine.executeRaw<{ id: number; fact: string; visibility: FiledWithdrawal['visibility']; subject: string; fact_hash: string; withdrawn_on: string; lost_input: boolean }>(`WITH w AS MATERIALIZED (
       SELECT * FROM jsonb_to_recordset($2::text::jsonb) AS r(visibility text, subject text, fact_hash text, withdrawn_on text)),
     older AS MATERIALIZED (SELECT f.id, gbrain_fact_fingerprint_v1(f.fact) AS fact_hash FROM facts f WHERE f.source_id = $1 AND f.expired_at IS NULL),
     matched AS (SELECT f.id, w.visibility, w.subject, w.withdrawn_on, w.fact_hash FROM w JOIN facts f ON f.source_id = $1 AND f.visibility = w.visibility AND gbrain_fact_fingerprint(f.fact) = w.fact_hash
+      UNION SELECT f.id, w.visibility, w.subject, w.withdrawn_on, w.fact_hash FROM w JOIN facts f ON w.visibility = 'world' AND f.source_id = $1 AND f.visibility = 'private' AND gbrain_fact_fingerprint(f.fact) = w.fact_hash
       UNION SELECT o.id, w.visibility, w.subject, w.withdrawn_on, w.fact_hash FROM w JOIN older o ON o.fact_hash = w.fact_hash)
-    SELECT DISTINCT f.id, f.fact, f.visibility, w.subject, w.withdrawn_on FROM matched w JOIN facts f ON f.id = w.id
-    WHERE f.source_id = $1 AND f.visibility = w.visibility AND f.expired_at IS NULL AND ${withdrawalCoversRowSql('w', 'f')} ORDER BY f.id, w.subject`, [sourceId, rows]);
+    SELECT DISTINCT f.id, f.fact, f.visibility, w.subject, w.fact_hash, w.withdrawn_on, g.lost AS lost_input FROM matched w JOIN facts f ON f.id = w.id
+      CROSS JOIN LATERAL (SELECT f.visibility = 'private' AND ${schema?.inputs ? factInputGoneSql('f') : 'false'} AS lost) g
+    WHERE f.source_id = $1 AND (f.visibility = w.visibility OR (w.visibility = 'world' AND g.lost)) AND f.expired_at IS NULL AND ${withdrawalCoversRowSql('w', 'f')} ORDER BY f.id, w.subject`, [sourceId, rows]);
   const managed = active.length > 0 && await managedPersistenceEnabled(engine);
   const attribution = await maintenanceAttribution(engine);
   const write = <T>(run: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => managed ? withCoordinatedWrite(tx, [sourceId], () => run(tx), attribution) : withWriteAttribution(tx, attribution, () => run(tx)));
   let pagesLeft = 0;
-  for (const { id, fact, visibility, subject, withdrawn_on } of active) {
+  const record = (db: BrainEngine, withdrawals: readonly FiledWithdrawal[]) => db.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
+    SELECT $1, w.visibility, w.subject, w.fact_hash, w.withdrawn_on::timestamp AT TIME ZONE 'UTC'
+    FROM jsonb_to_recordset($2::text::jsonb) AS w(visibility text, subject text, fact_hash text, withdrawn_on text) ON CONFLICT DO NOTHING`, [sourceId, JSON.stringify(withdrawals)]);
+  for (const { id, fact, visibility, subject, fact_hash, withdrawn_on, lost_input } of active) {
     try {
       await write(tx => recordFactWithdrawal(tx, Number(id), sourceId, false, { publicationId: randomUUID(), semanticReview: false, loaded: { subject, withdrawnAt: `${withdrawn_on}T00:00:00Z` } }));
     } catch {
       pagesLeft++;
-      await write(tx => tx.expireFactsByWithdrawal(sourceId, visibility, fact, subject));
+      const labels = lost_input ? ['private', 'world'] as const : [visibility];
+      await write(async tx => {
+        for (const label of labels) await tx.expireFactsByWithdrawal(sourceId, label, fact, subject);
+        if (lost_input) await record(tx, labels.map(label => ({ visibility: label, subject, fact_hash, withdrawn_on })));
+      });
     }
   }
-  await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
-    SELECT $1, w.visibility, w.subject, w.fact_hash, w.withdrawn_on::timestamp AT TIME ZONE 'UTC'
-    FROM jsonb_to_recordset($2::text::jsonb) AS w(visibility text, subject text, fact_hash text, withdrawn_on text) ON CONFLICT DO NOTHING`, [sourceId, rows]);
+  await record(engine, loaded);
   bumpWithdrawalVersion();
   return pagesLeft;
 }

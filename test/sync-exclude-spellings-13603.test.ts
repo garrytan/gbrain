@@ -101,4 +101,10 @@ describe('sync.exclude spellings', () => {
     expect(excludeGlobs('[a]/,b\nc.md', ['/d/'])).toEqual(['d/**', '[a]/**', 'b', 'c.md']);
     expect(matchesAnyGlob('notes/a.md', excludeGlobs('/'))).toBe(false);
   });
+
+  test('a JSON list with paths added before or behind it keeps out all it names', () => {
+    for (const stored of ['["private/","drafts/"],latest.md', '[ "private/", "drafts/" ]\nlatest.md', 'private/,["drafts/"],latest.md', '["private/","drafts/","latest.md"', '"private/","drafts/","latest.md"']) {
+      expect({ stored, globs: excludeGlobs(stored) }).toEqual({ stored, globs: ['private/**', 'drafts/**', 'latest.md'] });
+    }
+  });
 });

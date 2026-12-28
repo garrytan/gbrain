@@ -16,8 +16,8 @@ export interface SavedCard {
   viewer_sha256: string;
 }
 export interface PaymentSettings { version: 1; enabled: boolean; browser_url: string | null }
-/** `requested` waits for the owner, `paying` has used his yes up. Everything after that is an end, except `bank` and `unknown`, which can still turn into `paid`. */
-export type PurchaseStatus = 'requested' | 'opening' | 'ready' | 'paying' | 'paid' | 'bank' | 'unknown' | 'refused' | 'declined' | 'expired';
+/** `requested` waits for the owner, `paying` has used his yes up. Everything after that is an end, except `bank` and `unknown`, which can still turn into `confirmed`: the shop's page says that the order is there, and nobody but the bank knows about the money. */
+export type PurchaseStatus = 'requested' | 'opening' | 'ready' | 'paying' | 'confirmed' | 'bank' | 'unknown' | 'refused' | 'declined' | 'expired';
 export interface Purchase {
   version: 1; id: string; status: PurchaseStatus; code: string | null; url: string; item: string; amount_minor: number; currency: string; pay_button: string;
   /** The button that leads from the card form to `pay_button`, and the choice that brings the card form up. Null when the checkout needs neither. */
@@ -25,6 +25,8 @@ export interface Purchase {
   requested_by: string; requested_at: string; changed_at: string; snapshot: PurchaseSnapshot | null; card_last4: string | null; approved_at: string | null;
   /** What the page showed instead, when it differs from the request. */
   found_minor: number | null;
+  /** With `confirmed`: the sentence on the shop's page that says so, and the shop's number for the order. Texts from a web page. */
+  shop_says: string | null; order_number: string | null;
 }
 
 /** How long the owner has to open the link, and then to say yes to what he sees. */
@@ -57,7 +59,7 @@ export class PaymentFiles {
 
   create(request: Pick<Purchase, 'url' | 'item' | 'amount_minor' | 'currency' | 'pay_button' | 'next_button' | 'card_choice' | 'requested_by'>): Purchase {
     const at = new Date(this.now()).toISOString();
-    const purchase: Purchase = { version: 1, id: randomBytes(16).toString('base64url'), status: 'requested', code: null, ...request, requested_at: at, changed_at: at, snapshot: null, card_last4: null, approved_at: null, found_minor: null };
+    const purchase: Purchase = { version: 1, id: randomBytes(16).toString('base64url'), status: 'requested', code: null, ...request, requested_at: at, changed_at: at, snapshot: null, card_last4: null, approved_at: null, found_minor: null, shop_says: null, order_number: null };
     mkdirPrivate(this.folder(purchase.id), this.dir);
     this.save(purchase);
     return purchase;
@@ -107,7 +109,7 @@ export class PaymentFiles {
   claimed(id: string): boolean { return existsSync(join(this.folder(id), 'yes-used')); }
 
   savePicture(id: string, which: 'before' | 'after', image: Buffer): void { atomicWriteFileSync(join(this.folder(id), `${which}.img`), image as never, { mode: 0o600 }); }
-  /** The shop's own words after a payment with an unclear end. A text from a web page, so it stays out of `purchase.json`, which the agent hears about. */
+  /** The shop's own words after a payment with an unclear end. It can be a whole page, so it stays out of `purchase.json`, which the agent hears about. */
   saveShopSays(id: string, text: string): void { atomicWriteFileSync(join(this.folder(id), 'shop-says.txt'), text, { mode: 0o600 }); }
   shopSays(id: string): string | null {
     const path = join(this.folder(id), 'shop-says.txt');

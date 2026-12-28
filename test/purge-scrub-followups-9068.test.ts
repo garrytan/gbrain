@@ -310,13 +310,13 @@ describe('#9068 removing a source scrubs every row that names its pages', () => 
       const id = 'source-reused', slug = 'notes/reused-page', query = `reused ${randomUUID()}`;
       await traced(engine, id, slug);
       let calls = 0;
-      const racing = { executeRaw: async (sql: string, params?: unknown[]) => {
-        if (calls++ === 1) {
+      const racing = { transaction: engine.transaction.bind(engine), executeRaw: async (sql: string, params?: unknown[]) => {
+        if (calls++ === 0) {
           await traced(engine, id, slug);
           await engine.logEvalCandidate(candidate(query, [slug, OTHER], [id]));
         }
         return engine.executeRaw(sql, params);
-      } } as Pick<BrainEngine, 'executeRaw'>;
+      } } as Pick<BrainEngine, 'executeRaw' | 'transaction'>;
       expect(await deleteSourceRow(racing, id)).toBe(true);
       expect({ engine: engine.kind, residue: await residue(engine, id, slug) }).toEqual({ engine: engine.kind, residue: { retrieval_event_pages: 1,
         retrieval_event_links: 1, retrieval_feedback: 2, retrieval_weights: 2, context_volunteer_events: 1, mention_gazetteer_entries: 1 } });

@@ -1,4 +1,5 @@
 import { requireLedgerPoliciesSql } from '../derived-state-maintainers.ts';
+import { holdingSlugSql } from '../facts-fence.ts';
 
 /**
  * Characters folded to a space before hashing, so punctuation variants of one
@@ -77,6 +78,11 @@ export function ownedMemorySubjectSql(subject: string): string {
 /** Whether row `r` sits on an owned memory page (a member page or the scope page), as SQL (access/member-facts.ts onOwnedMemoryPageSql). */
 export function ownedMemoryPageRowSql(r: string): string {
   return `(starts_with(COALESCE(${r}.source_markdown_slug, ''), 'memory/members/') OR COALESCE(${r}.source_markdown_slug, '') = 'memory/scope')`;
+}
+
+/** Fact row `f` sits on a page that holds facts about others, a holding page or an owned memory page, so taking its claim back there needs that page as a subject too. */
+export function ownPageSubjectSql(f: string): string {
+  return `((${holdingSlugSql(`${f}.source_markdown_slug`)} OR ${ownedMemoryPageRowSql(f)}) AND ${f}.entity_slug IS NOT NULL)`;
 }
 
 /**

@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1104 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1105 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -237,6 +237,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="fact_already_expired"></a>[`fact_already_expired`](../reference/error-codes-catalog.md#fact_already_expired) | caller | 1 | The fact had already expired before this write. |
 | <a id="fact_not_found"></a>[`fact_not_found`](../reference/error-codes-catalog.md#fact_not_found) | caller | 1 | Fact not found. |
 | <a id="fact_withdrawn"></a>[`fact_withdrawn`](../reference/error-codes-catalog.md#fact_withdrawn) | caller | 1 | `remember`, or an owner `gbrain trust release` that writes a held fact into its entity page's `## Facts` table (a managed brain), refused a claim that was explicitly forgotten for this subject (wire `invalid_params`, message prefix `fact_withdrawn:`); nothing was saved, and a refused release leaves the fact held. |
+| <a id="facts_left_behind"></a>[`facts_left_behind`](../reference/error-codes-catalog.md#facts_left_behind) | caller | 1 | Deleting a page, or giving its slug to another page, needs a database login that can read and change every fact that came from it; this one cannot, so nothing was changed. |
 | <a id="facts_payload_expired"></a>[`facts_payload_expired`](../reference/error-codes-catalog.md#facts_payload_expired) | server | 1 | The accepted fact extraction failed and its retained payload has expired. |
 | <a id="fence_row_changed"></a>[`fence_row_changed`](../reference/error-codes-catalog.md#fence_row_changed) | caller | 1 | A fact was not indexed from the facts fence row its request names because that row no longer reads back as the fact (removed, struck, emptied, another visibility or other text), or, for an owner release of a held row, because its context or source was edited after the hold (`held_row_edited`, named in the message); nothing was written, and a refused release leaves the fact held. |
 | <a id="forget_requires_owner"></a>[`forget_requires_owner`](../reference/error-codes-catalog.md#forget_requires_owner) | consent | 3 | A caller asked to forget a fact (remote forget) or remove a take (takes_remove) more trusted than its own writes, so nothing was removed and the owner was asked instead. |

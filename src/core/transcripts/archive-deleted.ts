@@ -3,7 +3,8 @@
  * day's ledger row, so it outlasts the purge of the deleted page; the ledger holds no text of the chat.
  */
 import type { BrainEngine } from '../engine.ts';
-import { ledgerSlugs, pendingSnapshot, readArchiveLedger, writeArchiveLedger, type ArchiveLedgerEntry } from './archive-pending.ts';
+import { catchUpFrom } from './archive-maintenance.ts';
+import { ARCHIVE_INGESTED_VIA, ledgerSlugs, pendingSnapshot, readArchiveLedger, writeArchiveLedger, type ArchiveLedgerEntry } from './archive-pending.ts';
 
 type PageState = 'live' | 'other' | 'moved' | 'deleted' | 'purged';
 type PageStates = Map<string, { state: PageState; at?: number }>;
@@ -49,7 +50,7 @@ function writtenAgain(row: ArchiveLedgerEntry): ArchiveLedgerEntry {
   return { source_id, harness, conversation_key_hash, day, slug, parts, messages, ids, times };
 }
 
-/** Brings the marks in line with the pages before a run writes anything. A restored page loses its mark; a day whose purge was taken back (`gbrain pages unpurge`) is written again. */
+/** Brings the marks in line with the pages before a run writes anything. A restored page loses its mark; a day whose purge was taken back (`gbrain pages unpurge`) is written again. Either way the maintenance pass reads the day once more, for what was said while it was left out. */
 export async function markDeletedDays(engine: BrainEngine, sourceId: string, ledger: Map<string, ArchiveLedgerEntry>, run: { dryRun: boolean; touched: Set<string>; saveTouched: () => Promise<void> }): Promise<void> {
   const rows = [...ledger].filter(([, row]) => row.hash || row.pending);
   const states = await pageStates(engine, sourceId, rows.flatMap(([, row]) => dayNames(row)));
@@ -62,6 +63,7 @@ export async function markDeletedDays(engine: BrainEngine, sourceId: string, led
     const next: ArchiveLedgerEntry = unpurged ? writtenAgain(row) : { ...rest, ...(replaced?.length ? { replaced } : {}), ...(deleted ? { deleted } : {}) };
     ledger.set(key, next);
     if (run.dryRun) continue;
+    if (row.deleted && !deleted) await catchUpFrom(engine, row.day);
     if (deleted !== row.deleted && !run.touched.has(row.day)) { run.touched.add(row.day); await run.saveTouched(); }
     await writeArchiveLedger(engine, next);
   }
@@ -82,6 +84,33 @@ export function deletedDaysNote(days: ReadonlyArray<{ status: string }>): string
   return n ? [n + ' conversation day(s) whose page you deleted were left out; gbrain transcripts archive allow <slug> lets the archive save one again'] : [];
 }
 
+/** A deleted day under the name of the page the user deleted. */
+export type DeletedDay = { harness: string; day: string; slug: string };
+
+/**
+ * The deleted days, and the purged pages of theirs that are there: a release before the marks could save a purged day
+ * again. The archive leaves such a page alone, since somebody can have written on it, and its owner is told. A page counts
+ * when the archive made it; one that came from a file (a Git checkout) doesn't say who made it, and counts too. It can be
+ * the owner's own copy, so what he is told fits both, and the first step he gets is to read the page.
+ */
+export async function readDeletedDays(engine: BrainEngine, sourceId: string, rows: Iterable<ArchiveLedgerEntry>): Promise<{ deleted: DeletedDay[]; still_there: string[] }> {
+  const days = [...rows].filter(row => row.deleted);
+  if (!days.length) return { deleted: [], still_there: [] };
+  const names = days.flatMap(dayNames);
+  const states = await pageStates(engine, sourceId, names);
+  const there = await engine.executeRaw<{ slug: string }>(
+    `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL AND p.frontmatter->'transcript_archive' IS NOT NULL
+       AND (p.ingested_via = $3 OR p.source_path IS NOT NULL) AND EXISTS (SELECT 1 FROM page_purges g WHERE g.source_id = p.source_id AND g.slug = p.slug)
+     ORDER BY p.slug`, [sourceId, names, ARCHIVE_INGESTED_VIA]);
+  const removed = (row: ArchiveLedgerEntry) => dayNames(row).find(slug => states.get(slug)?.state === 'purged')
+    ?? dayPages(row).find(slug => !['live', 'moved'].includes(states.get(slug)?.state ?? '')) ?? (row.slug ?? row.pending?.slug)!;
+  return { deleted: days.map(row => ({ harness: row.harness, day: row.day, slug: removed(row) })), still_there: there.map(page => page.slug) };
+}
+
+export function stillThereNote(slugs: readonly string[]): string[] {
+  return slugs.length ? [slugs.length + ' page(s) you purged were saved again since and are still there; gbrain transcripts archive status names them and says what you can do'] : [];
+}
+
 export type AllowedDay = { slug: string; harness: string; day: string; source_id: string; purged?: string };
 
 /** Lets the archive save a deleted day again. A purged page keeps its own way back, `gbrain pages unpurge` (`purged` names it). Null when no deleted day has this page. */
@@ -91,7 +120,10 @@ export async function allowDeletedDay(engine: BrainEngine, sourceId: string, slu
     const states = await pageStates(engine, sourceId, dayNames(row));
     if (!deletedAs(row, states)) continue;
     const purged = dayNames(row).find(page => states.get(page)?.state === 'purged');
-    if (!purged) await writeArchiveLedger(engine, writtenAgain(row));
+    if (!purged) {
+      await catchUpFrom(engine, row.day);
+      await writeArchiveLedger(engine, writtenAgain(row));
+    }
     return { slug, harness: row.harness, day: row.day, source_id: sourceId, ...(purged ? { purged } : {}) };
   }
   return null;

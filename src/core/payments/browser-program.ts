@@ -12,7 +12,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ANSWER } from './answer.ts';
 import { amountsIn, brandWords, canonicalSnapshot, cardFlaw, codeLength, findTotal, SEAL_KEY_INFO, type CardForBrowser, type CurrencyForm, type PurchaseSnapshot, type SealedCard, type Total, type TotalNote } from './shared.ts';
-import { forOwner, isAnswer, lineKey, verdict } from './shop-says.ts';
+import { forOwner, isAnswer, isOrder, isRefusal, isTrouble, lineKey, owes, quoted, verdict } from './shop-says.ts';
 
 interface Locator { click(o?: object): Promise<unknown> }
 interface Frame { evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<Awaited<T>>; locator(selector: string): Locator }
@@ -33,8 +33,12 @@ interface Seen { origin: string; page: string; filled: string; big: number; fiel
 export interface PrepareInput { id: string; url: string; buttons: Buttons; amount_minor: number; form: CurrencyForm; seed: string }
 export interface LookInput { snapshot: PurchaseSnapshot; buttons: Buttons; form: CurrencyForm }
 export interface PayInput extends LookInput { sealed: SealedCard; wait_ms: number }
-/** `finished` says that the last button was pressed, at a shop with a step before it. `said` is what the shop's page said before that, by `lineKey`. */
-interface Run { page: Page; said: Set<string>; secret: Uint8Array; used: boolean; frames: number; total: Total; finished: boolean }
+/**
+ * `finished` says that the last button was pressed, at a shop with a step before it. `said` is what the shop's page said before that, and `complaints`
+ * what the form said about its emptied fields, both by `lineKey`. After `refused`, when the shop said that the payment was refused, and after
+ * `trouble`, any other error, nothing seen later counts as the order: a shop can go on to the page of an earlier one.
+ */
+interface Run { page: Page; said: Set<string>; complaints: Set<string>; refused: boolean; trouble: boolean; secret: Uint8Array; used: boolean; frames: number; total: Total; finished: boolean }
 type Put = { origin: string; field: Field; value: string };
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -367,7 +371,7 @@ async function prepare(input: PrepareInput): Promise<Record<string, unknown>> {
   const half = await quietly(() => page.evaluate(() => Array.from(crypto.getRandomValues(new Uint8Array(32))), null));
   if (!half || half.length !== 32) { await close(page); return { code: 'page_not_readable' }; }
   const secret = hkdf(sha256, new Uint8Array([...half, ...fromBase64url(input.seed)]), undefined, bytes('gbrain-browser-key-1'), 32);
-  runs.set(input.id, { page, said: new Set(seen.said.map(lineKey)), secret, used: false, frames: seen.big, total, finished: false });
+  runs.set(input.id, { page, said: new Set(seen.said.map(lineKey)), complaints: new Set(), refused: false, trouble: false, secret, used: false, frames: seen.big, total, finished: false });
   return { code: 'ready', shop: seen.origin, page: seen.page, button: seen.pay?.label ?? input.buttons.pay, card_goes_to: seen.goes_to, notes: total.notes satisfies TotalNote[], filled_sha256: seen.filled, browser_key: toBase64url(x25519.getPublicKey(secret)) };
 }
 
@@ -405,36 +409,47 @@ async function press(page: Page, input: LookInput, which: 0 | 1, tag: string, wa
   return 'button_not_ready';
 }
 
-/** What the tab shows now. Only the shop's own page with this total, at rest, without anything of the checkout and without a refusal, counts as an order. */
-async function outcome(page: Page, input: LookInput, run: Run | undefined): Promise<'order' | 'other_window' | 'checkout' | 'elsewhere' | 'unreadable'> {
+/** What the tab shows now. Only the shop's own page with this total, at rest and without anything of the checkout, counts as an order, and only when it says so. */
+async function outcome(page: Page, input: LookInput, run: Run): Promise<'order' | 'other_window' | 'checkout' | 'elsewhere' | 'unreadable'> {
   const { snapshot, buttons } = input, seen = await quietly(() => look(page, { ...input, buttons: { ...buttons, pay: snapshot.button, next: null } }, snapshot.amount_minor, newTag()));
   if (!seen) return 'unreadable';
   if (seen.origin !== snapshot.shop) return 'elsewhere';
-  if (seen.big > (run?.frames ?? 0)) return 'other_window';
+  const lines = newLines(seen, run);
+  hear(lines, run);
+  if (seen.big > run.frames) return 'other_window';
   if (seen.fields.number || seen.pay || seen.same_name || seen.choice) return 'checkout';
-  const path = (url: string): string => url.split(/[?#]/)[0]!, says = verdict(newLines(seen, run));
-  if ('missing' in seen.total || seen.busy || says === 'refused') return 'unreadable';
-  // Where the checkout was, anything can stand. So there the shop has to say thanks, in words that weren't there before.
-  return path(seen.page) !== path(snapshot.page) || run && says === 'thanks' && !seen.card_field ? 'order' : 'unreadable';
+  if ('missing' in seen.total || seen.busy || seen.fields.exp || seen.fields.cvc || owes(seen.said) || run.refused || run.trouble) return 'unreadable';
+  const path = (url: string): string => url.split(/[?#]/)[0]!;
+  return (path(seen.page) !== path(snapshot.page) ? isOrder(lines) : verdict(lines) === 'thanks' && !seen.card_field) ? 'order' : 'unreadable';
 }
 /** What the shop's page says that it didn't say before the card was in. */
-const newLines = (seen: Seen, run: Run | undefined): string[] => seen.said.filter(line => !run?.said.has(lineKey(line)));
+const newLines = (seen: Seen, run: Run): string[] => seen.said.filter(line => !run.said.has(lineKey(line)));
+/** Remembers a refusal and any other error. What the emptied form asks for is neither, unless it says that the payment was refused. */
+const hear = (lines: string[], run: Run): void => {
+  const heard = lines.filter(line => !run.complaints.has(lineKey(line)) || isRefusal([line]));
+  run.refused ||= isRefusal(heard);
+  run.trouble ||= isTrouble(heard);
+};
 
 /**
  * A page that says it is still working on the payment looks like an order too, so it has to stay as it is for a while.
  * So does a review page, so with a step before the last button only a page after that one can be the order.
+ *
+ * Only the tab in which GBrain paid is looked at. The checkout's address in a new tab can show the page of an earlier order.
  */
-async function orderShown(page: Page, input: LookInput, run: Run | undefined): Promise<boolean> {
-  if (input.buttons.next && !run?.finished) return false;
+async function orderShown(input: LookInput, run: Run): Promise<string[] | null> {
+  const { page } = run;
+  if (input.buttons.next && !run.finished) return null;
   const read = () => quietly(() => page.evaluate(() => `${location.href}\n${document.body.innerText.replace(/\d/g, '')}`, null)); // a countdown may go on
   let before: string | undefined;
   for (let seconds = 0; seconds <= 6; seconds++, await sleep(1000)) {
-    if (await outcome(page, input, run) !== 'order') return false;
+    if (await outcome(page, input, run) !== 'order') return null;
     const now = await read();
-    if (seconds > 0 && now !== before) return false;
+    if (seconds > 0 && now !== before) return null;
     before = now;
   }
-  return true;
+  const seen = await quietly(() => look(page, input, input.snapshot.amount_minor, newTag()));
+  return seen?.origin === input.snapshot.shop ? newLines(seen, run) : [];
 }
 
 /** Loads the checkout again, compares shop and total with what the owner approved, fills, clicks once and empties the fields. */
@@ -467,18 +482,20 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   const { number, cvc } = card;
   const learn = (now: Seen | null | undefined): void => { for (const line of now?.said ?? []) run.said.add(lineKey(line)); };
   learn(look1);
-  const read = () => quietly(() => look(page, input, snapshot.amount_minor, newTag())), complaints = new Set<string>();
+  const read = () => quietly(() => look(page, input, snapshot.amount_minor, newTag()));
   /** Empties the fields. What the form says about that, such as "Enter a card number", is no answer to the payment. */
   const clear = async (): Promise<void> => {
     const before = await read();
     await empty(fields);
     await sleep(300);
     const now = await read(), known = new Set(before?.said.map(lineKey));
-    if (before && now?.page === before.page) for (const line of now.said) if (!known.has(lineKey(line))) complaints.add(lineKey(line));
+    if (before && now?.page === before.page) for (const line of now.said) if (!known.has(lineKey(line))) run.complaints.add(lineKey(line));
   };
   /** The shop's own words, once the fields are empty. */
   const says = async (): Promise<{ shop_says?: string }> => {
-    const now = await read(), text = now?.origin === snapshot.shop ? forOwner(newLines(now, run).filter(line => !complaints.has(lineKey(line)) || isAnswer(line)), number, cvc) : null;
+    const now = await read(), lines = now?.origin === snapshot.shop ? newLines(now, run) : [];
+    hear(lines, run);
+    const text = lines.length > 0 ? forOwner(lines.filter(line => !run.complaints.has(lineKey(line)) || isAnswer(line)), number, cvc) : null;
     return text ? { shop_says: text } : {};
   };
   const stop = async (code: string): Promise<Record<string, unknown>> => {
@@ -486,7 +503,7 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
     if (complete) await sleep(3000);
     const left = await outcome(page, input, run) !== 'checkout', unsure = complete || left, said = unsure ? await says() : {};
     await close(page);
-    return unsure ? { code: 'unknown', still_open: !left, ...said } : { code };
+    return unsure ? { code: 'unknown', still_open: !left, refused: run.refused, ...said } : { code };
   };
   let able = false;
   const keep = (now: Seen | null | undefined): void => {
@@ -543,34 +560,27 @@ async function pay(input: PayInput): Promise<Record<string, unknown>> {
   // The form's own code reads the fields in the moment of the click. Three seconds later nothing needs them any more.
   await sleep(3000);
   await clear();
-  // Aside ends a call after 120 seconds, and there has to be time to look for the order.
+  // Aside ends a call after 120 seconds.
   for (; Date.now() - started < input.wait_ms && Date.now() - began < 88_000; await sleep(1000)) {
     end = await outcome(page, input, run);
-    if (end === 'order' && await orderShown(page, input, run)) return { code: 'paid' };
-    if ((end === 'other_window' || end === 'elsewhere') && Date.now() - started > 4000) return { code: 'bank' };
+    const order = end === 'order' ? await orderShown(input, run) : null;
+    if (order) return { code: 'confirmed', ...quoted(order, number, cvc) };
+    if ((end === 'other_window' || end === 'elsewhere') && Date.now() - started > 4000) { if (run.refused) break; return { code: 'bank' }; }
   }
   // The tab stays for the owner to look at, but not with the card in it.
   if (await cardInSight(page, number)) { await clear(); await sleep(200); if (await cardInSight(page, number)) await close(page); }
   const said = await says();
-  return await findOrder(input, run) ? { code: 'paid' } : { code: 'unknown', still_open: end === 'checkout', ...said };
+  return { code: 'unknown', still_open: end === 'checkout', refused: run.refused, ...said };
 }
 
-/** Opens the checkout's address in a new tab and only reads. It never clicks. */
-async function findOrder(input: LookInput, run: Run | undefined): Promise<boolean> {
-  const page = await quietly(() => openTab(input.snapshot.page));
-  if (!page) return false;
-  await sleep(4000);
-  const shown = await orderShown(page, input, run);
-  await close(page);
-  return shown;
-}
-
-/** After the bank or an unclear end: looks at the open tab, then at the checkout's address. */
+/** After the bank or an unclear end: looks at the open tab once more. It never clicks. */
 async function lookAgain(input: LookInput): Promise<Record<string, unknown>> {
   const run = runs.get(input.snapshot.id);
-  if (run && await orderShown(run.page, input, run) || await findOrder(input, run)) return { code: 'paid' };
-  const now = run ? await outcome(run.page, input, run) : 'unreadable';
-  return { code: now === 'other_window' || now === 'elsewhere' ? 'bank' : 'unknown' };
+  if (!run) return { code: 'unknown' };
+  const order = await orderShown(input, run);
+  if (order) return { code: 'confirmed', ...quoted(order, null, null) };
+  const now = await outcome(run.page, input, run);
+  return run.refused ? { code: 'unknown', refused: true } : { code: now === 'other_window' || now === 'elsewhere' ? 'bank' : 'unknown' };
 }
 
 /** Closes the tab of a purchase that is not going to be paid. After a yes it stays, because the bank may be asking there. */
