@@ -131,6 +131,7 @@ export function accountHome(): string | undefined {
 function hasBrainOfTheSamePerson(env: Env, home: string): boolean {
   if (process.platform === 'win32') return false;
   if (env.SUDO_USER?.trim() && env.SUDO_USER.trim() !== 'root') return true;
+  // cwd-dotenv-ok: only read where a test has blocked every send
   const own = env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' ? env.GBRAIN_TEST_ACCOUNT_HOME ?? home : accountHome();
   if (!own) return true;
   return own !== home && (mayExist(join(own, '.gbrain')) || mayExist(seenPath({}, own)) || hasBrainInAnotherFolder({}, own));
