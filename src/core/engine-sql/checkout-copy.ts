@@ -20,12 +20,12 @@ export async function checkoutPages(engine: RawSql, sourceIds: string[], before:
 }
 
 /** The deleted pages and the file each had, unless a live page has that file now. */
-export async function deletedCheckoutPages(engine: RawSql, worktreeId: string, sourceIds: string[]): Promise<Array<CheckoutPage & { path: string }>> {
+export async function deletedCheckoutPages(engine: RawSql, worktreeId: string, sourceIds: string[]): Promise<Array<CheckoutPage & { path: string; deleted_at: number | null }>> {
   return engine.executeRaw(`WITH gone AS (
-      SELECT source_id,slug,COALESCE(source_path,slug||'.md') AS path FROM pages WHERE source_id=ANY($2::text[]) AND deleted_at IS NOT NULL
-      UNION SELECT source_id,slug,slug||'.md' FROM persistence_requests WHERE worktree_id=$1::uuid AND state='committed' AND operation IN ('delete_page','purge_page'))
-    SELECT g.source_id,g.slug,g.path FROM gone g WHERE g.source_id=ANY($2::text[]) AND NOT EXISTS (SELECT 1 FROM pages l WHERE l.source_id=g.source_id AND l.deleted_at IS NULL
-      AND COALESCE(l.source_path,l.slug||'.md')=g.path)`, [worktreeId, sourceIds]);
+      SELECT source_id,slug,COALESCE(source_path,slug||'.md') AS path,EXTRACT(EPOCH FROM deleted_at)::float8 AS deleted_at FROM pages WHERE source_id=ANY($2::text[]) AND deleted_at IS NOT NULL
+      UNION SELECT source_id,slug,slug||'.md',NULL::float8 FROM persistence_requests WHERE worktree_id=$1::uuid AND state='committed' AND operation IN ('delete_page','purge_page'))
+    SELECT g.source_id,g.slug,g.path,max(g.deleted_at) AS deleted_at FROM gone g WHERE g.source_id=ANY($2::text[]) AND NOT EXISTS (SELECT 1 FROM pages l WHERE l.source_id=g.source_id AND l.deleted_at IS NULL
+      AND COALESCE(l.source_path,l.slug||'.md')=g.path) GROUP BY g.source_id,g.slug,g.path`, [worktreeId, sourceIds]);
 }
 
 /** Gives these pages a new revision, which no import, write receipt or agreement names. Their text stays, so a current search index stays current. */
@@ -44,6 +44,12 @@ export async function advanceDeletedRevisions(tx: RawSql, pages: CheckoutPage[])
 /** Records who holds the checkout now (`WorktreeBinding.adoption`); a folder whose reservation carries another value is refused. */
 export async function recordAdoption(tx: RawSql, worktreeId: string, adoption: string): Promise<void> {
   await tx.executeRaw('INSERT INTO config(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value', [`${ADOPTION_KEY}${worktreeId}`, adoption]);
+}
+
+/** Whether a checkout of this host was ever taken over by name, so two computers may answer to that host. */
+export async function hostHasAdoption(engine: RawSql, hostId: string): Promise<boolean> {
+  return (await engine.executeRaw<{ shared: boolean }>(`SELECT EXISTS (SELECT 1 FROM config c JOIN persistence_worktrees a
+    ON c.key='checkout_adoption.'||a.id::text WHERE a.owner_host_id=$1::uuid) AS shared`, [hostId]))[0]?.shared === true;
 }
 
 /** Locks the worktree and its host binding; null while a refresh or a topology change owns the folder. Else the pages whose interrupted write still has to be finished there. */

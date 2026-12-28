@@ -8,7 +8,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { advanceDeletedRevisions, advanceRevisions, checkoutBrainId, checkoutMembers, checkoutPages, deletedCheckoutPages, lockOwnership, moveCheckoutBinding, newestCheckoutWrite, recordAdoption, type CheckoutPage, type CheckoutPageState } from '../engine-sql/checkout-copy.ts';
 import { sqlContentReceiptStore } from '../engine-sql/writer-admin.ts';
-import { hardenedGitStream } from '../hardened-git.ts';
+import { hardenedGitStream, HISTORY_LOG_OPTIONS } from '../hardened-git.ts';
 import { resolveRecordedSourceFilePath, sourceGitScope } from '../markdown.ts';
 import { rebindContentReceipts } from '../shared-skills/receipt-root.ts';
 import { scannerSlugRootMode } from '../write-through.ts';
@@ -25,6 +25,8 @@ import { assertNoPhysicalRootOverlap, assertPhysicalRoot, coordinationPathInside
   type PhysicalRootReservation, type PhysicalRootStamp } from './physical-root-record.ts';
 import { applyLocalCheckoutRebind, inspectLivePhysicalRootForRebind, resolveContainedCheckoutDir, type LivePhysicalRootRebindSnapshot } from './physical-root-recovery.ts';
 import { canonicalFilesystemPath } from './root-registry.ts';
+import { readPathHistory } from './git-gap.ts';
+import { heldReturnedFiles, holdReturnedFiles, releaseReturnedFiles } from './sync-delete-tombstones.ts';
 import { recordSyncImportProvenances, SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
 
 /**
@@ -50,6 +52,8 @@ export interface FolderCheck {
   newer: number;
   /** Deleted pages whose file is in the folder. */
   returned: CheckoutPage[];
+  /** Those of them whose file no commit after the last imported one put back: it came with an older folder. */
+  older: Array<CheckoutPage & { head: string | null }>;
 }
 export interface CheckoutAdoption { from: string; to: string; check: FolderCheck; }
 
@@ -76,14 +80,69 @@ async function historyHas(directory: string, commit: string): Promise<boolean> {
   return beyond.ok && beyond.bytes === 0;
 }
 
-interface Place { directory: string; mode: 'git-root' | 'source-root'; scope: string[] | null; mirror: boolean; strict: boolean; imported: boolean }
+interface Layout { directory: string; mode: 'git-root' | 'source-root'; scope: string[] | null }
+interface Place extends Layout { mirror: boolean; strict: boolean; imported: string | null; head: string | null }
+const layoutOf = async (engine: BrainEngine, sourceId: string, directory: string): Promise<Layout> => ({ directory, mode: await scannerSlugRootMode(engine, sourceId, directory), scope: sourceGitScope(directory) });
 type Verdict = 'agrees' | 'newer' | 'differs' | 'missing' | 'unread';
 
 /** The file of `page` in the folder, or null. */
-function fileOf(place: Place, page: { slug: string }, path: string): string | null {
+function fileOf(place: Layout, page: { slug: string }, path: string): string | null {
   if (existsSync(join(place.directory, path))) return join(place.directory, path);
-  const resolved = resolveRecordedSourceFilePath(place.directory, path, page.slug, place.mode, place.scope);
-  return resolved !== null && existsSync(resolved) ? resolved : null;
+  const placed = placeOf(place, page, path);
+  return existsSync(placed) ? placed : null;
+}
+/** Where the page's file belongs in the folder; a recorded path may start at the Git checkout above it. */
+const placeOf = (place: Layout, page: { slug: string }, path: string): string => resolveRecordedSourceFilePath(place.directory, path, page.slug, place.mode, place.scope) ?? join(place.directory, path);
+/** The blob a commit (HEAD) holds for a file: null when it holds none, undefined when Git could not be read. */
+async function committedBlob(place: Layout, file: string, commit = 'HEAD'): Promise<string | null | undefined> {
+  const chunks: Buffer[] = [];
+  const listed = await hardenedGitStream(place.directory, ['ls-tree', '-z', commit, '--', `:(literal)${relative(place.directory, file)}`], { timeoutMs: 5_000, maxBytes: 4_096, onChunk: chunk => { chunks.push(chunk); } });
+  return listed.ok ? /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(Buffer.concat(chunks).toString('utf8'))?.[1] ?? (listed.bytes ? undefined : null) : undefined;
+}
+/** Whether the folder's file is exactly what its last commit holds, or absent from both. */
+async function isCommitted(place: Layout, file: string): Promise<boolean> {
+  const blob = await committedBlob(place, file);
+  return existsSync(file) ? !!blob && blob === gitBlobOid(readFileSync(file), blob.length === 64 ? 'sha256' : 'sha1') : blob === null;
+}
+
+/** Whether a commit after `imported`, the last one GBrain read, put the file there. */
+async function cameBack(place: Layout, file: string, imported: string | null): Promise<boolean> {
+  return !!imported && await isCommitted(place, file) && await committedBlob(place, file, imported) === null;
+}
+/** Whether the last commit that wrote the file is newer than the page's deletion, which another folder may have brought. */
+async function committedAfter(place: Layout, file: string, deletedAt: number | null): Promise<boolean> {
+  const top = deletedAt === null || !await isCommitted(place, file) ? null : await gitLine(place.directory, ['rev-parse', '--show-toplevel']);
+  if (top === null) return false;
+  const path = relative(top, file), written = (await readPathHistory(top, 'HEAD', '', new Set([path])))?.get(path)?.[0];
+  return !!written && written.at > deletedAt!;
+}
+/** What a Git command that prints one line says about the folder, or null. */
+async function gitLine(directory: string, args: string[]): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  const read = await hardenedGitStream(directory, args, { timeoutMs: 5_000, maxBytes: 8_192, onChunk: chunk => { chunks.push(chunk); } });
+  return read.ok ? Buffer.concat(chunks).toString('utf8').replace(/\n$/, '') || null : null;
+}
+/** The files that commits after `head` added or removed, on any branch merged since. */
+async function touchedSince(directory: string, head: string): Promise<Set<string>> {
+  const chunks: Buffer[] = [], top = await gitLine(directory, ['rev-parse', '--show-toplevel']);
+  const log = await hardenedGitStream(directory, ['log', ...HISTORY_LOG_OPTIONS, `${head}..HEAD`, '--'], { timeoutMs: 30_000, maxBytes: 64 * 1024 * 1024, onChunk: chunk => { chunks.push(chunk); } });
+  if (!top || !log.ok) return new Set();
+  return new Set([...Buffer.concat(chunks).toString('utf8').matchAll(/:\d{6} \d{6} [0-9a-f]+ [0-9a-f]+ [AD]\0([^\0]+)/g)].map(match => join(top, match[1]!)));
+}
+/**
+ * Before a sync: a file an older folder brought back is held no longer once the folder has caught up with the page's
+ * deletion, because it is gone there or a later commit removed it or put it back. From then on a file at its path is wanted.
+ */
+export async function releaseCaughtUpFiles(engine: BrainEngine, sourceId: string, directory: string): Promise<void> {
+  const held = await heldReturnedFiles(engine, sourceId);
+  if (!held.length) return;
+  const place = await layoutOf(engine, sourceId, directory), released: typeof held = [], touched = new Map<string, Set<string>>();
+  for (const page of held) {
+    const file = fileOf(place, page, page.path) ?? placeOf(place, page, page.path);
+    if (page.head && !touched.has(page.head)) touched.set(page.head, await touchedSince(directory, page.head));
+    if (page.head && touched.get(page.head)!.has(file) || !existsSync(file) && await committedBlob(place, file) === null) released.push(page);
+  }
+  await releaseReturnedFiles(engine, released);
 }
 
 /**
@@ -94,11 +153,7 @@ async function pageVerdict(engine: BrainEngine, page: CheckoutPageState, place: 
   const path = page.source_path ?? `${page.slug}.md`, file = fileOf(place, page, path);
   const newer = async () => {
     if (!place.imported || page.record?.revision !== page.revision || page.record.working !== false || !page.record.blob_oid) return false;
-    const chunks: Buffer[] = [];
-    const listed = await hardenedGitStream(place.directory, ['ls-tree', '-z', 'HEAD', '--', `:(literal)${relative(place.directory, file ?? join(place.directory, path))}`], { timeoutMs: 5_000, maxBytes: 4_096, onChunk: chunk => { chunks.push(chunk); } });
-    if (!listed.ok) return false;
-    const committed = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(Buffer.concat(chunks).toString('utf8'))?.[1] ?? null;
-    return file ? !!committed && committed === gitBlobOid(readFileSync(file), committed.length === 64 ? 'sha256' : 'sha1') : listed.bytes === 0;
+    return isCommitted(place, file ?? placeOf(place, page, path));
   };
   if (place.mirror) {
     const hash = file ? sha256(readFileSync(file)) : null;
@@ -120,13 +175,13 @@ const SENTENCE: Record<Exclude<Verdict, 'agrees'>, string> = { newer: 'differs f
  */
 async function checkFolder(engine: BrainEngine, worktreeId: string, root: string, opts: { deadline?: number; interrupted?: CheckoutPage[] } = {}): Promise<FolderCheck> {
   const { deadline } = opts, key = (page: CheckoutPage) => `${page.source_id}/${page.slug}`, interrupted = new Set(opts.interrupted?.map(key));
-  const check: FolderCheck = { first: null, kept: [], unread: [], newer: 0, returned: [] };
+  const check: FolderCheck = { first: null, kept: [], unread: [], newer: 0, returned: [], older: [] };
   const alone = deadline !== undefined, places = new Map<string, Place>(), behind: string[] = [];
   for (const member of await checkoutMembers(engine, worktreeId)) {
     const directory = resolveContainedCheckoutDir(root, member.relative_path);
     if (!directory) { check.first ??= `the folder of source ${member.id} is missing`; if (alone) return check; continue; }
-    const imported = !!member.last_commit && await historyHas(directory, member.last_commit);
-    places.set(member.id, { directory, mode: await scannerSlugRootMode(engine, member.id, directory), scope: sourceGitScope(directory), mirror: await sourceMirrorReadOnly(engine, member.id), strict: member.canonical_git, imported });
+    const imported = member.last_commit && await historyHas(directory, member.last_commit) ? member.last_commit : null;
+    places.set(member.id, { ...await layoutOf(engine, member.id, directory), mirror: await sourceMirrorReadOnly(engine, member.id), strict: member.canonical_git, imported, head: await gitLine(directory, ['rev-parse', '--verify', 'HEAD']) });
     if (member.last_commit && !imported) {
       check.first ??= `the Git history of source ${member.id} does not contain the commit GBrain imported last`;
       behind.push(member.id);
@@ -149,7 +204,12 @@ async function checkFolder(engine: BrainEngine, worktreeId: string, root: string
     if (rows.length < PAGE_BATCH) break;
     before = rows[rows.length - 1]!.id;
   }
-  for (const page of await deletedCheckoutPages(engine, worktreeId, ids)) if (!interrupted.has(key(page)) && fileOf(places.get(page.source_id)!, page, page.path)) check.returned.push(page);
+  for (const page of await deletedCheckoutPages(engine, worktreeId, ids)) {
+    const place = places.get(page.source_id)!, file = interrupted.has(key(page)) ? null : fileOf(place, page, page.path);
+    if (!file) continue;
+    check.returned.push(page);
+    if (!(place.imported && await cameBack(place, file, place.imported)) && !await committedAfter(place, file, page.deleted_at)) check.older.push({ ...page, head: place.head });
+  }
   if (check.returned.length) check.first ??= `the file of deleted page ${check.returned[0]!.slug} is back in it`;
   if (alone && !agreed) check.first ??= 'nothing in it could be compared with the database';
   const lost = [...check.kept, ...check.unread].find(page => places.get(page.source_id)!.strict)?.source_id ?? behind.find(id => places.get(id)!.strict);
@@ -169,12 +229,14 @@ function folderBehindGitError(sourceId: string, directory: string, first: string
  * receipt or agreement names, and an import record that matches no file. Sync then holds the file (`file_drift`,
  * `delete_drift`) instead of importing or deleting over the page, until a person chooses.
  */
-async function keepDatabaseText(tx: BrainEngine, check: FolderCheck, attribution: WriteAttribution): Promise<void> {
+async function keepDatabaseText(tx: BrainEngine, worktreeId: string, check: FolderCheck, attribution: WriteAttribution): Promise<void> {
+  for (const member of await checkoutMembers(tx, worktreeId)) await releaseReturnedFiles(tx, await heldReturnedFiles(tx, member.id));
   const pages = [...check.kept, ...check.unread];
   if (!pages.length && !check.returned.length) return;
   await withCoordinatedWrite(tx, [...new Set([...pages, ...check.returned].map(page => page.source_id))], async () => {
     await advanceRevisions(tx, pages.map(page => page.id));
     await advanceDeletedRevisions(tx, check.returned);
+    await holdReturnedFiles(tx, check.older);
   }, attribution);
   await recordSyncImportProvenances(tx, pages.map(page => ({ source_id: page.source_id, incarnation: page.incarnation, page_id: Number(page.id), origin: page.source_path ?? `${page.slug}.md`,
     raw_sha256: '', disk_sha256: null, disk_blob_oid: null, gbrain_version: VERSION, revision: page.revision })));
@@ -194,7 +256,7 @@ async function restampCopiedCheckout(engine: BrainEngine, binding: WorktreeBindi
   const taken = await engine.transaction(async tx => {
     const interrupted = await lockOwnership(tx, binding, hostId), checked = interrupted && await check(tx, interrupted);
     if (!checked) return null;
-    if (attribution) await keepDatabaseText(tx, checked, attribution);
+    if (attribution) await keepDatabaseText(tx, binding.worktree_id, checked, attribution);
     await rebindContentReceipts(sqlContentReceiptStore(tx), [binding.worktree_id], hostId);
     await recordAdoption(tx, binding.worktree_id, adoption);
     return checked;
@@ -290,7 +352,7 @@ async function adoptMovedCheckout(engine: BrainEngine, binding: WorktreeBinding,
       await rebindContentReceipts(sqlContentReceiptStore(tx), [binding.worktree_id], hostId);
       const check = await checkFolder(tx, binding.worktree_id, moved.root), value = newAdoption(binding);
       if (dryRun) throw new DryRun(check);
-      await keepDatabaseText(tx, check, attribution);
+      await keepDatabaseText(tx, binding.worktree_id, check, attribution);
       await recordAdoption(tx, binding.worktree_id, value);
       relocatePhysicalRoot(recorded, moved.root, { ...moved.records, reservation: { ...moved.records.reservation, coordinationPath: lockPath, adoption: value } });
       return { from: recorded, to: moved.root, check };

@@ -162,7 +162,7 @@ export const ADOPTION_KEY = 'checkout_adoption.';
 export const WORKTREE_BINDING_SQL = `SELECT s.source_id,s.source_incarnation,s.worktree_id,s.relative_path,
     s.topology_generation::text AS topology_generation,w.owner_host_id,w.owner_epoch::text AS owner_epoch,w.state,
     h.local_path,h.coordination_path,h.git_durability,w.manifest->>'prepared_at' AS prepared_at,
-    (SELECT value FROM config WHERE key='${ADOPTION_KEY}'||w.id::text) AS adoption,
+    (SELECT value FROM config WHERE key='checkout_adoption.'||w.id::text) AS adoption,
     (SELECT COALESCE(src.config->>'canonical','')='git' FROM sources src WHERE src.id=s.source_id) AS canonical_git FROM persistence_source_bindings s
     JOIN persistence_worktrees w ON w.id=s.worktree_id
     LEFT JOIN persistence_host_bindings h ON h.worktree_id=w.id AND h.host_id=$2::uuid

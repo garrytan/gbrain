@@ -418,6 +418,17 @@ export function physicalRootDirectoryChangedError(sourceId?: string, root?: stri
 export function takenOverElsewhere(binding: { local_path: string | null; owner_epoch: string | number; adoption?: string | null }): boolean {
   return !!binding.local_path && !!binding.adoption?.startsWith(`${binding.owner_epoch}:`) && readPhysicalRootReservation(binding.local_path)?.adoption !== binding.adoption;
 }
+/**
+ * Whether a write or its follow-up work belongs to another process: the folder was taken over elsewhere, or (`shared`, a
+ * Postgres host with a folder taken over by name) this computer does not have the folder the records name, so a computer
+ * with the same host id may. A changed device number alone is re-stamped by the write itself.
+ */
+export function writesElsewhere(binding: { worktree_id: string; local_path: string | null; owner_epoch: string | number; adoption?: string | null }, shared: boolean): boolean {
+  if (takenOverElsewhere(binding)) return true;
+  if (!shared || !binding.local_path) return false;
+  try { assertPhysicalRoot(binding.local_path, { worktreeId: binding.worktree_id }); return false; }
+  catch (error) { return error instanceof OperationError && error.code === 'recovery_required' && (error.detail === undefined || error.detail === 'physical_root_directory_changed'); }
+}
 /** directory may be a verified staging directory; its stamp always names the final root. */
 export function assertPhysicalRootStamp(directory: string, reservation: PhysicalRootReservation): void {
   const value = readPrivate(join(directory, PHYSICAL_ROOT_MARKER)) as PhysicalRootStamp | null;
@@ -567,7 +578,9 @@ export function relocatePhysicalRoot(recorded: string, target: string, records: 
   const reservation: PhysicalRootReservation = { ...records.reservation, root: target,
     initialDevice: info.dev.toString(), initialInode: info.ino.toString(), initialBirth: info.birthtimeNs.toString() };
   const existing = readPhysicalRootReservation(target);
-  if (existing && digest(existing) !== digest(reservation)) throw physicalRootError('Another reservation already names the relocated directory.');
+  // One this checkout left there: a takeover whose database transaction was lost, or the computer that had the folder before.
+  if (existing && existing.brainId === reservation.brainId && existing.worktreeId === reservation.worktreeId && existing.token === reservation.token) replacePhysicalRootReservation(target, existing, reservation);
+  else if (existing) throw physicalRootError('Another reservation already names the relocated directory.');
   if (!existing && !createPrivate(physicalRootReservationPath(target), reservation)) throw physicalRootError();
   replacePrivate(join(target, PHYSICAL_ROOT_MARKER), { ...records.stamp, root: target, device: info.dev.toString(), inode: info.ino.toString(), birth: info.birthtimeNs.toString() });
   assertPhysicalRootStamp(target, reservation);

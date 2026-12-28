@@ -12,6 +12,8 @@
  *   facts, takes and timeline entries do), and the revision's writer survives a write that keeps the revision: such a write
  *   to a page the pass wrote is re-read with it, so the reused rows still equal a whole read. A deletion leaves no `xmin`,
  *   so the source's count of pages with an origin must equal the reused rows plus the new ones the delta read.
+ * - The record of a page a sync deleted (`sync-delete-tombstone`, read with its page as `sync_deleted`) can change on its own
+ *   (`holdReturnedFiles`, `releaseReturnedFiles`): a deleted page whose record S1 does not prove unchanged counts as changed.
  * - `op_checkpoints`, every op the level reads for the incarnation (`CONFIRM_OPS`): import records (`I⋈P`), holds, the hold
  *   summary and retry rows, origin and legacy deletion markers, the withheld-deletes record and the pass row with its
  *   episode. A changed row is allowed only as the pass row, as the import record of a page the pass wrote at that page's
@@ -51,6 +53,7 @@
  * work, the pass row, `A` and the Git level are read as every round reads them, and the round keeps no classification or
  * domain from the last pass. The visibility arms, the xid span bound and the full read on any failed statement are the same.
  */
+import { SYNC_DELETE_TOMBSTONE_OP } from './sync-delete-tombstones.ts';
 import { GIT_HOLD_OP, GIT_HOLD_RETRY_OP, GIT_HOLD_SUMMARY_OP, SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
 import { MANAGED_SYNC_PASS_OP, SYNC_DELETES_WITHHELD_OP, SYNC_ORIGIN_DELETED_OP } from './sync-pass-row.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -103,7 +106,8 @@ const PROOF = `WITH x AS MATERIALIZED (SELECT txid_snapshot_xmin(txid_current_sn
   pg AS (SELECT count(*) FILTER (WHERE p.source_path IS NOT NULL)::int AS n,
       COALESCE(jsonb_agg(jsonb_build_array(p.id::text, EXISTS (SELECT 1 FROM persistence_requests r WHERE r.id=p.revision_write_request_id AND r.source_id=$1
         AND (r.id=$6::uuid OR r.state='committed' AND r.intent->>'passId'=$5 AND r.outcome->>'revision'=p.knowledge_revision::text)), p.knowledge_revision::text))
-        FILTER (WHERE NOT ${unchanged('p.xmin')}), '[]'::jsonb) AS changed
+        FILTER (WHERE NOT ${unchanged('p.xmin')} OR (p.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM op_checkpoints t WHERE t.op='${SYNC_DELETE_TOMBSTONE_OP}'
+          AND t.fingerprint=p.id::text AND NOT ${unchanged('t.xmin')}))), '[]'::jsonb) AS changed
     FROM pages p, x, s1 WHERE p.source_id=$1),
   oc AS (SELECT o.op, count(*)::int AS n, jsonb_agg(jsonb_build_array(o.op, o.fingerprint, o.completed_keys->0->>'revision', o.completed_keys->0->>'run_id'))
         FILTER (WHERE NOT ${unchanged('o.xmin')}) AS changed
