@@ -44,4 +44,6 @@
 - A search filtered by a type and a date can leave out some of the nearest pages without saying so.
 - When more than 50,000 characters of a saved session wait, atom extraction reads the newest 50,000. Synthesis still reads a long session whole.
 - After `gbrain pages unpurge` without managed writes, unchanged Google mail comes back only with its next message.
+- **`sync.exclude` works reliably as a plain comma-separated list.** Written another way, it can let excluded folders in, so check it with a test file.
+- The opt-in Rust engine (`rust-next`) isn't meant for private pages yet.
 - The other known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version. Fixed since then: #13161, #13330, #13401, #13452, #13468, #13501, #13568, #13736, the purge preview that could show less than a purge removes, and the part of #13603 about `sync.exclude`. The nightly cleanup now keeps a copy of each page it erases (`gbrain pages kept`). The fixes planned there for December 26 and December 30 aren't in this version.
