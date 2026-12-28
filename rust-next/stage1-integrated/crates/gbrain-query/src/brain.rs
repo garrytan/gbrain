@@ -90,6 +90,8 @@ pub struct Brain {
     columns: Columns,
     pub(crate) saving: Mutex<()>,
     pub(crate) embedding: Mutex<()>,
+    /// It's a copy of another brain.
+    is_copy: bool,
     /// Saves since the last flush.
     pub unflushed: AtomicU64,
 }
@@ -194,7 +196,8 @@ impl Brain {
             Err(e) => return Err(e.into()),
         };
         // A copy's files are in its own folder, wherever somebody moves that.
-        if dir.join(crate::copy::COPY_OF).exists() {
+        let is_copy = dir.join(crate::copy::COPY_OF).exists();
+        if is_copy {
             for p in places.iter_mut().flatten() {
                 p.root = dir.join(&p.root);
             }
@@ -215,6 +218,7 @@ impl Brain {
             columns,
             saving: Mutex::default(),
             embedding: Mutex::default(),
+            is_copy,
             unflushed: AtomicU64::new(0),
         };
         brain.compare()?;

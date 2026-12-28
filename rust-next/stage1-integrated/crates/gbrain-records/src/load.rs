@@ -98,6 +98,8 @@ pub(crate) trait OnPage: Row {
     fn is(&self, other: &Self) -> bool;
     /// Whether the other database can have made this row from that in the file.
     fn is_from(&self, said: &Self) -> bool;
+    /// Whether it's also from that very place, where the file has several that `is_from` takes for it.
+    fn is_right_there(&self, said: &Self) -> bool;
     /// Several rows can come from one place in the file.
     const SHARE: bool;
     /// Whether this copied row and that in the file have the same number in the table of the page. Both databases go by those.
@@ -112,7 +114,7 @@ pub(crate) trait OnPage: Row {
     fn goes_on(&mut self, had: &Self);
 }
 macro_rules! on_page {
-    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $number:expr, $covers:expr, |$c:ident| $bare:expr) => {
+    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $there:expr, $number:expr, $covers:expr, |$c:ident| $bare:expr) => {
         impl OnPage for $name {
             const SHARE: bool = $share;
             fn is(&self, other: &Self) -> bool {
@@ -122,6 +124,10 @@ macro_rules! on_page {
             fn is_from(&self, said: &Self) -> bool {
                 let ($a, $b) = (self, said);
                 $from
+            }
+            fn is_right_there(&self, said: &Self) -> bool {
+                let ($a, $b) = (self, said);
+                $there
             }
             fn same_number(&self, said: &Self) -> Option<bool> {
                 let same: fn(&Self, &Self) -> Option<bool> = $number;
@@ -160,7 +166,8 @@ on_page!(
     true,
     |a, b| (a.to, &a.to_slug, &a.kind) == (b.to, &b.to_slug, &b.kind),
     // The two don't call each kind the same.
-    FOUND.contains(&&*a.source) && (a.to, &a.to_slug) == (b.to, &b.to_slug),
+    [a, b].iter().all(|l| FOUND.contains(&&*l.source)) && (a.to, &a.to_slug) == (b.to, &b.to_slug),
+    (a.source == "frontmatter") == (b.source == "frontmatter"),
     |_, _| None,
     // What somebody wrote into the table of links is always there.
     |a, b| a.is(b) && a.past == b.past && FOUND.contains(&&*b.source),
@@ -171,8 +178,9 @@ on_page!(
     false,
     |a, b| a.date == b.date && words(&a.summary) == words(&b.summary),
     a.is(b),
+    (&a.detail, &a.source) == (&b.detail, &b.source),
     |_, _| None,
-    |a, b| a.is(b) && (&a.detail, &a.source) == (&b.detail, &b.source),
+    |a, b| a.is(b) && a.is_right_there(b),
     |c| c.event_page = 0
 );
 on_page!(
@@ -180,6 +188,7 @@ on_page!(
     false,
     |a, b| a.holder == b.holder && words(&a.claim) == words(&b.claim),
     a.is(b),
+    true,
     |a, b| match (row_num(&a.kept), row_num(&b.kept)) {
         (Some(a), Some(b)) => Some(a == b),
         _ => (a.active != b.active).then_some(false),
@@ -274,24 +283,27 @@ impl Said {
             .count()
     }
 }
-/// Each place in the file stands for one row, or for all that can have been made from it.
-fn found<T: OnPage>(rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>> {
+/// Each place in the file stands for one row, or for all that can have been made from it. One that is right there goes before one that is only like it.
+fn found<T: OnPage>(mut rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>> {
+    rows.retain_mut(|r| !*r.1.stays());
     let mut left: Vec<Option<&T>> = said.iter().map(Some).collect();
-    let mut out = Vec::new();
-    for (n, mut r) in rows {
-        if *r.stays() {
-            continue;
+    let mut from: Vec<Option<&T>> = vec![None; rows.len()];
+    for right_there in [true, false] {
+        for ((_, r), from) in rows.iter().zip(&mut from).filter(|r| r.1.is_none()) {
+            let can_be = |s: &T| {
+                r.is_from(s)
+                    && r.same_number(s).unwrap_or(true)
+                    && (!right_there || r.is_right_there(s))
+            };
+            let at = |by: &dyn Fn(&T) -> bool| left.iter().position(|s| s.is_some_and(by));
+            let at = at(&|s| can_be(s) && r.is(s)).or_else(|| at(&can_be));
+            *from = at.and_then(|i| if T::SHARE { left[i] } else { left[i].take() });
         }
-        let at = |by: fn(&T, &T) -> bool| left.iter().position(|s| s.is_some_and(|s| by(&r, s)));
-        let at = if T::SHARE {
-            at(|r, s| r.is_from(s) && r.is(s)).or_else(|| at(T::is_from))
-        } else {
-            at(|r, s| r.is_from(s) && r.same_number(s).unwrap_or(true))
-        };
-        let from = at.and_then(|i| if T::SHARE { left[i] } else { left[i].take() });
-        out.push((n, from.map(|s| print(&s.bare())).transpose()?));
     }
-    Ok(out)
+    let print = |((n, _), from): (&(u64, T), Option<&T>)| {
+        Ok((*n, from.map(|s| print(&s.bare())).transpose()?))
+    };
+    rows.iter().zip(from).map(print).collect()
 }
 
 impl Writer<'_> {

@@ -558,7 +558,7 @@ fn changes(b: &Brain, change: impl Fn(&str) -> String) {
         b.command(Caller::local(), key, name, &ask).unwrap()["answer"].take()
     };
     let page = ask("get_page", json!({ "include_content": true }));
-    let (was, now) = (page["content"].as_str().unwrap(), &page["revision"]);
+    let (was, now) = (page["content"].as_str().expect("a page"), &page["revision"]);
     assert_ne!(change(was), was);
     let done = ask(
         "put_page",
@@ -832,6 +832,70 @@ fn what_is_written_next_to_a_copied_row_is_there_and_stays_when_that_goes() {
     assert_eq!(left[0].1.kept["source"], "mail");
 }
 
+/// The page names the company in a field and in its text, and the same thing happened by mail, in a chat and in a calendar that no file has.
+#[test]
+fn a_copied_row_goes_with_its_own_line_and_not_with_one_like_it() {
+    let company = "companies/acme-example";
+    let text = format!("The start.\n\nFounded [[{company}]].");
+    let entries = "- **2026-01-02** | chat — Met.\n- **2026-01-02** | mail — Met.";
+    let field = format!("company: {company}\n");
+    let its_file = file(
+        "notes/plan",
+        false,
+        &format!("{text}\n\n---\n\n{entries}"),
+        &field,
+    )
+    .replace("type: note", "type: person");
+    let link = |id: u64, kind: &str, source: &str| json!([id, { "to_slug": company, "kind": kind, "source": source, "kept": { "postgres": format!("{{\"id\": {id}}}") } }]);
+    let entry = |id: u64, source: &str| json!([id, { "date": "2026-01-02", "summary": "Met.", "source": source, "kept": { "postgres": format!("{{\"id\": {id}}}") } }]);
+    let more = json!({
+        "file": its_file,
+        "body": { "truth": text, "timeline": entries, "open": [text, entries] },
+        "links": [link(4, "founded", "markdown"), link(5, "works_at", "frontmatter")],
+        "entries": [entry(6, "calendar"), entry(7, "mail"), entry(8, "chat")],
+    });
+    let mut all = with_tables(&text, &text, vec![], more);
+    let page = all.iter_mut().find_map(|l| l.get_mut("page")).unwrap();
+    page["page"]["kind"] = "person".into();
+    page["page"]["frontmatter"] = format!("{{\"rating\": 7, \"company\": \"{company}\"}}").into();
+    let dir = folder("its-own-line");
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let there = || {
+        let now = b.records.store().snapshot().unwrap();
+        let links = now.unchecked().children::<Link>(3).unwrap();
+        let entries = now.unchecked().children::<TimelineEntry>(3).unwrap();
+        let links = links.into_iter().map(|l| (l.1.kind, l.1.kept));
+        let entries = entries.into_iter().map(|e| (e.1.source, e.1.kept));
+        let all = links.chain(entries).map(|(what, kept)| {
+            let id = kept["postgres"].as_str().unwrap_or_default().to_string();
+            format!("{what} {id}")
+        });
+        let mut all: Vec<String> = all.collect();
+        all.sort();
+        all
+    };
+    let founded = "founded {\"id\": 4}";
+    let (calendar, mail) = ("calendar {\"id\": 6}", "mail {\"id\": 7}");
+    changes(&b, |t| t.replace("The start.", "The beginning."));
+    assert_eq!(
+        there(),
+        [
+            calendar,
+            "chat {\"id\": 8}",
+            founded,
+            mail,
+            "works_at {\"id\": 5}"
+        ]
+    );
+    changes(&b, |t| {
+        t.replace(&field, "")
+            .replace("- **2026-01-02** | chat — Met.\n", "")
+    });
+    assert_eq!(there(), [calendar, founded, mail]);
+}
+
 #[test]
 fn a_copy_of_an_older_release_says_that_it_needs_a_new_one() {
     let dir = copied("older");
@@ -879,14 +943,14 @@ const TABLE: &str = "\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | k
 const MOVED: &str = "people/zoe-example";
 const COMPANY: &str = "companies/widget-co";
 
-/// Two open sources and one that is Alice's alone. A page in `from` with something of each kind in its file and beside it.
+/// Two open sources, one that is Alice's alone and one for the brain's owner only, who is Alice too. A page in `from` with something of each kind in its file and beside it.
 fn brain_with(from: &str) -> Vec<Value> {
     let text = format!("Zoe works at [[{COMPANY}]].");
     let entry = "- **2026-01-02** | Met.";
     let mut one = page(3, MOVED, false, &text);
     let p = &mut one["page"];
     p["page"]["source"] = from.into();
-    p["open"] = (from != "ours").into();
+    p["open"] = (from == "s").into();
     p["file"] = file(
         MOVED,
         false,
@@ -897,7 +961,7 @@ fn brain_with(from: &str) -> Vec<Value> {
     p["body"] = json!({ "truth": format!("{text}\n{TABLE}").trim_end(), "timeline": entry });
     p["versions"] = json!([
         [7, true, { "title": "Zoe", "frontmatter": "{\"visibility\": \"private\"}", "truth": "A secret.", "kept": { "postgres": "{}" } }],
-        [9, from == "ours", { "title": "Zoe", "frontmatter": "{}", "truth": "Zoe, once.", "kept": { "postgres": "{\"id\": 9}" } }]]);
+        [9, from != "s", { "title": "Zoe", "frontmatter": "{}", "truth": "Zoe, once.", "kept": { "postgres": "{\"id\": 9}" } }]]);
     p["links"] = json!([
         [4, { "to": 8, "kind": "mentions", "source": "markdown", "created_at": "2025-01-01", "kept": { "postgres": "{\"id\": 4}" } }],
         [5, { "to": 8, "kind": "founded", "source": "manual", "context": "by hand", "kept": { "postgres": "{\"id\": 5}" } }],
@@ -908,14 +972,14 @@ fn brain_with(from: &str) -> Vec<Value> {
     p["takes"] = json!([[6, { "claim": "Good.", "kind": "opinion", "holder": "world", "weight": 0.7, "active": true, "kept": { "postgres": "{\"id\": 6}" } }]]);
     let mut company = page(8, COMPANY, false, "Widgets.");
     company["page"]["page"]["source"] = from.into();
-    company["page"]["open"] = (from != "ours").into();
+    company["page"]["open"] = (from == "s").into();
     let fact = |id: u64, text: &str, visibility: &str, in_file: bool, more: Value| {
         let mut f = json!({ "source": from, "page": 3, "about": 3, "subject": MOVED, "on": MOVED, "text": text, "kind": "fact", "visibility": visibility,
             "confidence": 1.0, "in_file": in_file, "created_at": "2024-02-02", "kept": { "postgres": format!("{{\"id\": {id}}}") } });
         f.as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());
-        json!({ "fact": { "id": id, "open": visibility == "world" && from != "ours", "fact": f } })
+        json!({ "fact": { "id": id, "open": visibility == "world" && from == "s", "fact": f } })
     };
     let mut all = vec![
         begin(),
@@ -950,7 +1014,7 @@ fn brain_with(from: &str) -> Vec<Value> {
         let mut other = page(id, "notes/other", false, "Another.");
         other["page"]["page"]["source"] = source.into();
         other["page"]["open"] = (source != "ours").into();
-        all.insert(9, other);
+        all.insert(10, other);
     }
     all
 }
