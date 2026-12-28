@@ -3,11 +3,11 @@ import { api } from '../api';
 import { canUsePasskeys, onPhone, passkeyProblem, protectCard, readCard } from '../lib/card';
 import { Dialog } from './Dialog';
 
-interface Receipt { id: string; status: string; message: string; shop: string; item: string; total: string; card_last4: string | null; requested_at: string }
+interface Receipt { id: string; status: string; message: string; shop_says: string | null; order_number: string | null; shop: string; item: string; total: string; card_last4: string | null; requested_at: string }
 interface PaymentState { csrf_token: string; enabled: boolean; card: { last4: string; saved_at: string; origin: string } | null; new_salt: string; browser: { url: string | null; token_saved: boolean }; purchases: Receipt[] }
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-const WORDS: Record<string, string> = { requested: 'Waiting for you', opening: 'Opening', ready: 'Waiting for you', paying: 'Paying', paid: 'Paid', bank: 'Finish it in Aside', unknown: 'Not sure', refused: 'Not paid', declined: 'You said no', expired: 'Too late' };
+const WORDS: Record<string, string> = { requested: 'Waiting for you', opening: 'Opening', ready: 'Waiting for you', paying: 'Paying', confirmed: 'Order confirmed', bank: 'Finish it in Aside', unknown: 'Not sure', refused: 'Not paid', declined: 'You said no', expired: 'Too late' };
 
 /** The card agents can ask to pay with, its switch, and a receipt for every attempt. */
 export function Payments() {
@@ -49,7 +49,7 @@ export function Payments() {
         <td data-label="When" style={{ whiteSpace: 'nowrap' }}>{when(row.requested_at)}</td>
         <td data-label="Shop" style={{ overflowWrap: 'anywhere' }}><a href={`/pay/${row.id}`} style={{ color: 'var(--accent)' }}>{new URL(row.shop).host}</a><div style={{ color: 'var(--text-secondary)' }}>{row.item}</div></td>
         <td data-label="Total" style={{ whiteSpace: 'nowrap' }}>{row.total}{row.card_last4 && <div style={{ color: 'var(--text-secondary)' }}>card {row.card_last4}</div>}</td>
-        <td data-label="Result"><strong>{WORDS[row.status] ?? row.status}</strong><div style={{ color: 'var(--text-secondary)' }}>{row.message}</div></td>
+        <td data-label="Result"><strong>{WORDS[row.status] ?? row.status}</strong><div style={{ color: 'var(--text-secondary)' }}>{row.message}{row.shop_says && ` The shop says: “${row.shop_says}”`}{row.order_number && ` Order number ${row.order_number}.`}</div></td>
       </tr>)}</tbody>
     </table></div>}
     {now && open === 'card' && <CardForm state={now} busy={busy} problem={error} onClose={() => setOpen('')} onSave={stored => change('card', { ...stored }, `The card ending ${stored.last4} is saved, encrypted with your passkey.`)} />}

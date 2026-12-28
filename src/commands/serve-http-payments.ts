@@ -76,7 +76,7 @@ export function mountPayments(app: Express, deps: PaymentsDeps): CardPayments | 
   const receipt = (purchase: Purchase): Body => ({
     id: purchase.id, status: purchase.status, message: tell(purchase), shop: purchase.snapshot?.shop ?? new URL(purchase.url).origin, item: purchase.item, total: moneyText(purchase.amount_minor, purchase.currency),
     found_total: purchase.found_minor === null ? null : moneyText(purchase.found_minor, purchase.currency), card_last4: purchase.card_last4, requested_at: purchase.requested_at, approved_at: purchase.approved_at, changed_at: purchase.changed_at,
-    pictures: (['before', 'after'] as const).filter(which => files.picture(purchase.id, which) !== null),
+    shop_says: purchase.shop_says ?? null, order_number: purchase.order_number ?? null, pictures: (['before', 'after'] as const).filter(which => files.picture(purchase.id, which) !== null),
   });
   const overview = async (req: Request): Promise<Body> => {
     const card = files.card(), settings = files.settings();
@@ -111,7 +111,7 @@ export function mountPayments(app: Express, deps: PaymentsDeps): CardPayments | 
     const card = files.card(), { snapshot } = purchase, others = files.purchases().filter(entry => entry.id !== purchase.id && (entry.snapshot?.shop ?? new URL(entry.url).origin) === (snapshot?.shop ?? new URL(purchase.url).origin));
     // Whoever asked holds this link too, so of another agent's purchases it only says that one is unclear.
     const own = others.filter(entry => entry.requested_by === purchase.requested_by), open = (entry: Purchase): boolean => entry.status === 'unknown' || entry.status === 'bank';
-    return { ...receipt(purchase), code: purchase.code, pay_button: purchase.pay_button, first_time: !own.some(entry => entry.status === 'paid'), unclear: own.filter(open).slice(0, 3).map(receipt), unclear_elsewhere: others.some(entry => open(entry) && !own.includes(entry)),
+    return { ...receipt(purchase), code: purchase.code, pay_button: purchase.pay_button, first_time: !own.some(entry => entry.status === 'confirmed'), unclear: own.filter(open).slice(0, 3).map(receipt), unclear_elsewhere: others.some(entry => open(entry) && !own.includes(entry)),
       ...(purchase.status === 'ready' && snapshot && card ? { snapshot, notes: snapshot.notes.map(note => NOTE[note]), card: { last4: card.last4, credential_id: card.credential_id, prf_salt: card.prf_salt, iv: card.iv, data: card.data } } : {}) };
   };
   const existing = (req: Request): Purchase => { const purchase = files.purchase(idOf(req)); if (!purchase) throw new PaymentRefused('not_found'); return purchase; };

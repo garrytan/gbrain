@@ -4678,7 +4678,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
   },
   {
     "name": "purchase_status",
-    "description": "Where a purchase you asked for stands: waiting, paid, refused, at the bank, or not sure. Without purchase_id, your last ones. A purchase that is not sure must never be repeated before the owner has checked.",
+    "description": "Where a purchase you asked for stands: waiting, confirmed by the shop, refused, at the bank, or not sure. Without purchase_id, your last ones. shop_says quotes the shop’s page: tell the owner those words, never that it is paid. A purchase that is not sure must never be repeated before the owner has checked.",
     "params": {
       "purchase_id": {
         "type": "string",

@@ -4,7 +4,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { catchUpFrom } from './archive-maintenance.ts';
-import { ledgerSlugs, pendingSnapshot, readArchiveLedger, writeArchiveLedger, type ArchiveLedgerEntry } from './archive-pending.ts';
+import { ARCHIVE_INGESTED_VIA, ledgerSlugs, pendingSnapshot, readArchiveLedger, writeArchiveLedger, type ArchiveLedgerEntry } from './archive-pending.ts';
 
 type PageState = 'live' | 'other' | 'moved' | 'deleted' | 'purged';
 type PageStates = Map<string, { state: PageState; at?: number }>;
@@ -82,6 +82,32 @@ export async function deletedMeanwhile(engine: BrainEngine, row: ArchiveLedgerEn
 export function deletedDaysNote(days: ReadonlyArray<{ status: string }>): string[] {
   const n = days.filter(day => day.status === 'deleted').length;
   return n ? [n + ' conversation day(s) whose page you deleted were left out; gbrain transcripts archive allow <slug> lets the archive save one again'] : [];
+}
+
+/** A deleted day under the name of the page the user deleted. */
+export type DeletedDay = { harness: string; day: string; slug: string };
+
+/**
+ * The deleted days, and the purged pages of theirs that are there: a release before the marks could save a purged day
+ * again. The archive leaves such a page alone, since somebody can have written on it, and its owner is told. A page counts
+ * when the archive made it; one that came from a file (a Git checkout) doesn't say who made it, and counts too.
+ */
+export async function readDeletedDays(engine: BrainEngine, sourceId: string, rows: Iterable<ArchiveLedgerEntry>): Promise<{ deleted: DeletedDay[]; still_there: string[] }> {
+  const days = [...rows].filter(row => row.deleted);
+  if (!days.length) return { deleted: [], still_there: [] };
+  const names = days.flatMap(dayNames);
+  const states = await pageStates(engine, sourceId, names);
+  const there = await engine.executeRaw<{ slug: string }>(
+    `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL AND p.frontmatter->'transcript_archive' IS NOT NULL
+       AND (p.ingested_via = $3 OR p.source_path IS NOT NULL) AND EXISTS (SELECT 1 FROM page_purges g WHERE g.source_id = p.source_id AND g.slug = p.slug)
+     ORDER BY p.slug`, [sourceId, names, ARCHIVE_INGESTED_VIA]);
+  const removed = (row: ArchiveLedgerEntry) => dayNames(row).find(slug => states.get(slug)?.state === 'purged')
+    ?? dayPages(row).find(slug => !['live', 'moved'].includes(states.get(slug)?.state ?? '')) ?? (row.slug ?? row.pending?.slug)!;
+  return { deleted: days.map(row => ({ harness: row.harness, day: row.day, slug: removed(row) })), still_there: there.map(page => page.slug) };
+}
+
+export function stillThereNote(slugs: readonly string[]): string[] {
+  return slugs.length ? [slugs.length + ' page(s) you purged were saved again by an earlier version and are still there; gbrain transcripts archive status names them and says how to remove them'] : [];
 }
 
 export type AllowedDay = { slug: string; harness: string; day: string; source_id: string; purged?: string };
