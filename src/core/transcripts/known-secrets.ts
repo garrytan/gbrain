@@ -21,6 +21,7 @@ import type { BrainEngine } from '../engine.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { VENDOR_ECHO_PATTERNS } from '../secret-scan.ts';
 import { LOGIN_RULE, setKnownSpans, setLoginsKnown, speakerLabel, type RedactedSession, type RedactedSpan } from './render.ts';
+import { shownBefore } from './saved-page.ts';
 import { fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
 
 /** Whether a rule knows a secret by what stands around it. A vendor's key format is found wherever it stands, and a pattern the user removed no longer applies. */
@@ -104,17 +105,30 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
   };
   /**
    * The logins of `unsure` that a page shows right below what named them. Many messages can look the same there, and nothing
-   * tells which one the chat lost: each that can have stood in the place is tried, by its minutes when they are known.
+   * tells which one the chat lost: each that can have stood in the place is tried, by its minutes when they are known. A
+   * place that the file still has, with the words above it, needs no try: the rules see it themselves.
    */
   const namedAbove = (days: ReadonlyArray<ReadonlyArray<ShownTurn>>): Set<string> => {
     const dated = fileHasTimes(session);
     const named = new Set<string>();
     const tried = new Set<string>();
     const open = new Map(unsure.map(m => [find(m.role, texts.get(m)!)!, m]));
+    const place = (shown: string, one: { timestamp: string }, above: string) => `${shown}${dated ? minuteOf(one) : ''} ${stripped(shownBefore(above))}`;
+    const held = new Map<string, number>();
+    session.messages.forEach((m, i) => {
+      for (const shown of (i && find(m.role, texts.get(m)!)?.shown) || []) {
+        const id = place(shown, m, redacted.session.messages[i - 1]!.text);
+        held.set(id, (held.get(id) ?? 0) + 1);
+      }
+    });
     days.forEach((turns, day) => turns.forEach((turn, i) => {
       const above = (turns[i - 1] ?? days[day - 1]?.at(-1))?.text;
       if (!above || !turn.text.includes('<REDACTED:')) return;
       const shown = hashOf(turn.label, stripped(turn.text));
+      const at = place(shown, turn, above);
+      const left = held.get(at) ?? 0;
+      held.set(at, left - 1);
+      if (left > 0) return;
       for (const [known, m] of open) {
         const id = `${known.around}${known.whole}${above}`;
         if (!known.shown.includes(shown) || tried.has(id) || (dated && known.minutes?.every(at => at !== null && at !== minuteOf(turn)))) continue;

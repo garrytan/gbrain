@@ -585,6 +585,7 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     }, 120_000);
 
     const LONG = 'hunter2lettuce84@tulip.example';
+    const texts = async () => (await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug")).map(row => row.compiled_truth).join('\n');
     const second = (date: number, minute: number, s: number) => day(date, minute).replace(':00.000Z', `:${s}.000Z`);
     for (const lane of ['the archive', 'an import'] as const) for (const [what, login, minute] of [['in the same minute', 'p@ss.co', 0], ['a minute later', 'p@ss.co', 1], ['later, a long one', LONG, 5], ['in the same minute, a long one', LONG, 0], ['later, with a word below', 'p@ss.co\nThanks', 5]] as const)
       test(`${lane}: when the same login was sent twice, ${what}, and what is left only asks for the password`, async () => {
@@ -602,6 +603,18 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
         }
       }, 120_000);
 
+    for (const lane of ['the archive', 'an import'] as const) for (const [address, minute] of [['alice.example2@acme-example.test', 5], ['alice@acme-example.test', 0]] as const)
+      test(`${lane}: an ordinary address alone in a message stays everywhere else when the chat still has the login: ${address}`, async () => {
+        const run = (said: Turn[]) => (lane === 'an import' ? ingest(said) : save(8, said));
+        const said: Turn[] = [['user', day(8, 0), 'Hello.'], ['user', day(8, 0), 'pw:'], ['user', second(8, 0, 10), 'p@ss.co'], ['assistant', second(8, minute, 20), 'Who needs a password reset?'], ['user', second(8, minute, 30), address]];
+        await run(said);
+        await placesOnly();
+        for (const from of [0, 1]) {
+          await run([...said.slice(from), ['assistant', day(8, 6), `I wrote to ${address}, not p@ss.co.`]]);
+          once(await texts(), `I wrote to ${address}, not <REDACTED:user-pattern>.`);
+        }
+      }, 120_000);
+
     for (const lane of ['the archive', 'an import'] as const) for (const [what, login, address, minute] of [['short', 'p@ss.co', 'alice@acme-example.test', 1], ['long', LONG, 'alice@acme-example.test', 1]] as const)
       test(`${lane}: an ordinary address alone in a message stays everywhere else when the chat lost a ${what} login that stood alone: ${address}`, async () => {
         const run = (said: Turn[]) => (lane === 'an import' ? ingest(said) : save(10, said));
@@ -615,7 +628,6 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
         }
       }, 120_000);
 
-    const texts = async () => (await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug")).map(row => row.compiled_truth).join('\n');
     for (const lane of ['the archive', 'an import'] as const) for (const secret of ['p@ss.co', LONG]) {
       const run = (said: Turn[]) => (lane === 'an import' ? ingest(said) : save(10, said));
       for (const minute of [0, 5])
