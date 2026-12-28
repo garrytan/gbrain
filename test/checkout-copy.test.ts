@@ -561,9 +561,11 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     const adopt = async () => { const binding = (await getWorktreeBinding(engine, source))!; return adoptCheckoutInPlace(engine, binding, binding.owner_host_id!); };
     await replaceFolder(f);
     writeFileSync(join(folder, 'notes/deleted.md'), page('Deleted.'));
+    const started = Date.now();
     expect(await adopt()).toBe('unproven');
+    const readAgainAfter = Math.max(1_000, 4 * (Date.now() - started)) + 100;
     rmSync(join(folder, 'notes/deleted.md'));
-    await Bun.sleep(1_100);
+    await Bun.sleep(readAgainAfter);
     expect(await adopt()).toBe(kind === 'pglite' ? 'adopted' : 'unproven');
   }, { git: true }), 60_000);
 
