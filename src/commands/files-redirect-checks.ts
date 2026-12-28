@@ -2,6 +2,7 @@
 import { randomBytes } from 'crypto';
 import { linkSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'fs';
 import { basename, dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import type { StorageBackend, StorageConfig } from '../core/storage.ts';
 import { hashStoredObject, StorageAlreadyExistsError } from '../core/storage.ts';
 import { atomicStagingPath, atomicWriteFileSync, copyStagedExclusiveFallback, isHardlinkUnsupportedCode } from '../core/atomic-write.ts';
@@ -204,7 +205,7 @@ function storedFileCheck({ storage, storageConfig: config }: OpenStorage) {
   let places: Set<string> | null = null;
   return async (filePath: string): Promise<boolean> => {
     if (config.backend !== 'local') return false;
-    const storageFolder = dirname((await storage.getUrl('pointer')).slice('file://'.length));
+    const storageFolder = dirname(fileURLToPath(await storage.getUrl('pointer')));
     places ??= storedPlaces(storageFolder);
     return isPathContained(filePath, storageFolder) || places.has(placeOf(dirname(filePath))) || places.has(placeOf(filePath));
   };
@@ -253,7 +254,7 @@ export function pointerCheck(open: OpenStorage | null) {
 /** True when a local storage folder holds this very file under `storagePath`, so there is no second copy. */
 export async function isTheStoredFile(storage: StorageBackend, backend: string, storagePath: string, filePath: string): Promise<boolean> {
   if (backend !== 'local') return false;
-  const storedPath = (await storage.getUrl(storagePath)).slice('file://'.length);
+  const storedPath = fileURLToPath(await storage.getUrl(storagePath));
   const stored = statSync(storedPath, { bigint: true });
   const local = statSync(filePath, { bigint: true });
   return (stored.dev === local.dev && stored.ino === local.ino) || realpathSync(storedPath) === realpathSync(filePath);

@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operationsByName, OperationError } from '../src/core/operations.ts';
 
@@ -176,7 +177,7 @@ describe('file_url fail-closed (#4302)', () => {
     const op = operationsByName['file_url'];
     const out = (await op.handler(mkCtx(true), { storage_path: 'notes/url/url.txt' })) as { url: string };
     // LocalStorage canonicalizes its base (macOS /var → /private/var).
-    expect(out.url).toBe(`file://${join(realpathSync(storageDir), 'notes/url/url.txt')}`);
+    expect(out.url).toBe(pathToFileURL(join(realpathSync(storageDir), 'notes/url/url.txt')).href);
   });
 
   test('row without backend object: storage_error, not a fake URL', async () => {
