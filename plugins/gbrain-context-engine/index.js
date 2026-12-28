@@ -14735,9 +14735,9 @@ function factOriginGoneSql(f) {
   const prov = `(${factProvenanceSlugSql(f)})`;
   return `(${prov} IS NOT NULL AND NOT ${livePage(f, prov, "op")}) OR ${factInputGoneSql(f)}`;
 }
-function factInputGoneSql(f, counts = (_input) => "true") {
+function factInputGoneSql(f, counts) {
   return `(NOT ${INPUTS_READ_COMPLETE_SQL} OR (${factDerivationInputPagesExistSql("odm_any")}
-    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, "odm", "odmp", { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id) AND ${counts("odm")})))`;
+    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, "odm", "odmp", { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id)${counts ? ` AND ${counts("odm")}` : ""})))`;
 }
 function factPageReasons(f) {
   const prov = `(${factProvenanceSlugSql(f)})`;

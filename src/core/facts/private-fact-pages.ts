@@ -50,11 +50,11 @@ const INPUTS_READ_COMPLETE_SQL = `(SELECT ${ownerOnlyReadsCompleteExpr("'public.
  * An input page recorded for fact `f` has no row, or only the one it keeps after giving its slug to another page
  * (`purgedSlug`), which no longer carries every rule it had; or this login cannot tell. Every page that goes records itself on the
  * facts it judged (gone-page-readers.ts), so a private fact this holds for stays private when its fence row is read again.
- * `counts` leaves out inputs of `derivation_inputs` alias `input` that it does not hold for.
+ * With `counts`, only the inputs (rows of `derivation_inputs`, alias `input`) it holds for count.
  */
-export function factInputGoneSql(f: string, counts = (_input: string) => 'true'): string {
+export function factInputGoneSql(f: string, counts?: (input: string) => string): string {
   return `(NOT ${INPUTS_READ_COMPLETE_SQL} OR (${factDerivationInputPagesExistSql('odm_any')}
-    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'odm', 'odmp', { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id) AND ${counts('odm')})))`;
+    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'odm', 'odmp', { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id)${counts ? ` AND ${counts('odm')}` : ''})))`;
 }
 
 /**
