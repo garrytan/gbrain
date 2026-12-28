@@ -34,19 +34,20 @@ To search the copy, give it a home of its own (`GBRAIN_HOME=/somewhere/else`) wi
 Nothing is dropped without a word. The copy holds pages with all their versions, links, timelines, takes, facts, sources, members, names and embeddings. What the engine has no field for
 stays beside its page, fact or source as the row it was, for the brain's owner only.
 
-- **Kinds the engine can't hold yet**, such as tasks, attached files, sign-ins or shared skills. If your brain has any, the command stops before it writes, and names each kind
+- **Kinds the engine can't hold yet**, such as tasks, attached files, sign-ins or shared skills. Every brain that `gbrain init` made has a few shared skills of gbrain's own, so most
+  brains need `--leave-out skills` at least. If your brain has any of these kinds, the command stops before it writes, and names each kind
   with its number of rows. To copy the rest, name them: `--leave-out tasks,connections`.
 - **Pages, folders or members limited to certain readers.** Such a brain is always refused, because the copy would show those pages to more people.
 - **Logs, jobs, caches and settings.** Only Postgres needs them. The end lists them by name.
 
-Some things are different in the copy, and the end counts them where there are any. None of them shows anybody more than Postgres does, except the takes:
+Some things are different in the copy, and the end counts them where there are any. None of them shows anybody more than Postgres does:
 
 - Embeddings are stored in half precision, as the engine always does. The comparison allows for that rounding and nothing more.
-- Everybody who may read a page also reads the takes on it that somebody else holds.
+- A page or fact that waits to be made again, because something it was made from was purged, is hidden from everybody in Postgres. In the copy the brain's owner still reads it.
 - A source that belongs to somebody other than the brain's owner, and is private or has private pages or facts in it, is only for the brain's owner in the copy. In the new engine a source's
   own person reads what is private there. In Postgres he doesn't.
 - A passage that search in Postgres shows others only in part, or not at all, is searched without the hidden part. The whole text is kept beside its page for the owner.
-- A timeline entry or take from a private page, on a page others may read, is kept beside that page for the owner and isn't found by a search.
+- A timeline entry or take from a private page, and a take that somebody holds (its holder isn't `world`), is kept beside its page for the owner and isn't found by a search.
 
 ## If it stops, or the brain changes
 

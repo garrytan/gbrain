@@ -65,7 +65,7 @@ export function brainCopyCases(get: () => BrainEngine): void {
       expect(passage!.kept.rows.chunk_text[0]).toContain('quietly');
     }
     expect(page('notes/older').vectors).toEqual({});
-    expect([sent.hidden_passages, sent.closed_sources]).toEqual([2, 1]);
+    expect([sent.hidden_passages, sent.closed_sources]).toEqual([3, 1]);
     const alice = page('people/alice-example');
     expect(alice.open).toBe(true);
     expect(alice.body.truth).toContain('leave quietly');
@@ -80,12 +80,31 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(alice.page.kept.rows.timeline_entries[0]).toContain('lighthouse');
     expect(alice.page.other_names).toEqual([{ slug: 'ally', moved: false }, { slug: 'people/ally', moved: false }, { slug: 'people/a', moved: true }, { slug: 'people/b', moved: true }]);
     const facts = lines.filter(l => l.fact).map(l => l.fact);
-    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Zed works at Acme', 'world'], ['Zed wants to leave quietly', 'private'], ['Somebody sails', 'world']]);
+    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Zed works at Acme', 'world'], ['Zed wants to leave quietly', 'private'], ['Somebody sails', 'world'], ['Somebody sank', 'private']]);
     expect(facts[0].fact.superseded_by).toBe(facts[4].id);
     expect(facts[0].id).toBeGreaterThan(Math.max(...Object.values(ids)));
     expect([facts[0].fact.valid_from, facts[0].fact.valid_until]).toEqual(['2026-01-01', '2026-05-01T10:30:00.000Z']);
     const source = (id: string) => { const { kept: _, ...rest } = lines.find(l => l.source?.id === id)!.source as Line; return rest; };
     expect(['hers', 'ledger', 'alone', 'work', 'old', 'desk'].map(source)).toEqual([{ id: 'hers', private_to: 'owner' }, { id: 'ledger', private_to: 'owner' }, { id: 'alone', owner_only: true }, { id: 'work', owners: ['bob'], private_to: 'owner' }, { id: 'old', archived: true }, { id: 'desk', owners: ['bob'] }]);
+  });
+
+  test('what Postgres shows nobody else isn\'t open in the copy: a page to be made again, passages of an older text, somebody\'s own take', async () => {
+    const { page, sent } = await read();
+    const remade = page('notes/remade');
+    expect([remade.private, remade.open]).toEqual([true, false]);
+    expect(JSON.parse(remade.page.kept.rows.needs_rederive[0])).toMatchObject({ derived_table: 'pages', reason: 'input_purged' });
+    const [older] = page('notes/changed').chunks as Line[];
+    expect(older!.text).toBeUndefined();
+    expect(older!.kept.rows.chunk_text).toEqual(['There was an orchard here.']);
+    const alice = page('people/alice-example');
+    expect(alice.takes.map((t: [number, Line]) => t[1].holder)).toEqual(['world']);
+    expect(alice.page.kept.rows.takes[0]).toContain('Alice will go');
+    expect(sent.hidden_takes).toBe(1);
+  });
+
+  test('a version whose timeline was never recorded says so', async () => {
+    const versions = (await read()).page('people/alice-example').versions.map((v: [number, boolean, Line]) => JSON.parse(v[2].kept.postgres) as Line);
+    expect(versions.map((v: Line) => 'timeline' in v ? v.timeline : 'recorded')).toEqual([null, 'recorded', 'recorded']);
   });
 
   test('a page stored in pieces comes back whole, and only with its newest pieces', async () => {

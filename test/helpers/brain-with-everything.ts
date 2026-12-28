@@ -68,10 +68,16 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   await chunk(secret, 0, 'Nobody may know about the lighthouse.', vector(dims, 7));
   await chunk(salary, 0, 'What Bob may not read about the payroll.', vector(dims, 13));
   await chunk(labelled, 0, 'Marked with another word: submarine.', `[${Array(dims).fill(0).join(',')}]`);
+  // Made from something purged since, and a page whose passages are still those of its older text.
+  const remade = await page('default', 'notes/remade', 'A purged page said there is a windmill.');
+  await chunk(remade, 0, 'A purged page said there is a windmill.', vector(dims, 15));
+  await run("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_purged')", [String(remade)]);
+  const changed = await page('default', 'notes/changed', 'Nothing to see here.');
+  await chunk(changed, 0, 'There was an orchard here.', vector(dims, 17));
   await run('INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation, occurrence_id) VALUES ($1, 0, $2, $3, 3, 0)', [long, 'The first half.', 'compiled_truth']);
   await run('INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation, occurrence_id) VALUES ($1, 1, $2, $3, 1, 9)', [long, 'An older half.', 'compiled_truth']);
 
-  await run(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type, change_reason) VALUES ($1, 'Alice was at Widget.', '', '{}', 'Alice', 'person', 'moved'),
+  await run(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type, change_reason) VALUES ($1, 'Alice was at Widget.', NULL, '{}', 'Alice', 'person', 'moved'),
     ($1, 'Alice has a secret plan.', '', '{"visibility": "private"}', 'Alice', 'person', NULL), ($1, $2, '', '{}', 'Alice', 'person', NULL)`, [alice, FENCED]);
   await run(`INSERT INTO page_versions (page_id, frontmatter, title, type, body_storage, body_generation, body_bytes) VALUES ($1, '{}', 'Long', 'note', 'segmented', 3, $2), ($1, '{}', 'Long', 'note', 'segmented', 2, 7)`, [long, Buffer.byteLength(PIECES.join(''))]);
   await run(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, link_kind, assertion_tense) VALUES ($1, $2, 'works_at', 'Alice works at Acme.', 'markdown', 'plain', 'past'),
@@ -90,6 +96,8 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   await fact('people/held', 'Zed works at Acme', 'world', 'people/held', '1, NULL');
   await fact('people/held', 'Zed wants to leave quietly', 'private', 'people/held', '2, NULL');
   await fact('nobody/yet', 'Somebody sails', 'world', 'people/alice-example');
+  const again = await fact('nobody/yet', 'Somebody sank', 'world', 'people/alice-example');
+  await run("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('facts', $1, 'default', 'input_purged')", [String(again)]);
 
   await run("INSERT INTO tags (page_id, tag) VALUES ($1, 'friend')", [alice]);
   await run(`INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'crm', '{"big": 12345678901234567890}')`, [alice]);
@@ -112,5 +120,6 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
     await run(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) SELECT a.id, b.id, 'mentions', left(a.compiled_truth, 40), 'markdown' FROM pages a JOIN pages b ON b.id = a.id + 1 WHERE a.slug LIKE 'many/%' AND b.slug LIKE 'many/%'`);
     await run(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type) SELECT id, compiled_truth || ' Before.', '', frontmatter, title, type FROM pages WHERE slug LIKE 'many/%'`);
   }
+  await run('UPDATE pages SET text_projection_revision = knowledge_revision WHERE id <> $1', [changed]);
   return ids;
 }

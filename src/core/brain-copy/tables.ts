@@ -27,8 +27,8 @@ export const KEPT_WITH_PAGE: Readonly<Record<string, { page: string; source: str
   slug_aliases: { page: '(p.source_id, p.slug) = (t.source_id, t.canonical_slug)', source: 't.source_id' },
   slug_rename_history: { page: '(p.source_id, p.slug) = (t.source_id, t.new_slug)', source: 't.source_id' },
 };
-/** What an entry, a take, a fact or a page was made from. Kept beside the row it is about. */
-export const KEPT_WITH_ROW = ['derivation_inputs', 'owner_only_marks'] as const;
+/** What an entry, a take, a fact or a page was made from, and whether it has to be made again. Kept beside the row it is about. */
+export const KEPT_WITH_ROW = ['derivation_inputs', 'needs_rederive', 'owner_only_marks'] as const;
 
 /** The copy can't hold these. It stops at the first row, unless its owner names the kind in `--leave-out`. */
 export const LEFT_OUT: Readonly<Record<string, { what: string; tables: readonly string[] }>> = {
@@ -37,9 +37,9 @@ export const LEFT_OUT: Readonly<Record<string, { what: string; tables: readonly 
   attachments: { what: 'attached files and libraries', tables: ['files', 'libraries', 'library_grants'] },
   tasks: { what: 'tasks and open loops', tables: ['tasks', 'task_corrections', 'open_loops', 'loop_suppressions', 'action_intents'] },
   beliefs: { what: 'the history of what was believed when', tables: ['belief_events', 'belief_redactions', 'belief_page_lifetimes', 'belief_commit_marks', 'belief_retier_manifest', 'drift_decisions', 'learning_items'] },
-  skills: { what: 'shared skills', tables: ['shared_skill_heads', 'shared_skill_members', 'shared_skill_packs', 'shared_skill_policies', 'shared_skill_policy_audit', 'shared_skill_revisions'] },
+  skills: { what: 'shared skills, with those that gbrain itself puts into every new brain', tables: ['shared_skill_heads', 'shared_skill_members', 'shared_skill_packs', 'shared_skill_policies', 'shared_skill_policy_audit', 'shared_skill_revisions'] },
   guests: { what: 'guests and their notes', tables: ['guest_sources', 'guest_marks', 'guest_promotions'] },
-  proposals: { what: 'proposals and held saves that wait for a decision', tables: ['decide_proposals', 'decide_review_proposals', 'decide_review_queue', 'decide_calibrations', 'decision_receipts', 'write_gate_holds', 'write_gate_hold_rechecks', 'write_gate_receipts', 'memory_proposals', 'link_edge_proposals', 'take_proposals', 'trust_proposals'] },
+  proposals: { what: 'proposals and held saves that wait for a decision', tables: ['decide_proposals', 'decide_review_proposals', 'decide_calibrations', 'decision_receipts', 'write_gate_holds', 'write_gate_hold_rechecks', 'write_gate_receipts', 'memory_proposals', 'link_edge_proposals', 'take_proposals', 'trust_proposals'] },
   questions: { what: 'pinned questions', tables: ['pinned_questions', 'question_evidence'] },
   people: { what: 'decisions about who is the same person', tables: ['entity_identity_reviews', 'people_promotion_receipts'] },
   calibration: { what: 'how good predictions were, and ratings of answers', tables: ['calibration_profiles', 'take_domain_assignments', 'take_grade_cache', 'take_horizons', 'retrieval_feedback', 'retrieval_weights'] },
@@ -66,14 +66,14 @@ export const REFUSED: Readonly<Record<string, string>> = {
 export const NOT_NEEDED = [
   'access_policy_migrations', 'access_policy_revisions', 'access_policy_state', 'access_read_log', 'budget_ledger', 'budget_reservations', 'chat_usage_log',
   'chronicle_judge_reservations', 'chronicle_page_state', 'chunk_fts', 'code_edges_chunk', 'code_edges_symbol', 'code_traversal_cache', 'config', 'context_volunteer_events',
-  'conversation_parser_llm_cache', 'conversation_publication_clock', 'decide_spend', 'decide_state', 'decide_sweep_deferred',
+  'conversation_parser_llm_cache', 'conversation_publication_clock', 'decide_review_queue', 'decide_spend', 'decide_state', 'decide_sweep_deferred',
   'derived_generation_activations', 'derived_generation_attempts', 'derived_generation_items', 'derived_generation_valve', 'derived_generations', 'dream_synthesis_completions',
   'dream_verdicts', 'engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions', 'episode_source_cleanup_claims', 'eval_candidates',
   'eval_capture_failures', 'eval_contradictions_cache', 'eval_contradictions_runs', 'eval_takes_quality_runs', 'extract_atoms_page_state', 'extract_atoms_transcript_state',
   'extract_rollup_7d', 'fact_relink_attempts', 'file_migration_ledger', 'gbrain_cycle_locks', 'git_canonical_brain', 'ingest_applied_captures', 'ingest_log', 'library_session_taint',
   'mcp_request_log', 'mcp_request_log_rollup', 'mcp_spend_log', 'mcp_spend_reservations', 'mention_gazetteer_entries', 'mention_index_status', 'migration_impact_log',
   'minion_attachments', 'minion_budget_log', 'minion_inbox', 'minion_jobs', 'minion_lease_pressure_log', 'minion_self_fix_log', 'model_batch_attempts', 'model_batch_items',
-  'model_batch_source_grants', 'model_batches', 'needs_rederive', 'op_checkpoint_paths', 'op_checkpoints', 'page_body_staging_parts', 'page_body_staging_texts',
+  'model_batch_source_grants', 'model_batches', 'op_checkpoint_paths', 'op_checkpoints', 'page_body_staging_parts', 'page_body_staging_texts',
   'page_body_stagings', 'page_derivation_spend', 'page_embedding_budget', 'page_extraction_state', 'page_facts_reconcile', 'page_generation_clock', 'page_mention_state',
   'page_projection_jobs', 'page_retrievals', 'page_segment_derivation_purge_pages', 'page_segment_derivation_purges', 'page_segment_derivations', 'page_view_digests',
   'page_write_guards', 'people_candidate_labels', 'persistence_brain', 'persistence_consumers', 'persistence_counters', 'persistence_effects', 'persistence_graduation',

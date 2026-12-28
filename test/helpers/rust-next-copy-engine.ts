@@ -7,7 +7,7 @@
  * 4. Seam: the command gets an open brain. The questions to the copy run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runEngineCopy, SEARCH_ONLY } from '../../src/commands/engine-copy.ts';
@@ -61,6 +61,16 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
     await engine.executeRaw('DELETE FROM tasks');
   });
 
+  test('a folder with something else in it needs another folder, and stays as it was', async () => {
+    const other = join(home, 'other');
+    mkdirSync(other);
+    writeFileSync(join(other, 'notes.txt'), 'mine');
+    const refused = await run('copy', other);
+    expect([refused.code, refused.err]).toEqual([1, expect.stringContaining('Run the command again with a new folder.')]);
+    expect(refused.err).not.toContain('What is copied so far stays');
+    expect(readdirSync(other)).toEqual(['notes.txt']);
+  });
+
   test('a copy that is cut short isn\'t one, and goes on to the end', async () => {
     const cut = join(home, 'cut.sh');
     // The first line goes on at once: the engine answers it before the rest is sent.
@@ -86,6 +96,8 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
     for (const words of ['lighthouse', 'submarine', 'quietly']) expect({ words, found: await finds(words, 'bob') }).toEqual({ words, found: [] });
     // Postgres shows Bob no private page in his own source either.
     for (const words of ['payroll', 'leave']) expect({ words, found: await finds(words, 'bob') }).toEqual({ words, found: [] });
+    // Nor what waits to be made again, nor passages of an older text.
+    for (const words of ['windmill', 'orchard']) expect({ words, found: await finds(words, 'bob') }).toEqual({ words, found: [] });
     expect(await finds('payroll', 'alice')).toEqual(['work/notes/salary']);
     expect(await finds('harbour cranes', 'bob')).toContain('default/companies/acme-example');
   }, 120_000);
@@ -100,6 +112,8 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
     ['a fact is private now', "UPDATE facts SET visibility = 'private' WHERE fact = 'Somebody sails'", "UPDATE facts SET visibility = 'world' WHERE fact = 'Somebody sails'"],
     ['a source is private now', `UPDATE sources SET config = '{"private_to": "bob"}' WHERE id = 'old'`, `UPDATE sources SET config = '{"federated": true}' WHERE id = 'old'`],
     ['a version is private now', `UPDATE page_versions SET frontmatter = '{"visibility": "private"}' WHERE change_reason = 'moved'`, "UPDATE page_versions SET frontmatter = '{}' WHERE change_reason = 'moved'"],
+    ['a page waits to be made again, so it is private now', "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) SELECT 'pages', id::text, 'default', 'input_purged' FROM pages WHERE slug = 'companies/acme-example'", "DELETE FROM needs_rederive WHERE derived_id = (SELECT id::text FROM pages WHERE slug = 'companies/acme-example') AND derived_table = 'pages'"],
+    ['a version whose timeline is empty now', "UPDATE page_versions SET timeline = '' WHERE change_reason = 'moved'", "UPDATE page_versions SET timeline = NULL WHERE change_reason = 'moved'"],
     ['a word in a page', "UPDATE pages SET compiled_truth = replace(compiled_truth, 'Note 77.', 'Note 78.') WHERE slug = 'many/77'", "UPDATE pages SET compiled_truth = replace(compiled_truth, 'Note 78.', 'Note 77.') WHERE slug = 'many/77'"],
     ['a take', 'UPDATE takes SET weight = 0.36 WHERE row_num = 2', 'UPDATE takes SET weight = 0.35 WHERE row_num = 2'],
     ['a new tag', "INSERT INTO tags (page_id, tag) SELECT id, 'new' FROM pages WHERE slug = 'many/5'", "DELETE FROM tags WHERE tag = 'new'"],

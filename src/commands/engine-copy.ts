@@ -75,12 +75,19 @@ async function converse(bin: string, what: string, dir: string, begin: unknown, 
   } catch (e) { child.kill('SIGKILL'); throw e; }
   const [code, signal] = await Promise.race([exit, failed]);
   await allErrors;
-  if (code !== 0 || !last) throw opError('config_error', `${bin} ${what} stopped (${signal ?? `exit ${code}`}): ${reason(errors)}`, 'What is copied so far stays. Fix the cause and run the same command again.');
+  if (code !== 0 || !last) {
+    const why = reason(errors);
+    throw opError('config_error', `${bin} ${what} stopped (${signal ?? `exit ${code}`}): ${why.message}`, ['folder_not_empty', 'source_changed'].includes(why.code)
+      ? 'Run the command again with a new folder. This one was left as it was.' : 'What is copied so far stays. Fix the cause and run the same command again.');
+  }
   return last;
 }
-function reason(errors: string): string {
+function reason(errors: string): { code: string; message: string } {
   const line = errors.trim().split('\n').at(-1) ?? '';
-  try { return (JSON.parse(line) as { error?: { message?: string } }).error?.message ?? line; } catch { return line || 'it said nothing'; }
+  try {
+    const { error } = JSON.parse(line) as { error?: { code?: string; message?: string } };
+    return { code: error?.code ?? '', message: error?.message ?? line };
+  } catch { return { code: '', message: line || 'it said nothing' }; }
 }
 
 function program(): string {
@@ -160,7 +167,7 @@ function report(counted: Record<string, number>, seen: Survey, sent: Sent, found
   rows(found.differences).forEach(r => out(r));
   for (const c of counts) out(`  ${c.kind}: ${c.postgres} in Postgres, ${c.copy} in the copy${c.postgres === c.copy ? '' : '  <- differs'}`);
   if (found.hidden_only_here.count) out(`${found.hidden_only_here.count} facts are open in Postgres and only for the owner in the copy.`);
-  if (sent.hidden_entries || sent.hidden_takes) out(`${sent.hidden_entries} timeline entries and ${sent.hidden_takes} takes from private pages are kept beside their page, for the owner.`);
+  if (sent.hidden_entries || sent.hidden_takes) out(`${sent.hidden_entries} timeline entries and ${sent.hidden_takes} takes that Postgres shows only the owner, such as one from a private page or one that somebody holds, are kept beside their page for the owner.`);
   if (sent.hidden_passages) out(`${sent.hidden_passages} passages that search in Postgres shows only in part or only to the owner: what it hides is kept beside the page for the owner, and no search in the copy finds it.`);
   if (sent.closed_sources) out(`${sent.closed_sources} sources of somebody else than the brain's owner, private or with private pages in them: in the copy only the brain's owner reads them.`);
   if (sent.missing_version_texts) out(`${sent.missing_version_texts} older versions have no text in Postgres any more, so they have none here.`);
