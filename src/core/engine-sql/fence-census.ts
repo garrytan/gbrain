@@ -5,9 +5,7 @@
  * column list the census spliced in is written out in each of the two page reads, and test/fence-census-sql.test.ts pins
  * each text against the original.
  *
- * The Rust engine serves every member from its store (rust/docs/store/cli-reads-doctor-fence.md). The census state is
- * `op_checkpoints` rows (`fence-candidate`, `fence-scan`) in the store's housekeeping key space; the trend rows
- * (`fence-trend`) have no store writer, so the Rust trend read answers `[]` without a call.
+ * The census state is `op_checkpoints` rows (`fence-candidate`, `fence-scan`) in the store's housekeeping key space.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';

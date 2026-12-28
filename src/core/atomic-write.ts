@@ -189,13 +189,124 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
   }
 }
 
+export function isHardlinkUnsupportedCode(code: string | undefined): boolean {
+  return code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS' || code === 'EOPNOTSUPP';
+}
+
+/**
+ * Create-only fallback for filesystems without hardlink support (exFAT, FAT,
+ * some network shares and FUSE mounts). Opens `destPath` atomically with
+ * `O_CREAT | O_EXCL | O_NOFOLLOW` so an existing file or symlink is never
+ * overwritten, copies verified bytes from `stagedPath`, fsyncs, and removes
+ * `destPath` if a mid-copy write error occurs.
+ */
+export function copyStagedExclusiveFallback(
+  stagedPath: string,
+  destPath: string,
+  opts: { mode: number | null; strictMode: boolean; alreadyExistsKey: string },
+): void {
+  let dstFd: number;
+  try {
+    dstFd = openSync(
+      destPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (process.platform !== 'win32' ? constants.O_NOFOLLOW : 0),
+      opts.mode ?? 0o644,
+    );
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') throw new StorageAlreadyExistsError(opts.alreadyExistsKey);
+    if (code === 'ELOOP') throw new Error(`Path traversal blocked: symlink refused at ${opts.alreadyExistsKey}`);
+    throw err;
+  }
+
+  let copied = false;
+  let written = 0;
+  try {
+    if (opts.mode !== null && process.platform !== 'win32') {
+      try {
+        fchmodSync(dstFd, opts.mode);
+      } catch (chmodErr) {
+        const code = (chmodErr as NodeJS.ErrnoException).code;
+        if (opts.strictMode || (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EOPNOTSUPP' && code !== 'EINVAL')) {
+          throw chmodErr;
+        }
+      }
+    }
+    const srcFd = openSync(stagedPath, 'r');
+    try {
+      const chunk = Buffer.allocUnsafe(64 * 1024);
+      let bytesRead: number;
+      while ((bytesRead = readSync(srcFd, chunk, 0, chunk.length, null)) > 0) {
+        let off = 0;
+        while (off < bytesRead) {
+          if (fstatSync(dstFd).size !== written) throw new Error(`atomic-copy: another program just wrote ${destPath}`);
+          const n = writeSync(dstFd, chunk, off, bytesRead - off);
+          if (n <= 0) throw new Error(`atomic-copy: short write at offset ${off}/${bytesRead}`);
+          off += n;
+          written += n;
+        }
+      }
+      fsyncSync(dstFd);
+      copied = true;
+    } finally {
+      closeSync(srcFd);
+    }
+  } finally {
+    try {
+      if (!copied) removeOwnFile(destPath, dstFd, stagedPath, written);
+    } finally {
+      closeSync(dstFd);
+    }
+  }
+}
+
+/** Deletes the file that is open as `fd` while it holds just the first `written` bytes of `stagedPath`, but nothing another program wrote. */
+function removeOwnFile(path: string, fd: number, stagedPath: string, written: number): void {
+  const own = fstatSync(fd, { bigint: true });
+  const isOwn = (at: string): boolean => {
+    const now = lstatSync(at, { bigint: true });
+    return now.dev === own.dev && now.ino === own.ino && now.size === BigInt(written) && startsWithFile(stagedPath, at, written);
+  };
+  const movedTo = atomicStagingPath(path);
+  try {
+    if (!isOwn(path)) return;
+    renameSync(path, movedTo);
+  } catch { // silent-read-ok: best-effort cleanup of a newly exclusively created file after mid-copy write failure
+    return;
+  }
+  if (!isOwn(movedTo)) throw new Error(`atomic-copy: another program just wrote ${path}. That file is now ${movedTo}`);
+  unlinkSync(movedTo);
+}
+
+function startsWithFile(wholePath: string, startPath: string, length: number): boolean {
+  const whole = openSync(wholePath, 'r');
+  try {
+    const start = openSync(startPath, 'r');
+    try {
+      const a = Buffer.allocUnsafe(64 * 1024), b = Buffer.allocUnsafe(64 * 1024);
+      for (let at = 0; at < length;) {
+        const want = Math.min(a.length, length - at);
+        const got = readSync(start, a, 0, want, at);
+        if (got <= 0 || readSync(whole, b, 0, got, at) !== got || !a.subarray(0, got).equals(b.subarray(0, got))) return false;
+        at += got;
+      }
+      return true;
+    } finally {
+      closeSync(start);
+    }
+  } finally {
+    closeSync(whole);
+  }
+}
+
 /**
  * Atomic file copy: streams `srcPath` into a unique sibling staging file opened
  * with `O_EXCL`, fsyncs it, publishes it at `destPath` (via `renameSync`, or
- * `linkSync` + staging unlink when `opts.exclusive` is true so an existing
- * file is never overwritten), and flushes the parent directory. On `ENOSPC`/
- * `EFBIG` or any mid-copy error, the staging file is removed and any existing
- * file at `destPath` stays completely intact.
+ * `linkSync` + staging unlink with `O_CREAT | O_EXCL` fallback on non-hardlink
+ * filesystems when `opts.exclusive` is true so an existing file is never
+ * overwritten), and flushes the parent directory. On `ENOSPC`/`EFBIG` or any
+ * mid-copy error, the staging file is removed and any existing file at
+ * `destPath` stays completely intact.
  */
 export function atomicCopyFileSync(srcPath: string, destPath: string, opts?: { exclusive?: boolean }): void {
   assertManagedFilesystemWrite(destPath);
@@ -217,9 +328,16 @@ export function atomicCopyFileSync(srcPath: string, destPath: string, opts?: { e
       const dstFd = openSync(tmpPath, 'wx', mode ?? 0o644);
       try {
         created = fstatSync(dstFd);
-        if (mode !== null) {
-          fchmodSync(dstFd, mode);
-          created = fstatSync(dstFd);
+        if (mode !== null && process.platform !== 'win32') {
+          try {
+            fchmodSync(dstFd, mode);
+            created = fstatSync(dstFd);
+          } catch (chmodErr) {
+            const chmodCode = (chmodErr as NodeJS.ErrnoException).code;
+            if (chmodCode !== 'EPERM' && chmodCode !== 'ENOTSUP' && chmodCode !== 'ENOSYS' && chmodCode !== 'EOPNOTSUPP' && chmodCode !== 'EINVAL') {
+              throw chmodErr;
+            }
+          }
         }
         const chunk = Buffer.allocUnsafe(64 * 1024);
         let bytesRead: number;
@@ -244,14 +362,15 @@ export function atomicCopyFileSync(srcPath: string, destPath: string, opts?: { e
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === 'EEXIST') throw new StorageAlreadyExistsError(destPath);
-        if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS') {
-          throw new Error(`atomicCopyFileSync(exclusive) requires filesystem hardlink support (${code}): ${destPath}`);
+        if (isHardlinkUnsupportedCode(code)) {
+          copyStagedExclusiveFallback(tmpPath, destPath, { mode, strictMode: false, alreadyExistsKey: destPath });
+        } else {
+          throw err;
         }
-        throw err;
       }
       try {
         unlinkSync(tmpPath);
-      } catch { // silent-read-ok: best-effort staging cleanup after exclusive link succeeded
+      } catch { // silent-read-ok: best-effort staging cleanup after exclusive publication succeeded
       }
     } else {
       renameSync(tmpPath, destPath);

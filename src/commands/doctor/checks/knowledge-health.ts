@@ -14,6 +14,7 @@ import type { Check } from '../../doctor.ts';
 import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { inspectManagedFactsBatchRefusals, type ManagedFactsDestinationRefusal } from '../../../core/persistence/facts-maintenance.ts';
 import { agentFix, checkError, doctorVerify } from '../check-fix.ts';
+import { untakenWaitingJobs } from '../../../core/minions/no-worker.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 
@@ -235,40 +236,33 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         : '';
 
     let check: Check;
+    const { getFactsExtractionModel } = await import('../../../core/facts/extract.ts');
+    const { isAvailable } = await import('../../../core/ai/gateway.ts');
+    const resolvedExtractionModel = await getFactsExtractionModel(engine);
+    const extractionAvailable = isAvailable('chat', resolvedExtractionModel);
+    let isKeylessExtraction = false;
+    let misconfiguredKeyedModel = false;
+    if (!extractionAvailable) {
+      const { classifyUnavailable } = await import('../../../core/facts/backstop.ts');
+      if ((await classifyUnavailable(resolvedExtractionModel)) === 'keyed') misconfiguredKeyedModel = true;
+      else isKeylessExtraction = true;
+    }
     if (rows.length === 0) {
-      // Zero failure rows is only "healthy" when extraction is actually
-      // configured. Keyless installs deliberately write NO absorb rows (the
-      // calm expected state) — reporting "ok: no failures" there would read
-      // as extraction-healthy while extraction never runs. Doctor HOLDS the
-      // engine, so probe the ACTUAL resolved extraction model (sees DB-plane
-      // facts.extraction_model / models.* overrides the engine-blind
-      // detectCapabilities() cannot) — the same gate the runtime uses.
-      const { getFactsExtractionModel } = await import('../../../core/facts/extract.ts');
-      const { isAvailable } = await import('../../../core/ai/gateway.ts');
-      const extractionAvailable = isAvailable('chat', await getFactsExtractionModel(engine));
-      if (!extractionAvailable) {
-        // Keyless vs keyed-but-misrouted split (same classification the
-        // backstop uses): a quiet keyed brain whose pinned extraction model
-        // lost its key must NOT read as calm "(keyless)" — that masks a
-        // fixable misconfiguration.
-        const { KEYLESS_EXTRACTION_GUIDANCE, classifyUnavailable } = await import('../../../core/facts/backstop.ts');
-        const { getFactsExtractionModel } = await import('../../../core/facts/extract.ts');
-        const unavailableModel = await getFactsExtractionModel(engine);
-        if ((await classifyUnavailable(unavailableModel)) === 'keyed') {
-          check = {
-            name: 'facts_extraction_health',
-            status: 'warn',
-            message:
-              `Automatic fact extraction is misconfigured: resolved model ${unavailableModel} has no usable ` +
-              `provider key. Fix: set the provider's API key, or \`gbrain config set facts.extraction_model <provider:model>\`.`,
-          };
-        } else {
-          check = {
-            name: 'facts_extraction_health',
-            status: 'ok',
-            message: `Automatic fact extraction not configured (keyless) — ${KEYLESS_EXTRACTION_GUIDANCE}`,
-          };
-        }
+      if (misconfiguredKeyedModel) {
+        check = {
+          name: 'facts_extraction_health',
+          status: 'warn',
+          message:
+            `Automatic fact extraction is misconfigured: resolved model ${resolvedExtractionModel} has no usable ` +
+            `provider key. Fix: set the provider's API key, or \`gbrain config set facts.extraction_model <provider:model>\`.`,
+        };
+      } else if (isKeylessExtraction) {
+        const { KEYLESS_EXTRACTION_GUIDANCE } = await import('../../../core/facts/backstop.ts');
+        check = {
+          name: 'facts_extraction_health',
+          status: 'ok',
+          message: `Automatic fact extraction not configured (keyless) — ${KEYLESS_EXTRACTION_GUIDANCE}`,
+        };
       } else {
         check = {
           name: 'facts_extraction_health',
@@ -295,7 +289,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       const reasons = new Set(rows.map(r => r.reason));
       const notes = [
         reasons.has(WRITE_PENDING_ACCEPTED) ? `${WRITE_PENDING_ACCEPTED} rows are accepted facts writes still committing when the job stopped waiting; they are not failures.` : '',
-        reasons.has(WRITE_DEFERRED_UNADMITTED) ? `${WRITE_DEFERRED_UNADMITTED} rows found the canonical writer busy before anything was admitted; the job retries.` : '',
+        reasons.has(WRITE_DEFERRED_UNADMITTED) ? `${WRITE_DEFERRED_UNADMITTED} rows found the canonical writer busy before anything was admitted, or its checkout refreshing; the job retries.` : '',
       ].filter(Boolean).join(' ');
       check = {
         name: 'facts_extraction_health',
@@ -316,6 +310,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       await staleDeferredWriterJobs(engine, sourceIds),
     );
     if (check && contention.length) applyPersistentWriterContention(check, contention);
+    if (check && sourceIds === null && extractionAvailable && engine.capabilities?.has('postgres_admin')) await applyNoFactsWorker(check, engine);
     if (check && (rows.length > 0 || dead.total > 0 || dead.truncated)) {
       if (dead.total > 0 || dead.truncated) check.status = 'warn';
       if (deadSentence) check.message = `${check.message} ${deadSentence}`;
@@ -368,6 +363,47 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         check.status = 'warn';
         check.fix ??= agentFix(['gbrain', 'facts', 'retry-dead', '--list', '--json'],
           'Read-only: lists the dead facts-absorb jobs the maintenance pass stopped re-submitting, each with its reset command.', 'facts_extraction_health');
+      }
+    }
+    if (!nearDeadline && check && (sourceIds === null || sourceIds.length > 0)) {
+      const { readFactsCoverageHealth, isMissingDerivedCoverageSchemaError } = await import('../../../core/facts/durable-coverage.ts');
+      let coverageIssues: Awaited<ReturnType<typeof readFactsCoverageHealth>> = [];
+      try {
+        coverageIssues = await readFactsCoverageHealth(engine, sourceIds);
+      } catch (covErr) {
+        const covCode = (covErr as { code?: string } | null)?.code;
+        if (covCode === '42501') {
+          check.status = 'warn';
+          check.message = `${check.message} RLS denies SELECT on page_extraction_state; durable facts coverage was skipped.`;
+        } else if (!isMissingDerivedCoverageSchemaError(covErr)) {
+          throw covErr;
+        }
+      }
+      const actionableCoverageIssues = isKeylessExtraction
+        ? coverageIssues.filter(c => c.uncertain_reconciling > 0 || c.budget_exhausted > 0 || c.ambiguous_held > 0)
+        : coverageIssues;
+      if (actionableCoverageIssues.length > 0) {
+        check.status = 'warn';
+        const parts = actionableCoverageIssues.map(c => {
+          const items: string[] = [];
+          if (!isKeylessExtraction && c.pending_stalled > 0) items.push(`${c.pending_stalled} pending >1h`);
+          if (!isKeylessExtraction && c.deferred_stalled > 0) items.push(`${c.deferred_stalled} deferred >1h`);
+          if (!isKeylessExtraction && c.failed_stalled > 0) items.push(`${c.failed_stalled} failed >1h`);
+          if (c.uncertain_reconciling > 0) items.push(`${c.uncertain_reconciling} uncertain reconciling`);
+          if (c.budget_exhausted > 0) items.push(`${c.budget_exhausted} failure-budget exhausted`);
+          if (c.ambiguous_held > 0) items.push(`${c.ambiguous_held} ambiguous provider held`);
+          return `source ${c.source_id}: ${items.join(', ')}`;
+        });
+        check.message = `${check.message} Durable facts coverage attention needed (${parts.join('; ')}).`;
+        check.details = { ...(check.details ?? {}), durable_facts_coverage: actionableCoverageIssues };
+        if (actionableCoverageIssues.some(c => c.budget_exhausted > 0)) {
+          const { limitStoppedLine, readLimitStoppedFactsPages } = await import('../../../core/facts/limit-stopped.ts');
+          const stopped = await readLimitStoppedFactsPages(engine, sourceIds);
+          if (stopped) {
+            check.message = `${check.message} ${limitStoppedLine(stopped)}.`;
+            check.details = { ...check.details, limit_stopped: stopped };
+          }
+        }
       }
     }
     const note = nearDeadline ? null : await conversationPipelineNote(engine, sourceIds);
@@ -685,7 +721,7 @@ async function persistentWriterContention(engine: ReturnType<typeof connectedEng
 interface WriterContentionRow { source_id: string; n: number; oldest: string | Date }
 
 /**
- * GST-6991: live facts-absorb jobs still delayed on pre-extraction writer_lock_unavailable for >1h.
+ * GST-6991: live facts-absorb jobs still delayed before extraction for >1h, on a busy writer or a checkout refresh.
  * Keeps stale deferred waits visible even after ingest_log's 24h window ages out.
  */
 async function staleDeferredWriterJobs(engine: ReturnType<typeof connectedEngine>, sourceIds: string[] | null): Promise<WriterContentionRow[]> {
@@ -698,7 +734,7 @@ async function staleDeferredWriterJobs(engine: ReturnType<typeof connectedEngine
          FROM minion_jobs
         WHERE name = 'facts-absorb'
           AND status IN ('delayed', 'waiting', 'active')
-          AND error_text LIKE 'deferred (writer_lock_unavailable):%'
+          AND (error_text LIKE 'deferred (writer_lock_unavailable):%' OR error_text LIKE 'deferred (worktree_refreshing):%')
           AND created_at < now() - INTERVAL '1 hour'
           ${sourceIds !== null ? "AND COALESCE(data->>'sourceId', 'default') = ANY($1::text[])" : ''}
         GROUP BY COALESCE(data->>'sourceId', 'default')
@@ -750,6 +786,25 @@ function applyPersistentWriterContention(check: Check, contention: WriterContent
     `Read-only: names source ${contention[0]!.source_id}'s canonical owner, the write holding it and every write waiting behind it, so the contention can be traced to its holder.`,
     'facts_extraction_health',
   );
+}
+
+/** GST-6991: queued facts-absorb jobs on Postgres that no worker, on any host, has taken for over an hour. PGLite's are queue_health's. */
+async function applyNoFactsWorker(check: Check, engine: ReturnType<typeof connectedEngine>): Promise<void> {
+  const { isFactsExtractionEnabled } = await import('../../../core/facts/extract.ts');
+  if (!await isFactsExtractionEnabled(engine)) return;
+  const untaken = await untakenWaitingJobs(engine, 'facts-absorb').catch((err: unknown) => {
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'table', 'minion_jobs') || isMissingSchemaObject(err, 'column', 'submission_authority')) return null;
+    throw err;
+  });
+  if (!untaken) return;
+  const { fix, ...facts_no_worker } = untaken;
+  check.status = 'warn';
+  check.message = `${check.message} ${untaken.waiting} facts-absorb job(s) have waited up to ${Math.floor(untaken.oldest_age_seconds / 3600)} h on queue '${untaken.queue}' and no job worker ` +
+    `has run a job there in ${untaken.threshold_hours} h, so their facts are not being extracted. Start one: \`${fix.argv!.join(' ')}\`.`;
+  check.details = { ...(check.details ?? {}), facts_no_worker };
+  // Without a worker nothing else helps: a job that deferred on a refresh stays put after the refresh ends.
+  check.fix = { ...fix, verify: doctorVerify('facts_extraction_health') };
 }
 
 /**

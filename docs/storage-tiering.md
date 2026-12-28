@@ -72,7 +72,8 @@ When storage configuration is present, `gbrain sync` automatically manages `.git
 Related doctor coverage: `undeclared_db_only_pages` warns about DB pages with no
 backing file that sit outside every declared `db_only` path. The engine's own
 derive-phase output prefixes (`life/events/`, `atoms/`, `concepts/`, `extracts/`,
-`dream-cycle-summaries/`, and the drift phase's `reports/drift-<date>` report) count as implicitly declared for that check, so healthy
+`dream-cycle-summaries/`, `synthesis/` for saved think answers, and the drift phase's `reports/drift-<date>` report) count as
+implicitly declared for that check, so healthy
 brains stay quiet without adding them to `gbrain.yml`. They are NOT auto-added to
 `.gitignore` — only explicitly declared `db_only` dirs are. Google and GitHub
 connector sources running under managed persistence without a worktree binding
@@ -376,8 +377,11 @@ The reserved status file starts with `GBRAIN EXPORT INCOMPLETE`. Its final line 
 the current run did not produce a complete new export; an occupied-path refusal
 leaves an earlier completed export unchanged. A missing completion line or malformed
 status marks newly published output as incomplete: preserve it for inspection and
-retry into a **fresh** directory. Do not import a partial
-export. Interruption or I/O failure can leave complete individual files plus the
+retry into a **fresh** directory. `gbrain import` and a plain-directory source
+sync refuse a directory whose status file is not complete; a single file of it can
+still be imported by path. A source that has synced before still takes its new files,
+but each sync fails until you deal with the status file. If the folder is your own
+notes and only a restore into it stopped, delete `.gbrain-export-status`. Interruption or I/O failure can leave complete individual files plus the
 incomplete marker; retry never deletes these or tries to guess ownership. Only a
 completed run prints `Exported N pages` (or `Restored N pages`).
 

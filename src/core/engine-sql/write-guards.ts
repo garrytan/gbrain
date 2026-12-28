@@ -41,7 +41,7 @@ export async function sealImportedPage(exec: SqlExecutor, slug: string, seal: Im
   return row ? { id: Number(row.id) } : null;
 }
 
-/** The one statement `sealImportedPage` sends. The shadow write sampler reads its text to name the table it writes (src/shadow/write-capture.ts). */
+/** The one statement `sealImportedPage` sends. */
 export function sealImportedPageStatement(slug: string, seal: ImportedPageSeal): SqlFragment {
   // The timeline text is bound once (v.seal_input) so the shared vector expression splices as constant text.
   return sqlFragment`UPDATE pages SET chunker_version=${seal.chunkerVersion},

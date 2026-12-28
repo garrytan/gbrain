@@ -4,7 +4,7 @@
  *
  * 1. Protects: (a) a deferred eval capture (the query response went out before the insert ran) that lands after the
  *    page purge stores only slugs whose page still exists, and on Postgres one that runs while the purge is still open
- *    waits on the page row and drops the slug; (b) the connector delete (deleteConnectorPage -> deletePages) scrubs
+ *    waits on the page row and drops the slug; (b) the purge of a page its connector hid (deleteConnectorPage) scrubs
  *    retrieval logs, ratings, weights, the volunteer log, the gazetteer and the eval candidates' captured slugs for
  *    that source in the delete's transaction, and so does the transcript stale-part delete, which now calls it;
  *    (c) removing a source (unmanaged removeSource -> deleteSourceRow, and the managed lifecycle remove) drops every
@@ -39,6 +39,7 @@ import { scrubPurgedNameStores } from '../src/core/persistence/purge-name-stores
 import { captureEvalCandidate } from '../src/core/eval-capture.ts';
 import { withResponseDeferral } from '../src/core/background-work.ts';
 import { deleteConnectorPage } from '../src/core/connectors/api-source.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { removeSource } from '../src/core/sources-ops.ts';
 import { deleteSourceRow } from '../src/core/source-delete.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
@@ -225,7 +226,7 @@ describe('#9068 a late volunteer-log write does not restore a purged page', () =
 });
 
 describe('#9068 the batch hard delete scrubs what names the page', () => {
-  test('the connector delete (deletePages) scrubs the source\'s rows and leaves other sources and pages', () => withEnv({ GBRAIN_HOME: home }, async () => {
+  test('the purge of a page its connector hid scrubs the source\'s rows and leaves other sources and pages', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const engine of engines) {
       const slug = 'notes/connector-item';
       for (const sourceId of ['default', 'source-b']) await traced(engine, sourceId, slug);
@@ -236,6 +237,7 @@ describe('#9068 the batch hard delete scrubs what names the page', () => {
       await deleteConnectorPage({ engine, sourceId: 'default', managed: null, summary, label: 'Meetings', tag: 'meetings', record: 'database', dir: null },
         `${slug}.md`, 'delete', 'deleted upstream');
       expect(summary.deleted).toBe(1);
+      expect((await purgeDeletedPagesCoordinated(engine, 0)).slugs).toContain(slug);
       expect({ engine: engine.kind, residue: await residue(engine, 'default', slug) }).toEqual({ engine: engine.kind, residue: NONE });
       expect(await residue(engine, 'source-b', slug)).toEqual({ retrieval_event_pages: 1, retrieval_event_links: 1, retrieval_feedback: 2, retrieval_weights: 2,
         context_volunteer_events: 1, mention_gazetteer_entries: 1 });
@@ -263,7 +265,7 @@ describe('#9068 the transcript stale-part delete scrubs what names the part', ()
   test('a re-ingest that shrinks a split session deletes its stale parts with their rows', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const engine of engines) {
       const dir = mkdtempSync(join(home, 'sessions-')), id = `shrink-${engine.kind}`;
-      const ingest = (path: string) => runTranscriptsIngest(engine, { paths: [path], sourceId: 'default', userPatternsPath: '/nonexistent-patterns.txt' });
+      const ingest = (path: string, userPatternsPath = '/nonexistent-patterns.txt') => runTranscriptsIngest(engine, { paths: [path], sourceId: 'default', userPatternsPath });
       await engine.setConfig('pages.max_bytes', '100000');
       let parts: number;
       try { parts = (await ingest(session(dir, id, 150))).pages.imported; } finally { await engine.unsetConfig('pages.max_bytes'); }
@@ -272,7 +274,10 @@ describe('#9068 the transcript stale-part delete scrubs what names the part', ()
       await traces(engine, 'default', stale);
       const query = `stale part ${randomUUID()}`;
       await engine.logEvalCandidate(candidate(query, [stale, OTHER], ['default']));
-      expect((await ingest(session(dir, id, 2))).partsDeleted).toBe(parts - 1);
+      // A new private pattern over the filler shrinks the page; a shorter chat file no longer does (#13414).
+      const patterns = join(dir, 'filler-patterns.txt');
+      writeFileSync(patterns, '(?:lorem widget fact ?)+\n');
+      expect((await ingest(session(dir, id, 150), patterns)).partsDeleted).toBe(parts - 1);
       expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id = 'default' AND slug = $1`, [stale])).toHaveLength(0);
       expect({ engine: engine.kind, residue: await residue(engine, 'default', stale) }).toEqual({ engine: engine.kind, residue: NONE });
       expect(await capturedSlugs(engine, query)).toEqual([[OTHER]]);
@@ -305,13 +310,13 @@ describe('#9068 removing a source scrubs every row that names its pages', () => 
       const id = 'source-reused', slug = 'notes/reused-page', query = `reused ${randomUUID()}`;
       await traced(engine, id, slug);
       let calls = 0;
-      const racing = { executeRaw: async (sql: string, params?: unknown[]) => {
-        if (calls++ === 1) {
+      const racing = { transaction: engine.transaction.bind(engine), executeRaw: async (sql: string, params?: unknown[]) => {
+        if (calls++ === 0) {
           await traced(engine, id, slug);
           await engine.logEvalCandidate(candidate(query, [slug, OTHER], [id]));
         }
         return engine.executeRaw(sql, params);
-      } } as Pick<BrainEngine, 'executeRaw'>;
+      } } as Pick<BrainEngine, 'executeRaw' | 'transaction'>;
       expect(await deleteSourceRow(racing, id)).toBe(true);
       expect({ engine: engine.kind, residue: await residue(engine, id, slug) }).toEqual({ engine: engine.kind, residue: { retrieval_event_pages: 1,
         retrieval_event_links: 1, retrieval_feedback: 2, retrieval_weights: 2, context_volunteer_events: 1, mention_gazetteer_entries: 1 } });

@@ -450,27 +450,25 @@ describe('Pass 5 hardening (p0 URL redaction, IPv6 non-port colons, mounted CLI/
       expect(resolveSocketPathForConfig({ engine: 'pglite', database_path: badPath })).toBeNull();
       expect(ipcSecretPathForConfig({ engine: 'pglite', database_path: badPath })).toBeNull();
     }
-    const { localBrainEngine, persistenceResidentOwner } = await import('../src/core/persistence/resident-owner.ts');
+    const { localBrainDir, persistenceResidentOwner } = await import('../src/core/persistence/resident-owner.ts');
     for (const badPath of [badIpcUrl, '~/brain.pglite', '', 12345 as unknown as string]) {
-      expect(localBrainEngine({ engine: 'pglite', database_path: badPath })).toBeNull();
+      expect(localBrainDir({ engine: 'pglite', database_path: badPath })).toBeNull();
       expect(await persistenceResidentOwner({ engine: 'pglite', database_path: badPath })).toBeNull();
     }
     const srRes = await runCli(['config', 'set', 'skills.resolver.enabled', 'true'], { home: splitRoot, gbrainHome: splitDot, cwd: splitRoot });
     expect(srRes.exitCode).not.toBe(0);
     expect(existsSync(join(splitDot, '.gbrain', 'config.json'))).toBe(false);
 
-    // 13. Ready Pass 2 regressions: readIpcSecret / inspectLockHolder / probeLivePgliteHolder / residentPersistenceSocketPath
+    // 13. Ready Pass 2 regressions: readIpcSecret / inspectLockHolder / probeLivePgliteHolder
     //     refuse URL/tilde/non-string paths, and assertSkillConfigWriteAllowed guards nested .gbrain/.gbrain without blocking explicit homes.
     const { readIpcSecret } = await import('../src/core/context/resolve-ipc.ts');
     const { inspectLockHolder } = await import('../src/core/pglite-lock.ts');
     const { probeLivePgliteHolder } = await import('../src/core/bootstrap/uninstall.ts');
-    const { residentPersistenceSocketPath } = await import('../src/core/persistence/resident-owner.ts');
     const { assertSkillConfigWriteAllowed } = await import('../src/core/setup/skill-resolver-config.ts');
     for (const badPath of [badIpcUrl, '~/brain.pglite', '', 12345 as unknown as string]) {
       expect(readIpcSecret(badPath)).toBeNull();
       expect(inspectLockHolder(badPath).held).toBe(false);
       expect(probeLivePgliteHolder(badPath)).toBeNull();
-      expect(residentPersistenceSocketPath('rust', { engine: 'rust', database_path: badPath })).toBeNull();
     }
     expect(() => assertSkillConfigWriteAllowed(join(splitDot, '.gbrain', 'config.json'))).toThrow();
     const unrelatedHome = join(cleanRoot, 'explicit-home');
@@ -560,10 +558,10 @@ describe('Pass 3 leaf guards (pglite-lock, resolve-ipc, resident-owner, skill-re
     expect(existsSync(join(dbDir, '.gbrain-ipc-secret'))).toBe(true);
 
     const { hookServeOwner, hookServeStillHolds } = await import('../src/core/persistence/resident-owner.ts');
-    expect(await hookServeOwner('pglite', '~/brain')).toBeNull();
-    expect(await hookServeOwner('rust', badUrl)).toBeNull();
-    expect(await hookServeStillHolds('pglite', '~/brain')).toBe(false);
-    expect(await hookServeStillHolds('rust', badUrl)).toBe(false);
+    expect(hookServeOwner('~/brain')).toBeNull();
+    expect(hookServeOwner(badUrl)).toBeNull();
+    expect(hookServeStillHolds('~/brain')).toBe(false);
+    expect(hookServeStillHolds(badUrl)).toBe(false);
 
     const { assertSkillConfigWriteAllowed } = await import('../src/core/setup/skill-resolver-config.ts');
     const relTarget = join('rel-home-p3', '.gbrain', 'config.json');

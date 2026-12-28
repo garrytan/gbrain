@@ -230,15 +230,15 @@ describe('compileView — sensitivity scan integration', () => {
       ...FIXTURE_PAGES,
       page('concepts/dirty', {
         updated_at: new Date('2026-07-31T00:00:00.000Z'),
-        compiled_truth: 'Reach alice@example.com for the details.',
+        compiled_truth: 'Call 555-123-4567 for the details.',
       }),
     ];
     const { text, meta } = await compileView(input(makeEngine(dirty)));
     expect(text).not.toContain('concepts/dirty');
-    expect(text).not.toContain('alice@example.com');
+    expect(text).not.toContain('555-123-4567');
     expect(meta.scan_drops).toHaveLength(1);
     expect(meta.scan_drops[0].slug).toBe('concepts/dirty');
-    expect(meta.scan_drops[0].family).toBe('pii:email');
+    expect(meta.scan_drops[0].family).toBe('pii:phone');
     expect(meta.scan_drops[0].fingerprint).toMatch(/^sha256:[0-9a-f]{16}$/);
     // Clean entries still compiled.
     expect(text).toContain('concepts/alpha');

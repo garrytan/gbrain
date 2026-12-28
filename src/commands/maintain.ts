@@ -224,7 +224,7 @@ async function runCycleFreshnessMaintenance(
         source_id: sourceId,
         brain_dir: brainDir,
         cycle_status: report.status,
-        phases: report.phases.map((p) => ({ phase: p.phase, status: p.status })),
+        phases: report.phases.map((p) => ({ phase: p.phase, status: p.status, ...(Array.isArray(p.details?.changed) ? { changed: p.details.changed } : {}) })),
         held_phases: held,
       },
     });
@@ -301,6 +301,30 @@ Not auto-applied:
       }
     }
   }
+  const { isPostgresEngineKind } = await import('../core/vector-index.ts');
+  if (isPostgresEngineKind(engine.kind)) {
+    try {
+      const { VECTOR_HALFVEC_STATE_KEY } = await import('../core/search/vector-halfvec-index.ts');
+      const hvState = await engine.getConfig(VECTOR_HALFVEC_STATE_KEY);
+      if (hvState !== 'ready' && hvState !== 'opted_out' && hvState !== 'failed_exhausted') {
+        const { advancePendingHalfvecIndexBuild } = await import('../core/postgres-engine/vector-halfvec-upgrade.ts');
+        const res = await advancePendingHalfvecIndexBuild(engine, { dryRun: opts.dryRun });
+        if (res.status === 'would_apply') {
+          actions.push({ name: 'vector_halfvec', status: 'would_apply', message: `Would build Postgres halfvec expression HNSW index CONCURRENTLY (current state: ${hvState ?? 'eligible'}; keeps existing fp32 index).`, details: res as unknown as Record<string, unknown> });
+        } else if (res.status === 'ready') {
+          actions.push({ name: 'vector_halfvec', status: res.built ? 'applied' : 'skipped', message: res.built ? 'Built Postgres halfvec expression HNSW index CONCURRENTLY (existing fp32 index preserved).' : 'Postgres halfvec expression HNSW index already ready.', details: res as unknown as Record<string, unknown> });
+        } else if (res.status === 'deferred_disk') {
+          actions.push({ name: 'vector_halfvec', status: 'skipped', message: `Deferred Postgres halfvec HNSW build due to disk headroom guard (${res.reason ?? 'insufficient_disk_headroom'}); existing fp32 search unaffected.`, details: res as unknown as Record<string, unknown> });
+        } else if (res.status === 'deferred_dsm') {
+          actions.push({ name: 'vector_halfvec', status: 'skipped', message: `Deferred Postgres halfvec HNSW build due to /dev/shm DSM guard (${res.reason ?? 'maintenance_work_mem_exceeds_shm'}); existing fp32 search unaffected.`, details: res as unknown as Record<string, unknown> });
+        } else if (res.reason && res.reason !== 'opted_out' && res.reason !== 'extension_unsupported' && res.reason !== 'below_size_threshold' && res.reason !== 'cache_capacity_unknown') {
+          actions.push({ name: 'vector_halfvec', status: 'skipped', message: `Postgres halfvec HNSW build skipped (${res.reason}).`, details: res as unknown as Record<string, unknown> });
+        }
+      }
+    } catch (error) {
+      actions.push({ name: 'vector_halfvec', status: 'blocked', message: `Postgres halfvec HNSW build failed: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
   actions.push(await reportSkillHealth());
 
   const afterHealth = await engine.getHealth();
@@ -361,6 +385,7 @@ async function runUnattendedCli(engine: BrainEngine, opts: MaintainOptions): Pro
   for (const step of outcome.record?.steps ?? []) {
     if (outcome.status !== 'ran') break;
     console.log(`  ${step.status}: ${step.name} (${step.scope})${step.code ? ` ${step.code}` : step.reason ? ` ${step.reason}` : ''}`);
+    for (const page of step.changed ?? []) console.log(`      changed ${page}`);
   }
   if (outcome.status === 'skipped' && outcome.code) printNotice(outcome.code, outcome.message, outcome.fix);
   return outcome;
@@ -418,7 +443,7 @@ async function runPurgeCli(engine: BrainEngine, opts: MaintainOptions): Promise<
     return;
   }
   const previewed = new Set(pages.map((p) => `${p.source_id}/${p.slug}`));
-  const result = await purgeDeletedPagesCoordinated(engine, retention, { automatic: true, only: (p) => previewed.has(`${p.source_id}/${p.slug}`), ...(opts.allowBulkPurge ? { allowBulkPurge: true } : {}) });
+  const result = await purgeDeletedPagesCoordinated(engine, retention, { automatic: true, byOrder: true, only: (p) => previewed.has(`${p.source_id}/${p.slug}`), ...(opts.allowBulkPurge ? { allowBulkPurge: true } : {}) });
   if (result.error) setCliExitVerdict(1);
   if (opts.json) { console.log(JSON.stringify({ mode: 'applied', purged: result.count, slugs: result.slugs, blocked: result.blocked, deferred: result.deferred, ...(result.error ? { error: result.error } : {}) }, null, 2)); return; }
   console.log(`Purged ${result.count} page(s).${result.blocked.length ? ` ${result.blocked.length} blocked; see --json.` : ''}`);

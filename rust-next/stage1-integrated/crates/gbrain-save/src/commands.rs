@@ -1,0 +1,993 @@
+//! Who asks, for what, and whether he may. Every command comes through here, and every save is written here.
+
+use crate::facts::{as_the_store, shown_to_others};
+use crate::host::{Check, Host};
+use crate::page::{Edit, Section, is_open, revision};
+use crate::{Result, refuse};
+use gbrain_git::{File, Save};
+use gbrain_records::access::{Access, Caller, Rights};
+use gbrain_records::beside::Held;
+use gbrain_records::rows::{Page, Source};
+use gbrain_sources::{Known, Newest, State};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::time::UNIX_EPOCH;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
+
+/// How often a command starts over because somebody changed the page meanwhile.
+const TRIES: usize = 50;
+const SLUG_MOST: usize = 255;
+const REASON_MOST: usize = 500;
+
+/// What the program in front of the engine knows of the key that he uses. None of it comes from his request.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Key {
+    name: Option<String>,
+    source: Option<String>,
+    read_only: bool,
+    program: Option<String>,
+}
+
+/// Answers what came in over the engine's socket.
+pub fn answer(host: Host, caller: Caller, key: Key, name: &str, params: &Value) -> Value {
+    let Key {
+        name: called,
+        source,
+        read_only,
+        program,
+    } = key;
+    let who = Who {
+        caller,
+        source,
+        read_only,
+        key: called,
+        program,
+        now: UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs()),
+    };
+    match run(host, &who, name, params) {
+        Ok(answer) => json!({ "answer": answer }),
+        Err(why) => json!({ "refused": why.to_json() }),
+    }
+}
+
+/// Who asks, as the program in front of the engine has verified it.
+#[derive(Clone, Debug, Default)]
+pub struct Who {
+    pub caller: Caller,
+    /// The source his key writes to.
+    pub source: Option<String>,
+    pub read_only: bool,
+    /// What the owner called the key.
+    pub key: Option<String>,
+    /// The program he uses, if it says so.
+    pub program: Option<String>,
+    /// Seconds since 1970.
+    pub now: u64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Params {
+    pub slug: Option<String>,
+    pub source_id: Option<String>,
+    pub request_id: Option<String>,
+    pub reason: Option<String>,
+    pub content: Option<String>,
+    pub expected_revision: Option<String>,
+    pub force: bool,
+    pub edits: Option<Vec<Edit>>,
+    pub section: Option<Section>,
+    pub purge: bool,
+    /// The other source that a page goes to.
+    pub to: Option<String>,
+    pub open: bool,
+    pub preview: bool,
+    pub include_content: bool,
+    pub include_deleted: bool,
+    pub lines: Option<Lines>,
+    pub around_chunk_id: Option<u64>,
+    pub fact: Option<String>,
+    pub provenance: Option<String>,
+    pub entity: Option<String>,
+    pub kind: Option<String>,
+    pub ttl: Option<String>,
+    pub valid_from: Option<String>,
+    pub share: Option<bool>,
+    pub visibility: Option<String>,
+    pub content_origin: Option<String>,
+    pub replaces: Option<Value>,
+    pub fact_id: Option<Value>,
+    pub id: Option<Value>,
+    /// The save that waits to be merged and that this one gives up.
+    #[serde(skip)]
+    pub settles: Option<String>,
+}
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Lines {
+    pub from: usize,
+    pub count: usize,
+}
+
+type Run = fn(&Ask) -> Result<Value>;
+/// Each command with the parameters it takes.
+const COMMANDS: [(&str, &[&str], Run); 11] = [
+    (
+        "get_page",
+        &[
+            "slug",
+            "source_id",
+            "include_content",
+            "include_deleted",
+            "lines",
+            "around_chunk_id",
+        ],
+        |a| a.get_page(),
+    ),
+    (
+        "put_page",
+        &[
+            "slug",
+            "content",
+            "expected_revision",
+            "force",
+            "source_id",
+            "request_id",
+            "reason",
+        ],
+        |a| a.put_page(),
+    ),
+    (
+        "edit_page",
+        &[
+            "slug",
+            "expected_revision",
+            "edits",
+            "section",
+            "source_id",
+            "request_id",
+            "reason",
+        ],
+        |a| a.edit_page(),
+    ),
+    (
+        "delete_page",
+        &[
+            "slug",
+            "expected_revision",
+            "force",
+            "source_id",
+            "request_id",
+            "reason",
+            "purge",
+        ],
+        |a| a.delete_page(),
+    ),
+    (
+        "restore_page",
+        &["slug", "source_id", "request_id", "reason"],
+        |a| a.restore_page(),
+    ),
+    (
+        "move_page",
+        &[
+            "slug",
+            "source_id",
+            "to",
+            "open",
+            "preview",
+            "expected_revision",
+            "request_id",
+            "reason",
+        ],
+        |a| a.move_page(),
+    ),
+    (
+        "remember",
+        &[
+            "fact",
+            "provenance",
+            "entity",
+            "kind",
+            "ttl",
+            "valid_from",
+            "share",
+            "visibility",
+            "content_origin",
+            "replaces",
+            "source_id",
+            "request_id",
+        ],
+        |a| a.remember(),
+    ),
+    ("forget", &["fact_id", "id", "reason", "request_id"], |a| {
+        a.forget()
+    }),
+    ("get_write_request", &["request_id"], |a| {
+        a.get_write_request()
+    }),
+    ("list_write_conflicts", &["source_id"], |a| {
+        a.list_write_conflicts()
+    }),
+    ("cancel_write_request", &["request_id", "reason"], |a| {
+        a.cancel_write_request()
+    }),
+];
+
+/// Answers a command, or says why it did nothing.
+pub fn run(host: Host, who: &Who, name: &str, params: &Value) -> Result<Value> {
+    let Some((name, takes, run)) = COMMANDS.iter().find(|c| c.0 == name) else {
+        return refuse(
+            "engine_capability_missing",
+            format!("This engine has no command {name}."),
+            "Use one of the tools it lists.",
+        );
+    };
+    // Whom a source belongs to is asked only of the one who saves.
+    if who.caller.acting_for.is_some() {
+        return refuse(
+            "permission_denied",
+            format!(
+                "{name} works for one person, and this connection speaks for others. Nothing was done."
+            ),
+            "Search with query, which answers for all of them.",
+        );
+    }
+    let mut given = params.as_object().cloned().unwrap_or_default();
+    given.retain(|_, v| !v.is_null());
+    if let Some(other) = given.keys().find(|k| !takes.contains(&k.as_str())) {
+        return refuse(
+            "invalid_params",
+            format!("{name} doesn't take {other}. Nothing was done."),
+            format!("It takes {}.", takes.join(", ")),
+        );
+    }
+    let asked = Value::Object(given);
+    let p = Params::deserialize(&asked).or_else(|e| {
+        refuse(
+            "invalid_params",
+            format!("{name}: {e}."),
+            "Correct that parameter.",
+        )
+    })?;
+    let ask = Ask {
+        host,
+        who,
+        name,
+        p,
+        asked,
+    };
+    ask.rights()?;
+    run(&ask)
+}
+
+pub(crate) struct Ask<'a> {
+    pub host: Host<'a>,
+    pub who: &'a Who,
+    name: &'static str,
+    pub p: Params,
+    asked: Value,
+}
+
+/// A page as the caller may see it.
+pub(crate) struct Shown {
+    pub source: String,
+    pub number: u64,
+    pub page: Page,
+    pub path: String,
+    /// The whole file, with what is hidden from him.
+    pub file: String,
+    /// The file as he may read it. Every revision he gets is of this: one of the whole file would let him test guesses at the rest.
+    pub seen: String,
+    pub newest: Newest,
+}
+impl Shown {
+    /// What the store knows, and what the file says that it may not have been able to read.
+    pub fn is_private(&self) -> bool {
+        self.page.is_private() || !is_open(&self.file)
+    }
+}
+
+/// The finished files of a save, and what the caller is told once it's confirmed.
+pub(crate) struct Plan {
+    pub source: String,
+    /// None if there is nothing to change. It's still written down that he asked, so that the same request does nothing later either.
+    pub files: Vec<File>,
+    /// It holds something that only an owner of the source can read.
+    pub is_private: bool,
+    pub answer: Value,
+}
+
+pub(crate) fn notice(code: &str, why: &str) -> Value {
+    json!({ "code": code, "kind": "info", "why": why, "contract_version": 1 })
+}
+pub(crate) fn hash(parts: &[&str]) -> String {
+    let mut all = Sha256::new();
+    for p in parts {
+        all.update((p.len() as u64).to_le_bytes());
+        all.update(p);
+    }
+    all.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn text_of(newest: &Newest) -> Result<Option<String>> {
+    let bytes = newest.bytes.clone();
+    let text = bytes.map(String::from_utf8).transpose();
+    let text = text.map(|t| t.map(|t| as_the_store(&t).into_owned()));
+    text.or_else(|_| {
+        refuse(
+            "invalid_params",
+            "The page's file isn't UTF-8 text. Nothing was changed.",
+            "Correct the file in its folder.",
+        )
+    })
+}
+
+impl Ask<'_> {
+    pub fn need<'p>(&self, name: &str, value: Option<&'p String>) -> Result<&'p str> {
+        match value.map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            Some(_) => Ok(value.map_or("", String::as_str)),
+            None => refuse(
+                "invalid_params",
+                format!("{} needs {name}.", self.name),
+                format!("Pass {name} as text."),
+            ),
+        }
+    }
+
+    pub fn access(&self) -> std::sync::Arc<Access> {
+        self.host.store().newest().access.clone()
+    }
+    fn rights_in(&self, access: &Access) -> Result<Rights> {
+        access.rights(&self.who.caller).map_or_else(
+            || {
+                refuse(
+                    "permission_denied",
+                    "The brain knows no member that this connection stands for, or he is disabled.",
+                    "Ask the brain's owner for access.",
+                )
+            },
+            Ok,
+        )
+    }
+    fn rights(&self) -> Result<Rights> {
+        self.rights_in(&self.access())
+    }
+    /// Whether he is one of those who read what is private in this source.
+    pub fn owns(&self, access: &Access, source: &str) -> bool {
+        let member = self.who.caller.member.as_ref();
+        self.who.caller.local || member.is_some_and(|m| access.owners_of(source).contains(m))
+    }
+    /// Whether he may read what isn't private in it.
+    pub fn reads(&self, source: &str) -> bool {
+        let access = self.access();
+        self.who.caller.local
+            || access
+                .rights(&self.who.caller)
+                .is_some_and(|r| access.reads(&r, source))
+    }
+    /// A file of this source as he may read it.
+    pub fn seen(&self, source: &str, file: &str) -> String {
+        if self.owns(&self.access(), source) {
+            file.into()
+        } else {
+            shown_to_others(file)
+        }
+    }
+    /// The same, without what a facts table that can't be read has in it.
+    pub fn unsaid<T>(&self, source: &str, done: Result<T>) -> Result<T> {
+        done.or_else(|e| {
+            if e.code != "invalid_fence" || self.owns(&self.access(), source) {
+                return Err(e);
+            }
+            refuse(
+                "invalid_fence",
+                "Facts can't be saved on this page now. Nothing was saved.",
+                "Ask an owner of its source to look at the page's file.",
+            )
+        })
+    }
+    /// The owner's own agent, which he started on the brain's machine without saying for whom. It reads and writes what isn't private. Over the
+    /// network everybody has a name.
+    pub fn is_unnamed(&self) -> bool {
+        !self.who.caller.local && self.who.caller.member.is_none()
+    }
+    /// He writes to the source of his key and to those that are his. A key never opens a source that its member may not read.
+    pub fn may_write(&self, access: &Access, source: &str) -> Result<()> {
+        let rights = self.rights_in(access)?;
+        if self.who.read_only {
+            return refuse(
+                "permission_denied",
+                "This key can only read. Nothing was saved.",
+                "Ask the brain's owner for a key that can write.",
+            );
+        }
+        // Which sources are open to all was looked up when he asked, and one of them may have been given to somebody since.
+        let is_his = if self.is_unnamed() {
+            access.is_everybodys(source)
+        } else {
+            self.who.source.as_deref() == Some(source) || self.owns(access, source)
+        };
+        if !self.who.caller.local && !(is_his && access.reads(&rights, source)) {
+            return refuse(
+                "permission_denied",
+                format!("This connection can't save in the source {source}. Nothing was saved."),
+                self.where_he_can(access),
+            );
+        }
+        if access.is_archived(source) || !self.host.sources().iter().any(|s| s == source) {
+            return refuse(
+                "unknown_source",
+                format!(
+                    "Nothing can be saved in the source {source}: it's archived, or this brain has no checkout of it."
+                ),
+                self.where_he_can(access),
+            );
+        }
+        Ok(())
+    }
+    /// Those that belong to him by name.
+    fn his(&self, access: &Access) -> Vec<String> {
+        let member = self.who.caller.member.as_ref();
+        let is_his = |s: &Source, m| {
+            access
+                .private_to(&s.id)
+                .map_or_else(|| s.owners.contains(m), |of| of == m)
+        };
+        let named = access
+            .sources
+            .iter()
+            .filter(|s| !s.archived && member.is_some_and(|m| is_his(s, m)));
+        let mut his: Vec<String> = named
+            .map(|s| s.id.clone())
+            .filter(|s| self.host.sources().contains(s))
+            .collect();
+        his.sort();
+        his
+    }
+    pub fn where_he_can(&self, access: &Access) -> String {
+        let mut all = if self.who.caller.local {
+            self.host.sources()
+        } else {
+            self.his(access)
+        };
+        all.extend(
+            self.who
+                .source
+                .clone()
+                .filter(|s| !all.contains(s) && !self.who.caller.local && self.reads(s)),
+        );
+        if all.is_empty() {
+            "Ask the brain's owner for a source to write to.".into()
+        } else {
+            format!("Pass source_id: {}.", all.join(" or "))
+        }
+    }
+    /// Where he writes if he names no source.
+    fn usual(&self, access: &Access) -> Option<String> {
+        let one = |mut all: Vec<String>| if all.len() == 1 { all.pop() } else { None };
+        let usual = self.who.source.clone();
+        if self.who.caller.local || self.is_unnamed() {
+            let all = self.host.sources();
+            return usual
+                .or_else(|| all.iter().find(|s| *s == "default").cloned())
+                .or_else(|| one(all));
+        }
+        usual.or_else(|| one(self.his(access)))
+    }
+    pub fn target(&self) -> Result<String> {
+        let access = self.access();
+        let Some(source) = self.p.source_id.clone().or_else(|| self.usual(&access)) else {
+            return refuse(
+                "invalid_params",
+                "It isn't clear which source this goes to. Nothing was saved.",
+                self.where_he_can(&access),
+            );
+        };
+        self.may_write(&access, &source)?;
+        Ok(source)
+    }
+    pub fn has_own(&self) -> bool {
+        !self.his(&self.access()).is_empty()
+    }
+    /// One of his own, for what he hasn't said may be shared.
+    pub fn own_target(&self) -> Result<Option<String>> {
+        let access = self.access();
+        let usual = self.usual(&access).filter(|s| self.owns(&access, s));
+        let mut his = self.his(&access);
+        let own = usual.or_else(|| if his.len() == 1 { his.pop() } else { None });
+        own.map(|s| self.may_write(&access, &s).map(|()| s))
+            .transpose()
+    }
+    /// Everything in the source is one person's, marked or not, and goes into a repository of its own.
+    pub fn is_whole_private(&self, source: &str) -> bool {
+        self.access().private_to(source).is_some()
+    }
+    pub fn visibility(&self, source: &str, is_private: bool) -> &'static str {
+        if is_private || self.is_whole_private(source) {
+            "private"
+        } else {
+            "world"
+        }
+    }
+    /// What he is told if only an owner of the source could read what he saves.
+    pub fn check_private(&self, access: &Access, source: &str) -> Result<()> {
+        if self.owns(access, source) {
+            return Ok(());
+        }
+        let his = self.his(access);
+        let own = if self.is_unnamed() {
+            "Start gbrain serve with --stdio-member and the name of the member it works for.".into()
+        } else if his.is_empty() {
+            "Ask the brain's owner for a source of your own.".into()
+        } else {
+            format!(
+                "Save it in your own source: pass source_id: {}.",
+                his.join(" or ")
+            )
+        };
+        refuse(
+            "visibility_not_applied",
+            format!(
+                "Private pages and facts in the source {source} belong to somebody else, so you couldn't read this yourself. Nothing was saved."
+            ),
+            own,
+        )
+    }
+
+    pub fn slug(&self) -> Result<String> {
+        normal(self.need("slug", self.p.slug.as_ref())?)
+    }
+    fn number_of(&self, name: &str, source: &str, also: bool) -> Result<Option<(u64, Page)>> {
+        let now = self.host.store().snapshot()?;
+        let number = if also {
+            now.unchecked().page_meant(source, name, false)?
+        } else {
+            now.unchecked().page_at(source, name)?
+        };
+        let Some(number) = number else {
+            return Ok(None);
+        };
+        Ok(now
+            .read_page(&self.who.caller, number)?
+            .map(|page| (number, page)))
+    }
+    /// The page of this name in one source, if he may read it. To him, one that he may not read isn't there. Whoever changes a page names it as it's called
+    /// now, so that nothing happens to another.
+    pub fn page(&self, source: &str, name: &str) -> Result<Option<Shown>> {
+        self.page_by(source, name, false)
+    }
+    /// The same, or the page that was called so before, or has it as another name.
+    pub fn page_called(&self, source: &str, name: &str) -> Result<Option<Shown>> {
+        self.page_by(source, name, true)
+    }
+    fn page_by(&self, source: &str, name: &str, also: bool) -> Result<Option<Shown>> {
+        for _ in 0..TRIES {
+            let Some((number, page)) = self.number_of(name, source, also)? else {
+                return Ok(None);
+            };
+            let path = self.host.path(source, &page.slug)?;
+            let newest = self.host.file(source, &path)?;
+            // He may read the page now, and this is what it says now.
+            let still = self
+                .host
+                .store()
+                .snapshot()?
+                .read_page(&self.who.caller, number)?;
+            let (Some(page), Some(file)) = (still, text_of(&newest)?) else {
+                continue;
+            };
+            if self.host.file(source, &path)?.bytes == newest.bytes {
+                // The store keeps what it could read last, and that may have been open.
+                if !is_open(&file) && !self.owns(&self.access(), source) {
+                    return Ok(None);
+                }
+                let seen = self.seen(source, &file);
+                return Ok(Some(Shown {
+                    source: source.into(),
+                    number,
+                    page,
+                    path,
+                    file,
+                    seen,
+                    newest,
+                }));
+            }
+        }
+        refuse(
+            "revision_conflict",
+            "The page changes too often to be read.",
+            "Try again in a moment.",
+        )
+    }
+    /// The page in the named source, or in the first that has it, his own first.
+    pub fn find(&self, name: &str) -> Result<Option<Shown>> {
+        for source in self
+            .p
+            .source_id
+            .clone()
+            .map_or_else(|| self.in_order(), |s| vec![s])
+        {
+            if let Some(found) = self.page_called(&source, name)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+    fn in_order(&self) -> Vec<String> {
+        let access = self.access();
+        let mut all: Vec<String> = self
+            .usual(&access)
+            .into_iter()
+            .chain(self.his(&access))
+            .collect();
+        for s in self
+            .host
+            .sources()
+            .into_iter()
+            .chain(access.sources.iter().map(|s| s.id.clone()))
+        {
+            if !all.contains(&s) {
+                all.push(s);
+            }
+        }
+        all
+    }
+    /// He read it in one source and says nothing of it now. It would be a second page here, and one that he has marked private could be open.
+    pub fn not_elsewhere(&self, source: &str, name: &str) -> Result<()> {
+        if self.p.source_id.is_some() {
+            return Ok(());
+        }
+        let mut others = Vec::new();
+        for s in self.in_order().into_iter().filter(|s| s != source) {
+            if self.page_called(&s, name)?.is_some() {
+                others.push(s);
+            }
+        }
+        if others.is_empty() {
+            return Ok(());
+        }
+        let others = others.join(" and ");
+        refuse(
+            "invalid_params",
+            format!(
+                "{name} isn't in the source {source}, where this would go, but in {others}. Nothing was changed."
+            ),
+            format!(
+                "Pass source_id: {others} to change that page, or source_id: {source} for another one of the same name."
+            ),
+        )
+    }
+
+    /// Gives up a save that waits to be merged.
+    pub fn to_cancel(&self, number: &str) -> Ask<'_> {
+        let p = Params {
+            request_id: Some(format!("cancel {number}")),
+            settles: Some(number.into()),
+            reason: self.p.reason.clone(),
+            ..Params::default()
+        };
+        Ask {
+            host: self.host,
+            who: self.who,
+            name: self.name,
+            p,
+            asked: json!({ "cancel": number }),
+        }
+    }
+
+    pub fn number(&self, request: &str) -> String {
+        let who = self
+            .who
+            .caller
+            .member
+            .as_deref()
+            .unwrap_or(if self.who.caller.local { "" } else { "?" });
+        hash(&[who, request])[..32].into()
+    }
+    /// Whom Git names for it.
+    pub fn person(&self, access: &Access) -> gbrain_git::Who {
+        let id = self
+            .who
+            .caller
+            .member
+            .as_ref()
+            .unwrap_or(&access.settings.owner);
+        let email = access
+            .members
+            .get(id)
+            .map(|m| m.email.clone())
+            .unwrap_or_default();
+        gbrain_git::Who {
+            name: if id.is_empty() {
+                "owner".into()
+            } else {
+                id.clone()
+            },
+            email,
+        }
+    }
+    pub fn finished(&self, number: &str, asked: &str, plan: &Plan) -> Result<Save> {
+        let why = self.p.reason.as_deref().map_or("", str::trim);
+        if why.chars().count() > REASON_MOST {
+            return refuse(
+                "invalid_params",
+                format!("reason is longer than {REASON_MOST} characters."),
+                "Shorten it.",
+            );
+        }
+        let save = Save {
+            id: number.into(),
+            files: plan.files.clone(),
+            who: self.person(&self.access()),
+            with: self
+                .who
+                .program
+                .clone()
+                .or_else(|| self.who.key.clone())
+                .unwrap_or_default(),
+            why: if why.is_empty() {
+                self.name.into()
+            } else {
+                why.into()
+            },
+            at: self.who.now,
+            settles: self.p.settles.iter().cloned().collect(),
+            asked: asked.into(),
+        };
+        save.check().or_else(|why| {
+            refuse(
+                "invalid_params",
+                format!("That can't be saved: {why}."),
+                "Choose another name for the page.",
+            )
+        })?;
+        Ok(save)
+    }
+
+    /// Saves what `make` finishes, once. It's asked again if somebody was quicker.
+    pub fn save(&self, make: impl Fn() -> Result<Plan>) -> Result<Value> {
+        self.save_with(make, |source, save, answer, check| {
+            self.host.save(source, save, answer, check)
+        })
+    }
+    pub fn save_with(
+        &self,
+        make: impl Fn() -> Result<Plan>,
+        write: impl Fn(&str, Save, Value, &Check) -> Result<Known>,
+    ) -> Result<Value> {
+        let request = self.need("request_id", self.p.request_id.as_ref())?;
+        let mut asked = self.asked.clone();
+        asked["request_id"] = Value::Null;
+        let (number, asked) = (self.number(request), hash(&[self.name, &asked.to_string()]));
+        for _ in 0..TRIES {
+            if let Some(known) = self.host.known(&number)? {
+                if known.asked.as_ref().is_some_and(|a| *a != asked) {
+                    return refuse(
+                        "idempotency_conflict",
+                        "This request_id was used for something else. Nothing was saved.",
+                        "Use a new request_id for each new save, and the old one only to repeat the same call.",
+                    );
+                }
+                if !self.reads(&known.source) {
+                    return refuse(
+                        "permission_denied",
+                        format!("You can't read the source {} any more.", known.source),
+                        "Ask the brain's owner for access.",
+                    );
+                }
+                return self.receipt(&known, request);
+            }
+            let before = self.access();
+            let plan = make()?;
+            let check = |access: &Access| {
+                // What he may do was looked up while the save was made.
+                if *access != *before {
+                    return refuse("changed_meanwhile", "", "");
+                }
+                self.may_write(access, &plan.source)?;
+                if plan.is_private {
+                    self.check_private(access, &plan.source)
+                } else {
+                    Ok(())
+                }
+            };
+            let save = self.finished(&number, &asked, &plan)?;
+            match write(&plan.source, save, plan.answer.clone(), &check) {
+                Err(e) if e.code == "changed_meanwhile" => {}
+                // The other file may be one that he can't read.
+                Err(e)
+                    if e.code == "page_identity_changed"
+                        && !self.owns(&self.access(), &plan.source) =>
+                {
+                    return name_taken();
+                }
+                Err(e) => return Err(e),
+                Ok(known) => return self.receipt(&known, request),
+            }
+        }
+        refuse(
+            "revision_conflict",
+            "The page changes too often. Nothing was saved.",
+            "Try again in a moment with the same request_id.",
+        )
+    }
+
+    /// What he is told about a confirmed save, the first time and every time he asks again.
+    pub fn receipt(&self, known: &Known, request: &str) -> Result<Value> {
+        // It's gone if the brain was rebuilt since.
+        let mut out = if known.answer.is_object() {
+            known.answer.clone()
+        } else {
+            json!({ "status": "already_saved" })
+        };
+        if let Some(fact) = out.as_object_mut().and_then(|o| o.remove("fact"))
+            && let Some(id) = self.id_of(&known.source, &fact)?
+        {
+            out["id"] = id.clone().into();
+            out["status_text"] = format!(
+                "{} (fact #{id})",
+                out["status_text"].as_str().unwrap_or_default()
+            )
+            .into();
+        }
+        out["source_id"] = known.source.clone().into();
+        out["request_id"] = request.into();
+        if out["noop"] == true || out["status"] == "duplicate" {
+            return Ok(out);
+        }
+        out["state"] = match known.state {
+            State::Held(_) => "conflict",
+            State::TakenOut { .. } => "undone",
+            _ => "committed",
+        }
+        .into();
+        out["persistence"] = self.in_git(&known.source, &known.state);
+        Ok(out)
+    }
+
+    /// In the fields that today's GBrain has for it.
+    pub fn in_git(&self, source: &str, state: &State) -> Value {
+        let mut out = json!({ "mode": "filesystem", "file_written": true });
+        let (state, reason) = match state {
+            State::Waiting(None) => (
+                "queued",
+                "It's saved on this machine and goes into Git within seconds.".to_owned(),
+            ),
+            State::Waiting(Some(why)) => (
+                "queued",
+                format!(
+                    "It's saved on this machine. It goes into Git once somebody has finished this in the checkout: {why}."
+                ),
+            ),
+            State::Private => {
+                let access = self.access();
+                let his = self
+                    .who
+                    .caller
+                    .member
+                    .as_ref()
+                    .unwrap_or(&access.settings.owner);
+                let own: Vec<String> = self
+                    .host
+                    .sources()
+                    .into_iter()
+                    .filter(|s| access.private_to(s) == Some(his))
+                    .collect();
+                let instead = if own.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " Saved in the source {}, it would be in Git, in a repository that is only his.",
+                        own.join(" or ")
+                    )
+                };
+                (
+                    "private",
+                    format!(
+                        "It's private, so it's kept on this machine and in no commit.{instead}"
+                    ),
+                )
+            }
+            State::Held(why) => {
+                let what = match why {
+                    Held::Conflict => ("conflict", "Git has another version of the same lines"),
+                    Held::Undone => (
+                        "undone",
+                        "Somebody's editor had the older text open and put it back",
+                    ),
+                };
+                (
+                    what.0,
+                    format!(
+                        "{}, and that one counts. If this save has something to keep, merge it into the page. Then whoever made it, or the source's owner, cancels it.",
+                        what.1
+                    ),
+                )
+            }
+            State::TakenOut { commit } => (
+                "undone",
+                format!(
+                    "Somebody took its commit {commit} out of the branch, so what Git has now counts. If this save has something to keep, make it again with a new request_id."
+                ),
+            ),
+            State::Over => (
+                "superseded",
+                "A later save took its place before it went into Git, or it had nothing for Git."
+                    .into(),
+            ),
+            State::InGit { commit, pushed } => {
+                out["git_commit"] = commit.clone().into();
+                let now = self.host.now(source);
+                // The files it names may be private.
+                let owns = self.owns(&self.access(), source);
+                let why = now.push.map(|why| if owns { why } else { "the last push didn't work, and the brain's owner sees why with gbrain-engine status".into() });
+                match why {
+                    _ if *pushed => ("pushed", String::new()),
+                    Some(why) => ("committed", format!("It's only on this machine: {why}.")),
+                    None if now.pushes => ("committed", "It's pushed within a minute.".into()),
+                    None => (
+                        "committed",
+                        "It's only on this machine: nobody has turned on pushing for this source."
+                            .into(),
+                    ),
+                }
+            }
+        };
+        out["git_state"] = state.into();
+        if !reason.is_empty() {
+            out["git_reason"] = reason.into();
+        }
+        out
+    }
+}
+
+/// It says the same of every page that he can't read, deleted or not, and of a file that is no page.
+pub(crate) fn name_taken<T>() -> Result<T> {
+    refuse(
+        "page_not_found",
+        "That name can't be used in this source. Nothing was saved.",
+        "Choose another name for the page. If you deleted a private page of that name, restore_page brings it back.",
+    )
+}
+
+/// A page's name as the brain reads it from its file: `Café` is `cafe`.
+pub(crate) fn normal(given: &str) -> Result<String> {
+    let slug: String = given.trim().to_lowercase().nfc().collect();
+    let goes_on =
+        |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-') || is_combining_mark(c);
+    if slug.len() > SLUG_MOST
+        || !slug.split('/').all(|p| {
+            p.starts_with(|c: char| c.is_alphanumeric() || c == '_') && p.chars().all(goes_on)
+        })
+    {
+        return refuse(
+            "invalid_params",
+            format!("{given} can't be the name of a page."),
+            "Use letters, digits, '.', '_' and '-', with '/' between folders: people/alice-example.",
+        );
+    }
+    Ok(gbrain_pages::slug(&slug))
+}
+
+/// The version he read has to be the newest one, so that nothing somebody else wrote is lost.
+pub(crate) fn expect(p: &Params, now: Option<&str>) -> Result<()> {
+    match (&p.expected_revision, now) {
+        _ if p.force => Ok(()),
+        (None, None) => Ok(()),
+        (Some(e), Some(file)) if *e == revision(file) => Ok(()),
+        (None, Some(_)) => refuse(
+            "revision_required",
+            "The page is there already. Nothing was saved.",
+            "Read it with get_page and include_content: true, and pass its revision as expected_revision.",
+        ),
+        (Some(_), now) => refuse(
+            "revision_conflict",
+            now.map_or("The page is gone since you read it. Nothing was saved.".into(), |f| format!("The page changed since you read it, and is at revision {} now. Nothing was saved.", revision(f))),
+            "Read it again with get_page and include_content: true, make your change on that text, and pass its revision with a new request_id.",
+        ),
+    }
+}

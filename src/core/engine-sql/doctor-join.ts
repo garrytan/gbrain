@@ -1,9 +1,7 @@
 /**
  * Doctor reads of the checks the rust-engine/main join brought in: access_pages_read_by_nobody
  * (src/commands/doctor/checks/access-pages-read-by-nobody.ts) and owner_identity (src/core/identity/owner.ts). Each
- * statement is the text and the parameters its caller ran through `executeRaw`; only its home moved. The Rust engine
- * answers the same members from its store records (rust/crates/gbrain-store/src/cli_reads/doctor_join.rs,
- * rust/docs/store/cli-reads-doctor-join.md).
+ * statement is the text and the parameters its caller ran through `executeRaw`; only its home moved.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { MEMBER_PAGE_PREFIX, NOBODY } from '../access/principals.ts';

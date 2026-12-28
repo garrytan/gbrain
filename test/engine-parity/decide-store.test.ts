@@ -3,8 +3,7 @@
  * the members that replace the `engine.executeRaw` statements of src/core/ai/decide/store.ts.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: each member returns the same answer on every engine arm (PGLite always; Postgres with DATABASE_URL;
- *    the Rust arm through test/engine-parity/harness.ts with GBRAIN_TEST_RUST_ARM=1). State: a key keeps its last
+ *  - Contract: each member returns the same answer on every engine arm (PGLite always; Postgres with DATABASE_URL). State: a key keeps its last
  *    value, an absent key reads null, `ensureDecideState` keeps the first value and answers the stored one, a
  *    delete forgets one key only, and a null value or a NUL byte is refused. Spend: a request id keeps its first
  *    row, `dailyDecideSpend` adds typesafe spend from `since` on (and the remote part), costs add in insertion

@@ -93,8 +93,7 @@ export interface InventoryEntry {
   kind: 'table' | 'view';
   class: InventoryClass;
   /**
-   * Which engines hold this relation. `rust` is false on every row until the Rust engine stores the relation
-   * (docs/designs/RUST_ENGINE.md); a later PR that adds Rust storage for a relation flips its row.
+   * Which engines hold this relation.
    */
   engines: { pglite: boolean; postgres: boolean; rust: boolean };
   lossKind: LossKind;
@@ -173,8 +172,10 @@ export interface TargetProbe {
   embeddingColumns: readonly EmbeddingColumn[];
   /** Other sessions on the target database (informational). */
   otherSessions: number;
-  /** The connecting role: initSchema needs superuser, or BYPASSRLS plus a pre-created auto-RLS event trigger it owns the function of. */
+  /** The connecting role. On a server with a Data API role, initSchema needs superuser, or BYPASSRLS plus a pre-created auto-RLS event trigger. */
   role?: { name: string; superuser: boolean; bypassRls: boolean };
+  /** A PostgREST role (anon, authenticated, authenticator, service_role) exists, so the public schema may be served to others. */
+  dataApi?: boolean;
   /** The v35 `auto_rls_on_create_table` event trigger and the owner of `public.auto_enable_rls()` (null when absent). */
   autoRls?: { eventTrigger: boolean; functionOwner: string | null };
 }

@@ -4,7 +4,7 @@
  * the candidate, each pinned against the real CLI / stdio MCP server.
  *
  *   1. Plain `gbrain doctor` (and --only, --remediation-plan) sends no provider
- *      request; the live embedding probe needs `--probe` plus authorization.
+ *      request; the live embedding probe runs only with `--probe`.
  *   2. Every remediation-plan step carries a fix with its effects; an explicit
  *      embedding backfill (`embed`, `jobs submit embed`) refuses unauthorized
  *      (exit 3) and runs under a preapproval; ordinary writes still embed.
@@ -53,7 +53,7 @@ function writeNotes(home: string, n = 3): string {
   return dir;
 }
 
-describe('paid provider calls need authorization (doctor probe, remediation plan, embed backfills)', () => {
+describe('provider calls: plain doctor sends none, a probe runs when asked for, backfills need authorization', () => {
   let home = '';
   let provider: ReturnType<typeof fakeProvider>;
   let env: Record<string, string> = {};
@@ -79,9 +79,9 @@ describe('paid provider calls need authorization (doctor probe, remediation plan
     const report = oneDocument(doctor, 'doctor --json');
     const check = (report.checks as Array<Record<string, any>>).find(c => c.name === 'embedding_provider')!;
     expect(check.details).toMatchObject({ probed: false });
-    expect(check.fix.consent).toEqual(['paid', 'egress']);
-    expect(check.fix.next).toBe('ask_user');
-    expect(check.fix.argv).toEqual(expect.arrayContaining(['doctor', '--only', 'embedding_provider', '--probe', '--yes']));
+    expect(check.fix.consent).toEqual([]);
+    expect(check.fix.next).toBe('run');
+    expect(check.fix.argv).toEqual(expect.arrayContaining(['doctor', '--only', 'embedding_provider', '--probe']));
 
     const only = await cli(['doctor', '--only', 'embedding_provider', '--json']);
     expect(oneDocument(only, 'doctor --only').checks[0].details.probed).toBe(false);
@@ -104,28 +104,27 @@ describe('paid provider calls need authorization (doctor probe, remediation plan
     expect(embedStep.fix.user_message).toBeTruthy();
   }, 300_000);
 
-  test('doctor --probe refuses without authorization (exit 3) and probes once with --yes', async () => {
+  test('doctor --probe probes once without a second approval; --yes stays accepted', async () => {
     const before = provider.embedCalls();
-    const refused = await cli(['doctor', '--only', 'embedding_provider', '--probe', '--json']);
-    expect(refused.exitCode).toBe(3);
-    const payload = oneDocument(refused, 'probe refusal');
-    expect(payload).toMatchObject({ code: 'confirmation_required', effects: ['paid', 'egress'] });
-    expect(payload.fix.argv).toContain('--yes');
-    expect(provider.embedCalls()).toBe(before);
-
-    const probed = await cli(['doctor', '--only', 'embedding_provider', '--probe', '--yes', '--json']);
-    const check = oneDocument(probed, 'probe --yes').checks[0];
+    const probed = await cli(['doctor', '--only', 'embedding_provider', '--probe', '--json']);
+    const check = oneDocument(probed, 'probe').checks[0];
     expect(check.message).toContain('DB aligned');
     expect(provider.embedCalls()).toBe(before + 1);
+
+    await cli(['doctor', '--only', 'embedding_provider', '--probe', '--yes', '--json']);
+    expect(provider.embedCalls()).toBe(before + 2);
   }, 180_000);
 
   test('explicit embedding backfills refuse unauthorized (exit 3) and spend nothing', async () => {
+    // This brain costs less than the amount above which GBrain asks; 0 asks for every paid run.
+    expect((await cli(['config', 'set', 'sync.cost_gate_min_usd', '0'])).exitCode).toBe(0);
     const before = provider.embedCalls();
     const stale = await cli(['embed', '--stale', '--catch-up', '--json']);
     expect(stale.exitCode).toBe(3);
     const payload = oneDocument(stale, 'embed refusal');
     expect(payload).toMatchObject({ code: 'confirmation_required', effects: ['paid'] });
     expect(payload.est_usd).toBeGreaterThan(0);
+    expect(payload.message).toContain('sync.cost_gate_min_usd');
     expect(payload.fix.next).toBe('ask_user');
     expect(payload.fix.argv.slice(0, 6)).toEqual(['gbrain', 'embed', '--stale', '--catch-up', '--json', '--yes']);
     expect(payload.preview.argv).toContain('--dry-run');
@@ -191,7 +190,7 @@ describe('a brain whose automatic repair failed is not opened or written', () =>
   let home = '';
   const cli = (args: string[]) => gb(home, args, { timeoutMs: 180_000 });
   const dataDir = () => join(home, '.gbrain', 'brain.pglite');
-  const marker = () => `${dataDir()}.repair-failed.json`;
+  const marker = () => join(dataDir(), '.repair-failed.json');
 
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), 'gbrain-gate-repair-'));

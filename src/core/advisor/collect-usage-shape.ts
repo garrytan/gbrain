@@ -25,14 +25,14 @@ export const collectUsageShape: AdvisorCollector = {
     if (stats.page_count === 0) return [];
 
     const health = await ctx.engine.getHealth();
-    // A keyless-by-choice brain has no vectors by design; `embed --all` refuses there (setup-smells covers it).
+    // A keyless-by-choice brain has no vectors by design; `embed --stale` has nothing to do there (setup-smells covers it).
     if (health.embed_coverage < 0.7 && health.missing_embeddings > 0 && ctx.config?.embedding_disabled !== true) {
       findings.push({
         id: 'low_embed_coverage',
         severity: 'warn',
         title: `Only ${Math.round(health.embed_coverage * 100)}% of content is embedded — semantic search is degraded.`,
         detail: `${health.missing_embeddings} content chunk${health.missing_embeddings === 1 ? ' is' : 's are'} missing embeddings. Backfill to restore full recall.`,
-        fix: { command_argv: ['gbrain', 'embed', '--all'] },
+        fix: { command_argv: ['gbrain', 'embed', '--stale'] },
         collector: 'usage-shape',
         ask_user: true,
       });

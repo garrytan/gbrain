@@ -6,7 +6,6 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { createSource, parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -16,38 +15,22 @@ type Intent = 'freshness' | 'pull' | 'full';
 
 /** Fixture: the source's sync anchor, as a finished sync leaves it. */
 async function setHead(engine: BrainEngine, backend: ParityBackend, sourceId: string, commit: string): Promise<void> {
-  if (backend === 'rust') {
-    await (engine as RustEngine).openStore('pruneSatisfiedWantedMarkers').brain.advanceSourceCommit(sourceId, commit, false, null);
-    return;
-  }
   await engine.executeRaw('UPDATE sources SET last_commit = $2 WHERE id = $1', [sourceId, commit]);
 }
 
 /** Fixture: one wanted marker, written by the notifier's upsert statement on the SQL engines and the store's member on Rust. */
 async function wantMarker(engine: BrainEngine, backend: ParityBackend, sourceId: string, intent: Intent, wantedHead: string | null): Promise<void> {
-  if (backend === 'rust') {
-    await (engine as RustEngine).openStore('pruneSatisfiedWantedMarkers').brain.upsertWantedMarker({ sourceId, intent, wantedHead, requestedBy: 'sync', jobId: null });
-    return;
-  }
   await engine.executeRaw(
     `INSERT INTO sync_wanted_markers (source_id, intent, source_incarnation, wanted_head, generation, first_due_at, updated_at, requested_by)
      SELECT s.id, $2, s.incarnation::text, $3, 1, now(), now(), 'sync' FROM sources s WHERE s.id = $1`, [sourceId, intent, wantedHead]);
 }
 
 async function markers(engine: BrainEngine, backend: ParityBackend, sourceId: string): Promise<string[]> {
-  if (backend === 'rust') {
-    const rows = await (engine as RustEngine).openStore('pruneSatisfiedWantedMarkers').brain.readWantedMarkers([sourceId]) as Array<{ intent: string; wanted_head: string | null }>;
-    return rows.map(r => `${r.intent}:${r.wanted_head}`).sort();
-  }
   const rows = await engine.executeRaw<{ intent: string; wanted_head: string | null }>('SELECT intent, wanted_head FROM sync_wanted_markers WHERE source_id = $1', [sourceId]);
   return rows.map(r => `${r.intent}:${r.wanted_head}`).sort();
 }
 
 async function syncerHost(engine: BrainEngine, backend: ParityBackend, sourceId: string): Promise<{ host: string | null; recorded: boolean } | null> {
-  if (backend === 'rust') {
-    const rows = await (engine as RustEngine).openStore('recordNotifierSyncerHost').brain.readNotifierSources([sourceId]) as Array<{ syncer_host_id: string | null; syncer_recorded_at: string | null }>;
-    return rows[0] ? { host: rows[0].syncer_host_id, recorded: rows[0].syncer_recorded_at !== null } : null;
-  }
   const rows = await engine.executeRaw<{ syncer_host_id: string | null; syncer_recorded_at: unknown }>('SELECT syncer_host_id, syncer_recorded_at FROM sync_notifier_sources WHERE source_id = $1', [sourceId]);
   return rows[0] ? { host: rows[0].syncer_host_id, recorded: rows[0].syncer_recorded_at !== null } : null;
 }

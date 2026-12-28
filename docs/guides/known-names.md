@@ -60,7 +60,6 @@ gbrain known-names --json --if-digest <digest> --brain-scope <brain_scope>   # o
   `owner_unavailable`: restart it after upgrading.
 - **Thin client.** The call goes to the remote brain over MCP, and the remote answers only from pages your credential
   can already read.
-- **Rust engine.** Not supported yet: it refuses `engine_capability_missing` before reading anything.
 - **Repo-less brains** work the same as repo brains: the list comes from the database.
 
 The default reads every source you may read. On the CLI, a `GBRAIN_SOURCE` variable or a `.gbrain-source` pin in the

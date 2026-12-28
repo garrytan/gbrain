@@ -62,11 +62,18 @@ done
 
 fail=0
 
+# grep and rg exit 1 for "no match" and 2 or more when they could not read something.
+scan() {
+  local rc=0
+  "$@" || rc=$?
+  [ "$rc" -le 1 ] || { echo "ERROR: $1 could not scan the tree (exit $rc)" >&2; return "$rc"; }
+}
+
 # ── Gate 1: bolded release-clause ban ──────────────────────────────────────
 for rel in "${REFERENCE_DOCS[@]}"; do
   doc="$ROOT/$rel"
   [ -f "$doc" ] || continue
-  hits=$(grep -nE '\*\*v0\.[0-9]' "$doc" || true)
+  hits=$(scan grep -nE '\*\*v0\.[0-9]' "$doc") || exit 2
   if [ -n "$hits" ]; then
     fail=1
     echo "FAIL: $rel contains bolded release-clause markers (append-only history is the disease this guard prevents)." >&2
@@ -123,7 +130,8 @@ done
 # green; merge a pair and delete its entry here — never add to this list.
 KNOWN_DUP_PATHS='src/cli.ts|src/commands/dream.ts|src/core/context/resolve-ipc.ts|src/core/context/turn-context.ts|src/core/cycle/transcript-discovery.ts'
 if [ "${#KEY_FILE_DOCS[@]}" -gt 0 ]; then
-  dups=$(grep -h -oE '^- `src/[^`]+`' "${KEY_FILE_DOCS[@]}" | sort | uniq -d | grep -vE "^- \`($KNOWN_DUP_PATHS)\`$" || true)
+  bullets=$(scan grep -h -oE '^- `src/[^`]+`' "${KEY_FILE_DOCS[@]}") || exit 2
+  dups=$(printf '%s\n' "$bullets" | sort | uniq -d | grep -vE "^- \`($KNOWN_DUP_PATHS)\`$" || true)
   if [ -n "$dups" ]; then
     fail=1
     echo "FAIL: docs/architecture/KEY_FILES.md and its subsystems have more than one bullet for the same src file (two 'current states' for one file):" >&2
@@ -143,6 +151,7 @@ for rel in "${REFERENCE_DOCS[@]}"; do
 done
 
 if [ "$fail" -ne 0 ]; then
+  echo "GBRAIN_CHECK_SHOWN: trim or merge the entries named above, then bun run check:doc-history"
   exit 1
 fi
 echo "check-key-files-current-state: ok (reference docs history-free; entry and subsystem docs within caps)"

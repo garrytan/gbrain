@@ -37,8 +37,15 @@ export interface PerfGateReceipt {
   attempts: PerfAttemptMetrics[];
   threshold_ms: number;
   wall_threshold_ms?: number;
+  p99_threshold_ms?: number;
   ratio_observed?: number;
   ratio_ceiling?: number;
+  median_ratio_observed?: number;
+  median_ratio_ceiling?: number;
+  p99_ratio_observed?: number;
+  p99_ratio_ceiling?: number;
+  wall_ratio_observed?: number;
+  wall_ratio_ceiling?: number;
   passed: boolean;
 }
 

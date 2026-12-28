@@ -7,7 +7,6 @@
  */
 import { afterAll, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { archiveSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -35,8 +34,6 @@ async function strict<T>(backend: string, name: string, body: () => Promise<T>):
 }
 
 afterAll(() => { for (const backend of selected()) expect(reached.has(`${backend}:replayPagePurges`), `${backend}:replayPagePurges not reached`).toBe(true); });
-const nativeFixtureBrain = (engine: BrainEngine) =>
-  (engine as unknown as RustEngine).openStore('part7Repair33Fixture').brain;
 
 type PagePurgeRow = {
   source_id: string;
@@ -53,14 +50,6 @@ async function seedReplayTombstone(engine: BrainEngine, backend: string): Promis
     source_id: 'default', content_hash: 'repair-hash', slug: 'notes/repair-before',
     request_id: '00000000-0000-4000-8000-000000000010', purged_at: '2020-02-03 04:05:06.123456+00',
   };
-  if (backend === 'rust') {
-    const store = (engine as RustEngine).openStore('part7Repair33ReplayFixture');
-    // Seed imports are deliberately bound to explicit source fingerprint semantics.
-    // This fixture imports no claim data, so the standard native fold is sufficient.
-    await store.configureSeedFingerprintContext('part7-repair33-replay', 'native-v1');
-    await store.importRelation('part7-repair33-replay', 'page_purges', [row]);
-    return;
-  }
   // Harness-only fixture setup: no typed page-purge writer accepts a fixed timestamp.
   // postgres.js serializes a parameter inferred as timestamptz through Date, which
   // drops microseconds. Keep this fixture value text until PostgreSQL parses it.
@@ -71,10 +60,6 @@ async function seedReplayTombstone(engine: BrainEngine, backend: string): Promis
 }
 
 async function replayRow(engine: BrainEngine, backend: string): Promise<PagePurgeRow> {
-  if (backend === 'rust') {
-    const rows = await nativeFixtureBrain(engine).listPagePurgeRows('default', 10) as PagePurgeRow[];
-    return rows.find(row => row.content_hash === 'repair-hash')!;
-  }
   // SQL engines have no typed page-purge row reader; keep this observer scoped to the fixture.
   return (await engine.executeRaw<PagePurgeRow>(
     `SELECT source_id,content_hash,slug,request_id::text,
@@ -92,9 +77,7 @@ parityTest('replayPagePurges preserves purged_at while replacing slug and reques
   // driver-normalized fixture timestamp.
   expect(await replayRow(engine, backend)).toMatchObject({ purged_at: REPLAY_PURGED_AT });
   await engine.replayPagePurges({ source_id: 'default', content_hashes: ['repair-hash'], slug: 'notes/renamed', request });
-  const count = backend === 'rust'
-    ? await nativeFixtureBrain(engine).countPagePurgeTombstones('default', 'notes/renamed')
-    : await engine.countPagePurgeTombstones('default', 'notes/renamed');
+  const count = await engine.countPagePurgeTombstones('default', 'notes/renamed');
   expect(count).toBe(1);
   const row = await replayRow(engine, backend);
   expect(row).toEqual({

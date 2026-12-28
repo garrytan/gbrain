@@ -4,8 +4,10 @@
  * src/cli.ts as a child under GBRAIN_ENFORCED_MEMBER in a temp GBRAIN_HOME.
  *
  * Each suite file that calls enforcedMemberBrain() inside its describe gets its own brain, seeded the same way, so a
- * file never sees another file's writes. Used by test/enforced-member.serial.test.ts (reads and refusals),
- * test/enforced-member-writes.serial.test.ts (writes) and test/enforced-member-writes-setting.serial.test.ts
+ * file never sees another file's writes. Used by test/enforced-member.serial.test.ts (reads),
+ * test/enforced-member-refusals.serial.test.ts (refusals),
+ * test/enforced-member-writes.serial.test.ts and test/enforced-member-receipts.serial.test.ts (writes) and
+ * test/enforced-member-writes-setting.serial.test.ts
  * (access.enforced_member_writes).
  */
 import { afterAll, beforeAll } from 'bun:test';
@@ -21,6 +23,7 @@ import { setOwner } from '../../src/core/access/owner.ts';
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import type { TestBackend } from './test-backends.ts';
+import { connectTemplateBrain } from './brain-template.ts';
 import { isolatedPersistencePostgres } from './persistence-postgres.ts';
 
 export const CLI = join(resolve(import.meta.dir, '..', '..'), 'src', 'cli.ts');
@@ -98,8 +101,8 @@ export function enforcedMemberBrain(kind: TestBackend): EnforcedMemberBrain {
       config = { engine: 'pglite', database_path: join(root, 'db') };
     }
     writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(config));
+    if (kind === 'pglite') await (await connectTemplateBrain(join(root, 'db'))).disconnect();
     await withBrain(async engine => {
-      if (kind === 'pglite') await engine.initSchema();
       await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('bob-dm', 'bob-dm', '{\"federated\": true}'::jsonb) ON CONFLICT (id) DO NOTHING");
       for (const id of [MEMBER, 'bob-example', OWNER]) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [id]);
       await engine.executeRaw("INSERT INTO access_groups (id) VALUES ('team-a'), ('team-b') ON CONFLICT DO NOTHING");

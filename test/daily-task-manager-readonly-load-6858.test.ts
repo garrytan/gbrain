@@ -47,6 +47,7 @@ import { operationsByName, type OperationContext } from '../src/core/operations.
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { withoutLoadSentence } from './helpers/plugin-skill-copy.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const SKILL_DIR = join(ROOT, 'skills', 'daily-task-manager');
@@ -501,7 +502,7 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
       join(ROOT, 'plugin', 'skills', 'daily-task-manager'),
       join(ROOT, 'plugin-variants', 'gbrain-daily', 'skills', 'daily-task-manager'),
     ]) {
-      const mirrorSkill = readFileSync(join(mirrorBase, 'SKILL.md'), 'utf8');
+      const mirrorSkill = withoutLoadSentence(readFileSync(join(mirrorBase, 'SKILL.md'), 'utf8'));
       const mirrorHardening = readFileSync(join(mirrorBase, 'hardening.md'), 'utf8');
       expect(parseSkillFrontmatter(mirrorSkill)?.hardening_docs).toEqual(['hardening.md']);
       expect(bodyAfterFrontmatter(mirrorSkill)).toBe(bodyAfterFrontmatter(srcSkill));

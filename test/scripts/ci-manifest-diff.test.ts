@@ -80,10 +80,20 @@ describe('ci-manifest-diff.sh', () => {
   }));
 });
 
+const audit = (blocking: string, auditExit: number, reason = 'r') => withDir(dir => {
+  // bun audit's own report when it finds advisories; a silent non-zero exit is a failed audit, not advisories.
+  writeFileSync(join(dir, 'bun'), `#!/usr/bin/env bash\n${auditExit ? 'echo "1 vulnerability (1 high)"' : ''}\nexit ${auditExit}\n`);
+  chmodSync(join(dir, 'bun'), 0o755);
+  return spawnSync('bash', [join(root, 'scripts/ci-dependency-audit.sh')], {
+    cwd: root, encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, BLOCKING: blocking, REASON: reason },
+  });
+});
+
 describe('test.yml dependency-audit scope', () => {
-  const step = (load(readFileSync(join(root, '.github/workflows/test.yml'), 'utf8')) as {
-    jobs: Record<string, { steps: Array<{ id?: string; run?: string }> }>;
-  }).jobs['dependency-audit'].steps.find(s => s.id === 'scope')!;
+  const steps = (load(readFileSync(join(root, '.github/workflows/test.yml'), 'utf8')) as {
+    jobs: Record<string, { steps: Array<{ id?: string; name?: string; if?: string; run?: string; env?: Record<string, string>; 'continue-on-error'?: boolean }> }>;
+  }).jobs['dependency-audit'].steps;
+  const step = steps.find(s => s.id === 'scope')!;
 
   const scope = (env: Record<string, string>, files: string[] | 'error', contents: Record<string, unknown> = {}) => withDir(dir => {
     fakeGh(dir, files, contents);
@@ -104,6 +114,30 @@ describe('test.yml dependency-audit scope', () => {
     expect(scope({ EVENT: 'pull_request', LABELS: '["dependency-audit"]' }, ['docs/a.md']).blocking).toBe('true');
   });
 
+  test('a made-up advisory stops a release PR without a label; the same change on an ordinary PR only warns', () => {
+    expect(step.env!.HEAD_REF).toBe('${{ github.head_ref }}');
+    const stamp = (ref: string) => {
+      const { blocking, reason } = scope({ EVENT: 'pull_request', HEAD_REF: ref }, ['package.json', 'CHANGELOG.md'],
+        { 'package.json@base': base, 'package.json@head': { ...base, version: '2' } });
+      return audit(blocking!, 1, reason);
+    };
+    const release = stamp('release/0.60.883.0');
+    expect(release.status).toBe(1);
+    expect(release.stdout).toContain('::error::bun audit found advisories (blocking: release pull requests always block)');
+    for (const ref of ['fix/release/notes', 'release-notes', '']) {
+      const ordinary = stamp(ref);
+      expect(ordinary.status, ref).toBe(0);
+      expect(ordinary.stdout).toContain('::warning::bun audit found advisories; advisory-only');
+    }
+  });
+
+  test('a release PR also runs the OSV scan, from a pinned image, and its failure fails the job', () => {
+    const osv = steps.find(s => s.run?.includes('osv-scanner'))!;
+    expect(osv.if).toBe("${{ startsWith(github.head_ref, 'release/') }}");
+    expect(osv.run).toMatch(/osv-scanner-action@sha256:[0-9a-f]{64} -r \.\/$/);
+    expect(osv['continue-on-error']).toBeUndefined();
+  });
+
   test('a PR blocks only on lockfile, patches/ or dependency-field changes, and on an unreadable diff', () => {
     expect(scope({ EVENT: 'pull_request' }, ['docs/a.md', 'src/x.ts'])).toEqual({ blocking: 'false', reason: 'no lockfile, patches/ or dependency-field change' });
     expect(scope({ EVENT: 'pull_request' }, ['src/x.ts', 'bun.lock']).blocking).toBe('true');
@@ -115,15 +149,6 @@ describe('test.yml dependency-audit scope', () => {
 });
 
 describe('ci-dependency-audit.sh', () => {
-  const audit = (blocking: string, auditExit: number) => withDir(dir => {
-    // bun audit's own report when it finds advisories; a silent non-zero exit is a failed audit, not advisories.
-    writeFileSync(join(dir, 'bun'), `#!/usr/bin/env bash\n${auditExit ? 'echo "1 vulnerability (1 high)"' : ''}\nexit ${auditExit}\n`);
-    chmodSync(join(dir, 'bun'), 0o755);
-    return spawnSync('bash', [join(root, 'scripts/ci-dependency-audit.sh')], {
-      cwd: root, encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, BLOCKING: blocking, REASON: 'r' },
-    });
-  });
-
   test('advisories fail a blocking run with the fix and warn on an advisory-only PR', () => {
     const blocked = audit('true', 1);
     expect(blocked.status).toBe(1);

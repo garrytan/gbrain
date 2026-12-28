@@ -336,7 +336,7 @@ function startDelegatedSyncScoped(
         `done job=${job.id} status=${r.status} added=${r.added} modified=${r.modified} ` +
         `deleted=${r.deleted} in=${Math.round((Date.now() - job.startedAt) / 1000)}s`,
       );
-      if (!options.dryRun) await settleRunMarkers(engine, sourceId ?? 'default', markers, { pulled: !options.noPull, full: options.full === true }, { queue: false });
+      if (!options.dryRun && syncOutcome(r) === 'synced') await settleRunMarkers(engine, sourceId ?? 'default', markers, { pulled: !options.noPull, full: options.full === true }, { queue: false });
       // Wire noEmbed means the USER declined embeds — honor it by skipping
       // the drain too (performSync above always ran noEmbed regardless).
       if (!options.dryRun && !options.noEmbed && r.added + r.modified > 0) {

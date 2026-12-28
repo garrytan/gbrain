@@ -215,11 +215,27 @@
       },
       {
         "category": "ops",
+        "name": "folder_env_names"
+      },
+      {
+        "category": "ops",
         "name": "graduation_interrupted"
       },
       {
         "category": "ops",
+        "name": "custody"
+      },
+      {
+        "category": "ops",
         "name": "mount_path_boundary"
+      },
+      {
+        "category": "ops",
+        "name": "spend_hook"
+      },
+      {
+        "category": "ops",
+        "name": "relay_parent_cards"
       },
       {
         "category": "meta",
@@ -264,10 +280,6 @@
       {
         "category": "brain",
         "name": "pglite_scratch_probe"
-      },
-      {
-        "category": "ops",
-        "name": "rust_engine_addon"
       },
       {
         "category": "ops",
@@ -516,6 +528,10 @@
       {
         "category": "ops",
         "name": "owner_only_marks_triggers"
+      },
+      {
+        "category": "ops",
+        "name": "shadow_leftovers"
       },
       {
         "category": "ops",
@@ -1279,6 +1295,10 @@
       },
       {
         "category": "brain",
+        "name": "claimed_folder_sync"
+      },
+      {
+        "category": "brain",
         "name": "purge_mirror"
       },
       {
@@ -1340,6 +1360,10 @@
       {
         "category": "brain",
         "name": "storage_manifest"
+      },
+      {
+        "category": "brain",
+        "name": "libraries"
       },
       {
         "category": "brain",

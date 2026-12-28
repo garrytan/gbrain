@@ -177,7 +177,7 @@ test('proposal accept ends an undated fact where its dated replacement begins', 
     '| 1 | The fictional test device runs firmware one. | fact | 1.0 | world | medium |  |  | synthetic-repro |  |',
     '<!--- gbrain:facts:end -->', ''].join('\n');
   const pair = (id: number, valid_from: string | null, row_num: number | null, slug: string) => ({ id, source_id: 'default', entity_slug: ENTITY,
-    visibility: 'world', fact: 'The fictional test device runs firmware.', expired_at: null, valid_from, valid_until: null, superseded_by: null, row_num, source_markdown_slug: slug });
+    visibility: 'world', fact: 'The fictional test device runs firmware one.', source: 'synthetic-repro', expired_at: null, valid_from, valid_until: null, superseded_by: null, row_num, source_markdown_slug: slug });
   const plan = planAcceptFence(body, pair(1, null, 1, ENTITY), pair(2, '2024-01-02T00:00:00.000Z', null, 'things/other-device'), '2026-11-26');
   expect(plan?.after.validUntil).toBe('2024-01-02');
 });

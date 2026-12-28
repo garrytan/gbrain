@@ -78,7 +78,7 @@ export async function storedAuthorityRefusal(tx: BrainEngine, request: WriteRequ
     }
     return null;
   } catch (error) {
-    if (error instanceof OperationError && error.code === 'permission_denied') return error;
+    if (error instanceof OperationError && (error.code === 'permission_denied' || error.code === 'access_member_disabled')) return error;
     throw error;
   }
 }

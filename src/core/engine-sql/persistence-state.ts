@@ -34,7 +34,7 @@ export const managedModeRowsJson = trustedSql(MANAGED_MODE_ROWS_JSON_SQL);
 /** A local writer's grant: the sources, operations, scopes and slug prefixes its credential may use. */
 export interface LocalGrant { sourceIds: string[]; operations: string[] | null; scopes: string[]; slugPrefixes: string[] | null; }
 /** One `persistence_local_writers` row as the registration and verification checks read it. */
-export interface LocalWriterRow { lane: string; credential_hash: string; grant_ceiling: LocalGrant; revoked_at: unknown }
+export interface LocalWriterRow { lane: string; credential_hash: string; grant_ceiling: LocalGrant; revoked_at: unknown; config_value?: string | null }
 /** A local writer registration to insert; `credentialHash` is the sha256 of the credential and `grant` its ceiling. */
 export interface LocalWriterInsert { id: string; lane: string; credentialHash: string; grant: LocalGrant }
 
@@ -55,10 +55,10 @@ export async function readPersistenceBrainId(exec: LegacyUnscopedRead): Promise<
   return brain ? brain.brain_id : null;
 }
 
-/** The registration row of a local writer, or undefined; `lock` appends `FOR SHARE` so a revocation waits for the reader. */
-export async function readLocalWriterRow(exec: LegacyUnscopedRead, id: string, opts: { lock?: boolean } = {}): Promise<LocalWriterRow | undefined> {
+/** The registration row of a local writer, or undefined; `lock` appends `FOR SHARE` so a revocation waits for the reader, `configKey` adds that key's stored value (`config_value`, null without a row). */
+export async function readLocalWriterRow(exec: LegacyUnscopedRead, id: string, opts: { lock?: boolean; configKey?: string } = {}): Promise<LocalWriterRow | undefined> {
   const { rows: [row] } = await exec.run<LocalWriterRow>(
-    sqlFragment`SELECT lane,credential_hash,grant_ceiling,revoked_at FROM persistence_local_writers WHERE id=${id}::uuid${opts.lock ? trustedSql(' FOR SHARE') : sqlFragment``}`);
+    sqlFragment`SELECT lane,credential_hash,grant_ceiling,revoked_at${opts.configKey === undefined ? sqlFragment`` : sqlFragment`,(SELECT value FROM config WHERE key=${opts.configKey}) AS config_value`} FROM persistence_local_writers WHERE id=${id}::uuid${opts.lock ? trustedSql(' FOR SHARE') : sqlFragment``}`);
   return row;
 }
 

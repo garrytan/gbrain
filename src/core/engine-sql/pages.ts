@@ -18,6 +18,7 @@ import type { Page, PageInput, PageFilters, StalePageRow } from '../types.ts';
 import type { GetVersionsOpts, PageVersionRows } from '../page-state/version-types.ts';
 import { PAGE_SORT_SQL } from '../types.ts';
 import type { PageWriteOptions } from '../page-state/types.ts';
+import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
 import { moveSlugBindings, recordRenameAlias } from '../page-state/rename-alias.ts';
 import { segmentedRevertRefusal } from '../page-state/versions.ts';
 import { sanitizeText } from '../batch-rows.ts';
@@ -27,7 +28,7 @@ import { privatePagesFilterFragment, privateSnapshotFilterFragment, privatePages
 import { validDateSql } from '../valid-time.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
-import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
+import { normalizeSlug, validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
 import { DELETE_BATCH_SIZE } from '../engine-constants.ts';
 import { derivedOriginPurgeHold, OWED_PURGE_OP } from '../persistence/derived-origin-hold.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
@@ -47,10 +48,12 @@ import { withTrustKeep } from '../persistence/context.ts';
 import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { scrubPurgedNameStores } from '../persistence/purge-name-stores.ts';
 import { pageSecretOccurrences, scrubPurgedSlugHolds, scrubPurgedSlugStores } from '../persistence/purge-slug-stores.ts';
+import { discardAnswersOfPages } from '../ai/batch/ledger.ts';
 import * as factsPurge from './facts-purge.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { guestSourceExclusionSql } from '../guests/derived.ts';
 import { EXACT_AUTHOR_MARK } from '../persistence/content-author-schema.ts';
+import { followRename } from '../persistence/moved-on.ts';
 
 /**
  * PGLite can return zero rows from `INSERT ... ON CONFLICT DO UPDATE ...
@@ -216,9 +219,15 @@ export async function putPage(
     return rowToPage(rows[0]);
   }
 
-export async function deletePage(exec: SqlExecutor, slug: string, opts?: { sourceId?: string }): Promise<void> {
+export async function deletePage(exec: SqlExecutor, slug: string, opts?: { sourceId?: string; sharedFacts?: readonly number[] }): Promise<void> {
     const sourceId = opts?.sourceId ?? 'default';
-    await exec.run(sqlFragment`DELETE FROM pages WHERE slug = ${slug} AND source_id = ${sourceId}`);
+    await exec.transaction(async (tx) => {
+      await tx.run(sqlFragment`SELECT id FROM sources WHERE id = ${sourceId} FOR KEY SHARE`); // before the page, as a withdrawal or purge takes them
+      const { rows } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ${slug} AND source_id = ${sourceId} FOR UPDATE`);
+      const ids = rows.map(r => Number(r.id));
+      await keepFactReadersWithoutPages(tx, { ids, shared: opts?.sharedFacts });
+      if (ids.length) await tx.run(sqlFragment`DELETE FROM pages WHERE id = ANY(${ids}::bigint[])`);
+    });
   }
 
 /**
@@ -239,11 +248,14 @@ export async function deletePages(exec: SqlExecutor, slugs: string[], opts: { so
       );
     }
     return exec.transaction(async (tx) => {
-      const { rows: candidates } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId}`);
+      await tx.run(sqlFragment`SELECT id FROM sources WHERE id = ${opts.sourceId} FOR KEY SHARE`); // before the pages, as a withdrawal or purge takes them
+      const { rows: candidates } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId} ORDER BY id FOR UPDATE`);
+      const ids = candidates.map(r => Number(r.id));
       const secrets = await pageSecretOccurrences(tx, candidates.map(r => r.id));
+      await keepFactReadersWithoutPages(tx, { ids });
       const { rows } = await tx.run<{ slug: string; id: number }>(sqlFragment`
         DELETE FROM pages
-         WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId}
+         WHERE id = ANY(${ids}::bigint[])
         RETURNING slug, id
       `);
       const deleted = rows.map(r => r.slug);
@@ -253,6 +265,7 @@ export async function deletePages(exec: SqlExecutor, slugs: string[], opts: { so
       // The holds go first: an unbound hold finds the purged page through the rename record, which the slug stores' scrub removes.
       await scrubPurgedSlugHolds(tx, opts.sourceId, rows.map(r => ({ slug: r.slug, id: Number(r.id) })));
       await scrubPurgedSlugStores(tx, opts.sourceId, deleted, { secretOccurrences: secrets.filter(o => gone.has(Number(o.page_id))).map(o => o.id) });
+      await discardAnswersOfPages(tx, opts.sourceId, [...gone]);
       return deleted;
     });
   }
@@ -383,6 +396,18 @@ export async function purgeDeletedPages(
       }));
       return { slugs: pages.map((p) => p.slug), count: pages.length, pages };
     }
+    // A page that a hold set in between keeps leaves the batch: its facts stay as they were, and the rest is chosen again.
+    for (const kept: number[] = [];;) {
+      const purged = await purgeDuePages(exec, hours, kept.length ? sqlFragment`${excluded} AND NOT (pages.id = ANY(${kept}::bigint[]))` : excluded, excludedManifest);
+      if (!Array.isArray(purged)) return purged;
+      kept.push(...purged);
+    }
+  }
+
+/** One batch of `purgeDeletedPages`, in one transaction. When a page chosen for it is not deleted, nothing is changed and the ids of those pages are returned. */
+async function purgeDuePages(exec: SqlExecutor, hours: number, excluded: SqlFragment, excludedManifest: SqlFragment): Promise<number[] | { slugs: string[]; count: number; pages: { slug: string; source_id: string; deleted_at: Date }[] }> {
+    const stays = Symbol('a page stays');
+    let kept: number[] = [];
     // Wave B (spec 11): segment texts only the purged pages' manifests reference go in the same purge, not by later GC.
     return exec.transaction(async (tx) => {
       const { rows: texts } = await tx.run<{ source_id: string; sha: string }>(sqlFragment`
@@ -390,8 +415,7 @@ export async function purgeDeletedPages(
         WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - (${hours} || ' hours')::interval${excludedManifest}`);
       const { rows: candidates } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - (${hours} || ' hours')::interval`);
       const secrets = await pageSecretOccurrences(tx, candidates.map(r => r.id));
-      const { rows } = await tx.run<{ id: number; slug: string; source_id: string; deleted_at: string }>(sqlFragment`
-        DELETE FROM pages
+      const due = sqlFragment`
         WHERE deleted_at IS NOT NULL
           AND deleted_at < now() - (${hours} || ' hours')::interval
           -- #6729: the old page of an open rename-identity downgrade waits for its disposition (identityDowngradePurgeHold).
@@ -402,10 +426,18 @@ export async function purgeDeletedPages(
           -- GBRA-161: every derived retirement waits out its hold (derivedRetirementPurgeHold).
           AND ${trustedSql(derivedRetirementPurgeHold('pages'))}
           -- GST-2689: an origin whose derived pages could not be labelled private stays parked (derivedOriginPurgeHold).
-          AND ${trustedSql(derivedOriginPurgeHold('pages'))}${excluded}
+          AND ${trustedSql(derivedOriginPurgeHold('pages'))}${excluded}`;
+      await tx.run(sqlFragment`SELECT id FROM sources WHERE id IN (SELECT source_id FROM pages${due}) ORDER BY id FOR KEY SHARE`); // before the pages, as a withdrawal or purge takes them
+      const { rows: leaving } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages${due} ORDER BY id FOR UPDATE`);
+      const ids = leaving.map(r => Number(r.id));
+      await keepFactReadersWithoutPages(tx, { ids });
+      const { rows } = await tx.run<{ id: number; slug: string; source_id: string; deleted_at: string }>(sqlFragment`
+        DELETE FROM pages${due} AND id = ANY(${ids}::bigint[])
         RETURNING id, slug, source_id, deleted_at::text AS deleted_at
       `);
       const gone = new Set(rows.map(r => Number(r.id)));
+      kept = ids.filter(id => !gone.has(id));
+      if (kept.length) throw stays;
       const goneSecrets = secrets.filter(o => gone.has(Number(o.page_id))).map(o => o.id);
       // The executor has no typed members: the staged helper is the member's own statement set (facts/gone-page-facts.ts).
       const raw: EngineRawRead = (sql, params) => tx.executeRaw(sql, params);
@@ -425,10 +457,11 @@ export async function purgeDeletedPages(
         await scrubPurgedNameStores(tx, sourceId, slugs);
         await scrubPurgedSlugHolds(tx, sourceId, purged); // before the slug stores: their scrub removes the rename record the hold sweep reads
         await scrubPurgedSlugStores(tx, sourceId, slugs, { secretOccurrences: goneSecrets });
+        await discardAnswersOfPages(tx, sourceId, purged.map(p => p.id));
       }
       const slugs = rows.map((r) => r.slug);
       return { slugs, count: slugs.length, pages: rows.map(r => ({ slug: r.slug, source_id: r.source_id, deleted_at: new Date(r.deleted_at) })) };
-    });
+    }).catch(error => { if (error !== stays) throw error; return kept; });
   }
 
 export async function refreshPageBody(
@@ -518,7 +551,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
     const typeCondition = filters?.type ? sqlFragment`AND p.type = ${filters.type}` : sqlFragment``;
     const tagJoin = filters?.tag ? sqlFragment`JOIN tags t ON t.page_id = p.id` : sqlFragment``;
     const tagCondition = filters?.tag ? sqlFragment`AND t.tag = ${filters.tag}` : sqlFragment``;
-    // v0.45.7 keyset (updated_at, slug) supersedes updated_after when set.
+    // v0.45.7 keyset (updated_at, slug[, source_id]) supersedes updated_after when set.
     const keyset = filters?.updatedAfterKeyset;
     const updatedCondition = keyset
       // Exact only when the cursor carries the column's microseconds: callers
@@ -528,7 +561,9 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       // postgres.js driver, which serializes strings through a JS Date and
       // truncates the cursor to milliseconds (re-selecting the whole
       // millisecond; a >limit cluster inside one millisecond never drains).
-      ? sqlFragment`AND (p.updated_at > ${keyset.updatedAt}::text::timestamptz OR (p.updated_at = ${keyset.updatedAt}::text::timestamptz AND p.slug > ${keyset.slug}))`
+      ? sqlFragment`AND (p.updated_at > ${keyset.updatedAt}::text::timestamptz OR (p.updated_at = ${keyset.updatedAt}::text::timestamptz AND ${keyset.sourceId === undefined
+        ? sqlFragment`p.slug > ${keyset.slug}`
+        : sqlFragment`(p.slug, p.source_id) > (${keyset.slug}::text, ${keyset.sourceId}::text)`}))`
       : updatedAfter
         ? sqlFragment`AND p.updated_at > ${updatedAfter}::text::timestamptz`
         : sqlFragment``;
@@ -827,12 +862,19 @@ export async function resolveSlugs(
     const exact = await exec.run<{ slug: string }>(sqlFragment`SELECT slug FROM pages WHERE slug = ${partial} AND deleted_at IS NULL AND ${visible}${scopeFragment}${privacy}`);
     if (exact.rows.length > 0) return [exact.rows[0].slug];
 
+    const nfc = partial.normalize('NFC');
+    const normalized = partial.includes('/') ? normalizeSlug(partial) : nfc;
+    if (normalized !== partial) {
+      const again = await exec.run<{ slug: string }>(sqlFragment`SELECT slug FROM pages WHERE slug = ${normalized} AND deleted_at IS NULL AND ${visible}${scopeFragment}${privacy}`);
+      if (again.rows.length > 0) return [again.rows[0].slug];
+    }
+
     // Fuzzy match via pg_trgm
     const fuzzy = await exec.run<{ slug: string }>(sqlFragment`
       SELECT slug, similarity(title, ${partial}) AS sim
       FROM pages
       WHERE deleted_at IS NULL AND ${visible} AND (title % ${partial} OR slug ILIKE ${'%' + partial + '%'})${scopeFragment}${privacy}
-      ORDER BY sim DESC
+      ORDER BY sim DESC, slug COLLATE "C", source_id COLLATE "C"
       LIMIT 5
     `);
     return fuzzy.rows.map((r) => r.slug);
@@ -870,7 +912,7 @@ function linkExtractionHeld(versionTs?: string) {
   return sqlFragment`COALESCE(links_extract_failure->>'state' = 'held' AND links_extract_failure->>'revision' = knowledge_revision::text${generation}, false)`;
 }
 
-type StaleOpts = { sourceId?: string; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only'; wantedProducers?: readonly string[]; guests?: boolean };
+type StaleOpts = { sourceId?: string; slugs?: readonly string[]; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only'; wantedProducers?: readonly string[]; guests?: boolean };
 
 /**
  * Shared stale-for-extraction predicate. `attendance` narrows it by the #5761
@@ -884,7 +926,7 @@ function stalePagesWhere(opts?: StaleOpts) {
   const version = opts?.versionTs
     ? sqlFragment`(links_extracted_at IS NULL OR links_extracted_at < ${opts.versionTs}::timestamptz OR updated_at > links_extracted_at OR ${wanted})`
     : sqlFragment`(links_extracted_at IS NULL OR updated_at > links_extracted_at OR ${wanted})`;
-  const source = opts?.sourceId ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``;
+  const source = sqlFragment`${opts?.sourceId ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``}${opts?.slugs ? sqlFragment` AND slug = ANY(${[...opts.slugs]}::text[])` : sqlFragment``}`;
   const attendance = opts?.attendance === 'exclude'
     ? sqlFragment` AND links_attendance_blocked_revision IS DISTINCT FROM knowledge_revision`
     : opts?.attendance === 'blocked' ? sqlFragment` AND links_attendance_blocked_revision = knowledge_revision` : sqlFragment``;
@@ -1225,6 +1267,7 @@ export function updateSlug(exec: SqlExecutor, tx: BrainEngine, oldSlug: string, 
       if (moved.length > 0) {
         await recordRenameAlias(tx, sourceId, oldSlug, newSlug);
         await moveSlugBindings(tx, sourceId, oldSlug, newSlug);
+        for (const row of moved) await followRename(tx, Number(row.id));
       }
       // #3056: rows moved — a zero-row UPDATE does not throw, so the count is
       // the only way callers can see the no-op.
@@ -1340,13 +1383,14 @@ export async function bumpPageRetrievals(exec: SqlExecutor, pageIds: number[]): 
 }
 
 /**
- * Record where a live page's file lives: set `source_path` and, when `sourceUri` is given and the page has none or
- * differs, `source_uri`. A page already holding both writes nothing (a zero-row UPDATE would still fire the
+ * Record where a live page's file lives: set `source_path`, clear the reason it had none (as `putPage` does) and, when
+ * `sourceUri` is given and the page has none or differs, `source_uri`. A page already holding both writes nothing (a zero-row UPDATE would still fire the
  * generation-clock trigger). The caller holds the origin claim (`assertOriginUnclaimed`) in the same transaction.
  */
 export async function refreshPageOrigin(exec: SqlExecutor, slug: string, opts: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void> {
   // origin-guard-ok: the caller (import-file refreshSourcePath) runs assertOriginUnclaimed in the same savepoint
-  await exec.executeRaw(`UPDATE pages SET source_path = $1, source_uri = COALESCE($4::text, source_uri) WHERE source_id = $2 AND slug = $3
-        AND deleted_at IS NULL AND (source_path IS DISTINCT FROM $1 OR source_uri IS DISTINCT FROM COALESCE($4::text, source_uri))`,
+  await exec.executeRaw(`UPDATE pages SET source_path = $1, source_uri = COALESCE($4::text, source_uri),
+        database_only_reason = CASE WHEN database_only_reason IN ('detached', 'origin_twin', 'mirror_read_only') THEN NULL ELSE database_only_reason END
+        WHERE source_id = $2 AND slug = $3 AND deleted_at IS NULL AND (source_path IS DISTINCT FROM $1 OR source_uri IS DISTINCT FROM COALESCE($4::text, source_uri))`,
   [opts.sourcePath, opts.sourceId, slug, opts.sourceUri ?? null]);
 }

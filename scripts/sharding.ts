@@ -80,17 +80,24 @@ export function defaultWeightsPath(lane: WeightLane = "unit", root: string = REP
 export const UNIT_SHARDS = 64;
 /** Unit shards each test.yml `test` job runs at once (scripts/test-shard-pack.sh); test/scripts/ci-gates.test.ts pins the matrix to it. */
 export const UNIT_SHARDS_PER_JOB = 2;
-/** test.yml's `test` job `timeout-minutes: 22`: the only bound on a unit shard, its setup steps included. */
-export const UNIT_JOB_TIMEOUT_MS = 22 * 60 * 1000;
+/**
+ * test.yml's `test` job `timeout-minutes: 45`: the only bound on a unit shard, its setup steps
+ * included. Over the 19 complete Test runs ending 2026-12-26 the slowest shard job (`test (29,
+ * 30)`, run 52005342720) took 19.7 min and the per-run median of each run's slowest shard job was
+ * 16.6 min. Twice the worst, plus setup, rounded up, leaves a machine twice as slow time to
+ * finish while a hanging test is still stopped by the job timeout.
+ */
+export const UNIT_JOB_TIMEOUT_MS = 45 * 60 * 1000;
+/** The slowest unit shard job in those 19 Test runs: 19.7 min of 22 allowed, cut off at the limit. */
+export const UNIT_SLOWEST_SHARD_JOB_MS = 19.7 * 60 * 1000;
 /** The job's steps before the shard (checkout, Bun, cache restores, install): 10-20 s measured on a warm cache. */
 export const UNIT_SETUP_ALLOWANCE_MS = 60 * 1000;
 /**
  * A unit shard's mined weight may be at most this: on a runner twice as slow
- * as the mined weights (master shards ran 0.8-1.4x their prediction, and one
- * cancelled at the timeout) it still ends a minute inside the job timeout
- * after setup.
+ * as the mined weights (master shards ran 0.8-1.4x their prediction) it still
+ * ends inside the job timeout after setup.
  */
-export const UNIT_SHARD_BUDGET_MS = (UNIT_JOB_TIMEOUT_MS - UNIT_SETUP_ALLOWANCE_MS - 60_000) / 2;
+export const UNIT_SHARD_BUDGET_MS = 10 * 60 * 1000;
 
 /** Each unit shard's files as test.yml runs them: scripts/test-shard.sh's own discovery and partition. */
 export function unitShards(root: string, n: number = UNIT_SHARDS): string[][] {

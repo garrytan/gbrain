@@ -160,8 +160,9 @@ async function runModesSubcommand(engine: BrainEngine, args: string[]): Promise<
     }
     const { CHUNK_FTS_NON_MODE_CONFIG_KEYS } = await import('../core/search/chunk-fts-config.ts');
     const { VECTOR_BOUNDED_FALLBACK_KEY } = await import('../core/search/vector-fallback-admission.ts');
+    const { VECTOR_HALFVEC_NON_MODE_CONFIG_KEYS } = await import('../core/search/vector-halfvec-index.ts');
     const overrides = await engine.listConfigKeys('search.');
-    const toRemove = overrides.filter((k) => k !== SEARCH_MODE_KEY && k !== 'search.mode_upgrade_notice_shown' && k !== 'search.mode_source' && k !== VECTOR_BOUNDED_FALLBACK_KEY && !CHUNK_FTS_NON_MODE_CONFIG_KEYS.has(k));
+    const toRemove = overrides.filter((k) => k !== SEARCH_MODE_KEY && k !== 'search.mode_upgrade_notice_shown' && k !== 'search.mode_source' && k !== VECTOR_BOUNDED_FALLBACK_KEY && !CHUNK_FTS_NON_MODE_CONFIG_KEYS.has(k) && !VECTOR_HALFVEC_NON_MODE_CONFIG_KEYS.has(k));
     if (toRemove.length === 0) {
       console.log('No search.* overrides set. Mode bundle is the only voice.');
       return;

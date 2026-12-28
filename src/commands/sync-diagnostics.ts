@@ -5,6 +5,7 @@ import { sizeStateLines } from '../core/page-embedding-budget.ts';
 import { DEFAULT_SYNC_MAX_DELETES, DEFAULT_SYNC_MAX_DELETE_RATIO, syncDeleteTripText } from '../core/sync-reconcile.ts';
 
 const HOLD_LINES = 20;
+const MOVED_LINE_PAGES = 5;
 
 export function holdLine(item: GitHoldItem, verb: string): string {
   const where = item.fence ? '' : [item.line !== undefined ? `line ${item.line}` : '', item.key ? `key "${item.key}"` : ''].filter(Boolean).join(', ');
@@ -20,6 +21,13 @@ export function holdLine(item: GitHoldItem, verb: string): string {
 
 /** #7130: the one line for deletes a managed pass withheld; every sync output mode prints it (printHoldNotes). */
 export function deletesWithheldLine(w: NonNullable<SyncResult['deletes_withheld']>): string {
+  // #14041: old pages of moved files are joined, not deleted; the line names them.
+  if (w.moved || w.trip === 'moved_files') {
+    const names = `${w.samples.slice(0, MOVED_LINE_PAGES).join(', ')}${w.count > MOVED_LINE_PAGES ? ` and ${w.count - MOVED_LINE_PAGES} more` : ''}`;
+    return `  Kept ${w.count} page(s) whose files are gone${w.trip === 'moved_files' ? ', because the files moved or Git can\'t show they were just deleted' : `; ${w.moved} of the files moved`}: ${names}. None of them was deleted, and a moved note may be in the brain twice. `
+      + `To join each with its new page, preview: gbrain repair moved-pages --source ${w.source_id}. To delete one with its links and history: gbrain delete <slug>. To delete them all: `
+      + `GBRAIN_ALLOW_MASS_RECONCILE=1 gbrain sync --source ${w.source_id} on the brain host. Details: gbrain sync status --source ${w.source_id}`;
+  }
   const what = `${w.count} delete(s) of ${w.reconcilable} file-backed page(s) (${syncDeleteTripText(w.trip ?? 'mass_ratio',
     w.caps ?? { maxDeletes: DEFAULT_SYNC_MAX_DELETES, maxDeleteRatio: DEFAULT_SYNC_MAX_DELETE_RATIO })})`;
   return `  ${w.newly_withheld ? `Withheld ${what}` : `${what} are still withheld from an earlier sync`}; nothing was deleted. `
@@ -91,11 +99,12 @@ export function printManagedSyncNotes(result: SyncResult, write: (line: string) 
   const skips = result.legacySkips;
   if (skips?.contextualMode) write(`  ${skips.contextualMode} legacy file(s) skipped because they parse to the same page but have no contextual retrieval mode, which a skipped import cannot stamp; to stamp it: gbrain repair contextual-mode`);
   if (skips?.canonicalBytes) write(`  ${skips.canonicalBytes} legacy file(s) skipped because they parse to the same page but their bytes are not what gbrain reads back (for example, not valid UTF-8); re-save them as UTF-8 to publish them exactly.`);
-  // #6803 (D4): the count is this sync's imports the tail left underived, never the source's whole stale backlog.
+  // #6803 (D4): the count is this sync's imports the tail left underived, never the source's whole stale backlog, unless the
+  // sync went on with an unfinished one (#13855): then it names the source.
   const links = result.links;
   const underived = result.tail?.underived ?? 0;
   if (links && (links.created || links.removed || underived)) {
     write(`  Links: ${links.created} created, ${links.removed} removed across ${links.pages} page(s)` +
-      (underived ? `; ${underived} page(s) this sync imported still owe extraction — run 'gbrain extract --stale'.` : '.'));
+      (underived ? `; ${underived} page(s) ${result.tail?.whole_source ? 'of this source' : 'this sync imported'} still owe extraction — ${result.tail?.whole_source ? "the next sync goes on, or run" : 'run'} 'gbrain extract --stale'.` : '.'));
   }
 }

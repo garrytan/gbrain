@@ -537,12 +537,12 @@ describe('#10853 Guard 2 — safe upper ceiling & tmpdir free-space guard', () =
 });
 
 describe('#10853 Guard 3 — SQLite vs JSONL cap separation (no JSONL RAM OOM widening)', () => {
-  test('effectiveArchiveMaxBytes raises SQLite (hermes) cap without widening JSONL formats past 50 MiB', () => {
+  test('effectiveArchiveMaxBytes raises SQLite (hermes) cap without widening JSONL formats read whole past 50 MiB, or limiting those read in pieces', () => {
     const twoGb = 2 * 1024 ** 3;
     expect(effectiveArchiveMaxBytes('hermes', twoGb)).toBe(twoGb);
-    expect(effectiveArchiveMaxBytes('claude-code', twoGb)).toBe(TRANSCRIPT_JSONL_HARD_CAP);
+    expect(effectiveArchiveMaxBytes('claude-code', twoGb)).toBeUndefined();
     expect(effectiveArchiveMaxBytes('openclaw', twoGb)).toBe(TRANSCRIPT_JSONL_HARD_CAP);
-    expect(effectiveArchiveMaxBytes('codex', twoGb)).toBe(TRANSCRIPT_JSONL_HARD_CAP);
+    expect(effectiveArchiveMaxBytes('codex', twoGb)).toBeUndefined();
     expect(effectiveArchiveMaxBytes('grok', twoGb)).toBe(TRANSCRIPT_JSONL_HARD_CAP);
     expect(effectiveArchiveMaxBytes('gemini-cli', twoGb)).toBe(TRANSCRIPT_JSONL_HARD_CAP);
     expect(effectiveArchiveMaxBytes('claude-code', 1024)).toBe(1024);
@@ -551,35 +551,37 @@ describe('#10853 Guard 3 — SQLite vs JSONL cap separation (no JSONL RAM OOM wi
 
   test('raising transcripts.archive.max_bytes to 2gb allows >512 MiB Hermes store while rejecting >50 MiB JSONL files without reading them into RAM', async () => {
     const hermesDir = join(workDir, 'hermes-guard3');
-    const claudeDir = join(workDir, 'claude-guard3');
-    mkdirSync(claudeDir, { recursive: true });
+    const openclawDir = join(workDir, 'openclaw-guard3');
+    mkdirSync(openclawDir, { recursive: true });
     createHermesStore(hermesDir, 1, { padToBytes: 520 * 1024 * 1024 });
 
     // 51 MiB sparse JSONL file (> 50 MiB TRANSCRIPT_JSONL_HARD_CAP, << 2 GiB SQLite cap)
-    const oversizedJsonl = join(claudeDir, 'oversized.jsonl');
+    const oversizedJsonl = join(openclawDir, 'oversized.jsonl');
     createSparseJsonl(
       oversizedJsonl,
       51 * 1024 * 1024,
       JSON.stringify({
-        type: 'user',
-        sessionId: 'claude-huge-1',
+        type: 'session',
+        version: 3,
+        id: 'openclaw-huge-1',
         timestamp: '2026-11-15T12:00:00.000Z',
-        message: { role: 'user', content: 'Should never be read into RAM' },
+        cwd: '/repo',
       }),
     );
 
     // Sibling healthy JSONL file in the same directory
     writeFileSync(
-      join(claudeDir, 'small.jsonl'),
+      join(openclawDir, 'small.jsonl'),
       [
-        { type: 'user', sessionId: 'claude-small-1', timestamp: '2026-11-15T12:01:00.000Z', message: { role: 'user', content: 'Normal question' } },
-        { type: 'assistant', sessionId: 'claude-small-1', timestamp: '2026-11-15T12:01:05.000Z', message: { role: 'assistant', content: 'Normal answer' } },
+        { type: 'session', version: 3, id: 'openclaw-small-1', timestamp: '2026-11-15T12:01:00.000Z', cwd: '/repo' },
+        { type: 'message', id: 'm0', parentId: null, timestamp: '2026-11-15T12:01:00.000Z', message: { role: 'user', timestamp: '2026-11-15T12:01:00.000Z', content: [{ type: 'text', text: 'Normal question' }] } },
+        { type: 'message', id: 'm1', parentId: 'm0', timestamp: '2026-11-15T12:01:05.000Z', message: { role: 'assistant', timestamp: '2026-11-15T12:01:05.000Z', content: [{ type: 'text', text: 'Normal answer' }] } },
       ].map(r => JSON.stringify(r)).join('\n') + '\n',
     );
 
     // Direct strict parseFile confirms the 50 MiB cap is enforced even when 2 GiB is passed.
     await expect(async () => {
-      for await (const _ of parseFile(oversizedJsonl, 'claude-code', { strict: true, maxBytes: 2 * 1024 ** 3 })) {
+      for await (const _ of parseFile(oversizedJsonl, 'openclaw', { strict: true, maxBytes: 2 * 1024 ** 3 })) {
         // should reject at 50 MiB cap before reading
       }
     }).toThrow(new RegExp(`cap ${TRANSCRIPT_JSONL_HARD_CAP}`));
@@ -591,12 +593,12 @@ describe('#10853 Guard 3 — SQLite vs JSONL cap separation (no JSONL RAM OOM wi
       now: NOW,
       readers: [
         fileReader({ format: 'hermes', root: hermesDir, extension: '.db' }),
-        fileReader({ format: 'claude-code', root: claudeDir, extension: '.jsonl' }),
+        fileReader({ format: 'openclaw', root: openclawDir, extension: '.jsonl' }),
       ],
     });
     expect(res.errors).toEqual([]);
     expect(res.written).toBe(2);
     expect(res.days.filter(d => d.harness === 'hermes' && d.status === 'written')).toHaveLength(1);
-    expect(res.days.filter(d => d.harness === 'claude-code' && d.status === 'written')).toHaveLength(1);
+    expect(res.days.filter(d => d.harness === 'openclaw' && d.status === 'written')).toHaveLength(1);
   }, 60_000);
 });

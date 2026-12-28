@@ -38,7 +38,6 @@ import {
   isVanishedSocketError,
   quotesPath,
 } from './retry-matcher.ts';
-import { isRustEngineKind } from './sql-engine-kind.ts';
 import { consumeAbandonedPgliteLock, isAbandonedPgliteLock, trackActiveDbLockToken, untrackActiveDbLockToken } from './pglite-lifecycle.ts';
 
 export interface DbLockHandle {
@@ -1094,8 +1093,8 @@ export async function buildTenantLockId(engine: BrainEngine, scope: string): Pro
       const dbname = rows[0]?.db || 'unknown';
       return `${scope}:${dbname}`;
     }
-    // PGLite and the Rust engine are single-tenant by construction; the suffix is cosmetic.
-    return `${scope}:${isRustEngineKind(engine.kind) ? 'rust' : 'pglite'}`;
+    // PGLite is single-tenant by construction; the suffix is cosmetic.
+    return `${scope}:pglite`;
   } catch {
     return `${scope}:unknown`;
   }

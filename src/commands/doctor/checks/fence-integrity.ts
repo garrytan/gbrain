@@ -33,12 +33,17 @@
  * database-only page that stay unfenced because the source has a checkout but
  * no canonical owner and `persistence.unbound_write` is not `database_only`;
  * the fix asks the user about that opt-in.
+ *
+ * #13121: and `unfiled_facts`, database-only facts kept under a name or an old
+ * slug although a page answers to it now. gbrain does not decide whom they are
+ * about; the fix is the read-only `gbrain repair facts-rehome` preview.
  */
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { agentFix, doctorVerify, withSkippedSegmented } from '../check-fix.ts';
 import { scanDeadline } from '../budget.ts';
 import { auditUnadoptableFacts, planUnfencedFacts, unboundRefusedSentence, type UnadoptableFactRecord, type UnfencedFactsOutcome } from '../../../core/facts/unfenced-facts.ts';
+import { countUnfiledFacts, type UnfiledFacts } from '../../../core/repair/facts-rehome.ts';
 import { UNBOUND_SOURCE_DOCS, UNBOUND_WRITE_KEY } from '../../../core/persistence/unbound-source.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { runFenceCensus, summarizeFenceCensus, type SourceCensus, type TierCounts } from '../../../core/fence-repair/census.ts';
@@ -142,16 +147,24 @@ function duplicateClaimSources(found: Omit<UnrenderableLegacyFacts, 'unbound'>):
   return [...new Set(found.pages.filter(page => page.rows.some(row => row.reason === 'duplicate_claim')).map(page => page.source_id))];
 }
 
+/** #13121: the sources of the facts saved before their page took another page's old slug, in page order. */
+function reusedSlugSources(found: Omit<UnrenderableLegacyFacts, 'unbound'>): string[] {
+  return [...new Set(found.pages.filter(page => page.rows.some(row => row.reason === 'old_slug_reused')).map(page => page.source_id))];
+}
+
 function unrenderableSentence(found: Omit<UnrenderableLegacyFacts, 'unbound'>): string {
   const pages = found.pages.slice(0, 5).map(page => `${page.slug} (${page.source_id}): ${[...new Set(page.rows.map(row => row.class))].sort().join(', ')}`).join('; ');
   const duplicates = found.pages.reduce((sum, page) => sum + page.rows.filter(row => row.reason === 'duplicate_claim').length, 0);
   const sources = duplicateClaimSources(found);
+  const reused = found.pages.reduce((sum, page) => sum + page.rows.filter(row => row.reason === 'old_slug_reused').length, 0);
   return `${found.total} legacy fact row(s) on ${found.pages.length} page(s) cannot be adopted into their facts fence: ${pages}${found.pages.length > 5 ? '; …' : ''}. `
-    + 'They stay active and searchable and nothing is lost: the fence codec would change their text (or the page already carries the claim), so gbrain leaves them as legacy rows '
+    + 'They stay active and searchable and nothing is lost: the fence codec would change their text, the page already carries the claim, or the fact may be about another page, so gbrain leaves them as legacy rows '
     + 'and those pages skip destructive fact reconciliation. '
     + (duplicates ? `${duplicates} of them copy a claim their page's facts table already carries (duplicate_claim): ${sources.map(id => `gbrain repair duplicate-facts --source ${id}`).join('; ')} previews retiring each copy onto its fence row (read-only; applying it needs the user's agreement), and the page then reconciles again. ` : '')
-    + (duplicates < found.total ? 'For the other rows there is no safe automatic fix; report the pages and reason classes with the gbrain version. ' : '')
-    + 'Do not forget or expire a row to clear this count.'
+    + (reused ? `${reused} of them were saved before the page took a slug another page used to have (old_slug_reused), so gbrain does not guess which page they are about and writes them to neither; such a row alone does not stop its page from reconciling. `
+      + `${reusedSlugSources(found).map(id => `gbrain repair facts-rehome --source ${id}`).join('; ')} lists them (read-only): ask the user which page each one is about. If it is the page it is listed under, save it there again with remember --replaces <fact id>, reworded to name who it is about; if it is another page, save it under that page, check that the reply gives another fact id, then forget the old copy. ` : '')
+    + (duplicates + reused < found.total ? 'For the other rows there is no safe automatic fix; report the pages and reason classes with the gbrain version. ' : '')
+    + 'Do not forget or expire any other row to clear this count.'
     + (found.complete ? '' : ' The scan did not finish within its time budget, so more rows may be affected; run gbrain doctor --only fence_integrity again.');
 }
 
@@ -180,6 +193,7 @@ export async function fenceIntegrityResult(engine: BrainEngine, opts: { timeoutM
   // The audit's deadline is on the wall clock (it bounds real work; the census's `now` is for dates).
   const { unbound, ...unrenderable } = await unrenderableLegacyFacts(engine, opts.sourceIds, Math.min(Date.now() + timeoutMs, opts.deadlineAt ?? Infinity))
     .catch((): UnrenderableLegacyFacts => ({ total: 0, complete: false, pages: [], unbound: [] }));
+  const unfiled = await countUnfiledFacts(engine, opts.sourceIds ?? census.map(c => c.source_id)).catch((): UnfiledFacts => ({ total: 0, complete: false, sources: [] }));
   const details = {
     total, partial: partial.length > 0, partial_sources: partial.map(c => c.source_id), sources: census, trend, warn_at_normalized_7d: FENCE_NORMALIZATION_WARN_7D,
     model_repair: { max_usd_per_page: caps.perPageUsd, max_usd_per_day: caps.perDayUsd, spent_today_usd: today?.committedUsd ?? null, reserved_today_usd: today?.reservedUsd ?? null },
@@ -187,6 +201,7 @@ export async function fenceIntegrityResult(engine: BrainEngine, opts: { timeoutM
     uncommitted_repairs: uncommitted.length,
     ...(uncommitted.length && !opts.sourceIds ? { uncommitted: uncommitted.map(n => ({ source_id: n.source_id, path: n.path, commit_step: n.commit_step })) } : {}),
     unrenderable_legacy_facts: unrenderable,
+    unfiled_facts: unfiled,
     unbound_legacy_facts: { total: unbound.reduce((sum, page) => sum + page.rows, 0), pages: unbound },
   };
   // Decision #10: the census judges a stored page by its body columns, which are NULL on a page stored in segments;
@@ -196,7 +211,7 @@ export async function fenceIntegrityResult(engine: BrainEngine, opts: { timeoutM
       AND (source_path IS NULL OR NOT (source_id = ANY($2::text[])))`,
     [census.map(c => c.source_id), runs.filter(run => run.files !== 'none').map(run => run.source_id)]).catch(() => []);
   const skipped = Number(segmented?.n ?? 0);
-  if (!total && !partial.length && !noisy.length && !uncommitted.length && !unrenderable.total && unrenderable.complete && !unbound.length) {
+  if (!total && !partial.length && !noisy.length && !uncommitted.length && !unrenderable.total && unrenderable.complete && !unbound.length && !unfiled.total) {
     return withSkippedSegmented({ status: 'ok', details, message: census.length ? `No malformed facts or takes fence is held, stored or waiting in a checkout (${census.length} source(s) scanned).` : 'No sources to scan.' }, skipped);
   }
   const auto = await readFenceAutoRepair(engine, now());
@@ -227,6 +242,8 @@ export async function fenceIntegrityResult(engine: BrainEngine, opts: { timeoutM
   if (unrenderable.total || !unrenderable.complete) sentences.push(unrenderable.total ? unrenderableSentence(unrenderable)
     : 'The scan for legacy fact rows the fence cannot render did not finish within its time budget; run gbrain doctor --only fence_integrity again.');
   if (unbound.length) sentences.push(unboundRefusedSentence(unbound));
+  if (unfiled.total) sentences.push(`${unfiled.complete ? '' : 'At least '}${unfiled.total} saved fact(s) are in the database only, under a name or an old slug that a page answers to now: they are on no page and in no file. `
+    + `They stay active and recall finds them. ${unfiled.sources.map(id => `gbrain repair facts-rehome --source ${id}`).join('; ')} lists them with the page each may be about (read-only); show the user the list, and move them only if they agree.`);
   const first = waiting[0];
   const fix = first ? sourceFix(first, auto)
     : partial.length || (!unrenderable.total && !unrenderable.complete) ? agentFix(['gbrain', 'doctor', '--only', 'fence_integrity', '--json'], 'Resumes the fence census where the last scan stopped and reports what it found.', 'fence_integrity', { docs: DOCS })
@@ -237,6 +254,12 @@ export async function fenceIntegrityResult(engine: BrainEngine, opts: { timeoutM
           : duplicateClaimSources(unrenderable).length ? agentFix(['gbrain', 'repair', 'duplicate-facts', '--source', duplicateClaimSources(unrenderable)[0]!, '--json'],
             `Previews, read-only, the groups of active copies of one fact in ${duplicateClaimSources(unrenderable)[0]} and the row each keeps: a legacy copy of a claim its page's facts table carries keeps the fence row and is superseded onto it. Show the preview to the user; it prints the apply command with --expect <hash>, which runs only with their agreement.`,
             'fence_integrity', { docs: 'docs/guides/repair.md#duplicate-facts' })
+          : reusedSlugSources(unrenderable).length ? agentFix(['gbrain', 'repair', 'facts-rehome', '--source', reusedSlugSources(unrenderable)[0]!, '--json'],
+            `Lists, read-only, the facts of ${reusedSlugSources(unrenderable)[0]} saved before their page took a slug another page used to have. Ask the user which page each is about. The page it is listed under: save it there again with remember --replaces <fact id>, reworded to name who it is about. Another page: save it under that page, check that the reply gives another fact id, then forget the old copy by its id.`,
+            'fence_integrity', { docs: 'docs/reference/repair-runbook.md#facts-rehome' })
+          : unfiled.total && !unrenderable.total ? agentFix(['gbrain', 'repair', 'facts-rehome', '--source', unfiled.sources[0]!, '--json'],
+            `Lists, read-only, the facts of ${unfiled.sources[0]} saved under a name or an old slug, and the page each may be about. Show the list to the user; it prints the apply command with --expect <hash>, which moves the facts onto those pages and runs only with their agreement. The next maintenance run writes them into the pages' files.`,
+            'fence_integrity', { docs: 'docs/reference/repair-runbook.md#facts-rehome' })
           : unbound.length && !unrenderable.total ? agentFix(['gbrain', 'config', 'set', UNBOUND_WRITE_KEY, 'database_only'],
             `Allows database-only writes to sources with a checkout but no canonical owner, so the next extract_facts run fences these rows into their database pages. It is brain-wide (every database-only page of such a source stays database-only after binding), so ask the user first.`,
             'fence_integrity', { ask_user: true, docs: UNBOUND_SOURCE_DOCS,

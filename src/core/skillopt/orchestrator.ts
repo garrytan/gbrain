@@ -274,6 +274,7 @@ export async function runSkillOpt(opts: SkillOptOpts): Promise<RunSkillOptResult
     judgeModel: opts.judgeModel,
     maxCostUsd: opts.maxCostUsd,
     maxCostSource: opts.maxCostSource ?? 'user',
+    ...(opts.brainWideCeiling ? { brainWideCeiling: opts.brainWideCeiling } : {}),
     heldOutSize: heldOutTasks.length,
     interactive: process.stderr.isTTY === true,
     reflectMaxTokens: reflectCap.maxTokens,
@@ -306,7 +307,7 @@ export async function runSkillOpt(opts: SkillOptOpts): Promise<RunSkillOptResult
       message: preflightResult.abort_reason ?? 'preflight refused to proceed',
       hint: preflightResult.abort_code === 'reservation_exceeds_cap'
         ? `No model call was made.`
-        : `Raise --max-cost-usd or reduce knobs.`,
+        : `Raise ${opts.brainWideCeiling ? '--brain-wide-max-cost-usd' : '--max-cost-usd'} or reduce knobs.`,
     });
   }
 

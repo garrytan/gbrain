@@ -122,6 +122,7 @@ export function startServedPublisher(engine: BrainEngine, opts: { home?: string;
       const check = await servedMismatch(engine, opts.home);
       if (check.state === 'mismatch') log('[policy] policy_served_mismatch: served.json differs from the approved policy in ' + check.differs.join(', ') + '; publishing it again');
     } catch { /* the publish below reports */ }
+    try { await (await import('./saved-rules.ts')).holdSavedRules(engine); } catch (e) { log('[policy] saved send rules could not be copied: ' + (e instanceof Error ? e.message : String(e))); }
     const published = await tryPublishServedPolicy(engine, { home: opts.home });
     if (!published.ok) log('[policy] ' + published.code + ': ' + published.message);
     try {

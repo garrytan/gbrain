@@ -275,4 +275,39 @@ describe('buildHomeDirInWorktreeCheck path normalization (trailing-slash $HOME)'
     const check = buildHomeDirInWorktreeCheck(join(home, '.gbrain'), home + '/', false);
     expect(check.status).toBe('ok');
   });
+
+  test('$HOME=/ (filesystem root) walks up to find an enclosing worktree (#11972)', () => {
+    const repo = join(scratch, 'root-home-repo');
+    mkValidGitDir(repo);
+    const check = buildHomeDirInWorktreeCheck(join(repo, '.gbrain'), '/', false);
+    expect(check.status).toBe('warn');
+    expect(check.message).toContain(repo);
+  });
+
+  test('warning checks .gitignore for a wildcard rule and respects later negated rules (#11779)', () => {
+    const home = join(scratch, 'home');
+    const repo = join(home, 'ig-repo');
+    const gbrainDir = join(repo, '.gbrain');
+    mkValidGitDir(repo);
+    mkdirSync(gbrainDir, { recursive: true });
+
+    const missing = buildHomeDirInWorktreeCheck(gbrainDir, home, false);
+    expect(missing.status).toBe('warn');
+    expect(missing.message).toContain('No `*` ignore rule found');
+
+    writeFileSync(join(gbrainDir, '.gitignore'), '# comment\n*\n');
+    const covered = buildHomeDirInWorktreeCheck(gbrainDir, home, false);
+    expect(covered.status).toBe('warn');
+    expect(covered.message).toContain('A retroactive ~/.gbrain/.gitignore (`*`) blocks casual');
+
+    writeFileSync(join(gbrainDir, '.gitignore'), '*\n!config.json\n');
+    const negated = buildHomeDirInWorktreeCheck(gbrainDir, home, false);
+    expect(negated.status).toBe('warn');
+    expect(negated.message).toContain('No `*` ignore rule found');
+
+    writeFileSync(join(gbrainDir, '.gitignore'), '!config.json\n/*\n');
+    const reignored = buildHomeDirInWorktreeCheck(gbrainDir, home, false);
+    expect(reignored.status).toBe('warn');
+    expect(reignored.message).toContain('A retroactive ~/.gbrain/.gitignore (`*`) blocks casual');
+  });
 });

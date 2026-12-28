@@ -4,7 +4,6 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { mkdtempSync, rmSync, statSync, readdirSync } from 'node:fs';
 import { runReport } from '../../scripts/fresh-init/runner.ts';
 import { readFileSync, existsSync } from 'node:fs';
-import { YAML } from 'bun';
 import { classify, compareRows, renderReport, importCommitted, hasSavedFact, type ProbeRow } from '../../scripts/fresh-init/report.ts';
 
 const row = (arm: string, patch: Partial<ProbeRow> = {}): ProbeRow => ({
@@ -20,7 +19,7 @@ describe('fresh-init diagnostic report', () => {
       const command = args[3];
       if (finding === 6 && command === 'search') checkpoint = existsSync(`${out}/report.json`) && JSON.parse(readFileSync(`${out}/report.json`, 'utf8')).rows.length >= 2;
       const refusal = finding === 7 && command === 'init';
-      const body = refusal ? { code: 'unknown_flag' } : command === 'init' ? { status: 'success', engine: args.includes('--rust') ? 'rust' : 'pglite' } : command === 'import' ? { imported: finding === 3 ? 6 : 7, total_files: 7, errors: 0, skipped: 0 } : { facts, text: 'notes/tides notes/bicycle Bicycle chain care' };
+      const body = refusal ? { code: 'unknown_flag' } : command === 'init' ? { status: 'success', engine: 'pglite' } : command === 'import' ? { imported: finding === 3 ? 6 : 7, total_files: 7, errors: 0, skipped: 0 } : { facts, text: 'notes/tides notes/bicycle Bicycle chain care' };
       return { stdout: new Response(JSON.stringify(body)).body, stderr: new Response(finding === 2 ? 'vector diagnostic retained' : '').body, exited: Promise.resolve(refusal || (finding === 2 && command === 'embed') ? 2 : 0) };
     }) as any);
     const connect = spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
@@ -39,18 +38,10 @@ describe('fresh-init diagnostic report', () => {
         expect(rows.find(r => r.surface === 'cli' && r.verb === 'query')?.code).toBe('embedding_failed');
       }
       if (finding === 3) { expect(rows.find(r => r.surface === 'cli' && r.verb === 'import')?.code).toBe('import_count_6_of_7'); }
-      if (finding === 4) { expect(polls).toBe(2); expect(rows.find(r => r.surface === 'mcp' && r.verb === 'remember')?.status).toBe('pass'); }
+      if (finding === 4) { expect(polls).toBe(1); expect(rows.find(r => r.surface === 'mcp' && r.verb === 'remember')?.status).toBe('pass'); }
       if (finding === 6) expect(checkpoint).toBe(true);
       if (finding === 7) { expect(renderReport(rows, 1)).toContain('not run (init refused)'); expect(rows.find(r => r.surface === 'cli' && r.verb === 'query')?.status).toBe('not_run'); }
     } finally { spawn.mockRestore(); connect.mockRestore(); close.mockRestore(); call.mockRestore(); rmSync(out, { recursive: true, force: true }); }
-  });
-  test('finding 1 diagnostic publication cannot block the existing engine pre-gate', () => {
-    const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/engine-pregate-nightly.yml', import.meta.url), 'utf8')) as any;
-    const steps = workflow.jobs.pregate.steps;
-    const first = steps.findIndex((s: any) => s.id === 'freshinit');
-    const gate = steps.findIndex((s: any) => s.name === 'Run the engine pre-gate');
-    expect(gate).toBeGreaterThan(first);
-    for (const step of steps.slice(first, gate)) expect(step['continue-on-error']).toBe(true);
   });
   test('finding 5 setup validates the requested engine instead of cross-engine equality', () => {
     const rows = [row('pglite', { surface: 'setup', verb: 'init cli', output: '{"engine":"pglite"}' }), row('rust', { surface: 'setup', verb: 'init cli', output: '{"engine":"rust"}' })];
@@ -77,20 +68,12 @@ describe('fresh-init diagnostic report', () => {
     try {
       const rows = await runReport(out);
       expect(admitted).toBe(true);
-      for (const arm of ['pglite', 'rust']) for (const verb of ['import', 'remember']) {
-        const result = rows.find(r => r.arm === arm && r.surface === 'mcp' && r.verb === verb)!;
+      for (const verb of ['import', 'remember']) {
+        const result = rows.find(r => r.arm === 'pglite' && r.surface === 'mcp' && r.verb === verb)!;
         expect(result.status).toBe('pass');
         expect(JSON.parse(result.output).content).toContainEqual(notice);
       }
     } finally { spawn.mockRestore(); connect.mockRestore(); close.mockRestore(); call.mockRestore(); rmSync(out, { recursive: true, force: true }); }
-  });
-  test('nightly keeps the diagnostic nonblocking and publishes its evidence', () => {
-    const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/engine-pregate-nightly.yml', import.meta.url), 'utf8')) as { jobs: { pregate: { steps: Array<{ id?: string; run?: string; 'continue-on-error'?: boolean; with?: Record<string, string> }> } } };
-    const steps = workflow.jobs.pregate.steps;
-    const diagnostic = steps.find((s: { id?: string }) => s.id === 'freshinit');
-    expect(diagnostic?.['continue-on-error']).toBe(true);
-    expect(diagnostic?.run).toContain('scripts/fresh-init-report.ts');
-    expect(steps.some((s: { with?: Record<string, string> }) => s.with?.name === 'fresh-init-diagnostic' && s.with.path === '.context/fresh-init/')).toBe(true);
   });
   test('partial MCP imports cannot pass and wire refusals preserve codes', () => {
     expect(importCommitted({ state: 'partial', terminal: true, counts: { total: 7, committed: 6, failed: 1 }, links: { state: 'committed' } }, 7)).toBe(false);
@@ -146,7 +129,7 @@ async function runStubbed(hooks: { cli?: (command: string, args: string[], out: 
   const out = mkdtempSync('/var/tmp/fresh-init-stub-');
   const spawn = spyOn(Bun, 'spawn').mockImplementation(((args: string[]) => {
     const command = args[3];
-    const fallback: CliReply = command === 'init' ? { stdout: { status: 'success', engine: args.includes('--rust') ? 'rust' : 'pglite' } }
+    const fallback: CliReply = command === 'init' ? { stdout: { status: 'success', engine: 'pglite' } }
       : command === 'import' ? { stdout: { imported: 7, total_files: 7, errors: 0, skipped: 0 } } : { stdout: ANSWERS };
     const reply = { ...fallback, ...(hooks.cli?.(command, args, out) ?? {}) };
     return { stdout: new Response(JSON.stringify(reply.stdout)).body, stderr: new Response(reply.stderr ?? '').body, exited: Promise.resolve(reply.code ?? 0) };
@@ -170,10 +153,8 @@ describe('fresh-init diagnostic second review round', () => {
   test('CLI recall is judged on stdout while stderr notices stay as evidence', async () => {
     const notice = 'notice: recall fell back from the entity to a text match';
     const { rows } = await runStubbed({ cli: command => command === 'recall' ? { stderr: notice } : undefined });
-    for (const arm of ['pglite', 'rust']) {
-      expect(find(rows, arm, 'cli', 'recall').status).toBe('pass');
-      expect(find(rows, arm, 'cli', 'recall').stderr).toContain(notice);
-    }
+    expect(find(rows, 'pglite', 'cli', 'recall').status).toBe('pass');
+    expect(find(rows, 'pglite', 'cli', 'recall').stderr).toContain(notice);
   });
   test('a pending MCP remember polls the receipt id nested in write_request', async () => {
     const polled: unknown[] = [];
@@ -218,18 +199,17 @@ describe('fresh-init diagnostic second review round', () => {
       }
       return undefined;
     } });
-    expect(seen).toEqual(['fail:import_count_6_of_7', 'fail:import_count_6_of_7']);
+    expect(seen).toEqual(['fail:import_count_6_of_7']);
   });
   test('a refused import keeps its refusal code instead of a count failure', async () => {
     const { rows } = await runStubbed({ cli: command => command === 'import' ? { stdout: { code: 'engine_capability_missing' }, code: 1 } : undefined });
-    expect(find(rows, 'rust', 'cli', 'import')).toMatchObject({ status: 'refused', code: 'engine_capability_missing' });
+    expect(find(rows, 'pglite', 'cli', 'import')).toMatchObject({ status: 'refused', code: 'engine_capability_missing' });
   });
   test('an init that reports another engine stops that arm', async () => {
-    const { rows } = await runStubbed({ cli: (command, args) => command === 'init' && args.includes('--rust') ? { stdout: { status: 'success', engine: 'pglite' } } : undefined });
-    expect(find(rows, 'rust', 'setup', 'init cli')).toMatchObject({ status: 'fail', code: 'engine_mismatch_pglite' });
-    expect(find(rows, 'rust', 'cli', 'query').status).toBe('not_run');
-    expect(find(rows, 'rust', 'mcp', 'recall').status).toBe('not_run');
-    expect(find(rows, 'pglite', 'setup', 'init cli').status).toBe('pass');
+    const { rows } = await runStubbed({ cli: command => command === 'init' ? { stdout: { status: 'success', engine: 'postgres' } } : undefined });
+    expect(find(rows, 'pglite', 'setup', 'init cli')).toMatchObject({ status: 'fail', code: 'engine_mismatch_postgres' });
+    expect(find(rows, 'pglite', 'cli', 'query').status).toBe('not_run');
+    expect(find(rows, 'pglite', 'mcp', 'recall').status).toBe('not_run');
   });
   test('each checkpoint replaces report.json by rename, never by rewriting it in place', async () => {
     const inodes: number[] = [];
@@ -239,7 +219,7 @@ describe('fresh-init diagnostic second review round', () => {
       if (command === 'recall') leftovers = readdirSync(out).filter(f => f.endsWith('.tmp'));
       return undefined;
     } });
-    expect(inodes.length).toBe(4);
+    expect(inodes.length).toBe(2);
     expect(inodes[1]).not.toBe(inodes[0]);
     expect(leftovers).toEqual([]);
   });

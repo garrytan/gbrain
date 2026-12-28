@@ -4,7 +4,7 @@ import { resolveBrainId } from '../core/brain-resolver.ts';
 import { loadMounts } from '../core/brain-registry.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { resolveSourceIdEngineFree } from '../core/source-resolver.ts';
-import { engineLabel, persistenceResidentOwner } from '../core/persistence/resident-owner.ts';
+import { persistenceResidentOwner } from '../core/persistence/resident-owner.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { readFix } from '../core/ops/op-fix.ts';
 import { maybeDelegateLocalAdministration, persistenceConfigForBrain } from '../core/persistence/local-client.ts';
@@ -157,7 +157,7 @@ export async function maybeDelegateSyncToPersistence(hostConfig:GBrainConfig|nul
   try {
     const params=await parsePersistenceSyncArgs(args);
     const deadline=new DelegatedSyncDeadline(params.timeoutSeconds*1000,delegatedProgressWindowMs(args));
-    console.error(`[sync] Delegating to the registered ${engineLabel(owner.engine)} owner.`);
+    console.error(`[sync] Delegating to the registered PGLite owner.`);
     // #5984: the owner returns one bounded slice per call; the shared drain owns re-entry and the stop rules.
     let result:SyncResult&{source_id?:string};
     try {

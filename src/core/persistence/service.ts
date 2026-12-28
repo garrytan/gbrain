@@ -40,7 +40,9 @@ import { registerPersistenceConsumerConfig } from '../embedding-disabled.ts';
 import { sharedFileAudienceReason } from './publication-failure.ts';
 import { storedEditRefusal } from './page-edit.ts';
 import { storedTrustLoweringRefusal } from '../trust/page-write.ts';
+import { withPaidCallsOff } from '../paid-calls-off.ts';
 import { TIMELINE_OMISSION_CODE, storedTimelineOmissionRefusal } from './timeline-omission.ts';
+import { storedLargePageRefusal } from './large-page-guard.ts';
 
 interface Service { consumer: PersistenceConsumerLike; heartbeat?: ConsumerHeartbeat; stopping: boolean; unregisterStop?: () => void; unregisterReopen?: () => void; }
 const services = new WeakMap<BrainEngine, Service>();
@@ -90,7 +92,9 @@ export function registerMutationPreparer(operation: string, prepare: PrepareMuta
  */
 export async function preparePersistedMutation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
   // GST-1601 / GST-5715: a write prepared again after local-edit adoption or inline fast-import names it on its receipt.
-  return await withFastImportedHead(e, row, withAdoptedLocalEdit(row, await prepareByOperation(e, row, cfg, signal, clock)));
+  // A client whose paid model calls are off (paid-calls-off.ts) gets a preparation that makes none, whoever runs it.
+  const prepared = await withPaidCallsOff(row.authority?.paidCallsOff ? { touched: false } : null, () => prepareByOperation(e, row, cfg, signal, clock));
+  return await withFastImportedHead(e, row, withAdoptedLocalEdit(row, prepared));
 }
 async function prepareByOperation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
   assertMutationProtocol(row);
@@ -176,6 +180,11 @@ export function startPersistenceConsumer(engine: BrainEngine, config: GBrainConf
   // The consumer's publications (embeddings included) run in its engine's scope (engine-scope.ts).
   withEngineScope(engine, () => consumer.start());
   return consumer;
+}
+/** #13794: `finishCliTeardown` calls this before it disconnects: with no process that keeps running, nobody else would commit what the command wrote. */
+export async function commitBeforeCliExit(engine: object): Promise<void> {
+  const service = services.get(engine as BrainEngine);
+  if (service && !service.stopping && service.consumer instanceof PersistenceConsumer) await service.consumer.commitBeforeExit();
 }
 export async function stopPersistenceConsumer(engine: BrainEngine): Promise<void> {
   const service = services.get(engine);
@@ -469,6 +478,8 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   if (trustRef) Object.assign(error, { suggestion: trustRef.suggestion, why: trustRef.why, docs: trustRef.docs, ...(trustRef.detail ? { detail: trustRef.detail } : {}), ...(trustRef.fix ? { fix: trustRef.fix } : {}) });
   const timelineRef = isTerminal(row) && reason === TIMELINE_OMISSION_CODE ? storedTimelineOmissionRefusal(row) : undefined;
   if (timelineRef) Object.assign(error, { suggestion: timelineRef.suggestion, why: timelineRef.why, docs: timelineRef.docs, fix: timelineRef.fix, ...(timelineRef.detail ? { detail: timelineRef.detail } : {}) });
+  const largePageRef = isTerminal(row) && (reason === 'page_shrink_refused' || reason === 'revision_required') ? storedLargePageRefusal(row) : undefined;
+  if (largePageRef) Object.assign(error, { suggestion: largePageRef.suggestion, detail: largePageRef.detail, fix: largePageRef.fix });
   // GST-2462 (D2): a page whose file left git can still be narrowed: name the page rule, not only the ghost-page repair (which deletes it).
   if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === 'canonical_file_missing') error.suggestion = `${error.suggestion} The page's file is gone, so a visibility edit cannot publish; to narrow who reads it without restoring the file, add a page rule on the brain host: gbrain access rule add --slug ${row.slug} --readers <member> --source ${row.source_id} (it previews; --yes applies, and removing the rule undoes it). See docs/guides/write-refusals.md#canonical_file_missing.`;
   // #6317 (B1b): a waiter-only process names the owner that publishes for it, so the caller is told who holds the write instead of polling blind.
