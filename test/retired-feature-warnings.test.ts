@@ -108,7 +108,7 @@ describe('retired-feature-warnings', () => {
       { id: 'memory_moment_bounded_response', db: { 'memory_moment.bounded_response': 'true' } },
       { id: 'memory_moment_pre_action_check', db: { 'memory_moment.pre_action_check': '1' } },
       { id: 'memory_moment_rule_resolution', db: { 'memory_moment.rule_resolution': 'yes' } },
-      { id: 'cycle_enrich_thin', db: { 'cycle.enrich_thin.enabled': 'true' } },
+      ...['true', 'yes', '1', 'on'].map(value => ({ id: 'cycle_enrich_thin', db: { 'cycle.enrich_thin.enabled': value } })),
       { id: 'dream_drift', db: { 'dream.drift.enabled': 'true' } },
       { id: 'dream_attribution_checks', db: { 'dream.attribution_checks': 'true' } },
       { id: 'cycle_synthesize_people', db: { 'cycle.synthesize_people.enabled': 'true' } },

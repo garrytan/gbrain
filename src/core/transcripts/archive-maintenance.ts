@@ -80,6 +80,12 @@ function backfillFrom(state: ArchiveBackfillState | null, today: string, now: st
   return validDay(finished) && state.at <= now ? addDays(finished, -1) : ARCHIVE_BACKFILL_EARLIEST;
 }
 
+/** A deleted day the user takes back: the next pass's catch-up starts there, since the days after it may have passed while it was left out. */
+export async function catchUpFrom(engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>, day: string): Promise<void> {
+  const state = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY));
+  if (state && day < backfillFrom(state, state.through ?? day, new Date().toISOString())) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ ...state, through: day }));
+}
+
 /** How far a forward run reached: its earliest day not settled yet, today when all are, null when a reader or the clock cut it short. */
 function forwardReach(forward: ArchiveRunResult): string | null {
   if (!forward.to || forward.stopped_at_deadline || forward.errors.some(e => e.reader)) return null;
@@ -194,7 +200,12 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         const machine = hostname();
         const longDue = !!state && !(state.long_files?.includes(machine) && state.long_messages?.includes(machine));
         let next: ArchiveBackfillState | null = state;
-        const saveState = (value: ArchiveBackfillState) => engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify(next = value));
+        const saveState = async (value: ArchiveBackfillState) => {
+          // A day taken back while this pass ran (catchUpFrom) is left for the next one.
+          const through = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY))?.through;
+          next = through && next?.through && through < next.through ? { ...value, through } : value;
+          await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify(next));
+        };
         if (state && forward.from && behind && !state.owed) await saveState({ ...state, owed: true });
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
         // After two passes in a row without time left, old days get their turn anyway: a backfill saves at least one conversation.

@@ -5,7 +5,7 @@ import { approve, canUsePasskeys, passkeyProblem, type StoredCard } from './lib/
 import './index.css';
 import './pay.css';
 
-interface Receipt { id: string; status: string; message: string; shop: string; item: string; total: string; found_total: string | null; card_last4: string | null; requested_at: string; changed_at: string; pictures: ('before' | 'after')[] }
+interface Receipt { id: string; status: string; message: string; shop: string; item: string; total: string; found_total: string | null; shop_says: string | null; order_number: string | null; card_last4: string | null; requested_at: string; changed_at: string; pictures: ('before' | 'after')[] }
 interface Purchase extends Receipt { code: string | null; first_time: boolean; unclear: Receipt[]; unclear_elsewhere: boolean; snapshot?: PurchaseSnapshot; notes?: string[]; card?: StoredCard }
 
 const base = window.location.pathname.replace(/\/+$/, '');
@@ -17,7 +17,7 @@ async function ask(path: string, body?: unknown): Promise<Purchase> {
 }
 const host = (shop: string) => new URL(shop).host;
 const receivers = ({ shop, card_goes_to }: PurchaseSnapshot) => card_goes_to.map(origin => origin === shop ? 'this shop' : host(origin)).join(' and ');
-const TITLES: Record<string, string> = { paying: 'Paying…', paid: 'Paid', bank: 'Another page opened', unknown: 'Not sure', refused: 'Not paid', declined: 'Not paid', expired: 'Too late' };
+const TITLES: Record<string, string> = { paying: 'Paying…', confirmed: 'Order confirmed', bank: 'Another page opened', unknown: 'Not sure', refused: 'Not paid', declined: 'Not paid', expired: 'Too late' };
 
 function Pay() {
   const [purchase, setPurchase] = useState<Purchase>();
@@ -78,8 +78,8 @@ function Pay() {
       {ready && <div><dt>Goes to</dt><dd>{receivers(purchase.snapshot!)}<small>gets the card number</small></dd></div>}
     </dl>
     {ready && purchase.first_time && <p className="pay-note">This agent hasn’t paid at this shop before.</p>}
-    {!['paid', 'paying'].includes(status) && purchase.unclear.map(entry => <p key={entry.id} className="pay-problem">An earlier payment here has no clear end: {entry.total} for {entry.item}. Check it first, or you may pay twice.</p>)}
-    {!['paid', 'paying'].includes(status) && purchase.unclear_elsewhere && <p className="pay-problem">A payment here that another agent asked for has no clear end. Look at the receipts on the Credentials page first, or you may pay twice.</p>}
+    {!['confirmed', 'paying'].includes(status) && purchase.unclear.map(entry => <p key={entry.id} className="pay-problem">An earlier payment here has no clear end: {entry.total} for {entry.item}. Check it first, or you may pay twice.</p>)}
+    {!['confirmed', 'paying'].includes(status) && purchase.unclear_elsewhere && <p className="pay-problem">A payment here that another agent asked for has no clear end. Look at the receipts on the Credentials page first, or you may pay twice.</p>}
     {!canUsePasskeys() && ['requested', 'ready'].includes(status) && <>
       <p>This browser can’t use passkeys. Open the page in Safari to go on.</p>
       <a className="btn btn-primary pay-wide" href={`x-safari-${window.location.href}`}>Open in Safari</a>
@@ -96,9 +96,10 @@ function Pay() {
       <p className="grant-help">Your yes pays once, only here and only this total. It runs out in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.</p>
     </form> : <><p>The time for this yes is over.</p><button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void open()}>{busy === 'opening' ? 'Opening…' : 'Look at the checkout again'}</button></>)}
     {!ready && <p role="status">{waiting && <span className="pay-spin" aria-hidden="true" />}{purchase.message}{purchase.found_total && ` The highest amount on it is ${purchase.found_total}.`}</p>}
+    {status === 'confirmed' && (purchase.shop_says || purchase.order_number) && <figure className="pay-says"><figcaption>What the shop’s page says</figcaption>{purchase.shop_says && <blockquote>{purchase.shop_says}</blockquote>}{purchase.order_number && <p>Order number {purchase.order_number}</p>}</figure>}
     {status === 'unknown' && <ShopSays />}
     {status === 'requested' && canUsePasskeys() && <button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void open()}>{busy === 'opening' ? 'Opening…' : 'Try again'}</button>}
-    {(status === 'bank' || status === 'unknown') && <button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void run('look', () => ask('look', {}))}>{busy === 'look' ? 'Looking…' : 'Look for the order again'}</button>}
+    {(status === 'bank' || status === 'unknown' && purchase.code !== 'shop_refused') && <button type="button" className="btn btn-primary pay-wide" disabled={busy !== ''} onClick={() => void run('look', () => ask('look', {}))}>{busy === 'look' ? 'Looking…' : 'Look for the order again'}</button>}
     {error && <p role="alert" className="pay-problem">{error}</p>}
     {!ready && purchase.pictures.includes('after') && <Picture which="after" alt="The checkout when GBrain stopped" stamp={purchase.changed_at} />}
   </main>;

@@ -118,6 +118,12 @@ describe('a provider that bills nothing (ollama)', () => {
     expect((await budgetRows(brain)).map(r => [r.slug, r.state, r.embedded])).toEqual([['archive/day-a', 'held', 0], ['archive/day-b', 'open', 2]]);
   }, 180_000);
 
+  for (const flag of ['--max-usd', '--max-cost', '--max-cost-usd']) test(`--held --yes ${flag} off releases the listed pages, each with a limit of its own`, async () => {
+    const run = await gbrain(brain, ['embed', '--held', '--source', 'alpha', '--yes', flag, 'off']);
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect((await budgetRows(brain)).map(r => [r.slug, r.state, r.embedded])).toEqual([['archive/day-a', 'held', 0], ['archive/day-b', 'open', 2]]);
+  }, 120_000);
+
   test('doctor\'s fix and the meterPageBatch hold line, executed verbatim, release the hold; the verify shows held 0 and capped 0', async () => {
     const before = await partial(brain);
     expect(before.status).toBe('warn');

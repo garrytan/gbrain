@@ -351,7 +351,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let retire: OwedRetirement | undefined;
   const purged = managed ? null : await purgedPageOfItem(engine, sourceId, markdown, slug);
   if (purged) {
-    process.stderr.write(`[${ctx.tag}] ${purgedItemSkipped(sourceId, slug, purged)}\n`);
+    process.stderr.write(`[${ctx.tag}] ${purgedItemSkipped(sourceId, slug, purged, ctx.tag, false)}\n`);
     return 'unchanged';
   }
   if (managed) {

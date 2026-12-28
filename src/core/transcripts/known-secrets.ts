@@ -15,7 +15,7 @@ import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { VENDOR_ECHO_PATTERNS } from '../secret-scan.ts';
-import { setKnownSpans, speakerLabel, type RedactedSession, type RedactedSpan } from './render.ts';
+import { LOGIN_RULE, setKnownSpans, speakerLabel, type RedactedSession, type RedactedSpan } from './render.ts';
 import { fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
 
 /** Whether a rule knows a secret by what stands around it. A vendor's key format is found wherever it stands, and a pattern the user removed no longer applies. */
@@ -56,8 +56,8 @@ const onlyAWord = (text: string, spans: readonly RedactedSpan[]) =>
 
 export interface KnownRedaction {
   redacted: RedactedSession;
-  /** Whether the page's redacted turn is one of the messages the row knows, so its message needs no other proof. */
-  explains: (label: string, strippedText: string) => boolean;
+  /** Whether the page's redacted turn is one of the messages the row knows, so its message needs no other proof; `login`: and the row knows a login in it. */
+  explains: (label: string, strippedText: string, login?: boolean) => boolean;
 }
 
 /** `redact(session)`, with every message redacted that gbrain redacted before, and the row brought up to date. */
@@ -140,7 +140,8 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
   const value = JSON.stringify(next);
   if (opts.write && next.messages.length && value !== stored) await engine.setConfig(rowKey(key), value);
   const shown = new Set(next.messages.flatMap(m => m.shown));
-  return { redacted, explains: (label, text) => shown.has(hashOf(label, text)) };
+  const logins = new Set(next.messages.flatMap(m => (m.spans.some(span => span[2] === LOGIN_RULE) ? m.shown : [])));
+  return { redacted, explains: (label, text, login) => (login ? logins : shown).has(hashOf(label, text)) };
 }
 
 const minuteOf = (m: TranscriptMessage) => Math.floor(Date.parse(m.timestamp) / 60_000);

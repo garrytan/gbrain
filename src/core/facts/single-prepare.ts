@@ -17,7 +17,7 @@ import { memberIdentity } from '../access/members.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
-import { callerMember, factOriginAllowedOnTargetSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
+import { callerMember, factOriginReadsToMemberSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
 import { oldKey } from '../entities/name-key.ts';
@@ -146,7 +146,7 @@ export async function readCandidateFusion(engine: BrainEngine): Promise<Candidat
  * under `interleave` the cosine and keyword arms merged round-robin by fact id
  * and cut to the same k, so the decision still scores at most k rows.
  */
-export async function listSupersessionCandidates(engine: BrainEngine, sourceId: string, entitySlug: string, fact: string, embedding: Float32Array, embeddingModel?: string | null, fusion?: CandidateFusion, attributedTo?: FactAttribution | null, scope: { excludeMemberPages?: boolean; onlyPage?: string } = {}): Promise<FactRow[]> {
+export async function listSupersessionCandidates(engine: BrainEngine, sourceId: string, entitySlug: string, fact: string, embedding: Float32Array, embeddingModel?: string | null, fusion?: CandidateFusion, attributedTo?: FactAttribution | null, scope: { excludeMemberPages?: boolean; onlyPage?: string; endableAs?: FactRow['visibility'] } = {}): Promise<FactRow[]> {
   const k = SUPERSESSION_CANDIDATE_K;
   const cosine = await engine.findCandidateDuplicates(sourceId, entitySlug, fact, { embedding, embeddingModel, k, attributedTo, ...scope });
   if ((fusion ?? await readCandidateFusion(engine)) !== 'interleave') return cosine;
@@ -167,7 +167,7 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
     const hasCaller = callerAccessRecord() !== null;
     const pagePolicy = hasCaller ? privatePagesFilterForCaller('member_page') : readPolicyFragment('member_page', [`member:${memberId}`], true, []);
     const entityPolicy = hasCaller ? privateEntityFilterForCaller(alias, true) : memberEntityAllowedSql(alias, ep => readPolicyFragment(ep, [`member:${memberId}`], true, []));
-    return ` AND EXISTS (SELECT 1 FROM pages member_page WHERE member_page.source_id = ${alias}.source_id AND member_page.slug = '${MEMBER_PAGE_PREFIX}${memberId}' AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY['member:${memberId}']::text[] AND ${pagePolicy} AND ${factOriginAllowedOnTargetSql(alias, 'member_page')}) AND ${entityPolicy}`;
+    return ` AND EXISTS (SELECT 1 FROM pages member_page WHERE member_page.source_id = ${alias}.source_id AND member_page.slug = '${MEMBER_PAGE_PREFIX}${memberId}' AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY['member:${memberId}']::text[] AND ${pagePolicy} AND ${factOriginReadsToMemberSql(alias, 'member_page')}) AND ${entityPolicy}`;
   }
   return ` AND ${remoteProvenanceFloorSql(alias)} AND ${callerAccessRecord() !== null ? privateEntityFilterForCaller(alias, true) : remoteEntityFloorSql(alias, true)}`;
 }
@@ -188,7 +188,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
   if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
-      input.page_slug ? { onlyPage: input.page_slug } : { excludeMemberPages: true });
+      { ...(input.page_slug ? { onlyPage: input.page_slug } : { excludeMemberPages: true }), endableAs: input.visibility });
     const metadata = await runScoped(() => engine.executeRaw<{ id: number; source_markdown_slug: string | null; row_num: number | null; trust_tier: FactRow['trust_tier'];
       claim_metric: string | null; claim_unit: string | null; claim_period: string | null }>(
       `SELECT id,source_markdown_slug,row_num,trust_tier,claim_metric,claim_unit,claim_period FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}`,

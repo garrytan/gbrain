@@ -20,7 +20,7 @@ import { ownerOnlyFactSql, ownerOnlyPageSql } from './owner-only.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
+import { cameFromClosedPageSql, factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
 import { nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { ACCESS_TABLES_READABLE_SQL, factDerivationInputGuardSql, factDerivationInputPageMatchSql, factDerivationInputPagesExistSql, factKeyRuledSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factRenamedOriginPageArmsSql, ORIGIN_AUX_TABLES_READABLE_SQL, pagePolicyColsSql, PAGES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
 import { ownedMemoryPageRowSql, unbackedEntitySql, withdrawalCoversRowSql, withdrawalReachedRowSql } from '../facts/withdrawal-schema.ts';
@@ -158,6 +158,9 @@ export function memberPageFrontmatter(member: string, capturedAt: Date): string 
   return ['---', 'type: note', `title: Memory of ${member}`, `captured_at: ${capturedAt.toISOString()}`, 'readable_by:', `  - member:${member}`, '---', ''].join('\n');
 }
 
+/** Fact `f`'s origin reads to the member whose own page is `t`: every page it came from that is still there, and none that went while the member could not read it. */
+export const factOriginReadsToMemberSql = (f: string, t: string): string => `(${factOriginAllowedOnTargetSql(f, t)} AND NOT ${cameFromClosedPageSql(f)})`;
+
 /**
  * The private facts the current caller may read: those on its own member page, while the caller may read that live
  * page itself (its readers, folder rules and privacy, as get_page judges it). FALSE outside a member caller record. `alias` is a code-provided facts alias; the
@@ -170,7 +173,7 @@ export function memberFactAdmitSql(alias: string): string {
     SELECT 1 FROM pages member_page WHERE member_page.source_id = ${alias}.source_id AND member_page.slug = ${alias}.source_markdown_slug
       AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY['member:${member}']::text[]
       AND ${privatePagesFilterForCaller('member_page')}
-      AND ${factOriginAllowedOnTargetSql(alias, 'member_page')}))`;
+      AND ${factOriginReadsToMemberSql(alias, 'member_page')}))`;
 }
 
 /**
@@ -433,7 +436,7 @@ export function memberWithdrawalReadableSql(
   const ownMemberSlug = typeof q.page === 'string' && q.page.startsWith(MEMBER_PAGE_PREFIX) && ACCESS_ID_RE.test(q.page.slice(MEMBER_PAGE_PREFIX.length)) ? q.page : null;
   const ownerOnly = `${q.owner ? '' : ` AND NOT ${ownerOnlyFactSql(f, currentOwnerOnlyForm())}`}${notMadeFromClosedSourceSql(callerAccessRecord(), 'facts', f)}`;
   const entityOk = `(${memberEntityAllowedSql(f, memberReads)}${heldEntityRuledSql(f, satisfiedArraySql)})`;
-  const ownPageOk = `(${f}.source_markdown_slug = ${pageParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${pageParamSql} AND own_p.deleted_at IS NULL AND ${memberReads('own_p')} AND ${factOriginAllowedOnTargetSql(f, 'own_p', { skipOwnerOnly: q.owner })}) AND ${entityOk}${ownerOnly})`;
+  const ownPageOk = `(${f}.source_markdown_slug = ${pageParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${pageParamSql} AND own_p.deleted_at IS NULL AND ${memberReads('own_p')} AND ${factOriginAllowedOnTargetSql(f, 'own_p', { skipOwnerOnly: q.owner })}${q.owner ? '' : ` AND NOT ${cameFromClosedPageSql(f)}`}) AND ${entityOk}${ownerOnly})`;
   const offPageOk = `(${f}.source_markdown_slug IS DISTINCT FROM ${pageParamSql} AND ${q.owner ? 'TRUE' : `${f}.visibility = 'world'`} AND ${factProvenancePagesAllowedSql(f, memberReads('pp'))}${factProvenanceOriginRuledSql(f, { satisfiedArraySql, ownMemberSlug, lineage: true })} AND ${entityOk}${ownerOnly})`;
   return `(${ownPageOk} OR ${offPageOk})`;
 }
@@ -452,7 +455,7 @@ export function replacementTargetPrivacySql(f: string, ownPage: string | null, o
     if (!ACCESS_ID_RE.test(memberId)) return { sql: floorBranch, usesOwnParam: false };
     const ownPagePolicy = hasCaller ? privatePagesFilterForCaller('own_p') : readPolicyFragment('own_p', [`member:${memberId}`], true, []);
     const ownEntity = hasCaller ? privateEntityFilterForCaller(f, true) : `(${memberEntityAllowedSql(f, ep => readPolicyFragment(ep, [`member:${memberId}`], true, []))}${heldEntityRuledSql(f, 'ARRAY[]::text[]')})`;
-    const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND own_p.page_readers && ARRAY['member:${memberId}']::text[] AND ${ownPagePolicy} AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${ownEntity})`;
+    const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND own_p.page_readers && ARRAY['member:${memberId}']::text[] AND ${ownPagePolicy} AND ${factOriginReadsToMemberSql(f, 'own_p')}) AND ${ownEntity})`;
     return { sql: `(${ownBranch} OR ${floorBranch})`, usesOwnParam: true };
   }
   if (hasCaller) return { sql: floorBranch, usesOwnParam: false };

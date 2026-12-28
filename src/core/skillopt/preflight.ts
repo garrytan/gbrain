@@ -65,6 +65,8 @@ export interface PreflightOpts {
   maxCostUsd: number;
   /** Where a positive `maxCostUsd` came from: `user` (a flag; the default when unset) refuses an unpriced model, `default` warns. */
   maxCostSource?: 'user' | 'default';
+  /** See SkillOptOpts.brainWideCeiling. */
+  brainWideCeiling?: 'stop' | 'refuse';
   /**
    * Held-out task count (F11). When > 0, the held-out gate scores baseline +
    * candidate on the held-out set once, on the final champion (D2). Priced
@@ -290,15 +292,17 @@ export function preflight(opts: PreflightOpts): PreflightResult {
       estimate,
       proceed: false,
       abort_code: 'reservation_exceeds_cap',
-      abort_reason: `reservation_exceeds_cap: a single ${big.role} call reserves $${big.reservation_usd!.toFixed(2)} (${big.model}, ${big.max_output_tokens} output tokens), which exceeds the $${opts.maxCostUsd.toFixed(2)} cap on its own, so it can never run. Fix: ${RESERVATION_CONTROL[big.role]}.`,
+      abort_reason: `reservation_exceeds_cap: a single ${big.role} call reserves $${big.reservation_usd!.toFixed(2)} (${big.model}, ${big.max_output_tokens} output tokens), which exceeds the $${opts.maxCostUsd.toFixed(2)} cap on its own, so it can never run. Fix: ${opts.brainWideCeiling ? RESERVATION_CONTROL[big.role].replace('--max-cost-usd', '--brain-wide-max-cost-usd') : RESERVATION_CONTROL[big.role]}.`,
     };
   }
-  if (estimate.exceeds_cap) {
+  if (estimate.exceeds_cap && opts.brainWideCeiling !== 'stop') {
     return {
       estimate,
       proceed: false,
       abort_code: 'cost_cap_exceeded',
-      abort_reason: `estimated cost $${estimate.est_cost_usd!.toFixed(2)} exceeds --max-cost-usd $${opts.maxCostUsd.toFixed(2)}. Raise the cap with --max-usd ${Math.ceil(estimate.est_cost_usd!)} or reduce --epochs/--batch-size.`,
+      abort_reason: opts.brainWideCeiling
+        ? `estimated cost $${estimate.est_cost_usd!.toFixed(2)} exceeds the $${opts.maxCostUsd.toFixed(2)} left of --brain-wide-max-cost-usd, the limit for all skills together. Raise that limit or reduce --epochs/--batch-size.`
+        : `estimated cost $${estimate.est_cost_usd!.toFixed(2)} exceeds --max-cost-usd $${opts.maxCostUsd.toFixed(2)}. Raise the cap with --max-usd ${Math.ceil(estimate.est_cost_usd!)} or reduce --epochs/--batch-size.`,
     };
   }
   return { estimate, proceed: true };

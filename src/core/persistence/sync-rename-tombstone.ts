@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { createPageVersion } from '../page-state/versions.ts';
+import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { purgedSlug, recordRenameAlias } from '../page-state/rename-alias.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -233,6 +234,8 @@ export async function vacateTombstoneForRename(
     const nextRules = new Set(moved[0]!.next_rules ?? []);
     if ((moved[0]!.prev_rules ?? []).some(rule => !nextRules.has(rule))) throw input.onAccessRestricted();
     if (await hasExactPageAccessRestriction(tx, input.sourceId, input.slug, aside)) throw input.onAccessRestricted();
+    // A fact may name the slug only in its own columns, where the next page to hold it would answer. Asked after the move, so an access rule saved meanwhile is seen first.
+    await keepFactReadersWithoutPages(tx, { ids: [input.tombstoneId], retiredKey: `${input.sourceId}:${aside}`, formerSlug: input.slug });
     if (keepPhantomMarker) await recordPhantomRedirectTombstone(tx, input.tombstoneId, input.sourceId, aside);
     await setAsideContextFacts(tx, input.sourceId, input.slug, aside);
     await recordRenameAlias(tx, input.sourceId, input.slug, aside);

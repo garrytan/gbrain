@@ -66,6 +66,7 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
+import { heldWidenings } from '../trust/fence-guard.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
@@ -560,15 +561,13 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     else stale.push(fact);
   }
   // GST-2511: a contested row whose widening the owner has not accepted keeps its visibility; the fence's world cell is
-  // the lower-tier writer's request, which only the owner's accept applies (trust/fence-guard.ts).
+  // the lower-tier writer's request, which only the owner's accept applies (trust/fence-guard.ts). A private row that came
+  // from a page no longer there to be checked stays private too.
   const widening = extracted.flatMap(f => {
     const fact = matched.get(f.row_num);
     return fact && fact.visibility !== 'world' && (f.visibility ?? 'private') === 'world' ? [Number(fact.id)] : [];
   });
-  const heldWidening = new Set(widening.length ? (await db.executeRaw<{ id: number }>(
-    `SELECT related_id AS id FROM trust_proposals WHERE source_id = $1 AND action IN ('supersede_fact', 'confirm') AND related_table = 'facts'
-      AND related_id = ANY($2::bigint[]) AND status IN ('pending', 'rejected', 'undone') AND before_state->'visibility' IS NOT NULL`,
-    [sourceId, widening])).map(r => Number(r.id)) : []);
+  const heldWidening = await heldWidenings(db, sourceId, widening);
   const updates = extracted.map((f): FenceExtractedFact => {
     const fact = matched.get(f.row_num);
     return fact && heldWidening.has(Number(fact.id)) ? { ...f, visibility: fact.visibility as FenceExtractedFact['visibility'] } : f;
@@ -650,6 +649,7 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   // #12022: re-check updates and inserts under the page lock BEFORE detaching stale rows so a concurrent purge
   // cannot be undone and a renumbered live non-hidden duplicate copy is preserved.
   const blockedUpdateIds = new Set<number>();
+  let heldPrivate = new Set<number>();
   if (plan.updates.length && tx.capabilities?.has('raw_sql') === false) {
     throw capabilityMissing('raw_sql', 'extract_facts');
   } else if (plan.updates.length) {
@@ -683,6 +683,10 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
       [sourceId, JSON.stringify(updateChecks), slug],
     );
     for (const row of blocked) blockedUpdateIds.add(Number(row.id));
+    // A delete of a page a fact came from may have made it private since the plan: lock the rows, then ask again.
+    const world = updateChecks.filter(u => u.visibility === 'world').map(u => u.id);
+    if (world.length) await tx.executeRaw('SELECT id FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[]) ORDER BY id FOR UPDATE', [sourceId, world]);
+    heldPrivate = await heldWidenings(tx, sourceId, world);
   }
   const safeInserts = writes.inserts.length
     ? await filterRederiveHiddenInserts(tx, sourceId, slug, await filterPurgedExtractedFacts(tx, sourceId, slug, writes.inserts))
@@ -698,7 +702,7 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
     const matched = plan.matched.get(f.row_num)!;
     if (blockedUpdateIds.has(Number(matched.id))) continue;
     await tx.updateFenceFactCells(sourceId, matched.id, {
-      kind: f.kind ?? 'fact', visibility: f.visibility ?? 'private', notability: f.notability ?? 'medium',
+      kind: f.kind ?? 'fact', visibility: heldPrivate.has(Number(matched.id)) ? 'private' : f.visibility ?? 'private', notability: f.notability ?? 'medium',
       context: reconciledContext(matched, f), validFrom: f.valid_from?.toISOString() ?? null,
       setValidUntil: f.expired_at == null, validUntil: f.valid_until?.toISOString() ?? null,
       expiredAt: f.expired_at?.toISOString() ?? null, source: f.source, confidence: f.confidence ?? 1.0,
