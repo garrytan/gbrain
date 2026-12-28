@@ -348,7 +348,7 @@ export function forOwner(lines: string[], number: string | null, cvc: string | n
 
 /** The shop's own word for the order, to be quoted: its sentence and the number it gave the order. */
 export interface Confirmation { says: string | null; order_number: string | null }
-const NUMBER = compile(`(?:${Object.values(LANGUAGES).map(({ order }) => order).join('|')}|bestell|auftrags?)(?:(?!xx)\\p{L}){0,8}(?:[ .-]{0,2}(?:number|no|nr|id|ref(?:erence)?|nummer|num[ée]ro|número|n[°º]|番号|[编編]?[号號]码?|번호))?(?: (?:is|lautet|est|es|è|é))?(?<gap>[ .:：#№\\n-]{0,6})(?<number>(?=[a-z\\d-]{0,27}\\d{3})(?!\\d{4}-\\d\\d-\\d\\d)[a-z\\d][a-z\\d-]{1,28}[a-z\\d])(?![\\p{L}\\d]|[.,/:]\\d|\\s?\\p{Sc}|-+[\\p{L}\\d])`, 'iu');
+const NUMBER = compile(`(?:${Object.values(LANGUAGES).map(({ order }) => order).join('|')}|bestell|auftrags?)(?:(?!xx)\\p{L}){0,8}(?:[ .-]{0,2}(?:number|no|nr|id|ref(?:erence)?|nummer|num[ée]ro|número|n[°º]|番号|[编編]?[号號]码?|번호))?(?: (?:is|lautet|est|es|è|é)(?=[ :：#№\\n]))?(?<gap>[ .:：#№\\n-]{0,6})(?<number>(?=[a-z\\d-]{0,27}\\d{3})(?!\\d{4}-\\d\\d-\\d\\d)[a-z\\d][a-z\\d-]{1,28}[a-z\\d])(?![\\p{L}\\d]|[.,/:]\\d|\\s?\\p{Sc}|-+[\\p{L}\\d])`, 'iu');
 const tidy = (text: string): string => text.normalize('NFKC').replace(/[\p{C}\s]+/gu, ' ').trim();
 /** The number the shop gave the order, what stands between it and the word for it, and the rest of its line. */
 function orderIn(lines: string[]): { order: string; gap: string; rest: string } | null {
