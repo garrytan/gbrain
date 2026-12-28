@@ -34,6 +34,7 @@ import { attachRefreshRefusalContext, enrichWorktreeRefreshingError } from './re
 import { assertMutationProtocol, assertSharedSkillPersistence, canonicalSkillOperation, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, isSkillGitOperation, PERSISTENCE_PROTOCOL_PREDICATE, SKILL_BUNDLE_GIT_CAPABILITY } from './protocol.ts';
 import { assertGraduationAdmission } from './graduation-custody.ts';
 import { schemaAdmissionRefusal } from './schema-admission.ts';
+import { passesInterruptedWriteSql, waitsForPassingWriteSql } from '../engine-sql/interrupted-write.ts';
 import { hydratePurgeOutcome } from '../engine-sql/derived-purge-filter.ts';
 import { hasUncoveredDerivedAuthoritySql, UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL } from '../engine-sql/derived-authority-guard.ts';
 import { CAPACITY_VERIFY } from './capacity-verify.ts';
@@ -728,12 +729,14 @@ async function assertWorktreeNotRefreshing(tx: BrainEngine, input: WriteAdmissio
 }
 
 /**
- * An unfinished row ahead of `r` on its root that `r` may not pass. The root (a worktree, or a
+ * An unfinished row ahead of `r` on its root that `r` may not pass: a queued sync row and a write that waits to be tried
+ * again are passed (`PASSES_QUEUED_SYNC`, engine-sql/interrupted-write.ts). The root (a worktree, or a
  * database-only incarnation) is matched by the caller with columns the pending indexes cover,
  * so each probe is an index range scan rather than a walk of every pending row.
  */
 export const EARLIER_HEAD = (earlier: string, r: string, priority: string, laneRoots: string) => `${earlier}.sequence<${r}.sequence
-        AND ${earlier}.state IN ('queued','running','recovering') AND NOT ${PASSES_QUEUED_SYNC(earlier, r, priority, laneRoots)}`;
+        AND ${earlier}.state IN ('queued','running','recovering') AND NOT ${PASSES_QUEUED_SYNC(earlier, r, priority, laneRoots)}
+        AND NOT ${passesInterruptedWriteSql(earlier, r)}`;
 /**
  * PR B: a released deferred write ahead of `r` on its worktree, a page write that is never a sync row, so nothing passes it.
  * A probe of its own (the deferred partial index), so `EARLIER_HEAD` stays a range scan of the pending index.
@@ -787,7 +790,8 @@ export const claimableWriteSql = (priority: string, laneRoots = "'{}'::text[]") 
       AND NOT EXISTS (SELECT 1 FROM persistence_requests earlier
         WHERE r.worktree_id IS NOT NULL AND earlier.worktree_id=r.worktree_id AND ${EARLIER_DEFERRED('earlier', 'r')})
       AND NOT ((${priority}) AND ${SYNC_KIND('r')} AND EXISTS (SELECT 1 FROM persistence_requests ahead
-        WHERE ahead.worktree_id=r.worktree_id AND ahead.sequence>r.sequence AND ahead.state IN ('running','recovering') AND NOT ${SYNC_KIND('ahead')}))`;
+        WHERE ahead.worktree_id=r.worktree_id AND ahead.sequence>r.sequence AND ahead.state IN ('running','recovering') AND NOT ${SYNC_KIND('ahead')}))
+      AND NOT ${waitsForPassingWriteSql('r')}`;
 /** With the switch on, a claimable foreground request is claimed before the sync rows it passes. */
 export const CLAIM_ORDER = (priority: string) => `(${priority} AND NOT ${SYNC_KIND('r')}) DESC, r.sequence`;
 /**

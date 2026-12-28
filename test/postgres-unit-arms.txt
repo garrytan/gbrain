@@ -678,6 +678,7 @@ test/init-cold-home-embedding.test.ts
 test/init-finishes-first-setup-13995.test.ts
 test/inline-worker-own-job-12400.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
+test/interrupted-write-lets-others-pass.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
 test/keep-ignored-files.serial.test.ts
