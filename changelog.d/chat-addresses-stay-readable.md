@@ -8,3 +8,4 @@
 ### Known limits
 - If the chat lost a message that did give a login away, and 0.60.890.0 or earlier saved it, gbrain can't tell which address was the login. It still redacts all addresses in what it adds to that chat, except those the chat's pages already show. The tool's own chat file still has them.
 - If a chat began before the first day gbrain saved, a day that already shows a redacted address keeps it. New messages stay readable, so a login that only the unsaved days named can show there.
+- If 0.60.890.0 or earlier saved a chat with two messages that differ only in their login, and the chat lost one of them, the lost login can show where it is said again. This is not new.

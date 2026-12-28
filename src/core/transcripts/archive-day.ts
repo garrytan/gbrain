@@ -379,7 +379,7 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   const lastTime = fileHasTimes(session) ? undefined : saved.lastTime;
   const known = sure && ((m: TranscriptMessage) => named.has(archiveMessageId(m)) || (m.position !== undefined && named.has(archiveMessageId({ ...m, position: undefined })))
     || (lastTime !== undefined && named.has(archiveMessageId({ ...m, position: undefined, timestamp: lastTime }))));
-  const merged = keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, known, explains, unread, elsewhere });
+  const merged = keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, known, explains, unread, elsewhere, dayBefore: lostDays[others.findLastIndex(row => row.day < input.day)]?.slice(-1) });
   if (!merged) return found;
   const { messages: all } = merged.redacted.session;
   const reread = merged.kept > 0 || merged.lost || holdsContextMarks(all);
@@ -394,7 +394,7 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
     return { ...next, state: 'kept', row: { ...keptRow, ...beside(keptRow.ids ?? []), reread, source: daySignature(own) } };
   }
   // An id the chat does not have tells an older gbrain, which does not know `reread`, to leave the page as it is.
-  return { ...next, ...beside(!merged.kept && !merged.lost ? [] : sure && gone.length ? gone : [ONLY_ON_PAGE]) };
+  return { ...next, ...beside(!merged.kept && !merged.lost ? [] : sure && gone.length ? gone : [ONLY_ON_PAGE, ...(gone.includes(NO_LEDGER) ? [NO_LEDGER] : [])]) };
 }
 
 export interface DayIndexEntry { slug: string; harness: string; messages: number }

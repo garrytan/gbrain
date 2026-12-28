@@ -20,7 +20,7 @@ import { LIBRARY_REPLY_WITHHELD, withheldText } from '../libraries/session-mark.
 import { archiveMessageId, namedLines } from './archive-message-id.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, loginsKnown, scanOnlyTurns, setLoginsKnown, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
-import { aboveNext, isAddressShape, loginAddresses } from '../address-logins.ts';
+import { aboveNext, isAddressShape, namesLogin } from '../address-logins.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
 import { LABEL_MARK, labelBefore, maskedBefore, pageTurns, readOwnText, readSavedParts, shownBefore, USER_MARK, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
 import { isRelayedMessageText } from './claude-code-jsonl.ts';
@@ -710,29 +710,31 @@ export function hasLostLogin(saved: readonly SavedTurn[], messages: readonly Tra
     [left, i] = [at, from];
     break;
   }
-  const said = (text: string, before = '') => loginAddresses(text.replaceAll(USER_MARK, 'x@example.invalid'), before).some(login => login.sure);
   return saved.some(({ text }, i) => {
     // Known, and by itself: no message of the file reads the same now.
     if (!open.has(i) && !byKey.has(keys[i]!)) return false;
-    const itself = said(text);
+    const itself = namesLogin(text, USER_MARK);
     // A key with a vendor's own format is no login with the shape of an address.
     if (gone[i] && (itself || [...text.matchAll(MARK_RE)].some(mark => namedByContext(mark[1]!)))) return true;
     // `pw:` in one message and the password alone in the next.
-    return !itself && (gone[i] || gone[i - 1] === true) && said(text, aboveNext(saved[i - 1]?.text ?? above));
+    return !itself && (gone[i] || gone[i - 1] === true) && namesLogin(text, USER_MARK, aboveNext(saved[i - 1]?.text ?? above));
   });
 }
-/** Every address as the earlier version showed it, but for those the pages show as they are. `place`: only in a message the pages show with its marks, `dated` at the same time. */
+/** Every address as the earlier version showed it, but for those the pages show as they are. `place`: only in a message the pages show, `dated` at the same time. */
 export function asBefore(redacted: RedactedSession, saved: readonly SavedTurn[], place?: { dated: boolean }): RedactedSession {
   const shown = new Set(saved.flatMap(turn => maskedBefore(turn.text).flatMap(piece => (piece.was ? [piece.text] : []))));
   const masked = (text: string) => maskedBefore(text).map(piece => (piece.was && isAddressShape(piece.text) && !shown.has(piece.text) ? piece.was : piece.text)).join('');
   const { meta, messages } = redacted.session;
   if (place) {
-    const id = (text: string, timestamp: string) => `${place.dated && timestamp ? minuteOf(timestamp) : ''} ${stripped(text)}`;
-    const turns = new Set(saved.map(turn => id(turn.text, turn.timestamp)));
-    const whole = saved.map(turn => stripped(turn.text)).join('');
+    const keys = saved.map(turn => stripped(shownBefore(turn.text)));
+    // The page gives a message without a time the one before it.
+    const turns = new Set(saved.flatMap((turn, i) => [` ${keys[i]}`, ...(place.dated ? [`${minuteOf(turn.timestamp)} ${keys[i]}`] : [])]));
+    const whole = keys.join('');
     const again = (m: TranscriptMessage) => {
       const text = masked(m.text);
-      return text !== m.text && (turns.has(id(pageText(text), m.timestamp)) || (longerThanAPart(m.text) && whole.includes(stripped(pageText(text))))) ? { ...m, text } : m;
+      if (text === m.text) return m;
+      const key = stripped(shownBefore(pageText(m.text)));
+      return turns.has(`${place.dated && m.timestamp ? minuteOf(m.timestamp) : ''} ${key}`) || (longerThanAPart(m.text) && whole.includes(key)) ? { ...m, text } : m;
     };
     return { ...redacted, session: { meta, messages: messages.map(again) } };
   }
@@ -747,14 +749,15 @@ export function asBefore(redacted: RedactedSession, saved: readonly SavedTurn[],
  * them, so the page is rendered from the file alone, as before. `only` are the message indexes of the page when the
  * session has more than one (the archive's days). `known` tells whether a message is on the page for certain (the
  * archive's ledger), `explains` whether gbrain recorded a redacted turn (known-secrets.ts), `unread` that the chat lost a
- * message no page can tell, `elsewhere` the turns of other pages that hide a login the chat lost.
+ * message no page can tell, `elsewhere` the turns of other pages that hide a login the chat lost, `dayBefore` the last
+ * turn of the page before this one, when the chat lost a message there.
  */
 export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, plain: RedactedSession, redactPlain: (session: ParsedSession) => RedactedSession,
-  { only, known, explains = () => false, unread, elsewhere = [] }: { only?: readonly number[]; known?: (message: TranscriptMessage) => boolean; explains?: Explains; unread?: Unread; elsewhere?: readonly SavedTurn[] } = {}): KeptSession | null {
+  { only, known, explains = () => false, unread, elsewhere = [], dayBefore = [] }: { only?: readonly number[]; known?: (message: TranscriptMessage) => boolean; explains?: Explains; unread?: Unread; elsewhere?: readonly SavedTurn[]; dayBefore?: readonly SavedTurn[] } = {}): KeptSession | null {
   const dated = fileHasTimes(session);
   const own = relabelRelayed(saved.turns, session.messages);
   const maybe = unread && openMarks(own, explains) ? unread : undefined;
-  const everywhere = elsewhere.length > 0 || maybe === 'all' || hasLostLogin(own, plain.session.messages, dated, explains, plain.session.messages[(only?.[0] ?? 0) - 1]?.text);
+  const everywhere = elsewhere.length > 0 || maybe === 'all' || hasLostLogin([...dayBefore, ...own], plain.session.messages, dated, explains, plain.session.messages[(only?.[0] ?? 0) - 1]?.text);
   const lost = everywhere || maybe !== undefined;
   const pages = [...saved.turns, ...elsewhere];
   const before = (one: RedactedSession) => (lost ? asBefore(one, pages, everywhere ? undefined : { dated }) : one);

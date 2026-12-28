@@ -761,13 +761,9 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       }, 120_000);
 
     test('new addresses stay in a chat that began before its first saved day, and an old mark stays', async () => {
-      const began = (said: Turn[]) => { const chat = conversation('codex', 'thread-said-again', said); return { ...chat, session: { ...chat.session, meta: { ...chat.session.meta, startedAt: day(1, 0) } } }; };
       await byRelease(9, MORNING);
       for (let run = 0; run < 2; run++) {
-        await local(() => runTranscriptArchive(engine, {
-          mode: 'backfill', from: '2026-12-08', to: '2026-12-10', now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
-          readers: [staticReader('codex', [began([...MORNING, ...TOLD])])],
-        }));
+        await begunBefore([...MORNING, ...TOLD]);
         once((await pages()).join('\n'), 'Morning, mail <REDACTED:user-pattern> please.', 'Tell bob@widget-co.example.', 'Tell carol@widget-co.example too.');
       }
     }, 120_000);
@@ -795,6 +791,75 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
         expect(last).not.toContain('p@ss.co');
         once(first!, 'Connect with', 'Noted.');
         once(last!, 'I tried <REDACTED:user-pattern> and it worked.', 'Tell ');
+      }
+    }, 120_000);
+
+    for (const [what, from] of [['both messages', 2], ['the message that named it', 1]] as const)
+      test(`when it was named at the end of the day before, is said again on its own day too, and the chat lost ${what}`, async () => {
+        const said: Turn[] = [['user', day(8, 0), 'pw:'], ['user', day(9, 0), 'p@ss.co'], ['assistant', day(9, 1), 'Noted.']];
+        await byRelease(9, said);
+        for (let run = 0; run < 2; run++) {
+          await save(10, [...said.slice(from), ...again(9), ...again(10), ...(run ? [['user', day(10, 6), 'Thanks.'] as Turn] : [])]);
+          const text = (await pages()).join('\n');
+          expect(text).not.toContain('p@ss.co');
+          expect(count(text, 'I tried <REDACTED:user-pattern> and it worked.')).toBe(2);
+        }
+      }, 120_000);
+
+    for (const [what, first, later] of [
+      ['a question about a password', ORDINARY[1]!, 'Please write to alice@acme-example.test today.'],
+      ['two passwords, one as long as the address', 'password: hunter2lettuce1\nsecret: other1234567890', 'Please write to alice@acme.test today.'],
+    ] as const) test(`an address stays when the version before this one saved a chat without a login, and the chat lost ${what}`, async () => {
+      await save(8, [['user', day(8, 0), first], NAMED[1]!]);
+      // That version left the empty list out.
+      await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'logins')::text WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'");
+      for (let run = 0; run < 2; run++) {
+        await save(10, [NAMED[1]!, ['user', day(10, 4), later]]);
+        once((await pages())[1]!, later);
+      }
+    }, 120_000);
+
+    const begunBefore = (said: Turn[]) => {
+      const chat = conversation('codex', 'thread-said-again', said);
+      return local(() => runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-08', to: '2026-12-10', now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+        readers: [staticReader('codex', [{ ...chat, session: { ...chat.session, meta: { ...chat.session.meta, startedAt: day(1, 0) } } }])],
+      }));
+    };
+
+    test('beside an address that is said again, in a chat that began before its first saved day', async () => {
+      const said: Turn[] = [['user', day(9, 0), 'Send it to alice@acme-example.test and p@ss.co'], ['assistant', day(9, 1), 'Done.']];
+      await byRelease(9, said);
+      for (const more of [['user', day(9, 5), 'Ping alice@acme-example.test please.'], ['user', day(9, 6), 'Thanks.'], ['user', day(9, 7), 'Bye.']] as Turn[]) {
+        said.push(more);
+        await begunBefore(said);
+        const text = (await pages()).join('\n');
+        expect(text).not.toContain('p@ss.co');
+        once(text, 'Ping alice@acme-example.test please.');
+      }
+    }, 120_000);
+
+    test('in a message without a time, in a chat that began before its first saved day', async () => {
+      const said: Turn[] = [['user', day(9, 0), 'Hello.'], ['assistant', '', 'Use p@ss.co for it.']];
+      await byRelease(9, said);
+      await begunBefore([...said, ['user', day(9, 5), 'Tell bob@widget-co.example.']]);
+      once((await pages()).join('\n'), 'Use <REDACTED:user-pattern> for it.', 'Tell bob@widget-co.example.');
+    }, 120_000);
+
+    test('in a brain built again from its pages, also after a write that was published only in part', async () => {
+      const said: Turn[] = [NAMED[1]!, ...again(9)];
+      await byRelease(9, [NAMED[0]!, ...said]);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+      const only = (more: Turn[]) => local(() => runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-09', to: '2026-12-09', now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+        readers: [staticReader('codex', [conversation('codex', 'thread-said-again', [...said, ...more])])],
+      }));
+      const more: Turn[] = [];
+      for (let minute = 6; minute < 9; minute++) {
+        await only(more);
+        expect((await pages()).join('\n')).not.toContain('p@ss.co');
+        if (minute === 6) await engine.executeRaw("UPDATE config SET value = (jsonb_build_object('pending', (value::jsonb) || '{\"requests\":[\"gone\"],\"partial_commit\":true}'::jsonb))::text WHERE key LIKE 'transcripts.archive.ledger.%2026-12-09'");
+        more.push(['user', day(9, minute), `Note ${minute}.`]);
       }
     }, 120_000);
 
