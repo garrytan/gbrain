@@ -5,7 +5,7 @@
  *   - A fact saved before its page existed is the fact the new page states, so correcting it there corrects it.
  */
 import { describe, expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -17,6 +17,7 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const T = '```';
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const call = (ctx: OperationContext, name: string, params: Record<string, unknown>) =>
   operationsByName[name]!.handler(ctx, { request_id: randomUUID(), wait_ms: 30_000, ...params }) as Promise<Record<string, any>>;
 const recalled = async (ctx: OperationContext, entity: string) => ((await call(ctx, 'recall', { entity })).facts as Array<{ fact: string }>).map(f => f.fact).sort();
@@ -80,6 +81,24 @@ for (const backend of testBackends()) describe(`[${backend}]`, () => {
       expect(await recalled(ctx, ALICE)).toEqual(FACTS);
     }
     expect(await engine.executeRaw(`SELECT held_reason FROM derived_generations WHERE owner_key=$1 AND state='held'`, [`page:${ALICE}`])).toEqual([{ held_reason: 'fence_absent' }]);
+  }), 120_000);
+
+  test('on a page stored in segments, such a block keeps the facts too', () => brain(async (b) => {
+    await b.engine.setConfig('pages.segmented_storage', 'true');
+    const filler = Array.from({ length: 400 }, (_, i) => `Paragraph ${i}: planning notes, milestone ${i}. `.repeat(64)).join('\n\n');
+    const page = `${note(row(1, MARCH))}\nThe end.\n\n${filler}\n`, size = 128 * 1024;
+    const opened = page.replace('Notes about the remodel.', `Notes about the remodel.\n\n${T}\nsix sockets`);
+    for (const text of [page, opened, opened.replace('The end.', `The end.\n${T}`)]) {
+      const { upload_id } = await call(b.ctx, 'begin_page_upload', { slug: NOTE, total_bytes: text.length, sha256: sha(text),
+        ...(text === page ? { mode: 'create' } : { mode: 'replace', expected_revision: await revisionOf(b.engine, NOTE) }) });
+      for (let part = 0; part * size < text.length; part++) {
+        const piece = text.slice(part * size, (part + 1) * size);
+        await call(b.ctx, 'upload_page_part', { upload_id, part, text: piece, part_sha256: sha(piece) });
+      }
+      expect(await call(b.ctx, 'commit_page_upload', { upload_id })).toMatchObject({ state: 'committed' });
+      expect(await b.engine.executeRaw('SELECT body_storage FROM pages WHERE slug=$1', [NOTE])).toEqual([{ body_storage: 'segmented' }]);
+      expect((await active(b)).map(f => f.fact)).toEqual([MARCH]);
+    }
   }), 120_000);
 
   test('an example that a lost closing line made live ends when its block is closed again', () => brain(async (b) => {
