@@ -35,6 +35,7 @@
 import type { BrainEngine, FactRow, FactKind } from '../core/engine.ts';
 import type { Notice } from '../core/agent-output.ts';
 import type { DegradedStamp } from '../core/degraded-stamp.ts';
+import { bestPassage } from '../core/search/question-passages.ts';
 import { clampSearchLimit, MAX_SEARCH_LIMIT } from '../core/engine.ts';
 import { effectiveConfidence } from '../core/facts/decay.ts';
 import { resolveEntitySlug } from '../core/entities/resolve.ts';
@@ -505,7 +506,7 @@ export type RecallVerbResult = {
   facts_groups?: Array<{ source_id: string; entity_slug: string | null; fact_ids: string[] }>;
   entity_unspecified?: { candidates: Array<{ source_id: string; entity_slug: string }>; suggestion: string };
   facts_degraded?: { reason?: string; unembedded?: number };
-  results?: Array<{ slug: string; source_id?: string; title: string | null; evidence: string; chunk: string | null; effective_date?: string | null; effective_date_source?: string | null }>;
+  results?: Array<{ slug: string; source_id?: string; title: string | null; evidence: string; chunk: string | null; quoted?: string; effective_date?: string | null; effective_date_source?: string | null }>;
   search_degraded?: string;
   /** GBRA-200: the degraded stamp (CLI only; MCP carries it as `_meta.degraded`). */
   degraded?: DegradedStamp;
@@ -691,7 +692,7 @@ export async function renderRecallVerbResult(flags: ParsedFlags, result: RecallV
     lines.push('Pages:');
     for (const r of result.results) {
       lines.push(`  ${r.source_id ? `[${r.source_id}] ` : ''}${r.slug} [${r.evidence}]${formatDateBracket(r)} ${r.title ?? ''}`);
-      if (r.chunk) lines.push(`    ${r.chunk.replace(/\s+/g, ' ').slice(0, 160)}`);
+      if (r.chunk) lines.push(`    ${(flags.query && !r.quoted ? bestPassage(r.chunk, flags.query) : r.chunk).replace(/\s+/g, ' ').slice(0, 160)}`);
     }
   }
   if (!lines.length) lines.push(result.facts_order === 'relevance' ? 'No saved fact matched the question.' : 'Nothing recalled.');

@@ -26,6 +26,7 @@
  * think's prompt) still match the frozen bytes, and query/recall report the
  * vector path as on.
  */
+import { withConfig } from '../helpers/long-page-fixture.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -130,7 +131,7 @@ describe('evidence delivery parity', () => {
       }
     }, 120_000);
 
-    test(`the implied auto default matches assemble_evidence auto for the same hits (${backend})`, async () => {
+    test(`auto with search.long_page_unit off matches assemble_evidence auto for the same hits (${backend})`, () => withConfig(engines[backend]!, { 'search.long_page_unit': 'off' }, async () => {
       const engine = engines[backend]!;
       let expanded = 0;
       for (const remote of [false, true]) {
@@ -152,7 +153,7 @@ describe('evidence delivery parity', () => {
         }
       }
       expect(expanded).toBeGreaterThan(0);
-    }, 120_000);
+    }), 120_000);
 
     test(`an explicit budget delivers the same capped, dated evidence live and from frozen hits, every packing (${backend})`, async () => {
       const engine = engines[backend]!;
