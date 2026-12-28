@@ -17178,7 +17178,7 @@ var init_hardened_git = __esm(() => {
     "--no-show-signature",
     "--format=%x1e%H%x1f%ct"
   ];
-  HISTORY_LOG_MESSAGE_OPTIONS = [...HISTORY_LOG_OPTIONS.slice(0, -1), "--format=%x1e%H%x1f%P%x1f%B"];
+  HISTORY_LOG_MESSAGE_OPTIONS = [...HISTORY_LOG_OPTIONS.slice(0, -1), "--format=%x1e%H%x1f%P%x1f%at %ct%x1f%B"];
   LOG_SHAPES = [REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, HISTORY_LOG_MESSAGE_OPTIONS, [...HISTORY_LOG_OPTIONS, "--stdin"]];
   ALLOWED_OPTIONS = new Map([
     ["rev-parse", new Set(["--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--verify", "--quiet", "--show-object-format"])],

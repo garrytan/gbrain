@@ -37,6 +37,7 @@ import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts
 import { lastReadableLinksFence, linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 import { readPageLinksFence } from '../links-fence.ts';
 import type { FileEdit } from './file-edit-evidence.ts';
+import { escapeFenceCell } from '../fence-shared.ts';
 
 const FENCE_PAIRS=[{begin:FACTS_FENCE_BEGIN,end:FACTS_FENCE_END},{begin:TAKES_FENCE_BEGIN,end:TAKES_FENCE_END}];
 
@@ -818,8 +819,12 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   const edit = prior && readEdit && (deletionRows.length || refreshRows.length || await rowsMissing(engine, prior.page.id, slug, sourceId, priorFenceKeys?.size ? factRows : null, priorTakes.size ? takeLines : null)) ? await readEdit() : null;
   // Of a file in Git a line goes when a person took it out; one that gbrain took out keeps the trust rules, and any other stays (file-edit-evidence.ts).
   const [removed, own] = readEdit ? [edit?.removed ?? emptyLines(), edit?.own ?? emptyLines()] : [];
-  // A fence a person took out of the file with its rows is an empty one, not an absent one.
-  const emptied = { facts: fenceReads.facts.state === 'absent' && !!removed?.facts.size, takes: fenceReads.takes.state === 'absent' && !!removed?.takes.size };
+  // A fence a person took out of the file with its rows is an empty one, not an absent one. Its rows may also still be in the note, no longer read as such: nothing was taken out then.
+  const noteLines = `${page.compiled_truth}\n${page.timeline ?? ''}`.split('\n'), tableText = noteLines.filter(line => line.trimStart().startsWith('|')).join('\n');
+  const gone = (lines: ReadonlySet<string> | undefined, claimAt: number) => !!lines?.size && ![...lines].some(line => tableText.includes(escapeFenceCell(JSON.parse(line)[claimAt])));
+  const emptied = { facts: fenceReads.facts.state === 'absent' && gone(removed?.facts, 0), takes: fenceReads.takes.state === 'absent' && gone(removed?.takes, 1) };
+  const incomingEvents = new Set([...exactIncoming.keys()].map(key => { const [date, , summary] = JSON.parse(key); return `${date}\n${summary}`; }));
+  const eventInNote = (row: { date: string; summary: string }) => !incomingEvents.has(`${row.date.slice(0, 10)}\n${row.summary}`) && noteLines.some(line => line.includes(row.date.slice(0, 10)) && line.includes(row.summary));
   const EMPTY_FENCE: FenceRead = { state: 'parsed', blocks: { body: null, timeline: null } };
   const takeRuling = removed && own && ((row: TakeLine, change: HeldChange): FileRuling => {
     // A kind no fence can state: the file's line for the same claim is that row, with its kind put right.
@@ -829,7 +834,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   });
   const timelineRulings = new Map<number, FileRuling>(!removed || !own ? [] : [...deletionRows.filter(row => row.removed).map(row => [row, true, timelineLine(row.key)] as const),
     ...refreshRows.map(row => [row, row.listed, timelineLine(timelineKey(row), row.detail)] as const)]
-    .map(([row, whole, line]) => [Number(row.id), whole && removed.timeline.has(line) ? 'goes' : own.timeline.has(line) ? 'by_trust' : 'stays']));
+    .map(([row, whole, line]) => [Number(row.id), whole && removed.timeline.has(line) ? eventInNote(row) ? 'by_trust' : 'goes' : own.timeline.has(line) ? 'by_trust' : 'stays']));
   // #5984: `pageId` is the caller's own read of the page in this transaction. The
   // statements are issued as pipelines; an engine call that sends more than one
   // statement (insertFacts, addTakesBatch) ends one, so order is kept.

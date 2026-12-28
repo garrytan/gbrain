@@ -711,8 +711,8 @@ onEach('a note an agent saves again just as the owner once had it keeps its line
   const file = join(b.root, `${BOB}.md`), page = bobNote(['He likes tea', 'He likes zebras']);
   await b.agent('put_page', { slug: BOB, content: page });
   const written = readFileSync(file, 'utf8');
-  git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'my note');
-  writeFileSync(file, without(/zebras/)(written)); git(b.root, 'commit', '-qam', 'my edit');
+  git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'my note', '--date=2026-01-01T00:00:00Z');
+  writeFileSync(file, without(/zebras/)(written)); git(b.root, 'commit', '-qam', 'my edit', '--date=2026-01-02T00:00:00Z');
   await b.sync();
   expect(await bobs(b)).toEqual(['He likes tea', 'He likes zebras']);
 });
@@ -746,4 +746,99 @@ onEach('a line the owner deletes in a commit that was passed over goes with the 
   b.edit(aboutAlice);
   await b.sync();
   expect((await b.rows()).tags).toEqual(['alpha']);
+});
+
+for (const wrote of [false, true]) onEach(`a table that loses only the comment lines around it keeps its rows (${wrote ? 'after an agent wrote in the note' : 'no agent wrote'})`, async b => {
+  if (wrote) await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  b.edit(without(/^<!--- gbrain:/));
+  await b.sync();
+  expect(await b.rows()).toEqual(ALL);
+});
+
+onEach('timeline lines that get another bullet are not deleted', async b => {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  b.edit(text => text.replace(/^- \*\*/gm, '* **'));
+  await b.sync();
+  expect((await b.rows()).timeline).toEqual(ALL.timeline);
+});
+
+for (const working of [false, true]) onEach(`a line an agent saved goes when the owner deletes it before any commit had it (${working ? 'uncommitted' : 'committed'})`, async b => {
+  await b.save();
+  const pruned = aboutAlice(without(/saved a giraffe/)(b.read()));
+  writeFileSync(join(b.root, PATH), pruned);
+  if (!working) git(b.root, 'commit', '-qam', 'my edit');
+  await b.sync({ workingTree: working });
+  expect(await b.rows()).toEqual({ ...SAVED, facts: ALL.facts });
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  await b.night();
+  expect(b.read()).not.toContain('saved a giraffe');
+});
+
+onEach('a line an agent saved goes when the owner commits it himself and deletes it later, without a sync in between', async b => {
+  await b.save();
+  git(b.root, 'commit', '-qam', 'all of today');
+  b.edit(without(/saved a giraffe/));
+  await b.sync();
+  expect(await b.rows()).toEqual({ ...SAVED, facts: ALL.facts });
+});
+
+onEach('a note an agent creates loses the lines the owner deletes before he first commits it', async b => {
+  await b.agent('put_page', { slug: BOB, content: bobNote(['He likes tea', 'He likes zebras']) });
+  const file = join(b.root, `${BOB}.md`);
+  git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'a new note');
+  writeFileSync(file, without(/zebras/)(readFileSync(file, 'utf8'))); git(b.root, 'commit', '-qam', 'my edit');
+  await b.sync();
+  expect(await bobs(b)).toEqual(['He likes tea']);
+});
+
+onEach('a save discarded from the file stays, though an older commit has lines of the save before it', async b => {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  git(b.root, 'commit', '-qam', 'all of today');
+  await Bun.sleep(1100);
+  await b.save();
+  git(b.root, 'checkout', '-q', '--', PATH);
+  b.edit(aboutAlice);
+  await b.sync();
+  expect(await b.rows()).toEqual(SAVED);
+});
+
+onEach('a line saved again after an uncommitted deletion was read stays when the file is only behind it', async b => {
+  writeFileSync(join(b.root, PATH), without(/likes zebras/)(b.read()));
+  await b.sync({ workingTree: true });
+  expect((await b.rows()).facts).toEqual(LEFT.facts);
+  const read = b.read();
+  await b.agent('remember', { fact: 'She likes zebras', entity: SLUG, provenance: 'chat', visibility: 'world' });
+  writeFileSync(join(b.root, PATH), aboutAlice(read));
+  git(b.root, 'commit', '-qam', 'my edit');
+  await b.sync();
+  expect((await b.rows()).facts).toEqual(ALL.facts);
+});
+
+onEach('a line saved again stays when a merge brings an older deletion of it', async b => {
+  git(b.root, 'checkout', '-q', '-b', 'laptop');
+  b.edit(text => aboutAlice(without(/likes zebras/)(text)));
+  git(b.root, 'checkout', '-q', 'main');
+  b.edit(without(/likes zebras/));
+  await b.sync();
+  await b.agent('remember', { fact: 'She likes zebras', entity: SLUG, provenance: 'chat', visibility: 'world' });
+  git(b.root, 'checkout', '-q', '--', PATH);
+  git(b.root, 'merge', '-q', '--no-edit', 'laptop');
+  await b.sync();
+  expect((await b.rows()).facts).toEqual(ALL.facts);
+});
+
+onEach('a line read from an uncommitted note goes when a later commit deletes it', async b => {
+  writeFileSync(join(b.root, PATH), giraffe(b.read()));
+  await b.sync({ workingTree: true });
+  expect((await b.rows()).facts).toEqual(SAVED.facts);
+  b.edit(aboutAlice);
+  b.edit(without(/giraffe/));
+  await b.sync();
+  expect((await b.rows()).facts).toEqual(ALL.facts);
+});
+
+onEach('a file cut off inside a code block the owner is adding keeps its lines', async b => {
+  writeFileSync(join(b.root, PATH), b.read().split('## Facts')[0] + '```ts\nconst x = 1;\n');
+  await b.sync({ workingTree: true });
+  expect(await b.rows()).toEqual(ALL);
 });
