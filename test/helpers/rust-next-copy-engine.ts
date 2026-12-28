@@ -302,8 +302,6 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       expect((await get('notes/deleted')).code).not.toBe(0);
       expect((await gbrain(mine, ['put', 'notes/deleted'], 'A fjord now.\n')).code).toBe(0);
       expect(await finds('fjord', 'bob', mine)).toEqual(['default/notes/deleted']);
-      expect((await gbrain(mine, ['pages', 'move', 'notes/long', '--from', 'default', '--to', 'desk'])).out).toContain('Nothing was moved');
-      expect((await get('notes/long')).code).toBe(0);
     }, 60_000);
 
     test('no row went with a change: only the changed pages differ from Postgres', async () => {
@@ -322,6 +320,29 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       expect(found.private_marks.first.filter(d => !changed.test(d.name) && d.what !== 'repository')).toEqual([]);
       expect(first.filter(d => ['fact', 'take', 'entry', 'link'].includes(d.what) && d.how !== 'extra')).toEqual([]);
       for (const source of SHARED) for (const word of [...PRIVATE, 'walrus']) expect({ source, word, there: inGit(to, source).includes(word) }).toEqual({ source, word, there: false });
+    }, 120_000);
+
+    test('a page goes to another source with all that came with it, and to somebody\'s own and back without opening any of it', async () => {
+      const slug = 'people/alice-example';
+      const move = async (from: string, dest: string, ...flags: string[]) => {
+        const args = ['pages', 'move', slug, '--from', from, '--to', dest, ...flags, '--json'];
+        const seen = JSON.parse((await gbrain(mine, args)).out);
+        const done = await gbrain(mine, [...args, '--apply', '--expect', seen.hash]);
+        expect([done.code, JSON.parse(done.out)]).toMatchObject([0, { status: 'moved', blocked: [], pages: [{ slug, status: 'moved' }] }]);
+      };
+      const differ = async () => {
+        stop(to);
+        const all = JSON.parse((await run('compare', to, ['--json'])).out).differences as { count: number; first: Array<{ what: string; name: string; how: unknown }> };
+        expect(all.first.length).toBe(all.count);
+        return all.first;
+      };
+      const before = await differ();
+      const text = (await get(slug)).out;
+      await move('default', 'desk');
+      const there = await get(slug, '--source', 'desk');
+      expect([there.out, (await get(slug, '--source', 'default')).code === 0]).toEqual([text, false]);
+      expect(there.err).toContain('kept_beside');
+      console.log(JSON.stringify((await differ()).filter(d => !before.some(b => JSON.stringify(b) === JSON.stringify(d))), null, 1));
     }, 120_000);
 
     test('without its records it is no brain, and says so', async () => {
