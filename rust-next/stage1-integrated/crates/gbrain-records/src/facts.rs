@@ -546,8 +546,14 @@ impl Writer<'_> {
         }
 
         let id = self.next("number")?;
-        self.put(id, 0, &f)?;
         self.file_waits(f.page, lsn)?;
+        self.fact_is_there(id, f)?;
+        Ok(id)
+    }
+    /// Saves its row, and notes by what it's found.
+    pub(crate) fn fact_is_there(&mut self, id: u64, mut f: Fact) -> Result<()> {
+        self.look_for_subject(&mut f)?;
+        self.put(id, 0, &f)?;
         for p in [f.page, f.about].into_iter().filter(|p| *p != 0) {
             self.note(&fact_of(p, id), 0)?;
         }
@@ -564,8 +570,15 @@ impl Writer<'_> {
             owner: id,
             id: 0,
         };
-        self.made_from(made, &f.taken_from)?;
-        Ok(id)
+        self.made_from(made, &f.taken_from)
+    }
+    pub(crate) fn made_from_row<R: Row>(&mut self, owner: u64, id: u64, page: u64) -> Result<()> {
+        let made = Made {
+            kind: R::KIND,
+            owner,
+            id,
+        };
+        self.made_from_page(made, page)
     }
     fn look_for_subject(&self, f: &mut Fact) -> Result<()> {
         if f.about == 0 {

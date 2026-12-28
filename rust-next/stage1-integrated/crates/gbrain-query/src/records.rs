@@ -1,5 +1,5 @@
 //! The host's side of the store: opening it, saving, and going through every page to keep the indexes whole. Nothing here asks who may read, so
-//! nothing it returns may go to a caller. What a caller may see comes through `gate.rs`. No other file here calls the store.
+//! nothing it returns may go to a caller. What a caller may see comes through `gate.rs`. Beside it, only `copy.rs` calls the store.
 
 use gbrain_records::engine::{Engine, Options};
 use gbrain_records::rows::{Body, Change, Chunk, Page};
