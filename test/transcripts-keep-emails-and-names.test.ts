@@ -856,6 +856,59 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       once((await pages()).join('\n'), 'Send it to <REDACTED:user-pattern>', 'Tell carol@acme-example.test.', 'Tell bob@widget-co.example.');
     }, 120_000);
 
+    test('of an option like `-p` in a command that the chat lost', async () => {
+      const left: Turn[] = [['assistant', day(9, 0), 'I tried p@ss.co and it worked.']];
+      await byRelease(9, [['user', day(8, 0), 'Run mysql -u sam -pp@ss.co -h db.example.test'], ...left]);
+      for (let run = 0; run < 2; run++) {
+        await save(10, [...left, ['user', day(10, 0), 'Is p@ss.co still right?']]);
+        const text = (await pages()).join('\n');
+        expect(text).not.toContain('p@ss.co');
+        once(text, 'I tried <REDACTED:user-pattern> and it worked.', 'Is <REDACTED:user-pattern> still right?');
+      }
+    }, 120_000);
+
+    for (const [what, lost, left] of [
+      ['the first', 0, 1], ['the second', 1, 0],
+    ] as const) for (const later of [9, 10])
+      test(`when the chat lost ${what} of two messages that differ only in their login, said again on day ${later}`, async () => {
+        const secrets = ['p@ss.co', 'zq7x@ex.co'];
+        const named = secrets.map((secret, i): Turn => ['user', day(8, i), `The mail password is ${secret}`]);
+        const again: Turn = ['assistant', day(later, 0), `I tried ${secrets[lost]} and it worked.`];
+        await byRelease(9, later === 9 ? [...named, again] : named);
+        for (let run = 0; run < 3; run++) {
+          await save(10, [named[left]!, again]);
+          const text = (await pages()).join('\n');
+          for (const secret of secrets) expect(text).not.toContain(secret);
+          once(text, 'I tried <REDACTED:user-pattern> and it worked.');
+        }
+      }, 120_000);
+
+    test('and the ordinary addresses stay when one of two messages with the same words is still to be read', async () => {
+      const said: Turn[] = [['user', day(8, 0), 'The mail password is p@ss.co'], ['assistant', day(8, 1), 'Noted, I will tell bob@widget-co.example.']];
+      await save(8, said);
+      said.push(['user', day(8, 2), 'The mail password is zq7x@ex.co'], ['user', day(8, 3), 'Tell carol@widget-co.example.']);
+      await save(8, said);
+      await save(9, [...said.slice(1), ['user', day(9, 0), 'Tell dave@widget-co.example, not p@ss.co.']]);
+      once((await pages()).join('\n'), 'I will tell bob@widget-co.example.', 'Tell carol@widget-co.example.', 'Tell dave@widget-co.example, not <REDACTED:user-pattern>.');
+    }, 120_000);
+
+    for (const [what, start, hidden] of [['a day between two saved ones that was never archived named it', 1, true], ['only two quiet days lie between two saved ones', 6, false]] as const)
+      test(`on a saved day, when ${what}`, async () => {
+        const morning: Turn = ['user', day(start, 0), 'Good morning.'];
+        const left: Turn = ['assistant', day(9, 0), hidden ? 'I tried p@ss.co and it worked.' : 'Morning, mail bob@widget-co.example please.'];
+        const fill = (date: number, said: Turn[]) => local(() => runTranscriptArchive(engine, {
+          mode: 'backfill', from: `2026-12-0${date}`, to: `2026-12-0${date}`, now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+          readers: [staticReader('codex', [conversation('codex', 'thread-said-again', said)])],
+        }));
+        await fill(start, [morning]);
+        await byRelease(9, [morning, ...(hidden ? [['user', day(3, 0), 'Connect with smtp://sam:p@ss.co:587'] as Turn] : []), left]);
+        expect(await pages()).toHaveLength(2);
+        for (let run = 0; run < 2; run++) {
+          await save(10, [left, ['user', day(10, 0), 'Tell carol@widget-co.example too.']]);
+          once((await pages()).join('\n'), hidden ? 'I tried <REDACTED:user-pattern> and it worked.' : left[2], 'Tell carol@widget-co.example too.');
+        }
+      }, 120_000);
+
     test('in a brain built again from its pages, also after a write that was published only in part', async () => {
       const said: Turn[] = [NAMED[1]!, ...again(9)];
       await byRelease(9, [NAMED[0]!, ...said]);
