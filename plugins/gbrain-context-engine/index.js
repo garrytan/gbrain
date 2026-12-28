@@ -16949,9 +16949,7 @@ var init_executor = __esm(() => {
 // src/core/facts/rename-records-sql.ts
 var RENAMES = `(SELECT source_id, old_slug, new_slug, created_at AS at FROM slug_rename_history
   UNION ALL SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases a WHERE a.notes = 'rename'
-    AND NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = a.source_id AND h.old_slug = a.alias_slug AND h.new_slug = a.canonical_slug AND h.created_at >= a.created_at))`, record = (which) => `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND ${which})`, heldByEarlier = (old, led, left, after = ">=") => record(`e.old_slug = ${old} AND e.new_slug NOT IN (${old}, ${led}) AND e.at ${after} f.created_at AND e.at < ${left}`), HELD_BY_LATER, writtenUnderAnotherPageSql = (name) => `EXISTS (SELECT 1 FROM (SELECT d.source_id, d.old_slug, d.new_slug, min(d.at) AS at FROM ${RENAMES} d
-    WHERE d.source_id = f.source_id AND d.old_slug = ${name} AND d.new_slug = p.slug GROUP BY d.source_id, d.old_slug, d.new_slug) r
-  WHERE ${heldByEarlier("r.old_slug", "r.new_slug", "r.at", ">")} OR (r.at < f.created_at AND NOT ${record("e.old_slug = p.slug AND e.new_slug = p.slug")} AND ${HELD_BY_LATER}))`;
+    AND NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = a.source_id AND h.old_slug = a.alias_slug AND h.new_slug = a.canonical_slug AND h.created_at >= a.created_at))`, record = (which) => `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND ${which})`, HELD_BY_LATER;
 var init_rename_records_sql = __esm(() => {
   HELD_BY_LATER = `r.at <= f.created_at AND EXISTS (SELECT 1 FROM pages q CROSS JOIN LATERAL (SELECT 'infinity'::timestamptz AS at WHERE q.slug = r.old_slug
     UNION ALL SELECT e.at FROM ${RENAMES} e WHERE e.source_id = q.source_id AND e.old_slug = r.old_slug AND e.new_slug = q.slug AND e.at >= f.created_at) gone
@@ -16965,8 +16963,7 @@ var init_rename_records_sql = __esm(() => {
 var PAGE_READER_TABLES, GUARD_TABLES, readsCompleteSql = (tables) => `NOT EXISTS (
   SELECT 1 FROM pg_catalog.unnest(ARRAY[${tables.map((t) => `'public.${t}'`).join(",")}]::text[]) AS guard(rel)
    WHERE pg_catalog.to_regclass(guard.rel) IS NULL
-      OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL, nameKeySql = (slug) => `(CASE WHEN split_part(${slug}, '/', 1) IN (${NAME_KEY_PAGE_DIRS.map((dir) => `'${dir}'`).join(", ")}) AND split_part(${slug}, '/', 3) = '' THEN split_part(${slug}, '/', 2) END)`, FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL, FACTS_DERIVED_FROM_GONE_SQL = `SELECT d.derived_id AS id, g.id AS page FROM gone g CROSS JOIN LATERAL (VALUES (g.id::text), (g.source_id || ':' || g.slug)) k(key)
-      JOIN derivation_inputs d ON d.input_table = 'pages' AND d.input_id = k.key AND d.derived_table = 'facts'`, FACTS_JUDGED_BY_GONE_SQL;
+      OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL;
 var init_gone_page_readers = __esm(() => {
   init_owner_only();
   init_principals();
@@ -16996,18 +16993,6 @@ var init_gone_page_readers = __esm(() => {
   GUARD_TABLES = [...PAGE_READER_TABLES, "takes", "timeline_entries"];
   FACTS_NARROWABLE_SQL = `(${readsCompleteSql(["facts", "sources", "derivation_inputs", "needs_rederive", "fact_withdrawals", "fact_purges"])}
   AND COALESCE(${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass('public.facts')", "'w'")}, false))`;
-  FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL = `SELECT e.id::text AS id, g.id AS page FROM (SELECT DISTINCT n.source_id, n.entity_slug FROM facts n WHERE n.source_id IN (SELECT source_id FROM gone) AND ${isRenamedKeySql("n.entity_slug")}) name
-      CROSS JOIN LATERAL unnest(${nameKeyPagesSql("name.entity_slug")}) AS about(slug)
-      JOIN gone g ON g.source_id = name.source_id AND g.slug = about.slug
-      JOIN facts e ON e.source_id = name.source_id AND e.entity_slug = name.entity_slug`;
-  FACTS_JUDGED_BY_GONE_SQL = `${FACTS_DERIVED_FROM_GONE_SQL}
-    UNION SELECT h.id::text, g.id FROM gone g JOIN facts h ON h.source_id = g.source_id AND h.source_markdown_slug = g.slug
-    UNION SELECT e.id::text, g.id FROM gone g CROSS JOIN LATERAL (VALUES (g.slug), (${nameKeySql("g.slug")})) n(name) JOIN facts e ON e.source_id = g.source_id AND e.entity_slug = n.name
-    UNION ${FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL}
-    UNION SELECT f.id::text, p.id FROM gone p JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql("f")} = p.slug
-    UNION SELECT f.id::text, p.id FROM gone p CROSS JOIN LATERAL (SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = p.source_id AND a.canonical_slug = p.slug
-        UNION SELECT r.old_slug FROM slug_rename_history r WHERE r.source_id = p.source_id AND r.new_slug = p.slug) earlier(name)
-      JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql("f")} = earlier.name WHERE NOT ${writtenUnderAnotherPageSql("earlier.name")}`;
 });
 // src/core/engine-sql/sources.ts
 async function listActiveSourceConfigs(exec) {
