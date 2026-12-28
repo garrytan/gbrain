@@ -192,9 +192,8 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const widening = restatedOld ? { from: restatedOld.visibility, to: 'world' } : heldFor ? { from: 'private', to: 'world' } : null;
   // What a private fact says instead of one taken from a private page goes into no file either (facts-prepare.ts). A
   // private page has none; a hold on one says so all the same, because the page can be open by the time it is released.
-  const corrected = decision.candidate ?? lexicalOld;
-  const correctsKeptOut = async (e: BrainEngine) => decision.status !== 'duplicate' && corrected !== null && input.visibility === 'private'
-    && (await e.executeRaw(`SELECT 1 FROM facts f WHERE f.id=$1 AND f.source_id=$2 AND ${keptOutOfGitSql('f')}`, [corrected.id, row.source_id])).length > 0;
+  const correctsKeptOut = async (e: BrainEngine) => decision.status !== 'duplicate' && decision.candidate !== null && input.visibility === 'private'
+    && (await e.executeRaw(`SELECT 1 FROM facts f WHERE f.id=$1 AND f.source_id=$2 AND ${keptOutOfGitSql('f')}`, [decision.candidate.id, row.source_id])).length > 0;
   const fromKeptOut = await correctsKeptOut(engine);
   const intoNoFile = async (e: BrainEngine) => await correctsKeptOut(e) && (snapshot === null || await privacyClass(e, row.source_id, snapshot.page) === null);
   const privateOrigin = await intoNoFile(engine);
