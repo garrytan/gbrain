@@ -516,7 +516,6 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
 
   afterEach(async () => {
     await engine.unsetConfig('search.collapse');
-    await engine.unsetConfig('search.qualified_aliases');
   });
 
   afterAll(async () => {
@@ -586,8 +585,7 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     expect(kContactIdx).toBeGreaterThan(kMediaIdx);
 
     // Vector-failure fallback path (keyword-only.ts searchVectorFallback) when queryEmbedFn throws:
-    // the qualified alias 'alice old archive' injects the merged redirect stub post-prioritize; prioritizePostCollapse demotes it below media.
-    await engine.setConfig('search.qualified_aliases', 'true');
+    // the merged redirect stub stays below media.
     const fallback = await hybridSearch(engine, 'alice old archive solar', {
       limit: 15,
       queryEmbedFn: async () => { throw new Error('simulated embed outage'); },
