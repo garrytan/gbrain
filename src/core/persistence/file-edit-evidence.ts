@@ -6,11 +6,10 @@
  * reached it, a checkout moved back to before a save, a half-written file. The file's history since the version the page
  * was last imported from tells them apart, line by line, and the newest commit that changed the line decides. `removed`:
  * a person's commit took it out (on a working-tree import, the uncommitted edit) and the page still had it from there: it
- * was in the version last imported, or gbrain had committed it since, or had left it in the file and the person's commit
- * was made from that (`savedInFile`). `own`: one of gbrain's did (an agent's write on another computer), and the trust rules decide as they do for any agent write.
- * `unclear`, and a line in none of them, stays, and a proposal tells the owner: a commit put it in and none took it out
- * after that, only a merge did, or Git can't answer (null: no import record, a history or a file too large to read, a
- * failed read).
+ * was in the version last imported, or a commit had put it in since. `own`: one of gbrain's did (an agent's write on
+ * another computer), and the trust rules decide as they do for any agent write. `unclear`, and a line in none of them,
+ * stays, and a proposal tells the owner: no commit ever had it, a commit put it in and none took it out after that, only a
+ * merge did, or Git can't answer (null: no import record, a history or a file too large to read, a failed read).
  */
 import { createHash } from 'node:crypto';
 import { relative, sep } from 'node:path';
@@ -18,7 +17,7 @@ import { realpathSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { hardenedGitStream, HISTORY_LOG_MESSAGE_OPTIONS, NulRecordSplitter } from '../hardened-git.ts';
-import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
+import { parseMarkdown, type ParseOpts } from '../markdown.ts';
 import type { Notice } from '../agent-output.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -85,21 +84,20 @@ export async function readFileEdit(engine: BrainEngine, input: FileEditInput): P
       parsed.set(oid, known);
       return known;
     };
-    const edit = noEdit(), atImport = await importedText(input, record, texts, steps.length ? steps.at(-1)!.before : committed), saved = savedInFile(input, published);
+    const edit = noEdit(), atImport = await importedText(input, record, texts, steps.length ? steps.at(-1)!.before : committed);
     const unwritten = record?.revision === input.base.revision, stated = atImport !== null ? readLines(atImport, input) : unwritten ? pageLines(input.base, input.sourceId) : emptyLines();
-    const step = (by: 'removed' | 'own', before: string | null, after: string | null, time: number, older: ReadonlyArray<{ before: string | null }>) => {
+    // Lines a person's commits put in since that import, and those one took out after the page was last written: together, a line of the page they committed and then deleted.
+    const put = emptyLines(), late = emptyLines();
+    const step = (by: 'removed' | 'own', before: string | null, after: string | null, time: number) => {
       const text = after ? texts.get(after)! : input.content, now = after ? linesOf(after) : readLines(text, input);
-      const seen = () => new Set([atImport ?? '', ...[before, ...older.map(one => one.before)].map(oid => oid ? texts.get(oid)! : '')].flatMap(textLines));
-      const fromSave = by === 'removed' && !!saved && time >= saved.at && atImport !== null && hasNew(textLines(text).filter(line => saved.entries.has(line)), seen);
-      const had = emptyLines(), whole = [...(before ? [texts.get(before)!] : []), ...(fromSave ? [saved.whole] : [])];
-      for (const version of whole) addLines(had, after ? readLines(version, input) : linesBeforeCut(text, version, input));
+      const had = after || !before ? linesOf(before) : linesBeforeCut(text, texts.get(before)!, input);
       addChange(edit, by, had, now, linesOf(before));
-      if (fromSave) addLines(stated, readLines(saved.whole, input));
-      if (by === 'own') addLines(stated, now, linesOf(before));
+      if (by === 'own') addLines(stated, now, linesOf(before)); else if (after) addLines(put, now, linesOf(before));
+      if (by === 'removed' && published && time > published.at) addLines(late, had, now);
     };
-    if (input.working) step('removed', committed, null, Infinity, steps);
-    steps.forEach(({ commit, before, after }, i) => step(byPerson(since.history, commit, paths) ? 'removed' : 'own', before, after, since.history.commits.get(commit)!.time, steps.slice(i + 1)));
-    for (const kind of KINDS) for (const lines of [edit.removed[kind], edit.own[kind]]) for (const line of lines) if (!stated[kind].has(line)) lines.delete(line);
+    if (input.working) step('removed', committed, null, Infinity);
+    for (const { commit, before, after } of steps) step(byPerson(since.history, commit, paths) ? 'removed' : 'own', before, after, since.history.commits.get(commit)!.time);
+    for (const kind of KINDS) for (const lines of [edit.removed[kind], edit.own[kind]]) for (const line of lines) if (!stated[kind].has(line) && !(put[kind].has(line) && late[kind].has(line))) lines.delete(line);
     // A line the page no longer had went with an agent's write before the file was committed: that commit is no one's answer about it.
     const had = pageLines(input.base, input.sourceId);
     for (const kind of KINDS) for (const line of edit.removed[kind]) if (!had[kind].has(line)) edit.removed[kind].delete(line);
@@ -136,25 +134,6 @@ async function importedText(input: FileEditInput, record: SyncImportProvenance |
   const oid = record?.blob_oid ?? record?.disk_blob_oid ?? oldest;
   if (!oid) return '';
   return texts.get(oid) ?? (await readBlobs(input.gitRoot, [oid], SYNC_READ_BOUND)).get(oid)?.toString('utf8') ?? null;
-}
-
-/** A row of a facts or takes table, or a dated line. */
-const ENTRY = /^(\|\s*\d+\s*\||-\s+\*\*\d{4}-)/;
-
-/**
- * The page as gbrain's last write left it in the file, when it did: `whole`, its `entries`, and when. A person's commit
- * after that with an entry no version before had was made from it, so what else of it the commit lacks they took out,
- * though no commit ever held it. Without one the file may have been put back to before the write.
- */
-function savedInFile({ base }: FileEditInput, published: Published | null): { whole: string; entries: ReadonlySet<string>; at: number } | null {
-  const whole = published && serializePageToMarkdown(base.page, base.tags);
-  return whole && sha256(whole) === published.hash ? { whole, entries: new Set(textLines(whole).filter(line => ENTRY.test(line))), at: published.at } : null;
-}
-
-function hasNew(lines: readonly string[], seen: () => ReadonlySet<string>): boolean {
-  if (!lines.length) return false;
-  const known = seen();
-  return lines.some(line => !known.has(line));
 }
 
 const KINDS = ['facts', 'takes', 'timeline', 'tags'] as const;

@@ -762,29 +762,53 @@ onEach('timeline lines that get another bullet are not deleted', async b => {
   expect((await b.rows()).timeline).toEqual(ALL.timeline);
 });
 
-for (const working of [false, true]) onEach(`a line an agent saved goes when the owner deletes it before any commit had it (${working ? 'uncommitted' : 'committed'})`, async b => {
+for (const way of ['commits and deletes it', 'confirms the listed line']) onEach(`a line an agent saved that no commit had stays when the owner deletes it, and goes once he ${way}`, async b => {
   await b.save();
-  const pruned = aboutAlice(without(/saved a giraffe/)(b.read()));
-  writeFileSync(join(b.root, PATH), pruned);
-  if (!working) git(b.root, 'commit', '-qam', 'my edit');
-  await b.sync({ workingTree: working });
-  expect(await b.rows()).toEqual({ ...SAVED, facts: ALL.facts });
+  const prune = without(/saved a giraffe/);
+  for (const workingTree of [true, false]) {
+    writeFileSync(join(b.root, PATH), prune(aboutAlice(b.read())));
+    if (!workingTree) git(b.root, 'commit', '-qam', 'my edit');
+    const result = await b.sync({ workingTree });
+    expect(await b.rows()).toEqual(SAVED);
+    if (workingTree) expect(result.reason_notices?.map(notice => notice.code)).toEqual(['file_lines_kept']);
+  }
+  expect(await b.kept()).toEqual(['facts']);
+  const [item] = await b.engine.executeRaw<{ id: number }>("SELECT id FROM trust_proposals WHERE status='pending' AND before_state->>'from_file'='true'");
+  const confirm = () => decideTrustProposal(b.engine, Number(item!.id), 'accept', { confirmation: { via: 'tty' } });
+  if (way.startsWith('confirms')) await confirm();
+  else {
+    await b.night();
+    expect(b.read()).toContain('saved a giraffe');
+    await Bun.sleep(1100);
+    git(b.root, 'commit', '-qam', 'all of today');
+    b.edit(prune);
+    await b.sync();
+  }
+  const gone = { ...SAVED, facts: ALL.facts };
+  expect(await b.rows()).toEqual(gone);
   await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
   await b.night();
+  await b.sync();
+  expect(await b.rows()).toEqual(gone);
   expect(b.read()).not.toContain('saved a giraffe');
+  if (!way.startsWith('confirms')) await confirm();
+  expect(await b.kept()).toEqual([]);
+  expect(await b.rows()).toEqual(gone);
 });
 
 onEach('a line an agent saved goes when the owner commits it himself and deletes it later, without a sync in between', async b => {
   await b.save();
+  await Bun.sleep(1100);
   git(b.root, 'commit', '-qam', 'all of today');
   b.edit(without(/saved a giraffe/));
   await b.sync();
   expect(await b.rows()).toEqual({ ...SAVED, facts: ALL.facts });
 });
 
-onEach('a note an agent creates loses the lines the owner deletes before he first commits it', async b => {
+onEach('a note an agent creates loses the lines the owner deletes after he first commits it, without a sync in between', async b => {
   await b.agent('put_page', { slug: BOB, content: bobNote(['He likes tea', 'He likes zebras']) });
   const file = join(b.root, `${BOB}.md`);
+  await Bun.sleep(1100);
   git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'a new note');
   writeFileSync(file, without(/zebras/)(readFileSync(file, 'utf8'))); git(b.root, 'commit', '-qam', 'my edit');
   await b.sync();

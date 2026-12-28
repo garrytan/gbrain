@@ -98,6 +98,9 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   reason (a save that never reached the file, an older checkout) stays, the
   sync says so (`file_lines_kept`), and `gbrain trust review` lists it:
   `gbrain trust confirm tp<N>` removes it, `gbrain trust drop tp<N>` keeps it.
+  A line no commit ever had also stays when you delete it: the next nightly run
+  writes it back to the file. Confirm it in the review, or commit the
+  file with the line first and then delete it.
 - **A restated private fact stays private.** When a remote `remember`, or
   a `## Facts` row of a page write, repeats the exact claim of a
   private fact that a more trusted writer saved about the same entity (on

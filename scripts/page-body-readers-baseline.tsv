@@ -898,4 +898,3 @@ src/mcp/scope-db-targets.ts	computeStep4PageSha256	field	INLINE	short-circuits s
 src/mcp/scope-middleware.ts	derivePostResultSha256	field	NONE	not a stored Page row: reads the wire JSON compiled_truth field returned by get_page to verify post-dispatch expected_sha256
 src/core/persistence/file-edit-evidence.ts	bodyLines	field	INLINE	its caller halfWritten returns before it for a page whose body is unread; its rows then stay
 src/core/persistence/file-edit-evidence.ts	pageLines	field	INLINE	its callers readFileEdit and editOverPage return null before it for a page whose body is unread
-src/core/persistence/file-edit-evidence.ts	savedInFile	call:serializePageToMarkdown	INLINE	its caller readFileEdit returns null before it for a page whose body is unread; compared by hash with the file gbrain wrote
