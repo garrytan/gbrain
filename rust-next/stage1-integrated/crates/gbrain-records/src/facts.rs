@@ -124,7 +124,7 @@ fn fact_print(names: &Names, source: &str, fingerprint: &str) -> Vec<u8> {
     key(FACT_TEXT, &[&hash])
 }
 /// A withdrawal in a file can have the newer print of the words or the older one.
-fn text_notes(names: &Names, f: &Fact, id: u64) -> BTreeSet<Vec<u8>> {
+pub(crate) fn text_notes(names: &Names, f: &Fact, id: u64) -> BTreeSet<Vec<u8>> {
     let both = [fingerprint(&f.text), first_fingerprint(&f.text)];
     let note = |print: &String| {
         let text = fact_print(names, &f.source, print);
@@ -163,6 +163,10 @@ impl<T: Tables> Reader<T> {
             }
         }
         Ok(None)
+    }
+    /// The page of its own source that a fact is about.
+    pub(crate) fn subject_page(&self, f: &Fact) -> Result<Option<u64>> {
+        Ok(self.page_about(&f.source, f.about_whom())?.map(|p| p.0))
     }
     /// The page that a subject stands for, and all names of it, so that `carol`, `people/carol` and the name that page has since are one.
     pub(crate) fn subject(&self, source: &str, subject: &str) -> Result<Subject> {
@@ -621,21 +625,37 @@ impl Writer<'_> {
     /// The page is purged. The facts on it go, and those that are only about it stay.
     pub(crate) fn purge_facts_of(&mut self, page: u64) -> Result<()> {
         for id in self.r.facts_of(page)? {
-            let Some(mut f) = self.r.get::<Fact>(id, 0)? else {
+            let Some(f) = self.r.get::<Fact>(id, 0)? else {
                 continue;
             };
             if f.page == page {
                 self.drop_fact(id)?;
-            } else {
-                self.unnote(&fact_of(page, id))?;
-                f.about = 0;
-                self.look_for_subject(&mut f)?;
-                if f.about != 0 {
-                    self.note(&fact_of(f.about, id), 0)?;
-                }
-                self.put(id, 0, &f)?;
-                self.wait_for_subject(id, &f)?;
             }
+        }
+        self.leaves_facts_about(page)
+    }
+    /// Facts on other pages that are about this one aren't about it any more, but about whoever has its name.
+    pub(crate) fn leaves_facts_about(&mut self, page: u64) -> Result<()> {
+        for id in self.r.facts_of(page)? {
+            let Some(mut f) = self.r.get::<Fact>(id, 0)?.filter(|f| f.page != page) else {
+                continue;
+            };
+            self.unnote(&fact_of(page, id))?;
+            f.about = 0;
+            self.look_for_subject(&mut f)?;
+            if f.about != 0 {
+                self.note(&fact_of(f.about, id), 0)?;
+            }
+            self.put(id, 0, &f)?;
+            self.wait_for_subject(id, &f)?;
+        }
+        Ok(())
+    }
+    /// A page that gets a name of its subject isn't what it's about.
+    pub(crate) fn forgets_subject(&mut self, id: u64, f: &Fact) -> Result<()> {
+        for name in names_of_subject(f.about_whom()) {
+            let name = self.r.names.name(&f.source, &name);
+            self.unnote(&key(FACT_ABOUT_NAME, &[&name, &id.to_be_bytes()]))?;
         }
         Ok(())
     }
@@ -729,7 +749,7 @@ impl Writer<'_> {
     }
 }
 
-fn fact_of(page: u64, fact: u64) -> Vec<u8> {
+pub(crate) fn fact_of(page: u64, fact: u64) -> Vec<u8> {
     key(FACT_OF_PAGE, &[&page.to_be_bytes(), &fact.to_be_bytes()])
 }
 

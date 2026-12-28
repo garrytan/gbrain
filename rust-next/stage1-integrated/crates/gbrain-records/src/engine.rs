@@ -621,6 +621,7 @@ impl Inner {
                 };
                 let newer = saves_of(&waiting, &here);
                 // Git's text is private again, unless a later save opens it as well.
+                let moved = waiting[&n].saving.clone();
                 let mut closed = waiting[&n].saving.opens.clone();
                 closed.retain(|_| waiting[&n].saving.after.is_empty());
                 let mut later = waiting.clone();
@@ -631,6 +632,7 @@ impl Inner {
                 for slug in closed.iter().filter_map(|p| pages.slug(p)) {
                     w.closes(source, &slug, lsn)?;
                 }
+                w.comes_back(&moved, &*pages, lsn)?;
                 let mut now = now.to_vec();
                 now.retain(|f| !newer.contains_key(&f.path));
                 let read = files::read(&*pages, source, &now);

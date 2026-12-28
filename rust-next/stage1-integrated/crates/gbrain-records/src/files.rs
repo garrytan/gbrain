@@ -6,6 +6,7 @@
 use crate::beside::{self, Held};
 use crate::change::{date_and_time, purged_text, stay_private};
 use crate::follow::{Commit, Content, File, Followed, Outcome, Since};
+use crate::goes_along::Place;
 use crate::rows::{
     Before, Body, Chunk, Link, Older, Page, Saving, TimelineEntry, Unread, Withdrawal,
 };
@@ -262,13 +263,21 @@ impl Writer<'_> {
         }
         if !s.after.is_empty() {
             for path in &s.opens {
-                self.leaves(&s.source, path, pages)?;
+                self.leaves(&s.source, path, None, pages, lsn)?;
             }
         }
         let read = read(pages, &s.source, &on_disk(s));
         let mut files = self.as_pages(&s.source, read, |_| lsn, !self.again)?;
         if let Some((source, path)) = &s.moved_from {
-            let page = self.leaves(source, path, pages)?;
+            let new = s.save.files.first().map(|f| &*f.path).unwrap_or_default();
+            let new_slug = pages.slug(new);
+            let to = new_slug.as_ref().map(|slug| Place {
+                source: &s.source,
+                slug,
+                path: new,
+                is_private: files.iter().any(|f| f.now.as_ref().is_some_and(|n| n.page.is_private())),
+            });
+            let page = self.leaves(source, path, to, pages, lsn)?;
             if page == 0 && !self.again {
                 return refuse(format!("changed_meanwhile: {path}"));
             }
@@ -338,7 +347,14 @@ impl Writer<'_> {
     }
 
     /// The page of this file is in another source from now on. Gives its number, or 0 if there is none.
-    fn leaves(&mut self, source: &str, path: &str, pages: &dyn Pages) -> Result<u64> {
+    fn leaves(
+        &mut self,
+        source: &str,
+        path: &str,
+        to: Option<Place>,
+        pages: &dyn Pages,
+        lsn: u64,
+    ) -> Result<u64> {
         let Some(slug) = pages.slug(path) else {
             return Ok(0);
         };
@@ -346,8 +362,29 @@ impl Writer<'_> {
         let Some((page, row)) = self.r.page_from(source, &slug, path)? else {
             return Ok(0);
         };
-        self.take_out(page, &row, true)?;
+        match to {
+            Some(to) if self.is_from_a_copy(page, &row)? => self.goes_along(page, &row, to, lsn)?,
+            _ => self.take_out(page, &row, true)?,
+        }
         Ok(page)
+    }
+    /// Git didn't take the move. The page's file is back, and what the file doesn't say goes back to it.
+    pub(crate) fn comes_back(&mut self, s: &Saving, pages: &dyn Pages, lsn: u64) -> Result<()> {
+        let (Some((source, path)), Some(file)) = (&s.moved_from, s.save.files.first()) else {
+            return Ok(());
+        };
+        let (Some(slug), Some(now)) = (pages.slug(path), pages.slug(&file.path)) else {
+            return Ok(());
+        };
+        let there = self.r.page_from(&s.source, &now, &file.path)?;
+        if let Some((page, row)) = there
+            && self.is_from_a_copy(page, &row)?
+            && self.r.page_at(source, &slug)?.is_none()
+        {
+            let to = Place { source, slug: &slug, path, is_private: false };
+            self.goes_along(page, &row, to, lsn)?;
+        }
+        Ok(())
     }
     /// Words that were purged and are saved again on purpose may come from Git too from now on.
     pub(crate) fn said_again(&mut self, now: &Content) -> Result<()> {

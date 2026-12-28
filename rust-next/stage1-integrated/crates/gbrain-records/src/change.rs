@@ -5,7 +5,7 @@
 
 use crate::access::is_id;
 use crate::facts::{Made, withdrawn};
-use crate::load::with_copied;
+use crate::load::{is_copied, with_copied};
 use crate::rows::{
     Body, Change, Chunk, Fact, Link, Loading, Origin, OtherName, Page, Row, Settings, Source, Take,
     TimelineEntry, Version,
@@ -441,6 +441,16 @@ impl Writer<'_> {
         }
         Ok(other)
     }
+    /// A copied page that came from another source has links to pages there. The same name in its text still means those.
+    fn links_elsewhere(&self, had: &[(u64, Link)], source: &str, slug: &str) -> Result<Option<u64>> {
+        for (_, l) in had.iter().filter(|(_, l)| l.to != 0 && is_copied(&l.kept)) {
+            let to = self.r.get::<Page>(l.to, 0)?;
+            if to.is_some_and(|p| p.source != source && names_of(&p).any(|n| n == slug)) {
+                return Ok(Some(l.to));
+            }
+        }
+        Ok(None)
+    }
     pub(crate) fn put_links(
         &mut self,
         page: u64,
@@ -455,7 +465,11 @@ impl Writer<'_> {
         let had = self.r.children::<Link>(page)?;
         let mut wanted: Vec<Link> = Vec::new();
         for (slug, link) in links {
-            let to = match self.r.page_meant(&new.source, slug, false)? {
+            let to = match self.links_elsewhere(&had, &new.source, slug)? {
+                None => self.r.page_meant(&new.source, slug, false)?,
+                to => to,
+            };
+            let to = match to {
                 // A link that is there stays, also to a page that is deleted, or else to one that had this name before.
                 None => (self.r.called(&new.source, slug)?.into_iter())
                     .filter(|c| had.iter().any(|(_, h)| h.to == c.0))
@@ -517,7 +531,7 @@ impl Writer<'_> {
         self.note(&at, 0)
     }
     /// By which it's found from where it points at.
-    fn link_note(&self, page: u64, id: u64, link: &Link, source: &str) -> Vec<u8> {
+    pub(crate) fn link_note(&self, page: u64, id: u64, link: &Link, source: &str) -> Vec<u8> {
         if link.to != 0 {
             return link_key(link.to, page, id);
         }
@@ -687,7 +701,7 @@ impl Writer<'_> {
         }
         self.unnote(&self.r.private_name(source, slug))
     }
-    fn put_saved(&mut self, id: u64, now: Option<Saved>) -> Result<()> {
+    pub(crate) fn put_saved(&mut self, id: u64, now: Option<Saved>) -> Result<()> {
         let was = self.r.saved(id)?;
         if was == now {
             return Ok(());
@@ -759,6 +773,14 @@ impl Writer<'_> {
     }
     /// Its names, its text and what is on it. A link to it goes to the page that has its name now. If there is none, it stays as a name, or goes too.
     pub(crate) fn take_out(&mut self, id: u64, old: &Page, links_stay: bool) -> Result<()> {
+        self.leaves_its_names(id, old, links_stay)?;
+        self.drop_rows(id)?;
+        self.changed.insert(small(id));
+        self.put_saved(id, None)?;
+        self.purge_facts_of(id)
+    }
+    /// Nothing finds it by its names any more.
+    pub(crate) fn leaves_its_names(&mut self, id: u64, old: &Page, links_stay: bool) -> Result<()> {
         for slug in names_of(old) {
             let name = self.r.names.name(&old.source, slug);
             self.unnote(&key(NAME, &[&name, &id.to_be_bytes()]))?;
@@ -789,10 +811,7 @@ impl Writer<'_> {
                 }
             }
         }
-        self.drop_rows(id)?;
-        self.changed.insert(small(id));
-        self.put_saved(id, None)?;
-        self.purge_facts_of(id)
+        Ok(())
     }
     /// A page is purged. Links it stated, and facts, entries and takes that the brain made from its words, go, wherever they are, and so does what it made from those pages it
     /// made from it, however far. The pages may hold what a person wrote as well, so they are only deleted, and can't be restored.
