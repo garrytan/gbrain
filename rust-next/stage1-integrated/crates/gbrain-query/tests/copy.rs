@@ -847,3 +847,29 @@ fn a_copy_of_an_older_release_says_that_it_needs_a_new_one() {
         );
     }
 }
+
+/// Such a file has what the repositories don't, and a copy has rows that neither would bring back.
+#[test]
+fn a_copy_makes_no_backup_that_would_leave_something_out() {
+    let dir = copied("backup");
+    let to = dir.0.join("backup-file");
+    let said = Command::new(PROGRAM)
+        .args([
+            "backup",
+            dir.0.to_str().unwrap(),
+            "--to",
+            to.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&said.stdout),
+        String::from_utf8_lossy(&said.stderr)
+    );
+    assert!(
+        !said.status.success() && all.contains("back up the whole folder"),
+        "{all}"
+    );
+    assert!(!to.exists());
+}

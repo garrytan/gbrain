@@ -144,9 +144,9 @@ for (const kind of testBackends()) describe(`physical root birth drift (${kind})
   const put = (f: Fixture, slug: string) => withVerifiedLocalRegistration(engine, f.registration, () =>
     operationsByName.put_page!.handler(f.ctx, { source_id: f.source, slug, request_id: randomUUID(),
       content: '---\ntype: note\ntitle: Example\n---\nA managed observation on a drifted root.\n' }))
-    // The journal keeps code and message: the message names the relocated-root exit; writer status carries the filled commands.
+    // The journal keeps code and message: the message says the folder is a copy, and the receipt's fix names the one command.
     .then(r => (r as { state: string }).state, (e: { code?: string; message?: string }) =>
-      `${e.code}${e.message?.includes('self-transfer that confirms a relocated root') ? '/relocated-root-exit' : ''}`);
+      `${e.code}${e.message?.includes('was copied, restored or replaced') ? '/set-path-exit' : ''}`);
   /** The reporter's table: the stamp written by the creating process sits `delta` ns from what later processes read. */
   const drift = (f: Fixture, delta: bigint) => {
     const stamp = readJson(f.marker);
@@ -168,17 +168,15 @@ for (const kind of testBackends()) describe(`physical root birth drift (${kind})
     }
   }), 60_000);
 
-  test('a stamp 1 µs + 1 ns or 5 s away refuses with physical_root_directory_changed and the filled relocated-root exit, marker untouched', () => fixture(async f => {
+  test('a stamp 1 µs + 1 ns or 5 s away refuses with physical_root_directory_changed and names the one command that confirms the folder, marker untouched', () => fixture(async f => {
     expect(await put(f, 'notes/before-drift')).toBe('committed');
     const binding = (await getWorktreeBinding(engine, f.source))!;
     for (const delta of [-1001n, 1001n, -5_000_000_000n]) {
       const stamped = drift(f, delta);
-      expect(await put(f, `notes/drift-${delta < 0n ? `minus${-delta}` : delta}`)).toBe('recovery_required/relocated-root-exit');
+      expect(await put(f, `notes/drift-${delta < 0n ? `minus${-delta}` : delta}`)).toBe('recovery_required/set-path-exit');
       const refused = await refusal(binding);
       expect(refused).toMatchObject({ code: 'recovery_required', detail: 'physical_root_directory_changed' });
-      expect(refused!.suggestion).toContain(`gbrain sources writer transfer prepare ${f.source} --self-transfer --confirm-relocated-root`);
-      expect(refused!.suggestion).toContain(`gbrain sources writer transfer accept ${f.source} --path ${f.root} --expected-epoch ${binding.owner_epoch}`);
-      expect(refused!.suggestion).toContain('--self-transfer --confirm-relocated-root --admin-intent writer_transfer_accept');
+      expect(refused!.suggestion).toContain(`gbrain sources set-path ${f.source} ${f.root}`);
       expect(readJson(f.marker)).toEqual({ ...stamped, birth: (BigInt(stamped.birth) + delta).toString() });
       writeJson(f.marker, stamped);
     }
@@ -193,7 +191,7 @@ for (const kind of testBackends()) describe(`physical root birth drift (${kind})
       [{ token: randomUUID() }, undefined], [{ brainId: randomUUID() }, undefined], [{ worktreeId: randomUUID() }, undefined],
       [{ root: `${f.root}-other` }, undefined],
       [{ inode: (BigInt(stamped.inode) + 1n).toString() }, 'physical_root_directory_changed'],
-      [{ inode: (BigInt(stamped.inode) + 1n).toString(), device: (BigInt(stamped.device) + 1n).toString() }, undefined],
+      [{ inode: (BigInt(stamped.inode) + 1n).toString(), device: (BigInt(stamped.device) + 1n).toString() }, 'physical_root_directory_changed'],
       [{ birth: 'abc' }, undefined], [{ birth: '' }, undefined],
       [{ birth: '0' }, 'physical_root_directory_changed'],
     ];
@@ -202,7 +200,7 @@ for (const kind of testBackends()) describe(`physical root birth drift (${kind})
       const refused = await refusal(binding);
       expect(refused).toMatchObject({ code: 'recovery_required' });
       expect(refused!.detail).toBe(detail);
-      expect(await put(f, `notes/${Object.keys(change).join('-')}`)).toBe(`recovery_required${detail ? '/relocated-root-exit' : ''}`);
+      expect(await put(f, `notes/${Object.keys(change).join('-')}`)).toBe(`recovery_required${detail ? '/set-path-exit' : ''}`);
       expect(readJson(f.marker)).toEqual({ ...stamped, ...change });
       expect(readJson(physicalRootReservationPath(f.root))).toMatchObject({ initialBirth: stamped.birth });
     }
@@ -210,20 +208,22 @@ for (const kind of testBackends()) describe(`physical root birth drift (${kind})
     expect(await put(f, 'notes/after')).toBe('committed');
   }), 60_000);
 
-  test('a directory recreated at the recorded path refuses with the new detail, and the named relocated-root self-transfer restores writes', () => fixture(async f => {
+  test('a directory recreated at the recorded path without a page file refuses with the new detail, and the relocated-root self-transfer restores writes', () => fixture(async f => {
     expect(await put(f, 'notes/before-recreate')).toBe('committed');
     const binding = (await getWorktreeBinding(engine, f.source))!;
     await disposePersistenceConsumer(engine);
-    // A restore from backup: new directory at the same path with the same bytes (new inode, new birth time, same device).
+    // A restore from backup: new directory at the same path with the same bytes (new inode, new birth time, same device),
+    // but without the newest page, so it is never adopted by itself.
     const previous = `${f.root}.previous`;
     renameSync(f.root, previous); mkdirSync(f.root); cpSync(previous, f.root, { recursive: true }); rmSync(previous, { recursive: true, force: true });
+    rmSync(join(f.root, 'notes/before-recreate.md'));
     expect(statSync(f.root, { bigint: true }).ino.toString()).not.toBe(readJson(f.marker).inode);
     const refused = await refusal(binding);
     expect(refused).toMatchObject({ code: 'recovery_required', detail: 'physical_root_directory_changed' });
-    expect(refused!.suggestion).toContain('--self-transfer --confirm-relocated-root');
+    expect(refused!.suggestion).toContain(`gbrain sources set-path ${f.source} ${f.root}`);
     expect(() => assertPhysicalRoot(f.root, { worktreeId: binding.worktree_id, coordinationPath: binding.coordination_path }))
       .toThrow(expect.objectContaining({ code: 'recovery_required', detail: 'physical_root_directory_changed' }));
-    expect(await put(f, 'notes/while-recreated')).toBe('recovery_required/relocated-root-exit');
+    expect(await put(f, 'notes/while-recreated')).toBe('recovery_required/set-path-exit');
     const administer = async (operation: 'writer_transfer_prepare' | 'writer_transfer_accept', params: Record<string, unknown>) =>
       runPersistenceAdministration(engine, operation, { ...params, ...await reviewedWriterIntent(engine, operation) });
     // Without --confirm-relocated-root the self-transfer still refuses: the waiver is deliberate.

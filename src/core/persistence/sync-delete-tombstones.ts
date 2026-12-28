@@ -86,6 +86,36 @@ export const syncDeleteOrigin = (alias: string): string => `(EXISTS (SELECT 1 FR
       AND sdr.intent IS NOT NULL AND NOT sdr.compacted AND sdr.state = 'committed' AND sdr.intent->>'kind' = 'managed_sync_delete'
       AND sdr.completed_at >= ${alias}.deleted_at))`;
 
+const HELD_RETURN = (alias: string) => `sdh.op = '${SYNC_DELETE_TOMBSTONE_OP}' AND sdh.fingerprint = ${alias}.id::text
+      AND ${alias}.deleted_at = (sdh.completed_keys->0->>'deleted_at')::timestamptz AND sdh.completed_keys->0->'older_folder' IS NOT NULL`;
+/** `syncDeleteOrigin`, while a file at the page's path is a later wish to have the page back, not what an older folder brought along (`holdReturnedFiles`). */
+export const syncDeleteReturns = (alias: string): string => `(${syncDeleteOrigin(alias)} AND NOT EXISTS (SELECT 1 FROM op_checkpoints sdh WHERE ${HELD_RETURN(alias)}))`;
+
+/**
+ * #7671: the files of these pages, which a sync deleted, came with an older folder the owner named, so sync holds them
+ * instead of bringing the pages back, until the folder has caught up with the deletion (`releaseReturnedFiles`).
+ */
+export async function holdReturnedFiles(tx: Pick<BrainEngine, 'executeRaw'>, pages: Array<{ source_id: string; slug: string; head: string | null }>): Promise<void> {
+  if (!pages.length) return;
+  await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+    SELECT $1, p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'incarnation', s.incarnation::text, 'page_id', p.id, 'slug', p.slug,
+      'source_path', p.source_path, 'deleted_at', p.deleted_at, 'older_folder', jsonb_build_object('head', g.head))), now()
+    FROM pages p JOIN sources s ON s.id = p.source_id JOIN unnest($2::text[], $3::text[], $4::text[]) AS g(source_id, slug, head) ON g.source_id = p.source_id AND g.slug = p.slug
+    WHERE p.deleted_at IS NOT NULL AND ${syncDeleteOrigin('p')}
+    ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at = now(), completed_keys = CASE WHEN (op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz = (EXCLUDED.completed_keys->0->>'deleted_at')::timestamptz
+      THEN jsonb_build_array((op_checkpoints.completed_keys->0) || jsonb_build_object('older_folder', EXCLUDED.completed_keys->0->'older_folder')) ELSE EXCLUDED.completed_keys END`,
+  [SYNC_DELETE_TOMBSTONE_OP, pages.map(page => page.source_id), pages.map(page => page.slug), pages.map(page => page.head)]);
+}
+export interface HeldReturn { source_id: string; slug: string; id: string; path: string; head: string | null }
+/** The files `holdReturnedFiles` still holds for a source, with the commit the older folder was at. */
+export async function heldReturnedFiles(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<HeldReturn[]> {
+  return engine.executeRaw<HeldReturn>(`SELECT p.source_id, p.slug, p.id::text AS id, COALESCE(p.source_path, p.slug || '.md') AS path, sdh.completed_keys->0->'older_folder'->>'head' AS head
+    FROM op_checkpoints sdh JOIN pages p ON p.source_id = $1 AND p.deleted_at IS NOT NULL AND ${HELD_RETURN('p')} WHERE sdh.op = '${SYNC_DELETE_TOMBSTONE_OP}'`, [sourceId]);
+}
+export async function releaseReturnedFiles(engine: Pick<BrainEngine, 'executeRaw'>, pages: HeldReturn[]): Promise<void> {
+  if (pages.length) await engine.executeRaw("UPDATE op_checkpoints SET completed_keys = jsonb_build_array((completed_keys->0) - 'older_folder') WHERE op = $1 AND fingerprint = ANY($2::text[])", [SYNC_DELETE_TOMBSTONE_OP, pages.map(page => page.id)]);
+}
+
 /**
  * Every tombstone a managed sync made whose content no live page of its source holds (`expired`: older than the cutoff),
  * whatever its age, so a purge that excludes them cannot race a tombstone across its cutoff. One made under a claim no
