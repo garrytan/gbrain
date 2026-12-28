@@ -654,7 +654,7 @@ function withSessionFiles(entries: ArchiveScanEntry[]): ArchiveScanEntry[] {
 const FLUSH_DAYS = 200;
 
 /** Bump when the built-in redaction detectors change, so backfill re-redacts finished days written under the old ones. */
-const ARCHIVE_REDACTION_RULES = 'archive-redaction-2';
+const ARCHIVE_REDACTION_RULES = 'archive-redaction-3';
 const ARCHIVE_LOCK_PREFIX = 'transcripts-archive:';
 const FLUSH_BYTES = 8 * 1024 * 1024;
 
@@ -990,7 +990,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const { input: dayInput, ids, times, reread, names, onPage, row, state } = await keepSavedDay(engine, sourceId, prior(outcome.day), resolved, {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
-      }, conv.session, own, redact, secrets.explains, () => daysOf(entry.harness, hash).filter(row => row.day !== outcome.day));
+      }, conv.session, own, redact, secrets.explains, () => daysOf(entry.harness, hash).filter(row => row.day !== outcome.day), [...slices.keys()]);
       let rendered = renderArchiveDay(dayInput);
       let contentHash = archiveDayHash(rendered);
       Object.assign(outcome, {

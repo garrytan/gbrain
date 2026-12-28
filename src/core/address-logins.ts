@@ -217,6 +217,9 @@ export function loginAddresses(text: string, before = ''): LoginAddress[] {
   return out;
 }
 
+/** Whether a text of a page that shows `mark` for its addresses gives a login away: one that is hidden wherever it is said. The stand-in begins with `p`: the page shows `-pP@SS.WORD` as `-` and the mark. */
+export const namesLogin = (text: string, mark: string, before = '') => loginAddresses(text.replaceAll(mark, 'p@example.invalid'), before).some(login => login.sure);
+
 /** The logins of several texts that are said together: an address among them is one wherever it stands. `befores`: what is said right before each (`aboveNext`). */
 export function sureLogins(texts: readonly string[], befores: readonly string[] = []): Set<string> {
   const out = new Set<string>();

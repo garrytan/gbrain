@@ -10,6 +10,33 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.893.0] - 2026-12-28
+
+**Ordinary email addresses in a saved chat stay readable after the tool has shortened its chat file.**
+
+**A login that a saved chat already hides stays hidden in more cases after the tool has shortened its chat file.**
+
+**An OpenClaw turn that is retried after a failed skill lookup no longer gets the session-start brief or the suggestions twice.**
+
+**A save that leaves out purged facts tells only the owner that the page itself was purged.**
+
+### Fixed
+- When a chat file had lost messages, 0.60.892.0 could hide every address in that chat, new messages included. Losing a message such as "Can somebody reset the password of alice@acme-example.test?" was enough, and on a day that an earlier version had saved, losing any message was. Now an address is hidden only when the lost message really gave a login away.
+- Days that 0.60.892.0 saved that way come right as long as the chat file still has the text. Recent days do so by themselves the next time gbrain saves the chat. For older ones, run `gbrain transcripts archive backfill --from <day>`. One run does 30 days and says how many are left.
+- A login that gbrain hid stays hidden in later messages, also when an older version saved the chat in between.
+
+- After a chat file had lost messages, a login that looks like an email address stays hidden in three more cases: the lost message was a command with the password right behind an option such as `-p`; two messages differed only in their login; or a day that was never archived had named it.
+
+- When the first skill lookup of a turn failed or missed its deadline and OpenClaw then retried the turn twice after provider errors, the third attempt carried the session-start brief (or the suggestions) a second time. The plugin code version goes to 25: rerun `gbrain setup openclaw` with the flags you installed with, then restart the gateway.
+
+### Known limits
+- If the chat lost a message that did give a login away, and 0.60.890.0 or earlier saved it, gbrain can't tell which address was the login. It still redacts all addresses in what it adds to that chat, except those the chat's pages already show. The tool's own chat file still has them.
+- If gbrain can't know what the chat lost (it began before its first saved day, or more than two days in a row between saved ones were never archived), a saved message that already shows a redacted address keeps it. New messages stay readable.
+- In rare cases a login in a shortened chat can still show on a later day.
+
+### Changed
+- When someone else saves a page over a remote connection, the receipt still gives the numbers of the fact rows it left out. It no longer names `gbrain pages unpurge`, and it reads the same whether the page or only the fact was purged. The local command line and the owner's own credential get the full notice as before. An agent whose credential isn't bound to the owner gets the short one; the owner can then look with `gbrain pages purges list` on the brain host.
+
 ## [0.60.892.0] - 2026-12-28
 
 **Asking what somebody said about something now finds their page more often, and answers hold as many pages as fit.** A `search` or `query` with no limit stopped at three pages found by meaning, which could hide the right one ranked fourth or fifth. What your agent looks up now also arrives whole in Claude Code and Codex instead of as a short preview.
