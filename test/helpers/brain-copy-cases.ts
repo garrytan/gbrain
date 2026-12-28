@@ -43,7 +43,7 @@ export function brainCopyCases(get: () => BrainEngine): void {
     for (const [table, rows] of seen.rows) if (FATES.get(table) === 'kept' || found[table]) expect({ table, rows: found[table] }).toEqual({ table, rows });
     expect(lines.flatMap(l => l.page?.chunks ?? []).length).toBe(counted.chunks!);
     expect(lines.filter(l => l.purged)).toEqual([{ purged: { source: 'default', content_hash: 'aa11' } }]);
-    expect(lines.filter(l => l.withdrawn).map(l => l.withdrawn.fingerprint)).toEqual(['bb22', 'cc33']);
+    expect(lines.filter(l => l.withdrawn).map(l => l.withdrawn.fingerprint)).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/), 'bb22', 'cc33']);
     expect(lines.at(-1)).toEqual({ end: {} });
     // Whole, not only the hash.
     expect(JSON.stringify(lines.filter(l => l.source))).toContain('notes/purged');
@@ -65,7 +65,7 @@ export function brainCopyCases(get: () => BrainEngine): void {
       expect(passage!.kept.rows.chunk_text[0]).toContain('quietly');
     }
     expect(page('notes/older').vectors).toEqual({});
-    expect([sent.hidden_passages, sent.closed_sources]).toEqual([3, 1]);
+    expect([sent.hidden_passages, sent.closed_sources]).toEqual([3, 4]);
     const alice = page('people/alice-example');
     expect(alice.open).toBe(true);
     expect(alice.body.truth).toContain('leave quietly');
@@ -73,6 +73,8 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(alice.body.open[0]).not.toContain('leave quietly');
     expect(alice.versions.map((v: Line) => v[1])).toEqual([false, true, false]);
     expect(alice.versions[2][2].open[0]).not.toContain('leave quietly');
+    // It says why the text changed into one that is private.
+    expect([alice.versions[0][2].reason, JSON.parse(alice.versions[0][2].kept.postgres).change_reason]).toEqual([undefined, 'moved']);
     // Only the owner gets `kept`; everything else here is for whoever reads the page.
     const shown = JSON.stringify([alice.links, alice.entries].map(rows => rows.map(([, r]: [number, Line]) => ({ ...r, kept: null }))));
     expect(shown).not.toContain('quietly');
@@ -80,12 +82,13 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(alice.page.kept.rows.timeline_entries[0]).toContain('lighthouse');
     expect(alice.page.other_names).toEqual([{ slug: 'ally', moved: false }, { slug: 'people/ally', moved: false }, { slug: 'people/a', moved: true }, { slug: 'people/b', moved: true }]);
     const facts = lines.filter(l => l.fact).map(l => l.fact);
-    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Zed works at Acme', 'world'], ['Zed wants to leave quietly', 'private'], ['Somebody sails', 'world'], ['Somebody sank', 'private']]);
+    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Zed works at Acme', 'world'], ['Zed wants to leave quietly', 'private'], ['Somebody sails', 'world'], ['Somebody owns a zeppelin', 'private'], ['Somebody owned a kite', 'private'], ['Somebody sank', 'private']]);
     expect(facts[0].fact.superseded_by).toBe(facts[4].id);
     expect(facts[0].id).toBeGreaterThan(Math.max(...Object.values(ids)));
     expect([facts[0].fact.valid_from, facts[0].fact.valid_until]).toEqual(['2026-01-01', '2026-05-01T10:30:00.000Z']);
     const source = (id: string) => { const { kept: _, ...rest } = lines.find(l => l.source?.id === id)!.source as Line; return rest; };
     expect(['hers', 'ledger', 'alone', 'work', 'old', 'desk'].map(source)).toEqual([{ id: 'hers', private_to: 'owner' }, { id: 'ledger', private_to: 'owner' }, { id: 'alone', owner_only: true }, { id: 'work', owners: ['bob'], private_to: 'owner' }, { id: 'old', archived: true }, { id: 'desk', owners: ['bob'] }]);
+    expect(['shelf', 'bench', 'till'].map(id => source(id).private_to)).toEqual(['owner', 'owner', 'owner']);
   });
 
   test('what Postgres shows nobody else isn\'t open in the copy: a page to be made again, passages of an older text, somebody\'s own take', async () => {

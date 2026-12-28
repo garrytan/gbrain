@@ -23,11 +23,14 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   await run("INSERT INTO config (key, value) VALUES ('access.owner_member', 'alice') ON CONFLICT (key) DO UPDATE SET value = excluded.value");
   await run("INSERT INTO access_members (id, email, display_name) VALUES ('alice', 'alice@example.com', 'Alice'), ('bob', 'bob@example.com', 'Bob')");
   await run("INSERT INTO access_members (id, disabled_at) VALUES ('charlie-example', '2026-01-01Z')");
+  // Somebody whose name is `owner`, and who isn't the brain's owner.
+  await run("INSERT INTO access_members (id) VALUES ('owner')");
   await run("INSERT INTO access_groups (id) VALUES ('team')");
   await run("INSERT INTO access_group_members (group_id, member_id) VALUES ('team', 'bob')");
   await run(`INSERT INTO sources (id, name, config, archived) VALUES ('hers', 'hers', '{"private_to": "alice"}', false), ('ledger', 'ledger', '{"federated": true, "owner_only": true}', false),
-    ('alone', 'alone', '{}', false), ('work', 'work', '{"federated": true}', false), ('old', 'old', '{"federated": true}', true), ('desk', 'desk', '{"federated": true}', false)`);
-  await run("INSERT INTO access_member_sources (member_id, source_id) VALUES ('bob', 'work'), ('bob', 'desk')");
+    ('alone', 'alone', '{}', false), ('work', 'work', '{"federated": true}', false), ('old', 'old', '{"federated": true}', true), ('desk', 'desk', '{"federated": true}', false),
+    ('shelf', 'shelf', '{"federated": true}', false), ('bench', 'bench', '{"federated": true}', false), ('till', 'till', '{"federated": true}', false)`);
+  await run("INSERT INTO access_member_sources (member_id, source_id) VALUES ('bob', 'work'), ('bob', 'desk'), ('bob', 'shelf'), ('bob', 'bench'), ('owner', 'till')");
   const page = async (source: string, slug: string, truth: string, fields = '{}', timeline = '', type = 'note') => {
     const [row] = await run(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, content_hash, trust_tier, chunker_version) VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8, 'agent_written', 4) RETURNING id`,
       [source, slug, type, slug.split('/').at(-1), truth, timeline, fields, createHash('sha256').update(truth).digest('hex')]);
@@ -43,6 +46,11 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   await run('UPDATE pages SET deleted_at = now() WHERE id = $1', [gone]);
   const salary = await page('work', 'notes/salary', 'What Bob may not read about the payroll.', '{"visibility": "private"}');
   for (const source of ['hers', 'ledger', 'alone', 'work', 'old', 'desk']) await page(source, 'notes/plan', `The plan in ${source} is about zebras.`);
+  // Bob's own folders with nothing private but what search never shows him: a row in a page, a version for somebody else, and one of a stranger called `owner`.
+  await page('shelf', 'notes/fenced', FENCED);
+  const bench = await page('bench', 'notes/plan', 'The bench is painted.');
+  await run(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type) VALUES ($1, 'Only Alice reads of the parachute.', '', '{"readable_by": ["member:alice"]}', 'Plan', 'note')`, [bench]);
+  await page('till', 'notes/till', 'The till is short.', '{"visibility": "private"}');
   const long = await page('default', 'notes/long', 'x');
   await run(`UPDATE pages SET body_storage = 'segmented', compiled_truth = NULL, timeline = NULL, truth_lead = 'Long', body_bytes = $2, truth_bytes = $3, body_generation = 3 WHERE id = $1`,
     [long, Buffer.byteLength(PIECES.join('')), Buffer.byteLength(PIECES[0]! + PIECES[1]!)]);
@@ -96,6 +104,11 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   await fact('people/held', 'Zed works at Acme', 'world', 'people/held', '1, NULL');
   await fact('people/held', 'Zed wants to leave quietly', 'private', 'people/held', '2, NULL');
   await fact('nobody/yet', 'Somebody sails', 'world', 'people/alice-example');
+  const taken = await fact('nobody/yet', 'Somebody owns a zeppelin', 'world', 'people/alice-example');
+  await run('UPDATE facts SET superseded_by = $1, expired_at = now() WHERE id = $2', [next, taken]);
+  await run("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', 'nobody/yet', gbrain_fact_fingerprint('Somebody owns a zeppelin'))");
+  const ended = await fact('nobody/yet', 'Somebody owned a kite', 'world', 'people/alice-example');
+  await run('UPDATE facts SET expired_at = now() WHERE id = $1', [ended]);
   const again = await fact('nobody/yet', 'Somebody sank', 'world', 'people/alice-example');
   await run("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('facts', $1, 'default', 'input_purged')", [String(again)]);
 

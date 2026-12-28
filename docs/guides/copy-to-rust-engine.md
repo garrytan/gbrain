@@ -43,10 +43,12 @@ stays beside its page, fact or source as the row it was, for the brain's owner o
 Some things are different in the copy, and the end counts them where there are any. None of them shows anybody more than Postgres does:
 
 - Embeddings are stored in half precision, as the engine always does. The comparison allows for that rounding and nothing more.
-- A page or fact that waits to be made again, because something it was made from was purged, is hidden from everybody in Postgres. In the copy the brain's owner still reads it.
-- A source that belongs to somebody other than the brain's owner, and is private or has private pages or facts in it, is only for the brain's owner in the copy. In the new engine a source's
+- A page or fact that waits to be made again, because something it was made from was purged, is hidden from everybody in Postgres,
+  and so is a fact that was forgotten. In the copy the brain's owner still reads them.
+- A source that belongs to somebody other than the brain's owner, and is private or has anything in it that Postgres doesn't show him, is only for the brain's owner in the copy. In the new engine a source's
   own person reads what is private there. In Postgres he doesn't.
-- A passage that search in Postgres shows others only in part, or not at all, is searched without the hidden part. The whole text is kept beside its page for the owner.
+- A passage that search in Postgres shows others only in part, or not at all, is searched without the hidden part. The whole text is kept beside its page for the owner,
+  and the page is still found by its title.
 - A timeline entry or take from a private page, and a take that somebody holds (its holder isn't `world`), is kept beside its page for the owner and isn't found by a search.
 
 ## If it stops, or the brain changes
