@@ -6,7 +6,7 @@
  */
 import type { WriteRequest } from './model.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
-import { addFactRow, endFactRow } from '../facts/fence-in-place.ts';
+import { addFactRow } from '../facts/fence-in-place.ts';
 import { assertFenceRewritable, FenceRewriteRefusal } from '../fence-shared.ts';
 import { indexOfOutsideCode, locateOutsideCode } from '../fence-scan.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END, linksFenceKey, parseLinksFence, renderLinksFence, replaceOrInsertLinksFence } from '../links-fence.ts';
@@ -92,11 +92,11 @@ function mergeFacts(now: string, older: string | null, slug: string, floor: numb
   }
   // A row that was private in the older text goes back to private: the edit being undone may have opened it.
   const narrowed = new Set(before.facts.filter(fact => fact.visibility === 'private').map(key));
-  for (const fact of current.facts) {
-    if (fact.visibility === 'private' || !narrowed.has(key(fact))) continue;
-    const next = endFactRow(block, fact.rowNum, row => ({ ...row, visibility: 'private' }), { slug });
-    if (next === null) throw new RevertTableRefusal('facts');
-    block = next;
+  const opened = new Set(current.facts.filter(fact => fact.visibility !== 'private' && narrowed.has(key(fact))).map(fact => fact.rowNum));
+  if (opened.size) {
+    const merged = parseFactsFenceFor(block, { slug });
+    assertFenceRewritable('facts', merged);
+    block = renderFactsTable(merged.facts.map(fact => opened.has(fact.rowNum) ? { ...fact, visibility: 'private' } : fact));
   }
   return { block, kept: savedSince(current.facts, before.facts, key) };
 }
@@ -124,14 +124,14 @@ function mergeLinks(now: string, older: string | null): { block: string; kept: n
   return { block: back.length ? renderLinksFence([...current.rows, ...back]) : now, kept: current.rows.filter(row => !had.has(linksFenceKey(row))).length };
 }
 
-/** `block` put where the older text has its table, or in a section of its own where it has none. */
-function place(page: Text, table: RevertTable, at: Found | undefined, block: string): Text {
+/** `block` put where the older text has its table, or under a heading of its own on the side of the timeline it stands on now. */
+function place(page: Text, table: RevertTable, at: Found | undefined, { section }: Found, block: string): Text {
   if (at) return { ...page, [at.section]: page[at.section].slice(0, at.start) + block + page[at.section].slice(at.end) };
-  if (table === 'facts') return { ...page, compiled_truth: replaceOrInsertFactsFence(page.compiled_truth, block) };
-  if (table === 'links') return { ...page, compiled_truth: replaceOrInsertLinksFence(page.compiled_truth, block) };
-  const { body } = upsertTakeRow(page.compiled_truth, { claim: '-', kind: 'take', holder: 'brain', weight: 0.5, active: true });
+  if (table === 'facts') return { ...page, [section]: replaceOrInsertFactsFence(page[section], block) };
+  if (table === 'links') return { ...page, [section]: replaceOrInsertLinksFence(page[section], block) };
+  const { body } = upsertTakeRow(page[section], { claim: '-', kind: 'take', holder: 'brain', weight: 0.5, active: true });
   const { beginIdx, endIdx } = locateOutsideCode(body, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
-  return { ...page, compiled_truth: body.slice(0, beginIdx) + block + body.slice(endIdx + TAKES_FENCE_END.length) };
+  return { ...page, [section]: body.slice(0, beginIdx) + block + body.slice(endIdx + TAKES_FENCE_END.length) };
 }
 
 /** Whether every row the tables `now` hold stands in the tables `older` as it is, so the older ones lose nothing. */
@@ -164,7 +164,7 @@ export function revertKeepingRows(slug: string, now: Text, older: Text, floor: n
     const block = current[0]!.block, before = at[0]?.block ?? null;
     try {
       const merged = table === 'facts' ? mergeFacts(block, before, slug, floor) : table === 'takes' ? mergeTakes(block, before, floor) : mergeLinks(block, before);
-      page = place(page, table, at[0], merged.block);
+      page = place(page, table, at[0], current[0]!, merged.block);
       Object.assign(kept, { [table]: merged.kept });
     } catch (error) {
       if (error instanceof FenceRewriteRefusal) throw new RevertTableRefusal(table);
@@ -174,9 +174,9 @@ export function revertKeepingRows(slug: string, now: Text, older: Text, floor: n
   return { page, kept };
 }
 
-/** #13053: the rows a revert kept although the older text did not have them. Numbers and counts only; a remote caller learns of no private row and no take. */
-export function revertKeptAdvisory(row: WriteRequest, kept: RowsKept, timelineRows: number): Record<string, unknown> {
-  const facts = kept.facts.filter(fact => !row.authority.remote || fact.visibility === 'world').map(fact => fact.rowNum);
+/** #13053: the rows a revert kept although the older text did not have them. Numbers and counts only; a remote caller learns of no private row, none that is `held` from him and no take. */
+export function revertKeptAdvisory(row: WriteRequest, kept: RowsKept, timelineRows: number, held?: ReadonlySet<number>): Record<string, unknown> {
+  const facts = kept.facts.filter(fact => !row.authority.remote || (fact.visibility === 'world' && !held?.has(fact.rowNum))).map(fact => fact.rowNum);
   const takes = row.authority.remote ? [] : kept.takes;
   if (!facts.length && !takes.length && !kept.links && !timelineRows) return {};
   return { saved_since_kept: { ...(facts.length ? { facts } : {}), ...(takes.length ? { takes } : {}), ...(kept.links ? { links: kept.links } : {}), ...(timelineRows ? { timeline_rows: timelineRows } : {}),

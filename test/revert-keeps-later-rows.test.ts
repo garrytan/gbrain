@@ -6,9 +6,11 @@ import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { readPageLinksFence } from '../src/core/links-fence.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const BOB = 'people/bob-example';
 
@@ -87,6 +89,50 @@ for (const backend of testBackends()) {
     const limited = await b.revert(before);
     expect((await b.page()).frontmatter?.visibility).toBe('private');
     expect(limited.labels_kept).toEqual(['visibility']);
+  });
+
+  brain('a fact the undone edit opened to everyone is private again, or the revert changes nothing', async b => {
+    await b.start();
+    await b.remember('Bob is unwell', { visibility: 'private' });
+    const cell = /(Bob is unwell[^\n]*\| )private \|/;
+    const { compiled_truth } = await b.page();
+    const before = await b.put(compiled_truth.replace(cell, '$1world |'));
+    expect((await b.page()).compiled_truth).not.toMatch(cell);
+    await b.remember('Bob runs the yard');
+    await b.revert(before);
+    expect((await b.page()).compiled_truth).toMatch(cell);
+    expect((await b.rows()).facts).toEqual(['Bob is unwell', 'Bob runs the yard']);
+    expect(await b.engine.executeRaw("SELECT visibility FROM facts WHERE fact='Bob is unwell' AND expired_at IS NULL")).toEqual([{ visibility: 'private' }]);
+
+    // A table with a line of text in it cannot be written whole again, so nothing goes back.
+    const noted = (await b.page()).compiled_truth.replace('<!--- gbrain:facts:end -->', 'Ask Bob first.\n<!--- gbrain:facts:end -->');
+    await b.put(noted);
+    const closed = await b.put(noted.replace(cell, '$1world |'));
+    const { page: { compiled_truth: open } } = await b.snapshot();
+    await expect(b.revert(closed)).rejects.toMatchObject({ code: 'invalid_params' });
+    expect((await b.page()).compiled_truth).toBe(open);
+    expect((await b.rows()).facts).toEqual(['Bob is unwell', 'Bob runs the yard']);
+  });
+
+  brain('a remote caller hears of no fact that only the database keeps private', async b => {
+    await b.start();
+    const before = await b.edit('before nine', 'before ten');
+    await b.remember('Bob runs the yard');
+    await b.remember('Bob is unwell');
+    await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("UPDATE facts SET visibility='private' WHERE fact='Bob is unwell'"), TEST_WRITE_ATTRIBUTION));
+    expect((await b.revert(before, { remote: true })).saved_since_kept).toMatchObject({ facts: [1] });
+  });
+
+  brain('tables that stand below the timeline stay there, also when a remote caller reverts', async b => {
+    await b.start();
+    const before = await b.edit('before nine', 'before ten');
+    await b.call('add_timeline_entry', { slug: BOB, date: '2026-02-01', summary: 'Moved to the yard', source: 'notes' });
+    await b.call('takes_add', { slug: BOB, claim: 'The yard will close in June', kind: 'bet', holder: 'brain' });
+    expect((await b.page()).timeline).toContain('The yard will close in June');
+    const saved = await b.rows();
+    expect((await b.revert(before, { remote: true })).status).toBe('reverted');
+    expect(await b.page()).toMatchObject({ compiled_truth: expect.stringContaining('before nine'), timeline: expect.stringContaining('The yard will close in June') });
+    expect(await b.rows()).toEqual(saved);
   });
 
   brain('a table that cannot be read whole stops the revert and changes nothing', async b => {

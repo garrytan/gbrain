@@ -1298,7 +1298,9 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     const { timeline, materialized, rows } = await materializeTimeline(engine,parsed,row.slug,snapshot,writer,timelinePolicy); timelineRows = rows;
     if (materialized) content = serializePageToMarkdown({...snapshot.page,...parsed,timeline,type:parsed.typeExplicit ? parsed.type : snapshot.page.type},parsed.tags);
   }
-  const revertOutcome = revertKept ? revertKeptAdvisory(row, revertKept, timelineRows.length) : {};
+  const revertHeld = revertKept?.facts.length && row.authority.remote
+    ? (await loadFenceChunkOverlay(engine, { sourceId: row.source_id, slug: row.slug, ...fenceBody(snapshot!.page) }, { hideHeld: true }))?.held : undefined;
+  const revertOutcome = revertKept ? revertKeptAdvisory(row, revertKept, timelineRows.length, revertHeld) : {};
   const storedTier = snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   // Detect an exact canonical no-op before ingestion can invoke any provider.
   // Revision/identity checks above still apply to stale identical replacements.
