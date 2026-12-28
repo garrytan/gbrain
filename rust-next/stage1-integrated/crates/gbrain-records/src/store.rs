@@ -1116,6 +1116,12 @@ impl Store {
         })
     }
 
+    /// While no transaction is open that writes.
+    pub(crate) fn between_saves<T>(&self, look: impl FnOnce() -> T) -> T {
+        let _one = self.writer.lock().unwrap();
+        look()
+    }
+
     /// One transaction. `Durability::None` shows it to readers at once and leaves it to the next checkpoint to reach the disk.
     pub fn write<T>(
         &self,

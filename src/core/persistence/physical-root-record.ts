@@ -49,6 +49,8 @@ export function excludeOwnershipMarkers(directories: readonly string[]): void {
 export interface PhysicalRootReservation {
   version: 1; token: string; brainId: string; worktreeId: string; hostId: string;
   root: string; coordinationPath: string; initialDevice: string | null; initialInode: string | null; initialBirth: string | null;
+  /** #7671: set when this folder was taken over as a copy (checkout-copy.ts); the database names the same value (`WorktreeBinding.adoption`). */
+  adoption?: string;
 }
 export interface PhysicalRootStamp { version: 1; token: string; brainId: string; worktreeId: string; root: string; device: string; inode: string; birth: string; }
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value);
@@ -284,6 +286,12 @@ export function describeMovedPhysicalRoot(root: string): MovedPhysicalRoot | nul
     return null;
   }
 }
+/** The stamp and reservation of a moved checkout; the reservation lies beside the recorded root, or beside the new one when a parent directory moved. */
+export function readMovedPhysicalRootRecords(moved: MovedPhysicalRoot): { reservation: PhysicalRootReservation; stamp: PhysicalRootStamp } | null {
+  const stamp = readPhysicalRootStamp(moved.root), reservation = readReservationRecord(moved.recorded) ?? readReservationRecord(moved.recorded, false, dirname(moved.root));
+  return stamp && reservation ? { reservation, stamp } : null;
+}
+
 export const PHYSICAL_ROOT_MOVED_MESSAGE = 'This folder holds the ownership stamp of a canonical checkout that was moved here from the path it is recorded at.';
 /** #8625: the path-free refusal of `reservePhysicalRoot`, which remote page writes reach through the automatic claim. */
 export function physicalRootMovedError(): OperationError {
@@ -339,7 +347,7 @@ export function foreignPhysicalRootRefusal(foreign: ForeignPhysicalRoot, exit: {
 }
 /**
  * #8625: the local CLI refusal for a moved checkout, with the exit built from existing verbs. A worktree that still has
- * sources: a symlink at the old path, `set-path` for each source (the #5914 relocation), then the symlink removed. One
+ * sources: one `set-path` with the new place, which moves the records of all of them. One
  * whose source was removed: move it back and re-add (or claim) at the recorded path, which reattaches the worktree. A
  * folder that is not the stamped directory any more cannot be reattached by moving it, so the exit is restore or deactivate.
  */
@@ -352,22 +360,12 @@ export function physicalRootMovedRefusal(moved: MovedPhysicalRoot, exit: { sourc
   error.detail = 'physical_root_moved';
   error.docs = 'docs/guides/write-refusals.md#moved-root';
   if (exit.members.length) {
-    const steps = exit.members.map(member => ['gbrain', 'sources', 'set-path', member.sourceId, member.relativePath ? join(root, member.relativePath) : root]);
-    error.message = `${where} It holds source${steps.length > 1 ? 's' : ''} ${exit.members.map(member => member.sourceId).join(', ')}.`;
-    // The first set-path moves the worktree; each further source of it is pointed at the new path once the symlink is gone.
-    const [first, ...rest] = steps, setPathText = (step: string[]) => `gbrain sources set-path ${step[3]} ${q(step[4])}`;
-    error.suggestion = `Nothing changed. Ask the user before touching their folders. Then leave a symlink at the old path with ln -s ${q(to)} ${q(from)}, run ${setPathText(first)} `
-      + `(it keeps worktree ${worktreeId} and its history and moves the ownership records to the new path), then remove the symlink with rm ${q(from)}`
-      + `${rest.length ? `, then run ${rest.map(setPathText).join(', then ')}` : ''}. Never remove the ownership markers.`;
-    const pointAt = (step: string[], then?: Action) => user(`Moves source ${step[3]}'s canonical path to the checkout's new place, keeping its worktree and history.`, step,
-      `May I update source ${step[3]} to point at ${step[4]}?`, then ? { then } : {});
-    let after: Action | undefined;
-    for (const step of [...rest].reverse()) after = pointAt(step, after);
-    const then = pointAt(first, user('Removes the symlink left at the old path; the checkout stays where it is now.', ['rm', from], 'The symlink at the old path is no longer needed. May I remove it?',
-      after ? { then: after } : {}));
-    error.fix = user(`Leaves a symlink at the old path so gbrain can verify the moved checkout is the same worktree before it moves its records.`, ['ln', '-s', to, from],
-      `Your brain folder moved from ${from} to ${to}. I can leave a symlink at the old path, update gbrain's record of it, then remove the symlink; your files and Git history stay as they are. Shall I go ahead?`,
-      { then, verify: { argv: [...steps[0], '--dry-run'] } });
+    const member = exit.members.find(own => own.sourceId === exit.sourceId) ?? exit.members[0]!, folder = member.relativePath ? join(root, member.relativePath) : root;
+    const command = ['gbrain', 'sources', 'set-path', member.sourceId, folder];
+    error.message = `${where} It holds source${exit.members.length > 1 ? 's' : ''} ${exit.members.map(own => own.sourceId).join(', ')}.`;
+    error.suggestion = `Nothing changed. If the folder moved on purpose, run gbrain sources set-path ${member.sourceId} ${q(folder)}: it keeps worktree ${worktreeId}, its history and all its sources and moves the ownership records to the new path. Never remove the ownership markers.`;
+    error.fix = user(`Moves gbrain's record of the folder to its new place, keeping its worktree, sources and history.`, command,
+      `Your brain folder moved from ${from} to ${to}. May I update gbrain's record of it? Your files and Git history stay as they are.`, { verify: { argv: [...command, '--dry-run'] } });
     return error;
   }
   const label = exit.operation === 'claim' ? 'gbrain sources writer claim' : 'gbrain sources add';
@@ -385,7 +383,7 @@ export function physicalRootMovedRefusal(moved: MovedPhysicalRoot, exit: { sourc
   const readd = exit.operation === 'claim' ? [...command, '--admin-intent', 'writer_claim', '--expected-state', '<admin_state>'] : command;
   error.message = `${where} It has no source since its source was removed; the worktree and its history are kept.`;
   error.suggestion = `Nothing changed. Ask the user before touching their folders. Then move it back with mv ${q(to)} ${q(from)} and run ${label} ${exit.sourceId} --path ${q(recorded)}${exit.operation === 'claim' ? ' (with the admin intent writer status prints)' : ''}, `
-    + `which reattaches worktree ${worktreeId} and its history. To keep the folder at its new place afterwards, move it again and run gbrain sources set-path ${exit.sourceId} --dry-run: it names the symlink steps. Never remove the ownership markers.`;
+    + `which reattaches worktree ${worktreeId} and its history. To keep the folder at its new place afterwards, move it again and run gbrain sources set-path ${exit.sourceId} <new place>. Never remove the ownership markers.`;
   error.fix = user('Moves the folder back to where gbrain recorded it, so the worktree and its history can be reattached.', ['mv', to, from],
     `Your brain folder moved from ${from} to ${to}, and gbrain only recognizes it at the old path. May I move it back and re-add it there? You can move it again afterwards with gbrain's help.`,
     { verify: { argv: [...command, '--dry-run'] },
@@ -393,37 +391,43 @@ export function physicalRootMovedRefusal(moved: MovedPhysicalRoot, exit: { sourc
         exit.operation === 'claim' ? { inputs: [{ name: 'admin_state', how: 'admin_state from gbrain sources writer status --json on the brain host' }] } : {}) });
   return error;
 }
-const DIRECTORY_CHANGED_MESSAGE = 'The checkout directory at the recorded root is not the one this owner stamped (its inode or birth time changed) while the owner token, brain, worktree, root and device still match. '
-  + 'Inspect writer status and use the deliberate self-transfer that confirms a relocated root to re-stamp this same path.';
-/** A stored refusal message (a write receipt keeps code and message only) that is the #5914 directory-changed refusal. */
-const NEW_DEVICE_DIRECTORY_MESSAGE = 'The checkout directory at the recorded root is not the one this owner stamped (it is a new directory on another filesystem device, as a brain copied into a container is) while the owner token, brain, worktree and root still match. '
-  + 'Inspect writer status and use the deliberate self-transfer that confirms a relocated root to re-stamp this same path.';
-export const isNewDeviceDirectoryMessage = (message: string | null | undefined): boolean => message === NEW_DEVICE_DIRECTORY_MESSAGE;
-export const isPhysicalRootDirectoryChangedMessage = (message: string | null | undefined): boolean => message === DIRECTORY_CHANGED_MESSAGE || message === NEW_DEVICE_DIRECTORY_MESSAGE;
-/**
- * #7671: the relocated-root self-transfer as the refusal's fix, a host-admin step: prepare, then accept. `root` and
- * `epoch` are filled when the caller holds the binding; otherwise they are inputs read from writer status.
- */
-export function relocatedRootTransferFix(sourceId: string, binding?: { root: string; epoch: string }): Action {
-  const intent = (phase: string) => ['--admin-intent', `writer_transfer_${phase}`, '--expected-state', '<admin_state>'];
-  const adminState = { name: 'admin_state', how: `admin_state from gbrain sources writer status ${sourceId} --json on the owner host (read it again before the accept)` };
-  const prepare = ['gbrain', 'sources', 'writer', 'transfer', 'prepare', sourceId, '--self-transfer', '--confirm-relocated-root'];
-  return { argv: [...prepare, ...intent('prepare')], preview_argv: [...prepare, '--dry-run'], inputs: [adminState], consent: [], actor: 'host_admin', requires_exclusive: false,
+const DIRECTORY_CHANGED_MESSAGE = 'The folder of this source was copied, restored or replaced, and GBrain cannot tell by itself that it is still the right one, so it writes nothing there.';
+/** The wording older releases stored in a write receipt, which keeps code and message only. */
+const STORED_DIRECTORY_CHANGED = 'The checkout directory at the recorded root is not the one this owner stamped (';
+export const isPhysicalRootDirectoryChangedMessage = (message: string | null | undefined): boolean => message === DIRECTORY_CHANGED_MESSAGE || !!message?.startsWith(STORED_DIRECTORY_CHANGED);
+/** The one command that confirms a copied, restored or moved folder; `root` is named when the caller may see it. */
+export function confirmFolderFix(sourceId: string, folder?: string): Action {
+  return { argv: ['gbrain', 'sources', 'set-path', sourceId, ...(folder ? [folder] : [])], consent: [], actor: 'user', requires_exclusive: false,
+    ...(folder?.startsWith('<') ? { inputs: [{ name: 'folder', how: `the folder that now holds the files of source ${sourceId}` }] } : {}),
     docs: 'docs/guides/write-refusals.md#physical_root_directory_changed',
-    why: `Source ${sourceId}'s checkout is a new directory at its recorded path (a restored or copied brain). The self-transfer re-stamps this same path on this host when everything but the directory identity still matches; never remove the ownership markers instead.`,
-    then: { argv: ['gbrain', 'sources', 'writer', 'transfer', 'accept', sourceId, '--path', binding?.root ?? '<root>', '--expected-epoch', binding?.epoch ?? '<owner_epoch>',
-      '--manifest', '<manifest digest printed by prepare>', '--self-transfer', '--confirm-relocated-root', ...intent('accept')],
-    inputs: [adminState, ...(binding ? [] : [{ name: 'root', how: 'the binding root writer status prints' }, { name: 'owner_epoch', how: 'the owner_epoch prepare printed' }])],
-    consent: [], actor: 'host_admin', requires_exclusive: false, why: 'Accepts the self-transfer: ownership stays on this host and writes to the source resume; retry the refused write with the same request_id.' } };
+    why: `Confirms on the brain's computer that this folder holds the files of source ${sourceId}; saving works again right after it. Run it only if you copied, restored or moved the folder on purpose: from then on GBrain writes to this folder alone, and any other copy of it is refused.` };
 }
-/** The #5914 exit for a directory recreated at its recorded path; filled with the source and root by lockWorktree (ownership.ts). */
-export function physicalRootDirectoryChangedError(message = DIRECTORY_CHANGED_MESSAGE): OperationError {
-  const error = physicalRootError(message);
+/** A new directory at the recorded path that is not adopted by itself (checkout-copy.ts); filled with the source by lockWorktree (ownership.ts). */
+export function physicalRootDirectoryChangedError(sourceId?: string, root?: string): OperationError {
+  const error = physicalRootError(DIRECTORY_CHANGED_MESSAGE);
   error.detail = 'physical_root_directory_changed';
-  error.suggestion = 'On the brain host, run gbrain sources writer status <source> and note admin_state, then gbrain sources writer transfer prepare <source> --self-transfer --confirm-relocated-root '
-    + '--admin-intent writer_transfer_prepare --expected-state <admin_state>, then gbrain sources writer transfer accept <source> --path <root> --expected-epoch <epoch> --manifest <manifest digest printed by prepare> '
-    + '--self-transfer --confirm-relocated-root --admin-intent writer_transfer_accept --expected-state <admin_state from a fresh status>. Never remove the ownership markers to claim this path.';
+  error.suggestion = `Nothing was saved. If you copied, restored or moved this brain, run gbrain sources set-path ${sourceId ?? '<source>'}${root ? ` ${root}` : ''} on its computer, then save again.`;
+  error.docs = 'docs/guides/write-refusals.md#physical_root_directory_changed';
+  if (sourceId) error.fix = confirmFolderFix(sourceId, root);
   return error;
+}
+/**
+ * Whether another folder was taken over for this worktree since: two computers can hold copies of one checkout and answer
+ * to one host id, and only the one taken over last may write. A later writer transfer starts a new epoch, which ends the record.
+ */
+export function takenOverElsewhere(binding: { local_path: string | null; owner_epoch: string | number; adoption?: string | null }): boolean {
+  return !!binding.local_path && !!binding.adoption?.startsWith(`${binding.owner_epoch}:`) && readPhysicalRootReservation(binding.local_path)?.adoption !== binding.adoption;
+}
+/**
+ * Whether a write or its follow-up work belongs to another process: the folder was taken over elsewhere, or (`shared`, a
+ * Postgres host with a folder taken over by name) this computer does not have the folder the records name, so a computer
+ * with the same host id may. A changed device number alone is re-stamped by the write itself.
+ */
+export function writesElsewhere(binding: { worktree_id: string; local_path: string | null; owner_epoch: string | number; adoption?: string | null }, shared: boolean): boolean {
+  if (takenOverElsewhere(binding)) return true;
+  if (!shared || !binding.local_path) return false;
+  try { assertPhysicalRoot(binding.local_path, { worktreeId: binding.worktree_id }); return false; }
+  catch (error) { return error instanceof OperationError && error.code === 'recovery_required' && (error.detail === undefined || error.detail === 'physical_root_directory_changed'); }
 }
 /** directory may be a verified staging directory; its stamp always names the final root. */
 export function assertPhysicalRootStamp(directory: string, reservation: PhysicalRootReservation): void {
@@ -444,7 +448,7 @@ export function assertPhysicalRootStamp(directory: string, reservation: Physical
     const wellFormedBirth = typeof value.birth === 'string' && /^\d+$/.test(value.birth);
     if (wellFormedBirth && value.device === info.dev.toString()) throw physicalRootDirectoryChangedError();
     if (wellFormedBirth && value.inode !== info.ino.toString() && typeof value.device === 'string' && /^\d+$/.test(value.device)
-      && reservation.initialDevice === value.device) throw physicalRootDirectoryChangedError(NEW_DEVICE_DIRECTORY_MESSAGE);
+      && reservation.initialDevice === value.device) throw physicalRootDirectoryChangedError();
     throw physicalRootError();
   }
   if (value.device !== info.dev.toString()) {
@@ -556,6 +560,12 @@ export function inspectRelocatedPhysicalRoot(recorded: string, target: string, i
     return { reservation, stamp };
   } catch (error) { if (error instanceof OperationError) throw error; throw physicalRootError(); }
 }
+/** Removes `root`'s reservation from `directory`: beside its old place, or carried along by a renamed parent. */
+function removeReservation(directory: string, root: string): void {
+  if (!existsSync(directory)) return;
+  try { unlinkSync(join(directory, `${RESERVATION_PREFIX}${sha256(root)}.json`)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  flushDirectory(directory);
+}
 /**
  * #5914 (P1.3c): moves the ownership records of a verified relocation to the
  * real directory: the reservation is written under the new `sha256(root)`
@@ -568,12 +578,13 @@ export function relocatePhysicalRoot(recorded: string, target: string, records: 
   const reservation: PhysicalRootReservation = { ...records.reservation, root: target,
     initialDevice: info.dev.toString(), initialInode: info.ino.toString(), initialBirth: info.birthtimeNs.toString() };
   const existing = readPhysicalRootReservation(target);
-  if (existing && digest(existing) !== digest(reservation)) throw physicalRootError('Another reservation already names the relocated directory.');
+  // One this checkout left there: a takeover whose database transaction was lost, or the computer that had the folder before.
+  if (existing && existing.brainId === reservation.brainId && existing.worktreeId === reservation.worktreeId && existing.token === reservation.token) replacePhysicalRootReservation(target, existing, reservation);
+  else if (existing) throw physicalRootError('Another reservation already names the relocated directory.');
   if (!existing && !createPrivate(physicalRootReservationPath(target), reservation)) throw physicalRootError();
   replacePrivate(join(target, PHYSICAL_ROOT_MARKER), { ...records.stamp, root: target, device: info.dev.toString(), inode: info.ino.toString(), birth: info.birthtimeNs.toString() });
   assertPhysicalRootStamp(target, reservation);
-  try { unlinkSync(physicalRootReservationPath(recorded)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  flushDirectory(dirname(physicalRootReservationPath(recorded)));
+  if (recorded !== target) for (const directory of new Set([dirname(recorded), dirname(target)])) removeReservation(directory, recorded);
   try {
     relocateManagedRootRecords(records.reservation.brainId, recorded, target, records.reservation.worktreeId);
   } catch { /* silent-read-ok: best-effort — refreshManagedFilesystemRoots records target and cleanupRetiredManagedMarkers retries stale unlinks */ }

@@ -11,6 +11,9 @@ use gbrain_git::{Base, Bytes, File, InGit};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -309,15 +312,29 @@ impl Beside {
 
     /// The one that was there stays until this one is whole.
     pub fn write(&self, to: &Path, io: &Io) -> Result<()> {
+        let new = to.with_extension("new");
+        self.write_to(&open_private(&new)?, io)?;
+        Ok(io.put_in_place(&new, to)?)
+    }
+    /// The same in a folder with other files, which all stay as they are.
+    pub fn write_new(&self, to: &Path, io: &Io) -> Result<()> {
+        let mut name = OsString::from(".");
+        name.push(to.file_name().unwrap_or_default());
+        name.push(format!(".{}", hex(&store::random::<16>()?)));
+        let new = to.with_file_name(name);
+        let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+        let done = self.write_to(&file, io).and_then(|()| Ok(io.put_in_place(&new, to)?));
+        done.inspect_err(|_| {
+            let _ = std::fs::remove_file(&new);
+        })
+    }
+    fn write_to(&self, file: &std::fs::File, io: &Io) -> Result<()> {
         let mut all = serde_json::to_vec(self)?;
         all.push(b'\n');
         all.extend(hex(&Sha256::digest(&all)).into_bytes());
-        let new = to.with_extension("new");
-        let file = open_private(&new)?;
-        io.resize(&file, 0)?;
-        io.write(&file, 0, &all)?;
-        io.sync_all(&file)?;
-        Ok(io.put_in_place(&new, to)?)
+        io.resize(file, 0)?;
+        io.write(file, 0, &all)?;
+        Ok(io.sync_all(file)?)
     }
     pub fn read(from: &Path) -> Result<Option<Self>> {
         let all = match std::fs::read(from) {

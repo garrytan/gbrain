@@ -6,7 +6,7 @@ import { containsPath, getWorktreeBinding, readManagedMode, type WorktreeBinding
 import { verifyOwnerRoot } from './owner-verification.ts';
 import { ownershipReservationRestoreFix } from './owner-marker.ts';
 import type { Action } from '../agent-output.ts';
-import { readPhysicalRootReservation, readWedgedPhysicalRootReservation } from './physical-root-record.ts';
+import { confirmFolderFix, readPhysicalRootReservation, readWedgedPhysicalRootReservation } from './physical-root-record.ts';
 import { coordinationHomeIgnored, coordinationLockDirectory } from './coordination-lock.ts';
 import { inspectLegacyWriterLocks } from './legacy-locks.ts';
 import { UNSUPPORTED_MANAGED_BULK_WRITERS } from './maintenance.ts';
@@ -72,6 +72,7 @@ export async function writerOnboardingPreflight(engine: BrainEngine, sourceId?: 
     if (owner) { state = 'recovery_required'; physicalError = owner.physical_error; }
     // #10260: a lost reservation the stamp still identifies names the self-transfer that re-creates it.
     if (binding?.local_path && owner?.physical_detail === 'ownership_reservation_missing') physicalFix = ownershipReservationRestoreFix(row.id, { root: binding.local_path, epoch: String(binding.owner_epoch) });
+    if (binding?.local_path && owner?.physical_detail === 'physical_root_directory_changed') physicalFix = confirmFolderFix(row.id, binding.local_path);
     const root = binding?.local_path ?? (connector ? null : configured);
     const lock = root ? coordinationLockStatus(root, binding, host) : undefined;
     const lockDirectory = typeof lock?.path === 'string' ? dirname(lock.path) : typeof lock?.directory === 'string' ? lock.directory : join(persistenceHome(), 'locks');
