@@ -16751,6 +16751,20 @@ var init_executor = __esm(() => {
   JSONB_PARAM = Symbol("gbrain.engine-sql.jsonb");
 });
 
+// src/core/facts/rename-records-sql.ts
+var RENAMES = `(SELECT source_id, old_slug, new_slug, created_at AS at FROM slug_rename_history
+  UNION ALL SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases a WHERE a.notes = 'rename'
+    AND NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = a.source_id AND h.old_slug = a.alias_slug AND h.new_slug = a.canonical_slug AND h.created_at >= a.created_at))`, record = (which) => `EXISTS (SELECT 1 FROM ${RENAMES} e WHERE e.source_id = f.source_id AND ${which})`, heldByEarlier = (old, led, left) => record(`e.old_slug = ${old} AND e.new_slug NOT IN (${old}, ${led}) AND e.at >= f.created_at AND e.at < ${left}`), HELD_BY_LATER, heldByAnother = (old, led, left) => `(${heldByEarlier(old, led, left)} OR (${HELD_BY_LATER}))`, writtenUnderAnotherPageSql = (name) => `EXISTS (SELECT 1 FROM (SELECT d.source_id, d.old_slug, d.new_slug, min(d.at) AS at FROM ${RENAMES} d
+    WHERE d.source_id = f.source_id AND d.old_slug = ${name} AND d.new_slug = p.slug GROUP BY d.source_id, d.old_slug, d.new_slug) r WHERE ${heldByAnother("r.old_slug", "r.new_slug", "r.at")})`;
+var init_rename_records_sql = __esm(() => {
+  HELD_BY_LATER = `r.at <= f.created_at AND EXISTS (SELECT 1 FROM pages q CROSS JOIN LATERAL (SELECT 'infinity'::timestamptz AS at WHERE q.slug = r.old_slug
+    UNION ALL SELECT e.at FROM ${RENAMES} e WHERE e.source_id = q.source_id AND e.old_slug = r.old_slug AND e.new_slug = q.slug AND e.at >= f.created_at) gone
+  WHERE q.source_id = f.source_id AND q.id <> p.id AND q.deleted_at IS NULL
+    AND (q.created_at BETWEEN r.at AND f.created_at OR ${record("e.new_slug = q.slug AND e.old_slug <> r.old_slug AND e.at BETWEEN r.at AND f.created_at")})
+    AND NOT ${record("e.new_slug = q.slug AND e.old_slug NOT IN (r.old_slug, q.slug) AND e.at > f.created_at AND e.at < gone.at")}
+    AND NOT EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = q.id AND v.is_deleted AND v.snapshot_at >= f.created_at))`;
+});
+
 // src/core/facts/gone-page-readers.ts
 var PAGE_READER_TABLES, GUARD_TABLES, readsCompleteSql = (tables) => `NOT EXISTS (
   SELECT 1 FROM pg_catalog.unnest(ARRAY[${tables.map((t) => `'public.${t}'`).join(",")}]::text[]) AS guard(rel)
@@ -16766,9 +16780,11 @@ var init_gone_page_readers = __esm(() => {
   init_private_visibility();
   init_private_fact_pages();
   init_provenance_slug_sql();
+  init_rename_records_sql();
   init_withdrawal_schema();
   PAGE_READER_TABLES = [
     "pages",
+    "page_versions",
     "sources",
     "facts",
     "links",
@@ -16792,10 +16808,10 @@ var init_gone_page_readers = __esm(() => {
     UNION SELECT h.id::text, g.id FROM gone g JOIN facts h ON h.source_id = g.source_id AND h.source_markdown_slug = g.slug
     UNION SELECT e.id::text, g.id FROM gone g CROSS JOIN LATERAL (VALUES (g.slug), (${nameKeySql("g.slug")})) n(name) JOIN facts e ON e.source_id = g.source_id AND e.entity_slug = n.name
     UNION ${FACTS_ABOUT_GONE_BY_RENAMED_KEY_SQL}
-    UNION SELECT x.id::text, k.id FROM (SELECT g.source_id, g.slug, g.id FROM gone g
-        UNION SELECT a.source_id, a.alias_slug, g.id FROM gone g JOIN slug_aliases a ON a.source_id = g.source_id AND a.canonical_slug = g.slug
-        UNION SELECT r.source_id, r.old_slug, g.id FROM gone g JOIN slug_rename_history r ON r.source_id = g.source_id AND r.new_slug = g.slug) k
-      JOIN facts x ON x.source_id = k.source_id AND ${factProvenanceSlugSql("x")} = k.slug`;
+    UNION SELECT f.id::text, p.id FROM gone p JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql("f")} = p.slug
+    UNION SELECT f.id::text, p.id FROM gone p CROSS JOIN LATERAL (SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = p.source_id AND a.canonical_slug = p.slug
+        UNION SELECT r.old_slug FROM slug_rename_history r WHERE r.source_id = p.source_id AND r.new_slug = p.slug) earlier(name)
+      JOIN facts f ON f.source_id = p.source_id AND ${factProvenanceSlugSql("f")} = earlier.name WHERE NOT ${writtenUnderAnotherPageSql("earlier.name")}`;
 });
 // src/core/engine-sql/sources.ts
 async function listActiveSourceConfigs(exec) {

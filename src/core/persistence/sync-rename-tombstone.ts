@@ -223,7 +223,6 @@ export async function vacateTombstoneForRename(
       await repointLegacyPhantomDerivationInputs(tx, input.tombstoneId);
       keepPhantomMarker = await lockedPhantomTombstoneHasResidue(tx, input.tombstoneId, input.sourceId);
     }
-    await keepFactReadersWithoutPages(tx, { ids: [input.tombstoneId], retiredKey: `${input.sourceId}:${aside}` }); // a fact may name the slug only in its own columns, where the next page to hold it would answer
     const moved = await tx.executeRaw<{ id: number; prev_rules: string[] | null; next_rules: string[] | null }>(
       // origin-guard-ok: rekeys a soft-deleted tombstone only (deleted_at IS NOT NULL) and clears its origin
       `WITH prev AS (SELECT id, COALESCE(folder_rule_ids, ARRAY[]::text[]) AS prev_rules FROM pages WHERE id = $2 AND source_id = $3 AND deleted_at IS NOT NULL FOR UPDATE)
@@ -235,6 +234,8 @@ export async function vacateTombstoneForRename(
     const nextRules = new Set(moved[0]!.next_rules ?? []);
     if ((moved[0]!.prev_rules ?? []).some(rule => !nextRules.has(rule))) throw input.onAccessRestricted();
     if (await hasExactPageAccessRestriction(tx, input.sourceId, input.slug, aside)) throw input.onAccessRestricted();
+    // A fact may name the slug only in its own columns, where the next page to hold it would answer. Asked after the move, so an access rule saved meanwhile is seen first.
+    await keepFactReadersWithoutPages(tx, { ids: [input.tombstoneId], retiredKey: `${input.sourceId}:${aside}`, formerSlug: input.slug });
     if (keepPhantomMarker) await recordPhantomRedirectTombstone(tx, input.tombstoneId, input.sourceId, aside);
     await setAsideContextFacts(tx, input.sourceId, input.slug, aside);
     await recordRenameAlias(tx, input.sourceId, input.slug, aside);

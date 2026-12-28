@@ -1040,6 +1040,22 @@ describe('facts and the pages they were derived from', () => {
     }
   }, 60_000);
 
+  test('an older schema finds the facts of a page that has moved aside already', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine), originId = await putPage(engine, source, ORIGIN), fact = await factFrom(engine, source, { provenance: ORIGIN }, 'world');
+      const undo = new Error('undo');
+      let after: unknown;
+      await maintenanceTransaction(engine, async tx => {
+        await tx.executeRaw('DROP TABLE slug_rename_history CASCADE');
+        await tx.executeRaw('UPDATE pages SET slug = $2 WHERE id = $1', [originId, 'notes/aside']);
+        await keepFactReadersWithoutPages(tx, { ids: [originId], retiredKey: `${source}:notes/aside`, formerSlug: ORIGIN });
+        after = await tx.executeRaw('SELECT visibility FROM facts WHERE id = $1', [fact.id]);
+        throw undo;
+      }).catch(error => { if (error !== undo) throw error; });
+      expect({ kind: engine.kind, after }).toEqual({ kind: engine.kind, after: [{ visibility: 'private' }] });
+    }
+  }, 240_000);
+
   test('an older schema with purged claims lets the page go too', async () => {
     for (const engine of engines) {
       const source = await newSource(engine), originId = await putPage(engine, source, ORIGIN);
@@ -1076,6 +1092,51 @@ describe('facts and the pages they were derived from', () => {
         { id: own.id, visibility: 'private', reason: null }, { id: withdrawn.id, visibility: 'world', reason: null }, { id: far.id, visibility: 'private', reason: null }] });
     }
   }, 240_000);
+
+  test('a fact is another page\'s only when the rename records are sure of it', async () => {
+    for (const engine of engines) for (const [name, moves, visibility] of [
+      ['another page came to the name after this one left', [['earlier', ORIGIN, 1]], 'world'],
+      ['this page had come back to the name it has now', [['earlier', ORIGIN, 1], [ORIGIN, ORIGIN, 2], ['earlier', 'other', 5]], 'private'],
+      ['another page left the name later', [['earlier', 'other', 4], ['earlier', ORIGIN, 5]], 'world'],
+      ['another page left the name as the fact was written', [['earlier', 'other', 3], ['earlier', ORIGIN, 5]], 'private'],
+    ] as const) {
+      const source = await newSource(engine), at = (minute: number) => `2026-01-01T00:0${minute}:00Z`;
+      const originId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+      await putPage(engine, source, HOLDER);
+      const other = await putPage(engine, source, name.startsWith('another page came') ? 'earlier' : 'other');
+      await engine.executeRaw('UPDATE pages SET created_at = CASE WHEN id = $1 THEN $2::timestamptz ELSE $3::timestamptz END WHERE source_id = $4', [other, at(2), at(0), source]);
+      for (const [from, to, minute] of moves) await engine.executeRaw('INSERT INTO slug_rename_history (source_id, old_slug, new_slug, created_at) VALUES ($1, $2, $3, $4)', [source, from, to, at(minute)]);
+      const fact = await factFrom(engine, source, { provenance: 'earlier' }, 'world');
+      await engine.executeRaw('UPDATE facts SET created_at = $2 WHERE id = $1', [fact.id, at(3)]);
+      await engine.deletePage(ORIGIN, { sourceId: source });
+      expect({ kind: engine.kind, name, pages: await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1', [originId]), fact: await engine.executeRaw('SELECT visibility FROM facts WHERE id = $1', [fact.id]) })
+        .toEqual({ kind: engine.kind, name, pages: [], fact: [{ visibility }] });
+    }
+  }, 240_000);
+
+  (testBackends().includes('postgres') ? test : test.skip)('a database login that sees only some facts deletes an open page, and leaves one that not everyone may read', async () => {
+    for (const engine of engines.filter(e => e.kind === 'postgres')) {
+      const source = await newSource(engine), role = `gbrain_some_facts_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const open = await putPage(engine, source, 'notes/open'), closed = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+      const fact = await factFrom(engine, source, closed, 'world');
+      const undo = new Error('undo');
+      let left: unknown;
+      await engine.transaction(async tx => {
+        await tx.executeRaw(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+        for (const grant of ['USAGE ON SCHEMA public', 'ALL ON ALL TABLES IN SCHEMA public', 'EXECUTE ON ALL FUNCTIONS IN SCHEMA public']) await tx.executeRaw(`GRANT ${grant} TO ${role}`);
+        for (const { t } of await tx.executeRaw<{ t: string }>("SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' AND rowsecurity")) {
+          await tx.executeRaw(`CREATE POLICY ${role}_open ON "${t}" FOR ALL TO ${role} USING (${t === 'facts' ? "source_id <> 'elsewhere'" : 'true'}) WITH CHECK (true)`);
+        }
+        await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+        expect(await keepFactReadersWithoutPages(tx, { ids: [open] })).toBe(false);
+        for (const ids of [[closed], [open, closed]]) await expect(keepFactReadersWithoutPages(tx, { ids })).rejects.toMatchObject({ code: 'facts_left_behind' });
+        left = await tx.executeRaw('SELECT visibility FROM facts WHERE id = $1', [fact.id]);
+        throw undo;
+      }).catch(error => { if (error !== undo) throw error; });
+      expect(left).toEqual([{ visibility: 'world' }]);
+    }
+  }, 240_000);
+
   test('a page that a hold keeps while its purge runs keeps its facts as they were', async () => {
     for (const engine of engines) {
       const source = await newSource(engine);

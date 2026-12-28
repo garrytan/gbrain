@@ -83,7 +83,7 @@ export async function withdrawnLabels(engine: BrainEngine, id: number, sourceId:
     JOIN facts l ON l.source_id=u.source_id AND l.visibility IN ('private','world') AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
       AND (l.id=u.id OR (l.visibility='private' AND l.expired_at IS NULL AND ${withdrawalReachedFactSql('q', 'l')}))
     WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId, opts.subject ?? null]);
-  const label = ended.find(row => Number(row.id) === id)?.visibility;
+  const label = ended.find(row => Number(row.id) === Number(id))?.visibility;
   if (!label) return [];
   if (label === 'world' && opts.worldOnly) return [label];
   const copies = ended.filter(row => row.visibility === 'private').map(row => Number(row.id));
