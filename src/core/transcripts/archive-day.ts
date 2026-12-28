@@ -275,18 +275,20 @@ function lostFrom(rows: readonly ArchiveLedgerEntry[], session: ParsedSession): 
 /**
  * What the pages of those days say, one list per day, the earliest first. The day before and after each is read along: `pw:`
  * can be the last message of a day and the password the first of the next. A row from before ids can't tell what is lost.
+ * An empty list stands for each day that isn't read, so that two days beside each other in the list are so in the chat too.
  */
 export async function turnsOfLostDays(engine: BrainEngine, rows: readonly ArchiveLedgerEntry[], harness: TranscriptFormat, conversationKey: string, session: ParsedSession): Promise<SavedTurn[][]> {
   const days: SavedTurn[][] = [];
   const lost = new Set([...lostFrom(rows, session), ...rows.filter(row => !row.ids && !row.pending?.ids)]);
   const sorted = [...rows].sort((a, b) => (a.day < b.day ? -1 : 1));
-  for (const row of sorted.filter((row, i) => [sorted[i - 1], row, sorted[i + 1]].some(one => one && lost.has(one)))) {
+  for (const [i, row] of sorted.entries()) {
     const turns: SavedTurn[] = [];
+    days.push(turns);
+    if (![sorted[i - 1], row, sorted[i + 1]].some(one => one && lost.has(one))) continue;
     for (const slug of new Set([row.slug, row.pending?.slug, ...row.pending?.stale_slugs?.map(slug => slug.replace(/-p\d+$/, '')) ?? []])) {
       const page = slug && await readSavedTurns(engine, row.source_id, slug, archiveDayId(harness, conversationKey, row.day, 1).slice(0, -1), [], [], { undated: !fileHasTimes(session) });
       if (page) turns.push(...page.turns);
     }
-    if (turns.length) days.push(turns);
   }
   return days;
 }

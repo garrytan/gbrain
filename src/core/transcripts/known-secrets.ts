@@ -14,7 +14,7 @@
  * source id cannot start with `~`.
  */
 import { createHash, randomBytes, scryptSync } from 'node:crypto';
-import { aboveNext, addressShapes, isAddressShape, loginAddresses } from '../address-logins.ts';
+import { aboveNext, addressShapes, isAddressShape } from '../address-logins.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -59,6 +59,7 @@ const outside = (text: string, spans: readonly RedactedSpan[]) => {
   return out + text.slice(at);
 };
 const MARK_RE = /<REDACTED:[A-Za-z0-9_.-]+>/;
+const MARKS_RE = new RegExp(MARK_RE, 'g');
 const marksIn = (text: string) => text.split(MARK_RE).length - 1;
 /** `more` that no span of `spans` covers. */
 const uncovered = (more: readonly RedactedSpan[], spans: readonly RedactedSpan[]) => more.filter(([from, to]) => !spans.some(other => other[0] <= from && to <= other[1]));
@@ -75,7 +76,7 @@ export interface KnownRedaction {
 }
 
 /** `redact(session)`, with every message redacted that gbrain redacted before, and the row brought up to date. */
-export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, session: ParsedSession, redact: (session: ParsedSession) => RedactedSession, opts: { write: boolean; /** The turns of the chat's pages that can have a message it lost. */ pages?: () => Promise<ReadonlyArray<ShownTurn>> }): Promise<KnownRedaction> {
+export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, session: ParsedSession, redact: (session: ParsedSession) => RedactedSession, opts: { write: boolean; /** The turns of the chat's pages that can have a message it lost, day by day. */ pages?: () => Promise<ReadonlyArray<ReadonlyArray<ShownTurn>>> }): Promise<KnownRedaction> {
   const stored = await engine.getConfig(rowKey(key));
   const row: KnownSecrets = stored ? JSON.parse(stored) as KnownSecrets : { salt: randomBytes(16).toString('hex'), messages: [] };
   let redacted = redact(session);
@@ -101,28 +102,38 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
     const said = [...redacted.logins ?? []].map(loginOf);
     return { said, gone: (row.logins ?? []).filter(login => !said.some(one => one.hash === login.hash)) };
   };
-  /** The logins of `unsure` that a page shows right below what named them. */
-  const namedAbove = (turns: ReadonlyArray<ShownTurn>): string[] => {
+  /**
+   * The logins of `unsure` that a page shows right below what named them. Many messages can look the same there, so a place
+   * belongs to a message of the file when the minute and the words above are the same (the file's first message has none
+   * above). Any other place is one the chat lost: a message it lost altogether, or an earlier copy of one it still has.
+   */
+  const namedAbove = (days: ReadonlyArray<ReadonlyArray<ShownTurn>>): Set<string> => {
     const dated = fileHasTimes(session);
-    const shownAs = (m: TranscriptMessage) => find(m.role, texts.get(m)!)?.shown ?? [];
-    return [...new Set(unsure.flatMap(shownAs))].flatMap(hash => {
-      const places = turns.flatMap((turn, i) => (hashOf(turn.label, stripped(turn.text)) === hash ? [{ minute: minuteOf(turn), above: aboveNext(turns[i - 1]?.text ?? '') }] : []));
-      const held = session.messages.filter(m => shownAs(m).includes(hash));
-      const inFile = places.map(() => undefined as TranscriptMessage | undefined);
-      for (let i = places.length - 1; i >= 0; i--) {
-        const at = held.findLastIndex(m => !dated || !m.timestamp || minuteOf(m) === places[i]!.minute);
-        if (at >= 0) [inFile[i]] = held.splice(at, 1);
+    const knownOf = (m: TranscriptMessage) => find(m.role, texts.get(m)!);
+    const words = (text: string | undefined) => stripped(aboveNext(text ?? '')).replaceAll(MARKS_RE, '');
+    const named = new Set<string>();
+    for (const hash of new Set(unsure.flatMap(m => knownOf(m)!.shown))) {
+      const places = days.flatMap((turns, day) => turns.flatMap((turn, i) => (hashOf(turn.label, stripped(turn.text)) === hash ? [{ minute: dated ? minuteOf(turn) : null, above: (turns[i - 1] ?? days[day - 1]?.at(-1))?.text ?? '', message: undefined as TranscriptMessage | undefined }] : [])));
+      for (let i = session.messages.length - 1; i >= 0; i--) {
+        const m = session.messages[i]!;
+        if (!knownOf(m)?.shown.includes(hash)) continue;
+        const place = places.findLast(one => !one.message && (!dated || !m.timestamp || one.minute === minuteOf(m)) && (!i || words(one.above) === words(redacted.session.messages[i - 1]!.text)));
+        if (place) place.message = m;
       }
-      // A place the chat lost is one of the messages it lost, or an earlier copy of one it still has.
-      const copies = inFile.filter(m => !m).length > row.messages.filter(m => !inChat.has(m) && m.shown.includes(hash)).length;
-      return places.flatMap(({ minute, above }, i) => {
-        const can = inFile[i] ? [inFile[i]] : !copies ? [] : unsure.filter(m => {
-          const { shown, minutes } = find(m.role, texts.get(m)!)!;
-          return shown.includes(hash) && (!dated || !minutes || minutes.some(at => at === null || Math.abs(at - minute) <= 1));
-        });
-        return can.flatMap(m => loginAddresses(texts.get(m)!, above).filter(login => login.sure).map(({ start, end }) => texts.get(m)!.slice(start, end)));
-      });
-    });
+      const gone = row.messages.filter(m => !inChat.has(m) && m.shown.includes(hash));
+      const isCopy = (known: KnownMessage, minute: number | null) => {
+        const at = (one: KnownMessage) => one.minutes?.some(other => other === null || other === minute) === true;
+        if (minute !== null && places.filter(one => !one.message && one.minute === minute).length <= gone.filter(at).length) return false;
+        // A long one's row has no times: then nothing tells it from a message the chat lost.
+        if (!known.minutes) return true;
+        return minute !== null ? at(known) : known.minutes.length > places.filter(one => one.message && knownOf(one.message) === known).length;
+      };
+      for (const { minute, above, message } of places) for (const m of message ? [message] : unsure.filter(m => knownOf(m)!.shown.includes(hash) && isCopy(knownOf(m)!, minute))) {
+        const { logins } = redact({ meta: { ...session.meta, title: undefined, raw: undefined }, messages: [{ role: 'user', timestamp: '', text: above }, { ...m }] });
+        for (const text of addressShapes(texts.get(m)!)) if (logins?.has(text)) named.add(text);
+      }
+    }
+    return named;
   };
   const { gone } = saidNow();
   const inChat = new Set(session.messages.map(m => find(m.role, texts.get(m)!)));
@@ -132,18 +143,25 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
     const known = find(m.role, texts.get(m)!);
     return known && !known.logins && known.spans.some(([from, to]) => { const text = texts.get(m)!.slice(from, to); return isAddressShape(text) && !redacted.logins?.has(text); });
   });
-  let saved: ReadonlyArray<ShownTurn> | undefined;
+  let saved: ReadonlyArray<ReadonlyArray<ShownTurn>> | undefined;
   const pagesOf = async () => saved ??= await opts.pages?.() ?? [];
-  const named = unsure.length ? namedAbove(await pagesOf()) : [];
-  if (gone.length || lost.length || named.length) {
+  const named = unsure.length ? namedAbove(await pagesOf()) : new Set<string>();
+  // A login of the row that was cut off then, and is whole now.
+  for (const m of session.messages) {
+    const text = texts.get(m)!;
+    const start = find(m.role, text) ? undefined : startOf(m.role, text);
+    for (const [from, to] of start?.spans ?? []) if (to === start!.length && row.logins?.some(login => login.hash === loginOf(text.slice(from, to)).hash))
+      for (const login of addressShapes(text)) if (text.startsWith(login, from)) named.add(login);
+  }
+  if (gone.length || lost.length || named.size) {
     const everywhere = [...session.messages.flatMap(m => [m.text, m.speaker]), session.meta.title, ...Object.values(session.meta.raw ?? {})];
     const addresses = [...new Set(everywhere.flatMap(text => (typeof text === 'string' ? addressShapes(sanitizeForJsonb(text)) : [])))].filter(text => !redacted.logins?.has(text));
-    const again = new Set(addresses.filter(text => gone.some(login => login.length === text.length && login.hash === loginOf(text).hash) || named.includes(text)));
+    const again = new Set(addresses.filter(text => gone.some(login => login.length === text.length && login.hash === loginOf(text).hash) || named.has(text)));
     const fits = (m: KnownMessage, text: string) => (m.weak || !canBeGuessed(text)) && m.spans.some(([from, to]) => to - from === text.length);
     // `-pP@SS.WORD`: the place has the option's letter too.
     const fitsOption = (m: KnownMessage, text: string) => m.spans.some(([from, to, rule]) => rule === LOGIN_RULE && to - from === text.length + 1);
     const open = lost.filter(m => addresses.some(text => fits(m, text) || fitsOption(m, text)));
-    const pages = open.length ? await pagesOf() : [];
+    const pages = open.length ? (await pagesOf()).flat() : [];
     for (const m of open) {
       // The message without its one secret, as the page has it: then the whole hash tells whether an address is that secret.
       const turns = pages.filter(turn => m.shown.includes(hashOf(turn.label, stripped(turn.text))));
@@ -174,9 +192,7 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
       const start = known ? undefined : startOf(m.role, text);
       const spans = uncovered(known?.spans ?? spansOf(start, text), found);
       if (!spans.length) return;
-      // The start of a login the row has, cut off then, is hidden everywhere once it is whole.
-      const isStart = start?.spans.some(([from, to]) => row.logins?.some(login => login.hash === loginOf(text.slice(from, to)).hash));
-      setKnownSpans(m, spans, (known ?? start)?.logins && !isStart);
+      setKnownSpans(m, spans, (known ?? start)?.logins);
       missing = true;
     };
     session.messages.forEach((m, i) => again(m, redacted.spans?.[i] ?? []));
