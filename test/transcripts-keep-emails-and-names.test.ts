@@ -4,7 +4,7 @@
  * keys and the user's own patterns are still replaced. A page an earlier version saved gets the words back when its
  * source is imported again, and keeps what was added to it. Synthetic chats only. PGLite, and Postgres with DATABASE_URL.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,7 +16,7 @@ import { operationsByName } from '../src/core/operations.ts';
 import { DEFAULT_PRIVATE_PATTERNS, loadPatterns } from '../src/core/skillpack/harvest-lint.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
-import { addScanOnlyTurn, redactSession, setScanOnlyTurns } from '../src/core/transcripts/render.ts';
+import { addScanOnlyTurn, LOGIN_RULE, redactSession, setScanOnlyTurns } from '../src/core/transcripts/render.ts';
 import { keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
 import type { ParsedSession } from '../src/core/transcripts/types.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -385,6 +385,250 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     await save('2026-12-20', 1);
     expect(await says('conversations', ['I tried <REDACTED:user-pattern> and it worked.'])).not.toContain('p@ss.co');
   }, 120_000);
+
+  describe('a login on the later days of a shortened chat', () => {
+    const day = (date: number, minute: number) => at(minute).replace('12-08', `12-${String(date).padStart(2, '0')}`);
+    const NAMED: Turn[] = [['user', day(8, 0), 'Connect with smtp://sam:p@ss.co:587'], ['assistant', day(8, 1), 'Noted.']];
+    const again = (date: number): Turn[] => [['assistant', day(date, 4), 'I tried p@ss.co and it worked.'], ['user', day(date, 5), 'Tell bob@widget-co.example.']];
+    const save = (to: number, said: Turn[], redact?: typeof redactSession) => local(() => runTranscriptArchive(engine, {
+      ...(redact ? { redact } : {}),
+      mode: 'backfill', from: '2026-12-08', to: `2026-12-${String(to).padStart(2, '0')}`, now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+      readers: [staticReader('codex', [conversation('codex', 'thread-said-again', said)])],
+    }));
+    const pages = async () => (await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE source_id = 'conversations' AND deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug")).map(row => row.compiled_truth);
+    /** The row as earlier versions wrote it: where a secret stood in its message, not which login it was. */
+    const placesOnly = () => engine.executeRaw("UPDATE config SET value = replace((value::jsonb - 'logins')::text, '\"logins\": true', '\"was\": true') WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'");
+    /** As a release saved it that masked every address and recorded no login. */
+    const byRelease = async (to: number, said: Turn[]) => {
+      masked();
+      await save(to, said, chat => {
+        const { logins: _logins, spans, ...redacted } = redactSession(chat);
+        return { ...redacted, spans: spans!.map(found => found.filter(span => span[2] !== LOGIN_RULE)) };
+      });
+      unmasked();
+      await placesOnly();
+      expect((await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'")).filter(row => row.value.includes(LOGIN_RULE) || row.value.includes('logins'))).toEqual([]);
+    };
+    const once = (text: string, ...words: string[]) => { for (const one of words) expect([one, count(text, one)]).toEqual([one, 1]); };
+
+    test('on a day saved for the first time', async () => {
+      await byRelease(8, NAMED);
+      for (let run = 0; run < 2; run++) {
+        await save(10, [NAMED[1]!, ...again(10)]);
+        const [first, last] = await pages();
+        expect(last).not.toContain('p@ss.co');
+        once(first!, 'Connect with', 'Noted.');
+        once(last!, 'I tried <REDACTED:user-pattern> and it worked.', 'Tell ');
+      }
+    }, 120_000);
+
+    test('on a day the release had saved too', async () => {
+      const morning: Turn = ['user', day(9, 0), 'Good morning.'];
+      await byRelease(9, [...NAMED, morning]);
+      for (let run = 0; run < 2; run++) {
+        await save(9, [NAMED[1]!, morning, ...again(9)]);
+        const [, last] = await pages();
+        expect(last).not.toContain('p@ss.co');
+        once(last!, 'Good morning.', 'I tried <REDACTED:user-pattern> and it worked.', 'Tell ');
+      }
+    }, 120_000);
+
+    test('on a day that was saved without it first', async () => {
+      const morning: Turn = ['user', day(10, 0), 'Good morning.'];
+      await byRelease(8, NAMED);
+      await save(10, [NAMED[1]!, morning]);
+      await save(10, [NAMED[1]!, morning, ...again(10)]);
+      const [, last] = await pages();
+      expect(last).not.toContain('p@ss.co');
+      once(last!, 'Good morning.', 'I tried <REDACTED:user-pattern> and it worked.', 'Tell ');
+    }, 120_000);
+
+    for (const [what, gone] of [['an ordinary address', 'Please write to alice@acme-example.test.'], ['a key and an ordinary address', `Please send ${KEY} to alice@acme-example.test.`]] as const)
+      test(`addresses on a later day stay when the lost message had ${what}`, async () => {
+        await byRelease(8, [['user', day(8, 0), gone], NAMED[1]!]);
+        await save(10, [NAMED[1]!, ['user', day(10, 5), 'Tell bob@widget-co.example.']]);
+        once((await pages())[1]!, 'Tell bob@widget-co.example.');
+      }, 120_000);
+
+    test('a login this version hid is known by itself, so every other address stays', async () => {
+      await save(8, NAMED);
+      for (const said of [again(10), [...again(10), ...again(11)]]) {
+        await save(11, [NAMED[1]!, ...said]);
+        const [, ...later] = await pages();
+        expect(later).toHaveLength(said.length / 2);
+        for (const text of later) {
+          expect(text).not.toContain('p@ss.co');
+          once(text, 'I tried <REDACTED:user-pattern> and it worked.', 'Tell bob@widget-co.example.');
+        }
+      }
+      const rows = await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.value).not.toContain('p@ss.co');
+    }, 120_000);
+
+    const SECRET = 'hunter2lettuce84@tulip.example';
+    const AS_LONG = 'alice.example1@acme-ex.example';
+    for (const [named, everyAddress] of [[`Connect with smtp://sam:${SECRET}:587`, false], [`The mail password: ${SECRET}`, true]] as const) for (const lane of ['the archive', 'an import'] as const)
+      test(`${lane}: where only the place of the login was recorded, an address as long stays: ${named.slice(0, 17)}`, async () => {
+        expect(AS_LONG).toHaveLength(SECRET.length);
+        const turns: Turn[] = [['user', day(8, 0), named], NAMED[1]!, ['user', day(lane === 'an import' ? 8 : 10, 5), `Still using ${SECRET} here, ask ${AS_LONG}.`]];
+        const run = (said: Turn[]) => (lane === 'an import' ? ingest(said) : save(10, said));
+        if (everyAddress) masked();
+        await run(turns.slice(0, 2));
+        rmSync(join(home, '.gbrain', 'harvest-private-patterns.txt'), { force: true });
+        await placesOnly();
+        for (let i = 0; i < 2; i++) {
+          await run(turns.slice(1));
+          const text = (await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug")).map(row => row.compiled_truth).join('\n');
+          expect(text).not.toContain(SECRET);
+          once(text, 'Still using <REDACTED:', `ask ${AS_LONG}.`, 'Noted.');
+        }
+      }, 120_000);
+
+    test('a finished day that already shows the login is corrected by a backfill', async () => {
+      const said = [NAMED[1]!, ...again(10)];
+      await save(10, NAMED);
+      await save(10, said);
+      // As the earlier version left them: the login on the page, and its own rules in the ledger.
+      const olderRules = createHash('sha256').update('archive-redaction-1\u0000').digest('hex');
+      await engine.executeRaw("UPDATE pages SET compiled_truth = replace(compiled_truth, 'I tried <REDACTED:user-pattern> and', 'I tried p@ss.co and') WHERE source_id = 'conversations'");
+      await engine.executeRaw(`UPDATE config SET value = ((value::jsonb) || '{"redaction":"${olderRules}","hash":"earlier"}'::jsonb)::text WHERE key LIKE 'transcripts.archive.ledger.%' AND key LIKE '%2026-12-10'`);
+      await placesOnly();
+      expect((await pages())[1]).toContain('p@ss.co');
+      await save(10, said);
+      const [, last] = await pages();
+      expect(last).not.toContain('p@ss.co');
+      once(last!, 'I tried <REDACTED:user-pattern> and it worked.', 'Tell bob@widget-co.example.');
+    }, 120_000);
+
+    for (const lane of ['the archive', 'an import'] as const) for (const [what, first, last] of [
+      ['a message that was only the login', [['user', day(8, 0), 'pw:'], ['user', day(8, 0), 'p@ss.co']], ['user', 'p@ss.co']],
+      ['a message that was only the login, quoted', [['user', day(8, 0), 'pw:'], ['user', day(8, 0), '`p@ss.co`']], ['user', '`p@ss.co`']],
+      ['an option with the login attached, beside a key', [['user', day(8, 0), `Authorization: Bearer ${'q7'.repeat(12)}\nmysql -pp@ss.co`]], ['assistant', 'I tried p@ss.co and it worked.']],
+      ['an option with the login attached', [['user', day(8, 0), 'mysql -pp@ss.co']], ['assistant', 'I tried p@ss.co and it worked.']],
+    ] as Array<[string, Turn[], ['user' | 'assistant', string]]>)
+      test(`${lane}: where only the place was recorded: ${what}`, async () => {
+        const run = (said: Turn[]) => (lane === 'an import' ? ingest(said) : save(10, said));
+        const later: Turn[] = [NAMED[1]!, [last[0], day(lane === 'an import' ? 8 : 10, 5), last[1]], ['user', day(lane === 'an import' ? 8 : 10, 6), 'Tell bob@widget-co.example.']];
+        await run([...first, NAMED[1]!]);
+        await placesOnly();
+        await run(later);
+        const text = (await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug")).map(row => row.compiled_truth).join('\n');
+        expect(text).not.toContain('p@ss.co');
+        once(text, 'Noted.', 'Tell bob@widget-co.example.');
+      }, 120_000);
+
+    for (const [what, text] of [['at the end of a line', `password: ${'lettuce'.repeat(3)}\n`], ['beside another key', `Authorization: Bearer ${'q7'.repeat(12)}\npassword: hunter2lettucegarden8`]] as const)
+      test(`an ordinary address stays when it is as long as a lost password ${what}`, async () => {
+        const secret = /password: (\S+)/.exec(text)![1]!;
+        const address = `${'bob.example.team'.slice(0, secret.length - 10)}@ex.example`.slice(-secret.length);
+        expect(address).toHaveLength(secret.length);
+        await save(8, [['user', day(8, 0), text], NAMED[1]!]);
+        await placesOnly();
+        await save(10, [NAMED[1]!, ['user', day(10, 5), `Tell ${address}.`]]);
+        const [first, last] = await pages();
+        expect(first).not.toContain(secret);
+        once(last!, `Tell ${address}.`);
+      }, 120_000);
+
+    test('when a write of the day with the login never settled', async () => {
+      await byRelease(8, NAMED);
+      await engine.executeRaw("UPDATE config SET value = (jsonb_build_object('pending', (value::jsonb) || '{\"requests\":[\"gone\"],\"partial_commit\":true}'::jsonb))::text WHERE key LIKE 'transcripts.archive.ledger.%2026-12-08'");
+      const said: Turn[] = [NAMED[1]!, ...again(10)];
+      await local(() => runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-10', to: '2026-12-10', now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+        readers: [staticReader('codex', [conversation('codex', 'thread-said-again', said)])],
+      }));
+      expect((await pages())[1]).toContain('I tried <REDACTED:user-pattern> and it worked.');
+    }, 120_000);
+
+    for (const [what, from] of [['both messages', 2], ['the message that named it', 1]] as const)
+      test(`when it was named at the end of the day before, and the chat lost ${what}`, async () => {
+        const said: Turn[] = [['user', day(8, 0), 'pw:'], ['user', day(9, 0), 'p@ss.co'], ['assistant', day(9, 1), 'Noted.']];
+        await byRelease(9, said);
+        await save(10, [...said.slice(from), ...again(10)]);
+        const [, , last] = await pages();
+        once(last!, 'I tried <REDACTED:user-pattern> and it worked.');
+      }, 120_000);
+
+    test('when it was named at the end of the day before, and is said again on its own day', async () => {
+      const said: Turn[] = [['user', day(8, 0), 'pw:'], ['user', day(9, 0), 'p@ss.co'], ['assistant', day(9, 1), 'Noted.']];
+      await byRelease(9, said);
+      await save(9, [said[0]!, said[2]!, ...again(9)]);
+      const [, last] = await pages();
+      once(last!, 'I tried <REDACTED:user-pattern> and it worked.', 'Noted.');
+    }, 120_000);
+
+    for (const saved of [false, true])
+      test(`when the row of its day has no list of messages, on a day saved ${saved ? 'before' : 'for the first time'}`, async () => {
+        const start: Turn = ['user', day(8, 0), 'Good morning.'];
+        const check: Turn = ['user', day(10, 0), 'Morning check.'];
+        await byRelease(8, [start, ...NAMED]);
+        await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'ids')::text WHERE key LIKE 'transcripts.archive.ledger.%2026-12-08'");
+        const only = (said: Turn[]) => local(() => runTranscriptArchive(engine, {
+          mode: 'backfill', from: '2026-12-10', to: '2026-12-10', now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+          readers: [staticReader('codex', [conversation('codex', 'thread-said-again', said)])],
+        }));
+        if (saved) await only([start, ...NAMED, check]);
+        await placesOnly();
+        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'");
+        await only([start, NAMED[1]!, check, ...again(10)]);
+        once((await pages())[1]!, 'Morning check.', 'I tried <REDACTED:user-pattern> and it worked.');
+      }, 120_000);
+
+    test('when the same message was sent twice, and what is left only asks for the password', async () => {
+      const said: Turn[] = [['user', day(8, 0), 'pw:'], ['user', day(8, 0), 'p@ss.co'], NAMED[1]!, ['assistant', day(8, 3), 'What is the password again?'], ['user', day(8, 3), 'p@ss.co']];
+      await save(8, said);
+      await placesOnly();
+      await save(10, [...said.slice(3), ...again(10)]);
+      once((await pages())[1]!, 'I tried <REDACTED:user-pattern> and it worked.', 'Tell bob@widget-co.example.');
+    }, 120_000);
+
+    test('an ordinary address alone in a message stays everywhere else when the chat lost the question about a password', async () => {
+      const said: Turn[] = [['user', day(8, 0), 'Who needs a password reset?'], ['user', day(8, 0), 'alice@acme-example.test'], ['assistant', day(8, 1), 'I sent a reset email to alice@acme-example.test.']];
+      await save(8, said);
+      for (let run = 0; run < 2; run++) {
+        await save(8, [...said.slice(1), ['user', day(8, 5), 'Did alice@acme-example.test confirm?']]);
+        once((await pages())[0]!, 'Who needs a password reset?', 'I sent a reset email to alice@acme-example.test.', 'Did alice@acme-example.test confirm?');
+      }
+    }, 120_000);
+
+    test('an ordinary address alone in a message, after a question about a password, stays everywhere else', async () => {
+      const said: Turn[] = [['user', day(8, 0), 'Who needs a password reset?'], ['user', day(8, 0), 'alice@acme-example.test'], ['assistant', day(8, 1), 'I sent a reset email to alice@acme-example.test.']];
+      await save(8, said);
+      for (const change of [async () => {}, placesOnly]) {
+        await change();
+        await save(8, [...said, ['user', day(8, 5), 'Did alice@acme-example.test confirm?']]);
+        once((await pages())[0]!, 'I sent a reset email to alice@acme-example.test.', 'Did alice@acme-example.test confirm?');
+      }
+    }, 120_000);
+
+    test('in a message with one more secret, that the release had saved and the chat still has', async () => {
+      const both: Turn = ['user', day(9, 0), `Authorization: Bearer ${'q7'.repeat(12)} and p@ss.co`];
+      await byRelease(9, [NAMED[0]!, both]);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%2026-12-08'");
+      await engine.executeRaw("DELETE FROM pages WHERE slug LIKE '%2026-12-08%'");
+      const rest: Turn[] = [both, ['assistant', day(9, 1), 'Noted.']];
+      for (let run = 0; run < 2; run++) {
+        await local(() => runTranscriptArchive(engine, {
+          mode: 'backfill', from: '2026-12-09', to: '2026-12-09', now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+          readers: [staticReader('codex', [{ ...conversation('codex', 'thread-said-again', rest), session: { ...conversation('codex', 'thread-said-again', rest).session, meta: { ...conversation('codex', 'thread-said-again', rest).session.meta, startedAt: day(8, 0) } } }])],
+        }));
+        expect((await pages()).join('\n')).not.toContain('p@ss.co');
+      }
+    }, 120_000);
+
+    test('in an imported chat, where every other address stays', async () => {
+      const later: Turn[] = [['assistant', at(4), 'I tried p@ss.co and it worked.'], ['user', at(5), 'Tell bob@widget-co.example.']];
+      await ingest([['user', at(0), 'Connect with smtp://sam:p@ss.co:587'], ['assistant', at(1), 'Noted.']]);
+      for (let run = 0; run < 2; run++) {
+        await ingest([['assistant', at(1), 'Noted.'], ...later]);
+        const text = await says('default', ['Connect with smtp://sam:<REDACTED:user-pattern>:587']);
+        expect(text).not.toContain('p@ss.co');
+        once(text, 'Connect with', 'I tried <REDACTED:user-pattern> and it worked.', 'Tell bob@widget-co.example.');
+      }
+    }, 120_000);
+  });
 
   test('a password an earlier version hid stays hidden when the message that named it stood on another day', async () => {
     const next = (minute: number) => at(minute).replace('12-08', '12-09');
