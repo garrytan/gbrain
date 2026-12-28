@@ -143,6 +143,8 @@ export interface EvidencePlan {
   budgetExplicit: boolean;
   /** search.auto_packing (or the library override), resolved once; allocation never rereads config. */
   packing: AutoPacking;
+  /** The most characters one block grows to, when the caller's client shows less than EVIDENCE_BLOCK_CHAR_CAP. */
+  blockChars?: number;
   budgetClamped?: { requested: number; max: number };
   /** `search.evidence_date_header` is on: each block starts with its date header line. */
   dateHeader?: true;
@@ -226,6 +228,8 @@ export interface ResolvePlanInput {
    * keeps its meaning.
    */
   legacyBudget?: boolean;
+  /** What the caller's client shows of one answer (`fittedBudget`, answer-size.ts): the `auto` defaults when neither the call nor the brain names a budget, and the most one block may take. */
+  fitted?: { conversation: number; asked: number; blockChars: number };
   /** Library-only per-call packing (gbrain-evals); wins over search.auto_packing. Never an MCP param. */
   autoPacking?: unknown;
 }
@@ -273,7 +277,8 @@ export async function resolveEvidencePlan(engine: BrainEngine, input: ResolvePla
     const w = await configNumber(engine, RETURN_WINDOW_CONFIG_KEY);
     if (w !== null) window = Math.min(MAX_WINDOW, Math.max(1, Math.floor(w)));
   }
-  const fallbackBudget = unit === 'auto' ? DEFAULT_CONVERSATION_BUDGET : DEFAULT_RETURN_BUDGET;
+  const fallbackBudget = unit !== 'auto' ? DEFAULT_RETURN_BUDGET
+    : input.fitted ? (explicit === 'auto' ? input.fitted.asked : input.fitted.conversation) : DEFAULT_CONVERSATION_BUDGET;
   let budget = typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
     ? Math.floor(input.budget)
     : Math.floor((await configNumber(engine, unit === 'auto' ? RETURN_BUDGET_CONVERSATION_KEY : RETURN_BUDGET_DEFAULT_KEY)) ?? fallbackBudget);
@@ -297,6 +302,7 @@ export async function resolveEvidencePlan(engine: BrainEngine, input: ResolvePla
     explicitUnit: explicit !== undefined,
     budgetExplicit,
     packing,
+    ...(input.fitted ? { blockChars: input.fitted.blockChars } : {}),
     ...(budgetClamped ? { budgetClamped } : {}),
     ...(dateHeader ? { dateHeader: true as const } : {}),
     ...(dateHeader && await evidenceTitlesEnabled(engine) ? { titleHeader: true as const } : {}),
@@ -668,9 +674,11 @@ interface Block {
   reason?: AutoReason;
   /** The cap cut this block: its text ends with EVIDENCE_CUT_MARKER. */
   capMarker?: boolean;
+  /** Set from the plan's `blockChars`. */
+  charCap?: number;
 }
 
-type PlannedBlock = Omit<Block, 'titleTok' | 'title' | 'rank' | 'reason' | 'capMarker' | 'header' | 'headerTok'>;
+type PlannedBlock = Omit<Block, 'titleTok' | 'title' | 'rank' | 'reason' | 'capMarker' | 'charCap' | 'header' | 'headerTok'>;
 
 /**
  * The hit's text as it appears in the page: a fenced_code chunk carries the
@@ -944,7 +952,7 @@ function enrichBlock(b: Block, remaining: number, tokenizer: 'cl100k' | 'heurist
     const adj = adjacent(b, i);
     const cost = tok(b, i, tokenizer) + (adj ? 0 : omitTok);
     const len = b.doc.pieces[i].text.length + (adj ? 0 : EVIDENCE_OMISSION.length);
-    if (cost > remaining || chars + len > EVIDENCE_BLOCK_CHAR_CAP) break;
+    if (cost > remaining || chars + len > (b.charCap ?? EVIDENCE_BLOCK_CHAR_CAP)) break;
     b.selected.add(i);
     remaining -= cost;
     chars += len;
@@ -1114,7 +1122,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
       for (const i of enrichmentOrder(b)) {
         if (!window.has(i)) continue;
         target.add(i);
-        if (selectionCost(b, target, tokenizer, omitTok).chars > EVIDENCE_BLOCK_CHAR_CAP) { target.delete(i); break; }
+        if (selectionCost(b, target, tokenizer, omitTok).chars > (b.charCap ?? EVIDENCE_BLOCK_CHAR_CAP)) { target.delete(i); break; }
       }
       const sel = selectionCost(b, target, tokenizer, omitTok);
       const cost = b.titleTok + b.headerTok + sel.tokens - (b === lead ? floorOf(b, tokenizer).tokens : 0);
@@ -1335,7 +1343,7 @@ export async function deliverEvidence(
     if (b.fallbackReason) fallbacks.add(b.fallbackReason);
     const title = b.hit.title ?? '';
     const header = headerFor(b.hit);
-    planned.push({ ...b, title, titleTok: countEvidenceTokens(title, tokenizer), header, headerTok: countEvidenceTokens(header, tokenizer), rank: g.rank, ...(g.reason ? { reason: g.reason } : {}) });
+    planned.push({ ...b, title, titleTok: countEvidenceTokens(title, tokenizer), header, headerTok: countEvidenceTokens(header, tokenizer), rank: g.rank, ...(g.reason ? { reason: g.reason } : {}), ...(plan.blockChars ? { charCap: plan.blockChars } : {}) });
   }
 
   const capped = capEngaged(plan);

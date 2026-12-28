@@ -82,6 +82,8 @@ import { withSpendRun } from '../core/spend-hook/setting.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
+import { fitRows, FITTED_TOOLS, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
+import { answerBytes, namesSize } from '../core/search/answer-size.ts';
 import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
 import { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodesCallerEligible } from './publish-gates.ts';
 import { episodeRefusal } from './episode-admission.ts';
@@ -479,7 +481,7 @@ export function summarizeMcpParams(opName: string, params: unknown): ParamSummar
  * facts that match the query, search's keyword count line, the remote page cap line and the row-date label. Each rides as its own text block after the
  * results (content[0] stays the bare result array for thin clients).
  */
-export function retrievalNoticeBlocks(result: unknown, retrieval: unknown, tool = 'search'): string[] {
+export function retrievalNoticeBlocks(result: unknown, retrieval: unknown, tool = 'search', question?: string): string[] {
   if (retrieval === null || typeof retrieval !== 'object') return [];
   const empty = Array.isArray(result) && result.length === 0 ? buildEmptyRetrievalBlock(retrieval) : null;
   const r = retrieval as {
@@ -496,7 +498,7 @@ export function retrievalNoticeBlocks(result: unknown, retrieval: unknown, tool 
       r.other_names.map(n => `${n.alias} = ${n.name} (declared in ${n.slug})`), '; ', OTHER_NAMES_NOTICE_MAX_CHARS);
     blocks.push(`${text}${more ? ` (+${more} more)` : ''}.`);
   }
-  const factsBlock = savedFactsNoticeBlock(r.saved_facts);
+  const factsBlock = savedFactsNoticeBlock(r.saved_facts, question);
   if (factsBlock) blocks.push(factsBlock);
   // F2: which set the rows are and which set the keyword count covers, on every search call.
   const countLine = searchCountLine(result, retrieval, tool);
@@ -1211,6 +1213,35 @@ async function roomCapFallback(build: (meta: Record<string, unknown>, extra: Not
   return null;
 }
 
+/** The body and text blocks of one answer, sized for the agent's client (answer-fit.ts), and `meta.retrieval` brought in line with its rows; every other tool's pass unchanged. */
+async function fitAnswer(name: string, result: unknown, params: Record<string, unknown>, at: RowsCursor | null, notices: readonly Notice[], meta: { retrieval?: unknown }, ctx: OperationContext, opts: DispatchOpts): Promise<{ body: unknown; blocks: (retrieval: unknown) => string[] }> {
+  const { retrieval } = meta;
+  const question = typeof params.query === 'string' ? params.query : undefined;
+  const whole = { body: result, blocks: (r: unknown) => retrievalNoticeBlocks(result, r, name, question) };
+  if (!FITTED_TOOLS.has(name)) return whole;
+  const maxBytes = await answerBytes(ctx, params);
+  if (name === 'recall') {
+    if (maxBytes === null && !at) return whole;
+    let reached: RowsCursor | null = null;
+    const body = budgetMcpRecallResult(result, params, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page'),
+      maxBytes: maxBytes === null ? Number.MAX_SAFE_INTEGER : maxBytes - RECALL_BLOCKS_BYTES, wholeRows: namesSize(params), after: at ?? undefined, onLeft: r => { reached = r; } });
+    const line = recallLine(body, params, at, reached, result);
+    return { body, blocks: r => [...(line ? [line] : []), ...retrievalNoticeBlocks(body, r, name, question)] };
+  }
+  if (!Array.isArray(result) || result.length === 0) return whole;
+  const beside = [...whole.blocks(retrieval), ...notices.map(n => JSON.stringify(n))].reduce((n, text) => n + Buffer.byteLength(text, 'utf8'), 0);
+  const fitted = fitRows(name, result, params, retrieval, at, maxBytes, beside + JSON.stringify(params).length + NEXT_LINE_BYTES);
+  // A later part repeats nothing the first one said: only its place in the list.
+  const blocks = (r: unknown) => (at ? [searchCountLine(fitted.rows, (r as { match?: unknown } | undefined)?.match === 'keyword' ? r : null, name)].filter(line => line !== null) : retrievalNoticeBlocks(fitted.rows, r, name, question));
+  if (fitted.retrieval !== retrieval) meta.retrieval = fitted.retrieval;
+  return { body: fitted.rows, blocks: r => [...(fitted.line ? [fitted.line] : []), ...blocks(r)] };
+}
+
+/** Room for recall's notices beside its body. */
+const RECALL_BLOCKS_BYTES = 1_000;
+/** Room for the line that names the next part. */
+const NEXT_LINE_BYTES = 900;
+
 function assembleToolResult(
   call: { name: string; result: unknown; batchError: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts; params: Record<string, unknown> },
   body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined,
@@ -1305,7 +1336,7 @@ async function dispatchResolvedCall(
     }
   }
 
-  const safeParams = normalizeOptionalParams(op, params || {});
+  const { params: safeParams, at: rowsAt } = takeRowsCursor(name, normalizeOptionalParams(op, params || {}));
   const offSurface = opts.remote === false ? null : paramNotOnSurface(op, safeParams, toolConnection(opts), isVerb ? MEMORY_VERBS_VERSION : undefined); if (offSurface) { logVerb(false); return errorResult(offSurface, opts, { op: name }); } // #9669
   const validationFailure = findInvalidParam(op, safeParams);
   if (validationFailure) {
@@ -1464,7 +1495,7 @@ async function dispatchResolvedCall(
     if (emptyBlock && !closed.length && !currentScopedGrant()) notices.push({ code: 'empty_retrieval', kind: emptyBlock.includes('degraded:') ? 'degraded' : 'info', why: emptyBlock });
     // Cat 40 (#5932) evidence blocks (type-filter notice, other names, saved facts) are retrieval
     // data, not advice: they stay plain extra text blocks right after content[0], as measured.
-    const evidence = (retrieval: unknown) => retrievalNoticeBlocks(result, retrieval, name).slice(emptyBlock ? 1 : 0);
+    const evidence = (retrieval: unknown) => fit.blocks(retrieval).slice(emptyBlock ? 1 : 0);
     // Lane F (F3): degraded recall and a source binding that narrowed an empty read.
     const rerankDegradedCalls = recordRerankDegradation(responseMeta, opts);
     if (!currentScopedGrant()) notices.push(...recallInteropNotices(name, result, responseMeta, safeParams,
@@ -1490,7 +1521,7 @@ async function dispatchResolvedCall(
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) notices.push(...await mcpOnboardingNotices({ engine, op: name, result, meta: responseMeta, config: ctx.config, render: dispatchRenderContext(opts) }));
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) { const drain = takeFactsDrainNotice(); if (drain) notices.push(drain); } // Lane D facts drain
     if (!batchError && !currentScopedGrant()) notices.push(...await sessionSafetyNotices(engine, opts, ctx.config), ...await grantBlockedNotices(engine, opts, false));
-    const budgeted = name === 'recall' ? budgetMcpRecallResult(result, safeParams, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page') }) : result;
+    const fit = await fitAnswer(name, result, safeParams, rowsAt, notices, responseMeta, ctx, opts), budgeted = fit.body;
     let { hookOut, room } = !currentScopedGrant() && opts.roomDeclaration && ctx.remote !== false && !batchError ? await markForRoom(engine, opts, name, budgeted, responseMeta.retrieval, ctx, metaHook && (earlyMeta ?? runMetaHook(metaHook, name, ctx))) : { hookOut: undefined, room: null };
     const admitted = admitNotices(room ? [...notices, ...room.notices] : notices, opts);
     const assemble = (body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined) =>

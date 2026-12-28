@@ -5,8 +5,8 @@
  * and records, at each pipeline stage, whether the target page was present
  * and at what rank: every retrieval arm instance, the keyword arm before and
  * after relaxed-row demotion, fusion, dedup, rerank, return sizing (autocut,
- * adaptive return, identity tiers, relational evidence slot), the limit slice
- * and the token budget. `diagnoseTrace` turns those observations into one
+ * adaptive return, identity tiers, relational evidence slot), the limit slice,
+ * the token budget and the remote page cap. `diagnoseTrace` turns those observations into one
  * state — retrieved / dropped / reinjected / not_retrieved / not_recorded —
  * naming the first stage that lost the page. It never claims a cause it did
  * not observe: boost stages only re-order (they are reported through
@@ -75,6 +75,7 @@ const LOSS_STAGES: ReadonlyArray<{ stage: string; code: string; why: string }> =
   { stage: 'return_pool', code: 'target_dropped_return_sizing', why: 'Return sizing cut the page: autocut found a relevance cliff above it, or adaptive return sizing trimmed the tail.' },
   { stage: 'limit_slice', code: 'target_beyond_limit', why: 'The page ranked below the requested result limit (or before the offset).' },
   { stage: 'token_budget', code: 'target_dropped_token_budget', why: 'The token budget filled before the page was reached.' },
+  { stage: 'page_cap', code: 'target_dropped_page_cap', why: 'The operator\'s page cap (search.remote_page_cap) left the page out: a remote call without `limit` keeps the pages that match the whole query and fills up to the cap with the best of the others.' },
 ];
 
 export type TargetState = 'retrieved' | 'dropped' | 'reinjected' | 'not_retrieved' | 'not_recorded';
@@ -193,6 +194,9 @@ export function diagnoseTrace(
     }
     if (loss.code === 'target_dropped_token_budget') {
       return { ...base, fix: retryAction(retry.tool, { ...retry.arguments, token_budget: 12000 }, 'Repeat the same search with a larger evidence token budget, or read the page directly with get_page.') };
+    }
+    if (loss.code === 'target_dropped_page_cap') {
+      return { ...base, fix: retryAction(retry.tool, { ...retry.arguments, limit: Math.min(100, (lastSeen?.rank ?? 0) + 5) }, 'Repeat the same search with a limit: the page cap applies only to calls without one.') };
     }
     return { ...base, fix: getPage };
   }

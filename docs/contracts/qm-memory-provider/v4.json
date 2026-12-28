@@ -949,6 +949,10 @@
               "type": "number",
               "description": "Rows to skip."
             },
+            "cursor": {
+              "type": "string",
+              "description": "From the \"Next part\" line."
+            },
             "types": {
               "type": "array",
               "description": "Page types, e.g. ['person'].",
