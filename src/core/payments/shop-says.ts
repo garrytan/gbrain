@@ -342,7 +342,7 @@ export function forOwner(lines: string[], number: string | null, cvc: string | n
     if (begins >= 0 && (first !== last || digits.includes(last, begins + 4))) return null;
   }
   const from = Math.max(0, lines.findIndex(line => verdict([line]) !== null) - 1), text = readable(lines.slice(from).join('\n'));
-  const code = cvc && new RegExp(`(?<!\\d)${[...cvc].join('[\\s\\p{Cf}\\p{M}\\p{Pd}]{0,3}')}(?!\\d)`, 'gu');
+  const code = cvc && compile(`(?<!\\d)${[...cvc].join('[\\s\\p{Cf}\\p{M}\\p{Pd}]{0,3}')}(?!\\d)`, 'gu');
   return [...(number ? code ? text.replace(code, '•'.repeat(cvc.length)) : text : text.replace(/\p{N}/gu, '•'))].slice(0, 600).join('').trim() || null;
 }
 
