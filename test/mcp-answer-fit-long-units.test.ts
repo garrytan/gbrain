@@ -30,6 +30,7 @@ function embed(text: string): number[] {
 
 const CHAT = 'conversations/harbour-sign';
 const LONG = 'projects/orchard-press';
+const MID = 'projects/copper-kiln';
 const WIDE = 'notes/uketsuke';
 const filler = (i: number) => `Crate ${i} went to the north shed, and somebody on shift ${i % 7} will count it again before Friday.`;
 
@@ -59,6 +60,7 @@ beforeAll(async () => {
     await page(CHAT, 'Harbour sign chat', 'conversation', `# Harbour sign chat\n\n${Array.from({ length: 90 }, (_, i) =>
       `**${i % 2 ? 'Alice' : 'Charlie'}** (2026-02-03 09:${String(i % 60).padStart(2, '0')}): ${said(i)}`).join('\n\n')}`);
     await page(LONG, 'Orchard press rebuild', 'note', `# Orchard press rebuild\n\nWho rebuilds the orchard press and when it opens.\n\n${Array.from({ length: 300 }, (_, i) => filler(i)).join('\n\n')}`);
+    await page(MID, 'Copper kiln', 'note', `# Copper kiln\n\nThe copper kiln next to the orchard press: who fires it and when.\n\n${Array.from({ length: 130 }, (_, i) => filler(i)).join('\n\n')}`);
     await page(WIDE, '受付の手順', 'note', `# 受付の手順\n\n${Array.from({ length: 700 }, (_, i) => `受付の担当者は番号${i}の荷物を北の倉庫に運び、金曜日までにもう一度数えて記録する。`).join('\n\n')}\n\nuketsuke tejun reception steps: the bell code is 5512.`);
     for (let k = 0; k < 30; k++) {
       await page(`memos/memo-${String(k).padStart(2, '0')}`, `Memo ${k}`, 'note',
@@ -87,10 +89,22 @@ describe('a default answer with many short pages beside the best match', () => {
     expect(long.delivered?.truncated).toBe(true);
     expect(a.bytes).toBeLessThanOrEqual(DEFAULT_ANSWER_BYTES);
     expect(long.chunk_text).not.toContain('Crate 299 ');
-    const call = JSON.parse(/The whole page: get_page (\{.*\})$/.exec(a.lines.find(l => l.includes('The whole page:'))!)![1]!);
+    const call = JSON.parse(/The whole page of row \d+: get_page (\{.*\})$/.exec(a.lines.find(l => l.includes('The whole page of row'))!)![1]!);
     expect(call.slug).toBe(LONG);
     const whole = await dispatchToolCall(engine, 'get_page', call, { remote: true, transport: 'stdio', surface: 'full', allowedOps: allowedOpNames(operations, 'full'), sourceId: 'default' } as never) as { content: Array<{ text: string }> };
     expect(whole.content[0]!.text).toContain('Crate 299 ');
+  }, 60_000);
+
+  test('a cut page below the first row is named by its row, and the first row is not passed over', async () => {
+    const a = await ask('search', { query: 'copper kiln next to the orchard press who fires it and when' });
+    expect(a.rows[0]!.slug).toBe(MID);
+    expect(a.rows[0]!.delivered?.truncated).toBeUndefined();
+    const at = a.rows.findIndex(r => r.delivered?.truncated === true);
+    expect(at).toBeGreaterThan(0);
+    const line = a.lines.find(l => l.includes('get_page {'))!;
+    expect(line).toContain(`Row ${at + 1} of this answer`);
+    expect(line).toContain('The rows above it can be passages of longer pages too');
+    expect(line).toContain(`"slug":${JSON.stringify(a.rows[at]!.slug)}`);
   }, 60_000);
 
   test('a page in a script of three bytes a character is cut around its match, not at its end', async () => {

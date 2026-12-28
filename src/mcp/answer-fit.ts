@@ -96,12 +96,14 @@ export function fitRows(tool: string, all: unknown[], params: Record<string, unk
   return { rows, retrieval, line };
 }
 
-/** For an agent that can call `get_page`: how to read the best page here of which a row holds only a part. */
+/** For an agent that can call `get_page`: which row is the first that was cut, and how to read its whole page. An unmarked row above it can be a passage of a longer page too, so the line never reads as if this were the page to open. */
 export function partOfPageLine(tool: string, rows: readonly unknown[]): string | null {
-  const row = (rows as Array<Row & { delivered?: { truncated?: unknown } }>).find(r => r.delivered?.truncated === true && pageOf(r) !== null);
-  if (!row) return null;
+  const at = (rows as Array<Row & { delivered?: { truncated?: unknown } }>).findIndex(r => r.delivered?.truncated === true && pageOf(r) !== null);
+  if (at < 0) return null;
+  const row = rows[at] as Row;
   const call = { slug: row.slug, ...(typeof row.source_id === 'string' ? { source_id: row.source_id } : {}), include_content: true };
-  return `[gbrain ${tool}] A row marked "truncated" holds part of its page. The whole page: get_page ${JSON.stringify(call)}`;
+  const above = at === 0 ? '' : ' The rows above it can be passages of longer pages too; get_page reads any of them by its slug.';
+  return `[gbrain ${tool}] Row ${at + 1} of this answer was cut to a part of its page.${above} The whole page of row ${at + 1}: get_page ${JSON.stringify(call)}`;
 }
 
 function pagesNamed(more: Row[], shown: Row[]): string {
