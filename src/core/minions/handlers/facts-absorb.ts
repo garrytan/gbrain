@@ -126,12 +126,18 @@ async function handleFactsAbsorbRefusal(
 ): Promise<never> {
   if (isBenignDeferralError(err) || job.signal?.aborted) throw err;
   const { writeFactsAbsorbFailure, writeRefusalCode, DETERMINISTIC_WRITE_REFUSALS } = await import('../../facts/absorb-log.ts');
-  const { isPreExtractionWriterBusy } = await import('../../persistence/facts-maintenance.ts');
+  const { factSaveAgainAt, isPreExtractionWriterBusy } = await import('../../persistence/facts-maintenance.ts');
   // GST-6991: a run that only re-admits facts an earlier one paid for meets the refresh at admission, with no call to lose.
   const refreshing = !llmDispatched && err instanceof OperationError && err.writeRequest === undefined
     && (err.code === 'worktree_refreshing' || err.code === 'refresh_recovery_required');
   if (refreshing || isPreExtractionWriterBusy(err)) return deferBeforeExtraction(engine, job, slug, sourceId, err);
   await writeFactsAbsorbFailure(engine, slug, err, sourceId);
+  // #14013: no other job makes this save again, so this one waits for its time instead of using up its attempts before it.
+  const again = factSaveAgainAt(err);
+  if (again !== null) {
+    throw new JobDeferredError('save_failed', `${(err as Error).message} The facts are kept; saving them is tried again after ${new Date(again).toISOString()}, with no model call.`,
+      Math.max(0, again - Date.now()), { cause: err });
+  }
   const attr = err instanceof Error ? (err as unknown as Record<symbol, unknown>)[Symbol.for('gbrain.factsRefusalAttribution')] as {
     target_slug?: string;
     target_request_id?: string;

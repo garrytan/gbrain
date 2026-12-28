@@ -1364,7 +1364,7 @@ src/core/persistence/engine-graduation.ts#quiesceFresh	capability_refusal_swallo
 src/core/persistence/engine-graduation.ts#splitBrainSides	capability_refusal_swallowed	3
 src/core/persistence/engine-graduation.ts#splitBrainSides	catch_empty	1
 src/core/persistence/engine-graduation.ts#splitBrainSides	promise_catch_empty	2
-src/core/persistence/facts-maintenance.ts#readmitRefusedFacts	promise_catch_empty	1
+src/core/persistence/facts-maintenance.ts#fileRefusal	promise_catch_empty	1
 src/core/persistence/file-repair.ts#repairScreenConfig	promise_catch_empty	1
 src/core/persistence/git-conversion.ts#diskBytes	catch_empty	1
 src/core/persistence/git-conversion.ts#strictPass	promise_catch_empty	1
