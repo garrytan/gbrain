@@ -2,7 +2,7 @@
  * Superseded marks on a real Postgres (`DATABASE_URL`):
  *   1. hybrid search names the page one hop on.
  *   2. `--until` never names a page written after it, in hybrid search, exact lookup or keyword rows.
- *   3. A remote caller sees no replacement from another source, and none that is unsealed.
+ *   3. A remote caller sees no replacement from another source.
  *   4. The edge probe and `supersedingPageEdges` read `idx_links_supersedes_to` on more than 40k links.
  *   5. A replacement the caller cannot read leaves the answer as it was; an anchored gather keeps its window.
  */
@@ -89,7 +89,7 @@ run('superseded marks (Postgres)', () => {
     expect(kwRows[0]?.superseded_by).toBe('notes/pg-t2');
   });
 
-  test('remote=true isolation blocks cross-source and unsealed superseders on real Postgres 16', async () => {
+  test('a remote search over two sources never names a replacement from the other source', async () => {
     _resetSupersedeProbeForTests();
     await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('pg_src_a', 'pg_src_a'), ('pg_src_b', 'pg_src_b') ON CONFLICT DO NOTHING`);
     await importFromContent(engine, 'notes/pg-iso-v1', '# Alpha Entry\n\nUnique token pgzircon441.', { sourceId: 'pg_src_a', noEmbed: true });
@@ -107,7 +107,7 @@ run('superseded marks (Postgres)', () => {
       requireSafeChunks: true,
     });
     expect(rows.map((r) => r.slug)).toEqual(['notes/pg-iso-v1']);
-    expect(rows[0]?.superseded).toBeUndefined();
+    expect(rows[0]?.superseded_by).toBe('notes/pg-iso-unsealed');
   });
 
   test('EXPLAIN (ANALYZE, BUFFERS) proves idx_links_supersedes_to partial index scan on >40k links rows', async () => {

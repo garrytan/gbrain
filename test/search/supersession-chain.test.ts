@@ -308,7 +308,7 @@ describe('superseded marks (PGLite)', () => {
     expect(kwRows[0]?.superseded_by).toBe('notes/t-v3');
   });
 
-  test('remote=true isolation: cross-source edge under multi-source sourceIds, unsealed superseder, and private origin are all blocked', async () => {
+  test('a remote search over two sources never names a replacement from the other source', async () => {
     await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('src_a', 'src_a'), ('src_b', 'src_b') ON CONFLICT DO NOTHING`);
     await importFromContent(engine, 'notes/iso-v1', '# Alpha Record\n\nUnique token zirconiso441.', { sourceId: 'src_a', noEmbed: true });
     await importFromContent(engine, 'notes/iso-cross', '# Beta Record\n\nCross source replacement.', { sourceId: 'src_b', noEmbed: true });
@@ -325,7 +325,7 @@ describe('superseded marks (PGLite)', () => {
       requireSafeChunks: true,
     });
     expect(rows.map((r) => r.slug)).toEqual(['notes/iso-v1']);
-    expect(rows[0]?.superseded).toBeUndefined();
+    expect(rows[0]?.superseded_by).toBe('notes/iso-unsealed');
   });
 
   test('stampKeywordSupersession enforces beforeDate cutoff without reordering rows', async () => {

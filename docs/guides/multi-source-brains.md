@@ -357,7 +357,7 @@ those sources:
   code sets it, and `request_tools` returns the full schema.
 
 Every part of the request reads the narrowed sources: keyword, vector and
-title matches, other names, entity anchoring, saved facts, the CRAG re-run,
+title matches, other names, saved facts, the CRAG re-run,
 think escalation and evidence delivery; on `recall`, every fact arm and the
 page-search arm.
 

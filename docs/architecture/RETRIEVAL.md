@@ -132,16 +132,7 @@ written up in [`RETRIEVAL_MAXPOOL_INCIDENT.md`](../../internal/docs/incidents/RE
   consulted at query time: a full normalized-query match injects/boosts the
   canonical page (`applyAliasHop`). The only layer that bridges true synonyms
   with zero surface overlap ("the Sun Room" → the Helios page). Backfill
-  existing pages with `gbrain reindex --aliases`. Opt-in
-  `search.qualified_aliases` (off by default) also matches a 3-6 word
-  sub-phrase with 3+ content words inside a query of up to 14 words: when
-  exactly one page the caller can read claims it, that page leads, stamped
-  `qualified_alias_hit`; two claimants suppress the hop. The stamp keeps the
-  row past autocut and the remote page cap but never sets evidence
-  `alias_hit`, and the rerank gate does not grade it. A common three-word
-  alias can lead a query about something else, so confirm on your own eval
-  before turning it on: `gbrain config set search.qualified_aliases true`
-  (`false` turns it back off).
+  existing pages with `gbrain reindex --aliases`.
 - **Evidence contract** — every result carries `evidence`
   (`alias_hit | exact_title_match | high_vector_match | keyword_exact |
   weak_keyword | weak_semantic`) and `create_safety` (`exists | probable | unknown`). An agent
@@ -339,16 +330,6 @@ Two cross-cutting seams sit around the pipeline rather than inside it:
   `crag.ts`), so default-shape callers never pay a second expansion call for
   a near-identical candidate set. `search.crag_think=true` (local callers)
   escalates a still-weak result to `think`.
-- **Entity-anchored retrieval (default off).** With `search.entity_anchoring=true`,
-  a `query` or `search` that asks for a current state ("now", "currently",
-  "latest" and similar) and names exactly one readable entity page by title
-  gets that page first, then the pages that link to it or name it, newest
-  first (`src/core/search/entity-anchor.ts`). The function is shared with
-  pinned-question refresh. Detection is deterministic, with no model call.
-  Added rows are re-authorized through `getChunkWindows`. The row count and
-  token budget stay what the caller asked for, and anchored rows take at most
-  half the rows. It is skipped with `offset`, type, date, language or symbol
-  filters. Verdict and gates: `docs/eval/decisions/entity-anchoring-query/`.
 - **Facts arm in `query` (default on).** `query` adds up to three active
   saved facts that match the question (by the query embedding it already
   computed, by shared terms or by a named entity) as fact rows in spare
@@ -537,7 +518,7 @@ never claim them. The planner keys fold into the query-cache key only when on
 
 Every reader that turns links into a ranking signal (backlink and adjacency
 boosts, relational fanout and chain hops, chain hub degree, enrich order,
-canonical entity picks, generated-page demotion, entity anchoring) skips the
+canonical entity picks, generated-page demotion, pinned-question refresh) skips the
 link types in `NON_RANKING_LINK_TYPES` (`src/core/link-ranking-policy.ts`):
 today `amends`. Those edges stay ordinary references in graph reads and cards.
 Guide: [amendments](../guides/temporal-edges.md#amendments-the-amends-link).

@@ -140,9 +140,9 @@ function decideSlotSpec(slot: string, row: number, replacement: string): Retired
   };
 }
 
-function removedSearchOption(name: string, row: number, replacement: string): RetiredFeatureSpec {
+function removedSearchOption(name: string, row: number, replacement: string, envKey?: string): RetiredFeatureSpec {
   const key = `search.${name}`;
-  return { id: `search_${name}`, row, setting: key, plane: 'db', state: 'removed', replacement, clearCommand: `gbrain config unset ${key}`, detect: dbTruthy(key) };
+  return { id: `search_${name}`, row, setting: key, plane: 'db', state: 'removed', replacement, clearCommand: `gbrain config unset ${key}`, detect: envKey ? dbOrEnvTruthy(key, envKey) : dbTruthy(key) };
 }
 
 /**
@@ -498,10 +498,13 @@ export const RETIRED_FEATURE_WARNINGS: readonly RetiredFeatureSpec[] = [
       return v !== '' && v !== 'off';
     },
   },
-  // Rows 43–45 (GBRA-2304): switched on, each made search no better or worse in the December 2026 retest.
+  // Rows 43–48 (GBRA-2304): switched on, none of them made search clearly better in the December 2026 retest.
   removedSearchOption('alias_token_hop', 43, 'One word of a question no longer moves the page it is an alias of to the front; a question that is only the alias still finds it.'),
   removedSearchOption('keyword_phrase', 44, 'Search no longer raises text that repeats the whole question word for word; to find a passage word for word, use gbrain search --exact (search_exact over MCP).'),
   removedSearchOption('title_qualified', 45, 'A person or company named inside a longer question gets no extra raise; a question about its title still finds it.'),
+  removedSearchOption('supersession_promote', 46, 'Search no longer moves the page that replaced an older one up to first place; it still ranks a replaced page lower and names the page that replaced it.', 'GBRAIN_SEARCH_SUPERSESSION_PROMOTE'),
+  removedSearchOption('entity_anchoring', 47, 'Search no longer moves the page of a named person or company, and the newest pages about it, to the front when a question asks about now; normal search still finds those pages.'),
+  removedSearchOption('qualified_aliases', 48, 'A phrase of several words inside a longer question no longer moves the page it is an alias of to the front; a question that is only the alias still finds it.'),
 ];
 
 /** The line for a setting whose feature is gone, or null for any other key. */
