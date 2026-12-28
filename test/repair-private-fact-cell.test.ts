@@ -63,6 +63,10 @@ describe('one row\'s visibility in the text of its page', () => {
     const held = renderFactsTable([row({ rowNum: 1, claim: LEAVES, entity: 'people/dana-example' }), row({ rowNum: 2, claim: LEAVES, entity: 'people/erin-example' })]);
     expect(setFactRowVisibility(held, 1, () => 'private', as(LEAVES, HOLDING, 'people/erin-example'))).toBeNull();
     expect(setFactRowVisibility(held, 2, () => 'private', as(LEAVES, HOLDING, 'people/erin-example'))).toMatch(/\| 1 \|.*\| world \|.*\n\| 2 \|.*\| private \|/);
+    // A struck row stays closed: it is closed further, never opened.
+    const struck = renderFactsTable([row({ rowNum: 1, claim: LEAVES, visibility: 'private', active: false })]);
+    expect(setFactRowVisibility(struck, 1, () => 'world', as(LEAVES))).toBeNull();
+    expect(setFactRowVisibility(struck.replace('| private |', '| world |'), 1, () => 'private', as(LEAVES))).toContain('| private |');
     expect(setFactRowVisibility('No table.', 1, () => 'private', as(LEAVES))).toBeNull();
   });
 });

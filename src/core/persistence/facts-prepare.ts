@@ -274,8 +274,9 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   // fact is about: it is saved in the database only (keptOutOfGitSql names it later). A private page has no file itself.
   const targetPrivate = snapshot !== null && await privacyClass(engine, row.source_id, snapshot.page) !== null;
   const originInputs = [...(taint?.inputs ?? []), ...(p.origin ? [{ table: 'pages', id: p.origin.pageId }] : [])];
-  const privateOrigin = !targetPrivate && await takenFromPrivatePage(engine, row.source_id, originInputs);
-  if (privateOrigin) for (const { fact } of facts) fact.visibility = 'private';
+  const fromPrivate = await takenFromPrivatePage(engine, row.source_id, originInputs);
+  if (fromPrivate) for (const { fact } of facts) fact.visibility = 'private';
+  const privateOrigin = fromPrivate && !targetPrivate;
   const withoutRow = connectorPage || privateOrigin;
   let unreadableTable: OperationError | null = null;
   const target = snapshot ? await normalizeTargetFences(engine, { sourceId: row.source_id, slug: row.slug, kind: 'facts', page: snapshot.page }).catch((error: unknown) => {

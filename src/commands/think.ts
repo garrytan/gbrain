@@ -156,6 +156,7 @@ prints what would have been the input (exit 0).
   let evidenceInserted = 0;
   // #2556: --take persistence outputs.
   let takeRow: number | null = null;
+  let takeRefused: string | null = null;
   let takePath: string | undefined;
   // GST-3612: a managed save or take accepted but still publishing: the answer still prints, then the CLI exits 10 with
   // the receipt and its poll command (the write publishes under that request id). A later refusal still prints every
@@ -271,12 +272,9 @@ prints what would have been the input (exit 0).
         takeRow = persisted?.take_row ?? null;
         takePath = persisted?.path;
         for (const w of persisted?.warnings ?? []) result.warnings.push(w);
+        // The answer is made and paid for: it prints first, then the reason (failTake).
         if (persisted && persisted.take_row === null) {
-          console.error(
-            `think: --take requested but no take row was appended (${persisted.warnings.join(', ') || 'unknown reason'}).`,
-          );
-          reportPending(pending);
-          process.exit(1);
+          takeRefused = `think: --take requested but no take row was appended (${persisted.warnings.join(', ') || 'unknown reason'}).`;
         }
       }
     } catch (e) {
@@ -305,7 +303,15 @@ prints what would have been the input (exit 0).
     evidence_inserted: evidenceInserted,
     take_row: takeRow,
   }, json, { op: 'think', retrieval: null });
+  const failTake = () => {
+    if (takeRefused === null) return;
+    console.error(takeRefused);
+    reportPending(pending);
+    process.exit(1);
+  };
   if (json) {
+    if (takeRefused !== null) console.log(JSON.stringify(jsonDoc, null, 2));
+    failTake();
     reportPending(pending.slice(0, -1));
     if (pending.length) process.exit(writeCliError(pending.at(-1), 'think', { json: true, extra: jsonDoc as Record<string, unknown> }));
     console.log(JSON.stringify(jsonDoc, null, 2));
@@ -335,6 +341,7 @@ prints what would have been the input (exit 0).
   if (result.warnings.length > 0) {
     console.error(`Warnings: ${result.warnings.join(', ')}`);
   }
+  failTake();
   reportPending(pending.slice(0, -1));
   if (pending.length) exitCliError(pending.at(-1), 'think', { json: false });
 }

@@ -93,6 +93,10 @@ for (const backend of testBackends()) describe(`[${backend}] a take made by thin
       for (const refs of [[{ table: 'pages', id: anchor }], [{ table: 'takes', id: mine!.id }]]) expect(await persist(refs)).toEqual(['TAKE_MIRROR_UNAVAILABLE']);
       for (const refs of [[{ table: 'pages', sourceId: 'default', slug: DIARY }], [{ table: 'facts', id: fact!.id }], [{ table: 'takes', id: hers!.id }], [{ table: 'takes', id: mineOnDiary!.id }]])
         expect(await persist(refs)).toEqual(['TAKE_SKIPPED_PRIVATE_INPUT']);
+      // A page that says visibility: world is read by others, whatever another key on it says.
+      await engine.executeRaw(`UPDATE pages SET frontmatter = '{"visibility":"world","access":"private"}'::jsonb WHERE id=$1`, [anchor]);
+      expect(await persist([{ table: 'pages', sourceId: 'default', slug: DIARY }])).toEqual(['TAKE_SKIPPED_PRIVATE_INPUT']);
+      await engine.executeRaw(`UPDATE pages SET frontmatter = '{}'::jsonb WHERE id=$1`, [anchor]);
       expect(await persist([], { quotes_hidden: true })).toEqual(['TAKE_SKIPPED_PRIVATE_INPUT']);
       expect(await persist([], { room_extra: [{ table: 'pages', sourceId: 'default', slug: DIARY }] })).toEqual(['TAKE_SKIPPED_PRIVATE_INPUT']);
     } finally { await lease.close(); }

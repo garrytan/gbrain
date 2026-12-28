@@ -72,13 +72,13 @@ const CELL_RE = /(?:\\\||[^|])*/y;
  * `body` with the visibility cell of row `rowNum` set to `to(row)`, and every other byte as it was, a person's lines in the
  * table included. Null when `to` answers null, when the table lacks the row or has one that cannot be read, and when the
  * row no longer holds `opts.fact`, whose number another row may have taken since. `opts.slug` names the page, so a holding
- * page's `entity` column is read.
+ * page's `entity` column is read. A struck row is never opened.
  */
 export function setFactRowVisibility(body: string, rowNum: number, to: (fact: ParsedFact) => ParsedFact['visibility'] | null, opts: FactsFenceParseOpts & { fact: IndexedFact }): string | null {
   const parsed = parseFactsFenceFor(body, opts);
   const target = parsed.facts.find(fact => fact.rowNum === rowNum);
   const visibility = target && parsed.warnings.length === 0 && rowHoldsFact(target, opts.fact, opts.slug) ? to(target) : null;
-  if (!visibility) return null;
+  if (!visibility || (visibility === 'world' && !target!.active)) return null;
   const { beginIdx, endIdx } = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
   const lines = body.slice(beginIdx, endIdx).split('\n');
   const headerAt = lines.findIndex(line => parseRowCells(line) !== null);

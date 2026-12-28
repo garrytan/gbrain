@@ -43,7 +43,7 @@ import { declareDerivation, deriveTrust, derivedMaintenanceTransaction, type Tai
 import { maintenancePreflight, submitMaintenanceIntent, THINK_TAKE_INTENT } from '../persistence/prepared-maintenance.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { hasReaders } from '../access/principals.ts';
-import { isPrivacyDerivationPrivate } from '../search/private-visibility.ts';
+import { isPrivacyPrivatePage, readHonorAliases } from '../search/private-visibility.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { derivedFileTarget } from '../cycle/derived-write-through.ts';
 import { fileDatabaseDriftToken, mirroredBody, readStoredBody } from '../facts/file-body-guard.ts';
@@ -203,7 +203,8 @@ export async function persistTakeFromSynthesis(
  */
 async function takeOpensHiddenInput(engine: BrainEngine, result: Pick<ThinkResult, 'taint_refs' | 'room_extra' | 'quotes_hidden'>, anchor: string, sourceId: string, holder: string): Promise<boolean> {
   const page = (await engine.readPageSnapshot(anchor, { sourceId }))?.page;
-  if (!page || (isPrivacyDerivationPrivate(page) && !hasReaders(page.frontmatter))) return false;
+  await readHonorAliases(engine);
+  if (!page || (isPrivacyPrivatePage(page) && !hasReaders(page.frontmatter))) return false;
   const refs = result.taint_refs ?? [];
   const own = new Map((await engine.executeRaw<{ id: number; page_id: number }>('SELECT id, page_id FROM takes WHERE holder=$1 AND id=ANY($2::bigint[])',
     [holder, refs.flatMap(ref => ref.table === 'takes' && 'id' in ref ? [Number(ref.id)] : [])])).map(take => [Number(take.id), Number(take.page_id)]));

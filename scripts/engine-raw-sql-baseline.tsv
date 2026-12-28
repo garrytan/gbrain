@@ -849,7 +849,7 @@ src/core/persistence/filesystem-guard.ts	execute_raw	1
 src/core/persistence/folder-import-merge.ts	execute_raw	1	#13720: what the last import of a page read and wrote (journal receipt join, beside plain-directory-drift.ts); persistence protocol state, no typed receipt method yet.
 src/core/persistence/forget-prepare.ts	execute_raw	9	GST-7184: +2 the other copies of a claim, read in the same transaction as the forget with the fact-withdrawal SQL fragments; GBRA-574 F #9674 (opened before this ratchet): +1 forget reads whether the claim sits on an unbacked name tag
 src/core/persistence/git-conversion.ts	execute_raw	18	#295631: finds and clears the stale private stamps of the pages a private source just adopted; moves with the persistence engine-sql conversion
-src/core/persistence/git-declared.ts	execute_raw	7
+src/core/persistence/git-declared.ts	execute_raw	8	+1 the pages a fact was taken from, read for their privacy; moves with the persistence engine-sql conversion
 src/core/persistence/git-door.ts	execute_raw	1
 src/core/persistence/git-durability-administration.ts	execute_raw	4
 src/core/persistence/git-durability-policy.ts	execute_raw	3	GST-3743: foreignCheckout reads the source row beside the durability policy reads
@@ -928,6 +928,7 @@ src/core/persistence/preadmit-cache.ts	execute_raw	4
 src/core/persistence/preparation-budget.ts	execute_raw	1
 src/core/persistence/prepared-maintenance.ts	execute_raw	16	a held fact about a page a connector writes leaves the holding page and stays in the database (one UPDATE guarded by the same pins). GST-4049: the managed consolidation preparer reads its members' save times (created_at) to place undated facts in the valid_until chain. GST-3612: the think take preparer reads back the take row id its takes_add wrote (page_id, row_num) inside the publication transaction, as the consolidation preparer does, so the derivation lowers that take; no typed engine method reads one take by row yet
 src/core/persistence/preview-approval.ts	execute_raw	3
+src/core/persistence/private-fork.ts	execute_raw	1	one read-only lookup of the pages a fact subject names in other sources; moves with the persistence engine-sql conversion
 src/core/persistence/protocol.ts	execute_raw	2
 src/core/persistence/provider.ts	execute_raw	1
 src/core/persistence/publication-deadline.ts	execute_raw	1
@@ -1123,7 +1124,7 @@ src/core/repair/timeline-order.ts	execute_raw	4
 src/core/repair/timeline.ts	execute_raw	2
 src/core/repair/unwithdrawn-facts.ts	execute_raw	6
 src/core/repair/url-clone-fences.ts	execute_raw	4
-src/core/repair/visibility.ts	execute_raw	11
+src/core/repair/visibility.ts	execute_raw	12	+1 the read-only list behind --class other-source; moves with the repair engine-sql conversion
 src/core/restore-target.ts	execute_raw	4
 src/core/review-lists.ts	execute_raw	1
 src/core/rules/correct.ts	execute_raw	3	GST-3827 C2: the atomic claim of a config key (a new correction receipt, and the per-rule lease) and its compare-and-delete release (INSERT INTO config ... ON CONFLICT DO NOTHING RETURNING; DELETE ... WHERE key AND value); no typed engine method claims or releases a config key. +1 (#10456 final review): the remote fact read an entity check needs before it names the fact's page, the same predicate forget's readsUnder runs in memory-mutations.ts; no typed engine method reads a fact under the caller's policy

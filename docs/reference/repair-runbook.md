@@ -14,12 +14,18 @@ concept-provenance links), reports progress on stderr, lists one window
 ```bash
 gbrain repair visibility --class facts        # one class: facts, events, aliases or lineage
 gbrain repair visibility --class facts --apply --expect <hash>   # exactly that window
+gbrain repair visibility --class other-source                    # open facts about pages that are private in another source; only when named
 gbrain repair visibility --slug notes/a-example                  # make named pages private (repeatable)
 gbrain repair visibility --slug notes/a-example --apply --expect <hash>
 gbrain repair visibility --slug notes/a-example --readers alice-example,group:team-a   # set who reads it
 gbrain repair visibility --slugs-file pages.txt --readers alice-example --apply --expect <hash>
 gbrain repair visibility --slug notes/a-example --readers none   # remove readable_by
 ```
+
+`--class other-source` lists open facts whose own source has no page for their
+entity while another source has a private one. A fact somebody opened on purpose
+looks the same, so read the list before you apply it. The other previews, `gbrain
+doctor` and a bare `--apply` leave these facts out.
 
 Every visibility write is label-only: the page keeps its trust tier, files no
 `lower_page` proposal, and its file changes only on the `visibility` line (a fact

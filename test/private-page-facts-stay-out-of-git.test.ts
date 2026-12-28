@@ -123,6 +123,16 @@ for (const backend of testBackends()) describe(`[${backend}] facts of a private 
     expect({ secret: commits(root, SECRET), pageless: commits(root, PAGELESS_SECRET) }).toEqual({ secret: [], pageless: [] });
   }), 300_000);
 
+  test('are stored private when that page, and the one they are filed on, are private only because of what they were written from', () => brain(true, async ({ engine, ctx }) => {
+    const DERIVED = 'people/erin-example', SUMMARY = 'notes/summary';
+    await put(ctx, DERIVED, `type: person\ntitle: Erin Example\nvisibility: world\nderived_from: [${HEALTH}]`, 'Erin.');
+    await put(ctx, SUMMARY, `type: note\ntitle: Summary\nvisibility: world\nderived_from: [${HEALTH}]`, 'What I took from it.');
+    reply = [{ fact: 'Erin Example is changing jobs in May.', entity: DERIVED }];
+    await operationsByName.extract_facts!.handler(ctx, { turn_text: 'We talked about Erin Example today, at some length and in detail.', source_slug: SUMMARY, visibility: 'world' });
+    await settleManagedGitEffects(engine);
+    expect(await active(engine, 'Erin Example is changing jobs in May.')).toMatchObject([{ visibility: 'private' }]);
+  }), 300_000);
+
   const CLOSED = 'people/carol-example';
   const claim = 'Carol Example is changing jobs in May.';
   const talk = async (engine: BrainEngine, ctx: OperationContext) => {
