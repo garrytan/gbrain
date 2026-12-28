@@ -19,6 +19,7 @@ import type { WorktreeBinding } from './ownership.ts';
 import { assertNoPhysicalRootOverlap, assertPhysicalRoot, coordinationPathInsideRoot, describeForeignPhysicalRoot, describeMovedPhysicalRoot, readMovedPhysicalRootRecords, readPhysicalRootReservation, readPhysicalRootStamp, relocatePhysicalRoot, samePhysicalBirth,
   type PhysicalRootReservation, type PhysicalRootStamp } from './physical-root-record.ts';
 import { applyLocalCheckoutRebind, inspectLivePhysicalRootForRebind, resolveContainedCheckoutDir, type LivePhysicalRootRebindSnapshot } from './physical-root-recovery.ts';
+import { canonicalFilesystemPath } from './root-registry.ts';
 
 /**
  * A brain whose folder was copied, restored, moved or cloned again. The ownership stamp names one directory, so the
@@ -229,7 +230,7 @@ export async function adoptMovedCheckout(engine: BrainEngine, binding: WorktreeB
   const brainId = await checkoutBrainId(engine), moved = findMovedCheckout(binding, brainId, requested);
   if (!moved || requested === undefined && !await onlyThisComputer(engine, hostId)) return null;
   const before = recordedConfigDir(coordinationPath);
-  const lockPath = before && !existsSync(dirname(coordinationPath)) ? carried(coordinationPath, before, configDir())! : coordinationPath;
+  const lockPath = before && !existsSync(dirname(coordinationPath)) ? canonicalFilesystemPath(carried(coordinationPath, before, configDir())!) : coordinationPath;
   try {
     if (coordinationPathInsideRoot(moved.root, lockPath) || describeForeignPhysicalRoot(moved.root, brainId)) return null;
     assertNoPhysicalRootOverlap(moved.root);

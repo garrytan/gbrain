@@ -639,15 +639,15 @@ is not the one they name. The next write or sync takes such a folder over by its
    copy is a brain of its own. On a shared Postgres the host identity
    (`persistence/host.json`) travels with a copied home, so the machine id and
    hostname must be the ones it was made under, and no consumer of this host id may
-   be alive under another boot. A computer without `/etc/machine-id` (many
+   be alive under another boot, in another container or from another home. A computer without `/etc/machine-id` (many
    containers, macOS) cannot show that, so there the user confirms once.
 2. *The folder holds what the database last wrote.* The last imported commit is in
    its Git history, every recorded page file exists, the pages saved last (up to 100
-   by write and 100 by date, at least 20 of them, within 8 s) read the same, and no
+   by write and 100 by date, at least 20 of them, within 8 s) read the same as their files, and no
    page deleted lately has its file back. Without an ownership record, something
-   has to agree: an empty or unrelated folder never passes. A stamp that changed
-   while the reservation still names this very directory (another computer stamped
-   a synced folder) never passes either.
+   has to agree: an empty or unrelated folder never passes. Neither does a folder
+   that another computer stamped through a synced drive: the reservation still names
+   this very directory, or the directory is older than the one its records name.
 
 A checkout whose recorded folder is gone is looked for in the brain's home at its
 new path, and among the folders beside the old place; it is followed only when

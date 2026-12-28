@@ -14,7 +14,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -189,6 +189,20 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
       await disposePersistenceConsumer(engine);
     });
     expect(existsSync(f.home)).toBe(false);
+  }), 60_000);
+
+  test('a home at a new path reached through a symlink: the save after the next one works too', () => fixture(async f => {
+    await expectSaved(f, 'notes/before');
+    await disposePersistenceConsumer(engine);
+    const home = `${f.home}-new`, link = `${f.home}-link`;
+    renameSync(f.home, home); symlinkSync(home, link);
+    await withEnv({ GBRAIN_HOME: link }, async () => {
+      await expectSaved(f, 'notes/after', join(home, 'notes'));
+      await disposePersistenceConsumer(engine);
+      await expectSaved(f, 'notes/later', join(home, 'notes'));
+      expect((await getWorktreeBinding(engine, f.source))!.coordination_path!.startsWith(join(home, '.gbrain'))).toBe(true);
+      await disposePersistenceConsumer(engine);
+    });
   }), 60_000);
 
   test('a copied home on another computer: a shared Postgres is never written by itself, a PGLite copy is its own brain', () => fixture(async f => {
