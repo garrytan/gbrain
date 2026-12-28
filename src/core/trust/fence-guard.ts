@@ -83,7 +83,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   const above = `(${trustRankSql('f.trust_tier')} > ${WRITER_RANK} OR ${guessKeepsFactSql('f')})`;
   // Of a claim with more rows than the file has and gbrain took out, each row is ruled on below, at any tier.
   const more = input.file ? `f.fact IN (SELECT s.fact FROM facts s
-      LEFT JOIN (SELECT fact, count(*) AS n FROM (SELECT fact FROM jsonb_to_recordset($3::text::jsonb) AS w(fact text) UNION ALL SELECT unnest($4::text[])) e GROUP BY fact) a ON a.fact = s.fact
+      LEFT JOIN (SELECT e.fact, count(*) AS n FROM unnest($4::text[]) AS e(fact) GROUP BY e.fact) a ON a.fact = s.fact
       WHERE s.source_id = $1 AND s.source_markdown_slug = $2 AND s.row_num IS NOT NULL AND s.expired_at IS NULL GROUP BY s.fact, a.n HAVING count(*) > COALESCE(a.n, 0))` : '';
   const guarded = (await tx.executeRaw<{ id: number; row_num: number; fact: string; visibility: string; trust_tier: string; above: boolean; opened: boolean; more?: boolean; held?: boolean }>(
     `SELECT f.id, f.row_num, f.fact, f.visibility, f.trust_tier, ${above} AS above, ${opened} AS opened${input.file ? `, ${more} AS more, (${held}) AS held` : ''} FROM facts f
@@ -93,7 +93,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
         AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS n(row_num integer, fact text, visibility text)
           WHERE n.row_num = f.row_num AND n.fact = f.fact AND n.visibility = f.visibility)
         AND (${above} OR (${held}) OR ${opened}${input.file ? ` OR ${more}` : ''})
-      ORDER BY f.row_num FOR UPDATE`, [sourceId, slug, incoming, ...(input.file ? [[...input.file.own].flatMap(([fact, n]) => Array<string>(n).fill(fact))] : [])])).filter(row => !input.kept?.includes(Number(row.id)));
+      ORDER BY f.row_num FOR UPDATE`, [sourceId, slug, incoming, ...(input.file ? [[...input.rows.filter(r => !r.expired_at).map(r => r.fact), ...[...input.file.own].flatMap(([fact, n]) => Array<string>(n).fill(fact))]] : [])])).filter(row => !input.kept?.includes(Number(row.id)));
   if (guarded.length) await tx.executeRaw('UPDATE facts SET row_num = NULL WHERE id = ANY($1::bigint[])', [guarded.map(g => Number(g.id))]);
   await expire();
   // A fence with no rows and nothing guarded has nothing to place or gate (#6007: no reads on a fence-free publish).
@@ -107,35 +107,24 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   const ended: typeof guarded = [];
   const taken = new Map(input.file?.taken), own = new Map(input.file?.own);
   const spend = (counts: Map<string, number>, fact: string) => { const n = counts.get(fact) ?? 0; if (n > 0) counts.set(fact, n - 1); return n > 0; };
-  const moves: Array<{ id: number; row_num: number; visibility: string }> = [], replacing = new Set<number>();
+  const moves: Array<{ id: number; row_num: number; visibility: string }> = [];
+  const place = (g: typeof guarded[number], row: T, visibility: string) => { moves.push({ id: Number(g.id), row_num: row.row_num, visibility }); occupied.add(row.row_num); rows = rows.filter(r => r !== row); };
+  // A struck row holds no live fact, so none moves to it.
+  const free = (g: typeof guarded[number]) => rows.filter(r => r.fact === g.fact && !r.expired_at && !occupied.has(r.row_num));
+  const unplaced: typeof guarded = [];
   for (const g of guarded) {
-    const free = rows.filter(r => r.fact === g.fact && !occupied.has(r.row_num));
-    const reopened = g.opened ? free.find(r => r.row_num === Number(g.row_num) && r.visibility === 'world') : undefined;
-    if (reopened) {
-      moves.push({ id: Number(g.id), row_num: reopened.row_num, visibility: 'world' });
-      occupied.add(reopened.row_num);
-      rows = rows.filter(r => r !== reopened);
-      continue;
-    }
-    if (!g.above && (g.held || g.opened || !g.more)) {
-      const target = free.find(r => r.row_num === Number(g.row_num));
-      if (!target) continue;
-      moves.push({ id: Number(g.id), row_num: target.row_num, visibility: g.visibility });
-      occupied.add(target.row_num);
-      rows = rows.filter(r => r !== target);
-      continue;
-    }
-    const target = free.find(r => r.visibility === g.visibility) ?? (g.visibility === 'world' ? free.find(r => r.visibility === 'private') : undefined);
-    if (!target) {
-      // A less trusted row the file states with another visibility is replaced by that line, as on any write.
-      const restated = g.above ? undefined : free.find(r => !replacing.has(r.row_num));
-      if (restated) replacing.add(restated.row_num);
-      (restated || spend(taken, g.fact) || (!g.above && spend(own, g.fact)) ? ended : contested).push(g);
-      continue;
-    }
-    moves.push({ id: Number(g.id), row_num: target.row_num, visibility: target.visibility ?? g.visibility });
-    occupied.add(target.row_num);
-    rows = rows.filter(r => r !== target);
+    const at = free(g).find(r => r.row_num === Number(g.row_num));
+    if (g.opened && at?.visibility === 'world') { place(g, at, 'world'); continue; }
+    if (!g.above && (g.held || g.opened || !g.more)) { if (at) place(g, at, g.visibility); continue; }
+    const target = free(g).find(r => r.visibility === g.visibility) ?? (g.visibility === 'world' ? free(g).find(r => r.visibility === 'private') : undefined);
+    if (target) place(g, target, target.visibility ?? g.visibility); else unplaced.push(g);
+  }
+  const replacing = new Set<T>();
+  for (const g of unplaced) {
+    // A less trusted row the file states with another visibility is replaced by that line, as on any write.
+    const restated = g.above ? undefined : free(g).find(r => !replacing.has(r));
+    if (restated) replacing.add(restated);
+    (restated || spend(taken, g.fact) || (!g.above && spend(own, g.fact)) ? ended : contested).push(g);
   }
   // #6574: every guarded row moves in one statement; each starts detached (row_num NULL), so no move collides with another.
   if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)

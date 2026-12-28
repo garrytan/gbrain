@@ -41,9 +41,9 @@ const LOG_TIMEOUT_MS = 60_000;
 const OWN_SUBJECT = /^gbrain: /;
 
 interface Change { commit: string; path: string; old: string | null; new: string | null }
-/** Changes per path, newest first, and the commits that made them; `own`: the message of one gbrain made. `start`: files at the commit the range starts from. `left`: what only the start's side has, after a rewritten history. */
-interface History { changes: Map<string, Change[]>; commits: Map<string, { merge: boolean; own: string | null }>; blocks: Map<number, Promise<Map<string, Buffer>>>; start: Map<string, string | null>; left?: Promise<History | null> }
-const noHistory = (): History => ({ changes: new Map(), commits: new Map(), blocks: new Map(), start: new Map() });
+/** Changes per path, newest first, the commits that made them (`own`: the message of one gbrain made), and every commit's place, 0 the newest, with its parents; `seen`: what a commit has behind it. `start`: files at the commit the range starts from. `left`: what only the start's side has, after a rewritten history. */
+interface History { changes: Map<string, Change[]>; commits: Map<string, { merge: boolean; own: string | null }>; order: Map<string, { at: number; parents: string[] }>; seen: Map<string, Set<string>>; blocks: Map<number, Promise<Map<string, Buffer>>>; start: Map<string, string | null>; left?: Promise<History | null> }
+const noHistory = (): History => ({ changes: new Map(), commits: new Map(), order: new Map(), seen: new Map(), blocks: new Map(), start: new Map() });
 
 export interface FileEditInput {
   sourceId: string; incarnation: string; root: string; gitRoot: string; slug: string;
@@ -62,13 +62,14 @@ export async function readFileEdit(engine: BrainEngine, input: FileEditInput): P
   if (bodyUnread(input.base.page)) return null;
   const record = await readSyncImportProvenance(engine, input.sourceId, input.incarnation, Number(input.base.page.id));
   const imported = new Set([record?.disk_blob_oid, record?.blob_oid].filter((oid): oid is string => !!oid));
+  const published = imported.size ? null : await publishedHash(engine, input);
   const prefix = relative(realpathSync(input.gitRoot), realpathSync(input.root)).split(sep).join('/');
   const gitPath = (path: string) => prefix ? `${prefix}/${path}` : path;
   const path = gitPath(input.path), old = input.renamedFrom ? gitPath(input.renamedFrom) : null, paths = old && old !== path ? [path, old] : [path];
   try {
     const at = input.working ? readTreeBlobs(input.gitRoot, input.target, paths) : new Map<string, never>();
     const committed = at.get(path)?.oid ?? (old && at.get(old)?.oid) ?? null;
-    const since = await changesSinceImport(input, paths, imported);
+    const since = await changesSinceImport(input, paths, record?.commit ?? null, imported, published);
     const steps = since ? fileSteps(since.history, since.changes, committed && !at.has(path) ? old! : path, old) : [];
     const texts = await blobTexts(input.gitRoot, since?.history ?? noHistory(), paths, [committed, ...steps.flatMap(step => [step.before, step.after])]);
     if (committed && texts?.has(committed) && endsEarly(input.content, texts.get(committed)!)) return 'ends_early';
@@ -95,30 +96,29 @@ export async function readFileEdit(engine: BrainEngine, input: FileEditInput): P
 
 /**
  * The versions of the page's file each commit replaced, newest first. A merge is left out: the commits it brings speak for
- * themselves. The file's older path counts from the commit that moved it on; what `path` held before that was another file.
+ * themselves. The file's older path counts from the commit that moved it to `path`; without that commit in sight, what
+ * `path` held may have been another file, and nothing is known.
  */
 function fileSteps(history: History, changes: readonly Change[], path: string, old: string | null): Array<{ commit: string; before: string | null; after: string }> {
   const steps: Array<{ commit: string; before: string | null; after: string }> = [];
   for (const [commit, of] of Map.groupBy(changes, change => change.commit)) {
     const change = of.find(one => one.path === path);
     if (!change?.new || history.commits.get(commit)!.merge) continue;
-    const moved = change.old === null && path !== old ? of.find(one => one.path === old && one.old && !one.new) : undefined;
-    steps.push({ commit, before: change.old ?? moved?.old ?? null, after: change.new });
-    if (change.old !== null || !old || path === old) continue;
-    if (!moved) break;
-    path = old;
+    const moved = path !== old ? of.find(one => one.path === old && one.old && !one.new) : undefined;
+    steps.push({ commit, before: moved?.old ?? change.old, after: change.new });
+    if (moved) path = old!;
   }
-  return steps;
+  return !old || path === old ? steps : [];
 }
 
 const KINDS = ['facts', 'takes', 'timeline', 'tags'] as const;
 const textLines = (text: string) => text.split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean);
 
-/** Whether `text` lacks the last line of `whole` and stops at, or inside, an earlier one. */
+/** Whether `text` lacks the last line of `whole` and stops at or inside an earlier one, or inside any line. */
 function endsEarly(text: string, whole: string): boolean {
   const part = textLines(text.replace(/^\uFEFF/, '')), all = textLines(whole.replace(/^\uFEFF/, '')), end = all.at(-1), last = part.at(-1) ?? '';
   const count = (lines: string[]) => lines.filter(line => line === end).length;
-  return end !== undefined && count(part) < count(all) && all.some(line => line.startsWith(last));
+  return end !== undefined && count(part) < count(all) && (all.some(line => line.startsWith(last)) || /\n\s*$/.test(whole) && !/\n\s*$/.test(text));
 }
 
 function readLines(text: string, input: Pick<FileEditInput, 'slug' | 'sourceId' | 'activePack'>): FileLines {
@@ -180,33 +180,54 @@ export async function revertedByHand(gitRoot: string, from: string, target: stri
   return reverted;
 }
 
+/** The sha256 of the bytes gbrain's own last write left in the file, for a page no sync has read from it yet. */
+async function publishedHash(engine: BrainEngine, { sourceId, incarnation, path, base }: FileEditInput): Promise<string | null> {
+  const [page] = await engine.executeRaw<{ request_id: string | null; source_path: string | null }>('SELECT revision_write_request_id::text AS request_id, source_path FROM pages WHERE id=$1 AND knowledge_revision::text=$2', [base.page.id, base.revision]);
+  if (!page?.request_id) return null;
+  const { readRevisionAttestations } = await import('./sync-pass.ts');
+  const [hit] = await readRevisionAttestations(engine, sourceId, incarnation, [{ pageId: Number(base.page.id), requestId: page.request_id, revision: base.revision, sourcePath: page.source_path ?? path }]);
+  return hit?.attested_hash ?? null;
+}
+
 /**
- * The commits that changed `paths` since the page was imported, newest first: the range the pass covers when it starts at
- * the imported version (or none is known), otherwise what follows that version in the range or in the path's own history.
+ * The changes of `paths`, newest first, that the page has not seen: those after `read`, the commit its last import covered.
+ * An import recorded without its commit is found by the version it read: the range the pass covers starts at it, or a
+ * commit of the range left it, as one can have left the version gbrain itself `published`. Null: nothing tells them.
  */
-async function changesSinceImport(input: FileEditInput, paths: string[], imported: ReadonlySet<string>): Promise<{ history: History; changes: Change[] } | null> {
+async function changesSinceImport(input: FileEditInput, paths: string[], read: string | null, imported: ReadonlySet<string>, published: string | null): Promise<{ history: History; changes: Change[] } | null> {
   const { gitRoot, from, target } = input;
-  const of = (history: History) => {
-    const [first = [], ...rest] = paths.map(path => history.changes.get(path) ?? []);
-    if (rest.every(changes => !changes.length)) return first;
-    const at = new Map([...history.commits.keys()].map((commit, index) => [commit, index]));
-    return [...first, ...rest.flat()].sort((a, b) => at.get(a.commit)! - at.get(b.commit)!);
-  };
-  const upTo = (history: History, changes: Change[], end: number) => end <= COMMITS_MAX ? { history, changes: changes.slice(0, end) } : null;
-  const importedIn = (changes: Change[]) => changes.findIndex(change => change.new !== null && imported.has(change.new));
-  if (from) {
-    const history = await rangeHistory(gitRoot, from, target) ?? await readHistory(gitRoot, `${from}..${target}`, paths);
-    if (!history) return null;
-    const changes = of(history);
-    // After a rewritten history the range tells what happened to the file only when the side that was left had not changed it.
-    const left = from === target ? history : await (history.left ??= readHistory(gitRoot, `${target}..${from}`));
-    if (!left || from !== target && paths.some(path => left.changes.has(path))) return null;
-    if (!imported.size || startsImported(gitRoot, from, history, paths, imported)) return upTo(history, changes, changes.length);
-    const at = importedIn(changes);
-    if (at >= 0) return upTo(history, changes, at);
+  if (!from) return null;
+  const whole = await rangeHistory(gitRoot, from, target), history = whole ?? await readHistory(gitRoot, `${read ?? from}..${target}`, paths);
+  if (!history) return null;
+  // After a rewritten history the range tells what happened to the file only when the side that was left had not changed it.
+  const left = from === target ? history : await (history.left ??= readHistory(gitRoot, `${target}..${whole ? from : read ?? from}`));
+  if (!left || from !== target && paths.some(path => left.changes.has(path))) return null;
+  const place = (change: Change) => history.order.get(change.commit)!.at;
+  const changes = paths.flatMap(path => history.changes.get(path) ?? []).sort((a, b) => place(a) - place(b));
+  const upTo = (end: number) => end <= COMMITS_MAX ? { history, changes: changes.slice(0, end) } : null;
+  if (read && whole && whole.order.has(read)) {
+    const seen = seenBy(whole, read), unseen = changes.filter(change => !seen.has(change.commit));
+    return unseen.length <= COMMITS_MAX ? { history, changes: unseen } : null;
   }
-  const history = await readHistory(gitRoot, target, paths), changes = history ? of(history) : [], at = importedIn(changes);
-  return history && at >= 0 ? upTo(history, changes, at) : null;
+  if (read && (!whole || read === from) || startsImported(gitRoot, from, history, paths, imported)) return upTo(changes.length);
+  if (read) return null;
+  let known = (change: Change) => change.new !== null && imported.has(change.new);
+  if (published) {
+    const blobs = await readBlobs(gitRoot, [...new Set(changes.slice(0, COMMITS_MAX).flatMap(change => change.new ?? []))], SYNC_READ_BOUND);
+    known = change => { const bytes = change.new && blobs.get(change.new); return !!bytes && createHash('sha256').update(bytes).digest('hex') === published; };
+  }
+  const end = changes.findIndex(known);
+  return end < 0 ? null : upTo(end);
+}
+
+/** `read` and the commits of the range behind it: a side branch merged later is not, whatever its commits' dates. */
+function seenBy(history: History, read: string): Set<string> {
+  const known = history.seen.get(read);
+  if (known) return known;
+  const seen = new Set([read]);
+  for (const commit of seen) for (const parent of history.order.get(commit)?.parents ?? []) seen.add(parent);
+  history.seen.set(read, seen);
+  return seen;
 }
 
 /** Whether one of `paths` held an imported version at `from`; the neighbouring changed files are listed along with it. */
@@ -253,6 +274,7 @@ async function readHistory(gitRoot: string, revisions: string, paths?: readonly 
         if (token.startsWith('\x1e')) {
           const [oid = '', parents = '', ...message] = token.slice(1).split('\x1f'), text = message.join('\x1f');
           commit = oid;
+          history.order.set(oid, { at: history.order.size, parents: parents.split(' ').filter(Boolean) });
           made = { merge: parents.includes(' '), own: OWN_SUBJECT.test(text) ? text : null };
         } else if (token.startsWith(':')) raw = token;
       }

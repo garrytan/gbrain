@@ -292,7 +292,7 @@ export async function prepareFastImportHeadMutation(
           source_id: row.source_id, incarnation: row.source_incarnation, page_id: Number(page.page.id),
           origin: p.sourcePath, raw_sha256: sha256(importContent), gbrain_version: VERSION,
           revision: page.revision, parser: syncImportParserFor(p.sourcePath, screenConfig.packIdentity),
-          blob_oid: p.headBlob, ...syncDiskProvenance(bytes, null),
+          blob_oid: p.headBlob, commit: p.headCommit, ...syncDiskProvenance(bytes, null),
         });
       }
       const fastImported: FastImportHeadRecord = {

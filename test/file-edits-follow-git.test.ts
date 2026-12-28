@@ -460,6 +460,20 @@ onEach('lines the owner deletes on another computer go when a merge brings his c
   expect(await b.rows()).toEqual({ facts: [...LEFT.facts, 'Agent saved a giraffe'], takes: LEFT.takes, timeline: [...LEFT.timeline, 'Giraffe event'], tags: ['alpha', 'giraffe'] });
 }, { commits: true });
 
+onEach('a deletion merged after the last read goes, though it was committed before that read', async b => {
+  const start = git(b.root, 'rev-parse', 'HEAD').trim();
+  git(b.root, 'checkout', '-q', '-b', 'laptop');
+  b.edit(without(/zebra/i));
+  git(b.root, 'checkout', '-q', 'main');
+  await Bun.sleep(1100);
+  b.edit(aboutAlice);
+  await b.sync();
+  await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("UPDATE sources SET last_commit=$1 WHERE id='default'", [start]), TEST_WRITE_ATTRIBUTION));
+  git(b.root, 'merge', '-q', '--no-edit', 'laptop');
+  await b.sync();
+  expect(await b.rows()).toMatchObject({ facts: ['She likes tea'], timeline: LEFT.timeline });
+});
+
 for (const working of [false, true]) onEach(`a take an agent replaced isn't replaced by the owner's edit of another line (${working ? 'uncommitted' : 'committed'})`, async b => {
   await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE takes SET trust_tier='user_confirmed'")), TEST_WRITE_ATTRIBUTION));
   const page = await dispatchToolCall(b.engine, 'get_page', { slug: SLUG }, { remote: false, sourceId: 'default' } as never);
@@ -566,3 +580,114 @@ onEach('a note moved over a new file of another kind keeps its lines', async b =
   await b.sync();
   expect(await b.rows()).toEqual(SAVED);
 }, { commits: true });
+
+const BOB = 'people/bob-example', bobNote = (facts: string[]) => `---
+title: Bob Example
+type: person
+---
+About Bob.
+
+## Facts
+
+<!--- gbrain:facts:begin -->
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|---|---|---|---|---|---|---|---|---|
+${facts.map((fact, i) => `| ${i + 1} | ${fact} | fact | 1.0 | world | high | 2026-01-01 |  | me |  |`).join('\n')}
+<!--- gbrain:facts:end -->
+`;
+const bobs = async (b: Brain) => (await b.engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL ORDER BY row_num', [BOB])).map(row => row.fact);
+
+onEach('a line the owner deletes from a note an agent has just created goes, before any sync has read that note', async b => {
+  await b.agent('put_page', { slug: BOB, content: bobNote(['He likes tea', 'He likes zebras']) });
+  expect(await bobs(b)).toEqual(['He likes tea', 'He likes zebras']);
+  const file = join(b.root, `${BOB}.md`);
+  writeFileSync(file, without(/zebras/)(readFileSync(file, 'utf8')));
+  git(b.root, 'commit', '-qam', 'my edit');
+  await b.sync();
+  expect(await bobs(b)).toEqual(['He likes tea']);
+}, { commits: true });
+
+onEach('a note saved for the first time after the owner had written and trimmed one there keeps its lines', async b => {
+  const file = join(b.root, `${BOB}.md`);
+  writeFileSync(file, bobNote(['He likes tea', 'He likes zebras'])); git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'my note');
+  const written = readFileSync(file, 'utf8');
+  git(b.root, 'rm', '-q', `${BOB}.md`);
+  await b.agent('put_page', { slug: BOB, content: bobNote(['He likes tea', 'He likes zebras']).replace('About Bob.', 'About Bob Example.') });
+  expect(await bobs(b)).toEqual(['He likes tea', 'He likes zebras']);
+  mkdirSync(join(b.root, 'people'), { recursive: true });
+  writeFileSync(file, written); git(b.root, 'reset', '-q');
+  writeFileSync(file, without(/zebras/)(written)); git(b.root, 'commit', '-qam', 'my edit');
+  await b.sync();
+  expect(await bobs(b)).toEqual(['He likes tea', 'He likes zebras']);
+});
+
+onEach('a line saved again stays when the file was back at an earlier version when last read', async b => {
+  const start = git(b.root, 'rev-parse', 'HEAD').trim(), whole = b.read();
+  b.edit(text => text.replace('<!--- gbrain:facts:end -->', '| 3 | She likes yaks | fact | 1.0 | world | high | 2026-01-01 |  | me |  |\n<!--- gbrain:facts:end -->'));
+  await b.sync();
+  b.edit(() => whole);
+  await b.sync();
+  expect((await b.rows()).facts).toEqual(ALL.facts);
+  await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("UPDATE sources SET last_commit=$1 WHERE id='default'", [start]), TEST_WRITE_ATTRIBUTION));
+  await b.agent('remember', { fact: 'She likes yaks', entity: SLUG, provenance: 'chat', visibility: 'world' });
+  git(b.root, 'checkout', '-q', '--', PATH);
+  b.edit(aboutAlice);
+  await b.sync();
+  expect((await b.rows()).facts).toEqual([...ALL.facts, 'She likes yaks']);
+});
+
+onEach('a line put back without a commit stays when the file is moved back to before that', async b => {
+  const whole = b.read();
+  b.edit(without(/zebra/i));
+  await b.sync();
+  writeFileSync(join(b.root, PATH), whole);
+  await b.sync({ workingTree: true });
+  expect((await b.rows()).facts).toEqual(ALL.facts);
+  git(b.root, 'checkout', '-q', '--', PATH);
+  b.edit(aboutAlice);
+  await b.sync();
+  expect((await b.rows()).facts).toEqual(ALL.facts);
+});
+
+onEach('a struck row the owner tidies away takes no live fact with it', async b => {
+  b.edit(text => text.replace('| 2 | She likes zebras |', '| 2 | ~~She likes zebras~~ |'));
+  await b.sync();
+  expect((await b.rows()).facts).toEqual(['She likes tea']);
+  const page = await dispatchToolCall(b.engine, 'get_page', { slug: SLUG }, { remote: false, sourceId: 'default' } as never);
+  const { revision } = JSON.parse(page.content[0]!.text as string);
+  await b.agent('put_page', { slug: SLUG, content: b.read().replace('<!--- gbrain:facts:end -->', '| 3 | She likes zebras | fact | 1.0 | world | high | 2026-03-01 |  | chat |  |\n<!--- gbrain:facts:end -->'), expected_revision: revision });
+  expect((await b.rows()).facts).toEqual(ALL.facts);
+  git(b.root, 'checkout', '-q', '--', PATH);
+  b.edit(without(/~~She likes zebras/));
+  await b.sync();
+  expect((await b.rows()).facts).toEqual(ALL.facts);
+});
+
+onEach('a private and a public row with the same claim both stay when the file has only one', async b => {
+  const before = git(b.root, 'rev-parse', 'HEAD').trim();
+  b.edit(text => teaAgain(text).replace('| 1 | She likes tea | fact | 1.0 | world |', '| 1 | She likes tea | fact | 1.0 | private |'));
+  await b.sync();
+  expect(await teas(b)).toBe(2);
+  git(b.root, 'reset', '-q', '--hard', before);
+  b.edit(aboutAlice);
+  await b.sync();
+  expect(await teas(b)).toBe(2);
+});
+
+onEach('an edited file cut off inside a changed line keeps its lines', async b => {
+  await b.sync();
+  const whole = b.read().replace('Zebra visit', 'A visit to the zebras');
+  writeFileSync(join(b.root, PATH), aboutAlice(whole).slice(0, aboutAlice(whole).indexOf(' to the zebras')));
+  await b.sync({ workingTree: true });
+  expect(await b.rows()).toEqual(ALL);
+});
+
+onEach('a note moved over a draft keeps what only the draft had lost', async b => {
+  writeFileSync(join(b.root, 'people/alice-moved.md'), '---\ntags: [vip]\n---\nA draft.\n'); git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'a draft');
+  await b.agent('add_tag', { slug: SLUG, tag: 'vip' });
+  git(b.root, 'checkout', '-q', '--', PATH);
+  git(b.root, 'mv', '-f', PATH, 'people/alice-moved.md'); git(b.root, 'commit', '-qm', 'move');
+  await b.sync();
+  expect(await b.engine.executeRaw('SELECT slug FROM pages WHERE deleted_at IS NULL')).toEqual([{ slug: 'people/alice-moved' }]);
+  expect((await b.rows()).tags).toEqual([...ALL.tags, 'vip']);
+});

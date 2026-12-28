@@ -505,7 +505,7 @@ function syncFileProvenance(row: WriteRequest, p: SyncIntent, root: string, impo
 /** #13279: the record without its page and disk half. A code import's preparation returns it, so a no-op waiver records what the publication would. */
 function syncFileProvenanceBase(row: WriteRequest, p: SyncIntent, imported: Buffer): SyncImportProvenanceBase {
   return { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath!, raw_sha256: sha256(imported), ...(p.blobOid ? { blob_oid: p.blobOid } : {}),
-    working: p.working === true, gbrain_version: VERSION, ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}), parser: syncImportParserFor(p.sourcePath!, null) };
+    working: p.working === true, commit: p.target, gbrain_version: VERSION, ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}), parser: syncImportParserFor(p.sourcePath!, null) };
 }
 
 /**
@@ -518,7 +518,7 @@ function syncFileProvenanceBase(row: WriteRequest, p: SyncIntent, imported: Buff
 export function publishedSyncNoop(row: WriteRequest, p: SyncIntent, root: string, snapshot: Snapshot | null, schemaPack: string | null,
   validate: (tx: BrainEngine) => Promise<void>, releaseHold: (tx: BrainEngine) => Promise<void>): SyncPreparedMutation {
   const importProvenance: SyncImportProvenanceBase = { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath!, raw_sha256: p.rawHash!,
-    working: true, gbrain_version: VERSION, parser: syncImportParser(schemaPack), ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}) };
+    working: true, commit: p.target, gbrain_version: VERSION, parser: syncImportParser(schemaPack), ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}) };
   return { observedRevision: snapshot?.revision ?? null, noop: true, contentUnchanged: true, validate, importProvenance,
     apply: async tx => {
       await releaseHold(tx);
@@ -939,7 +939,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     return prepareManagedSyncStreamed(engine, row, { ...p, body_ref: p.body_ref, sourcePath: p.sourcePath, path: p.path }, { root, snapshot, base, ...(renamed ? { renamed } : {}), history,
       ...(pack?.manifest ? { activePack: pack.manifest } : {}), validate, releaseHold, clock, screening: !!screening,
       importProvenance: { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath, raw_sha256: p.body_ref.sha256,
-        ...(p.blobOid ? { blob_oid: p.blobOid } : {}), working: p.working === true, gbrain_version: VERSION, parser: syncImportParser(pack?.identity ?? null) },
+        ...(p.blobOid ? { blob_oid: p.blobOid } : {}), working: p.working === true, commit: p.target, gbrain_version: VERSION, parser: syncImportParser(pack?.identity ?? null) },
       refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause), contentRefusal: refusal => syncContentRefusal(refusal, row, p, false) });
   }
   if (typeof p.content !== 'string' || typeof p.sourcePath !== 'string' || typeof p.path !== 'string') throw syncPublicationRefusal('storage_error', 'The frozen import content is missing.', row, p,
@@ -1054,7 +1054,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   enterClaimStep(clock, 'canonical_projections', undefined, 'db');
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, base, p.companyApproval ? 'immutable' : 'file', undefined, readEdit);
   const importProvenance: SyncImportProvenanceBase = { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath!, raw_sha256: sha256(p.content!),
-    ...(p.blobOid ? { blob_oid: p.blobOid } : {}), working: p.working === true, gbrain_version: VERSION, ...(recovery?.length ? { recovery } : {}), parser: syncImportParser(pack?.identity ?? null),
+    ...(p.blobOid ? { blob_oid: p.blobOid } : {}), working: p.working === true, commit: p.target, gbrain_version: VERSION, ...(recovery?.length ? { recovery } : {}), parser: syncImportParser(pack?.identity ?? null),
     ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}) };
   // afterCommit follows the import that published: a rename publishes its re-preparation at the new slug.
   let published = ready;

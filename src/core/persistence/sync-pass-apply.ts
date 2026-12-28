@@ -1174,7 +1174,7 @@ async function adoptRecords(engine: BrainEngine, level: ShadowLevel, state: Pass
     const { sourcePath } = passEntryPaths(level, entry.path);
     const base: Omit<SyncImportProvenance, 'recorded_at' | 'validated'> = prior ? (({ recorded_at: _r, validated: _v, ...rest }) => rest)(prior)
       : { source_id: level.sourceId, incarnation: level.incarnation, page_id: entry.pageId!, origin: sourcePath, raw_sha256: entry.state.levelSha256 ?? '', gbrain_version: VERSION, working: level.mode === 'working' };
-    return { pageId: entry.pageId!, revision: entry.revision!, record: { ...base, blob_oid: entry.state.level!, disk_blob_oid: entry.state.diskOid ?? prior?.disk_blob_oid ?? entry.state.level!, revision: entry.revision! } };
+    return { pageId: entry.pageId!, revision: entry.revision!, record: { ...base, blob_oid: entry.state.level!, disk_blob_oid: entry.state.diskOid ?? prior?.disk_blob_oid ?? entry.state.level!, revision: entry.revision!, commit: level.head } };
   });
   state.adopted += (await writeRecords(engine, level, writes, state.recorded)).size;
 }
@@ -1233,7 +1233,7 @@ async function sweepSlice(engine: BrainEngine, level: ShadowLevel, slice: Shadow
     if (!raw) return [];
     return [{ pageId: entry.pageId!, revision: entry.revision!, record: { source_id: level.sourceId, incarnation: level.incarnation, page_id: entry.pageId!, origin: sourcePath, raw_sha256: raw,
       blob_oid: entry.state.level!, disk_blob_oid: entry.state.diskOid ?? entry.state.level!, revision: entry.revision!, parser: syncImportParserFor(path, level.pack), gbrain_version: VERSION,
-      working: level.mode === 'working' } }];
+      working: level.mode === 'working', commit: level.head } }];
   });
   const written = await writeRecords(engine, level, writes, state.recorded);
   state.swept.recorded += written.size;

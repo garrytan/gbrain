@@ -713,13 +713,15 @@ export interface FileLines { facts: Set<string>; takes: Set<string>; timeline: S
 type TakeLine = { row_num: number; claim: string; kind: string; holder: string; active: boolean };
 const takeLine = (take: TakeLine, active = false) => JSON.stringify([Number(take.row_num), take.claim, take.kind, take.holder, active]);
 export const emptyLines = (): FileLines => ({ facts: new Set(), takes: new Set(), timeline: new Set(), tags: new Set() });
+/** A struck row states no fact any more. */
+const liveRow = (row: { expired_at?: Date | null }) => !row.expired_at;
 const factLine = (fact: string, nth: number) => JSON.stringify([fact, nth]);
 const timelineLine = (key: string, detail?: string) => JSON.stringify(detail === undefined ? [key] : [key, detail]);
 
 export function fileLines(page: ParsedPage, slug: string, sourceId: string): FileLines {
   const { factRows, takes } = compileCanonicalProjections(page, slug, sourceId);
   const stated = new Map<string, number>();
-  for (const { fact } of factRows) stated.set(fact, (stated.get(fact) ?? 0) + 1);
+  for (const { fact } of factRows.filter(liveRow)) stated.set(fact, (stated.get(fact) ?? 0) + 1);
   return { facts: new Set([...stated].flatMap(([fact, count]) => Array.from({ length: count }, (_, i) => factLine(fact, i + 1)))),
     takes: new Set(takes.map(t => ({ row_num: t.rowNum, claim: t.claim, kind: t.kind, holder: t.holder, active: t.active })).flatMap(t => [takeLine(t), ...(t.active ? [takeLine(t, true)] : [])])),
     timeline: new Set([...canonicalTimeline(page, slug)].flatMap(([key, entry]) => [timelineLine(key), timelineLine(key, sanitizeForJsonb(entry.detail ?? ''))])),
@@ -727,8 +729,8 @@ export function fileLines(page: ParsedPage, slug: string, sourceId: string): Fil
 }
 
 /** How many of the fact lines in `lines` each claim has beyond the rows the file still states. */
-function beyondFile(lines: ReadonlySet<string>, factRows: ReadonlyArray<{ fact: string }>): Map<string, number> {
-  const stated = Map.groupBy(factRows, row => row.fact), beyond = new Map<string, number>();
+function beyondFile(lines: ReadonlySet<string>, factRows: ReadonlyArray<{ fact: string; expired_at?: Date | null }>): Map<string, number> {
+  const stated = Map.groupBy(factRows.filter(liveRow), row => row.fact), beyond = new Map<string, number>();
   for (const line of lines) {
     const [fact, nth] = JSON.parse(line) as [string, number];
     if (nth > (stated.get(fact)?.length ?? 0)) beyond.set(fact, (beyond.get(fact) ?? 0) + 1);
@@ -737,10 +739,10 @@ function beyondFile(lines: ReadonlySet<string>, factRows: ReadonlyArray<{ fact: 
 }
 
 /** Whether any row the page's fences gave it is missing from `page`, so that the file's history has something to answer; null: the page had no such fence rows. */
-async function rowsMissing(engine: BrainEngine, pageId: number, slug: string, sourceId: string, factRows: ReadonlyArray<{ fact: string }> | null, takes: readonly TakeLine[] | null): Promise<boolean> {
+async function rowsMissing(engine: BrainEngine, pageId: number, slug: string, sourceId: string, factRows: ReadonlyArray<{ fact: string; expired_at?: Date | null }> | null, takes: readonly TakeLine[] | null): Promise<boolean> {
   if (factRows) {
     const facts = new Map<string, number>();
-    for (const { fact } of factRows) facts.set(fact, (facts.get(fact) ?? 0) + 1);
+    for (const { fact } of factRows.filter(liveRow)) facts.set(fact, (facts.get(fact) ?? 0) + 1);
     const stored = await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL', [sourceId, slug]);
     if (stored.some(row => !facts.set(row.fact, (facts.get(row.fact) ?? 0) - 1) || facts.get(row.fact)! < 0)) return true;
   }
