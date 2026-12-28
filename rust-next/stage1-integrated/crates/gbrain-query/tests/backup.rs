@@ -154,6 +154,11 @@ fn a_backup_and_the_repositories_make_the_same_brain_on_another_machine() {
     }
     let left: Vec<_> = std::fs::read_dir(&d.0).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
     assert_eq!(left.len(), 5, "{left:?}");
+    // Two brains on one machine have a backup each.
+    run(PROGRAM, old, &["create", "other", "--columns", COLUMNS, "--sources", "sources.json"]);
+    refused(old, &["backup", "other", "--to", "../copy"], "not_a_backup");
+    refused(old, &["backup", "other", "--to", "brain/not-in-git"], "not_a_backup");
+    std::fs::remove_dir_all(old.join("other")).unwrap();
     let was = seen(old);
     assert!(was.iter().any(|s| s.starts_with("olga team/pay") && s.contains("salary")) && was.iter().any(|s| s.starts_with("bob team/pay") && !s.contains("salary")), "{was:#?}");
 

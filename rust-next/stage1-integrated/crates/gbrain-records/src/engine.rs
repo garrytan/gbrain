@@ -511,8 +511,9 @@ impl Inner {
         if self.beside.is_none() {
             return refuse("no_files_here: this brain doesn't follow Git");
         }
-        if to.exists() && Beside::read(to).is_err() {
-            return refuse(format!("not_a_backup: {} is another file, and stays as it is", to.display()));
+        let ours = |b: Beside| b.brain().is_ok_and(|b| b == self.store.id());
+        if to.exists() && !Beside::read(to).is_ok_and(|b| b.is_some_and(ours)) {
+            return refuse(format!("not_a_backup: {} is another file or of another brain, and stays as it is", to.display()));
         }
         let _one = self.checkpointing.lock().unwrap();
         // The log isn't there to make up for it, so no save may be between the store and those that wait.

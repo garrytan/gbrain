@@ -1273,7 +1273,7 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **A crash, a power cut or a full disk loses nothing that was confirmed.** When the disk is full, a save is refused and says so, reading goes on, and no model is paid for embeddings that couldn't be kept. Once there is room, the engine starts
   itself again and saves as before; ask again with the same `request_id`. If it was stopped meanwhile, it starts again only when there is room.
 - **A backup is one small file.** `gbrain-engine backup <dir> --to <file>`, also while the brain is in use, writes everything that the repositories don't have: private pages, saves that wait for Git, who is in, and what was purged. Private
-  pages can be read in it, so keep it as you would keep them. It takes the place of an older backup and of no other file. On another machine, clone the repositories, list them in a `sources.json`, and
+  pages can be read in it, so keep it as you would keep them. It takes the place of an older backup of the same brain and of no other file. On another machine, clone the repositories, list them in a `sources.json`, and
   `gbrain-engine restore <dir> --from <file> --columns <as in create> --sources sources.json` makes the brain again. Four things don't come back: commits that were never pushed or copied, if their machine is lost; what happened to private pages after the backup,
   so a page that was marked private since then is open again if Git has its older text; the embeddings, which `gbrain embed` makes and pays for again unless you copied the folder `search` from the stopped brain into the new folder before `restore`;
   and the names of deleted pages. Don't back up by copying `not-in-git`: the newest saves can be only in the log beside it.
