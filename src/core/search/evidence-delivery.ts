@@ -46,6 +46,7 @@ import { cutWholePages, resolvePageRankCut, type PageRankCut, type PageRankCutMe
 import { evidenceTailTrimEnabled, trimEvidenceTail, type TailTrimMeta } from './evidence-tail-trim.ts';
 export { pagePlanHits } from './page-plan-hits.ts';
 import { applyEffectiveDate } from '../utils.ts';
+import { choosePassages, passageRoom, type PassageSizes } from './question-passages.ts';
 import { configPacking, MIN_EXPLICIT_AUTO_BUDGET, parseAutoPacking, type AutoPacking } from './evidence-packing.ts';
 
 export { AUTO_PACKINGS, AUTO_PACKING_CONFIG_KEY, DEFAULT_AUTO_PACKING, MIN_EXPLICIT_AUTO_BUDGET, QUERY_BUDGET_UNIT_CONFIG_KEY, autoPackingValueProblem, parseAutoPacking, queryBudgetUsesAuto, type AutoPacking } from './evidence-packing.ts';
@@ -89,7 +90,7 @@ export interface MatchSpan { chunk_id: number; start: number; end: number }
  * a conversation whose matching span no longer fits the budget keeps its
  * ranked chunks too.
  */
-export type AutoReason = 'conversation_type' | 'conversation_slug' | 'not_conversation' | 'conversation_over_budget' | 'saved_fact'
+export type AutoReason = 'conversation_type' | 'conversation_slug' | 'not_conversation' | 'conversation_over_budget' | 'matching_passages' | 'saved_fact'
   /** `search.long_page_unit` delivered this long page in its unit; `long_page_chunk`: it kept its ranked chunk (`delivery.fallbacks` says why). */
   | 'long_page' | 'long_page_chunk';
 
@@ -156,6 +157,8 @@ export interface EvidencePlan {
   titleHeader?: true;
   /** F2: set only by the search/query caller (withLongPagePolicy); recall, think and assemble_evidence never carry it. */
   longPage?: LongPagePolicy;
+  /** The caller and the brain named no unit: a page's row shows the passages that match the question (`showMatchingPassages`). */
+  passages?: true;
   /** W5: page unit + caller budget + `search.page_rank_cut: whole_pages` (page-rank-cut.ts). */
   rankCut?: PageRankCut;
   /** `auto` with `search.evidence_tail_trim` on: low-scoring conversation blocks past the top 3 are dropped (evidence-tail-trim.ts). */
@@ -394,11 +397,13 @@ export function longPageMinCharsValueProblem(value: string): string | null {
  * The F2 policy for a search/query call: only under an implied `auto` (no
  * `return_unit`, `search.return_unit` unset or `auto`, no explicit budget).
  * `snippet_chars` leaves it on; capDeliveredSnippets exempts widened rows.
- * Unset is `section`; read errors and unknown values are `off`; an unusable threshold is the default.
+ * Unset shows each page's matching passages instead; a set value keeps the ranked chunks around it. Read errors and
+ * unknown values are `off`; an unusable threshold is the default.
  */
 export async function withLongPagePolicy(engine: BrainEngine, plan: EvidencePlan | null): Promise<EvidencePlan | null> {
   if (!plan || plan.unit !== 'auto' || plan.explicitUnit || plan.budgetExplicit) return plan;
-  const raw = (await engine.getConfig(LONG_PAGE_UNIT_CONFIG_KEY).catch(() => 'off'))?.trim() ?? 'section';
+  const raw = (await engine.getConfig(LONG_PAGE_UNIT_CONFIG_KEY).catch(() => 'off'))?.trim();
+  if (raw === undefined) return { ...plan, passages: true };
   if (raw !== 'window' && raw !== 'section' && raw !== 'page') return plan;
   const min = (await engine.getConfig(LONG_PAGE_MIN_CHARS_CONFIG_KEY).catch(() => null)) ?? '';
   return { ...plan, longPage: { unit: raw, minChars: longPageMinCharsValueProblem(min) ? DEFAULT_LONG_PAGE_MIN_CHARS : Number(min.trim()) } };
@@ -1210,6 +1215,8 @@ export interface DeliverOptions {
   timeoutMs?: number;
   /** F2: the long pages selectLongPages chose for these hits (search/query only). */
   longPages?: LongPageSelection;
+  /** Pages whose row already shows its matching passages (`showMatchingPassages`): a conversation among them is not expanded. */
+  passages?: ReadonlySet<number>;
   /** The request's query: the tail trim's query-term guard reads it, and the trim never runs without it. */
   query?: string;
 }
@@ -1221,6 +1228,19 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 class EvidenceTimeout extends Error {}
+
+/** The pages evidence is cut from, each re-authorized under the caller's current read scope; a page he can't read is absent. */
+async function readEvidencePages(engine: BrainEngine, requests: ChunkWindowRequest[], scope: DeliveryScope): Promise<ChunkWindowPage[]> {
+  const rows = await engine.getChunkWindows(requests, {
+    ...(scope.sourceIds && scope.sourceIds.length > 0 ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceId: scope.sourceId } : {}),
+    excludePrivate: scope.excludePrivate,
+    requireSafeChunks: requiresSafeChunks(scope),
+    chunkSources: scope.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline'],
+    maxRows: Math.min(MAX_ROWS, requests.reduce((n, r) => n + (r.to_index - r.from_index + 1), 0)),
+  });
+  for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
+  return rows;
+}
 
 /**
  * Assemble delivered evidence for ranked hits. Returns NEW result objects
@@ -1252,12 +1272,13 @@ export async function deliverEvidence(
   hits.forEach((h, rank) => {
     // A saved-fact row (facts arm) has no page to expand: it is delivered as written, paid for first.
     if (h.fact_row) { passthrough.push({ rank, hit: h, reason: 'saved_fact' }); return; }
-    const signal = auto ? conversationSignal(h) : null;
+    const chosen = auto && opts.passages?.has(h.page_id) === true;
+    const signal = auto && !chosen ? conversationSignal(h) : null;
     const longPage = !signal && long?.pages.has(h.page_id) === true;
     if (auto && !signal && !longPage) {
       const code = long?.kept.get(h.page_id);
       if (code) fallbacks.add(code);
-      passthrough.push({ rank, hit: h, reason: code ? 'long_page_chunk' : 'not_conversation' });
+      passthrough.push({ rank, hit: h, reason: code ? 'long_page_chunk' : chosen ? 'matching_passages' : 'not_conversation' });
       return;
     }
     const id = Number.isFinite(h.page_id) ? h.page_id : null;
@@ -1284,18 +1305,7 @@ export async function deliverEvidence(
     if (requests.length === 0) return new Map();
     if (timeoutMs <= 0) return 'fetch_timeout';
     try {
-      const read = async () => {
-        const rows = await engine.getChunkWindows(requests, {
-          ...(scope.sourceIds && scope.sourceIds.length > 0 ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceId: scope.sourceId } : {}),
-          excludePrivate: scope.excludePrivate,
-          requireSafeChunks: requiresSafeChunks(scope),
-          chunkSources: scope.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline'],
-          maxRows: Math.min(MAX_ROWS, requests.reduce((n, r) => n + (r.to_index - r.from_index + 1), 0)),
-        });
-        for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
-        return rows;
-      };
-      const rows = await withTimeout(read(), timeoutMs);
+      const rows = await withTimeout(readEvidencePages(engine, requests, scope), timeoutMs);
       return new Map(rows.map(p => [p.page_id, p]));
     } catch (e) {
       return e instanceof EvidenceTimeout ? 'fetch_timeout' : 'fetch_failed';
@@ -1459,6 +1469,55 @@ export async function deliverEvidence(
   return { results: capped ? capEvidenceToBudget(results, delivery) : results, delivery };
 }
 
+/**
+ * Each page's row shows the passages that match the question best (question-passages.ts) in place of the one chunk it
+ * was ranked by. Runs before delivery; `passages` names those pages, which delivery then leaves as they are. It leaves
+ * to delivery the first conversation when it is short enough to come whole (`sizes.chat`), and every conversation when
+ * the answer is not fitted to a client (`fitted`), which has room for them; saved facts stay as written. The page text
+ * comes from the read delivery uses, under the caller's scope; a page that read does not return, a failed or a late
+ * read keeps its chunk.
+ */
+export async function showMatchingPassages(engine: BrainEngine, hits: SearchResult[], query: string | undefined, scope: DeliveryScope, sizes: PassageSizes, opts: { maxChars?: number; fitted?: boolean } = {}): Promise<{ results: SearchResult[]; passages: Set<number> }> {
+  const passages = new Set<number>();
+  if (!query?.trim()) return { results: hits, passages };
+  const rows = new Map<number, SearchResult[]>();
+  for (const h of hits) {
+    if (h.fact_row || !Number.isFinite(h.page_id) || (!opts.fitted && conversationSignal(h) !== null)) continue;
+    const own = rows.get(h.page_id);
+    if (own) own.push(h); else rows.set(h.page_id, [h]);
+  }
+  if (rows.size === 0) return { results: hits, passages };
+  const ranks = [...rows.keys()];
+  const firstChat = ranks.find(id => conversationSignal(rows.get(id)![0]!) !== null);
+  const includeTimeline = scope.detail !== 'low';
+  const shown = new Map<SearchResult, SearchResult | null>();
+  const read = async () => {
+    const pages = await readEvidencePages(engine, [...rows].flatMap(([page_id, own], priority) => own.map(h => {
+      const at = Number.isFinite(h.chunk_index) ? h.chunk_index : 0;
+      return { page_id, from_index: at, to_index: at, priority };
+    })), scope);
+    for (const page of pages) {
+      const own = rows.get(page.page_id);
+      if (!own) continue;
+      const block = page.segmented
+        ? await planSegmentedBlock(engine, page, own, 'window', MAX_WINDOW, includeTimeline, worldOnlyFacts(scope.requireSafeChunks))
+        : planBlock(page, own, 'page', 0, includeTimeline);
+      if (block.unit === 'chunk') continue;
+      const rank = ranks.indexOf(page.page_id);
+      if (page.page_id === firstChat && !page.segmented && block.doc.text.length <= sizes.chat) continue;
+      const room = passageRoom(sizes, rank, opts.maxChars);
+      const { shown: selected, more } = choosePassages(block.doc.pieces, query, new Set(block.anchors.flatMap(a => a.pieces)), room);
+      if (selected.size === 0) continue;
+      const { text } = emit({ ...block, selected, title: '', titleTok: 0, header: '', headerTok: 0, rank: 0 }, 'heuristic');
+      passages.add(page.page_id);
+      own.forEach((h, i) => shown.set(h, i > 0 ? null : { ...h, chunk_text: text, ...(more > 0 ? { more_matches: more } : {}) }));
+    }
+  };
+  // silent-read-ok: without the page text every row keeps the chunk it was ranked by.
+  await withTimeout(read(), EVIDENCE_FETCH_TIMEOUT_MS).catch(() => { shown.clear(); passages.clear(); });
+  return { results: hits.flatMap(h => { const row = shown.get(h); return row === undefined ? [h] : row === null ? [] : [row]; }), passages };
+}
+
 function chunkItem(p: { rank: number; hit: SearchResult; reason: AutoReason }, header: string): ChunkItem {
   return { ...p, title: p.hit.title ?? '', text: header + (p.hit.chunk_text ?? ''), cut: false, header };
 }
@@ -1470,7 +1529,7 @@ function chunkResult(c: ChunkItem, tokenizer: 'cl100k' | 'heuristic'): Delivered
   return { ...c.hit, ...(c.cut ? { title: c.title } : {}), ...(c.cut || c.header ? { chunk_text: text } : {}), delivered: {
     unit: 'chunk',
     chunk_ids: [c.hit.chunk_id],
-    match_spans: matched > c.header.length ? [{ chunk_id: c.hit.chunk_id, start: c.header.length, end: matched }] : [],
+    match_spans: matched > c.header.length && c.reason !== 'matching_passages' ? [{ chunk_id: c.hit.chunk_id, start: c.header.length, end: matched }] : [],
     tokens: countEvidenceTokens(text, tokenizer),
     truncated: c.cut,
     reason: c.reason,
