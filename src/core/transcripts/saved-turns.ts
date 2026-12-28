@@ -20,6 +20,7 @@ import { LIBRARY_REPLY_WITHHELD, withheldText } from '../libraries/session-mark.
 import { archiveMessageId, namedLines } from './archive-message-id.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
+import { loginAddresses } from '../address-logins.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
 import { LABEL_MARK, labelBefore, maskedBefore, pageTurns, readOwnText, readSavedParts, shownBefore, USER_MARK, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
 import { isRelayedMessageText } from './claude-code-jsonl.ts';
@@ -653,14 +654,27 @@ export function shownUntil(turns: readonly SavedTurn[], at: number, text: string
   return 0;
 }
 
+/** Whether an earlier version, which masked every address, hid a login in a message the chat no longer has. Which of the other addresses it was can't be told then. */
+function hasLostLogin(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[]): boolean {
+  const marked = saved.filter(turn => turn.text.includes(USER_MARK) && loginAddresses(turn.text.replaceAll(USER_MARK, 'x@example.invalid')).length > 0);
+  if (!marked.length || saved.some(turn => shownBefore(turn.text) !== turn.text)) return false;
+  const said = messages.map(m => stripped(shownBefore(pageText(m.text))));
+  return marked.some(turn => { const key = stripped(turn.text); return !said.some(text => text.includes(key)); });
+}
+/** Every address and name as the earlier version showed it. */
+const asBefore = (redacted: RedactedSession): RedactedSession =>
+  ({ ...redacted, session: { ...redacted.session, messages: redacted.session.messages.map(m => ({ ...m, text: shownBefore(m.text) })) } });
+
 /**
  * The session to write: the file's messages with the saved turns it no longer holds. Null when it holds every one of
  * them, so the page is rendered from the file alone, as before. `only` are the message indexes of the page when the
  * session has more than one (the archive's days). `known` tells whether a message is on the page for certain (the
  * archive's ledger), `explains` whether gbrain recorded a redacted turn (known-secrets.ts).
  */
-export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redacted: RedactedSession, redact: (session: ParsedSession) => RedactedSession, 
+export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, plain: RedactedSession, redactPlain: (session: ParsedSession) => RedactedSession,
   { only, known, explains = () => false }: { only?: readonly number[]; known?: (message: TranscriptMessage) => boolean; explains?: (label: string, strippedText: string) => boolean } = {}): KeptSession | null {
+  const lost = hasLostLogin(saved.turns, plain.session.messages);
+  const [redacted, redact] = lost ? [asBefore(plain), (one: ParsedSession) => asBefore(redactPlain(one))] : [plain, redactPlain];
   const pick = (r: RedactedSession, from = 0) => (only ?? r.session.messages.slice(from).map((_, i) => i)).map(i => r.session.messages[from + i]!);
   const dated = fileHasTimes(session);
   // As the renderer dates them: a message without a time carries the one before it.
@@ -677,7 +691,7 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   const unexplained = unexplainedTurns(turns, explains);
   const safe = keepMarks(turns, mine, times, dated, unexplained, onPage);
   const first = merge(turns, safe.messages, times, [], dated, hidden);
-  if (!first.kept && !first.restored && !safe.masked) return null;
+  if (!first.kept && !first.restored && !safe.masked && !lost) return null;
   // One redaction over the saved turns, what was taken back and the file: a secret any of them names is removed from all.
   const roles = new Map<string, TranscriptMessage['role']>();
   for (const m of session.messages) { const label = speakerLabel(m); roles.set(label, roles.get(label) === 'assistant' ? 'assistant' : m.role); }
@@ -705,7 +719,7 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   const now = file.messages;
   // Again, now that a message hidden beside its speaker's masked address has the page's words.
   const merged = merge(joinContinued(unmaskFormer(redactedTurns, now, times, dated), [...said(now), ...filtered]), now, times, filtered.map((message, i) => ({ message, onPage: known?.(removed[i]!) === true })), dated, hidden);
-  if (!merged.kept && !merged.restored && !file.masked) return null;
+  if (!merged.kept && !merged.restored && !file.masked && !lost) return null;
   const messages: TranscriptMessage[] = [];
   const origin: number[] = [];
   const flags: boolean[] = [];

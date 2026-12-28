@@ -281,14 +281,14 @@ const LOGIN_WORD = `(?:${PASSWORD_WORD}|(?<![a-z])(?:pass|pw|sshpass|log[ -]?in|
 const LOGIN_WORD_RE = new RegExp(LOGIN_WORD, 'i');
 /** A line about a password; not the program that keeps them, or work on them. */
 // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compile-time literal; bounded quantifiers
-const PASSWORD_LINE_RE = new RegExp(`(?<!1)${PASSWORD_WORD}(?!\\s(?:resets|manager|policy|policies)(?![a-z]))|(?<![a-z])(?:pass|pw)["'\`*_]{0,4}\\s{0,4}[:=：]`, 'i');
+const PASSWORD_LINE_RE = new RegExp(`(?<!1)${PASSWORD_WORD}(?!\\s(?:resets|manager|policy|policies)(?![a-z]))|(?<![a-z])(?:pass|pw)["'\`*_]{0,4}\\s{0,4}(?:[:=：|]|-\\s)`, 'i');
 /** `pin 4711`. */
 const PIN_RE = /(?<![a-z])(?:pin|passcode)["'`*_]{0,4}\s{0,4}(?:[:=：-]|is|was)?\s{0,4}(\d{4,12})(?!\d)/gi;
 /** A date, quarter, version, number with a unit or issue reference; a page's name; the password manager. */
 const NOT_TYPED_RE = /^(?:q[1-4][-/']?\d{2,4}|\d{2,4}[-/]?q[1-4]|v?\d[\d.,:/-]*|\d+[a-z]{1,4}|\d+(?:st|nd|rd|th)-.*|\d{4}-\d{2}-\d{2}t.*|1password.*|[a-z0-9-]+(?:\/[a-z0-9-]+)+|\S+\.[a-z]{2,4})$/i;
 const REFERENCE_RE = /^(?:[A-Z]{1,8}-\d{1,6}|[A-Z]{1,3}\d{1,6}|[A-Z]{1,8}\d{1,3}|[@#+].*)$/;
-const bare = (word: string) => word.replace(/^["'`(*_[]+|["'`)*_\].,;:?]+$/g, '');
-const looksTyped = (value: string) => value.length >= 6 && /[a-z]/i.test(value) && /[\d!$^*~]|[a-z]#[a-z]/i.test(value) && !value.includes('@')
+const bare = (word: string) => word.length > 256 ? '' : word.replace(/^["'`(*_[]+|["'`)*_\].,;:?]+$/g, '');
+const looksTyped = (value: string) => value.length >= 6 && /[a-z]/i.test(value) && /[\d!$^*~]|[a-z][#%&+][a-z]/i.test(value) && !value.includes('@')
   && !NOT_TYPED_RE.test(value) && !REFERENCE_RE.test(value) && labeledValueIsCredential(value, 'pair');
 
 /**
@@ -313,7 +313,7 @@ export function scanLogins(text: string, config: SensitivityScanConfig): Sensiti
     const last = /([^\s"'`|]{4,128})["'`*_)]{0,4}\s{0,4}(?:[/:|,;-]|–|—)?\s{0,4}["'`*_(<[]{0,4}$/.exec(text.slice(Math.max(0, start - 160), start));
     const value = next ? bare(next[2]!) : '';
     // Plain letters count when they are joined to the address (`ADDRESS:WORD`) or are several words in one (`ADDRESS / WORD-WORD`).
-    const joined = next?.[1] === ':' || (/[/:]/.test(next?.[1] ?? '') && /[-_.]/.test(value)) || /^[a-z]+(?:[-_.][a-z]+){2,}$/.test(value);
+    const joined = next?.[1] === ':' || (/[/:]/.test(next?.[1] ?? '') && /[-_.]/.test(value)) || /^[a-z]+(?:[-_.][a-z]+){2,}$/i.test(value);
     if (value && (looksTyped(value) || (joined && /^[\w.-]{4,}$/.test(value) && !NOT_TYPED_RE.test(value) && labeledValueIsCredential(value, 'single')))) found(value);
     if (last && looksTyped(bare(last[1]!))) found(bare(last[1]!));
   }

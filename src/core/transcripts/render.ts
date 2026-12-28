@@ -52,7 +52,7 @@ import { join } from 'node:path';
 import { DEFAULT_BYTES_WARN } from '../content-sanity.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, trailingDanglingLabel, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import type { DanglingForm } from '../secret-scan-labeled.ts';
-import { hideLoginAddresses, sureLogins } from '../address-logins.ts';
+import { loginSpans, sureLogins } from '../address-logins.ts';
 import { loadUserPatterns } from '../skillpack/harvest-lint.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { ensureWellFormed } from '../text-safe.ts';
@@ -135,6 +135,8 @@ export interface RedactedSession {
 
 /** Start, end and rule of one redacted secret. */
 export type RedactedSpan = [from: number, to: number, rule: string];
+/** A login that looks like an email address: its rule in a span, and its mark, the same as before addresses stayed readable, so a page saved then is still the same page. */
+const [LOGIN_RULE, LOGIN_MARK] = ['login_address', 'user-pattern'];
 
 let known: WeakMap<TranscriptMessage, readonly RedactedSpan[]> | undefined;
 /** Places in a message that are redacted whatever the rules find there now (known-secrets.ts). */
@@ -176,7 +178,7 @@ export function scanOnly(session: ParsedSession, text: string | null | undefined
  * private name, channel names) are for skills that get published; in the
  * user's own saved conversations those words stay as they were said.
  * Passwords and keys are found by the secret scan in `redactSession`, and a
- * login that looks like an email address by `hideLoginAddresses` there.
+ * login that looks like an email address by `loginSpans` there.
  */
 export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRedactionPattern[] {
   return loadUserPatterns(userPatternsPath ?? defaultUserPatternsPath());
@@ -245,24 +247,25 @@ export function redactSession(
   const apply = (p: RedactionPlan, into?: RedactedSpan[][]): string => {
     redactionCount += p.redactions.length;
     const spans: RedactedSpan[] = [];
-    let out = applyRedaction(p, spans);
-    into?.push(spans);
+    // A login that looks like an email address, also where another field says it again.
+    const found = loginSpans(p.text, logins).filter(({ start, end }) => !p.claimed.some(c => c.abs < end && start < c.end));
+    redactionCount += found.length;
+    let out = applyRedaction(found.length ? { ...p, claimed: [...p.claimed, ...found.map(({ start, end }) => ({ abs: start, end, pattern: LOGIN_MARK }))].sort((a, b) => a.abs - b.abs || b.end - a.end) } : p, spans);
+    into?.push(spans.map(([from, to, rule]) => [from, to, rule === LOGIN_MARK ? LOGIN_RULE : rule]));
+    const mark = () => {
+      redactionCount++;
+      return '<REDACTED:user-pattern>';
+    };
     for (const { regex } of patterns) out = out.replace(regex, mark);
     return out;
   };
-  // The same mark as before addresses stayed readable, so a page saved then is still the same page.
-  const mark = () => {
-    redactionCount++;
-    return '<REDACTED:user-pattern>';
-  };
-
   // Phase 1: plan every field.
   const imperativeFlags: boolean[] = [];
   const turns = scanOnlyTurns(session);
   let leading: DanglingForm | null = null;
   const planMessage = (text: string, spans?: readonly RedactedSpan[]) => {
     const planned = plan(text, leading);
-    if (spans) planned.claimed = [...planned.claimed, ...spans.map(([abs, end, pattern]) => ({ abs, end, pattern }))].sort((a, b) => a.abs - b.abs || b.end - a.end);
+    if (spans) planned.claimed = [...planned.claimed, ...spans.map(([abs, end, rule]) => ({ abs, end, pattern: rule === LOGIN_RULE ? LOGIN_MARK : rule }))].sort((a, b) => a.abs - b.abs || b.end - a.end);
     leading = trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS);
     return planned;
   };
@@ -297,6 +300,7 @@ export function redactSession(
   }
 
   // Phase 2: apply with the complete dictionary.
+  const logins = sureLogins([...planned.flatMap(({ text, speaker }) => [text, speaker]), titlePlan, ...rawEntries.map(e => e.plan)].flatMap(p => (p ? [p.text] : [])));
   const spans: RedactedSpan[][] = [];
   const messages = planned.map(({ m, text, speaker }) => ({
     ...m,
@@ -310,16 +314,6 @@ export function redactSession(
     for (const e of rawEntries) raw[e.key] = e.plan ? apply(e.plan) : e.scalar;
     meta.raw = raw;
   }
-  // A login that looks like an email address, also where another field says it again.
-  const rawTexts = Object.values(meta.raw ?? {}).filter(value => typeof value === 'string');
-  const logins = sureLogins([...messages.flatMap(m => [m.text, m.speaker ?? '']), meta.title ?? '', ...rawTexts]);
-  const hide = (text: string) => hideLoginAddresses(text, mark, logins);
-  for (const m of messages) {
-    m.text = hide(m.text);
-    if (m.speaker) m.speaker = hide(m.speaker);
-  }
-  if (titlePlan) meta.title = hide(meta.title!);
-  if (meta.raw) for (const [key, value] of Object.entries(meta.raw)) if (typeof value === 'string') meta.raw[key] = hide(value);
 
   return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, ...(echoValues.size ? { echoValues } : {}) };
 }

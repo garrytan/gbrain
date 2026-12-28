@@ -12863,38 +12863,48 @@ function isGluedLogin(before, local, after) {
   if (/%[0-9a-f]{2}/i.test(local))
     return true;
   let run = /\S*$/.exec(before)[0].replaceAll("\\/", "/");
-  if (!run)
+  if (!run || VALUE_OPENS_RE.test(run))
     return false;
-  if (/[:/]/.test(run) && (/^:\d{2,5}(?!\d)/.test(after) || OPTION_RE.test(before.slice(0, before.length - run.length))))
+  if (GIVEN_LOGIN_RE.test(before) || !run.includes("://") && run.includes(":") && OPTION_RE.test(before.slice(0, before.length - run.length)))
     return true;
   const scheme = run.lastIndexOf("://");
   if (scheme >= 0) {
+    const name = run.slice(0, scheme);
     const rest = run.slice(scheme + 3);
+    if (!rest && (/^(?:git|hg)$/.test(local) || /mailto$/i.test(name)))
+      return false;
     const authority = rest.split(/[/?#]/, 1)[0];
     const ended = ENDED_LINK_RE.exec(rest);
     if (ended)
       run = rest.slice(ended[0].length);
-    else if (authority === rest)
-      return !(rest === "" && (/^(?:git|hg)$/.test(local) || /mailto$/i.test(run.slice(0, scheme))));
+    else if (authority === rest || authority && !WHOLE_HOST_RE.test(authority) || authority.includes(":") && !/(?:https?|wss?)$/i.test(name) || /^:\d{2,5}(?!\d)/.test(after))
+      return true;
     else {
-      if (authority && !WHOLE_HOST_RE.test(authority))
-        return true;
       const path = rest.slice(authority.length);
       const quote = /\\?["'`<>|]/.exec(path);
       run = quote ? path.slice(quote.index) : path.replace(/^.*[/?&#=]/, "");
     }
-  }
+  } else if (/^:\d{2,5}(?!\d)/.test(after) && /[:/]/.test(run))
+    return true;
+  if (!run.includes(":"))
+    run = run.replace(/^.*[,;|]/, "");
   const folder = /^["'`(<[]{0,3}(?:~|\.{1,2}|[A-Za-z]:)?[\\/](?!\/)(?:[^\s:@/\\]{1,128}[\\/])*(?:[^\s:@/\\]{1,64}-)?$/.test(run);
   return !folder && !gluedToAddress(run);
 }
+function isPasswordColumn({ line, table }, start) {
+  if (!table.length || start > 8 * BEFORE_CHARS)
+    return false;
+  const before = line.slice(0, start);
+  return [..."|\t;,"].some((sign) => before.includes(sign) && table.some((row) => {
+    const name = (row.includes(sign) ? row.split(sign, 64)[before.split(sign, 64).length - 1] ?? "" : "").trim();
+    return COLUMN_NAME_RE.test(name) && name.split(/\s+/).length <= 3 && (PASSWORD_WORD_RE.test(name) || WEAK_WORD_RE.test(name));
+  }));
+}
 function isSaidPassword(place, before, start, end) {
   const after = place.line.slice(end, end + AFTER_CHARS);
-  if (NAMED_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after))
+  if (NAMED_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after) || PASSWORD_OPTION_RE.test(before) || /\S[ \t]{1,4}-$/.test(before) && /^p/i.test(place.line.slice(start, end)))
     return 2;
-  if (OPTION_RE.test(before) || WEAK_BEFORE_RE.test(before) || PAIR_BEFORE_RE.test(before))
-    return 1;
-  const column = place.column(place.line.slice(0, start));
-  if (PASSWORD_WORD_RE.test(column) || WEAK_WORD_RE.test(column))
+  if (OPTION_RE.test(before) || WEAK_BEFORE_RE.test(before) || PAIR_BEFORE_RE.test(before) || isPasswordColumn(place, start))
     return 1;
   const said = PASSWORD_WORD_RE.test(before) || /^[\s"'`*_(<>\\[-]*$/.test(before) && (PASSWORD_WORD_RE.test(place.above) || WEAK_WORD_RE.test(place.above));
   return said && (NEW_VALUE_RE.test(before) || !FOR_ADDRESS_RE.test(before)) ? 1 : 0;
@@ -12903,19 +12913,11 @@ function loginAddresses(text) {
   if (!text.includes("@"))
     return [];
   const out = [];
-  let [from, above, head] = [0, "", ""];
+  let [from, above] = [0, ""];
+  let table = [];
   for (const line of text.split(`
 `)) {
     const shown = line.trim();
-    if (!shown)
-      head = "";
-    else
-      head ||= line;
-    const top = head;
-    const column = (before) => {
-      const sign = before.length < 8 * BEFORE_CHARS && [..."|\t;,"].find((s) => top !== line && top.includes(s) && before.includes(s));
-      return sign ? top.split(sign, 64)[before.split(sign, 64).length - 1] ?? "" : "";
-    };
     if (line.includes("@"))
       for (const hit of line.matchAll(ADDRESS_RE)) {
         const [start, end] = [hit.index, hit.index + hit[0].length];
@@ -12923,31 +12925,39 @@ function loginAddresses(text) {
         const escape = line[start - 1] === "\\" ? /^u[0-9a-f]{4}/i.exec(local)?.[0].length ?? 0 : 0;
         const before = unescaped(line.slice(Math.max(0, start - BEFORE_CHARS), start + escape));
         const glued = isGluedLogin(before, local.slice(escape), line.slice(end, end + 8));
-        const said = glued ? 2 : isSaidPassword({ line, above, column }, before, start, end);
+        const said = glued ? 2 : isSaidPassword({ line, above, table }, before, start, end);
         if (said)
           out.push({ start: from + start, end: from + end, sure: said === 2 });
       }
+    if (!shown)
+      table = [];
+    else if (table.length < 6)
+      table.push(line);
     if (shown && !/^[|:\s-]+$|^```/.test(shown))
       above = shown.length <= 40 || /[:=：]["'`*_]{0,3}$/.test(shown) ? shown.slice(-BEFORE_CHARS) : "";
     from += line.length + 1;
   }
   return out;
 }
-var ADDRESS_RE, BEFORE_CHARS, AFTER_CHARS, PASSWORD_WORD = "(?:pass(?:word|wd|code|phrase|wort)|pwd|kennwort|wachtwoord|contrase(?:ñ|n)a|mot de passe|senha|parola|has(?:ł|l)o|пароль|密码|密碼|口令|パスワード|비밀번호)", PASSWORD_WORD_RE, WEAK_WORD = "(?:(?<![a-z])(?:pass|pw|pin|sshpass|creds?|credentials?|secret|token|(?:api|access|secret|private|license|encryption)[ _-]?key|identified)|(?<=[a-z])(?-i:Pass|Pw|Pin|Secret|Token|Key))(?![a-z])", WEAK_WORD_RE, NAMED_BEFORE_RE, WEAK_BEFORE_RE, PAIR_BEFORE_RE, PASSWORD_AFTER_RE, OPTION_RE, FOR_ADDRESS_RE, NEW_VALUE_RE, DOTTED_HOST = "[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,8}(?::\\d{2,5})?", WHOLE_HOST_RE, ENDED_LINK_RE, GLUE_RES, unescaped = (text) => text.replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
+var ADDRESS_RE, BEFORE_CHARS, AFTER_CHARS, PASSWORD_WORD = "(?:pass(?:word|wd|code|phrase|wort)|pwd|kennwort|wachtwoord|contrase(?:ñ|n)a|mot de passe|senha|parola|has(?:ł|l)o|пароль|密码|密碼|口令|パスワード|비밀번호)", PASSWORD_WORD_RE, SOFT_WORD = "(?:pw|sshpass|creds?|credentials?|secret|token|(?:api|access|secret|private|license|encryption|master|signing|session|client|auth)[ _-]?key)", inName = (word) => `(?:(?<![a-z])${word}|(?<=[a-z])(?-i:Pass|Pw|Pin|Secret|Token|Key)|(?<=[A-Z])(?-i:PASS|PW|SECRET|TOKEN))(?:[_-][\\w-]{1,30}|(?-i:(?<=[a-z])[A-Z]\\w{0,20}))?(?![a-z])`, WEAK_WORD, WEAK_WORD_RE, VALUE_START = "[\\s\"'`*_(<\\\\]{0,12}[^\\s,;&@\"'`]{0,64}$", NAMED_BEFORE_RE, WEAK_BEFORE_RE, PAIR_BEFORE_RE, PASSWORD_AFTER_RE, OPTION_RE, PASSWORD_OPTION_RE, GIVEN_LOGIN_RE, FOR_ADDRESS_RE, NEW_VALUE_RE, HOST = "(?:localhost|[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,8})(?::\\d{2,5})?", WHOLE_HOST_RE, ENDED_LINK_RE, VALUE_OPENS_RE, GLUE_RES, unescaped = (text) => text.replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16))), COLUMN_NAME_RE;
 var init_address_logins = __esm(() => {
   ADDRESS_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
   [BEFORE_CHARS, AFTER_CHARS] = [512, 128];
   PASSWORD_WORD_RE = new RegExp(PASSWORD_WORD, "i");
+  WEAK_WORD = inName(`(?:${SOFT_WORD}|pass|pin)`);
   WEAK_WORD_RE = new RegExp(WEAK_WORD, "i");
-  NAMED_BEFORE_RE = new RegExp(`(?:${PASSWORD_WORD}|${WEAK_WORD})(?:\\s(?:for|of|with)\\s[^\\n]{1,60}?)?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|(?:is|was|are|ist)(?:\\snow)?\\s)[\\s"'\`*_(<\\\\]{0,12}$`, "i");
-  WEAK_BEFORE_RE = new RegExp(`${WEAK_WORD}(?:\\s(?:for|of|with)\\s[^\\n]{1,60}?)?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|-|–|—|by|(?:is|was|are|ist)(?:\\snow)?)?[\\s"'\`*_(<\\\\]{0,12}$`, "i");
+  NAMED_BEFORE_RE = new RegExp(`(?:${PASSWORD_WORD}[\\w-]{0,30}|${WEAK_WORD})(?:\\s(?:for|of|with)\\s[^\\n]{1,60}?)?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|(?:is|was|are|ist)(?:\\snow)?\\s)${VALUE_START}`, "i");
+  WEAK_BEFORE_RE = new RegExp(`(?:${WEAK_WORD}\\s{0,4}(?:-|–|—)|${inName(SOFT_WORD)}\\s|(?<![a-z])identified by\\s|(?<![a-z])(?:bearer|authorization["']?\\s?[:=]\\s?["']?basic)\\s)${VALUE_START}`, "i");
   PAIR_BEFORE_RE = /(?<![a-z])(?:log[ -]?in|creds?|credentials?)(?![a-z])[^\n]{1,80}?\s?[/|]\s?["'`*_]{0,4}$/i;
   PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{0,4}(?:[(<←=-]{1,2}\\s{0,4}|(?:is|was|ist|es|est|as|als)\\s(?:[a-z]{1,12}\\s){0,3})(?:${PASSWORD_WORD}|(?:pw|pin)(?![a-z]))`, "i");
-  OPTION_RE = /\S[ \t]{1,4}-(?:[A-Za-z][ \t]{1,4}["'`]?)?$/;
-  FOR_ADDRESS_RE = new RegExp("(?<![\\p{L}\\p{N}])(?:(?:for|für|pour|para|via|cc|contact|ask|e-?mail(?:ed|ing|s)?(?: address)?(?:\\s(?:is|was))?|mail|mailto|account|user(?:[ _-]?(?:name|id))?|login|log ?in (?:as|with)|sign ?in (?:as|with)|from:|to:)" + "|(?:sen[dt]|sends|sending|(?:e-?)?mailed|forward(?:ed)?|writes?|wrote|goes|went|delivered|invited?|belongs|assigned|granted)\\s(?:[^\\s@]{1,30}\\s){0,5}to)[\"'`*_\\\\]{0,4}\\s{0,4}[:=：]?[\\s\"'`*_(<\\[\\\\]{0,8}$", "iu");
+  OPTION_RE = /\S[ \t]{1,4}-(?:[A-Za-z](?:[ \t]{1,4}["'`]?[^\s@{}"'`:/=]{0,16}|[^\sA-Za-z=:/][^\s@{}"'`:/=]{0,16}))?$/;
+  PASSWORD_OPTION_RE = /\S[ \t]{1,4}-[pP](?:[ \t]{1,4}["'`]?|[^\sA-Za-z]{1,4})$/;
+  GIVEN_LOGIN_RE = /(?:(?:^|\s)-{1,2}[A-Za-z][\w-]{0,30}[ \t]{1,4}|=)["'`]{0,2}(?!mailto:)[\w.-]{1,64}:["'`]?$/i;
+  FOR_ADDRESS_RE = new RegExp("(?<![\\p{L}\\p{N}])(?:(?:for|für|pour|para|via|cc|contact|ask|e-?mail(?:ed|ing|s)?(?: address)?(?:\\s(?:is|was))?|mail|mailto|user(?:[ _-]?(?:name|id))?|log ?in as|sign ?in as|from:|to:)" + "|(?:sen[dt]|sends|sending|(?:e-?)?mailed|forward(?:ed)?|writes?|wrote|goes|went|delivered|invited?|belongs|assigned|granted)\\s(?:[^\\s@]{1,30}\\s){0,5}to)[\"'`*_\\\\]{0,4}\\s{0,4}[:=：]?[\\s\"'`*_(<\\[\\\\]{0,8}$", "iu");
   NEW_VALUE_RE = /(?<![a-z])(?:chang\w*|set|updat\w*|switch\w*|rotat\w*|turn\w*)\s(?:[^\s@]{1,30}\s){0,8}to[\s"'`*_(<]{0,8}$/i;
-  WHOLE_HOST_RE = new RegExp(`^${DOTTED_HOST}$`);
-  ENDED_LINK_RE = new RegExp(`^${DOTTED_HOST}(?=\\\\?["'\`]|[,;|)\\]>}])`);
+  WHOLE_HOST_RE = new RegExp(`^(?:${HOST}|[A-Za-z0-9-]{1,63})$`);
+  ENDED_LINK_RE = new RegExp(`^${HOST}(?=\\\\?["'\`]|[,;|)\\]>}])`);
+  VALUE_OPENS_RE = /(?:(?:^|[{,[])\\?["'][^"'\\]{1,64}\\?["']:\[?|\\?["'][\]}]?,\[?)\\?["']$/;
   GLUE_RES = [
     /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24}(?![\w:/@-])/y,
     /(?:e-?mails?|e-?mail[_ -]?address|mailto|from|to|cc|bcc|reply-to|uid|serviceAccount|google|acct|contact)(?:[*_]{1,2})?:/iy,
@@ -12963,6 +12973,7 @@ var init_address_logins = __esm(() => {
     /[<>(){}[\]"'`*_~|,;.!?&#+=\\-]|[^\x00-\x7f\p{L}\p{N}]/uy,
     /@$/y
   ];
+  COLUMN_NAME_RE = /^[^.!?]{1,40}$/;
 });
 
 // src/core/skillpack/harvest-lint.ts
@@ -24198,7 +24209,7 @@ var init_sensitivity_scan = __esm(() => {
   ];
   LOGIN_WORD = `(?:${PASSWORD_WORD}|(?<![a-z])(?:pass|pw|sshpass|log[ -]?in|creds?|credentials?|secret|token|api[ _-]?key)(?![a-z]))`;
   LOGIN_WORD_RE = new RegExp(LOGIN_WORD, "i");
-  PASSWORD_LINE_RE = new RegExp(`(?<!1)${PASSWORD_WORD}(?!\\s(?:resets|manager|policy|policies)(?![a-z]))|(?<![a-z])(?:pass|pw)["'\`*_]{0,4}\\s{0,4}[:=：]`, "i");
+  PASSWORD_LINE_RE = new RegExp(`(?<!1)${PASSWORD_WORD}(?!\\s(?:resets|manager|policy|policies)(?![a-z]))|(?<![a-z])(?:pass|pw)["'\`*_]{0,4}\\s{0,4}(?:[:=：|]|-\\s)`, "i");
 });
 
 // src/core/core-memory.ts

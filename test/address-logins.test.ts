@@ -3,11 +3,12 @@
  * hidden, as it was before addresses were kept. Synthetic values only.
  */
 import { expect, test } from 'bun:test';
-import { hideLoginAddresses, sureLogins } from '../src/core/address-logins.ts';
+import { loginSpans, sureLogins } from '../src/core/address-logins.ts';
 import { scanLogins } from '../src/core/context/sensitivity-scan.ts';
 import { DEFAULT_PRIVATE_PATTERNS } from '../src/core/skillpack/harvest-lint.ts';
 
-const hide = (text: string) => hideLoginAddresses(text, () => '[hidden]');
+const hideAll = (text: string, sure: ReadonlySet<string> = new Set()) => loginSpans(text, sure).reverse().reduce((out, { start, end }) => out.slice(0, start) + '[hidden]' + out.slice(end), text);
+const hide = (text: string) => hideAll(text);
 
 const HIDDEN = String.raw`smtp://sam:lettuce1@mail.example.test:587
 smtp://sam:'lettuce1@mail.example.test:587
@@ -24,6 +25,19 @@ curl -x josé:lettuce1@proxy.example.test http://example.test
 curl -u sam:let*p@lettuce1.example https://api.example.test
 http_proxy=google:lettuce1@proxy.example.test
 sqlplus sam/let/lettuce1@db.example.test
+mysql -u root -p'lettuce1@tulip.example' appdb
+mysql -u root -p!lettuce1@tulip.example appdb
+docker login -u sam -p "lettuce1@tulip.example"
+export http_proxy="google:lettuce1@proxy.example.test"
+curl --proxy google:lettuce1@proxy.example.test http://example.test
+curl --user 'email:lettuce1@tulip.example' https://api.example.test
+SMTP_PASS_PROD=lettuce1@tulip.example
+DBPASS=lettuce1@tulip.example
+{"dbPassStaging":"lettuce1@tulip.example"}
+master_key: lettuce1@tulip.example
+Authorization: Bearer lettuce1@tulip.example
+pw: a!lettuce1@tulip.example
+New password on the prod account: lettuce1@tulip.example
 unzip -Plettuce1@tulip.example archive.zip
 redis-cli -a lettuce1@tulip.example ping
 my password is $lettuce1@tulip.example
@@ -37,7 +51,8 @@ login: sam / lettuce1@tulip.example
 {"contrase\u00f1a": "lettuce1@tulip.example"}
 PASSWORD_DB=lettuce1@tulip.example
 | password | lettuce1@tulip.example |
-密码：lettuce1@tulip.example`.split('\n').concat('password:\n          lettuce1@tulip.example', '| name | password |\n|---|---|\n| sam | lettuce1@tulip.example |');
+密码：lettuce1@tulip.example`.split('\n').concat('password:\n          lettuce1@tulip.example', '| name | password |\n|---|---|\n| sam | lettuce1@tulip.example |',
+  'Here is the list, sorted:\nuser,password\nsam,lettuce1@tulip.example', 'Accounts:\nuser\tpass\nsam\tlettuce1@tulip.example');
 
 const KEPT = String.raw`Write to alice@example.test about it.
 Alice <alice@example.test>, Bob <bob@example.test>
@@ -61,7 +76,20 @@ the password for alice@example.test was reset
 I sent the password to alice@example.test
 login: alice@example.test
 o'brien@example.test
-alice@example.test;bob@example.test`.split('\n');
+alice@example.test;bob@example.test
+{"slug":"people/alice","email":"alice@example.test"}
+{"tz":"America/Los_Angeles","email":"alice@example.test"}
+{"token":"abc","email":"alice@example.test"}
+{"emails":["alice@example.test","bob@example.test"]}
+curl -d '{"email":"alice@example.test"}' https://api.example.test
+http://localhost:3000/users/alice@example.test
+12/27/2026,alice@example.test,joined
+Alice,VP/Eng,alice@example.test
+Please pass alice@example.test the slides.
+We identified alice@example.test as the contact.
+author: alice@example.test
+Test pass rate: 90%, ask alice@example.test
+rsync -avz ./x alice@h1.example.test:/srv/x`.split('\n').concat('Hi team, please pass this along to everyone.\nAlso, alice@example.test joins tomorrow.', '| alice@example.test | pass |\n| bob@example.test | fail |', 'Best,\nAlice\nalice@example.test');
 
 test('text that only looks like an email address stays hidden', () => {
   for (const text of HIDDEN) {
@@ -76,8 +104,7 @@ test('an ordinary email address stays as written', () => {
 
 test('what one text names as a login is hidden in the others too, an ordinary address is not', () => {
   const said = sureLogins(['The password for staging is lettuce1@tulip.example', 'password reset alice@example.test', 'smtp://sam:lettuce2@mail.example.test:587']);
-  const mark = () => '[hidden]';
-  expect(hideLoginAddresses('I used lettuce1@tulip.example and lettuce2@mail.example.test, thanks alice@example.test', mark, said)).toBe('I used [hidden] and [hidden], thanks alice@example.test');
+  expect(hideAll('I used lettuce1@tulip.example and lettuce2@mail.example.test, thanks alice@example.test', said)).toBe('I used [hidden] and [hidden], thanks alice@example.test');
 });
 
 test('it finds nothing that is no address, and long lines take no time', () => {

@@ -246,6 +246,25 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     expect(await says('default', ['and tell alice@acme-example.test.'])).not.toContain('hunter2lettuce80');
   }, 120_000);
 
+  const ECHOED: Turn[] = [['user', at(0), 'The password for staging is hunter2lettuce81@tulip.example'], ['user', at(1), 'Mail goes through smtp://sam:hunter2lettuce82@mail.example.test:587'],
+    ['assistant', at(2), 'I tried hunter2lettuce81@tulip.example and hunter2lettuce82@mail.example.test for alice@acme-example.test.'], ['user', at(3), 'Thanks.']];
+  for (const by of ['an earlier version', 'this version']) for (const [name, source, save, again] of ways.slice(0, 2)) test(`${name}: a login that ${by} hid stays hidden when the message that named it is gone`, async () => {
+    if (by === 'an earlier version') masked();
+    await save(ECHOED);
+    if (by === 'an earlier version') {
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+      unmasked();
+    }
+    for (const turns of [ECHOED.slice(2), [...ECHOED.slice(2), ['assistant', at(4), 'Noted.'] as Turn]]) {
+      await again(turns);
+      const text = await says(source, ['The password for staging is <REDACTED:user-pattern>', 'I tried <REDACTED:user-pattern> and <REDACTED:user-pattern> for', 'Thanks.']);
+      expect(text).not.toContain('hunter2lettuce');
+      expect(count(text, 'I tried')).toBe(1);
+      expect(text.includes('for alice@acme-example.test.')).toBe(by === 'this version');
+    }
+    expect(await says(source, ['Noted.'])).not.toContain('hunter2lettuce');
+  }, 180_000);
+
   for (const speaker of [undefined, 'dan@acme-example.test']) test(`a note under a message with ${speaker ? 'an address as its speaker' : 'an address in it'} stays when an earlier version saved the day`, async () => {
     const day = (mode: 'run' | 'backfill', now: string, turns: Turn[]) => {
       const chat = conversation('codex', 'thread-noted', turns);
