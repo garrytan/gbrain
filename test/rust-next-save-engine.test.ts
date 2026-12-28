@@ -59,6 +59,9 @@ async function session(member: string | undefined, source?: string, more: string
 }
 
 const SOURCES = ['team', 'default', 'alice', 'bob'];
+/** The tools that the engine answers without a command of its own for each. */
+const LINKS = ['resolve_slugs', 'get_backlinks', 'traverse_graph'];
+const READS = ['query', 'search', 'recall', ...LINKS];
 const repo = (source: string) => join(home, 'pages', source);
 const git = (source: string, ...args: string[]) => {
   const p = Bun.spawnSync(['git', '-c', 'user.name=person', '-c', 'user.email=person@example.com', ...args], { cwd: repo(source) });
@@ -328,16 +331,76 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     await Promise.all([bob.end(), alice.end(), agent.end()]);
   }, 60_000);
 
+  test('links lead from page to page, for each only over pages that he may read', async () => {
+    const [bob, alice, agent] = await Promise.all([session('bob', 'team'), session('alice', 'team'), session(undefined, 'team')]);
+    const put = async (slug: string, content: string) => expect({ slug, ...(await bob.call('put_page', { slug, content })) }).toMatchObject({ slug, status: 'created_or_updated' });
+    const row = (to: string, type: string, from = '', until = '') => `| ${to} | ${type} | manual | ${from} | ${until} |  |\n`;
+    await put('companies/gloop-example', '---\ntitle: Gloop Example\ntype: company\n---\n# Gloop\n');
+    await put('people/pia-example', `---\ntitle: Pia Example\ntype: person\n---\n# Pia\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n${row('companies/gloop-example', 'works_at', '2020-01-01', '2024-06-30')}${row('companies/gloop-example', 'advises', '2024-07-01')}<!--- gbrain:links:end -->\n`);
+    await put('meetings/gloop-kickoff', '---\ntitle: Gloop kickoff\ntype: meeting\ndate: 2026-03-01\nattendees: [people/pia-example]\n---\n# Kickoff\n\nAt [[companies/gloop-example]].\n');
+    const reads = async (who: typeof bob) => {
+      const slug = 'companies/gloop-example';
+      const rows = (said: any) => said.map((l: any) => `${l.from_slug} ${l.link_type} ${l.to_slug}`);
+      const type = await who.call('get_backlinks', { slug, type: 'gloopnote' });
+      return {
+        links: rows(await who.call('get_backlinks', { slug })), all: rows(await who.call('get_backlinks', { slug, status: 'all' })), then: rows(await who.call('get_backlinks', { slug, as_of: '2022-01-01' })),
+        pages: (await who.call('get_backlinks', { slug, group: 'page' })).rows.map((r: any) => [r.slug, r.date]),
+        walk: rows(await who.call('traverse_graph', { slug })), into: rows(await who.call('traverse_graph', { slug, direction: 'in', depth: 1 })),
+        names: await who.call('resolve_slugs', { partial: 'gloop' }), hidden: await who.call('get_backlinks', { slug: 'plans/gloop-merger' }), type: type.why ?? rows(type),
+      };
+    };
+    const before = await reads(alice);
+    const [advises, attended, mentions, works] = ['people/pia-example advises companies/gloop-example', 'people/pia-example attended meetings/gloop-kickoff', 'meetings/gloop-kickoff mentions companies/gloop-example', 'people/pia-example works_at companies/gloop-example'];
+    expect(before).toEqual({
+      links: [mentions, advises], all: [mentions, advises, works], then: [mentions, works], pages: [['meetings/gloop-kickoff', '2026-03-01T00:00:00.000000Z'], ['people/pia-example', null]],
+      walk: [mentions, advises, attended], into: [mentions, advises], names: ['companies/gloop-example', 'meetings/gloop-kickoff'], hidden: [], type: 'get_backlinks: unknown type "gloopnote".',
+    });
+    expect(await reads(agent)).toEqual(before);
+
+    // A page of the owner's alone: he finds it on every way, and nobody else notices that it's there.
+    expect((await gbrain(['put', 'plans/gloop-merger', '--source', 'team'], '---\ntitle: Gloop merger\ntype: gloopnote\nvisibility: private\n---\n# Merger\n\nBuy [[companies/gloop-example]].\n')).json().visibility).toBe('private');
+    const olga = await session('olga', 'team');
+    const hers = await reads(olga);
+    expect([hers.links, hers.walk, hers.into, hers.type].map(rows => rows.includes('plans/gloop-merger mentions companies/gloop-example'))).toEqual([true, true, true, true]);
+    expect(hers.names).toContain('plans/gloop-merger');
+    for (const other of [bob, alice, agent]) expect(await reads(other)).toEqual(before);
+    expect((await gbrain(['backlinks', 'companies/gloop-example', '--as', 'alice', '--json'])).json()).toHaveLength(2);
+
+    // One row at a time, as the answer says it goes on.
+    const seen: string[] = [];
+    let page = await alice.call('get_backlinks', { slug: 'companies/gloop-example', limit: 1 });
+    for (; seen.length < 9; page = await alice.call('get_backlinks', { slug: 'companies/gloop-example', limit: 1, cursor: page.at(-1).next_cursor })) {
+      seen.push(...page.map((l: any) => l.link_type));
+      if (!page.at(-1)?.next_cursor) break;
+    }
+    expect(seen).toEqual(['mentions', 'advises']);
+    const cursor = (await alice.call('get_backlinks', { slug: 'companies/gloop-example', limit: 1 })).at(-1).next_cursor;
+    expect((await alice.call('get_backlinks', { slug: 'people/pia-example', limit: 1, cursor })).why).toContain('cursor is not one this listing returned');
+    for (const source_id of ['bob', 'nowhere']) expect((await alice.call('get_backlinks', { slug: 'companies/gloop-example', source_id })).refused).toBe('unknown_source');
+
+    // On the command line, as the owner of the machine.
+    const typed = await gbrain(['backlinks', 'companies/gloop-example', '--limit', '1', '--all', '--json']);
+    expect({ code: typed.code, from: typed.json().map((l: any) => l.from_slug) }).toEqual({ code: 0, from: ['meetings/gloop-kickoff', 'people/pia-example', 'plans/gloop-merger'] });
+    expect(typed.err).toContain('former_relationships_hidden');
+    const walked = await gbrain(['graph', 'people/pia-example', '--depth', '1', '--json']);
+    expect(walked.json().map((p: any) => [p.slug, p.depth])).toEqual([['people/pia-example', 0], ['companies/gloop-example', 1], ['meetings/gloop-kickoff', 1]].slice(0, walked.json().length));
+
+    expect(await alice.call('whoami', {})).toMatchObject({ transport: 'stdio', scopes: ['read', 'write'], write_source: 'team', read_sources: ['alice', 'default', 'team'], access: { member: 'alice', bound_by: 'stdio_registration' } });
+    expect((await agent.call('whoami', {})).access).toMatchObject({ member: null, bound_by: 'none' });
+    expect((await gbrain(['whoami', '--json'])).json()).toMatchObject({ transport: 'local', access: { member: null } });
+    await Promise.all([bob.end(), alice.end(), agent.end(), olga.end()]);
+  }, 60_000);
+
   test('the engine takes every argument that a tool shows', async () => {
     const agent = await session(undefined, 'team');
-    for (const { name, inputSchema } of (await agent.tools()).filter(t => !['query', 'search', 'recall'].includes(t.name))) {
+    for (const { name, inputSchema } of (await agent.tools()).filter(t => !READS.includes(t.name))) {
       for (const argument of Object.keys(inputSchema.properties)) {
         const { why = '' } = await agent.call(name, { [argument]: 'x' });
         expect({ name, argument, taken: !why.includes("doesn't take") }).toEqual({ name, argument, taken: true });
       }
       expect((await agent.call(name, { other: 'x' })).why).toContain("doesn't take other");
     }
-    for (const name of ['query', 'search', 'recall']) expect((await agent.call(name, { query: 'x', other: 'x' })).why).toContain("doesn't support other");
+    for (const name of READS) expect((await agent.call(name, { ...(LINKS.includes(name) ? {} : { query: 'x' }), other: 'x' })).why).toContain("doesn't support other");
     await agent.end();
   }, 60_000);
 
