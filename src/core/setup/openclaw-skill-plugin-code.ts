@@ -14,7 +14,7 @@ import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 import { SILENT_TURN_LOADER_JS } from './openclaw-silent-turn-code.ts';
 import { SKILL_LIST_LOADER_JS } from './openclaw-skill-list-code.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 24; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=24 warms the worker with whole requests, so the first turn after a start doesn't pay the ranking's one-time setup
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 25; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=25 keeps the first prompt of a turn whose first lookup failed, so a later retry doesn't send its blocks twice
 export const OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION = 20, OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
 export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
@@ -1153,6 +1153,7 @@ async function resolveTurn(event, ctx, opts) {
       const m = memo.get(memoKey);
       if (m) m.brief = briefBlock; else remember(memo, memoKey, { block: '', text, brief: briefBlock, unresolved: true }, MEMO_MAX);
     }
+    if (!prior && !due && (line.outcome === 'error' || line.outcome === 'timeout')) remember(memo, memoKey, { block: '', text, brief: '', unresolved: true }, MEMO_MAX);
     const brief = fresh ? briefBlock : prior && briefBlock && prior.brief && !carried(prior.brief) ? prior.brief : '';
     const ctxText = [brief, block || ''].filter(Boolean).join('\n\n');
     if (ctxText) result.appendContext = ctxText;
@@ -1212,7 +1213,7 @@ async function resolveTurn(event, ctx, opts) {
       else slot.w.postMessage({ type: 'discard', id: reply.id });
     } catch { /* retiring worker closed */ }
   }
-  if (deliver || active) remember(memo, memoKey, { block: deliver, text, brief: prior && prior.brief ? prior.brief : '' }, MEMO_MAX);
+  if (deliver || active) remember(memo, memoKey, { block: deliver, text: prior ? prior.text : text, brief: prior && prior.brief ? prior.brief : '' }, MEMO_MAX);
   return finish({ outcome: arm === 'live' || !names.length ? outcome : 'would_suggest', suggested: names, sources, strengths: reply.strengths, ...(reply.router ? { router: reply.router } : {}), ...timing, code: reply.code || null }, deliver);
 }
 
