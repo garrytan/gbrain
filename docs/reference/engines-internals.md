@@ -1083,8 +1083,12 @@ prints that `error_detail`, and names an owner on another build than the CLI
 connection; `checkout=not_observed conn_wait_ms=<n>` means it had not obtained
 one after `n` milliseconds (a saturated pool or pooler, not a slow query); and
 `loop_lag_ms` is the longest event-loop delay during the phase (a busy or
-starved process). The same fields appear in the consumer's status snapshot
-under `phase`. Unfinished work stays tracked and is retried; nothing is lost. Run `gbrain sources writer status --json` to see what is waiting.
+starved process). `phase_ms` and `phase_cpu_ms` tell those two apart: how long
+the phase has run, and how much CPU this process's main thread used in that
+time. Close to `phase_ms`, gbrain itself was computing. Far below it, the
+thread was waiting: the host did not run the process (too many processes for
+its CPUs, CPU throttling, memory pressure) or it sat in a blocking call. The
+same fields appear in the consumer's status snapshot under `phase`. Unfinished work stays tracked and is retried; nothing is lost. Run `gbrain sources writer status --json` to see what is waiting.
 A `deadline_exceeded` phase is also how a round-trip a transaction-mode pooler
 (Supavisor port 6543, PgBouncer) never completed ends: the backend sits in
 `ClientRead`, the cancel request the deadline sends may never reach it, so
