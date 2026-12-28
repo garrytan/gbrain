@@ -49,6 +49,7 @@ Some things are different in the copy, and the end counts them where there are a
   own person reads what is private there. In Postgres he doesn't.
 - A passage that search in Postgres shows others only in part, or not at all, is searched without the hidden part. The whole text is kept beside its page for the owner,
   and the page is still found by its title.
+- Why a version was replaced isn't shown in the copy if the version after it is private or gone. It is kept beside the version for the owner.
 - A timeline entry or take from a private page, and a take that somebody holds (its holder isn't `world`), is kept beside its page for the owner and isn't found by a search.
 
 ## If it stops, or the brain changes
