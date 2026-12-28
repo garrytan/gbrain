@@ -39,6 +39,11 @@
       "version": "0.60.891.0",
       "reason": "Deleting a page for good can take minutes or fail on a large brain (new in this version). Fixed in 0.60.892.0.",
       "fixed_in": "0.60.892.0"
+    },
+    {
+      "version": "0.60.892.0",
+      "reason": "In chats whose file was shortened later, ordinary mail addresses can be hidden (new in this version). Fixed in 0.60.893.0.",
+      "fixed_in": "0.60.893.0"
     }
   ]
 }
