@@ -8,4 +8,5 @@
 
 ### Known issues
 - A write that keeps running into the database's time limit can hold up later saves for up to six tries, as in earlier versions.
+- A login in an older chat can still show on a later day in rare cases, when the chat file has lost the message that named it.
 - The other known issues listed under 0.60.891.0 still apply.
