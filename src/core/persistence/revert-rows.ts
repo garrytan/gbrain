@@ -4,6 +4,7 @@
  * them what somebody wrote: a revert puts back the text and keeps the rows. A row only the older text has comes back too,
  * and so does one an edit reworded in between, beside the row that is there now.
  */
+import type { WriteRequest } from './model.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
 import { addFactRow, endFactRow } from '../facts/fence-in-place.ts';
 import { assertFenceRewritable, FenceRewriteRefusal } from '../fence-shared.ts';
@@ -171,4 +172,13 @@ export function revertKeepingRows(slug: string, now: Text, older: Text, floor: n
     }
   }
   return { page, kept };
+}
+
+/** #13053: the rows a revert kept although the older text did not have them. Numbers and counts only; a remote caller learns of no private row and no take. */
+export function revertKeptAdvisory(row: WriteRequest, kept: RowsKept, timelineRows: number): Record<string, unknown> {
+  const facts = kept.facts.filter(fact => !row.authority.remote || fact.visibility === 'world').map(fact => fact.rowNum);
+  const takes = row.authority.remote ? [] : kept.takes;
+  if (!facts.length && !takes.length && !kept.links && !timelineRows) return {};
+  return { saved_since_kept: { ...(facts.length ? { facts } : {}), ...(takes.length ? { takes } : {}), ...(kept.links ? { links: kept.links } : {}), ...(timelineRows ? { timeline_rows: timelineRows } : {}),
+    message: `The text of ${row.slug} went back; what the older version did not have in its facts, takes, links and timeline was kept (row numbers for facts and takes, counts for the rest). To drop one of them, use forget_fact, takes_remove, remove_link or edit_page.` } };
 }

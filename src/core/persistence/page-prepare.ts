@@ -93,7 +93,7 @@ import { isAutoLinkEnabled } from '../link-extraction.ts';
 import { prepareAutomaticLinks } from './links-preparation.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { purgedRowsLeftOutAdvisory } from './purged-rows-advisory.ts';
-import { preparePageAdvisories, privateRowsKeptAdvisory, remoteLinkHint, pageNoopAdvisories, revertKeptAdvisory, timelineRowsRemovedAdvisory } from './page-advisories.ts';
+import { preparePageAdvisories, privateRowsKeptAdvisory, remoteLinkHint, pageNoopAdvisories, timelineRowsRemovedAdvisory } from './page-advisories.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { colonSlugWindowsRefusal, isWindowsColonTarget, resolvePreparedFileTarget } from './native-file-target.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
@@ -121,7 +121,7 @@ import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type Pr
 import { originCommitted, readDeletesWithheld } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { withTrustKeep } from './context.ts';
-import { RevertTableRefusal, revertKeepingRows, type RowsKept } from './revert-rows.ts';
+import { RevertTableRefusal, revertKeepingRows, revertKeptAdvisory, type RowsKept } from './revert-rows.ts';
 import { nextFreeRowNum } from '../fence-repair/normalize.ts';
 import { storedFenceRows } from '../fence-repair/import-step.ts';
 import { longPageFromCopyWithFacts } from './kept-pages.ts';

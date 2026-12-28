@@ -27,7 +27,7 @@ for (const backend of testBackends()) {
     await b.remember('Bob has 18 engineers', { replaces: await b.factId('Bob has 12 engineers') });
     await b.remember('Bob runs the yard');
     await b.call('takes_add', { slug: BOB, claim: 'The yard will close in June', kind: 'bet', holder: 'brain' });
-    await b.call('add_link', { from: BOB, to: 'companies/acme-example', link_type: 'works_at', valid_until: '2026-01-31' });
+    await b.call('add_link', { from: BOB, to: 'companies/acme-example', link_type: 'works_at', valid_until: '2026-01-31' }); // expiry-clock-ok: the end date of a link, compared with no clock
     await b.call('add_link', { from: BOB, to: 'companies/widget-example', link_type: 'works_at', valid_from: '2026-02-01' });
     await b.call('add_timeline_entry', { slug: BOB, date: '2026-02-01', summary: 'Moved to the yard', source: 'notes' });
     const saved = await b.rows();
