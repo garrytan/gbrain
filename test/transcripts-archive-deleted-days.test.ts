@@ -1,8 +1,8 @@
 /**
  * A conversation day whose archive page the user deleted or purged is not saved again by itself: not on a later run,
  * not after a new message that day, not on a backfill or in unattended upkeep, and not once the deleted page is purged.
- * `restore_page`, `gbrain pages unpurge` and `gbrain transcripts archive allow` bring it back. A purged page that an
- * earlier version saved again is named as still there by run, status and doctor. Synthetic sessions; PGLite, and Postgres
+ * `restore_page`, `gbrain pages unpurge` and `gbrain transcripts archive allow` bring it back. A purged page that was
+ * saved again since is named as still there by run, status and doctor. Synthetic sessions; PGLite, and Postgres
  * with DATABASE_URL.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
@@ -331,7 +331,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
       return { run: run.info.join('\n'), status: log.mock.calls.map(call => String(call[0])).join('\n'), doctor: doctor.message, record: await archiveStatus(engine, { readers: [] }) };
     } finally { log.mockRestore(); }
   };
-  const NOTE = '1 page(s) you purged were saved again by an earlier version and are still there';
+  const NOTE = '1 page(s) you purged were saved again since and are still there';
 
   test('a purged page an earlier version saved again is named as still there until the owner removes it', async () => {
     const slug = await save();
@@ -375,6 +375,22 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const text = await told('2026-11-10T13', [...morning, noon]);
     expect(JSON.stringify(text)).not.toContain('still there');
     expect(text.record.still_there).toEqual([]);
+  }, 120_000);
+
+  test('in a Git checkout, where a page does not say who saved it, status has the owner read it before any step that removes it', async () => {
+    const slug = await save();
+    const { frontmatter, body } = (await pages())[0]!;
+    await remove(slug, true);
+    await op('put_page', { slug, content: `---\n${Object.entries(frontmatter).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n')}\n---\n\n${body.replace(SECRET, 'left out')}\n` });
+    await engine.executeRaw("UPDATE pages SET ingested_via = NULL, source_path = slug || '.md' WHERE slug = $1", [slug]);
+    const text = await told('2026-11-10T13', [...morning, noon]);
+    expect(text.doctor).toContain(NOTE);
+    expect(JSON.stringify([text.run, text.status, text.doctor])).not.toContain('earlier version');
+    const steps = text.status.split('\n').filter(line => line.includes('gbrain ') && line.includes(slug));
+    expect(steps[0]).toContain(`gbrain get ${slug} --source-id conversations`);
+    expect(steps.findIndex(line => line.includes('gbrain delete'))).toBeGreaterThan(0);
+    expect(text.status).toContain("if you want it as it is, leave it: the archive doesn't change it");
+    expect((await pages()).map(p => p.body.includes('left out') && !p.body.includes(SECRET))).toEqual([true]);
   }, 120_000);
 
   test.each([['deleted', false], ['purged', true]] as const)('of a long day status names the page that was %s, not one that is there', async (_, purge) => {

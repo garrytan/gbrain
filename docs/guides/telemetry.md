@@ -48,14 +48,29 @@ there until you turn them on yourself.
 Anything an earlier gbrain left means the install isn't new, and so does anything
 gbrain can't read: a `~/.gbrain`, a brain in the database, `GBRAIN_DATABASE_URL`, an
 agent already connected to a gbrain, a gbrain service, a brain in a folder of your home
-folder (`~/work/.gbrain`), a shell profile that sets `GBRAIN_HOME`. Nothing turns on
-there. CI, `DO_NOT_TRACK` and `GBRAIN_TELEMETRY=off` also keep it off.
+folder (`~/work/.gbrain`), a shell profile that names a `GBRAIN_` setting or says
+`DO_NOT_TRACK=1`. Nothing turns on there. CI, `DO_NOT_TRACK` and
+`GBRAIN_TELEMETRY=off` also keep it off.
 
-Two kinds of trace are out of reach, and a first brain in `~/.gbrain` then counts as
-new: a `~/.gbrain` deleted before you ever ran a version with this default, and an older
-brain that lies deeper than one folder below your home folder or outside it (on a Mac
-also in Documents, Desktop and the other folders macOS guards) and that no version with
-this default has run on. `gbrain telemetry off` settles it.
+The shell profiles gbrain reads are `.zshenv`, `.zprofile`, `.zshrc` and `.zlogin` in
+your home folder, in `~/.config/zsh` and in the folder `ZDOTDIR` names (in the
+environment or in `~/.zshenv`); `~/.profile`, `~/.bash_profile`, `~/.bash_login`,
+`~/.bashrc` and `~/.bash_aliases`; fish's `config.fish`, `fish_variables` and `conf.d`;
+and `~/.config/environment.d`.
+
+Run as root through `sudo`, or with `HOME` set to another folder than your account's,
+gbrain doesn't take a first brain for new when you may have one in your own home folder.
+
+Some traces are out of reach, and a first brain in `~/.gbrain` then counts as new:
+
+- a `~/.gbrain` deleted before you ever ran a version with this default;
+- an older brain that no version with this default has run on, when it lies deeper than
+  one folder below your home folder or outside it (on a Mac also in Documents, Desktop
+  and the other folders macOS guards), and none of the files above names it. A
+  `GBRAIN_HOME` set only in a project's `.envrc`, or in a file one of these loads, isn't
+  noticed.
+
+`gbrain telemetry off` settles it.
 
 ## The question on other installs
 
@@ -99,8 +114,8 @@ goes there.
 | `community` (recommended) | Setup, upgrade and doctor results and daily counts, plus a random install id, so a setup and a later upgrade on one machine can be linked. |
 | `anonymous` (on by default for a new install outside Europe) | Only what the notice names: whether setup, upgrades and checkups worked, how long setup took, command, tool and error-code counts, the connected agent, the page count as a band, versions, how gbrain is installed, OS and CPU. No install id. |
 
-`GBRAIN_TELEMETRY=off` or `DO_NOT_TRACK=1` in the environment forces `off`
-whatever the setting says.
+`GBRAIN_TELEMETRY=off` (or `0`, `false`, `no`) or `DO_NOT_TRACK=1` in the environment
+forces `off` whatever the setting says.
 If a `.env` file in the current directory assigns `GBRAIN_TELEMETRY`, quarantine
 fails closed and forces `GBRAIN_TELEMETRY=off` so a repository `.env` can never
 defeat the kill switch.

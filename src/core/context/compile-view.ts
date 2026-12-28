@@ -53,7 +53,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { overlaidBoundedPrefix, pageLeadSource } from '../page-window/bounded-lead.ts';
 import { safeSynopsis } from './retrieval-reflex.ts';
 import type { SensitivityScanConfig } from './sensitivity-scan.ts';
-import { scanSensitive } from './sensitivity-scan.ts';
+import { scanLogins, scanSensitive } from './sensitivity-scan.ts';
 
 // ── Constants (all deterministic knobs) ─────────────────────────────────────
 
@@ -418,7 +418,7 @@ export async function compileView(input: CompileViewInput): Promise<CompileViewR
   const scanDrops: CompileViewScanDrop[] = [];
   for (const { page, excerpt } of prepared) {
     const entry = renderEntry(page, excerpt, notes.get(relationshipNoteKey(input.sourceId, page.slug)));
-    const findings = scanSensitive(entry.rendered, input.scanConfig);
+    const findings = [...scanSensitive(entry.rendered, input.scanConfig), ...scanLogins(entry.rendered, input.scanConfig)];
     if (findings.length > 0) {
       scanDrops.push({
         slug: page.slug,
