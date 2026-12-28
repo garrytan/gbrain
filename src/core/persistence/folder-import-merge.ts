@@ -172,6 +172,22 @@ export async function readImportBases(engine: BrainEngine, sourceId: string, roo
 }
 
 /**
+ * The deleted pages among `slugs` whose row the nightly cleanup has erased, each with the hash of the file its last folder
+ * import read (null when no receipt says). The page's receipts outlive its row and end with the delete; a page written
+ * again since ends with that write. A page its owner purged is not one of these: its purge record refuses the text.
+ */
+export async function readErasedPages(engine: BrainEngine, sourceId: string, incarnation: string, slugs: readonly string[]): Promise<Map<string, string | null>> {
+  if (!slugs.length) return new Map();
+  const rows = await engine.executeRaw<{ slug: string; erased: boolean; input: string | null }>(
+    `SELECT DISTINCT ON (r.slug) r.slug, r.operation = 'delete_page' AND (r.outcome->>'status' IS DISTINCT FROM 'purged' OR r.outcome->>'retention' = 'true') AS erased,
+        (SELECT i.outcome->'import_base'->>'input' FROM persistence_requests i WHERE i.source_id = r.source_id AND i.source_incarnation = r.source_incarnation AND i.slug = r.slug
+          AND i.state = 'committed' AND i.outcome ? 'import_base' AND NOT i.outcome ? 'own_file' ORDER BY i.sequence DESC LIMIT 1) AS input
+       FROM persistence_requests r WHERE r.source_id = $1 AND r.source_incarnation = $2::uuid AND r.slug = ANY($3::text[]) AND r.state = 'committed'
+      ORDER BY r.slug, r.sequence DESC`, [sourceId, incarnation, [...slugs]]);
+  return new Map(rows.filter(row => row.erased).map(row => [row.slug, row.input]));
+}
+
+/**
  * The page's own file when it is another one than `inputPath` and still exists: a second folder with the same path in it.
  * An older gbrain stored the path as it is, not encoded as a URL, so the origin is read both ways.
  */
@@ -183,8 +199,11 @@ export function otherOriginFile(snapshot: PageSnapshot, inputPath: string): stri
   return paths.includes(realpathOrResolve(inputPath)) ? null : paths.find(path => existsSync(path)) ?? null;
 }
 
-export function folderImportRefusal(slug: string, sourceId: string, inputPath: string, why: { part: string } | { other: string } | { deleted: true }) {
-  const [what, next] = 'deleted' in why
+export function folderImportRefusal(slug: string, sourceId: string, inputPath: string, why: { part: string } | { other: string } | { deleted: true } | { erased: true }) {
+  const [what, next] = 'erased' in why
+    ? [`Import left page ${slug} deleted: it was deleted in the brain, and ${inputPath} would write it again. To have the page, bring its copy back (gbrain pages kept ${slug} --source ${sourceId} lists it) and import the folder again, or save the file as the page with gbrain put ${slug} --source-id ${sourceId} < ${inputPath}. To leave it deleted, take the file out of the folder.`,
+      `Ask the user whether the page should come back. gbrain pages kept ${slug} --source ${sourceId} lists the copy the nightly cleanup kept, and gbrain pages kept restore <id> brings it back; gbrain put ${slug} --source-id ${sourceId} saves the file's text instead. If it should stay deleted, take the file out of the folder.`]
+    : 'deleted' in why
     ? [`Import left page ${slug} deleted: it was deleted in the brain, and ${inputPath} would write it again. To have the page, bring it back with gbrain restore ${slug} --force and import the folder again. To leave it deleted, take the file out of the folder.`,
       `Ask the user whether the page should come back. gbrain restore ${slug} --source-id ${sourceId} --force brings it back as it was; then import the folder again, with --fresh if the file's text should win. If it should stay deleted, take the file out of the folder.`]
     : 'other' in why
