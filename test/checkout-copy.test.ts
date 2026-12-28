@@ -459,6 +459,23 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     expect(await textOf(f, 'readme')).toContain('A later readme.');
   }, { git: true }), 90_000);
 
+  test('a Git commit the replaced folder held up is due as soon as set-path took the folder', () => fixture(async f => {
+    await sync(f);
+    await expectSaved(f, 'notes/newer');
+    await disposePersistenceConsumer(engine);
+    commit(f.root, 'later');
+    const next = `${f.root}.next`;
+    git(f.home, 'clone', '-q', f.root, next);
+    rmSync(f.root, { recursive: true }); renameSync(next, f.root);
+    const work = () => engine.executeRaw<{ waits: boolean }>(`SELECT e.state='queued' AND e.next_attempt_at>now()+interval '5 seconds' AS waits FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE r.source_id=$1 AND e.kind='git'`, [f.source]);
+    await engine.executeRaw(`UPDATE persistence_effects e SET state='queued',error_code='recovery_required',next_attempt_at=now()+interval '30 seconds' FROM persistence_requests r WHERE r.id=e.request_id AND r.source_id=$1 AND e.kind='git'`, [f.source]);
+    expect(await work()).toEqual([{ waits: true }]);
+    await confirm(f);
+    expect(await work()).toEqual([{ waits: false }]);
+    await sync(f);
+    expect(await textOf(f, 'notes/newer')).toContain('notes/newer body.');
+  }, { git: true }), 60_000);
+
   test('a clone with commits GBrain has not read yet: set-path leaves them to the next sync', () => fixture(async f => {
     await sync(f);
     await disposePersistenceConsumer(engine);

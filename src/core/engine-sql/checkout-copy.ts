@@ -41,9 +41,14 @@ export async function advanceDeletedRevisions(tx: RawSql, pages: CheckoutPage[])
     WHERE p.source_id=g.source_id AND p.slug=g.slug AND p.deleted_at IS NOT NULL`, [pages.map(page => page.source_id), pages.map(page => page.slug)]);
 }
 
-/** Records who holds the checkout now (`WorktreeBinding.adoption`); a folder whose reservation carries another value is refused. */
+/**
+ * Records who holds the checkout now (`WorktreeBinding.adoption`); a folder whose reservation carries another value is refused.
+ * Git commits the replaced folder held up are due at once: they wait 30 s after a refusal, and the next sync waits for them.
+ */
 export async function recordAdoption(tx: RawSql, worktreeId: string, adoption: string): Promise<void> {
   await tx.executeRaw('INSERT INTO config(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value', [`${ADOPTION_KEY}${worktreeId}`, adoption]);
+  await tx.executeRaw(`UPDATE persistence_effects SET next_attempt_at=now() WHERE worktree_id=$1::uuid AND state='queued' AND next_attempt_at>now()
+    AND error_code IN ('recovery_required','owner_marker_missing')`, [worktreeId]);
 }
 
 /** Whether a checkout of this host was ever taken over by name, so two computers may answer to that host. */
