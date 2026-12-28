@@ -19,6 +19,7 @@ import { BudgetExhausted } from './budget/budget-tracker.ts';
 import { AnsweredInputs, keptEmbedVectors, readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { serr } from './console-prefix.ts';
 import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
+import { isProviderCreditRefusal } from './ai/errors.ts';
 import { noteEmbedApiResponse } from './embed-stall.ts';
 import { titleTierCorpusGeneration } from './contextual-retrieval-service.ts';
 import type { BrainEngine } from './engine.ts';
@@ -458,6 +459,9 @@ export async function embedBatchWithBackoff(
       answered.keep(e);
       // A spend refusal is final: its id may carry 429 or 5xx digits, but it must never wait out the retry ladder.
       if (isAIInvocationPolicyError(e)) throw e;
+      // So is the provider's own refusal of an account that is out of credit (HTTP 402, or OpenAI's 429
+      // `insufficient_quota`): the ladder below spans a rate-limit window, and no wait refills the account.
+      if (isProviderCreditRefusal(e)) throw e;
       // If the budget fired we may have been aborted mid-fetch; bubble out.
       // This check is what keeps caller-initiated aborts out of BOTH retry
       // branches below (#3374) — an abort is never reclassified as transient.
