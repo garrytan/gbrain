@@ -80,6 +80,8 @@ export interface KnownRedaction {
 export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, session: ParsedSession, redact: (session: ParsedSession) => RedactedSession, opts: { write: boolean; /** The turns of the chat's pages that can have a message it lost, day by day. */ pages?: () => Promise<ReadonlyArray<ReadonlyArray<ShownTurn>>> }): Promise<KnownRedaction> {
   const stored = await engine.getConfig(rowKey(key));
   const row: KnownSecrets = stored ? JSON.parse(stored) as KnownSecrets : { salt: randomBytes(16).toString('hex'), messages: [] };
+  // A version that knows no logins ran in between: it writes the row without them and leaves the note on the messages.
+  if (!row.logins) for (const m of row.messages) delete m.logins;
   let redacted = redact(session);
   const texts = new Map([...session.messages, ...filteredMessages(session)].map(m => [m, sanitizeForJsonb(m.text)]));
   const hashes = new Map<string, string>();
@@ -237,9 +239,9 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
   }
   const now = saidNow();
   const logins = [...now.gone, ...now.said].sort((a, b) => (a.hash < b.hash ? -1 : 1));
-  const next: KnownSecrets = { salt: row.salt, messages: [...messages.values(), ...added], ...(logins.length ? { logins } : {}) };
+  const next: KnownSecrets = { salt: row.salt, messages: [...messages.values(), ...added], logins };
   const value = JSON.stringify(next);
-  if (opts.write && (next.messages.length || next.logins) && value !== stored) await engine.setConfig(rowKey(key), value);
+  if (opts.write && (next.messages.length || logins.length) && value !== stored) await engine.setConfig(rowKey(key), value);
   const shown = new Set(next.messages.flatMap(m => m.shown));
   // An address that an earlier version masked is in no span.
   const whole = new Map<string, number>();

@@ -654,7 +654,7 @@ function withSessionFiles(entries: ArchiveScanEntry[]): ArchiveScanEntry[] {
 const FLUSH_DAYS = 200;
 
 /** Bump when the built-in redaction detectors change, so backfill re-redacts finished days written under the old ones. */
-const ARCHIVE_REDACTION_RULES = 'archive-redaction-2';
+const ARCHIVE_REDACTION_RULES = 'archive-redaction-3';
 const ARCHIVE_LOCK_PREFIX = 'transcripts-archive:';
 const FLUSH_BYTES = 8 * 1024 * 1024;
 
