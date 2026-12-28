@@ -475,9 +475,10 @@ impl Writer<'_> {
         if let Some(shown) = &shown {
             self.put_entries(id, &row, &shown.entries)?;
         }
+        let open = self.still_open(&row, &body, &is_private);
         let shown = shown.unwrap_or_default();
         let body = Body {
-            open: Some(shown.open),
+            open: Some(open),
             ..body
         };
         self.put(id, 0, &body)?;
@@ -490,6 +491,28 @@ impl Writer<'_> {
         self.save_page(id, Some(&row), &new)?;
         self.put_links(id, &new, &shown.links)
     }
+    /// What others get of a text without these claims. What they didn't get of it before, such as somebody's own takes in a copied page, they don't get now.
+    fn still_open(
+        &self,
+        row: &Page,
+        body: &Body,
+        is_private: &dyn Fn(&str) -> bool,
+    ) -> (String, String) {
+        let (truth, timeline) = body.open.clone().unwrap_or_else(|| {
+            let Body {
+                truth, timeline, ..
+            } = body.clone();
+            (truth, timeline)
+        });
+        let body = Body {
+            truth,
+            timeline,
+            open: None,
+        };
+        let shown = self.pages.as_ref();
+        let shown = shown.map(|p| p.without(row, &body, is_private));
+        shown.unwrap_or_default().open
+    }
     /// What the page said before can have the claim as an open one.
     fn hide_in_versions(&mut self, id: u64, row: &Page, private: &BTreeSet<String>) -> Result<()> {
         let is_private = |claim: &str| private.contains(&exactly(claim));
@@ -497,11 +520,9 @@ impl Writer<'_> {
             let body = Body {
                 truth: v.truth.clone(),
                 timeline: v.timeline.clone(),
-                open: None,
+                open: v.open.clone(),
             };
-            let pages = self.pages.clone();
-            let shown = pages.map(|p| p.without(row, &body, &is_private));
-            let open = Some(shown.unwrap_or_default().open);
+            let open = Some(self.still_open(row, &body, &is_private));
             if open != v.open {
                 self.put(id, n, &Version { open, ..v })?;
             }

@@ -275,7 +275,9 @@ impl Writer<'_> {
                 source: &s.source,
                 slug,
                 path: new,
-                is_private: files.iter().any(|f| f.now.as_ref().is_some_and(|n| n.page.is_private())),
+                is_private: files
+                    .iter()
+                    .any(|f| f.now.as_ref().is_some_and(|n| n.page.is_private())),
             });
             let page = self.leaves(source, path, to, pages, lsn)?;
             if page == 0 && !self.again {
@@ -381,7 +383,12 @@ impl Writer<'_> {
             && self.is_from_a_copy(page, &row)?
             && self.r.page_at(source, &slug)?.is_none()
         {
-            let to = Place { source, slug: &slug, path, is_private: false };
+            let to = Place {
+                source,
+                slug: &slug,
+                path,
+                is_private: false,
+            };
             self.goes_along(page, &row, to, lsn)?;
         }
         Ok(())

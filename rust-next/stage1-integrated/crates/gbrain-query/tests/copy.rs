@@ -514,6 +514,136 @@ fn a_copy_killed_while_its_files_are_made_ends_whole() {
     assert!(why.to_string().contains("copy_damaged"), "{why}");
 }
 
+const HEAD: &str = "## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n";
+const FOOT: &str = "<!--- gbrain:facts:end -->";
+fn row(n: u64, text: &str, visibility: &str) -> String {
+    format!("| {n} | {text} | fact | 1.0 | {visibility} | medium |  |  | chat |  |\n")
+}
+fn takes(rows: &str) -> String {
+    format!(
+        "\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|\n{rows}<!--- gbrain:takes:end -->"
+    )
+}
+/// One page with this text, of which everybody gets `open`, and these facts and takes.
+fn with_tables(text: &str, open: &str, facts: Vec<Value>, more: Value) -> Vec<Value> {
+    let mut one = page(3, "notes/plan", false, text);
+    let p = one["page"].as_object_mut().unwrap();
+    p.insert("file".into(), file("notes/plan", false, open, "").into());
+    p["body"]["open"] = json!([open, ""]);
+    p.extend(more.as_object().unwrap().clone());
+    let mut all = vec![
+        begin(),
+        json!({ "settings": { "owner": "alice" } }),
+        json!({ "source": { "id": "s" } }),
+        json!({ "member": { "id": "alice", "email": "alice@example.com" } }),
+        json!({ "member": { "id": "bob" } }),
+        one,
+    ];
+    all.extend(facts);
+    all.push(json!({ "end": {} }));
+    all
+}
+fn on_plan(id: u64, n: u64, text: &str, visibility: &str) -> Value {
+    json!({ "fact": { "id": id, "open": visibility == "world", "fact": { "source": "s", "page": 3, "about": 3, "subject": "notes/plan", "on": "notes/plan", "text": text, "kind": "fact",
+        "visibility": visibility, "confidence": 1.0, "in_file": true, "kept": { "postgres": format!("{{\"id\": {id}, \"row_num\": {n}}}") } } } })
+}
+/// The owner changes the page's text.
+fn changes(b: &Brain, change: impl Fn(&str) -> String) {
+    let ask = |name: &str, more: Value| {
+        let mut ask = json!({ "slug": "notes/plan", "source_id": "s" });
+        ask.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let key = serde_json::from_value(json!({})).unwrap();
+        b.command(Caller::local(), key, name, &ask).unwrap()["answer"].take()
+    };
+    let page = ask("get_page", json!({ "include_content": true }));
+    let (was, now) = (page["content"].as_str().unwrap(), &page["revision"]);
+    assert_ne!(change(was), was);
+    let done = ask(
+        "put_page",
+        json!({ "content": change(was), "expected_revision": now, "request_id": "change" }),
+    );
+    assert_eq!(done["state"], "committed", "{done}");
+}
+
+#[test]
+fn a_change_shows_nobody_what_an_older_text_kept_from_him() {
+    let his = takes(
+        "| 1 | The bridge will fall | bet | people/charlie-example | 0.9 | 2026-01 | chat |\n",
+    );
+    let open = format!("The plan.\n\n{HEAD}{}{FOOT}", row(1, "It rains", "world"));
+    let text = format!("{open}{his}");
+    let older = json!([[9, false, { "title": "Plan", "frontmatter": "{}", "truth": format!("Older. {text}"), "open": [format!("Older. {open}"), ""] }]]);
+    // It was forgotten there, so nobody else gets it from the store. The file has its row.
+    let all = with_tables(
+        &text,
+        &open,
+        vec![on_plan(12, 1, "It rains", "private")],
+        json!({ "versions": older }),
+    );
+    let dir = folder("takes");
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    changes(&b, |t| t.replace("The plan.", "The new plan."));
+    let bob = Caller {
+        member: Some("bob".into()),
+        ..Caller::default()
+    };
+    let now = b.records.store().snapshot().unwrap();
+    let versions = now.read_versions(&bob, 3).unwrap();
+    assert_eq!(versions.len(), 2);
+    let body = now.read_body(&bob, 3).unwrap().unwrap();
+    for text in versions.iter().map(|v| &v.1.truth).chain([&body.truth]) {
+        assert!(
+            text.contains("plan.") && !text.contains("bridge") && !text.contains("It rains"),
+            "{text}"
+        );
+    }
+    assert!(
+        now.read_versions(&Caller::local(), 3)
+            .unwrap()
+            .iter()
+            .all(|v| v.1.truth.contains("bridge"))
+    );
+}
+
+#[test]
+fn of_two_rows_with_the_same_words_the_file_has_the_one_it_says() {
+    let (hers, open) = (row(1, "It rains", "private"), row(2, "It rains", "world"));
+    let file = format!(
+        "The plan.\n\n{HEAD}{open}{FOOT}{}",
+        takes("| 2 | Good | bet | world | 0.9 | 2026-01 | chat |\n")
+    );
+    let text = file.replace(&open, &format!("{hers}{open}"));
+    let take = |active: bool| json!({ "claim": "Good", "kind": "bet", "holder": "world", "weight": 0.9, "since": "2026-01", "active": active });
+    let both = json!([[6, take(false)], [7, take(true)]]);
+    let facts = vec![
+        on_plan(12, 1, "It rains", "private"),
+        on_plan(13, 2, "It rains", "world"),
+    ];
+    let all = with_tables(&text, &file, facts, json!({ "takes": both }));
+    let dir = folder("twice");
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let same = compared(&dir.0, &all);
+    assert_eq!(
+        (differ(&same), &same["files"]["none"]),
+        ((0, 0), &json!([])),
+        "{same}"
+    );
+    let b = Brain::open(&dir.0).unwrap();
+    changes(&b, |t| {
+        t.replace(&open, "")
+            .replace("| 2 | Good | bet | world | 0.9 | 2026-01 | chat |\n", "")
+    });
+    let now = b.records.store().snapshot().unwrap();
+    assert_eq!(now.unchecked().facts_of(3).unwrap(), [12]);
+    let left = now.unchecked().children::<Take>(3).unwrap();
+    assert_eq!(left.iter().map(|t| t.0).collect::<Vec<_>>(), [6]);
+}
+
 const TABLE: &str = "\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | She plays the tuba | fact | 1.0 | world | medium | 2024-01-02 |  | chat |  |\n<!--- gbrain:facts:end -->\n";
 const MOVED: &str = "people/zoe-example";
 const COMPANY: &str = "companies/widget-co";
@@ -526,7 +656,13 @@ fn brain_with(from: &str) -> Vec<Value> {
     let p = &mut one["page"];
     p["page"]["source"] = from.into();
     p["open"] = (from != "ours").into();
-    p["file"] = file(MOVED, false, &format!("{text}\n{TABLE}\n---\n\n{entry}"), "").into();
+    p["file"] = file(
+        MOVED,
+        false,
+        &format!("{text}\n{TABLE}\n---\n\n{entry}"),
+        "",
+    )
+    .into();
     p["body"] = json!({ "truth": format!("{text}\n{TABLE}").trim_end(), "timeline": entry });
     p["versions"] = json!([
         [7, true, { "title": "Zoe", "frontmatter": "{\"visibility\": \"private\"}", "truth": "A secret.", "kept": { "postgres": "{}" } }],
@@ -545,7 +681,9 @@ fn brain_with(from: &str) -> Vec<Value> {
     let fact = |id: u64, text: &str, visibility: &str, in_file: bool, more: Value| {
         let mut f = json!({ "source": from, "page": 3, "about": 3, "subject": MOVED, "on": MOVED, "text": text, "kind": "fact", "visibility": visibility,
             "confidence": 1.0, "in_file": in_file, "created_at": "2024-02-02", "kept": { "postgres": format!("{{\"id\": {id}}}") } });
-        f.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        f.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
         json!({ "fact": { "id": id, "open": visibility == "world" && from != "ours", "fact": f } })
     };
     let mut all = vec![
@@ -558,9 +696,21 @@ fn brain_with(from: &str) -> Vec<Value> {
         json!({ "member": { "id": "bob" } }),
         one,
         company,
-        fact(12, "She plays the tuba", "world", true, json!({ "valid_from": "2024-01-02" })),
+        fact(
+            12,
+            "She plays the tuba",
+            "world",
+            true,
+            json!({ "valid_from": "2024-01-02" }),
+        ),
         fact(13, "She wants to leave", "private", false, json!({})),
-        fact(14, "She lived in Oslo", "world", false, json!({ "expired_at": "2025-01-01", "superseded_by": 12 })),
+        fact(
+            14,
+            "She lived in Oslo",
+            "world",
+            false,
+            json!({ "expired_at": "2025-01-01", "superseded_by": 12 }),
+        ),
         fact(15, "She lives in Bergen", "world", false, json!({})),
         json!({ "end": {} }),
     ];
@@ -591,21 +741,36 @@ fn all_of_it(b: &Brain, source: &str) -> Value {
 }
 fn goes(b: &Brain, from: &str, to: &str, open: bool, more: &Value) -> Value {
     let mut ask = json!({ "slug": MOVED, "source_id": from, "to": to, "open": open });
-    ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    ask.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
     let key = serde_json::from_value(json!({})).unwrap();
     b.command(Caller::local(), key, "move_page", &ask).unwrap()
 }
 fn moves(b: &Brain, from: &str, to: &str, open: bool) {
     let seen = goes(b, from, to, open, &json!({ "preview": true }));
     let was = &seen["answer"]["was"]["revision"];
-    let done = goes(b, from, to, open, &json!({ "expected_revision": was, "request_id": format!("{from}-{to}-{open}") }));
+    let done = goes(
+        b,
+        from,
+        to,
+        open,
+        &json!({ "expected_revision": was, "request_id": format!("{from}-{to}-{open}") }),
+    );
     assert_eq!(done["answer"]["status"], "moved", "{seen} {done}");
 }
 /// What Bob gets of the page: of its versions, its facts, takes, entries and links.
 fn bobs(b: &Brain, source: &str) -> Value {
-    let bob = Caller { member: Some("bob".into()), ..Caller::default() };
+    let bob = Caller {
+        member: Some("bob".into()),
+        ..Caller::default()
+    };
     let now = b.records.store().snapshot().unwrap();
-    let id = now.unchecked().page_at(source, MOVED).unwrap().expect(source);
+    let id = now
+        .unchecked()
+        .page_at(source, MOVED)
+        .unwrap()
+        .expect(source);
     let facts = now.read_facts(&bob, id, usize::MAX).unwrap().items;
     json!({
         "page": now.read_page(&bob, id).unwrap().is_some(),
@@ -616,13 +781,22 @@ fn bobs(b: &Brain, source: &str) -> Value {
 
 #[test]
 fn a_page_of_a_copy_goes_to_another_source_with_all_that_came_with_it() {
-    for (from, to, open) in [("s", "t", false), ("s", "ours", false), ("ours", "s", true), ("ours", "s", false)] {
+    for (from, to, open) in [
+        ("s", "t", false),
+        ("s", "ours", false),
+        ("ours", "s", true),
+        ("ours", "s", false),
+    ] {
         let what = format!("{from}-{to}-{open}");
         let dir = folder(&format!("move-{what}"));
         let (_, why, ok) = run("copy", &dir.0, &brain_with(from));
         assert!(ok, "{why}");
         let same = compared(&dir.0, &brain_with(from));
-        assert_eq!((differ(&same), &same["files"]["none"]), ((0, 0), &json!([])), "{same}");
+        assert_eq!(
+            (differ(&same), &same["files"]["none"]),
+            ((0, 0), &json!([])),
+            "{same}"
+        );
         let before = {
             let b = Brain::open(&dir.0).unwrap();
             let before = all_of_it(&b, from);
@@ -644,13 +818,28 @@ fn a_page_of_a_copy_goes_to_another_source_with_all_that_came_with_it() {
             let mut now = all_of_it(&b, to);
             // What it said before may be spaced in another way than its file.
             now["versions"].as_array_mut().unwrap().truncate(2);
-            for part in ["page", "kept", "links", "entries", "takes", "facts", "versions"] {
+            for part in [
+                "page", "kept", "links", "entries", "takes", "facts", "versions",
+            ] {
                 assert_eq!(now[part], want[part], "{what} {again} {part}");
             }
-            assert_eq!(b.records.store().snapshot().unwrap().unchecked().page_at(from, MOVED).unwrap(), None);
+            assert_eq!(
+                b.records
+                    .store()
+                    .snapshot()
+                    .unwrap()
+                    .unchecked()
+                    .page_at(from, MOVED)
+                    .unwrap(),
+                None
+            );
             let read = match &*what {
-                "s-t-false" => json!({ "page": true, "versions": ["Zoe, once."], "facts": ["She plays the tuba", "She lived in Oslo", "She lives in Bergen"] }),
-                "ours-s-true" => json!({ "page": true, "versions": [], "facts": ["She plays the tuba"] }),
+                "s-t-false" => {
+                    json!({ "page": true, "versions": ["Zoe, once."], "facts": ["She plays the tuba", "She lived in Oslo", "She lives in Bergen"] })
+                }
+                "ours-s-true" => {
+                    json!({ "page": true, "versions": [], "facts": ["She plays the tuba"] })
+                }
                 _ => json!({ "page": false, "versions": [], "facts": [] }),
             };
             assert_eq!(bobs(&b, to), read, "{what} {again}");
@@ -663,10 +852,25 @@ fn a_page_of_a_copy_goes_to_another_source_with_all_that_came_with_it() {
             now_versions[1][1]["frontmatter"]["visibility"] = "private".into();
         }
         moves(&b, to, from, false);
-        assert_eq!(all_of_it(&b, from)["versions"].as_array().unwrap()[..2], now_versions, "{what}");
-        assert_eq!(all_of_it(&b, from)["facts"].as_array().unwrap().len(), 4, "{what}");
+        assert_eq!(
+            all_of_it(&b, from)["versions"].as_array().unwrap()[..2],
+            now_versions,
+            "{what}"
+        );
+        assert_eq!(
+            all_of_it(&b, from)["facts"].as_array().unwrap().len(),
+            4,
+            "{what}"
+        );
         let words = in_git(&dir.0, "s") + &in_git(&dir.0, "t");
-        for word in ["wants to leave", "A secret", "once", "Oslo", "Bergen", "Only a row"] {
+        for word in [
+            "wants to leave",
+            "A secret",
+            "once",
+            "Oslo",
+            "Bergen",
+            "Only a row",
+        ] {
             assert!(!words.contains(word), "{what} {word}");
         }
     }
@@ -682,17 +886,37 @@ fn what_a_page_said_in_a_private_source_stays_private_when_it_is_opened_later() 
     moves(&b, "ours", "s", false);
     let ask = |name: &str, more: Value| {
         let mut ask = json!({ "slug": MOVED, "source_id": "s" });
-        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        b.command(Caller::local(), serde_json::from_value(json!({})).unwrap(), name, &ask).unwrap()
+        ask.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        b.command(
+            Caller::local(),
+            serde_json::from_value(json!({})).unwrap(),
+            name,
+            &ask,
+        )
+        .unwrap()
     };
     let page = ask("get_page", json!({ "include_content": true }));
     let text = page["answer"]["content"].as_str().unwrap();
     assert!(text.contains("visibility: private"), "{page}");
-    let open = text.replace("visibility: private", "visibility: world").replace("Zoe works at", "Zoe left");
-    let put = ask("put_page", json!({ "content": open, "expected_revision": page["answer"]["revision"], "request_id": "open" }));
+    let open = text
+        .replace("visibility: private", "visibility: world")
+        .replace("Zoe works at", "Zoe left");
+    let put = ask(
+        "put_page",
+        json!({ "content": open, "expected_revision": page["answer"]["revision"], "request_id": "open" }),
+    );
     let all = bobs(&b, "s");
-    assert_eq!((&all["page"], &all["facts"]), (&json!(true), &json!(["She plays the tuba"])), "{put}");
-    let bob = Caller { member: Some("bob".into()), ..Caller::default() };
+    assert_eq!(
+        (&all["page"], &all["facts"]),
+        (&json!(true), &json!(["She plays the tuba"])),
+        "{put}"
+    );
+    let bob = Caller {
+        member: Some("bob".into()),
+        ..Caller::default()
+    };
     let now = b.records.store().snapshot().unwrap();
     assert_eq!(now.read_versions(&bob, 3).unwrap(), []);
 }
@@ -705,8 +929,16 @@ fn a_page_of_a_copy_that_git_did_not_take_is_back_with_all_that_came_with_it() {
     let before = all_of_it(&Brain::open(&dir.0).unwrap(), "s");
     // Somebody makes a page of that name in the other repository.
     let git = |args: &[&str], at: &Path| {
-        let out = Command::new("git").current_dir(at).args(args).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = Command::new("git")
+            .current_dir(at)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     };
     let repo = dir.0.join("files/t");
     let b = Brain::open(&dir.0).unwrap();
@@ -714,7 +946,20 @@ fn a_page_of_a_copy_that_git_did_not_take_is_back_with_all_that_came_with_it() {
     std::fs::create_dir_all(repo.join("people")).unwrap();
     std::fs::write(repo.join(format!("{MOVED}.md")), "Somebody else.\n").unwrap();
     git(&["add", "people"], &repo);
-    git(&["-c", "user.name=Bob", "-c", "user.email=bob@example.com", "commit", "-qm", "another", "--", "people"], &repo);
+    git(
+        &[
+            "-c",
+            "user.name=Bob",
+            "-c",
+            "user.email=bob@example.com",
+            "commit",
+            "-qm",
+            "another",
+            "--",
+            "people",
+        ],
+        &repo,
+    );
     let Records::Followed(brain) = &b.records else {
         panic!("no files")
     };
@@ -728,6 +973,12 @@ fn a_page_of_a_copy_that_git_did_not_take_is_back_with_all_that_came_with_it() {
     for part in ["page", "kept", "links", "entries", "takes", "facts"] {
         assert_eq!(now[part], before[part], "{part}");
     }
-    assert_eq!(now["versions"].as_array().unwrap()[..2], before["versions"].as_array().unwrap()[..]);
-    assert_eq!(bobs(&b, "t"), json!({ "page": true, "versions": [], "facts": [] }));
+    assert_eq!(
+        now["versions"].as_array().unwrap()[..2],
+        before["versions"].as_array().unwrap()[..]
+    );
+    assert_eq!(
+        bobs(&b, "t"),
+        json!({ "page": true, "versions": [], "facts": [] })
+    );
 }

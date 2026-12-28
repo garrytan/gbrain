@@ -442,7 +442,12 @@ impl Writer<'_> {
         Ok(other)
     }
     /// A copied page that came from another source has links to pages there. The same name in its text still means those.
-    fn links_elsewhere(&self, had: &[(u64, Link)], source: &str, slug: &str) -> Result<Option<u64>> {
+    fn links_elsewhere(
+        &self,
+        had: &[(u64, Link)],
+        source: &str,
+        slug: &str,
+    ) -> Result<Option<u64>> {
         for (_, l) in had.iter().filter(|(_, l)| l.to != 0 && is_copied(&l.kept)) {
             let to = self.r.get::<Page>(l.to, 0)?;
             if to.is_some_and(|p| p.source != source && names_of(&p).any(|n| n == slug)) {

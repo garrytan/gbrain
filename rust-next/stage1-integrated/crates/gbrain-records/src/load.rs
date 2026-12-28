@@ -72,6 +72,11 @@ fn unnote(kept: &mut Value) {
         kept.remove(SAID);
     }
 }
+/// The number of a copied fact in the table of its page.
+fn row_num(kept: &Value) -> Option<u64> {
+    let row: Value = serde_json::from_str(kept.get("postgres")?.as_str()?).ok()?;
+    row["row_num"].as_u64()
+}
 /// What a file says of a fact, but for where that is and how far the whole file is trusted.
 pub(crate) fn print_of(fact: &Fact) -> Result<Value> {
     print(&Fact {
@@ -92,6 +97,8 @@ pub(crate) trait OnPage: Row {
     fn is_from(&self, said: &Self) -> bool;
     /// Several rows can come from one place in the file.
     const SHARE: bool;
+    /// Whether it's believed today.
+    fn counts(&self) -> bool;
     fn stays(&mut self) -> &mut bool;
     fn kept_of(&mut self) -> &mut Value;
     /// Without what only the store knows.
@@ -100,7 +107,7 @@ pub(crate) trait OnPage: Row {
     fn goes_on(&mut self, had: &Self);
 }
 macro_rules! on_page {
-    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, |$c:ident| $bare:expr) => {
+    ($name:ty, $share:literal, |$d:ident| $counts:expr, |$a:ident, $b:ident| $same:expr, $from:expr, |$c:ident| $bare:expr) => {
         impl OnPage for $name {
             const SHARE: bool = $share;
             fn is(&self, other: &Self) -> bool {
@@ -110,6 +117,10 @@ macro_rules! on_page {
             fn is_from(&self, said: &Self) -> bool {
                 let ($a, $b) = (self, said);
                 $from
+            }
+            fn counts(&self) -> bool {
+                let $d = self;
+                $counts
             }
             fn stays(&mut self) -> &mut bool {
                 &mut self.stays
@@ -138,6 +149,7 @@ macro_rules! on_page {
 on_page!(
     Link,
     true,
+    |l| !l.past,
     |a, b| (a.to, &a.to_slug, &a.kind) == (b.to, &b.to_slug, &b.kind),
     // The two don't call each kind the same.
     FOUND.contains(&&*a.source) && (a.to, &a.to_slug) == (b.to, &b.to_slug),
@@ -146,6 +158,7 @@ on_page!(
 on_page!(
     TimelineEntry,
     false,
+    |_e| true,
     |a, b| a.date == b.date && words(&a.summary) == words(&b.summary),
     a.is(b),
     |c| c.event_page = 0
@@ -153,6 +166,7 @@ on_page!(
 on_page!(
     Take,
     false,
+    |t| t.active,
     |a, b| a.holder == b.holder && words(&a.claim) == words(&b.claim),
     a.is(b),
     |c| c.replaced_by = 0
@@ -235,7 +249,14 @@ impl Said {
 fn found<T: OnPage>(rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>> {
     let mut left: Vec<Option<&T>> = said.iter().map(Some).collect();
     let mut out = Vec::new();
-    for (n, mut r) in rows {
+    // First those that are in the same state, or an older row that says the same would take the place of the one that counts.
+    let (same, others): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(_, r)| {
+        !T::SHARE
+            && said
+                .iter()
+                .any(|s| r.is_from(s) && r.counts() == s.counts())
+    });
+    for (n, mut r) in same.into_iter().chain(others) {
         if *r.stays() {
             continue;
         }
@@ -243,7 +264,7 @@ fn found<T: OnPage>(rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>
         let at = if T::SHARE {
             at(|r, s| r.is_from(s) && r.is(s)).or_else(|| at(T::is_from))
         } else {
-            at(T::is_from)
+            at(|r, s| r.is_from(s) && r.counts() == s.counts()).or_else(|| at(T::is_from))
         };
         let from = at.and_then(|i| if T::SHARE { left[i] } else { left[i].take() });
         out.push((n, from.map(|s| print(&s.bare())).transpose()?));
@@ -407,12 +428,23 @@ impl<T: Tables> Reader<T> {
                 ..fact.clone()
             };
             let subject = self.subject_said(&fact, about.as_deref())?;
+            // The same words can be there twice, for one person and for everybody.
+            let mut same = None;
             for (i, (id, said, f)) in had.iter().enumerate() {
                 if *said == words && self.subject_of(f)?.is(&subject) {
-                    facts.push((*id, Some(print)));
-                    had.remove(i);
-                    break;
+                    let how = (
+                        row_num(&f.kept) != fact.kept["row_num"].as_u64(),
+                        f.visibility != fact.visibility,
+                        f.expired_at.is_empty() != fact.expired_at.is_empty(),
+                        *id,
+                    );
+                    if same.is_none_or(|(least, _)| how < least) {
+                        same = Some((how, i));
+                    }
                 }
+            }
+            if let Some((_, i)) = same {
+                facts.push((had.remove(i).0, Some(print)));
             }
         }
         facts.extend(had.into_iter().map(|(id, _, _)| (id, None)));
