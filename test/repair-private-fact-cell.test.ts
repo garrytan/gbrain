@@ -50,8 +50,9 @@ describe('one row\'s visibility in the text of its page', () => {
     }
     expect(line(setFactRowVisibility(page, 1, () => 'private', as(LIKES))!, 'likes tea')).toContain('| private |');
     // A column order of the person's own.
-    const own = [FACTS_FENCE_BEGIN, '| visibility | # | claim | kind | confidence | notability | valid_from | valid_until | source | context |', '|---|---|---|---|---|---|---|---|---|---|',
-      `| world | 3 | ${LEAVES} | fact | 0.9 | medium | | | manual | |`, FACTS_FENCE_END].join('\n');
+    const rows = ['| visibility | # | claim | kind | confidence | notability | valid_from | valid_until | source | context |', '|---|---|---|---|---|---|---|---|---|---|',
+      `| world | 3 | ${LEAVES} | fact | 0.9 | medium | | | manual | |`];
+    const own = [FACTS_FENCE_BEGIN, ...rows, FACTS_FENCE_END].join('\n');
     expect(setFactRowVisibility(own, 3, () => 'private', as(LEAVES))).toBe(own.replace('| world |', '| private |'));
   });
 
