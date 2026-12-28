@@ -53,7 +53,8 @@ const call = async (ctx: OperationContext, name: string, params: Record<string, 
   for (;;) {
     try { return await operationsByName[name]!.handler(ctx, request) as Record<string, any>; }
     catch (error) {
-      if ((error as { code?: string }).code !== 'write_pending' || Date.now() >= deadline) throw error;
+      const reply = error as { code?: string; writeError?: string };
+      if ((reply.code !== 'write_pending' && reply.writeError !== 'write_pending') || Date.now() >= deadline) throw error;
       await sleep(200);
     }
   }
