@@ -25,6 +25,8 @@ pub(crate) const COLUMNS: &str = "search-columns.json";
 /// Where the files of its pages are. Only a brain that follows Git has it.
 const SOURCES: &str = "sources.json";
 pub(crate) const RECORDS: &str = "records.redb";
+/// A start that has much to index writes it down each time it has read this much. The words take several times as much memory until then.
+const TEXT_AT_ONCE: usize = 8 << 20;
 
 /// An embedding column's name and its number of dimensions.
 pub type Columns = BTreeMap<String, usize>;
@@ -209,11 +211,13 @@ impl Brain {
                 .is_none_or(|(lsn, _)| lsn != row.text_lsn);
             // A crash can have left the words on the disk without the vectors.
             if is_behind || !from_before.is_empty() {
-                behind.push((page, row, is_behind));
+                behind.push((page, is_behind));
             }
             Ok(())
         })?;
-        for (page, row, is_behind) in behind {
+        let mut held = 0;
+        for (page, is_behind) in behind {
+            let Some(row) = now.page(page.into())? else { continue };
             let chunks = now.chunks(u64::from(page))?;
             if is_behind {
                 self.put_text(page, &row, &chunks)?;
@@ -222,6 +226,11 @@ impl Brain {
             for name in self.columns.keys().filter(|n| is_behind || from_before.contains(n)) {
                 let made_from: Vec<_> = (0..).zip(chunks.iter().map(|c| Origin::of(name, &c.text))).collect();
                 self.indexes.take_vectors(name, page, row.text_lsn, &made_from)?;
+            }
+            held += chunks.iter().map(|c| c.text.len()).sum::<usize>();
+            if held >= TEXT_AT_ONCE {
+                self.indexes.flush()?;
+                held = 0;
             }
         }
         self.indexes.purge(&gone.into_iter().collect::<Vec<_>>())?;
