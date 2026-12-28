@@ -38,6 +38,9 @@ import { fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, qu
 import { scoresFollowRank } from '../search/score-contract.ts';
 import { attachLibraryEvidenceToMeta, LIBRARY_QUERY_PARAMS, searchAttachedLibrariesForOp } from './libraries.ts';
 import { hasRedactionMarker, redactQueryForDiagnostics, redactRetrievalOutput } from '../search/output-redaction.ts';
+import { challengedAmong } from '../facts/disagreeing.ts';
+import { refuseUnknownCursor, ROWS_CURSOR_PARAM } from './rows-cursor.ts';
+import { fittedBudget } from '../search/answer-size.ts';
 import { leanRowsKeepId, projectRows, resultRowsFor } from '../search/lean-rows.ts';
 import { INCLUDE_META_PARAM, includeFullMeta, leanRetrievalMeta } from '../lean-meta.ts';
 import { buildScoreDetails } from '../search/explain-formatter.ts';
@@ -215,6 +218,7 @@ async function evidencePlanFor(ctx: OperationContext, p: Record<string, unknown>
     snippetChars: p.snippet_chars,
     snippetCap,
     op,
+    fitted: await fittedBudget(ctx, p),
   }));
 }
 
@@ -480,10 +484,15 @@ async function buildRetrievalResponseMeta(
     visible = kept;
   }
   // #8042: a lookup failure withholds saved_facts (degraded stage below) rather than return third-party text unquoted.
-  const quotedFacts = await quoteFacts(ctx.engine, visible, remoteRead).catch(() => null);
+  // The facts that match the question lead: the reply cuts its list from the end, and an entity's other facts, however new, hid the one that was asked for.
+  const matchedIds = new Set(matched.facts.map(m => m.id));
+  const matches = (f: { id: number; collapsed_ids?: number[] }) => (f.collapsed_ids ?? [f.id]).some(id => matchedIds.has(id));
+  visible = [...visible.filter(matches), ...visible.filter(f => !matches(f))];
+  const [quotedFacts, challenged] = await Promise.all([quoteFacts(ctx.engine, visible, remoteRead).catch(() => null), challengedAmong(ctx.engine, visible.map(f => f.id))]);
   const labelled = (quotedFacts ?? []).map(f => {
     const by = correctors(f).map(id => shownAs.get(id)).find(id => id !== undefined && id !== f.id);
-    return stripCollapseColumns(by === undefined ? f : { ...f, corrected_by: by });
+    const newer = challenged.get(f.id);
+    return stripCollapseColumns(by !== undefined ? { ...f, corrected_by: by } : newer !== undefined ? { ...f, challenged_by: newer } : f);
   });
   // A corrected fact follows its corrector, as the matcher orders them: the reply's "corrected by a newer saved fact
   // above" stays true, and its budget, which cuts from the end, never keeps a corrected fact without its corrector.
@@ -869,6 +878,7 @@ const search: Operation = {
     }).finally(searchDone.resolve);
     const opStages = async (hits: SearchResult[], first: boolean) => {
       const capped = capVectorOnlyPages(hits, pageCap);
+      if (first && pageCap !== null) explainPrep?.trace?.observe('page_cap', capped.rows);
       const primary = capped.rows;
       const declarations = new DeclarationMemo();
       const requireSafeChunks = appliesRemoteReadPolicy(ctx.remote);
@@ -897,11 +907,12 @@ const search: Operation = {
 };
 
 /** GST-2762: the query op's stages after retrieval, run over the rows without the keyless fill (first, with its notices) and again with them (queryFillPage). */
-function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryText: string, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators, dateBounds }: { pageCap: Parameters<typeof capVectorOnlyPages>[1];
+function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryText: string, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators, dateBounds, trace }: { pageCap: Parameters<typeof capVectorOnlyPages>[1]; trace?: TargetTrace;
   timings: SearchTimings; querySourceScope: SourceScope; excludePrivate: boolean; types?: string[]; where?: ReturnType<typeof whereOpParam>; plan: EvidencePlan | null; queryEmbedding: Float32Array | null; resolving: ReturnType<typeof startEntityResolution>; operators: ParsedQueryOperators; dateBounds: DateBounds }) {
   const cutoff = dateBounds.beforeDate ? { beforeDate: dateBounds.beforeDate, beforeDateInclusive: dateBounds.beforeDateInclusive } : {}, matched = {};
   return async (hits: SearchResult[], first: boolean) => {
     const { rows: primaryRows, meta: pageCapMeta } = capVectorOnlyPages(hits, pageCap);
+    if (first && pageCap !== null) trace?.observe('page_cap', primaryRows);
     const declarations = new DeclarationMemo();
     const remoteRead = appliesRemoteReadPolicy(ctx.remote);
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate, ...cutoff },
@@ -947,6 +958,7 @@ const query: Operation = {
     // in this op that didn't honor conservative/balanced/tokenmax).
     limit: { type: 'number', description: 'Default 10/25/50 by search mode.' },
     offset: { type: 'number', description: 'Rows to skip.' },
+    cursor: ROWS_CURSOR_PARAM,
     // #3985: multi-type filter (plumbing shipped v0.33; exposed here).
     types: { type: 'array', items: { type: 'string' }, description: TYPES_PARAM_DESCRIPTION },
     where: WHERE_PARAM,
@@ -983,6 +995,7 @@ const query: Operation = {
     ...EXPLAIN_PARAMS,
   },
   handler: async (ctx, p) => {
+    refuseUnknownCursor(ctx, 'query', p);
     const startedAt = Date.now();
     const timings = new SearchTimings();
     const setup = <T>(work: () => Promise<T>) => timings.stage('setup', work);
@@ -1152,7 +1165,7 @@ const query: Operation = {
       relationalRetrieval: typeof p.relational === 'boolean' ? (p.relational as boolean) : undefined,
       explain: p.explain === true, explainTarget: explainPrep?.trace, _timings: timings,
     }).finally(searchDone.resolve);
-    const opStages = queryOpStages(ctx, p, ops.cleanQuery, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators: ops, dateBounds });
+    const opStages = queryOpStages(ctx, p, ops.cleanQuery, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators: ops, dateBounds, trace: explainPrep?.trace });
     const reference = await opStages(withoutFill(found), true);
     let { results, pageCapMeta } = reference;
     const queryShape = classifyQueryShape(ops.cleanQuery);
