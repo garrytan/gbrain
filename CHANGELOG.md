@@ -10,6 +10,111 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.892.0] - 2026-12-28
+
+**Asking what somebody said about something now finds their page more often, and answers hold as many pages as fit.** A `search` or `query` with no limit stopped at three pages found by meaning, which could hide the right one ranked fourth or fifth. What your agent looks up now also arrives whole in Claude Code and Codex instead of as a short preview.
+
+**Deleting a page for good is quick again.** In 0.60.891.0 it could take minutes or fail on a large brain, and other saves waited behind it.
+
+**A login that looks like an email address stays hidden on the later days of a chat too.** To check the days that 0.60.891.0 saved again, run `gbrain transcripts archive backfill --from <day>`.
+
+**Coming from 0.60.890.0? 0.60.891.0 never became Stable, so everything listed under it below is new to you too,** its "Before you upgrade" list included.
+
+**What your agent looks up in GBrain now arrives whole, with the right page in it.** Claude Code and Codex show only so much of an answer, and GBrain often sent more: the agent paid for it and saw a 2 KB preview, or lost the middle. In our test with 48 questions on two made-up brains (120 and 5,000 pages), a plain `search` put the sentence with the answer in front of the agent for 31% and 25% of the questions before, and for 100% and 81% now, at about a seventh of the tokens for each answer found. Those brains have long pages and chats. A brain of mostly short pages gets larger answers than before, because more pages fit in one.
+
+**A login that looks like an email address stays hidden on the later days of a chat too.**
+
+**The #9936 CJK keyword-only timeout e2e test seeds its chunks with honest statistics so its set-up runs in about 50 s however the test file before it left the shared Postgres tables.**
+
+**`gbrain engine copy` copies a whole Postgres brain into the opt-in Rust engine, and proves row by row that nothing is missing.**
+
+**Accepted saves, deletes and purges are always written in the order they were accepted.**
+
+**Deleting a page for good is quick again on a brain with a lot of facts.**
+
+Since 0.60.891.0, deleting a page for good could take very long on a large brain. The step that keeps a deleted page's facts from reaching more people looked at every fact again and again, so the delete could run into the database's time limit, and other saves waited behind it.
+
+**Asking whether your scheduled jobs run now brings up a skill, and "follow through on that item now" no longer suggests an unrelated one.**
+
+**The persistence consumer's idle probe now ends at its phase deadline when another session holds the pages lock, instead of holding its reserved connection until the lock drops.**
+
+**Three more search settings are going away on or after 19 January 2027, because normal search now finds what they added.**
+
+`search.supersession_promote`, `search.entity_anchoring` and `search.qualified_aliases` are off by default. In a retest in December 2026 they brought 5, 2 and 0 more right pages into the first five results, on 252 questions written for each. Nothing changes until then.
+
+**Two nightly E2E tests no longer fail on what an earlier test left behind.**
+
+**A save now says which facts it left out because they were purged.**
+
+<!-- behavior-change: save_names_left_out_facts -->
+
+**Three search settings that did not make search clearly better are going away on or after 19 January 2027.**
+
+`search.alias_token_hop`, `search.keyword_phrase` and `search.title_qualified` are off by default. In a retest in December 2026 none of them passed the marks set beforehand, so they will be removed. Nothing changes until then.
+
+**The test for the skill resolver's vector deadline no longer depends on how fast the machine is.**
+
+### Known issues
+- A write that keeps running into the database's time limit can hold up later saves for up to six tries, as in earlier versions.
+- A login in an older chat can still show on a later day in rare cases, when the chat file has lost the message that named it.
+- The other known issues listed under 0.60.891.0 still apply.
+
+### Changed
+- **`search`, `query` and `recall` fit the agent's client.** An answer holds at most 24,000 bytes, or 45,000 when the call names a size. Rows come best first, and what did not fit is named with the call that returns it. Set the size with `gbrain config set mcp.answer_bytes <n>` (`0` never cuts). ([how big an answer gets](docs/mcp/README.md#how-big-an-answer-gets))
+- **When a row holds only part of its page, a line says how to read the rest.** An answer deep in a page of 24 KB or more may now take that second call.
+- **As many pages as fit, not three.** A `search` or `query` without `limit` no longer stops at three pages found by meaning, which hid the page ranked fourth or fifth ([#14354](https://github.com/garrytan/gbrain/issues/14354)). `search.remote_page_cap` still sets a ceiling if you want one.
+- **`get_page` with `include_content` gives an agent the text once,** in `content`, and not again in `compiled_truth` and `timeline`. A page costs about half as many tokens to read.
+- **Of two saved facts that answer a question equally well, the newer one comes first,** facts show when they were saved, and a fact that a newer one may replace says so. The saved facts beside search results may now take 4,000 characters, and what is left out is named with the call that returns it.
+- **Thanks or "say OK" no longer sends your agent to the brain first.** With a small model that cost three requests. Run `gbrain setup <your agent> --instructions-only` once to get the new line.
+
+### Fixed
+- With a page ceiling set, a page that holds one word of the question no longer pushes out the page ranked first ([#14686](https://github.com/garrytan/gbrain/issues/14686)).
+- `explain_target` says when the page ceiling left the page out, and gives the call that returns it, instead of `target_not_recorded` ([#14687](https://github.com/garrytan/gbrain/issues/14687)).
+
+<!-- behavior-change: answers_fit_agent_client -->
+<!-- behavior-change: get_page_text_once -->
+<!-- behavior-change: remote_page_cap_off_by_default -->
+
+Contributed by @dyana1lyons-ai (#14354), @helsinglight (#14686 and the numbers in #14354), @DaCal90 (#13775, and a review that found whole chats shrinking beside many short pages) and @AmmarBasha2011 (#14693).
+
+- In saved and imported chats, a login that gbrain has marked keeps its `<REDACTED:user-pattern>` mark in later messages, also after the tool has shortened its chat file. Other addresses stay readable. `gbrain transcripts archive backfill --from <day>` checks the days that 0.60.891.0 saved again.
+- Known limit: if a chat file was shortened before you upgraded from 0.60.890.0 or earlier, GBrain may not be able to tell which address was a login. It then marks every address in what it adds to that chat, except those its pages already show. The tool's own chat file still has them. In a chat saved by an earlier version, an ordinary address that was the whole answer to a question about a password can get the mark too, once the chat has lost the question, the answer or a login said the same way. If a page still shows a login after the backfill, delete that page; `gbrain search` finds it.
+
+Reported by @DaCal90, who also worked out where it came from. Contributed by @DaCal90.
+
+- test/e2e/cjk-keyword-only-timeout-9936-postgres.test.ts seeds a small first chunk tranche, runs ANALYZE, then inserts the rest, so the per-row `chunk_fts` trigger plans its `content_chunks` foreign-key probe from real row counts instead of a just-truncated table's empty statistics.
+
+- A change on `master` that was never in a release let a save of another page go ahead while an earlier write waited to be tried again after a database timeout. A page deleted and then saved under a new name could end up with no live copy. The change is taken out, and a test covers the order.
+
+- The step now reads each table once per check and matches pages and facts itself. How long it takes no longer depends on whether the database has gathered statistics about its tables. It keeps exactly the same facts with their readers as before.
+- It is the same for a single delete, the automatic cleanup of deleted pages, a removed source, and a rename onto another page's name.
+
+- GBrain's skill suggestions use `@gskills/core` 1.3.5 instead of 1.3.4. "Are my scheduled jobs running?" was taken for a question about the agent's own progress and got no suggestion. "Follow through on that item now", with nothing before it, could suggest two unrelated skills from the GSkills set; it now suggests none.
+
+- The idle probe runs on the consumer's reserved lane, whose query cannot be cancelled from the client. Without a server-side limit, a `LOCK TABLE pages` held by another session kept the probe statement and the lane's connection for the server's default (5 minutes); the connection was held for as long as the lock lasted, with the phase deadline only retiring the lane. The probe now sends the phase's remaining time as the transaction-local `statement_timeout`, so the read ends on the server (`57014`) and the connection returns to the pool.
+
+- The duplicate-facts undo tests stop the previous test's background work before they empty the tables, which could deadlock on Postgres.
+- The fact-provenance plan test creates the facts vector index it asserts on when an earlier file's embedding migration left it unbuilt.
+
+- Saving a page whose text still carries a purged fact or take left that row out and answered as if everything was saved. The receipt now has `purged_rows_left_out`: the numbers of the rows left out, never their text. When the page itself was purged earlier, it names `gbrain pages unpurge <slug> --source <id>`, which lets what was purged with the page be saved again. A fact purged on its own stays out. It applies to every page write (`put_page`, `put_pages`, `capture`, `edit_page` and the CLI commands), and also when the page didn't change otherwise.
+
+- "A deadline ends the vector wait early enough for the word matcher to answer" runs on a controlled clock: the wait still ends on the resolver's own timer and the machine still stalls 60 ms as it ends, but a slow CI machine can no longer add time of its own.
+
+### Added
+- `gbrain engine copy --to <folder>` reads a Postgres brain, changes nothing in it, and writes all of it into a new folder of the opt-in Rust engine. Afterwards it compares both sides, private marks first, and ends with an error if any row differs. If it is stopped, the same command goes on. **The copy can only be searched**, not opened by name or changed, so it is not a moved brain: keep the Postgres brain. What the engine can't hold yet is named before anything is written, and left out only if you say so with `--leave-out`. A brain with pages that only certain people may read is refused. Guide: [Copy a Postgres brain into the new Rust engine](docs/guides/copy-to-rust-engine.md).
+- `gbrain engine compare --to <folder>` does the comparison alone.
+
+### For contributors
+- `src/core/retired-feature-warnings.ts` names any of the three that a brain has switched on, in the upgrade notice, on the command line, over MCP and in `gbrain doctor --only behavior_changes`.
+- `deprecations.d/search_supersession_promote.md`, `search_entity_anchoring.md` and `search_qualified_aliases.md` hold the removal date.
+
+<!-- behavior-change: more_search_options_ending -->
+
+- `src/core/retired-feature-warnings.ts` names any of the three that a brain has switched on, in the upgrade notice, on the command line, over MCP and in `gbrain doctor --only behavior_changes`.
+- `deprecations.d/search_alias_token_hop.md`, `search_keyword_phrase.md` and `search_title_qualified.md` hold the removal date.
+
+<!-- behavior-change: search_options_ending -->
+
 ## [0.60.891.0] - 2026-12-28
 
 **What you or your agent add to a synced page now stays.** Notes on the page of an email thread, event or contact stay when the item changes, facts and tags move with it when it gets a new name or date, and your additions are no longer lost when the item is deleted at its source.
