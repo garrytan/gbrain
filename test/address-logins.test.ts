@@ -85,7 +85,13 @@ echo lettuce1@tulip.example | docker login -u sam --password-stdin
 Authorization: ApiKey lettuce1@tulip.example
 PresharedKey = lettuce1@tulip.example
 truststorepass=lettuce1@tulip.example
-Password (prod): lettuce1@tulip.example`.split('\n').concat('password:\n          lettuce1@tulip.example', '| name | password |\n|---|---|\n| sam | lettuce1@tulip.example |',
+Password (prod): lettuce1@tulip.example
+DB_PASS_USER=lettuce1@tulip.example
+STRIPE_KEY=lettuce1@tulip.example
+{"pat": "lettuce1@tulip.example"}
+keytool -importkeystore -srcstorepass lettuce1@tulip.example -deststorepass lettuce1@tulip.example
+https://sam:let&a=lettuce1@api.example.test/v1
+https://let&a=lettuce1@git.example.test/repo`.split('\n').concat('password:\n          lettuce1@tulip.example', 'What is the pw?\nlettuce1@tulip.example', '| name | password |\n|---|---|\n| sam | lettuce1@tulip.example |',
   'Here is the list, sorted:\nuser,password\nsam,lettuce1@tulip.example', 'Accounts:\nuser\tpass\nsam\tlettuce1@tulip.example',
   "mysql -u root \\\n  -p'lettuce1@tulip.example' \\\n  appdb", 'redis-cli \\\n  -h cache.example.test \\\n  -a lettuce1@tulip.example ping',
   'env:\n  - name: API_TOKEN\n    value: lettuce1@tulip.example', '{\n  "name": "DB_PASS",\n  "value": "lettuce1@tulip.example"\n}');
@@ -135,7 +141,21 @@ https://app.example.test/login/users/alice@example.test
 {"name":"GIT_AUTHOR_EMAIL","value":"alice@example.test"}
 {"name":"TOKEN_OWNER","value":"alice@example.test"}
 PRIMARY_KEY=alice@example.test
-gcloud projects add-iam-policy-binding shop --member=serviceAccount:bot@shop.example.test --role=roles/viewer`.split('\n').concat('Hi team, please pass this along to everyone.\nAlso, alice@example.test joins tomorrow.', '| alice@example.test | pass |\n| bob@example.test | fail |', 'Best,\nAlice\nalice@example.test',
+gcloud projects add-iam-policy-binding shop --member=serviceAccount:bot@shop.example.test --role=roles/viewer
+TOKEN_USER=alice@example.test
+{"tokenUser":"alice@example.test"}
+PASSWORD_OWNER=alice@example.test
+PASSWORD_RESET_EMAIL=alice@example.test
+See [[people/alice@example.test]] for notes.
+[Profile](/users/alice@example.test), [Notes](people/alice@example.test)
+<a href="/users/alice@example.test">Profile</a>
+Updated people/alice@example.test.md
+https://accounts.example.test/auth?redirect_uri=https://app.example.test&login_hint=alice@example.test
+https://app.example.test/search?q=from:alice@example.test
+gcloud auth print-identity-token --impersonate-service-account=alice@example.test
+ssh://alice@example.test
+sftp://alice@example.test/uploads
+LOOKUP_KEY=alice@example.test`.split('\n').concat('Hi team, please pass this along to everyone.\nAlso, alice@example.test joins tomorrow.', '| alice@example.test | pass |\n| bob@example.test | fail |', 'Best,\nAlice\nalice@example.test',
   '| field | value |\n|---|---|\n| status | pass |\n| contact | alice@example.test |', 'key,value\nci_check,pass\nowner,alice@example.test', '| item | detail |\n|---|---|\n| fix | token refresh |\n| owner | alice@example.test |',
   '## Token refresh\n\nalice@example.test will deploy the fix tomorrow.', 'All tests pass!\n\nalice@example.test, can you take a look?', 'git send-email \\\n  --to alice@example.test', 'env:\n  - name: ADMIN_EMAIL\n    value: alice@example.test');
 

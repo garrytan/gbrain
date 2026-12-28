@@ -18,6 +18,7 @@ import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '.
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { addScanOnlyTurn, redactSession, setScanOnlyTurns } from '../src/core/transcripts/render.ts';
 import { keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
+import type { ParsedSession } from '../src/core/transcripts/types.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { conversation, openTranscriptEngine, staticReader, type Turn } from './helpers/transcript-archive.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -283,6 +284,9 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       [['user', at(0), 'pw: p@ss.co'], ['assistant', at(1), 'Got it, I will test pw: other@example.test next.'], ['user', at(2), 'Actually p@ss.co worked fine.']],
       [['user', at(0), 'The staging database password is p@ss.co'], ['assistant', at(1), 'The staging database password is for alice@acme-example.test'], ['user', at(2), 'I logged in with p@ss.co just now.']],
       [['user', at(0), 'password:'], ['user', at(1), 'p@ss.co'], ['assistant', at(2), 'I tried p@ss.co again.']],
+      [['user', at(0), 'DB_PASS=p@ss.co'], ['assistant', at(1), 'I tried p@ss.co and it failed.'], ['user', at(2), 'DB_PASS=other@example.test']],
+      [['user', at(0), 'pw: p@ss.co'], ['assistant', at(1), 'I tried p@ss.co and it worked.'], ['user', at(2), `pw: see below\n${'A line of the build log.\n'.repeat(500)}`]],
+      [['user', at(0), 'pw:'], ['user', at(1), 'p@ss.co'], ['assistant', at(2), 'I tried p@ss.co again.']],
     ] as Turn[][]) {
       await reset();
       masked();
@@ -294,16 +298,62 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     }
   }, 180_000);
 
+  test('a password an earlier version hid stays hidden when it stood alone in the message after its name and both are gone', async () => {
+    const turns: Turn[] = [['user', at(0), 'pw:'], ['user', at(1), 'p@ss.co'], ['assistant', at(2), 'I tried p@ss.co again.']];
+    masked();
+    await ingest(turns);
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+    unmasked();
+    await ingest(turns.slice(2));
+    const text = await says('default', ['I tried <REDACTED:user-pattern> again.']);
+    expect(text).not.toContain('p@ss.co');
+    expect(count(text, 'I tried')).toBe(1);
+  }, 120_000);
+
+  test('a password alone in the message after its name is hidden, an address after a question is not', () => {
+    const texts = (...said: string[]) => redactSession({ meta: { sessionId: 'thread-next', startedAt: at(0) } as never, messages: said.map((text, i) => ({ role: 'user' as const, timestamp: at(i), text })) }, { patterns: [] }).session.messages.map(m => m.text);
+    expect(texts('pw:', 'p@ss.co', 'p@ss.co works.')).toEqual(['pw:', '<REDACTED:user-pattern>', '<REDACTED:user-pattern> works.']);
+    expect(texts('Whom should I ask?', 'alice@acme-example.test')).toEqual(['Whom should I ask?', 'alice@acme-example.test']);
+  });
+
+  test("a chat's title keeps the login hidden that an earlier version hid, without the message that named it", () => {
+    const messages = [{ role: 'assistant' as const, timestamp: at(1), text: 'I tried p@ss.co and it worked.' }];
+    const chat = { meta: { sessionId: 'thread-title', startedAt: at(0), title: 'Fix the p@ss.co login' } as never, messages };
+    const redact = (one: ParsedSession) => redactSession(one, { patterns: [] });
+    const saved = { ownerKnown: true, parts: 1, turns: [{ label: 'User', timestamp: at(0), text: 'smtp://sam:<REDACTED:user-pattern>:587' }, { label: 'Assistant', timestamp: at(1), text: 'I tried <REDACTED:user-pattern> and it worked.' }] };
+    const { meta, messages: all } = keepSavedTurns(saved, chat, redact(chat), redact)!.redacted.session;
+    expect([meta.title, ...all.map(m => m.text)].join('\n')).not.toContain('p@ss.co');
+    expect(all).toHaveLength(2);
+  });
+
   for (const answer of ['I tried p@ss.co and wrote to alice@acme-example.test.', 'I tried p@ss.co and it worked.\n\nGreat, please write to alice@acme-example.test.']) for (const [name, source, save, again] of ways.slice(0, 2))
     test(`${name}: a brain built again from its pages keeps the login hidden, ${answer.length} characters`, async () => {
       const turns: Turn[] = [['user', at(0), 'Connect with smtp://sam:p@ss.co:587'], ...answer.split('\n\n').map((text, i): Turn => ['assistant', at(1 + i), text])];
       await save(turns);
-      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
-      await again(turns.slice(1));
-      const text = await says(source, ['I tried <REDACTED:user-pattern> and', 'to alice@acme-example.test.']);
-      expect(text).not.toContain('p@ss.co');
-      expect(count(text, 'I tried')).toBe(1);
+      await annotate(source);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%' OR key LIKE '%~own.%' OR key LIKE '%archive.ledger.%'");
+      for (let run = 0; run < 2; run++) {
+        await again(turns.slice(1));
+        const text = await says(source, ['I tried <REDACTED:user-pattern> and', 'to alice@acme-example.test.']);
+        expect(text).not.toContain('p@ss.co');
+        for (const words of ['I tried', NOTE]) expect(count(text, words)).toBe(1);
+      }
     }, 120_000);
+
+  test('a day of a brain built again from its pages keeps the login hidden that another day named', async () => {
+    const next = (minute: number) => at(minute).replace('12-08', '12-09');
+    const turns: Turn[] = [['user', at(0), 'Connect with smtp://sam:p@ss.co:587'], ['assistant', next(1), 'I tried p@ss.co and wrote to alice@acme-example.test.']];
+    const save = (now: string, said: Turn[]) => local(() => runTranscriptArchive(engine, {
+      mode: 'backfill', from: '2026-12-08', to: '2026-12-09', now: new Date(`${now}T20:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }),
+      readers: [staticReader('codex', [conversation('codex', 'thread-no-ledger', said)])],
+    }));
+    await save('2026-12-10', turns);
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%' OR key LIKE '%~own.%' OR key LIKE '%archive.ledger.%'");
+    await save('2026-12-20', turns.slice(1));
+    const rows = await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE source_id = 'conversations' AND deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug");
+    expect(rows.map(row => row.compiled_truth).join('\n')).not.toContain('p@ss.co');
+    expect(rows.at(-1)!.compiled_truth).toContain('I tried <REDACTED:user-pattern> and wrote to alice@acme-example.test.');
+  }, 120_000);
 
   test('a password an earlier version hid stays hidden when the message that named it stood on another day', async () => {
     const next = (minute: number) => at(minute).replace('12-08', '12-09');

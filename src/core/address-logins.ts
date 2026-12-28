@@ -18,26 +18,28 @@ export const PASSWORD_WORD = '(?:pass(?:word|wd|code|phrase|wort)|pwd|kennwort|w
 /** Where one of these stands in the line, or heads the column, an address needs a word of its own (`FOR_ADDRESS_RE`). */
 const PASSWORD_WORD_RE = new RegExp(PASSWORD_WORD, 'i');
 /** Words with other meanings too: they count right before the address, with a sign or `is` between. Also in a name (`SMTP_PASS_PROD`, `dbPassStaging`). */
-const SOFT_WORD = '(?:pw|sshpass|passkey|basic[_-]?auth|creds?|credentials?|secret|token|(?:api|access|secret|private|license|encryption|master|signing|session|client|auth|service[ _-]?role|app|webhook|pre-?shared)[ _-]?key|psk|masterauth)';
-/** `tokenOwner`, `secret_contact`: who has it, not what it is. */
-const HOLDER = '(?:owner|e-?mail|holder|contact|name|recipient)';
-const inName = (word: string) => `(?:(?<![a-z])(?:db|pg|smtp|imap|mail|ftp|ssh|redis|mysql|postgres|auth|client|admin|root|user|app|bot|my|store|keystore|truststore|key|bind|require|access|refresh|proxy|ldap|api|jwt|shared|webhook)?${word}|(?<=[a-z])(?-i:Pass|Pw|Pin|Secret|Token|(?:Api|Access|Secret|Private|License|Master)Key)|(?<=[A-Z])(?-i:PASS|PW|SECRET|TOKEN))`
+const SOFT_WORD = '(?:pw|sshpass|passkey|basic[_-]?auth|creds?|credentials?|secret|token|(?:api|access|secret|private|license|encryption|master|signing|session|client|auth|service[ _-]?role|app|webhook|stripe|anon|deploy|pre-?shared)[ _-]?key|psk|masterauth)';
+/** `tokenOwner`, `secret_contact`: who has it, not what it is. `DB_PASS_USER` can be the user's password. */
+const HOLDER = '(?:owner|e-?mail|holder|contact|name|recipient|(?<!pass\\w{0,5}[_-]?)user(?!\\d))';
+const inName = (word: string) => `(?:(?<![a-z])(?:db|pg|smtp|imap|mail|ftp|ssh|redis|mysql|postgres|auth|client|admin|root|user|app|bot|my|store|srcstore|deststore|keystore|truststore|key|bind|require|access|refresh|proxy|ldap|api|jwt|shared|webhook)?${word}|(?<=[a-z])(?-i:Pass|Pw|Pin|Secret|Token|(?:Api|Access|Secret|Private|License|Master)Key)|(?<=[A-Z])(?-i:PASS|PW|SECRET|TOKEN))`
   + `\\d{0,3}(?:[_-](?!${HOLDER})[\\w-]{1,30}|(?!${HOLDER})(?-i:(?<=[a-z])[A-Z]\\w{0,20}))?(?![a-z]|[_-]${HOLDER})`;
 const WEAK_WORD = inName(`(?:${SOFT_WORD}|pass|pin)`);
 const ANY_WORD = `(?:${PASSWORD_WORD}(?![_-]?${HOLDER})\\w{0,30}|${WEAK_WORD})`;
 const WEAK_WORD_RE = new RegExp(WEAK_WORD, 'i');
 /** One of them alone in the line above, or a line that ends with it and a colon. */
-const WEAK_ABOVE_RE = new RegExp(`^[^\\p{L}]{0,8}${WEAK_WORD}[^\\p{L}]{0,4}$|${WEAK_WORD}[^\\n]{0,40}[:=：]["'\`*_]{0,3}$`, 'iu');
+const WEAK_ABOVE_RE = new RegExp(`^[^\\p{L}]{0,8}${WEAK_WORD}[^\\p{L}]{0,4}$|${WEAK_WORD}[^\\n]{0,40}[:=：]["'\`*_]{0,3}$|(?<![a-z])pw\\s?\\?$`, 'iu');
+/** The same right before the colon: `pw:` and the password in the next line. */
+const NAMED_ABOVE_RE = new RegExp(`${ANY_WORD}["'\`*_]{0,3}\\s?[:=：]["'\`*_]{0,3}$`, 'iu');
 /** What may stand between the sign and an address that is the end of a password: `pw=!P@SS.WORD`. Not the next field. */
 const VALUE_START = '[\\s"\'`*_(<\\\\]{0,12}(?:[^\\s,;&@"\'`]|(?<=\\w)\'){0,64}$';
 /** What names a password right before it: `password for staging is P@SS.WORD`, `DB_PASS=P@SS.WORD`. */
-const NAMED_BEFORE_RE = new RegExp(`(?:${PASSWORD_WORD}[\\w-]{0,30}|${WEAK_WORD})(?:\\s(?:for|of|with|on|in)\\s[^\\n]{1,60}?|\\s?\\([^()\\n]{1,40}\\))?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|(?:is|was|are|ist)(?:\\snow)?\\s)${VALUE_START}`
+const NAMED_BEFORE_RE = new RegExp(`(?:${PASSWORD_WORD}(?![\\w-]{0,30}?${HOLDER}(?![\\w-]))[\\w-]{0,30}|${WEAK_WORD})(?:\\s(?:for|of|with|on|in)\\s[^\\n]{1,60}?|\\s?\\([^()\\n]{1,40}\\))?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|(?:is|was|are|ist)(?:\\snow)?\\s)${VALUE_START}`
   + `|${PASSWORD_WORD}\\s{1,4}["'\`][^\\s"'\`]{0,64}$|(?<![a-z])(?:identified by|bearer|authorization["']?\\s?[:=]\\s?["']?[\\w-]{1,20})\\s${VALUE_START}`
   // Named without a sign: `<token>P@SS.WORD`, `-storepass P@SS.WORD`, `requirepass P@SS.WORD`, `ENV DB_PASS P@SS.WORD`, `login sam password P@SS.WORD`, `user sam on >P@SS.WORD`.
-  + `|(?:<[\\w:.-]{0,30}?${ANY_WORD}(?:\\s[^<>\\n]{1,200})?>|\\s--?[\\w-]{0,20}${WEAK_WORD}\\s|(?:^|\\s)(?:requirepass|masterauth|bindpw)\\s|(?-i:(?:^|\\s)(?:ENV|ARG)|config(?:ure)? set)\\s\\S{0,60}?${ANY_WORD}\\s|(?:login|user)\\s\\S{1,64}\\s{1,4}password\\s|(?-i:[A-Z]_AUTH|(?<!PRIMARY|FOREIGN|UNIQUE|CACHE|SORT|HASH|RANGE|ROW|PARTITION|CONVERSATION|USER|OWNER|EMAIL|OBJECT|GROUP|INDEX)_KEY|(?:^|[\\s:])_auth|"auth")["']?\\s?[:=]|[?&](?:key|auth)=)${VALUE_START}|(?:^|\\s)user\\s\\S{1,64}\\son\\s(?:\\S{1,40}\\s){0,6}>[^\\s@]{0,64}$`
+  + `|(?:<[\\w:.-]{0,30}?${ANY_WORD}(?:\\s[^<>\\n]{1,200})?>|\\s--?[\\w-]{0,20}${WEAK_WORD}\\s|(?:^|\\s)(?:requirepass|masterauth|bindpw)\\s|(?-i:(?:^|\\s)(?:ENV|ARG)|config(?:ure)? set)\\s\\S{0,60}?${ANY_WORD}\\s|(?:login|user)\\s\\S{1,64}\\s{1,4}password\\s|(?-i:[A-Z]_(?:AUTH|PAT)|(?:^|[\\s:])_auth|"(?:auth|pat)")["']?\\s?[:=]|[?&](?:key|auth)=)${VALUE_START}|(?:^|\\s)user\\s\\S{1,64}\\son\\s(?:\\S{1,40}\\s){0,6}>[^\\s@]{0,64}$`
   // A name and its value apart: `"name": "DB_PASS", "value": "P@SS.WORD"`, `secret set DB_PASS --body P@SS.WORD`.
   + `|(?:(?:name|key)["']?\\s?[:=]\\s?["']?[\\w.-]{0,60}?${ANY_WORD}["']?,?\\s{0,4}["']?value["']?\\s?[:=]|${ANY_WORD}["']?\\s(?:[^\\n]{0,60}\\s)?--(?:body|value)[\\s=])${VALUE_START}`, 'i');
-const WEAK_BEFORE_RE = new RegExp(`(?:${WEAK_WORD}\\s{0,4}(?:-|–|—)|(?:${inName(SOFT_WORD)}|(?-i:_PASS))\\s)${VALUE_START}`, 'i');
+const WEAK_BEFORE_RE = new RegExp(`(?:${WEAK_WORD}\\s{0,4}(?:-(?!-[a-z])|–|—)|(?:${inName(SOFT_WORD)}|(?-i:_PASS))\\s(?!\\s{0,11}-))${VALUE_START}`, 'i');
 /** `login: alice / P@SS.WORD`. */
 const PAIR_BEFORE_RE = /(?<![a-z/.])(?:log[ -]?in|creds?|credentials?)(?![a-z])[^\n]{1,80}?\s?[/|]\s?["'`*_]{0,4}$/i;
 /** `P@SS.WORD is the password`, `use P@SS.WORD as password`. */
@@ -46,9 +48,9 @@ const PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{0,4}(?:[(<←=-]{1,
 const OPTION_RE = /\S[ \t]{1,4}-(?:[A-Za-z](?:[ \t]{1,4}["'`]?[^\s@{}"'`:/=]{0,16}|[^\sA-Za-z:/][^\s@{}"'`:/]{0,16}))?$/;
 const PASSWORD_OPTION_RE = /\S[ \t]{1,4}-[pP](?:[ \t]{1,4}["'`]?|["'`][^\s/:]{0,32}|[^\sA-Za-z/:]{1,4})$/;
 /** An option or variable that is given a login: `--proxy NAME:P@SS.WORD`, `http_proxy="NAME:P@SS.WORD`. */
-const GIVEN_LOGIN_RE = /(?:(?:^|\s)-{1,2}[A-Za-z][\w-]{0,30}[ \t]{1,4}|=|proxy["']?\s{0,2}:\s{0,2})["'`]{0,2}(?!mailto:|serviceAccount:)[\w.-]{1,64}:["'`]?[^\s@:/,;&|"'`]{0,64}$/i;
+const GIVEN_LOGIN_RE = /(?:(?:^|\s)-{1,2}[A-Za-z][\w-]{0,30}[ \t]{1,4}|=|proxy["']?\s{0,2}:\s{0,2})["'`]{0,2}(?!(?:mailto|serviceAccount|from|to|b?cc):)[\w.-]{1,64}:["'`]?[^\s@:/,;&|"'`]{0,64}$/i;
 /** What an address follows also in a line about a password: `the password for ADDRESS`, `Email: ADDRESS`, `sent to ADDRESS`. */
-const FOR_ADDRESS_RE = new RegExp('(?<![\\p{L}\\p{N}])(?:(?:for|für|pour|para|via|cc|contact|ask|e-?mail(?:ed|ing|s)?(?: address)?(?:\\s(?:is|was))?|mail|mailto|user(?:[ _-]?(?:name|id))?|log ?in as|sign ?in as|from:|to:)'
+const FOR_ADDRESS_RE = new RegExp('(?<![\\p{L}\\p{N}])(?:(?:for|für|pour|para|via|cc|contact|owner|holder|recipient|ask|e-?mail(?:ed|ing|s)?(?: address)?(?:\\s(?:is|was))?|mail|mailto|user(?:[ _-]?(?:name|id))?|log ?in as|sign ?in as|from:|to:)'
   + '|(?:sen[dt]|sends|sending|(?:e-?)?mailed|forward(?:ed)?|writes?|wrote|goes|went|delivered|invited?|belongs|assigned|granted)\\s(?:[^\\s@]{1,30}\\s){0,5}to)["\'`*_\\\\]{0,4}\\s{0,4}[:=：]?[\\s"\'`*_(<\\[\\\\]{0,8}$', 'iu');
 const NEW_VALUE_RE = /(?<![a-z])(?:chang\w*|(?:re)?set|updat\w*|switch\w*|rotat\w*|turn\w*)\s(?:[^\s@]{1,30}\s){0,8}to:?[\s"'`*_(<]{0,8}$/i;
 
@@ -88,7 +90,8 @@ function gluedToAddress(run: string): boolean {
 }
 
 /** Whether what is glued to the front of an address, and a port behind it, make it a login. */
-function isGluedLogin(before: string, local: string, after: string): boolean {
+function isGluedLogin(before: string, address: string, after: string): boolean {
+  const local = address.slice(0, address.indexOf('@'));
   if (/%[0-9a-f]{2}/i.test(local)) return true;
   let run = /\S*$/.exec(before)![0].replaceAll('\\/', '/');
   if (!run || VALUE_OPENS_RE.test(run)) return false;
@@ -97,8 +100,8 @@ function isGluedLogin(before: string, local: string, after: string): boolean {
   if (scheme >= 0) {
     const name = run.slice(0, scheme);
     const rest = run.slice(scheme + 3);
-    if (!rest && (/^(?:git|hg)$/.test(local) || /mailto$/i.test(name))) return false;
-    const authority = rest.split(/[/?#]/, 1)[0]!;
+    if (!rest && (/^(?:git|hg)$/.test(local) || /(?:mailto|ssh|sftp)$/i.test(name))) return false;
+    const authority = rest.split(/[/?#]|(?<=\.[a-z]{2,24})&(?=[\w.-]{1,64}=)/i, 1)[0]!;
     const ended = ENDED_LINK_RE.exec(rest);
     if (ended) run = rest.slice(ended[0].length);
     else if (authority === rest || (authority && !WHOLE_HOST_RE.test(authority)) || (authority.includes(':') && !/(?:https?|wss?)$/i.test(name)) || /^:\d{2,5}(?!\d)/.test(after)) return true;
@@ -111,7 +114,10 @@ function isGluedLogin(before: string, local: string, after: string): boolean {
   // The columns before it: `12/27/2026,ADDRESS`.
   if (!run.includes(':')) run = run.replace(/^.*[,;|]/, '');
   // A path of folders: `/Users/alice/ADDRESS`, `~/Mail/ADDRESS`, `C:\Users\ADDRESS`.
-  const folder = /^["'`(<[]{0,3}(?:~|\.{1,2}|[A-Za-z]:)?[\\/](?!\/)(?:[^\s:@/\\]{1,128}[\\/])*(?:[^\s:@/\\]{1,64}-)?$/.test(run);
+  const folder = /^["'`(<[]{0,3}(?:~|\.{1,2}|[A-Za-z]:)?[\\/](?!\/)(?:[^\s:@/\\]{1,128}[\\/])*(?:[^\s:@/\\]{1,64}-)?$/.test(run)
+    // One without a sign at its start is a path in a link, or when a file's ending follows: `[[people/ADDRESS]]`, `people/ADDRESS.md`.
+    || (scheme < 0 && /^(?:[^\s:@]{0,256}(?:\[\[|\]\(|(?:href|src)=\\?["']))[^\s:@"'<>()[\]]{0,256}$/i.test(run))
+    || (scheme < 0 && /\.(?:mdx?|json|ya?ml|txt|html?|csv)$/i.test(address) && /^[^\s:@]{0,256}\/$/.test(run));
   return !folder && !gluedToAddress(run);
 }
 
@@ -141,17 +147,24 @@ function isSaidPassword(place: Place, before: string, start: number, end: number
   if (/^[\s"'-]{0,24}value["']?\s?[:=]/i.test(before)) before = `${place.previous} ${before.trimStart()}`;
   if (NAMED_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after) || PASSWORD_OPTION_RE.test(before) || (/\S[ \t]{1,4}-$/.test(before) && /^p/i.test(place.line.slice(start, end)))) return 2;
   if (OPTION_RE.test(before) || WEAK_BEFORE_RE.test(before) || PAIR_BEFORE_RE.test(before) || isPasswordColumn(place, start)) return 1;
-  const said = PASSWORD_WORD_RE.test(before) || (/^[\s"'`*_(<>\\[-]*$/.test(before) && (PASSWORD_WORD_RE.test(place.above) || WEAK_ABOVE_RE.test(place.above)));
+  const opens = /^[\s"'`*_(<>\\[-]*$/.test(before);
+  if (opens && NAMED_ABOVE_RE.test(place.above)) return 2;
+  const said = PASSWORD_WORD_RE.test(before) || (opens && (PASSWORD_WORD_RE.test(place.above) || WEAK_ABOVE_RE.test(place.above)));
   return said && (NEW_VALUE_RE.test(before) || !FOR_ADDRESS_RE.test(before)) ? 1 : 0;
 }
 
 export interface LoginAddress { start: number; end: number; /** Certain enough to be hidden wherever else it is said. */ sure: boolean }
 
-/** Where a text has an address shape that is no ordinary address. */
-export function loginAddresses(text: string): LoginAddress[] {
+/** What a line says about the one below it: a short line, or one that ends with a colon. */
+const asAbove = (line: string) => (line.length <= 40 || /[:=：]["'`*_]{0,3}$/.test(line) ? line.slice(-BEFORE_CHARS) : '');
+/** What a message says about the one after it: `pw:` and then the password alone. */
+export const aboveNext = (text: string) => asAbove(text.trimEnd().slice(-BEFORE_CHARS).split('\n').at(-1)!.trim());
+
+/** Where a text has an address shape that is no ordinary address. `before`: what the message before it says about it (`aboveNext`). */
+export function loginAddresses(text: string, before = ''): LoginAddress[] {
   if (!text.includes('@')) return [];
   const out: LoginAddress[] = [];
-  let [from, above, previous] = [0, '', ''];
+  let [from, above, previous] = [0, before, ''];
   let table: string[] = [];
   let continued = false;
   for (const line of text.split('\n')) {
@@ -161,9 +174,9 @@ export function loginAddresses(text: string): LoginAddress[] {
       const local = hit[0].slice(0, hit[0].indexOf('@'));
       const escape = line[start - 1] === '\\' ? /^u[0-9a-f]{4}/i.exec(local)?.[0].length ?? 0 : 0;
       // A command over several lines: its options stand at the start of one.
-      const before = (continued ? '\\ ' : '') + unescaped(line.slice(Math.max(0, start - BEFORE_CHARS), start + escape))[continued ? 'trimStart' : 'toString']();
-      const glued = isGluedLogin(before, local.slice(escape), line.slice(end, end + 8));
-      const said = glued ? 2 : isSaidPassword({ line, above, previous, table }, before, start, end);
+      const lead = (continued ? '\\ ' : '') + unescaped(line.slice(Math.max(0, start - BEFORE_CHARS), start + escape))[continued ? 'trimStart' : 'toString']();
+      const glued = isGluedLogin(lead, hit[0].slice(escape), line.slice(end, end + 8));
+      const said = glued ? 2 : isSaidPassword({ line, above, previous, table }, lead, start, end);
       if (said) out.push({ start: from + start, end: from + end, sure: said === 2 });
     }
     continued = shown.endsWith('\\');
@@ -172,29 +185,31 @@ export function loginAddresses(text: string): LoginAddress[] {
       if (!/[:=：]["'`*_]{0,3}$/.test(above)) above = '';
     }
     else if (table.length < 6) table.push(line);
-    if (shown && !/^[|:\s-]+$|^```/.test(shown)) above = shown.length <= 40 || /[:=：]["'`*_]{0,3}$/.test(shown) ? shown.slice(-BEFORE_CHARS) : '';
+    if (shown && !/^[|:\s-]+$|^```/.test(shown)) above = asAbove(shown);
     if (shown) previous = shown.slice(-AFTER_CHARS);
     from += line.length + 1;
   }
   return out;
 }
 
-/** The logins of several texts that are said together: an address among them is one wherever it stands. */
-export function sureLogins(texts: Iterable<string>): Set<string> {
+/** The logins of several texts that are said together: an address among them is one wherever it stands. `befores`: what is said right before each (`aboveNext`). */
+export function sureLogins(texts: readonly string[], befores: readonly string[] = []): Set<string> {
   const out = new Set<string>();
-  for (const text of texts) for (const { start, end, sure } of loginAddresses(text)) {
-    if (!sure) continue;
-    out.add(text.slice(start, end));
-    // `-pP@SS.WORD` is the option and the password.
-    if (/\s-$/.test(text.slice(Math.max(0, start - 2), start)) && /^p\w/i.test(text.slice(start, end))) out.add(text.slice(start + 1, end));
-  }
+  texts.forEach((text, i) => {
+    for (const { start, end, sure } of loginAddresses(text, befores[i])) {
+      if (!sure) continue;
+      out.add(text.slice(start, end));
+      // `-pP@SS.WORD` is the option and the password.
+      if (/\s-$/.test(text.slice(Math.max(0, start - 2), start)) && /^p\w/i.test(text.slice(start, end))) out.add(text.slice(start + 1, end));
+    }
+  });
   return out;
 }
 
 /** `loginAddresses`, and where the text says one of `sure` again. */
-export function loginSpans(text: string, sure: ReadonlySet<string> = sureLogins([text])): Array<{ start: number; end: number }> {
+export function loginSpans(text: string, sure: ReadonlySet<string> = sureLogins([text]), before = ''): Array<{ start: number; end: number }> {
   if (!text.includes('@')) return [];
-  const out = new Map(loginAddresses(text).map(({ start, end }) => [start, { start, end }]));
+  const out = new Map(loginAddresses(text, before).map(({ start, end }) => [start, { start, end }]));
   if (sure.size) for (const hit of text.matchAll(ADDRESS_RE)) if (sure.has(hit[0])) out.set(hit.index, { start: hit.index, end: hit.index + hit[0].length });
   return [...out.values()].sort((a, b) => a.start - b.start);
 }

@@ -52,7 +52,7 @@ import { join } from 'node:path';
 import { DEFAULT_BYTES_WARN } from '../content-sanity.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, trailingDanglingLabel, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import type { DanglingForm } from '../secret-scan-labeled.ts';
-import { isAddressShape, loginSpans, sureLogins } from '../address-logins.ts';
+import { aboveNext, isAddressShape, loginSpans, sureLogins } from '../address-logins.ts';
 import { loadUserPatterns } from '../skillpack/harvest-lint.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { ensureWellFormed } from '../text-safe.ts';
@@ -237,6 +237,8 @@ export function redactSession(
   const echoValues: EchoDictionary = new Map();
 
   const plans: RedactionPlan[] = [];
+  /** What the message before each says about it: `pw:`, and then the password alone. */
+  const befores = new Map<RedactionPlan, string>();
   const plan = (text: string, leadingDangling: DanglingForm | null = null): RedactionPlan => {
     // sanitizeForJsonb (NUL-strip + well-form): transcripts capture raw tool
     // output that legitimately carries U+0000, which Postgres text/jsonb
@@ -253,7 +255,7 @@ export function redactSession(
     redactionCount += p.redactions.length;
     const spans: RedactedSpan[] = [];
     // A login that looks like an email address, also where another field says it again.
-    const found = loginSpans(p.text, logins).filter(({ start, end }) => !p.claimed.some(c => c.abs < end && start < c.end));
+    const found = loginSpans(p.text, logins, befores.get(p)).filter(({ start, end }) => !p.claimed.some(c => c.abs < end && start < c.end));
     redactionCount += found.length;
     let out = applyRedaction(found.length ? { ...p, claimed: [...p.claimed, ...found.map(({ start, end }) => ({ abs: start, end, pattern: LOGIN_MARK }))].sort((a, b) => a.abs - b.abs || b.end - a.end) } : p, spans);
     into?.push(spans.map(([from, to, rule]) => [from, to, rule === LOGIN_MARK ? LOGIN_RULE : rule]));
@@ -268,10 +270,13 @@ export function redactSession(
   const imperativeFlags: boolean[] = [];
   const turns = scanOnlyTurns(session);
   let leading: DanglingForm | null = null;
+  let before = '';
   const planMessage = (text: string, spans?: readonly RedactedSpan[]) => {
     const planned = plan(text, leading);
     if (spans) planned.claimed = [...planned.claimed, ...spans.map(([abs, end, rule]) => ({ abs, end, pattern: rule === LOGIN_RULE ? LOGIN_MARK : rule }))].sort((a, b) => a.abs - b.abs || b.end - a.end);
     leading = trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS);
+    befores.set(planned, before);
+    before = aboveNext(planned.text);
     return planned;
   };
   const planned = session.messages.map(m => {
@@ -306,7 +311,7 @@ export function redactSession(
 
   // Phase 2: apply with the complete dictionary.
   // Every text that was read, also one that is not saved, and every value a rule or an earlier import knows.
-  const logins = sureLogins(plans.map(p => p.text));
+  const logins = sureLogins(plans.map(p => p.text), plans.map(p => befores.get(p) ?? ''));
   for (const { text, claimed } of plans) for (const c of claimed) if (isAddressShape(text.slice(c.abs, c.end))) logins.add(text.slice(c.abs, c.end));
   const spans: RedactedSpan[][] = [];
   const messages = planned.map(({ m, text, speaker }) => ({

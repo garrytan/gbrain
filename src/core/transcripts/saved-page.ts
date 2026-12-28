@@ -171,9 +171,11 @@ function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly Sav
   return part.turns.map((turn, i) => {
     const { text } = turn;
     if (!part.edited) return text.length;
+    // A page that hides a login shows the other addresses beside it.
+    const beside = (one: string) => (masked ? maskedBefore(one).map(piece => (piece.was && !text.includes(piece.text) ? piece.was : piece.text)).join('') : one);
     const ends = (length: number) => length > 0 && (length === text.length || text[length] === '\n');
     const lengths = [
-      ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])].map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
+      ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])].flatMap(one => [one, beside(one)]).map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
       ...(own[hashOf(place(turn))] ?? []).map(one => one.split('.')).filter(([length, hash]) => ends(Number(length)) && hashOf(text.slice(0, Number(length))) === hash).map(([length]) => Number(length)),
     ];
     return Math.max(0, ...lengths.filter(ends)) || text.length;

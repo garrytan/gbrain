@@ -25,6 +25,7 @@ import { fileHasTimes, transcriptFullId, transcriptSlugId } from './types.ts';
 import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import type { KnownRedaction } from './known-secrets.ts';
 import { holdsContextMarks, keepSavedTurns, readSavedTurns, sameWords, turnsOfBoth, type SavedTurns } from './saved-turns.ts';
+import { USER_MARK } from './saved-page.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -273,12 +274,19 @@ const ONLY_ON_PAGE = 'only-on-page';
  * `resolved` tells what became of a write the coordinator accepted (archive-pending.ts). While it waits nothing is read,
  * because the page is not the newest. After one that failed or was published only in part, the pages can hold either version.
  */
-export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry | undefined, resolved: ResolvedPendingDay, input: ArchiveDayInput, session: ParsedSession, own: string[],
+export async function keepSavedDay(engine: BrainEngine, sourceId: string, before: ArchiveLedgerEntry | undefined, resolved: ResolvedPendingDay, input: ArchiveDayInput, session: ParsedSession, own: string[],
   redact: (session: ParsedSession) => RedactedSession, explains: KnownRedaction['explains'], otherDays: () => ArchiveLedgerEntry[] = () => []): Promise<SavedDay> {
   const { messages } = input.slice;
   const times = session.messages[0]?.position === undefined ? undefined : messages.map(m => m.timestamp);
   const write: SavedDay = { input, ids: own, ...(times ? { times } : {}), reread: holdsContextMarks(messages), names: [], onPage: [], state: 'write' };
-  if (!before) return write;
+  if (!before) {
+    // A brain that was built again from its pages has no ledger. A login its page hides stays hidden then.
+    const saved = await readSavedTurns(engine, sourceId, daySlug(input), archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1), messages, input.slice.indexes.map(i => session.messages[i]!), { undated: !fileHasTimes(session) });
+    const merged = saved?.turns.some(turn => turn.text.includes(USER_MARK)) ? keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, explains, shortened: true }) : null;
+    if (!merged) return write;
+    const { messages: all } = merged.redacted.session;
+    return { ...write, ids: merged.kept ? [ONLY_ON_PAGE, ...own] : own, reread: true, input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages: all, indexes: all.map((_, i) => i) } } };
+  }
   const { pendingState, pendingSnap, effectiveBefore } = resolved;
   const partial = pendingState === 'partial_commit';
   // A write that failed can have followed one that was published only in part, so its snapshot counts too.
