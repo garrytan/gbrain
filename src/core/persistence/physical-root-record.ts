@@ -49,6 +49,8 @@ export function excludeOwnershipMarkers(directories: readonly string[]): void {
 export interface PhysicalRootReservation {
   version: 1; token: string; brainId: string; worktreeId: string; hostId: string;
   root: string; coordinationPath: string; initialDevice: string | null; initialInode: string | null; initialBirth: string | null;
+  /** #7671: set when this folder was taken over as a copy (checkout-copy.ts); the database names the same value (`WorktreeBinding.adoption`). */
+  adoption?: string;
 }
 export interface PhysicalRootStamp { version: 1; token: string; brainId: string; worktreeId: string; root: string; device: string; inode: string; birth: string; }
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value);
@@ -398,7 +400,7 @@ export function confirmFolderFix(sourceId: string, folder?: string): Action {
   return { argv: ['gbrain', 'sources', 'set-path', sourceId, ...(folder ? [folder] : [])], consent: [], actor: 'user', requires_exclusive: false,
     ...(folder?.startsWith('<') ? { inputs: [{ name: 'folder', how: `the folder that now holds the files of source ${sourceId}` }] } : {}),
     docs: 'docs/guides/write-refusals.md#physical_root_directory_changed',
-    why: `Confirms on the brain's computer that this folder holds the files of source ${sourceId}; saving works again right after it. Run it only if you copied, restored or moved the folder, and never while another computer still writes to this brain from its own copy.` };
+    why: `Confirms on the brain's computer that this folder holds the files of source ${sourceId}; saving works again right after it. Run it only if you copied, restored or moved the folder on purpose: from then on GBrain writes to this folder alone, and any other copy of it is refused.` };
 }
 /** A new directory at the recorded path that is not adopted by itself (checkout-copy.ts); filled with the source by lockWorktree (ownership.ts). */
 export function physicalRootDirectoryChangedError(sourceId?: string, root?: string): OperationError {
@@ -408,6 +410,13 @@ export function physicalRootDirectoryChangedError(sourceId?: string, root?: stri
   error.docs = 'docs/guides/write-refusals.md#physical_root_directory_changed';
   if (sourceId) error.fix = confirmFolderFix(sourceId, root);
   return error;
+}
+/**
+ * Whether another folder was taken over for this worktree since: two computers can hold copies of one checkout and answer
+ * to one host id, and only the one taken over last may write. A later writer transfer starts a new epoch, which ends the record.
+ */
+export function takenOverElsewhere(binding: { local_path: string | null; owner_epoch: string | number; adoption?: string | null }): boolean {
+  return !!binding.local_path && !!binding.adoption?.startsWith(`${binding.owner_epoch}:`) && readPhysicalRootReservation(binding.local_path)?.adoption !== binding.adoption;
 }
 /** directory may be a verified staging directory; its stamp always names the final root. */
 export function assertPhysicalRootStamp(directory: string, reservation: PhysicalRootReservation): void {

@@ -6,7 +6,6 @@ import { FAST_IMPORT_OPERATION, prepareFastImportHeadMutation, withFastImportedH
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { OperationError } from '../ops/contract.ts';
-import { followedMovedCheckout } from './checkout-copy.ts';
 import { isPhysicalRootDirectoryChangedMessage, physicalRootDirectoryChangedError } from './physical-root-record.ts';
 import { LANE_BUSY, PersistenceConsumer, type PersistenceConsumerLike, type PrepareMutation } from './consumer.ts';
 import { WaiterOnlyConsumer, type ElectedOwner } from './consumer-election.ts';
@@ -94,13 +93,7 @@ export function registerMutationPreparer(operation: string, prepare: PrepareMuta
 export async function preparePersistedMutation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
   // GST-1601 / GST-5715: a write prepared again after local-edit adoption or inline fast-import names it on its receipt.
   // A client whose paid model calls are off (paid-calls-off.ts) gets a preparation that makes none, whoever runs it.
-  const prepared = await withPaidCallsOff(row.authority?.paidCallsOff ? { touched: false } : null, async () => {
-    try { return await prepareByOperation(e, row, cfg, signal, clock); }
-    catch (error) {
-      if (!row.worktree_id || !(error instanceof OperationError) || error.code !== 'recovery_required' || !await followedMovedCheckout(e, row.source_id)) throw error;
-      return prepareByOperation(e, row, cfg, signal, clock);
-    }
-  });
+  const prepared = await withPaidCallsOff(row.authority?.paidCallsOff ? { touched: false } : null, () => prepareByOperation(e, row, cfg, signal, clock));
   return await withFastImportedHead(e, row, withAdoptedLocalEdit(row, prepared));
 }
 async function prepareByOperation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {

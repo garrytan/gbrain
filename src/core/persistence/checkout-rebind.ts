@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import type { SyncOpts } from '../../commands/sync.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readCheckoutRebindState, type CheckoutRebindDbState } from '../engine-sql/checkout-rebind.ts';
+import { recordAdoption } from '../engine-sql/checkout-copy.ts';
 import { hardenedGitAsync, hardenedGitStream, operatorConfigHasHooksPathAsync } from '../hardened-git.ts';
 import { serr } from '../console-prefix.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
@@ -578,7 +580,10 @@ export async function maybeRebindLocalCheckout(
           return false;
         }
       }
-      applyLocalCheckoutRebind(snapshot);
+      // #7671: the person confirmed this folder, so any other copy of the checkout is refused from now on, as after `sources set-path`.
+      const adoption = `${secondState.worktree!.owner_epoch}:${randomUUID()}`;
+      if (explicit) await recordAdoption(tx, worktreeId, adoption);
+      applyLocalCheckoutRebind(explicit ? { ...snapshot, target: { ...snapshot.target, adoption } } : snapshot);
       return true;
     });
     if (!committed) return { rebound: false };

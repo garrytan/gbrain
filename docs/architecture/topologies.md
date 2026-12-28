@@ -632,43 +632,38 @@ gbrain sources writer transfer accept default --brain host --self-transfer \
 <a id="recreated-root"></a>**After a copy, restore or move (#5914, #7671).** The
 ownership records name one directory, by path, inode and birth time, so a folder
 that was restored from a backup, copied to a new computer, renamed or cloned again
-is not the one they name. The next write or sync takes such a folder over by itself
-(one line on stderr says so) when both hold:
-
-1. *No other computer can be writing.* A PGLite database lies in one folder, so a
-   copy is a brain of its own. On a shared Postgres the host identity
-   (`persistence/host.json`) travels with a copied home, so the machine id and
-   hostname must be the ones it was made under, and no consumer of this host id may
-   be alive under another boot, in another container or from another home. A computer without `/etc/machine-id` (many
-   containers, macOS) cannot show that, so there the user confirms once.
-2. *The folder holds what the database last wrote.* The last imported commit is in
-   its Git history, every recorded page file exists, the pages saved last (up to 100
-   by write and 100 by date, at least 20 of them, within 8 s) read the same as their files, and no
-   page deleted lately has its file back. Without an ownership record, something
-   has to agree: an empty or unrelated folder never passes. Neither does a folder
-   that another computer stamped through a synced drive: the reservation still names
-   this very directory, or the directory is older than the one its records name.
-
-A checkout whose recorded folder is gone is looked for in the brain's home at its
-new path, and among the folders beside the old place; it is followed only when
-exactly one of them carries its records. A `config.json` that still names the
-database at the home's old path opens the one beside it instead of creating an
-empty brain there.
-
-Anywhere else the write saves nothing and names one command, which is the user's
-word that this folder is the right one:
+is not the one they name. The next write saves nothing there and names one command,
+which is the user's word that this folder is the right one:
 
 ```bash
 gbrain sources set-path <source>            # the folder at its recorded path
 gbrain sources set-path <source> <folder>   # its new place
 ```
 
-It checks the ownership records, keeps the worktree, its history and all its
-sources, and reports `folder_check`: whether the folder agrees with the database,
-else the first difference. An older folder loses no page: what it misses stays in
-the database, and sync holds the pages that differ. It does not stop another
-computer: on a shared Postgres, run it only once the old computer no longer writes
-from its copy. Refused writes are not replayed; save them again.
+It compares every page with its file, moves the records and reports `folder_check`:
+whether the folder agrees with the database, else the first difference and the pages
+that differ. For those the database's text stays: no later sync replaces it with the
+folder's, plain or `--full`, until the user chooses with `gbrain repair file-drift`.
+A page whose file Git changed in a later commit syncs as always. A source converted
+with `gbrain sources canonical --to git` takes its text from Git alone, so there an
+older folder is refused until it has the newest commits.
+
+*One writer.* Every takeover leaves a new value in the folder's reservation and in
+the database. Another folder that held this checkout before, on this computer or
+another one that shares the Postgres and even its machine id, is refused
+`physical_root_directory_changed` at its next write; running `set-path` there takes
+the checkout back. Refused writes are not replayed; save them again.
+
+*By itself* GBrain goes on in one case only, with one line on stderr: a copy at the
+same path, on the computer the brain was made on (same machine id and hostname), on
+PGLite, when **every** page and the last imported commit agree with the database
+within 8 s. That is a restored backup or a copied disk with nothing newer in the
+database. A shared Postgres always asks, because a cloned computer looks the same;
+so do computers without `/etc/machine-id` (macOS, many containers), a clone without
+an ownership stamp, and a folder that another computer stamped through a synced drive.
+
+A `config.json` that still names the database at the home's old path opens the one
+beside it instead of creating an empty brain there.
 
 Other cases, by the ownership records that remain:
 
@@ -753,9 +748,8 @@ home (see [where the coordination lock lives](#coordination-lock)): set
 survives recreation, because the default `~/.gbrain/persistence` usually sits on the
 container's ephemeral filesystem.
 A prebuilt brain copied into each container (its checkout and the reservation beside
-it) is a new directory at its recorded path, usually on a new filesystem device. On
-PGLite its first write takes it over. On Postgres a container without its own machine id
-is refused `physical_root_directory_changed`, and `gbrain sources set-path <source>`
+it) is a new directory at its recorded path, usually on a new filesystem device. Its first
+write is refused `physical_root_directory_changed`, and `gbrain sources set-path <source>`
 confirms it once per container.
 
 <a id="coordination-lock"></a>**Where the coordination lock lives.** Every

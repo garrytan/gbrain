@@ -1,13 +1,13 @@
 /**
  * #7671: a brain whose folder was copied, restored, moved or cloned again. Before, every such folder refused all writes
- * (`recovery_required`), and a save handed in then was gone; a home at a new path opened a new, empty database instead.
+ * with an answer nobody could act on, and a save handed in then was gone; a home at a new path opened an empty database.
  *
  * Protects:
- * - the next write works by itself when the folder agrees with the database and no other computer can be writing: a copy
- *   at the same path, a fresh clone, a renamed folder, a home at a new path, for a local caller and for a remote token;
- * - the harm the ownership records exist for: on a shared Postgres a copied home on another computer still writes nothing,
- *   and an older, unrelated or foreign-stamped folder is never adopted by itself on either engine;
- * - each refusal says that nothing was saved and names one command, which puts it right without losing a page.
+ * - GBrain goes on by itself in one case only: a copy at the same path, on the computer that made this brain's identity,
+ *   whose every page agrees with the database. A shared Postgres, another computer, a clone, a moved or an older folder ask;
+ * - each refusal says that nothing was saved and names one command, `gbrain sources set-path`, and writes nothing anywhere;
+ * - after that command no sync puts older text over newer or removes a page, and the text stays where the two differ;
+ * - of two folders that answer to one identity, only the one taken over last writes; the other is refused at its next write.
  * Seams: an activated brain with one plain or Git source; the folder is replaced on disk between two writes. PGLite
  * always, Postgres when DATABASE_URL is set.
  */
@@ -21,10 +21,11 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { loadConfig } from '../src/core/config.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { performPlainDirectorySync } from '../src/commands/sync/plain-directory.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { adoptCheckoutInPlace, followedMovedCheckout } from '../src/core/persistence/checkout-copy.ts';
-import { consumerIdentity } from '../src/core/persistence/consumer-heartbeat.ts';
+import { recordAdoption } from '../src/core/engine-sql/checkout-copy.ts';
+import { adoptCheckoutInPlace } from '../src/core/persistence/checkout-copy.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from '../src/core/persistence/physical-root-record.ts';
@@ -37,6 +38,7 @@ import { parseRescopeTokenArgs, rescopeLegacyToken } from '../src/core/grants/le
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { stuckRecoveryFixture } from './helpers/stuck-recovery-fixture.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
@@ -116,9 +118,32 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     expect(inode(f.root)).not.toBe(before);
   }
 
-  test('a copy at the same path: the next save works and the records name the new folder', () => fixture(async f => {
+  const sync = (f: Fixture, full = false) => {
+    const opts = { sourceId: f.source, noPull: true, noEmbed: true, noExtract: true, full };
+    return existsSync(join(f.root, '.git')) ? performManagedSync(engine, opts) : performPlainDirectorySync(engine, opts, f.root, true);
+  };
+  const textOf = async (f: Fixture, slug: string) => (await call(f, 'get_page', { slug })).body.compiled_truth as string;
+  async function edit(f: Fixture, slug: string, body: string): Promise<void> {
+    const out = await call(f, 'put_page', { slug, content: page(body), expected_revision: await revisionOf(f, slug) });
+    expect({ slug, error: out.body.error ?? null, state: out.body.state }).toEqual({ slug, error: null, state: 'committed' });
+  }
+  const commit = (root: string, message: string) => { git(root, 'add', '-A'); git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', message, '--allow-empty'); };
+  /** A save when the source's recorded folder is gone: nothing is written, and the command asks for the folder's new place. */
+  async function expectFolderAsked(f: Fixture, slug: string, folders: string[]): Promise<void> {
+    const out = await save(f, slug);
+    expect({ isError: out.isError, code: out.body.code, detail: out.body.detail }).toEqual({ isError: true, code: 'recovery_required', detail: 'source_checkout_missing' });
+    expect(out.body.suggestion).toStartWith('Nothing was saved.');
+    expect(out.body.fix.argv).toEqual(['gbrain', 'sources', 'set-path', f.source, '<folder>']);
+    for (const folder of [f.root, ...folders]) expect(existsSync(join(folder, `${slug}.md`))).toBe(false);
+  }
+
+  test('a copy at the same path with the same pages: a PGLite brain goes on by itself, a shared Postgres asks', () => fixture(async f => {
     await expectSaved(f, 'notes/before');
     await replaceFolder(f);
+    if (kind === 'postgres') {
+      await expectRefused(f, 'notes/refused');
+      expect(await confirm(f)).toMatchObject({ folder_check: { agrees: true } });
+    }
     await expectSaved(f, 'notes/after');
     expect(readJson(join(f.root, PHYSICAL_ROOT_MARKER)).inode).toBe(inode(f.root));
     expect(readJson(physicalRootReservationPath(f.root)).initialInode).toBe(inode(f.root));
@@ -126,124 +151,169 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     expect({ error: remembered.body.error ?? null }).toEqual({ error: null });
   }), 60_000);
 
-  test('a fresh clone at the same path: the next save works without the ownership stamp', () => fixture(async f => {
-    await performManagedSync(engine, { sourceId: f.source, noPull: true, noEmbed: true, noExtract: true });
+  test('a fresh clone at the same path, after a rename and a background sync: refused, and set-path makes it the folder', () => fixture(async f => {
+    await sync(f);
     await disposePersistenceConsumer(engine);
-    const next = `${f.root}.next`;
-    git(f.home, 'clone', '-q', f.root, next);
-    rmSync(f.root, { recursive: true }); renameSync(next, f.root);
+    const old = join(f.home, 'notes.old');
+    renameSync(f.root, old);
+    await expect(sync(f)).rejects.toThrow();
+    git(f.home, 'clone', '-q', old, f.root);
     expect(existsSync(join(f.root, PHYSICAL_ROOT_MARKER))).toBe(false);
+    await expectRefused(f, 'notes/refused');
+    expect(existsSync(join(old, 'notes/refused.md'))).toBe(false);
+    expect(await confirm(f)).toMatchObject({ local_path: f.root, folder_check: { agrees: true } });
     await expectSaved(f, 'notes/after');
-    expect(readJson(join(f.root, PHYSICAL_ROOT_MARKER)).inode).toBe(inode(f.root));
+    expect(existsSync(join(old, 'notes/after.md'))).toBe(false);
   }, { git: true }), 60_000);
 
-  test('a copy made before the first sync: that sync imports its pages', () => fixture(async f => {
+  test('a copy made before the first sync: nothing can be compared, so set-path comes first', () => fixture(async f => {
     await replaceFolder(f);
-    expect(await performManagedSync(engine, { sourceId: f.source, noPull: true, noEmbed: true, noExtract: true })).toMatchObject({ status: 'first_sync', added: 1 });
-    expect(readJson(join(f.root, PHYSICAL_ROOT_MARKER)).inode).toBe(inode(f.root));
+    expect((await sync(f)).status).toBe('blocked_by_failures');
+    expect(await confirm(f)).toMatchObject({ folder_check: { agrees: true } });
+    expect(await sync(f)).toMatchObject({ status: 'first_sync', added: 1 });
     await expectSaved(f, 'notes/after');
   }, { git: true }), 60_000);
 
-  test('a renamed folder: the next save goes to its new place and nothing appears at the old one', () => fixture(async f => {
+  test('a renamed folder: nothing is written at either place, and set-path moves the source there', () => fixture(async f => {
     await expectSaved(f, 'notes/before');
     const moved = join(f.home, 'renamed'), worktree = (await getWorktreeBinding(engine, f.source))!.worktree_id;
     await disposePersistenceConsumer(engine);
     renameSync(f.root, moved);
+    await expectFolderAsked(f, 'notes/refused', [moved]);
+    expect(await confirm(f, moved)).toMatchObject({ local_path: moved, folder_check: { agrees: true } });
     await expectSaved(f, 'notes/after', moved);
     expect(existsSync(f.root)).toBe(false);
     expect(await getWorktreeBinding(engine, f.source)).toMatchObject({ worktree_id: worktree, local_path: moved });
   }), 60_000);
 
-  test('a folder that moves while a write is prepared: the write goes to the new place, and the old one stays gone', () => fixture(async f => {
+  test('set-path while a write is prepared: the write goes to the new place, and the old one stays gone', () => fixture(async f => {
     await expectSaved(f, 'notes/before');
     const moved = join(f.home, 'renamed');
-    let followed: boolean | undefined;
+    let confirmed: unknown;
     installFaultHook(async point => {
-      if (point !== 'consumer:prepared' || followed !== undefined) return;
-      followed = false;
+      if (point !== 'consumer:prepared' || confirmed !== undefined) return;
+      confirmed = null;
       renameSync(f.root, moved);
-      followed = await followedMovedCheckout(engine, f.source);
+      confirmed = await confirm(f, moved);
     });
     try { await expectSaved(f, 'notes/after', moved); } finally { installFaultHook(undefined); }
-    expect(followed).toBe(true);
+    expect(confirmed).toMatchObject({ local_path: moved });
     expect(existsSync(f.root)).toBe(false);
   }), 60_000);
 
-  test('two copies of a renamed folder: which one is right is a question, so nothing is written until set-path answers it', () => fixture(async f => {
+  test('a copy beside the old place while the real folder moved elsewhere: never the copy, and a wrong set-path can be put right', () => fixture(async f => {
     await expectSaved(f, 'notes/before');
-    const moved = join(f.home, 'renamed'), other = join(f.home, 'other');
     await disposePersistenceConsumer(engine);
-    renameSync(f.root, moved); cpSync(moved, other, { recursive: true });
-    const out = await save(f, 'notes/after');
-    expect({ isError: out.isError, code: out.body.code, detail: out.body.detail }).toEqual({ isError: true, code: 'recovery_required', detail: 'source_checkout_missing' });
-    expect(out.body.fix.argv).toEqual(['gbrain', 'sources', 'set-path', f.source, '<folder>']);
-    for (const folder of [f.root, moved, other]) expect(existsSync(join(folder, 'notes/after.md'))).toBe(false);
-    expect(await confirm(f, moved)).toMatchObject({ local_path: moved, folder_check: { agrees: true } });
+    const copy = join(f.home, 'notes.bak'), moved = join(f.home, 'documents', 'notes');
+    cpSync(f.root, copy, { recursive: true }); mkdirSync(dirname(moved)); renameSync(f.root, moved);
+    await expectFolderAsked(f, 'notes/refused', [copy, moved]);
+    expect(await confirm(f, copy)).toMatchObject({ local_path: copy });
+    await expectSaved(f, 'notes/in-copy', copy);
+    expect(await confirm(f, moved)).toMatchObject({ local_path: moved, folder_check: { agrees: false, pages_kept: 1, sample: ['notes/in-copy'] } });
     await expectSaved(f, 'notes/after', moved);
-    expect(existsSync(join(other, 'notes/after.md'))).toBe(false);
+    expect(existsSync(join(copy, 'notes/after.md'))).toBe(false);
+    expect(await textOf(f, 'notes/in-copy')).toContain('notes/in-copy body.');
   }), 60_000);
 
-  test('a home at a new path: the next save goes to the folder that moved with it', () => fixture(async f => {
+  test('a home at a new path: set-path follows the folder that moved with it, a symlink on the way included', () => fixture(async f => {
     await expectSaved(f, 'notes/before');
     await disposePersistenceConsumer(engine);
-    const home = `${f.home}-new`;
-    renameSync(f.home, home);
-    await withEnv({ GBRAIN_HOME: home }, async () => {
-      await expectSaved(f, 'notes/after', join(home, 'notes'));
-      const binding = (await getWorktreeBinding(engine, f.source))!;
-      expect(binding.local_path).toBe(join(home, 'notes'));
-      expect(binding.coordination_path!.startsWith(join(home, '.gbrain'))).toBe(true);
+    const home = `${f.home}-new`, link = `${f.home}-link`, moved = join(home, 'notes');
+    renameSync(f.home, home); symlinkSync(home, link);
+    await withEnv({ GBRAIN_HOME: link }, async () => {
+      await expectFolderAsked(f, 'notes/refused', [moved]);
+      expect(await confirm(f, moved)).toMatchObject({ local_path: moved, folder_check: { agrees: true } });
+      await expectSaved(f, 'notes/after', moved);
+      await disposePersistenceConsumer(engine);
+      await expectSaved(f, 'notes/later', moved);
+      expect((await getWorktreeBinding(engine, f.source))!.coordination_path!.startsWith(join(home, '.gbrain'))).toBe(true);
       await disposePersistenceConsumer(engine);
     });
     expect(existsSync(f.home)).toBe(false);
   }), 60_000);
 
-  test('a home at a new path reached through a symlink: the save after the next one works too', () => fixture(async f => {
-    await expectSaved(f, 'notes/before');
-    await disposePersistenceConsumer(engine);
-    const home = `${f.home}-new`, link = `${f.home}-link`;
-    renameSync(f.home, home); symlinkSync(home, link);
-    await withEnv({ GBRAIN_HOME: link }, async () => {
-      await expectSaved(f, 'notes/after', join(home, 'notes'));
-      await disposePersistenceConsumer(engine);
-      await expectSaved(f, 'notes/later', join(home, 'notes'));
-      expect((await getWorktreeBinding(engine, f.source))!.coordination_path!.startsWith(join(home, '.gbrain'))).toBe(true);
-      await disposePersistenceConsumer(engine);
-    });
-  }), 60_000);
-
-  test('a copied home on another computer: a shared Postgres is never written by itself, a PGLite copy is its own brain', () => fixture(async f => {
+  test('a copied home on another computer, or on one that cannot show which it is: refused until set-path', () => fixture(async f => {
     await expectSaved(f, 'notes/before');
     await replaceFolder(f);
     const identity = join(f.home, '.gbrain', 'persistence', 'host.json'), minted = readJson(identity);
-    for (const machine_id of ['0'.repeat(32), null]) {
-      writeJson(identity, { ...minted, minted_under: { ...minted.minted_under, machine_id } });
-      if (kind === 'pglite') continue;
+    for (const changed of [{ machine_id: '0'.repeat(32) }, { machine_id: null }, { hostname: 'another-example' }]) {
+      writeJson(identity, { ...minted, minted_under: { ...minted.minted_under, ...changed } });
       await expectRefused(f, 'notes/other-computer');
       expect(readJson(join(f.root, PHYSICAL_ROOT_MARKER)).inode).not.toBe(inode(f.root));
     }
-    if (kind === 'postgres') expect(await confirm(f)).toMatchObject({ folder_check: { agrees: true } });
+    expect(await confirm(f)).toMatchObject({ folder_check: { agrees: true } });
     await expectSaved(f, 'notes/after');
   }), 60_000);
 
-  test('another live process of this host id under another boot, in another container or from another home: a shared Postgres is not adopted', () => fixture(async f => {
-    if (kind === 'pglite') return;
+  test('a clone and its original with one identity: only the folder set-path took last may write, and the original can be taken back', () => fixture(async f => {
+    await expectSaved(f, 'notes/shared', f.root);
+    const beside = physicalRootReservationPath(f.root), original = join(f.home, 'original'), clone = join(f.home, 'clone');
+    const swap = async (away: string, back: string) => {
+      await disposePersistenceConsumer(engine);
+      mkdirSync(away); renameSync(f.root, join(away, 'n')); renameSync(beside, join(away, 'r'));
+      renameSync(join(back, 'n'), f.root); renameSync(join(back, 'r'), beside); rmSync(back, { recursive: true });
+    };
+    mkdirSync(clone); cpSync(f.root, join(clone, 'n'), { recursive: true }); cpSync(beside, join(clone, 'r'));
+    await swap(original, clone);
+    if (kind === 'postgres') await expectRefused(f, 'notes/from-clone');
+    expect(await confirm(f)).toMatchObject({ folder_check: { agrees: true } });
+    await expectSaved(f, 'notes/from-clone');
+    await edit(f, 'notes/shared', 'The corrected text.');
+    writeFileSync(join(f.root, 'notes/by-hand.md'), page('The line typed in the clone.'));
+    expect((await sync(f)).status).toBe('synced');
+
+    await swap(clone, original);
+    await expectRefused(f, 'notes/from-original');
+    writeFileSync(join(f.root, 'notes/by-hand.md'), page('The older line.'));
+    for (const full of [false, true]) expect((await sync(f, full)).status).toBe('blocked_by_failures');
+    expect(await textOf(f, 'notes/shared')).toContain('The corrected text.');
+    expect(await textOf(f, 'notes/by-hand')).toContain('The line typed in the clone.');
+    expect(await confirm(f)).toMatchObject({ folder_check: { agrees: false, pages_kept: 3 } });
+    await expectSaved(f, 'notes/from-original');
+    for (const full of [false, true]) expect((await sync(f, full)).status).toBe('blocked_by_failures');
+    expect(await textOf(f, 'notes/shared')).toContain('The corrected text.');
+
+    await swap(original, clone);
+    await expectRefused(f, 'notes/from-clone-again');
+  }), 90_000);
+
+  test('an original that prepared its write before the clone took over is refused when it publishes', () => fixture(async f => {
     await expectSaved(f, 'notes/before');
-    await replaceFolder(f);
-    const home = join(f.home, '.gbrain', 'persistence'), host = readJson(join(home, 'host.json')).id as string, self = consumerIdentity();
-    for (const [boot, namespace, theirs] of [['another-boot', self.pid_ns, home], [self.boot_id, 'another-container', home], [self.boot_id, self.pid_ns, '/example/copied-home']]) {
-      await engine.executeRaw(`INSERT INTO persistence_consumers(host_id,pid,nonce,kind,mode,host_json_path,persistence_home,version,boot_id,pid_ns)
-        VALUES($1::uuid,4242,'other-computer','serve','full','/example/host.json',$2,'0.0.0.0',$3,$4)`, [host, theirs, boot, namespace]);
-      await expectRefused(f, 'notes/two-computers');
-      await engine.executeRaw("DELETE FROM persistence_consumers WHERE nonce='other-computer'");
-    }
+    const worktree = (await getWorktreeBinding(engine, f.source))!;
+    let taken = false;
+    installFaultHook(async point => {
+      if (point !== 'consumer:prepared' || taken) return;
+      taken = true;
+      await recordAdoption(engine, worktree.worktree_id, `${worktree.owner_epoch}:${randomUUID()}`);
+    });
+    try { await expectRefused(f, 'notes/late'); } finally { installFaultHook(undefined); }
+    expect(taken).toBe(true);
+    await confirm(f);
     await expectSaved(f, 'notes/after');
   }), 60_000);
 
-  test('an older folder under a newer database: refused, and the one command loses no page, plain and full sync included', () => fixture(async f => {
-    await expectSaved(f, 'notes/kept');
+  test('a save that was interrupted before the copy: set-path takes the folder over and the save is finished there; a moved folder has to go back first', () => fixture(async f => {
+    await expectSaved(f, 'notes/before');
+    const half = await stuckRecoveryFixture(engine, []).stuck({ prior: null, after: page('notes/half body.'), disk: 'Half.', slug: 'notes/half', at: { sourceId: f.source, root: f.root } });
+    rmSync(half.path);
+    const moved = join(f.home, 'moved');
+    await disposePersistenceConsumer(engine);
+    renameSync(f.root, moved);
+    await expect(confirm(f, moved)).rejects.toThrow('was interrupted in the folder');
+    renameSync(moved, f.root);
+    await replaceFolder(f);
+    expect(await confirm(f)).toMatchObject({ folder_check: { agrees: true } });
+    await expectSaved(f, 'notes/after');
+    expect(await engine.executeRaw('SELECT state,recovery FROM persistence_requests WHERE id=$1::uuid', [half.id])).toEqual([{ state: 'committed', recovery: null }]);
+    expect(readFileSync(half.path, 'utf8')).toContain('notes/half body.');
+  }), 60_000);
+
+  test('an older folder under a newer database: refused, and after set-path no sync puts older text over newer or removes a page', () => fixture(async f => {
+    for (const slug of ['notes/kept', 'notes/changed', 'notes/twice']) await expectSaved(f, slug);
+    expect((await sync(f)).status).toBe('synced');
     const old = join(f.home, 'backup');
     cpSync(f.root, old, { recursive: true });
+    await edit(f, 'notes/changed', 'The newer text.');
     await expectSaved(f, 'notes/newer');
     await replaceFolder(f, old);
     await expectRefused(f, 'notes/refused');
@@ -252,54 +322,119 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     expect(refused.body.suggestion).toStartWith('Nothing was saved.');
     expect(readFileSync(join(f.root, 'notes/kept.md'), 'utf8')).toBe(readFileSync(join(old, 'notes/kept.md'), 'utf8'));
 
-    expect(await confirm(f)).toMatchObject({ local_path: f.root, folder_check: { agrees: false, first_difference: 'the file of page notes/newer is missing from it' } });
+    const taken = await confirm(f) as { folder_check: { sample: string[]; note: string } };
+    expect(taken).toMatchObject({ local_path: f.root, folder_check: { agrees: false, first_difference: 'page notes/newer has no file in it', pages_kept: 2 } });
+    expect(taken.folder_check.sample.sort()).toEqual(['notes/changed', 'notes/newer']);
+    expect(taken.folder_check.note).toContain(`gbrain repair file-drift --source ${f.source} --slug notes/newer --slug notes/changed --prefer database`);
+    expect(await engine.executeRaw("SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND text_projection_revision IS DISTINCT FROM knowledge_revision", [f.source])).toEqual([]);
+    const onTop = await call(f, 'put_page', { slug: 'notes/changed', content: page('Newer still.'), expected_revision: await revisionOf(f, 'notes/changed') });
+    expect({ isError: onTop.isError, code: onTop.body.code }).toEqual({ isError: true, code: 'source_changed' });
     await expectSaved(f, 'notes/after');
-    for (const full of [false, true]) await performManagedSync(engine, { sourceId: f.source, noPull: true, noEmbed: true, noExtract: true, full }).catch(() => undefined);
-    for (const slug of ['notes/kept', 'notes/newer', 'notes/after']) expect((await call(f, 'get_page', { slug })).body.compiled_truth).toContain(`${slug} body.`);
+    const expectKept = async () => {
+      for (const slug of ['notes/kept', 'notes/twice', 'notes/newer', 'notes/after']) expect(await textOf(f, slug)).toContain(`${slug} body.`);
+      expect(await textOf(f, 'notes/changed')).toContain('The newer text.');
+    };
+    for (const full of [false, true]) { expect((await sync(f, full)).status).toBe('blocked_by_failures'); await expectKept(); }
+    writeFileSync(join(f.root, 'notes/changed.md'), page('A hand edit on the older text.'));
+    for (const full of [false, true]) { expect((await sync(f, full)).status).toBe('blocked_by_failures'); await expectKept(); }
+    expect(readFileSync(join(f.root, 'notes/changed.md'), 'utf8')).toContain('A hand edit on the older text.');
+    writeFileSync(join(f.root, 'notes/kept.md'), page('A hand edit on a page both hold.'));
+    expect((await sync(f)).status).toBe('blocked_by_failures');
+    expect(await textOf(f, 'notes/kept')).toContain('A hand edit on a page both hold.');
   }), 90_000);
 
-  test('an older text of the page saved last is not adopted, even when many pages carry a newer date', () => fixture(async f => {
-    await expectSaved(f, 'notes/changed');
+  test('the same in a Git checkout, for text the database went back to and a commit made later', () => fixture(async f => {
+    const slug = 'notes/turned', file = join(f.root, `${slug}.md`);
+    mkdirSync(dirname(file)); writeFileSync(file, page('First text.')); commit(f.root, 'first'); await sync(f);
+    writeFileSync(file, page('Second text.')); commit(f.root, 'second'); await sync(f);
     const old = join(f.home, 'backup');
-    cpSync(f.root, old, { recursive: true });
-    const changed = await call(f, 'put_page', { slug: 'notes/changed', content: page('The newer text.'), expected_revision: await revisionOf(f, 'notes/changed') });
-    expect(changed.body.error ?? null).toBeNull();
-    await disposePersistenceConsumer(engine);
-    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-    await engine.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,updated_at) SELECT $1,'dated/'||n,'note','Dated','Dated.',now()+interval '1 day' FROM generate_series(1,120) n`, [f.source]);
-    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await disposePersistenceConsumer(engine); cpSync(f.root, old, { recursive: true });
+    await edit(f, slug, 'First text.');
+    await expectSaved(f, 'notes/newer');
     await replaceFolder(f, old);
     await expectRefused(f, 'notes/refused');
-    expect(await confirm(f)).toMatchObject({ folder_check: { agrees: false } });
-    expect((await call(f, 'get_page', { slug: 'notes/changed' })).body.compiled_truth).toContain('The newer text.');
-  }), 60_000);
+    expect(await confirm(f)).toMatchObject({ folder_check: { agrees: false, pages_kept: 2 } });
+    for (const full of [false, true]) expect((await sync(f, full)).status).toBe('synced');
+    expect(await textOf(f, slug)).toContain('First text.');
+    commit(f.root, 'later'); writeFileSync(join(f.root, 'readme.md'), page('A later readme.')); commit(f.root, 'readme');
+    for (const full of [false, true]) expect((await sync(f, full)).status).toBe('synced');
+    expect(await textOf(f, slug)).toContain('First text.');
+    expect(await textOf(f, 'notes/newer')).toContain('notes/newer body.');
+    expect(await textOf(f, 'readme')).toContain('A later readme.');
+  }, { git: true }), 90_000);
 
-  test('a folder that brings a deleted page back is not adopted', () => fixture(async f => {
+  test('a clone with commits GBrain has not read yet: set-path leaves them to the next sync', () => fixture(async f => {
+    await sync(f);
+    await disposePersistenceConsumer(engine);
+    const next = `${f.root}.next`;
+    git(f.home, 'clone', '-q', f.root, next);
+    writeFileSync(join(next, 'readme.md'), page('The newer readme.')); commit(next, 'newer');
+    rmSync(f.root, { recursive: true }); renameSync(next, f.root);
+    await expectRefused(f, 'notes/refused');
+    expect(await confirm(f)).toMatchObject({ folder_check: { agrees: false, newer_in_folder: 1 } });
+    await sync(f);
+    expect(await textOf(f, 'readme')).toContain('The newer readme.');
+  }, { git: true }), 60_000);
+
+  test('a source that takes its text from Git alone: set-path refuses an older folder instead of letting the next sync roll it back', () => fixture(async f => {
+    await sync(f);
+    const old = join(f.home, 'backup');
+    await disposePersistenceConsumer(engine); cpSync(f.root, old, { recursive: true });
+    writeFileSync(join(f.root, 'readme.md'), page('The newer readme.')); commit(f.root, 'newer'); await sync(f);
+    await disposePersistenceConsumer(engine);
+    await engine.executeRaw(`UPDATE sources SET config=COALESCE(config,'{}'::jsonb)||'{"canonical":"git"}'::jsonb WHERE id=$1`, [f.source]);
+    const newest = join(f.home, 'newest'); cpSync(f.root, newest, { recursive: true });
+    await replaceFolder(f, old);
+    await expect(confirm(f)).rejects.toMatchObject({ code: 'recovery_required', message: expect.stringContaining('is older than what GBrain last saved') });
+    expect(await textOf(f, 'readme')).toContain('The newer readme.');
+    git(f.root, 'pull', '-q', newest, 'main');
+    expect(await confirm(f)).toMatchObject({ folder_check: { agrees: true } });
+  }, { git: true }), 60_000);
+
+  test('an older text below more than a hundred newer saves is found: every page is compared', () => fixture(async f => {
+    await expectSaved(f, 'notes/changed');
+    const older = readFileSync(join(f.root, 'notes/changed.md'));
+    await edit(f, 'notes/changed', 'The newer text.');
+    for (let n = 0; n < 105; n++) await save(f, `inbox/n${n}`);
+    const partly = join(f.home, 'partly');
+    cpSync(f.root, partly, { recursive: true }); writeFileSync(join(partly, 'notes/changed.md'), older);
+    await replaceFolder(f, partly);
+    await expectRefused(f, 'notes/refused');
+    expect(await confirm(f)).toMatchObject({ folder_check: { agrees: false, first_difference: 'page notes/changed differs from its file', pages_kept: 1 } });
+    expect(await textOf(f, 'notes/changed')).toContain('The newer text.');
+  }), 240_000);
+
+  for (const git of [false, true]) test(`a ${git ? 'Git' : 'plain'} folder that brings a deleted page back is not adopted, and the page stays deleted after set-path`, () => fixture(async f => {
     await expectSaved(f, 'notes/kept'); await expectSaved(f, 'notes/deleted');
     const old = join(f.home, 'backup');
     cpSync(f.root, old, { recursive: true });
     expect((await call(f, 'delete_page', { slug: 'notes/deleted', expected_revision: await revisionOf(f, 'notes/deleted') })).body.error ?? null).toBeNull();
     await replaceFolder(f, old);
     await expectRefused(f, 'notes/refused');
-  }), 60_000);
+    expect(await confirm(f)).toMatchObject({ folder_check: { agrees: false, deleted_pages_with_a_file: 1 } });
+    for (const full of [false, true]) expect((await sync(f, full)).status).toBe(git ? full ? 'synced' : 'first_sync' : 'blocked_by_failures');
+    expect((await call(f, 'get_page', { slug: 'notes/deleted' })).isError).toBe(true);
+  }, { git }), 60_000);
 
   test('the same in a folder of a Git checkout, whose page paths start at the checkout', () => fixture(async f => {
     const source = `${f.source}-sub`, folder = join(f.root, 'sub');
     mkdirSync(join(folder, 'notes'), { recursive: true });
     writeFileSync(join(folder, 'notes/kept.md'), page('Kept.'));
+    commit(f.root, 'sub');
     await disposePersistenceConsumer(engine);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
     await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [source, folder]);
     await claimWorktree(engine, source, folder);
     await engine.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,source_path,deleted_at) VALUES($1,'notes/deleted','note','Deleted','Deleted.','sub/notes/deleted.md',now())`, [source]);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await performManagedSync(engine, { sourceId: source, noPull: true, noEmbed: true, noExtract: true });
     const adopt = async () => { const binding = (await getWorktreeBinding(engine, source))!; return adoptCheckoutInPlace(engine, binding, binding.owner_host_id!); };
     await replaceFolder(f);
     writeFileSync(join(folder, 'notes/deleted.md'), page('Deleted.'));
     expect(await adopt()).toBe('unproven');
     rmSync(join(folder, 'notes/deleted.md'));
     await Bun.sleep(1_100);
-    expect(await adopt()).toBe('adopted');
+    expect(await adopt()).toBe(kind === 'pglite' ? 'adopted' : 'unproven');
   }, { git: true }), 60_000);
 
   test('a stamp another computer wrote into this folder (a synced folder) is never replaced by itself', () => fixture(async f => {
@@ -329,11 +464,12 @@ for (const kind of testBackends()) describe(`saving after a brain's folder was c
     await expectSaved(f, 'notes/newer');
     await disposePersistenceConsumer(engine);
     rmSync(f.root, { recursive: true });
-    const marker = readJson(join(old, PHYSICAL_ROOT_MARKER));
+    const marker = readJson(join(old, PHYSICAL_ROOT_MARKER)), revision = await revisionOf(f, 'notes/newer');
     expect(await runManagedSourceLifecycle(engine, { operation: 'rebind', sourceId: f.source, path: old, dryRun: true }))
-      .toMatchObject({ dry_run: true, folder_check: { agrees: false, first_difference: 'the file of page notes/newer is missing from it' } });
+      .toMatchObject({ dry_run: true, folder_check: { agrees: false, first_difference: 'page notes/newer has no file in it', pages_kept: 1 } });
     expect((await getWorktreeBinding(engine, f.source))!.local_path).toBe(f.root);
     expect(readJson(join(old, PHYSICAL_ROOT_MARKER))).toEqual(marker);
+    expect(await revisionOf(f, 'notes/newer')).toBe(revision);
     expect(await confirm(f, old)).toMatchObject({ local_path: old, folder_check: { agrees: false } });
     await expectSaved(f, 'notes/after', old);
   }), 60_000);

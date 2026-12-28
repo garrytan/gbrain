@@ -27,7 +27,7 @@ import { principalAttribution } from './attribution.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
 import { flushTopologyDirectory } from './topology-filesystem.ts';
-import { confirmCopiedCheckout } from './checkout-copy.ts';
+import { confirmCopiedCheckout, type FolderCheck } from './checkout-copy.ts';
 import { claimPhysicalRoot, foreignPhysicalRootRefusalFor, hasForeignPhysicalRoot, movedPhysicalRootRefusal } from './physical-root.ts';
 import { foreignPhysicalRootError, inspectRelocatedPhysicalRoot, physicalRootMovedError, relocatePhysicalRoot } from './physical-root-record.ts';
 import { sourceCheckoutMissingRefusal } from './verb-errors.ts';
@@ -237,12 +237,22 @@ async function atRecordedFolder(engine:BrainEngine,input:SourceLifecycleInput):P
   if(!existsSync(own.local_path)) throw missingCheckoutError(input.sourceId,own.local_path);
   return {...input,path:join(own.local_path,own.relative_path)};
 }
+/** What `set-path` found in the folder, in words the owner can act on. */
+function folderCheckReport(sourceId:string,check:FolderCheck):Record<string,unknown>{
+  if(!check.first) return {agrees:true};
+  const kept=check.kept.length, sample=check.kept.slice(0,10).map(page=>page.slug), them=kept===1?'it':'them';
+  return {agrees:false,first_difference:check.first,
+    ...(kept?{pages_kept:kept,sample:sample.map(slug=>slug.slice(0,120)),
+      note:`GBrain holds other text for ${kept===1?'this page':'these pages'} than the folder and keeps its own; no sync replaces it. To write GBrain's text back into the folder, preview ${them} with gbrain repair file-drift --source ${sourceId} ${sample.map(slug=>`--slug ${slug}`).join(' ')} --prefer database; --prefer file takes the folder's text instead.${kept>sample.length?' Only the newest ten are listed.':''}`}:{}),
+    ...(check.newer?{newer_in_folder:check.newer}:{}),...(check.unread.length?{not_compared:check.unread.length}:{}),
+    ...(check.returned.length?{deleted_pages_with_a_file:check.returned.length}:{})};
+}
 /** `set-path` on a copied or moved checkout: the owner's word that this folder is the right one; null when it is neither. */
 async function confirmCopy(engine:BrainEngine,input:SourceLifecycleInput,root:{worktree:string;source:string},before:SourceState,principal:string,requestId:string,intent:Record<string,unknown>):Promise<Record<string,unknown>|null>{
-  const copied=await confirmCopiedCheckout(engine,input.sourceId,root,input.dryRun===true);
+  const copied=await confirmCopiedCheckout(engine,input.sourceId,root,principalAttribution({kind:'local_cli',id:principal}),input.dryRun===true);
   if(!copied) return null;
   const confirmed={operation:input.operation,source_id:input.sourceId,source_incarnation:before.incarnation,local_path:root.source,previous_worktree_path:copied.from,
-    folder_check:copied.disagreement?{agrees:false,first_difference:copied.disagreement}:{agrees:true}};
+    folder_check:folderCheckReport(input.sourceId,copied.check)};
   if(input.dryRun) return {dry_run:true,...confirmed};
   return topologyTransaction(engine,async tx=>{
     await lockTopologyPrincipal(tx,principal);
